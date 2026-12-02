@@ -13960,13 +13960,19 @@ app's namespace, so the trust prompt lists them in its host-path box at install,
 and update (§ 33, "The trust prompt names the host paths").
 
 **The target check** (`target.verify_cutover_target`) is the gateway's, never the
-app's: (a) a worktree that `git worktree list` lists for the repository of the
-checkout the gateway runs from, with the trusted git run by the gateway through the
-spawn path and the repository's config-defined hooks off; a gateway running from a
-packaged install has no checkout of its own, so its cutover onto a source checkout (how
-such an install starts running one, which Dev Fleet's own route accepts today) is judged
-against the repository the path itself belongs to, by the same git and the same match;
-(b) a real directory the operator owns, opened with no link followed at its name
+app's. The path is a SELECTOR: the gateway's own git and its own open of the directory
+decide. (a) A worktree root that `git worktree list` lists for the repository the path
+itself belongs to, with the trusted git run by the gateway through the sandboxed spawn
+path, the repository's config-defined hooks off and no `GIT_DIR` or other location
+variable. Any repository, on a checkout gateway and a packaged one alike (decision D20):
+a packaged install runs from no checkout, and the operator may keep the checkout they
+cut over to in another clone than the one the gateway runs from, as Dev Fleet's
+`dev_fleet.repo_path` lets them. Before this, a checkout gateway accepted only worktrees
+of its own repository. Nothing ties the target to a repository the operator chose; the
+guard is the owner gate (the machine owner alone, or an app page that declares the
+route's exact entry, shown at install), the owner's own click on a confirm that names
+the full path, and the dry-run plan. A directory inside a worktree that is not its root
+(a copy of the package in a subdirectory) is `unknown_path`. (b) A real directory the operator owns, opened with no link followed at its name
 (`platform_compat.pin_directory`), whose device and inode match the directory git
 lists; on Windows the owner is read from its security descriptor under
 `windows_acl.owner_is_trusted_allocator`; (c) `src/kiro_crew/__init__.py` inside it, no
@@ -13994,7 +14000,9 @@ denial (`gateway.live_target.cutover`, `non_owner_block`) for the cutover, and
 `gateway.live_target.read` or `gateway.live_target.removal_lease` with outcome `denied`
 for the others, a malformed body included. An accepted call writes its outcome
 (`planned` for a dry run, `success`, `read`, `granted`, `refused`, `renewed`, `lapsed`,
-`released`); a lease token is never logged.
+`released`); a lease token is never logged. A cutover row names the target and its
+repository, `<path> repository=<git common directory>` (`target.repository_of`, read
+before the cutover by the same trusted git; `unknown` when it cannot be read).
 
 **Level 34.** The three routes are the level's; `scripts/adoption_pin.py` counts a
 `permissions.api` entry under `/api/gateway` that admits one of them as a use of level
@@ -14011,7 +14019,7 @@ it, and every caller without an app token; each exact entry admits no other
 `/api/gateway/` path; `POST /api/restart` refuses an app token holding `=/api/restart`
 server-side and a teammate keeps it; and the pin tool counts the entries at level 34.
 `test/test_gateway_cutover_target.py` pins the target check against stubbed and real
-repositories, a packaged gateway's included, `test/test_gateway_cutover_host_tools.py`
+repositories, another clone's worktree and a packaged gateway's included, `test/test_gateway_cutover_host_tools.py`
 the spawn path, and `test/test_gateway_cutover_engine.py` the entry point's own refusals.
 Dev Fleet's cutover tests run through its facade onto the same code.
 

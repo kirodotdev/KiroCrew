@@ -14246,6 +14246,7 @@
       "pruned_worktrees_some_failed_one": "[Þŕùñèð {{count}} ẁøŕķţŕèè ({{failed}} ƒàìĺèð) ··················]",
       "pruned_worktrees_some_failed_other": "[Þŕùñèð {{count}} ẁøŕķţŕèèş ({{failed}} ƒàìĺèð) ···················]",
       "make_name_live": "[Ṁàķè “{{name}}” ĺìṽè? ············]",
+      "make_live_runs_this_checkout": "[Ţĥè ğàţèẁàý ŕùñş ţĥìş çĥèçķøùţ ñèẋţ: ··················]",
       "pod_up_name": "[Þøð ùþ: {{name}} ············]",
       "provision_failed": "[Þŕøṽìşìøñ ƒàìĺèð ··············]",
       "provision_failed_exit_code": "[Þŕøṽìşìøñ ƒàìĺèð (èẋìţ {{code}}) ·················]",

@@ -14678,6 +14678,7 @@
       "undo_make_live_failed": "ড্যাশবোর্ডকে আগের সংস্করণে ফেরানো যায়নি",
       "undo_to_name": "{{name}}-এ ফিরুন",
       "make_name_live": "“{{name}}”-কে লাইভ করবে?",
+      "make_live_runs_this_checkout": "গেটওয়ে এরপর এই চেকআউট চালাবে:",
       "manage_the_git_worktrees_of_your_main_checkout_s": "আপনার main চেকআউটের git worktree পরিচালনা করুন — সিঙ্ক, রিবেস, QA pod এবং ক্লিনআপ সব এক জায়গায়।",
       "more_actions": "আরও অ্যাকশন",
       "needs_provision": "প্রভিশন প্রয়োজন",

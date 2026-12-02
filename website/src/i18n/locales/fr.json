@@ -15091,6 +15091,7 @@
       "undo_make_live_failed": "Impossible de rétablir la version précédente du tableau de bord",
       "undo_to_name": "Revenir à {{name}}",
       "make_name_live": "Rendre « {{name}} » actif ?",
+      "make_live_runs_this_checkout": "La passerelle exécutera ensuite ce checkout :",
       "manage_the_git_worktrees_of_your_main_checkout_s": "Gérez les worktrees git de votre checkout principal — synchronisation, rebase, pods de QA et nettoyage au même endroit.",
       "more_actions": "Plus d'actions",
       "needs_provision": "Provisionnement requis",
