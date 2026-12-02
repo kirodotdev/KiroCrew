@@ -48,6 +48,7 @@ describe('ChatPane module boundary', () => {
       'ChatPaneTranscript.tsx',
       'useChatPaneContinue.ts',
       'useChatPaneDraft.ts',
+      'useChatPaneMemorySwitch.ts',
       'useChatPanePickers.ts',
       'useChatPanePromptAbove.ts',
       'useChatPaneSend.ts',
