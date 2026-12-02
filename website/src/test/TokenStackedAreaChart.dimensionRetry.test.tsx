@@ -100,3 +100,99 @@ describe('Layer by a dimension that failed, then Try again', () => {
     await waitFor(() => expect(screen.getByTestId('usage-series-legend')).toBeInTheDocument())
   })
 })
+
+function renderChart() {
+  render(
+    <QueryClientProvider client={client}>
+      <Provider store={createTestStore()}>
+        <TokenStackedAreaChart />
+      </Provider>
+    </QueryClientProvider>,
+  )
+}
+
+function layerBy(value: string) {
+  fireEvent.change(screen.getByRole('combobox', { name: 'Layer by' }), { target: { value } })
+}
+
+// Coming back to a dimension whose last read failed re-reads it on its own.
+// That re-read is not a Try again the user pressed there: the card must not
+// come back with another dimension's failure or a busy button, and the
+// stand-in stack stays, dimmed, until the dimension answers.
+describe('Layer by back to a dimension whose last read failed', () => {
+  it('keeps the stand-in, not the other dimension\'s failure, while it re-reads', async () => {
+    let settle!: (value: UsageSeriesPayload) => void
+    usageSeries
+      .mockReset()
+      .mockResolvedValueOnce(payload())
+      .mockRejectedValueOnce(new Error('agent series unavailable'))
+      .mockRejectedValueOnce(new Error('cohort series unavailable'))
+      .mockImplementationOnce(() => new Promise<UsageSeriesPayload>(resolve => { settle = resolve }))
+    renderChart()
+    await screen.findByTestId('usage-series-chart')
+
+    layerBy('agent')
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('agent series unavailable'))
+    layerBy('cohort')
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('cohort series unavailable'))
+    layerBy('agent')
+    await waitFor(() => expect(usageSeries).toHaveBeenCalledTimes(4))
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText('Retrying…')).toBeNull()
+    expect(screen.getByTestId('usage-series-body')).toHaveAttribute('aria-busy', 'true')
+
+    settle(payload({ series: [{ key: 'reviewer', kind: 'bucket', values: [1, 1, 1], total: 3 }], total: 3 }))
+    await waitFor(() => expect(screen.getByTestId('usage-series-legend')).toHaveTextContent('reviewer'))
+  })
+
+  it('with nothing loaded yet, does not title the re-read with the other dimension\'s failure', async () => {
+    let settle!: (value: UsageSeriesPayload) => void
+    usageSeries
+      .mockReset()
+      .mockRejectedValueOnce(new Error('channel series unavailable'))
+      .mockRejectedValueOnce(new Error('agent series unavailable'))
+      .mockImplementationOnce(() => new Promise<UsageSeriesPayload>(resolve => { settle = resolve }))
+    renderChart()
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('channel series unavailable'))
+
+    layerBy('agent')
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('agent series unavailable'))
+    layerBy('channel')
+    await waitFor(() => expect(usageSeries).toHaveBeenCalledTimes(3))
+
+    expect(screen.queryByText('agent series unavailable')).toBeNull()
+    expect(screen.queryByText('Retrying…')).toBeNull()
+
+    settle(payload())
+    await waitFor(() => expect(screen.getByTestId('usage-series-legend')).toBeInTheDocument())
+  })
+
+  it('does not carry a Try again pressed on an earlier visit', async () => {
+    let settle!: (value: UsageSeriesPayload) => void
+    usageSeries
+      .mockReset()
+      .mockResolvedValueOnce(payload())
+      .mockRejectedValueOnce(new Error('agent series unavailable'))
+      .mockRejectedValueOnce(new Error('agent series still unavailable'))
+      .mockResolvedValueOnce(payload({ series: [{ key: 'model-a', kind: 'bucket', values: [2, 2, 2], total: 6 }], total: 6 }))
+      .mockImplementationOnce(() => new Promise<UsageSeriesPayload>(resolve => { settle = resolve }))
+    renderChart()
+    await screen.findByTestId('usage-series-chart')
+
+    layerBy('agent')
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('agent series still unavailable'))
+    layerBy('model')
+    await waitFor(() => expect(screen.getByTestId('usage-series-legend')).toHaveTextContent('model-a'))
+    layerBy('agent')
+    await waitFor(() => expect(usageSeries).toHaveBeenCalledTimes(5))
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText('Retrying…')).toBeNull()
+    expect(screen.getByTestId('usage-series-body')).toHaveAttribute('aria-busy', 'true')
+
+    settle(payload({ series: [{ key: 'reviewer', kind: 'bucket', values: [1, 1, 1], total: 3 }], total: 3 }))
+    await waitFor(() => expect(screen.getByTestId('usage-series-legend')).toHaveTextContent('reviewer'))
+  })
+})
