@@ -252,7 +252,7 @@ def test_no_file_the_snapshot_export_makes_lands_outside_its_staging_directory(
     A sandboxed child can read the data home's ``staging`` leaf, so an export that staged
     there would hand it the copy before redaction.
     """
-    from kiro_crew import snapshot, snapshot_build
+    from kiro_crew import snapshot, snapshot_scratch
     from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 
     data = homes["data"]
@@ -271,8 +271,8 @@ def test_no_file_the_snapshot_export_makes_lands_outside_its_staging_directory(
             made.append(Path(kwargs["dir"]).resolve())
             super().__init__(*args, **kwargs)
 
-    monkeypatch.setattr(snapshot_build, "staging_dir", _visible_staging)
-    monkeypatch.setattr(snapshot_build, "tempfile", SimpleNamespace(TemporaryDirectory=_Recorded))
+    monkeypatch.setattr(snapshot_scratch, "staging_dir", _visible_staging)
+    monkeypatch.setattr(snapshot_scratch, "tempfile", SimpleNamespace(TemporaryDirectory=_Recorded))
     result = _sdk(homes).snapshot()
     assert made, "the snapshot staged nothing"
     assert all(m.is_relative_to(masked) for m in made), made

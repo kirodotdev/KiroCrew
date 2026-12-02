@@ -662,8 +662,9 @@ def snapshot_main(
 ) -> int:
     """Build a snapshot bundle; the exit code is the command's.
 
-    *scratch_dir* is ``_build_snapshot``'s: where the unredacted staging tree is made
-    (default the data home's ``staging`` leaf, which the command line always uses).
+    *scratch_dir* is ``_build_snapshot``'s: the existing directory the unredacted staging
+    tree is made in, by default one of its own under the masked staging root
+    (``snapshot_scratch.scratch_tree``).
     """
     if parsed is None:
         p = argparse.ArgumentParser(
