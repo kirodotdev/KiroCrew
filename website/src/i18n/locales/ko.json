@@ -8276,7 +8276,6 @@
       "esc_to_cancel_click_mic_to_finish": "Esc로 취소, 마이크를 클릭하면 완료",
       "esc_to_cancel_click_mic_to_send": "Esc로 취소, Shift+클릭으로 초안 유지, 마이크를 클릭하면 전송",
       "esc_to_cancel_enter_to_send": "Esc로 취소, Enter로 전송",
-      "editing_resumes_when_you_stop": "중지하면 다시 편집할 수 있습니다",
       "listening": "듣는 중",
       "muted": "음소거됨"
     },
