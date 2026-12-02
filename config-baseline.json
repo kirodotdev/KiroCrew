@@ -14,6 +14,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
+        "task_kind_models": {},
+        "task_kind_efforts": {},
         "approval_mode": "auto",
         "streaming": true,
         "model": "auto",
@@ -161,6 +163,62 @@
         "log_level": "WARNING",
         "soft_stop_budget_secs": 10.0
       }
+    },
+    {
+      "path": "agent.task_kind_models",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Model per task kind",
+      "help": "Optional default model per kind of work (keys 'coding', 'research', 'writing', 'review'), used by a spawned worker whose caller names that kind (spawn_run task_kind). Each value is a model id the provider advertises to your account. Empty by default: nothing changes until you set a kind. A per-spawn model, the sub-agent role pin (agent.role_models.subagent), a crew's own model and an agent-spec pin outrank it; it outranks the chat default (agent.model). A caller can only name a kind, never the model it maps to.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {}
+    },
+    {
+      "path": "agent.task_kind_models.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "agent.task_kind_efforts",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Reasoning effort per task kind",
+      "help": "Optional default reasoning effort per kind of work, paired with task_kind_models (same keys). Same precedence: a per-spawn effort, the sub-agent role effort and a crew's own effort outrank it; it outranks the chat default (agent.reasoning_effort). Only applies on reasoning-capable models.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {}
+    },
+    {
+      "path": "agent.task_kind_efforts.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
     },
     {
       "path": "agent.approval_mode",
