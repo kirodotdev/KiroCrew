@@ -288,7 +288,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _linux_direct_child_pids _direct_child_pids_for_identity_walk
         _atomic_process_descendant_identities _posix_process_snapshot
         _posix_process_identity_map _ordered_posix_descendant_identities _windows_chain_to_root
-        _windows_process_descendant_identities process_descendant_identities process_descendants
+        _windows_process_descendant_identities process_descendant_identities process_descendants pinned_descendants
         attributed_descendants created_after _windows_process_parent_map
         _WINDOWS_CLEANUP_ROOT_LIMIT _WINDOWS_CLEANUP_IDENTITY_LIMIT
         _WINDOWS_CLEANUP_SNAPSHOT_LIMIT WindowsCleanupCapacityError _WindowsTreeOverflow
@@ -322,7 +322,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree
         kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned terminate_pids_pinned kill_pid_async
-        kill_process_tree_async
+        kill_process_tree_async _signal_pinned_pid terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
         terminate_and_reap terminate_and_reap_sync
@@ -432,6 +432,8 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     ),
     "kiro_crew.platform_compat_kill": frozenset(
         {
+            # pinned_descendants reads the tree terminate_popen_tree_pinned stops.
+            "kiro_crew.platform_compat_descendants",
             "kiro_crew.platform_compat_identity",
             "kiro_crew.platform_compat_liveness",
             "kiro_crew.platform_compat_native",
