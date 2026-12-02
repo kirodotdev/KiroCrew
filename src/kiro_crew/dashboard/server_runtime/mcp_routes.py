@@ -319,6 +319,17 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_get(
         "/api/members/{slug}/dashboard", _deferred("member_dashboard", "api_member_dashboard")
     )
+    # The layouts the empty Dashboard tab lists, and each one's demo over invented data.
+    # Reads; nothing is applied from either. Paths duplicated from
+    # `member_dashboard_layouts.register_layout_routes`, pinned by the same test.
+    app.router.add_get(
+        "/api/members/{slug}/dashboard/layouts",
+        _deferred("member_dashboard_layouts", "api_member_dashboard_layouts"),
+    )
+    app.router.add_get(
+        "/api/members/{slug}/dashboard/layouts/{template_id}/demo",
+        _deferred("member_dashboard_layouts", "api_member_dashboard_layout_demo"),
+    )
     # The gap refetch: a page that cannot place a patch in order asks for the whole
     # read. A strict suffix of the ``/dashboard`` read path, separated by METHOD, so
     # the resolver needs no ordering between them.

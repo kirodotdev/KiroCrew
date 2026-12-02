@@ -229,6 +229,7 @@ export type {
   GoalReport,
   CrewTeam,
   DashboardFieldSpec,
+  DashboardLayout,
   DashboardManifest,
 } from './client/agents'
 export { SLASH_COMMANDS_TIMEOUT_MS } from './client/chatSlotSettings'

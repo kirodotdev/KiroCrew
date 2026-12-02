@@ -1332,6 +1332,7 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
     return (
       <div className="h-full min-h-0 flex flex-col" data-testid="crew-dashboard-none">
         <CrewDashboardEmpty
+          slug={target.kind === 'member' ? target.slug : ''}
           member={target.kind === 'member' ? target.member : ''}
           displayName={displayName}
           avatar={avatar}

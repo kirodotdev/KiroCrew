@@ -1,0 +1,49 @@
+{
+ "question": "What is this long session carrying, and where would it resume?",
+ "anchor": "2026-12-02T21:35:37Z",
+ "fields": {
+  "headline": "Building the export button; endpoint is done.",
+  "goal": "Ship the new export button for the reports app",
+  "phase": "build",
+  "next_step": "Wire the export button to the endpoint.",
+  "tried": [
+   {
+    "approach": "Build the CSV in the browser",
+    "rejected_because": "Too slow past 10k rows."
+   }
+  ],
+  "artifacts": {
+   "pr": "https://example.com/acme/reports/pull/1204",
+   "design": "https://example.com/docs/export"
+  },
+  "events": [
+   {
+    "kind": "phase",
+    "text": "plan"
+   },
+   {
+    "kind": "tried",
+    "text": "Streaming the file from the browser"
+   },
+   {
+    "kind": "phase",
+    "text": "build"
+   },
+   {
+    "kind": "artifact",
+    "text": "pr: 1204"
+   },
+   {
+    "kind": "next",
+    "text": "Wire the export button to the endpoint."
+   }
+  ],
+  "created_at": "2026-12-02T11:35:37Z",
+  "last_progress_at": "2026-12-02T21:34:37Z",
+  "finished_at": ""
+ },
+ "written_at": {
+  "headline": "2026-12-02T21:34:37Z"
+ },
+ "last_user_at": "2026-12-02T21:05:37Z"
+}

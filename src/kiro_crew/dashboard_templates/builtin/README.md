@@ -27,6 +27,19 @@ of the same question asked three ways, and a reader had to assemble the answer f
 three pages of engineering counters. One page answering the four questions in order
 replaces them.
 
+## Each page's example read
+
+Every directory here also holds `example.json`: an invented read the layout browser on a
+Bot's empty Dashboard tab runs the page over, so a person can see the page before asking
+for it (`kiro_crew.dashboard.handlers.member_dashboard_layouts`). Its `fields` are exactly
+the manifest's, each of the declared type; `written_at` and `last_user_at` are optional,
+and every timestamp is moved by the same amount to the time of the request, measured from
+`anchor`; a whole number is a timestamp only under a key `epoch_ms_keys` names (epoch
+milliseconds), and stays as written anywhere else. Its `question` is the one line the browser's card shows for the page, written
+for a reader rather than for the agent the manifest's `description` addresses.
+`test/test_member_dashboard_layouts.py` fails a page whose example drifts from
+its manifest, so a field added to a page is added to its example in the same change.
+
 ## The two rules every page here follows
 
 **Absent is not zero.** Each fold reports how many turns reported a measurement next to

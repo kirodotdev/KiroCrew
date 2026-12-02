@@ -171,6 +171,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Gateway auth middleware, as the artifact detail route (artifacts_parts/library_reads.py);
     # builds a Word file from one artifact's shown text, writes nothing.
     ("GET", "/api/artifacts/{slug}/docx"): RouteAccess("artifacts.export_docx", UNSTABLE),
+    # The Dashboard read's gate: owner or relay teammate, an app token refused
+    # (dashboard/handlers/member_dashboard_layouts.py); lists the catalog, writes nothing.
+    ("GET", "/api/members/{slug}/dashboard/layouts"): RouteAccess(
+        "members.dashboard.layouts", UNSTABLE
+    ),
+    # Same gate; one built-in page over its invented example read, no record read.
+    ("GET", "/api/members/{slug}/dashboard/layouts/{template_id}/demo"): RouteAccess(
+        "members.dashboard.layout_demo", UNSTABLE
+    ),
     # Owner dashboard or Shared Crew teammate only: 404 for an app token, 403 for an
     # internal caller (dashboard/handlers/member_held_limits.py).
     ("GET", "/api/members/{slug}/held-limits"): RouteAccess("members.held_limits.read", UNSTABLE),

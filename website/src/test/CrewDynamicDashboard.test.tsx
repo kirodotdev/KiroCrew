@@ -727,7 +727,9 @@ describe('CrewDynamicDashboard', () => {
       <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onAct={onAct} />,
     )
     const prompts = await screen.findAllByTestId('crew-dashboard-suggestion')
-    expect(prompts).toHaveLength(3)
+    // Two prompts, and between them the entry that opens the layout browser.
+    expect(prompts).toHaveLength(2)
+    expect(screen.getByTestId('crew-dashboard-browse-layouts')).toBeInTheDocument()
     fireEvent.click(prompts[0])
     expect(onAct).toHaveBeenCalledWith(expect.stringMatching(/dashboard/i))
   })

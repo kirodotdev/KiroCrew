@@ -612,7 +612,11 @@ async def test_every_route_denies_an_app_caller_and_gates_the_values_it_serves()
     import ast
     import inspect
 
-    tree = ast.parse(inspect.getsource(routes))
+    from kiro_crew.dashboard.handlers import member_dashboard_layouts
+
+    # The layout list lives in its own module (this one is at the file line cap) and
+    # is registered here, so its handler is held to the same rules.
+    tree = ast.parse(inspect.getsource(routes) + "\n" + inspect.getsource(member_dashboard_layouts))
     handlers = {
         node.name: node
         for node in ast.walk(tree)
@@ -714,7 +718,13 @@ async def test_the_gateway_registers_exactly_these_paths_without_importing_us():
     routes.register_member_dashboard_routes(app)
     ours = {str(r.resource.canonical) for r in app.router.routes()}
     flat = " ".join(inspect.getsource(server._register_mcp_routes).split())
-    deferred = {path for path in ours if f'"{path}", _deferred("member_dashboard",' in flat}
+    deferred = {
+        path
+        for path in ours
+        if f'"{path}", _deferred("member_dashboard",' in flat
+        # The layout list and its demos live in a module of their own.
+        or f'"{path}", _deferred("member_dashboard_layouts",' in flat
+    }
     missing = ours - deferred
     assert not missing, (
         f"{sorted(missing)} are registered by this module but the gateway boot path "
