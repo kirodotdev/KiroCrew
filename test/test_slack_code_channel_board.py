@@ -24,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from code_channel_tree_helpers import channel_tree
 from push_guard_helpers import _fixture_git_env
 from slack_sdk.errors import SlackApiError
 
@@ -870,7 +871,7 @@ def test_no_board_keeps_the_plain_single_diff(tmp_path, repo):
     h = _Harness(tmp_path, snapshot=None)
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("changed\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n")
     asyncio.run(h.svc.refresh(binding))
     content = h.client.last("set_diff_view")["content"]
     assert content.startswith("diff --git") and "====" not in content

@@ -14,6 +14,7 @@ import os
 
 import pytest
 import test_slack_code_channel_board as suite
+from code_channel_tree_helpers import channel_tree
 
 from kiro_crew.slack.code_channels.workspace import checkout_reads, git_ops
 from kiro_crew.testing.links import make_dir_link
@@ -91,7 +92,7 @@ def test_a_branch_switched_during_the_pr_lookup_shows_on_the_next_bar(tmp_path, 
     real_find = h.svc._find_pr
 
     async def switch_then_find(found_repo, branch):
-        suite._git("checkout", "-q", "-b", "kc/switched", cwd=rec.worktree)
+        suite._git("checkout", "-q", "-b", "kc/switched", cwd=channel_tree(rec))
         return await real_find(found_repo, branch)
 
     h.svc._find_pr = switch_then_find

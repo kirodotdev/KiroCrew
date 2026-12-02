@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 import test_slack_code_channel_workspace as _ws
+from code_channel_tree_helpers import channel_tree
 
 from kiro_crew.slack.code_channels.client import CodeChannelsClient
 from kiro_crew.slack.code_channels.models import CodeChannelApiError, CodeChannelRequestError
@@ -416,7 +417,7 @@ def test_a_failing_status_write_never_breaks_the_refresh(
 
     h.client = Broken()
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert h.client.of("set_pr_status") == [{"value": "draft"}]
     # The bar, the resource and the Code tab all still went out.
