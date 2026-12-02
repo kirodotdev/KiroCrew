@@ -491,7 +491,7 @@ paths:
       x-crew-stability: preview
       description: 'An already finished turn returns its current state without error. A cancelled turn has status=cancelled.
         A tool approval the turn was waiting on reads expired with reason turn_cancelled and can no longer be answered.
-        Proposed amendments, 2026-12-01, waiting for a maintainer''s sign-off: (1) The answer waits until the turn
+        Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02: (1) The answer waits until the turn
         has ended and is kept. The wait lasts at most the engine''s stop limit (`agent.soft_stop_budget_secs`, 10
         seconds unless set) after the stop was sent. A turn that has not ended by then answers 200 with status
         in_progress; the stop was sent, and the caller reads the turn again. (2) A turn that ended by itself while
@@ -1547,7 +1547,7 @@ paths:
       x-crew-coverage: done
       x-crew-stability: preview
       description: 'Read only: no route of this pair answers an approval. With no state, the pending ones are listed,
-        oldest first. Proposed amendments, 2026-12-01, waiting for a maintainer''s sign-off: (1) The list holds the
+        oldest first. Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02: (1) The list holds the
         tool approvals that turns in a conversation of this API raised themselves. An approval raised anywhere
         else on this Kiro Crew, a subagent''s included, is not in it; the owner reads those from GET
         /v1/crew/owner/approvals. (2) An approval is listed only while its turn is running or has a kept
@@ -1623,7 +1623,7 @@ paths:
       - None; new work.
       x-crew-coverage: done
       x-crew-stability: preview
-      description: 'Proposed amendments, 2026-12-01, waiting for a maintainer''s sign-off: (1) An approval that GET
+      description: 'Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02: (1) An approval that GET
         /v1/crew/approvals would not list is 404 not_found here: one that no turn in a conversation of this
         API raised itself, one whose turn is not kept, and one from before a gateway restart. Its record is
         not lost: GET /v1/crew/owner/approvals/{approval_id} still reads it. (2) expires_at and approval_url are
@@ -1889,8 +1889,8 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/member_goals.py:177 (api_member_goals_get)
       x-crew-coverage: done
-      description: 'A Bot outside the grant''s bots is 404. bot_id is the Bot''s id in GET /v1/crew/bots. Proposed
-        amendment, 2026-12-01, waiting for a maintainer''s sign-off: for an app credential, a goal''s text and a
+      description: 'A Bot outside the grant''s bots is 404. bot_id is the Bot''s id in GET /v1/crew/bots. Amendment,
+        2026-12-01, accepted by a maintainer on 2026-12-02: for an app credential, a goal''s text and a
         key result''s text, target, current and history values that hold something shaped like a credential are
         each replaced by a fixed mask. The owner is sent them with that part cut out.'
       x-crew-stability: preview
@@ -1970,7 +1970,7 @@ paths:
       - src/kiro_crew/dashboard/handlers/member_goals.py:648 (where reports are written; the read side is new work)
       x-crew-coverage: done
       description: 'Read only; bots:read includes the report body. A Bot outside the grant''s bots is 404. bot_id is
-        the Bot''s id in GET /v1/crew/bots. Proposed amendments, 2026-12-01, waiting for a maintainer''s sign-off:
+        the Bot''s id in GET /v1/crew/bots. Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02:
         (1) The list is oldest first. (2) A report whose saved page was deleted is not listed. (3) content is a
         string in the JSON body, for an html report too. (4) For an app credential, a title or a content that
         holds something shaped like a credential is replaced by a fixed mask. The owner is sent it with that
@@ -3202,9 +3202,9 @@ paths:
       - memory.read
       - memory.global
       description: 'Needs the entitlements memory.read and memory.global, the scope memory:read and the grant''s
-        memory_global=true. A third party can read only Global memory, so without memory.global the answer is 403
+        memory_global=true. Recall reads only Global memory, so without memory.global the answer is 403
         entitlement_required with entitlement memory.global in the error body; with both entitlements but memory_global
-        off on the grant, 403 insufficient_scope. A Bot''s private memory is never readable. This is a POST with
+        off on the grant, 403 insufficient_scope. Recall never reads a Bot''s private memory. This is a POST with
         the query in the body: the query is the user''s private content, and in a URL it would land in the access
         logs of everything between the app and the gateway.'
       requestBody:
