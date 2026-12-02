@@ -440,8 +440,8 @@ DEFAULT_DASHBOARD_TTL_SECS = 3600
 #: Clamping rather than falling back to the default is what keeps the reply
 #: honest: the caller renders the GRANTED value with :func:`format_ttl`, which can
 #: then never print ``0m``. Enforced HERE, in the shared parser, so it holds for
-#: every channel that mints a link rather than for whichever one last had it
-#: audited.
+#: every channel that resolves its TTL through :func:`parse_dashboard_ttl` rather
+#: than for whichever one last had it audited.
 MIN_DASHBOARD_TTL_SECS = 60
 
 #: ``"<N>h"`` / ``"<N>m"`` -> seconds, or None. Injected, see below.
