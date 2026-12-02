@@ -295,6 +295,70 @@ async def test_a_finished_answer_cut_in_a_wave_line_names_its_transcript(
 
 
 @pytest.mark.asyncio
+async def test_a_claimed_answer_whose_kill_was_not_confirmed_names_its_transcript(
+    done: _Done,
+) -> None:
+    """A run failed only on its unconfirmed process stop keeps its answer reachable in a wave."""
+    slot = _busy_tab(done)
+    claimed = make_info(
+        "w0",
+        batch_id="w10",
+        batch_total=2,
+        result="FINISHED ANSWER " * 60,
+        error="kill failed: the teardown had not decided its kill 60s after the record",
+    )
+    claimed.result_path = "/runs/w0/result.txt"
+    claimed._ending_claimed = True
+
+    await done.done(claimed)
+    await done.done(make_info("w1", batch_id="w10", batch_total=2))
+
+    ((text, _kind, _meta),) = slot.queued
+    w0_line = text.split("— `w0`", 1)[1].split("— `w1`", 1)[0]
+    assert w0_line.startswith(" failed"), w0_line
+    assert "→ /runs/w0/result.txt" in w0_line, w0_line
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "kill failed: the teardown had not decided its kill 60s after the record; not confirmed",
+        "kill failed: CancelledError: the teardown was cancelled before its kill decided",
+    ],
+    ids=["undecided at the grace", "teardown cancelled"],
+)
+def test_a_claimed_answer_whose_kill_was_not_confirmed_reaches_the_parent(error: str) -> None:
+    """The record reads failed; the completion still carries the whole answer, named complete."""
+    info = make_info("a1", result="THE WHOLE ANSWER", error=error)
+    info._ending_claimed = True
+
+    report = gw_mod._compose_subagent_completion(info, _flush_only=False)
+
+    assert info.outcome == "failed"
+    assert report.status == "failed"
+    assert report.detail.startswith(f"Error: {error}")
+    assert "only stopping its process was not confirmed" in report.detail
+    assert report.detail.endswith("Its answer:\nTHE WHOLE ANSWER")
+    assert "THE WHOLE ANSWER" in report.announce
+
+
+def test_an_unclaimed_failure_is_not_called_a_complete_answer() -> None:
+    """Control: a run that never claimed its ending gets no 'answer is complete' line."""
+    info = make_info(
+        "a1",
+        result="half an answer",
+        error="kill failed: the teardown had not decided its kill 60s after the record",
+    )
+    info.partial = True
+
+    report = gw_mod._compose_subagent_completion(info, _flush_only=False)
+
+    assert report.status == "failed"
+    assert "answer is complete" not in report.detail
+    assert "Partial output (the run did NOT finish" in report.detail
+
+
+@pytest.mark.asyncio
 async def test_a_digest_past_sixty_thousand_characters_is_cut(done: _Done) -> None:
     slot = _busy_tab(done)
     first = make_info("w0", batch_id="w4", batch_total=2)

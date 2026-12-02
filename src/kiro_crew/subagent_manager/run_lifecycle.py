@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from ..subagent import (
         _ON_DONE_TIMEOUT,
         _RESET_TIMEOUT,
+        _TEARDOWN_KILL_TIMEOUT,
         _TURN_LIMIT,
         MAX_ERROR_DETAIL_LEN,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
@@ -171,6 +172,7 @@ async def _teardown_run_session_impl(
             # a popped session with no pid the snapshot never saw is a kill
             # failure, one it saw names no process (see ``_force_reap``).
             reset_kwargs, popped = teardown_capture(self._manager._sessions, session_key)
+            reset_failed = False
             try:
                 await asyncio.wait_for(
                     self._manager._sessions.reset(session_key, **reset_kwargs),
@@ -178,38 +180,59 @@ async def _teardown_run_session_impl(
                 )
             except asyncio.TimeoutError:
                 logger.warning("Subagent %s: reset timed out, force-killing", info.id)
-                fallback_ran = True
-                targets, missing = kill_set(handles, popped, seen=seen)
-                kill_failed = join_failures(
-                    await self._manager._sigkill_sessions(session_key, targets, popped=popped),
-                    missing,
-                )
+                reset_failed = True
             except Exception:
                 logger.exception("Subagent %s: reset failed, force-killing", info.id)
-                fallback_ran = True
+                reset_failed = True
+
+            async def _decide_kill() -> tuple[str | None, bool]:
+                """The kill half: its reported failure or None, and whether the fallback ran."""
                 targets, missing = kill_set(handles, popped, seen=seen)
-                kill_failed = join_failures(
-                    await self._manager._sigkill_sessions(session_key, targets, popped=popped),
-                    missing,
-                )
-            else:
+                if reset_failed:
+                    return (
+                        join_failures(
+                            await self._manager._sigkill_sessions(
+                                session_key, targets, popped=popped
+                            ),
+                            missing,
+                        ),
+                        True,
+                    )
                 # A completed reset (True, or False for a key the reaper had
                 # already popped) is not proof the process is gone; each
                 # handle is asked, and a process still standing gets the
                 # fallback (see ``_force_reap``).
-                targets, missing = kill_set(handles, popped, seen=seen)
                 survivors = [handle for handle in targets if await process_survived_async(handle)]
+                failed: str | None = None
                 if survivors:
                     logger.warning(
                         "Subagent %s: process survived the reset, force-killing", info.id
                     )
-                    fallback_ran = True
-                    kill_failed = await self._manager._sigkill_sessions(
+                    failed = await self._manager._sigkill_sessions(
                         session_key, survivors, popped=popped
                     )
-                if missing:
-                    fallback_ran = True
-                    kill_failed = join_failures(kill_failed, missing)
+                return join_failures(failed, missing), bool(survivors or missing)
+
+            # Bounded on its own, so the report's grace covers the whole
+            # teardown. A kill that has not decided by then is a kill that was
+            # not confirmed: recorded below like any failed kill, which keeps
+            # the survivor in orphan reconciliation and hands it to the next
+            # start.
+            try:
+                kill_failed, fallback_ran = await asyncio.wait_for(
+                    _decide_kill(), timeout=_TEARDOWN_KILL_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Subagent %s: the kill had not decided %.0fs after the reset",
+                    info.id,
+                    _TEARDOWN_KILL_TIMEOUT,
+                )
+                fallback_ran = True
+                kill_failed = (
+                    f"the kill had not decided {_TEARDOWN_KILL_TIMEOUT:.0f}s after the reset; "
+                    "not confirmed"
+                )
             if kill_failed is not None:
                 # Record the LEAKED PROCESS, apart from the run's outcome, BEFORE
                 # the report publishes: the report waits on ``teardown_done``

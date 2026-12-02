@@ -379,20 +379,19 @@ class TerminalCoordinator(ManagerComponent):
         # it. So the payload is built only once the teardown is done: the event
         # is set in the caller's ``finally`` whatever the teardown did (return,
         # raise or cancellation), and the wait is bounded so the report can
-        # never wedge -- but the bound covers the teardown's RESET half only
-        # (``_RESET_TIMEOUT``); its kill half (the fallback's executor hops,
-        # sequential over every handle, queued behind whatever closes are
-        # wedged there) is not bounded, so the wait can run out with the kill
-        # UNDECIDED. Published clean then, the record said the run ended well,
-        # ``mark_delivered`` wrote the tombstone that excludes the folder from
-        # orphan reconciliation, and the teardown's later decision could not
-        # land on it (a ``delivered`` tombstone is never re-written) -- the
-        # survivor was recorded nowhere. So a wait that runs out publishes the
-        # record with the kill named undecided, through the one spelling of the
-        # suffix (``with_kill_failure``): the completion says so, ``outcome``
-        # reads ``failed``, no ``delivered`` tombstone is written, and the
-        # teardown's eventual decision joins the record it finds. ``None`` is a
-        # caller that decided the kill before spawning this (the reap).
+        # never wedge. The teardown's reset half is bounded by ``_RESET_TIMEOUT`` and its kill
+        # half by ``_TEARDOWN_KILL_TIMEOUT``, so an ordinary teardown decides in
+        # this grace; one held past both can still leave the kill UNDECIDED.
+        # Published clean then, ``mark_delivered`` would write the tombstone that
+        # excludes the folder from orphan reconciliation, and the teardown's later
+        # decision could not land on it (a ``delivered`` tombstone is never
+        # re-written). So a wait that runs out publishes the record with the kill
+        # named undecided, through the one spelling of the suffix
+        # (``with_kill_failure``): ``outcome`` reads ``failed``, no ``delivered``
+        # tombstone is written, and the teardown's eventual decision joins the
+        # record it finds. A run that claimed its completed ending keeps its
+        # answer in that completion (``_compose_subagent_completion``). ``None``
+        # is a caller that decided the kill before spawning this (the reap).
         if teardown_done is not None and not teardown_done.is_set():
             grace = _RESET_TIMEOUT + _TEARDOWN_REPORT_GRACE
             try:
