@@ -127,14 +127,16 @@ reading of a transcript.**""",
 when guide every round; the Plan can start incomplete. Each round: decompose
 into lines of work, combine the results, verify acceptance, re-split what is
 left. Keep the
-`action=goal` text (2000 characters at most) to five parts, Changed last:
+`action=goal` text under 1800 characters (the tool refuses more than 2000), so
+the next rewrite still fits, and limit it to five parts, Changed last:
 
 - Outcome: one line.
 - Done when: conditions you can check. Each item's acceptance comes from one.
 - Plan: the next 3-5 steps, each naming its item ids once they exist.
 - Parked: findings that no Done when condition needs, one short entry each with
   where it came from. They do not become items; only the owner moves one in.
-- Changed: a time and why, one line added on every rewrite.
+- Changed: a time and why for each of the two latest rewrites, newest last. A
+  rewrite adds its line and drops the oldest, so this part never grows.
 
 A goal of one item needs only Outcome, Done when and one Plan line, and that
 Plan line carries the item's `budget: <N>m`.
