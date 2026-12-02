@@ -6476,9 +6476,10 @@ sign-in is usable, or the engine already ran on the host, and the route is open
 to the switch (no `KIROCREW_KIRO_BIN`, no stored Kiro CLI pick, no first-switch
 or sharing-preview failure cooling down), reason `build_default`
 (`kas_route.build_default_selects_bundle`). kiro-cli's sign-in is never copied:
-a host signed in only to kiro-cli keeps the relay, and the dashboard asks the
-owner to sign in once (`crew_sign_in_moves_to_bundle`, `GET /api/kas-bundle`
-`sign_in_moves_to_engine`, the chat's `KiroSignInPrompt`). A saved
+a host signed in only to kiro-cli keeps the relay, and Settings offers the
+owner that sign-in (`crew_sign_in_moves_to_bundle`, `GET /api/kas-bundle`
+`sign_in_moves_to_engine`, read by the Kiro account tab and the KAS row; the
+chat's `KiroSignInPrompt` does not show for it). A saved
 `agent.kas_bundle` of either value turns the rule off. Two kinds of host,
 told apart by the marker `kas/engine-ran` (written by the gateway after the first
 engine start that succeeded, `remember_engine_ran`, inside the sign-in store's

@@ -1138,7 +1138,9 @@ engine instead ([aws-control.md](aws-control.md)).
   finds the next spawn on the bundle route and no usable Crew sign-in, never in KAS
   machine mode, whose engine reads the host's token file; false when any of that
   cannot be worked out. A relay that kiro-cli's own login starts never
-  gets the prompt. It leaves as soon as the shared status reads authenticated.
+  gets the prompt, also when a sign-in would move new chats to the built-in
+  engine (`sign_in_moves_to_engine`): Settings offers that sign-in.
+  It leaves as soon as the shared status reads authenticated.
 - **First run offers the full-screen sign-in, with a Skip.** On a page load whose
   first resolved `GET /api/kiro-prerequisite` (one the LTS paths do not answer with
   their own screen) reported `initial_setup_complete: false`, `KiroPrerequisiteGate`
