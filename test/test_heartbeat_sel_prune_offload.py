@@ -51,7 +51,7 @@ def _service(
     memory.rebuild_index.return_value = 0
     svc = HeartbeatService(memory=memory, on_task=None, consolidator=consolidator)
     svc._processing = True
-    svc._tick = 0  # 0 % _PRUNE_TICKS == 0 -> prune branch runs
+    svc._tick = hb_mod._PRUNE_OFFSET  # the tick the prune branch runs on
 
     monkeypatch.setattr(hb_mod.KiroCrewConfig, "load", classmethod(lambda cls: MagicMock()))
     ran_on: list[str] = []
