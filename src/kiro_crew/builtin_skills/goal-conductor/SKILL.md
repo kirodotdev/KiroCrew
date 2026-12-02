@@ -187,8 +187,9 @@ bind an existing session to a new item (Patrol step 4), read
 `<this skill's dir>/references/manual-dispatch.md` and follow its four steps in order.
 
 **Seed details.** Before you write a seed that carries a file the person gave
-you, opens a pull request, goes to an agent other than `kirocrew-worker`, or
-covers a large multi-phase item, read `references/dispatch.md`.
+you, is for work the person asked to be done with a skill they named, opens a
+pull request, goes to an agent other than `kirocrew-worker`, or covers a large
+multi-phase item, read `references/dispatch.md`.
 
 **Trigger skills (optional).** Before you pass `skills` to `work_dispatch`, read
 `references/dispatch.md`.

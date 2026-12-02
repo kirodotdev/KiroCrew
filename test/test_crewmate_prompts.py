@@ -822,3 +822,18 @@ def test_the_goal_conductor_skill_gives_the_named_skill_rule_the_prompt_gives() 
     for argument in ("agent", "backend"):
         assert argument in arguments, argument
     assert f"@kirocrew-dashboard/{_SKILL_LOOKUP}" in agent._CONDUCTOR_DASHBOARD_GRANTS
+
+
+def test_the_goal_conductor_core_sends_a_named_skill_seed_to_the_rule() -> None:
+    """The root conductor has no prompt line for the rule, and it opens the
+    dispatch reference only on the cases the core's Seed details paragraph
+    lists, so that paragraph lists a seed for work with a skill the person named."""
+    core = (SRC / "builtin_skills" / "goal-conductor" / "SKILL.md").read_text(encoding="utf-8")
+    paragraphs = [
+        " ".join(paragraph.split()).lower()
+        for paragraph in re.split(r"\n[ \t]*\n", core)
+        if paragraph.startswith("**Seed details.**")
+    ]
+    assert len(paragraphs) == 1, paragraphs
+    assert "references/dispatch.md" in paragraphs[0]
+    assert re.search(r"a skill (they|the person) named", paragraphs[0]), paragraphs[0]
