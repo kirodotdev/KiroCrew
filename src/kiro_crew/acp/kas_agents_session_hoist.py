@@ -146,6 +146,10 @@ def hoist_servers_for_session(
       ``disabled: false`` or ``disabledTools: []`` aside), a ``versionNegotiation``
       KAS does not know, or a ``${NAME}`` reference in its ``env`` -- KAS expands
       one only in the block and passes a session-level element's env verbatim;
+    * every user server of an agent whose block declares one that sets
+      ``waitForReady`` -- KAS queues the block behind this array when the session
+      starts in the start agent, so each moved server would connect ahead of the
+      one every prompt waits for;
     * an inactive agent's block -- it must not widen the active session's tool
       surface or carry another identity's key. The session-level array reaches
       every agent of the batch, so each other agent's ``excludedTools`` gets
@@ -234,6 +238,16 @@ def hoist_servers_for_session(
     stub_ms = stamp["timeout"] if isinstance(stamp, dict) else KIRO_CLI_MCP_TIMEOUT_MS
     file_servers = stamp.get("fileServers") if user_servers and isinstance(stamp, dict) else None
     apps = app_launches or {}
+    own = next((a.get("mcpServers") for a in custom_agents if a.get("id") == agent_id), None)
+    if isinstance(own, dict) and any(
+        isinstance(entry, dict) and entry.get("waitForReady") is True for entry in own.values()
+    ):
+        # ``waitForReady`` makes KAS hold each prompt until that server has connected,
+        # for at most its ``timeout``, and the key keeps its entry in the block.
+        # shortcut: no user server moves for this agent, so each classic one is
+        # started twice; lift it once the waited server can travel in the array
+        # itself, with its ``waitForReady`` in ``_meta.kiro``.
+        file_servers = None
     taken = {
         str(entry.get("name"))
         for entry in session_servers

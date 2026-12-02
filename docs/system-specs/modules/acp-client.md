@@ -3363,7 +3363,16 @@ or any glob), when its entry has a key outside
 no-op `disabled: false` or `disabledTools: []` aside) or a `versionNegotiation`
 KAS does not know, or when an `env` value holds `${` (KAS expands a reference only
 in the block and passes a session-level element's env verbatim, measured on the
-0.66.33 bundle). The session-level array reaches every agent of the batch, so
+0.66.33 bundle). No user server moves for an agent whose block keeps one of its
+own that sets `waitForReady` (`kas_agents_session_hoist.hoist_servers_for_session`).
+That key keeps its entry in the block, KAS queues the block behind the
+session-level array when the session starts in the start agent
+(`kas_start_agent`), and each prompt waits for that server only for its own
+`timeout`. Every moved server would connect ahead of it, and with enough of them
+KAS refuses the first prompt with `Required MCP server <name> did not become
+ready in time`. Such an agent's servers start in the block's map order, the
+waited one where its author put it, and each classic one is started twice. The
+session-level array reaches every agent of the batch, so
 each other entry gets `@<server>` in its `excludedTools` for every user server
 moved, as it never saw the server in the active agent's block. A sub-agent the
 engine runs from its own roster is no entry of the batch and reaches the array
