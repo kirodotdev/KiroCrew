@@ -9985,9 +9985,25 @@ the same list. A record already adopted at the current pin no longer registers t
 wheel copy (`builtin_released`); it updates from the repository like any installed app,
 so an update that adds these entries holds them back until the owner approves them on
 the app's page (§ 13).
+The campaign worker's slot is declared the same way. The wheel copy creates it with
+`get_or_create_slot` off the dashboard state, walks the slot registry, drives its
+AutoNudge loop through the service object and auto-approves it by setting `slot._trust`
+and the session's cached approval policy itself, all private reaches (§ 40). Each has a
+public spelling behind a manifest permission, so the copy declares both:
+`permissions.chatSlots` (`ctx.chat_slots`, § 41: the slot, its title, model and loop,
+and, once its pin row carries `legacySlotKeyPrefixes`, the `research-<cid>` slots it
+already holds), which is no grant family and adds no reach, and
+`permissions.workerAutoApprove` (`ctx.auto_approve`, § 36: a SEL-audited scoped grant
+on the app's own slot, at most 24 hours, revoked with the app), whose one `ownSlots`
+entry the built-in approves at every start like the host paths above. The grant is narrower than the flag the copy sets: it is re-checked on every
+approval and ends on a disable. Neither changes what the wheel copy itself does, since
+its routes hook takes no context. An adopted manifest that declares either while the
+wheel copy does not is `permission_widening` (E9), which is why the copy declares them
+before the app repository does.
 `test/test_auto_research_host_paths.py` pins the entries, the routes they reach and the
-neighbours they do not, the approved and frozen sets, E9 against the repository's list,
-and `ctx.turns` on the backend's context.
+neighbours they do not, the approved and frozen sets, E9 against the repository's list
+and against a copy that lacks either worker declaration, and `ctx.turns`,
+`ctx.chat_slots` and `ctx.auto_approve` on the backend's context.
 
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as
@@ -10737,6 +10753,9 @@ each watchdog cycle, the same re-mint at the ceiling and the same revocation pat
 no backend module imports `kiro_crew.safety_override`, and that the built-in registered
 as at startup passes the seam's own gate with nothing stubbed. Its SEL source is
 `app:issue-radar` and the scope key `app:issue-radar:grant:crew-<id>:autoapprove`.
+Research Lab's wheel copy declares it too, for its repository's campaign worker (§ 33,
+"Permission parity of the wheel copies"); the copy itself keeps setting the slot's
+trust flag until it is deleted.
 
 **Seam level.** `APP_SDK_LEVEL` is unchanged; an app feature-detects the seam with
 `getattr(ctx, "auto_approve", None)`, which is `None` on an older host and for an app
