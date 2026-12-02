@@ -938,7 +938,10 @@ is stdio.
   both in the emitted agent spec (`agent_materialization/mcp_sources.py`) and
   in the probe's spawn. Any other name stays literal, so no other variable's
   value is written into a spec or put on argv; the source `mcp.json` keeps its
-  `${HOME}` text.
+  `${HOME}` text. A set name left literal here (`${SystemRoot}`, `${PATH}`) is
+  logged as set but not filled by this expansion (in `env`, the reader that
+  launches the server may still resolve it); only a name the filtered view also
+  lacks is logged as credential-filtered.
 - At session start, a stdio server whose `env` references a variable that is not
   set is named: `acp.mcp_ref_guard.warn_unset_env_placeholders` logs one warning
   listing each such server and variable, and the session's MCP problem summary
