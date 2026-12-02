@@ -3799,7 +3799,10 @@ spec the same way kiro-cli v2 does where the wire allows it:
   over its form's limit (20,480 characters in the object form, 4,096 in a hook
   document) does not run; a new session gets one `notice` row naming the hook,
   its length, that limit and the script-file fix
-  (`test_kas_spec_hook_command_length.py`).
+  (`test_kas_spec_hook_command_length.py`). On Windows an object-form command
+  longer than cmd.exe runs (`spec_hooks._windows_command_limit`) stays in the
+  conversion, so every reader of it sees it as before, but never starts: it gets
+  a load warning and the same row, which names the limit cmd.exe's line leaves.
 
 For a derived worker, the projected payload carries both its checked specification
 snapshot and its runtime session key through create and load. Activation checks

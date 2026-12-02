@@ -65,11 +65,13 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-exported
@@ -153,6 +155,29 @@ _MAX_SPEC_HOOKS = 64
 #: hook the same spec runs on kiro-cli. A hook document is still held to its own
 #: validator's payload cap before it reaches this.
 _MAX_COMMAND_LEN = MAX_SCANNABLE_COMMAND_CHARS
+
+#: cmd.exe's limit on the line it runs, in UTF-16 units.
+_WINDOWS_CMD_LINE_MAX = 8191
+
+
+def _utf16_units(text: str) -> int:
+    """*text*'s length as Windows counts a command line."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _windows_command_limit() -> int | None:
+    """The longest hook command cmd.exe runs, in UTF-16 units; ``None`` off Windows.
+
+    A hook runs there as ``<ComSpec> /c "<command>"``, ComSpec found as
+    :mod:`subprocess` finds it, and cmd.exe refuses a longer line unrun.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return None
+    comspec = os.environ.get("ComSpec") or os.path.join(
+        os.environ.get("SystemRoot", ""), "System32", "cmd.exe"
+    )
+    return _WINDOWS_CMD_LINE_MAX - _utf16_units(f'{comspec} /c ""')
+
 
 #: Bound on the conversion cache. A spec edit adds an entry, so the cache is
 #: cleared rather than grown once it reaches this.
@@ -505,18 +530,22 @@ def _reject(agent_id: str, event: object, value: object, reason: str) -> None:
 
 
 class OverlongHookCommand(NamedTuple):
-    """A spec hook left out because its command is over its form's limit.
+    """A spec hook that does not run because its command is over a length limit.
 
     ``event`` is the event or trigger as the spec spells it, ``matcher`` its
     matcher ("" when none), ``length`` the command's length in characters and
     ``limit`` the bound it passed: :data:`_MAX_COMMAND_LEN` for the object form,
-    the document validator's payload cap for a hook document.
+    the document validator's payload cap for a hook document. ``windows`` marks
+    an object-form hook kept on Windows that is longer than cmd.exe runs
+    (:func:`_windows_command_limit`, both counted in UTF-16 units): it stays in
+    the conversion, so what reads that sees it as before, but it never starts.
     """
 
     event: str
     matcher: str
     length: int
     limit: int
+    windows: bool = False
 
 
 def _overlong_reason(matcher: object, length: int, limit: int) -> str:
@@ -530,7 +559,7 @@ def _overlong_reason(matcher: object, length: int, limit: int) -> str:
 
 
 def _overlong_commands(spec: dict[str, Any]) -> list[OverlongHookCommand]:
-    """The spec's hooks that are left out only because their command is too long.
+    """The spec's hooks that do not run only because their command is too long.
 
     Reads either shape (see the module docstring). An entry with an unknown event
     or trigger is left out, since it is dropped for that reason first.
@@ -545,6 +574,7 @@ def _overlong_commands(spec: dict[str, Any]) -> list[OverlongHookCommand]:
 
     value = spec.get("hooks")
     found: list[OverlongHookCommand] = []
+    windows_limit = _windows_command_limit()
     if isinstance(value, dict):
         for key, entries in value.items():
             event = _OBJECT_EVENT_TO_HOOK_EVENT.get(key) if isinstance(key, str) else None
@@ -554,14 +584,22 @@ def _overlong_commands(spec: dict[str, Any]) -> list[OverlongHookCommand]:
                 if not isinstance(entry, dict):
                     continue
                 command = entry.get("command")
-                if isinstance(command, str) and len(command) > _MAX_COMMAND_LEN:
-                    matcher = entry.get("matcher") if event in _TOOL_EVENTS else None
+                if not isinstance(command, str):
+                    continue
+                matcher = entry.get("matcher") if event in _TOOL_EVENTS else None
+                shown = matcher if isinstance(matcher, str) else ""
+                if len(command) > _MAX_COMMAND_LEN:
+                    found.append(OverlongHookCommand(key, shown, len(command), _MAX_COMMAND_LEN))
+                elif (
+                    windows_limit is not None
+                    and command.strip()
+                    and (matcher is None or _matcher_ok(matcher))
+                    and _utf16_units(command) > windows_limit
+                ):
+                    # Only a hook :func:`_hook` keeps, so one it drops keeps its own reason.
                     found.append(
                         OverlongHookCommand(
-                            key,
-                            matcher if isinstance(matcher, str) else "",
-                            len(command),
-                            _MAX_COMMAND_LEN,
+                            key, shown, _utf16_units(command), windows_limit, windows=True
                         )
                     )
     elif isinstance(value, list):
@@ -702,6 +740,20 @@ def _from_object_form(agent_id: str, hooks: dict, past_cap: list[str]) -> list[S
             )
             if hook is None:
                 continue
+            windows_limit = _windows_command_limit()
+            if windows_limit is not None and _utf16_units(hook.command) > windows_limit:
+                # Kept, not dropped: what reads this conversion sees it as before.
+                logger.warning(
+                    "agent %r: spec hook on %s does not run on Windows: command is %s "
+                    "characters, over the %s that cmd.exe's %s-character line leaves "
+                    "for a hook; put the logic in a script file and call that script "
+                    "from the hook",
+                    agent_id,
+                    _diagnostic(key),
+                    f"{_utf16_units(hook.command):,}",
+                    f"{windows_limit:,}",
+                    f"{_WINDOWS_CMD_LINE_MAX:,}",
+                )
             cache_ttl = entry.get("cache_ttl_seconds")
             if (
                 isinstance(cache_ttl, (int, float))
