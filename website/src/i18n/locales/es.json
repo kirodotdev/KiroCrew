@@ -14325,6 +14325,7 @@
       "folder_order_unread_first_note": "Las carpetas no se pueden arrastrar a otra posición mientras esto esté activo; desactívalo para reordenarlas",
       "unfiled_sessions_above_folders": "Sesiones sin clasificar encima de las carpetas",
       "sort_sessions_by": "Ordenar sesiones por",
+      "sort_search_ranked_caption": "Mientras buscas, las coincidencias se muestran de mejor a peor. El orden que elegiste se aplica de nuevo cuando borras la búsqueda.",
       "sort_newest": "Más recientes",
       "sort_oldest": "Más antiguas",
       "source_links_expand_failed": "No se pudo cargar el resto. Haz clic para reintentar.",

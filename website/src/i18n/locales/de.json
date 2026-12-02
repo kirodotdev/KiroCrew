@@ -13967,6 +13967,7 @@
       "folder_order_unread_first_note": "Ordner lassen sich nicht an eine andere Stelle ziehen, solange dies an ist; zum Umsortieren ausschalten",
       "unfiled_sessions_above_folders": "Nicht zugeordnete Sitzungen über den Ordnern",
       "sort_sessions_by": "Sitzungen sortieren nach",
+      "sort_search_ranked_caption": "Während du suchst, stehen die besten Treffer oben. Die gewählte Sortierung gilt wieder, sobald du die Suche leerst.",
       "sort_newest": "Neueste",
       "sort_oldest": "Älteste",
       "source_links_expand_failed": "Der Rest konnte nicht geladen werden. Zum Wiederholen klicken.",

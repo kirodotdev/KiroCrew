@@ -14325,6 +14325,7 @@
       "folder_order_unread_first_note": "Les dossiers ne peuvent pas être glissés à une autre place tant que ceci est activé ; désactive-le pour les réordonner",
       "unfiled_sessions_above_folders": "Sessions non classées au-dessus des dossiers",
       "sort_sessions_by": "Trier les sessions par",
+      "sort_search_ranked_caption": "Pendant ta recherche, les résultats sont classés du plus pertinent au moins pertinent. Le tri que tu as choisi s’applique de nouveau quand tu effaces la recherche.",
       "sort_newest": "Plus récentes",
       "sort_oldest": "Plus anciennes",
       "source_links_expand_failed": "Impossible de charger le reste. Cliquez pour réessayer.",
