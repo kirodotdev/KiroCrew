@@ -33,10 +33,13 @@ vi.mock('../pages/LogsPage', () => ({ default: () => null }))
 vi.mock('../pages/KiroCrewAgentsPage', () => ({ default: () => null }))
 vi.mock('../pages/NotificationsPage', () => ({ default: () => null }))
 vi.mock('../pages/SchedulePage', () => ({ default: () => null }))
-vi.mock('../components/CliPanel', () => ({
+vi.mock('../components/LazyCliPanel', () => ({
   default: () => <div data-testid="cli-panel" />,
+}))
+vi.mock('../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn(), mutateAsync: vi.fn() }),
+  preloadTerminalOnIntent: () => {},
 }))
 vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: vi.fn(() => ({ agents: [{ name: 'kirocrew' }], defaultAgent: 'kirocrew' })) }))
@@ -119,6 +122,16 @@ afterEach(() => {
 // the settle assertions allow for it.
 const SETTLE_TIMEOUT_MS = 6_000
 
+/** Step the faked timeout clock a second at a time until `done` holds. The
+ *  bound is fake time, well past the grace plus the probe deadline, so a
+ *  regression fails here by name instead of on the test budget. */
+async function advanceUntil(done: () => boolean, maxFakeMs = 30_000) {
+  for (let elapsed = 0; !done(); elapsed += 1_000) {
+    if (elapsed >= maxFakeMs) throw new Error(`condition not met after ${maxFakeMs} ms of fake time`)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+  }
+}
+
 describe('App — restored dock terminal tabs are reconciled with the backend', () => {
   it('drops the restored tab both looks omit and keeps the live one', async () => {
     let probes = 0
@@ -170,14 +183,24 @@ describe('App — restored dock terminal tabs are reconciled with the backend', 
       }),
     )
 
-    const s = await bootApp()
+    // The opening grace (2 s) and the probe deadline (10 s) are real timers in
+    // the product. Faking only the timeout clock lets the test step past both
+    // instead of sitting them out, and shouldAdvanceTime keeps the boot's own
+    // timers moving at wall-clock pace.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    try {
+      const s = await bootApp()
 
-    // Opening grace (2 s) + probe deadline (10 s), then the catch settles with null.
-    await waitFor(() => expect(s.isTerminalHydratePending()).toBe(false), { timeout: 14_000 })
-    expect(probes).toBe(2)
-    expect(s.hasTab('live')).toBe(true)
-    expect(s.hasTab('gone')).toBe(true)
-  }, 20_000)
+      await waitFor(() => expect(probes).toBeGreaterThanOrEqual(1))
+      await advanceUntil(() => probes === 2)
+      await advanceUntil(() => !s.isTerminalHydratePending())
+      expect(probes).toBe(2)
+      expect(s.hasTab('live')).toBe(true)
+      expect(s.hasTab('gone')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('settles by keeping every restored tab when the probe request fails', async () => {
     server.use(http.get('/api/terminal/sessions', () => HttpResponse.error()))

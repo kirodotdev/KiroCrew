@@ -19,8 +19,10 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
+from kiro_crew.auth.login.endpoints import AMZN_START_URL
 from kiro_crew.auth.refresh import HTTP_TIMEOUT, IdentitySignedOut, ensure_fresh
 from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.whoami import recorded_start_url
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,26 @@ def kas_profile_arn(token: KasToken) -> str | None:
     if token.identity == "builder_id":
         return BUILDER_ID_PROFILE_ARN
     return token.profile_arn
+
+
+def kas_provider(token: KasToken) -> str:
+    """The sign-in class the engine is given for *token*.
+
+    An IAM Identity Center sign-in on Amazon's own start URL is sent as
+    ``Internal``, as kiro-cli sends it: the engine reads an organization's
+    settings for ``Enterprise`` and makes no such read for ``Internal``. Only the
+    start URL in the exact form the sign-in stores matches; kiro-cli takes any
+    value that begins with it. Applied when the reply is built, like
+    :func:`kas_profile_arn`, so the vault keeps ``Enterprise`` and nobody signs in
+    again. Every other sign-in sends what it stored.
+    """
+    if (
+        token.identity == "identity_center"
+        and token.provider == "Enterprise"
+        and recorded_start_url(token) == AMZN_START_URL
+    ):
+        return "Internal"
+    return token.provider
 
 
 class NotAuthenticated(Exception):
@@ -151,7 +173,7 @@ class KasAuthProvider:
         token = self._store.resolve()
         if token is None:
             return None
-        return {"authMethod": token.auth_method, "provider": token.provider}
+        return {"authMethod": token.auth_method, "provider": kas_provider(token)}
 
     async def resolve_request_credential(self) -> dict:
         """Atomic snapshot for KAS's BFF header middleware (addKiroAuthHeaders)."""
@@ -159,7 +181,7 @@ class KasAuthProvider:
         return {
             "accessToken": token.access_token,
             "profileArn": kas_profile_arn(token),
-            "provider": token.provider,
+            "provider": kas_provider(token),
         }
 
     # ---- acp-callback ----------------------------------------------------------
@@ -179,8 +201,9 @@ class KasAuthProvider:
         profile_arn = kas_profile_arn(token)
         if profile_arn:
             resp["profileArn"] = profile_arn
-        if token.provider:
-            resp["provider"] = token.provider
+        provider = kas_provider(token)
+        if provider:
+            resp["provider"] = provider
         if token.auth_method:
             resp["authMethod"] = token.auth_method
         return resp

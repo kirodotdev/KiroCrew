@@ -327,7 +327,8 @@ async def test_the_notices_steer_acknowledgement_is_not_in_the_steps_result(tmp_
     provider = _AcknowledgingProvider()
     task = Task(index=1, title="T", description="d")
     ctx = _ctx(ToolHookResult(action=TOOL_ALLOW))
-    assert await _run_step(provider, ctx, tmp_path=tmp_path, task=task) is True
+    # The refused push fails the step; its result still records the answer.
+    assert await _run_step(provider, ctx, tmp_path=tmp_path, task=task) is False
     assert provider.calls == ["steer", "reject"], provider.calls
     assert task.result == "Checking. I could not push the branch."
 
@@ -382,11 +383,13 @@ class _Site:
 
 #: ``task_planner`` denies inline: audit, steer, reject at each site.
 _PLANNER_SITES = (
+    # The agent spec's own PreToolUse hooks, asked first.
+    _Site('"spec_hook_deny"', "host"),
     _Site('error="hook_deny"', "host"),
     _Site('error="no_hook_store"', "host"),
-    # A request only a person may answer (``person_holds``): decomposition has nobody
+    # A Kiro Agent plan handoff (``person_ask.plan_handoff``): decomposition has nobody
     # to ask.
-    _Site("error=hold_code(event)", "host"),
+    _Site("error=_person_hold", "host"),
 )
 
 _REJECT = re.compile(r"^\s*await \w+\.reject_tool\(")

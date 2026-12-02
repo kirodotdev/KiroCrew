@@ -171,17 +171,20 @@ def _session_key_of(session_id: str) -> str:
 #: KAS's chat-pool workflow tools. A custom agent's ``tools`` allowlist filters
 #: KAS's native tools too, so an agent that spells its list out (Crew's do) must
 #: name these or the setting turns the surface on with nothing in it.
-#: ``send_message`` is left out: Crew's own ``@kirocrew-core/send_message``
-#: means a dashboard notification, and one name for two acts would mislead the
-#: model more than parent-to-step messaging would help it. ``validate_workflow``
-#: stays for KAS builds that still ship it (newer ones removed it); a listed
-#: name KAS lacks enables nothing.
+#: ``send_message`` is KAS's own tool, with which the chat reaches a session of
+#: its own run, such as a step waiting on its question. Crew's own
+#: ``@kirocrew-core/send_message`` notifies the person. The model tells them
+#: apart by name: KAS names an MCP tool ``mcp_<server>_<tool>`` (lowercased,
+#: dashes as underscores), so it sees Crew's as ``mcp_kirocrew_core_send_message``
+#: and KAS's as ``send_message``. ``validate_workflow`` stays for KAS builds that
+#: still ship it (newer ones removed it); a listed name KAS lacks enables nothing.
 WORKFLOW_CHAT_TOOLS = (
     "run_workflow",
     "inspect_workflow",
     "update_workflow",
     "save_workflow_definition",
     "validate_workflow",
+    "send_message",
 )
 
 

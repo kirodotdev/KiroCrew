@@ -3,7 +3,7 @@
 ``api_chat_mode`` sweeps every pending background approval
 (``state._approval_futures``) and every channel card (``agent._approval_future``)
 when the grant is not scoped to one slot. A KAS plan handoff waits on the person
-in every mode (``person_holds``), so the sweep must leave it pending while it
+in every mode (``person_ask``), so the sweep must leave it pending while it
 still settles an ordinary request parked beside it. Each test parks one of each,
 makes the grant through the real route, and checks both. The ordinary request
 proves the sweep ran.

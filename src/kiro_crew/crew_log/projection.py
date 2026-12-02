@@ -315,6 +315,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.crew_log.projection_readers import (  # noqa: F401
         _NEWEST_UNITS,
         _NEWEST_UNITS_LIMIT,
+        _NEWEST_UNITS_MAX_UNITS,
         _WORKERS_PART_FOLDS,
         _WORKERS_READ_LOCKS,
         _WORKERS_REVISIONS,
@@ -402,6 +403,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _session_memo_guard,
         _session_memos,
         _SessionMemo,
+        fold_session_from_memo,
         fold_session_warm,
         forget_session_folds,
         read_projection,
@@ -529,9 +531,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MARK_RACY_NS,
         _CachedMark,
         _forget_unit_marks,
+        _held_mark,
         _Mark,
         _mark_cache,
         _mark_cache_guard,
+        _newest_unit_mark,
         _older_unit_mark,
         _read_and_cache_mark,
         _reparse_tag,
@@ -856,6 +860,7 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         KIND_SESSION,
         MAX_ENTRY_BYTES,
         Entry,
+        GuestAwareTypes,
     )
     from kiro_crew.crew_log.session_tree import (  # noqa: F401
         OpenedRecord,
@@ -919,5 +924,4 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         coerce_ask,
         coerce_discussion,
         coerce_retired_bindings,
-        waits_on_person,
     )

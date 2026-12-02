@@ -315,12 +315,14 @@ async def close_revoked_sockets(app: web.Application, logins: frozenset[str]) ->
         return 0
     from aiohttp import WSCloseCode
 
+    from kiro_crew.dashboard.ws_close_log import close_from_server
+
     closed = 0
     state = app.get("state")
     for ws in list(getattr(state, "_ws_clients", None) or ()):
         try:
             if not ws.closed and _revoked_socket(ws, logins):
-                await ws.close(code=WSCloseCode.POLICY_VIOLATION, message=b"access revoked")
+                await close_from_server(ws, WSCloseCode.POLICY_VIOLATION, b"access revoked")
                 closed += 1
         except Exception:  # noqa: BLE001 -- one socket never blocks the rest
             logger.debug("closing a revoked person's socket failed", exc_info=True)

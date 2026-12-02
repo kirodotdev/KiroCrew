@@ -118,5 +118,6 @@ describe('SnipOverlay', () => {
     fireEvent.mouseMove(surface, { clientX: 30, clientY: 25 })
     fireEvent.mouseMove(surface, { clientX: 60, clientY: 40 })
     expect(toDataURL).toHaveBeenCalledTimes(1)
+    fireEvent.mouseUp(surface, { clientX: 60, clientY: 40 })
   })
 })

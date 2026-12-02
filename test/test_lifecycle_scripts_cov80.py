@@ -178,8 +178,9 @@ async def test_timeout_kills_the_process_tree(admit, monkeypatch, tmp_path) -> N
     # trap can run), then the shared helper escalates the whole tree to
     # SIGKILL when the child ignored the TERM.
     assert killed == [(proc.pid, platform_compat.SIGTERM), (proc.pid, platform_compat.SIGKILL)]
-    # The pid-scoped kill is the helper's second barrel after the tree signal.
-    assert proc.killed is True
+    # The tree SIGKILL worked, so no pid-scoped kill follows it: that kill
+    # polls first and could reap the child before asyncio's watcher.
+    assert proc.killed is False
     # The critical pin: every post-kill wait drains pipes via communicate();
     # a bare wait() on a killed child blocked writing into a full pipe would
     # hang the caller forever. Calls: the site's own wait, the TERM

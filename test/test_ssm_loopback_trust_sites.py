@@ -113,6 +113,7 @@ PREDICATE_SITES = {
     # Local authorization's four routes: token auth admits an SSM request and sets
     # its mark before the method-scoped bypass these routes pass through.
     "dashboard/routes/local_authorization.py": 1,
+    "dashboard/crew_api_auth.py": 2,
     "dashboard/messaging_api/discord_settings.py": 2,
     "dashboard/messaging_api/feishu_settings.py": 3,
     "dashboard/messaging_api/imessage_settings.py": 2,
@@ -137,6 +138,9 @@ RAW_LOOPBACK_SITES = {
     # Each of these also requires the internal secret, X-Local-Secret or
     # ``internal_auth``, none of which an SSM guest holds.
     "apps/builtins/dev_fleet/agent_pod_api.py": 1,
+    # ``ctx.is_local_internal_caller``: ``internal_auth`` decides, an SSM-admitted
+    # request is refused, and loopback only narrows a verified caller further.
+    "apps/local_caller_sdk.py": 1,
     "dashboard/handlers/core.py": 2,
     "dashboard/handlers/core_local_token.py": 1,
     "dashboard/handlers/external_terminal.py": 1,
@@ -194,6 +198,7 @@ def test_the_raw_sites_that_grant_something_read_the_marker_or_a_secret() -> Non
     """The secret-or-marker claim above is checked, not just stated."""
     needs_secret_or_marker = {
         "apps/builtins/dev_fleet/agent_pod_api.py",
+        "apps/local_caller_sdk.py",
         "dashboard/handlers/core.py",
         "dashboard/handlers/core_local_token.py",
         "dashboard/handlers/external_terminal.py",

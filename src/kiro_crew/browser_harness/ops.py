@@ -88,6 +88,8 @@ OPS: tuple[str, ...] = (
     "cdp",
     "http_get",
     "iframe_target",
+    "set_appearance",
+    "resize",
     # Served by the gateway route itself (``dashboard/handlers/browser_ask.py``):
     # it needs the live card, which this module never sees. ``run_op`` refuses it.
     "ask",
@@ -179,6 +181,14 @@ async def _no_sleep(_seconds: float) -> None:  # pragma: no cover - replaced by 
     return None
 
 
+async def _no_host_check(_url: str) -> None:
+    return None
+
+
+async def _never_inward(_url: str) -> bool:
+    return False
+
+
 #: Ops that accept ``target`` -- the element described in words -- in place of a
 #: ``ref``. Only the optional ``browser.step`` decision hook (``browser_harness.decide``)
 #: can resolve one; without it such a call is refused with ``needs_ref``.
@@ -221,9 +231,19 @@ class OpContext:
     in_control: Callable[[], Any] = lambda: False
     agent_targets: Callable[[], list[str]] = list
     #: The navigate gate, applied to the URL a navigation COMMITTED on (after every
-    #: redirect), not only to the one the agent asked for. The route wires the same
-    #: predicate the shim applies before the op (``browser_harness.url_gate``).
+    #: redirect), not only to the one the agent asked for. The route wires the
+    #: predicate the shim applies before the op (``browser_harness.url_gate``), plus
+    #: the origins only the gateway knows it serves under.
     url_allowed: Callable[[str], bool] = lambda _url: True
+    #: The gate's second pass on a host NAME it admitted (``host_vet.check_url``): a
+    #: ``HostCheck`` whose ``inward`` refuses the URL, or ``None`` (nothing to judge).
+    check_host: Callable[[str], Awaitable[Any]] = _no_host_check
+    #: Whether the bound tab's document at a landing came from a non-public address
+    #: (``host_vet.landing_inward``); never, by default.
+    landing_inward: Callable[[str], Awaitable[bool]] = _never_inward
+    #: The app's approved ``browserSites`` when the session is an app's own, so an
+    #: app browser recipe judges them again inside its click call; empty otherwise.
+    sites: tuple[str, ...] = ()
     screenshot_dir: Path = field(default_factory=lambda: Path(os.getcwd()))
     sleep: _SleepFn = _no_sleep
     now: Callable[[], float] = time.monotonic
@@ -268,6 +288,10 @@ class OpContext:
     #: ``upload`` asks it for every file a folder or glob expands to: the tool gate
     #: judged only the entries as written.
     read_allowed: Callable[[str], bool] = lambda _path: True
+    #: Sends one Emulation override ``(target_id, method, params)`` on the relay's own
+    #: session of an agent tab (``CdpRelay.emulate``), for ``set_appearance`` and
+    #: ``resize``. ``None`` refuses them (``not_available``).
+    emulate: Callable[[str, str, dict[str, Any]], Awaitable[Any]] | None = None
 
 
 def screenshot_dir(home: Path) -> Path:
@@ -364,8 +388,16 @@ def _frame_document_url(url: str) -> bool:
     return url in ("about:blank", "about:srcdoc")
 
 
-def _frame_url_allowed(ctx: OpContext, url: str) -> bool:
-    return bool(url) and (_frame_document_url(url) or ctx.url_allowed(url))
+async def _frame_url_allowed(ctx: OpContext, url: str) -> bool:
+    return bool(url) and (_frame_document_url(url) or await url_passes(ctx, url))
+
+
+async def url_passes(ctx: OpContext, url: str) -> bool:
+    """The navigate gate on *url*, then its second pass: the name must not resolve inward."""
+    if not ctx.url_allowed(url):
+        return False
+    check = await ctx.check_host(url)
+    return check is None or not check.inward
 
 
 async def _refuse_current_url(ctx: OpContext) -> dict[str, Any] | None:
@@ -420,32 +452,15 @@ async def _guard_count(ctx: OpContext, method: str) -> int | None:
 
 async def _frames_unchecked(ctx: OpContext) -> int | None:
     """How many frames, objects and embeds no one looks inside, or ``None`` when
-    that cannot be told.
+    that cannot be told (:func:`_frame_check`)."""
+    return (await _frame_check(ctx))[0]
 
-    Every one whose document the top page's walk cannot read counts
-    (``unreadableFrames``), live stream or not: the live stream's frame inspector
-    (``FrameOps``) does not yet prove it checked every such frame, so it is not
-    trusted to. Every ``object`` and ``embed`` counts too, since no field count
-    walks their documents. The walk cannot reach a frame in a closed shadow root,
-    so the browser's own count of frame owners (``frame_owner_count``) is compared
-    with the ones the walk reached (``framesSeen``): any it missed count as well.
-    """
-    unreadable = await _isolated_count(ctx, "unreadableFrames")
-    seen = await _isolated_count(ctx, "framesSeen")
-    try:
-        owners = await ctx.helper("frame_owner_count")
-    except Exception:  # noqa: BLE001 - no tree: the caller fails closed
-        return None
-    if unreadable is None or seen is None:
-        return None
-    if not isinstance(owners, int) or isinstance(owners, bool) or owners < 0:
-        return None
-    if seen > owners:
-        # The walk reached more frames than the browser holds: the page changed
-        # between the two reads (frames added for one, gone for the other), so
-        # neither can be trusted to account for the other.
-        return None
-    return unreadable + (owners - seen)
+
+async def _frame_check(ctx: OpContext) -> tuple[int | None, str]:
+    """``browser_harness.frame_check``, resolved at call time: it imports this module."""
+    from kiro_crew.browser_harness import frame_check
+
+    return await frame_check.frame_check(ctx)
 
 
 async def _closed_secrets(ctx: OpContext) -> int | None:
@@ -482,7 +497,13 @@ async def _isolated_count(ctx: OpContext, method: str) -> int | None:
 PAGE_WORLD_METHODS = frozenset({"stamp", "state", "consoleMessages"})
 
 
-async def _page(ctx: OpContext, method: str, *args: Any) -> Any:
+def _walker_expression(method: str, *args: Any) -> str:
+    """The expression :func:`_page` evaluates for one walker call in the tab's top frame."""
+    rendered = ", ".join(json.dumps(a) for a in args)
+    return f"{WALKER_SOURCE}.{method}({rendered})"
+
+
+async def _page(ctx: OpContext, method: str, *args: Any, frame_refs: bool = True) -> Any:
     """Call one method of the walker in the page: the ONLY use of the ``js`` and
     ``js_isolated`` helpers (:data:`PAGE_WORLD_METHODS` run in the first, the rest,
     guard counts included, in the walker's isolated world).
@@ -491,13 +512,14 @@ async def _page(ctx: OpContext, method: str, *args: Any) -> Any:
     the gateway's session (``resolve`` then answers page pixels). The guards'
     reads -- what holds focus, how many asked or password fields there are --
     take the cross-origin frames into account, failing closed when one cannot
-    be read.
+    be read. With ``frame_refs=False``, arguments stay literal top-document
+    values, even when a CSS selector has the shape of a frame ref.
     """
     if method not in ("stamp", "state"):
         refused = await _refuse_current_url(ctx)
         if refused is not None:
             raise _PageRefused(refused)
-    framed = split_frame_ref(args[0]) if args else None
+    framed = split_frame_ref(args[0]) if frame_refs and args else None
     if framed is not None:
         frames = ctx.frames()
         if frames is not None:
@@ -526,9 +548,8 @@ async def _page(ctx: OpContext, method: str, *args: Any) -> Any:
         # A count that could not be taken reads as one field: the guard refuses.
         counted = await _guard_count(ctx, method)
         return 1 if counted is None else counted
-    rendered = ", ".join(json.dumps(a) for a in args)
     helper = "js" if method in PAGE_WORLD_METHODS else "js_isolated"
-    value = await ctx.helper(helper, expression=f"{WALKER_SOURCE}.{method}({rendered})")
+    value = await ctx.helper(helper, expression=_walker_expression(method, *args))
     if method == "activeField" and isinstance(value, dict) and value.get("frame"):
         frames = ctx.frames()
         inner = await frames.focused() if frames is not None else None
@@ -713,7 +734,7 @@ async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | No
     browser. The tab is moved to ``about:blank`` so the landed page is not left in
     front of the live view or the next op, and the refusal names the host.
     """
-    if ctx.url_allowed(url):
+    if await url_passes(ctx, url) and not await ctx.landing_inward(url):
         return None
     try:
         await ctx.helper("goto", url="about:blank")
@@ -721,9 +742,10 @@ async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | No
         logger.debug("navigate: could not leave the refused page", exc_info=True)
     return refusal(
         "redirect_refused",
-        f"the page redirected to {url[:120]}, which is not a public http(s) URL or a "
-        "loopback origin the user listed (or, for an app's own session, not one of the "
-        "pages the app may browse); the tab was moved to about:blank",
+        f"the page redirected to {url[:120]}, which is not a public http(s) URL other "
+        "than this dashboard or a loopback origin the user listed (or, for an app's own "
+        "session, not one of the pages the app may browse); the tab was moved to "
+        "about:blank",
     )
 
 
@@ -781,6 +803,9 @@ async def _with_frames(ctx: OpContext, nodes: list[Any]) -> list[Any]:
     if not slots:
         return nodes
     ids = await frames.slot_frames(len(slots)) if frames is not None else []
+    if frames is not None:  # every frame host's lookup at once, each may time out
+        hosts = [await frames.url(f) for f in ids[:FRAME_READ_CAP] if f]
+        await asyncio.gather(*(ctx.check_host(u) for u in hosts if u))
     budget = NODE_CAP - len(nodes)
     out: list[Any] = []
     for n in nodes:
@@ -790,11 +815,12 @@ async def _with_frames(ctx: OpContext, nodes: list[Any]) -> list[Any]:
         slot = int(n["slot"])
         frame_id = ids[slot] if slot < len(ids) and slot < FRAME_READ_CAP else ""
         read = None
-        if frames is not None and frame_id and _frame_url_allowed(ctx, await frames.url(frame_id)):
+        here = await frames.url(frame_id) if frames is not None and frame_id else ""
+        if frames is not None and await _frame_url_allowed(ctx, here):
             read = await frames.outline(frame_id, budget)
             # A frame that navigated during the read is judged again; a refused
             # landing drops what was read.
-            if read is not None and not _frame_url_allowed(ctx, await frames.url(frame_id)):
+            if read is not None and not await _frame_url_allowed(ctx, await frames.url(frame_id)):
                 read = None
         head = {k: v for k, v in n.items() if k != "slot"}
         if read is None:
@@ -829,7 +855,9 @@ async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     if unread:
         out["note"] = (
             f"{unread} cross-origin iframe(s) could not be read, so their fields have no "
-            "refs. To sign in there, use `ask` kind credentials with no targets: the user "
+            "refs. A frame that is still loading reads this way: wait_for load and "
+            "snapshot again before working by coordinates. To sign in there, use `ask` "
+            "kind credentials with no targets: the user "
             "types into Kiro's sheet and the browser fills the site where it can, else "
             "they sign in on the page themselves. Never ask for a password in chat."
         )
@@ -1019,11 +1047,40 @@ async def _type(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     if not field["ok"]:
         return field
     await _step(ctx, f"Type into {ref or field['tag'] or 'the field'}")
-    await ctx.helper("type_text", text=text)
+    if field.get("selected"):
+        # Word drops inserted characters beyond the selected span unless the
+        # selection is removed before Input.insertText.
+        await ctx.helper("press_key", key="Delete", modifiers=0)
+    refused = await _type_text(ctx, text, ref)
+    if refused is not None:
+        return refused
     submitted = bool(args.get("submit"))
     if submitted:
         await ctx.helper("press_key", key="Enter", modifiers=0)
     return {"ok": True, "ref": ref, "chars": len(text), "submitted": submitted}
+
+
+async def _type_text(ctx: OpContext, text: str, ref: Any) -> dict[str, Any] | None:
+    """Insert *text* in pieces that each fit the Harness daemon's request line.
+
+    The caller judged the field before the first piece; the page may move focus
+    while a piece lands, so each later piece is judged again (*ref* focused again
+    when given). Answers the refusal that stopped it, with ``chars_typed`` and the
+    count in its ``error`` (the one part the agent sees), or ``None``.
+    """
+    # At call time: the MCP listing loads this module and has no import room left.
+    from kiro_crew.browser_harness import daemon_line
+
+    typed = 0
+    for chunk in daemon_line.type_chunks(text):
+        if typed:
+            field = await _focus_field(ctx, ref)
+            if not field["ok"]:
+                error = f"{field['error']} (the first {typed} of {len(text)} characters were typed)"
+                return {**field, "error": error, "chars_typed": typed}
+        await ctx.helper("type_text", text=chunk)
+        typed += len(chunk)
+    return None
 
 
 async def _focus_field(ctx: OpContext, ref: Any) -> dict[str, Any]:
@@ -1045,7 +1102,11 @@ async def _focus_field(ctx: OpContext, ref: Any) -> dict[str, Any]:
         return _password_refusal(ref)
     if active.get("asked"):
         return _asked_refusal(ref)
-    return {"ok": True, "tag": active.get("tag") or ""}
+    return {
+        "ok": True,
+        "tag": active.get("tag") or "",
+        "selected": active.get("selected") is True,
+    }
 
 
 async def _paste(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1062,6 +1123,20 @@ async def _paste(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     field = await _focus_field(ctx, ref)
     if not field["ok"]:
         return field
+    from kiro_crew.browser_harness import daemon_line  # at call time, as in _type_text
+
+    # A top-frame paste rides the walker's own line to the Harness daemon; a frame
+    # ref's goes through the gateway's session, which has no such line.
+    if split_frame_ref(ref) is None and not daemon_line.expression_fits(
+        _walker_expression("paste", ref, html or "", text)
+    ):
+        return refusal(
+            "bad_text",
+            "text and html are too long to hand to the page in one paste: with the "
+            f"page script they pass the browser daemon's {daemon_line.DAEMON_LINE_BYTES}-"
+            "byte request once encoded (quotes and non-ASCII characters take several "
+            "bytes each); paste less at a time, or use `type` for plain text",
+        )
     # The walker hands both to the page as a paste event; the clipboard is never written.
     pasted = await _page(ctx, "paste", ref, html or "", text)
     if not isinstance(pasted, dict) or not pasted.get("ok"):
@@ -1082,7 +1157,9 @@ async def _paste(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
         field = await _focus_field(ctx, ref)
         if not field["ok"]:
             return field
-        await ctx.helper("type_text", text=text)
+        refused = await _type_text(ctx, text, ref)
+        if refused is not None:
+            return refused
     return {"ok": True, "ref": ref, "chars": len(text), "handled": handled}
 
 
@@ -1120,7 +1197,7 @@ async def _press_key(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     from kiro_crew.browser_harness import keys
 
     if not keys.known_key(key):
-        return refusal("bad_key", f"unknown key: {key!r} (named keys or a single character)")
+        return refusal("bad_key", keys.unknown_key_error(key))
     if key == "Space":
         key = " "
     modifiers = keys.modifier_mask(args.get("modifiers"))
@@ -1413,18 +1490,18 @@ async def _screenshot_blocked(ctx: OpContext, *, after: bool = False) -> dict[st
         if after
         else ""
     )
-    unreadable = await _frames_unchecked(ctx)
+    unreadable, why = await _frame_check(ctx)
     if unreadable is None:
         return refusal(
             "secret_check_failed",
-            lead + "could not check the page's frames; use snapshot instead",
+            lead + f"could not check the page's frames ({why}); use snapshot instead",
         )
     if unreadable:
         return refusal(
             "unreadable_frame_on_page",
             lead + "the page embeds a frame, object or embed from another site that "
-            "cannot be checked for secret fields, so no screenshot is taken; use "
-            "snapshot instead",
+            f"cannot be checked for secret fields ({why}), so no screenshot is taken; "
+            "use snapshot instead",
         )
     closed = await _closed_secrets(ctx)
     if closed is None:
@@ -1705,6 +1782,16 @@ def _raw_op(name: str) -> Callable[[OpContext, dict[str, Any]], Awaitable[dict[s
     return run
 
 
+def _emulation_op(name: str) -> Callable[[OpContext, dict[str, Any]], Awaitable[dict[str, Any]]]:
+    """``browser_harness.emulation.<name>``, resolved at call time: it imports this module."""
+
+    async def run(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
+        module = importlib.import_module("kiro_crew.browser_harness.emulation")
+        return await getattr(module, name)(ctx, args)  # type: ignore[no-any-return]
+
+    return run
+
+
 async def _ask_elsewhere(_ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     """``ask`` needs the live card; the op route serves it and never calls here."""
     return refusal("not_available", "ask is served by the gateway's op route")
@@ -1799,6 +1886,8 @@ _HANDLERS: dict[str, Callable[[OpContext, dict[str, Any]], Awaitable[dict[str, A
     "cdp": _raw_op("cdp"),
     "http_get": _raw_op("http_get"),
     "iframe_target": _raw_op("iframe_target"),
+    "set_appearance": _emulation_op("set_appearance"),
+    "resize": _emulation_op("resize"),
     "ask": _ask_elsewhere,
     "pick": _pick,
     "locate": _locate,

@@ -19,16 +19,33 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import Any
 
 import pytest
 from aiohttp import web
-from backend import routes
 from sage_lib import discovery, report, results
 from sage_lib import review_driver as D
 from sage_lib import store
 
+from kiro_crew.apps.builtins.code_review_sage.tests.backend_routes_helpers import (
+    _load_routes_module,
+)
 from kiro_crew.apps.builtins.code_review_sage.tests.fixtures import OwnerRequest
 from kiro_crew.dashboard import state as dashboard_state
+
+#: This test's own copy of ``backend/routes.py``, bound by ``_fresh_routes``.
+routes: Any
+
+
+@pytest.fixture(autouse=True)
+def _fresh_routes():
+    """Give each test its own copy of ``backend/routes.py``, named inside the package.
+
+    The handlers keep process state on the module, so a fresh copy per test starts that
+    state empty and nothing one test leaves there reaches the next.
+    """
+    global routes
+    routes = _load_routes_module()
 
 
 def _record(cid: str = "CR-1", red: int = 1, yellow: int = 2) -> dict:
@@ -433,7 +450,6 @@ class TestPostEndpoint(_Base):
     async def asyncSetUp(self):
         self.app = web.Application()
         routes.register_routes(self.app)
-        routes._RUNS.clear()
 
     def _run(self, **over) -> dict:
         run = {
@@ -499,7 +515,6 @@ class TestGroupedPost(_Base):
     async def asyncSetUp(self):
         self.app = web.Application()
         routes.register_routes(self.app)
-        routes._RUNS.clear()
         self.dispatched: list[tuple] = []
 
         async def _capture(run_id, run, change_id="", keys=None, groups=None):
@@ -595,7 +610,6 @@ class TestDismissFinding(_Base):
     """A finding can be dismissed with a reason, and is then never posted."""
 
     async def asyncSetUp(self):
-        routes._RUNS.clear()
         self._write = unittest.mock.patch.object(routes, "_write_runs")
         self.write = self._write.start()
         self.addCleanup(self._write.stop)
@@ -858,15 +872,8 @@ class TestPostedNotificationActuallyFires(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sig.parameters["meta"].kind,
                          inspect.Parameter.KEYWORD_ONLY)
 
-        prior = routes._APP_STATE.get("state")
         routes._APP_STATE["state"] = _FakeState()
-        try:
-            await routes._notify_posted({"run_id": "r1"}, 2, False)
-        finally:
-            if prior is None:
-                routes._APP_STATE.pop("state", None)
-            else:
-                routes._APP_STATE["state"] = prior
+        await routes._notify_posted({"run_id": "r1"}, 2, False)
 
         self.assertTrue(seen, "the posted notification never fired")
         self.assertEqual(seen["kind"], "agent")

@@ -341,6 +341,10 @@ class TestCronCli:
             assert exc.value.code == 1
             out, err = capsys.readouterr()
             assert "invalid channel ID format" in err
+            # Plain words and where to find one, never the raw regex.
+            assert "starts with C, D, G or W" in err
+            assert "Channel ID" in err
+            assert "[CDGW]" not in err
             assert out == ""
             mock_svc.update_job.assert_not_called()
 
@@ -934,3 +938,46 @@ class TestCronUpdateJobSettings:
         assert exc.value.code == 1
         assert capsys.readouterr().err.startswith(expected)
         assert self._stored() == before
+
+
+class TestCronOnTabClose:
+    """``--on-tab-close`` on ``cron add`` and ``cron update`` sets the job's ``on_tab_close``."""
+
+    @pytest.fixture()
+    def store(self, tmp_path, monkeypatch):
+        from kiro_crew import cli_commands
+        from kiro_crew.config.loader import config_dir
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        config_dir().mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(cli_commands, "sel", MagicMock())
+        return lambda: CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+
+    @staticmethod
+    def _cron(*argv: str) -> None:
+        """``kirocrew cron ARGV`` through the real cron parser, as ``_update`` above runs it."""
+        from kiro_crew import cli_commands
+        from kiro_crew.cli_parser_agent import register_cron_parser
+
+        root = argparse.ArgumentParser(prog="kirocrew")
+        register_cron_parser(root.add_subparsers(dest="command"))
+        cli_commands._cron_dispatch(root.parse_args(["cron", *argv]))
+
+    def test_add_and_update_store_the_value(self, store):
+        self._cron(
+            "add", "queue", "summarize the queue", "--every", "3600", "--on-tab-close", "fresh"
+        )
+        (job,) = store()
+        assert job.on_tab_close == "fresh"
+        self._cron("update", job.id, "--on-tab-close", "resume")
+        (job,) = store()
+        assert job.on_tab_close == "resume"
+
+    def test_another_value_is_refused_and_nothing_is_stored(self, store, capsys):
+        with pytest.raises(SystemExit) as exc:
+            self._cron(
+                "add", "queue", "summarize the queue", "--every", "3600", "--on-tab-close", "never"
+            )
+        assert exc.value.code == 2
+        assert "invalid choice: 'never'" in capsys.readouterr().err
+        assert store() == []

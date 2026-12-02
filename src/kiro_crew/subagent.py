@@ -47,6 +47,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401 - STOP_* resol
     STOP_CLASS_CANCELLED,
     STOP_CLASS_FAILED,
     STOP_CLASS_SUCCEEDED,
+    STOP_REASON_STALE_RECOVER,
     STOP_RECOVERY_MAX_RETRIES,
     TERMINAL_TOOL_STATUSES,
     classify_stop_reason,
@@ -170,6 +171,7 @@ from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
     EVENT_TOOL_RESULT,
     LLMEvent,
@@ -226,6 +228,7 @@ from kiro_crew.subagent_manager import (
     copy_component_docs,
 )
 from kiro_crew.subagent_manager.continuation import (  # noqa: F401 - resolved by continuation.py via bind_component_globals
+    _not_running,
     _run_silent,
 )
 from kiro_crew.subagent_manager.monitoring import (  # noqa: F401 - resolved by monitoring.py via bind_component_globals
@@ -299,6 +302,7 @@ from kiro_crew.subagent_parts.delivery import (  # noqa: F401
     delivery_is_parked,
 )
 from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
+    _CGROUP_FLAGS_READ_CAP,
     _CGROUP_UNLIMITED,
     _CLK_TCK,
     _LEGACY_DEFAULT_MAX,
@@ -320,7 +324,10 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _macos_available_memory_gb,
     _macos_vm_reclaimable_pages,
     _memory_check_cause,
+    _memory_controller_off,
     _proc_subtree_sample,
+    _read_cgroup_flags,
+    _read_cgroup_text,
     _read_int_file,
     _read_reclaimable_file_bytes,
     _settled_runtime_hold_total_gb,
@@ -329,6 +336,8 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     check_memory_available,
     compute_max_subagents,
     compute_memory_sized_parallel_cap,
+    out_of_view_memory_pressure_file,
+    out_of_view_memory_stall_us,
     pop_memory_check_cause,
     resolve_max_subagents,
     subagent_count_ceiling,
@@ -336,8 +345,12 @@ from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
 from kiro_crew.subagent_parts.manager import SubagentManager
 from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     PINNED_RUNTIME_NOTE,
+    _apply_shared_start_model,
     _effort_channel,
     _effort_judged_at_session_start,
+    _names_one_model,
+    _pinned_model_shares,
+    _refused_spawn_pin,
     _resolved_model_of,
     _route_unpinned_start,
     _spawn_effective_model,
@@ -412,6 +425,8 @@ from kiro_crew.subagent_parts.run_output import (  # noqa: F401
 )
 from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _NEUTRAL_REAP_REASONS,
+    CREW_OWN_TOOLS,
+    CREW_TOOLS_WITHHELD_NOTE,
     AnnounceCallback,
     SubagentInfo,
     _BareStateView,
@@ -665,6 +680,7 @@ _COMPONENT_GLOBAL_BINDINGS = (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
     EVENT_TOOL_RESULT,
     FALLBACK_CANDIDATE_ATTEMPTS,

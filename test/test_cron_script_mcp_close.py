@@ -1,21 +1,31 @@
-"""How a script cron's MCP server is stopped: the whole tree on Windows, the child on POSIX.
+"""How a script cron's MCP server is stopped: the whole tree, on every platform.
 
 Windows is driven by mocks only: ``platform_compat`` is swapped through the facade,
-so no real ``taskkill`` runs and no real ``.cmd`` server is started.
+so no real ``taskkill`` runs and no real ``.cmd`` server is started. The POSIX stop
+is ``platform_compat.terminate_popen_tree_pinned`` (its own order, grace and
+fallback are pinned in ``test_platform_compat_terminate_popen_tree.py``); on POSIX
+a real ``/bin/sh`` launcher that starts the server as its child proves the server
+does not outlive ``close()``.
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import shlex
+import subprocess
+import sys
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
+from spawn_test_helpers import await_gone, kill_leftovers, plain_sleeper_argv
 
 import kiro_crew.cron_script as cron_script
-from kiro_crew import cron_script_mcp
+from kiro_crew import cron_script_mcp, platform_compat
 from kiro_crew.cron_script_mcp import KeptMcpServers, McpToolClient
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import wait_until
 
 
 def _client(stderr_name=None):
@@ -28,7 +38,11 @@ def _client(stderr_name=None):
 
 
 def _platform(monkeypatch, *, windows):
-    fake = SimpleNamespace(IS_WINDOWS=windows, kill_popen_tree=MagicMock())
+    fake = SimpleNamespace(
+        IS_WINDOWS=windows,
+        kill_popen_tree=MagicMock(),
+        terminate_popen_tree_pinned=MagicMock(),
+    )
     monkeypatch.setattr(cron_script, "platform_compat", fake)
     return fake
 
@@ -38,16 +52,85 @@ def test_windows_close_stops_the_whole_server_tree(monkeypatch):
     client = _client()
     client.close()
     fake.kill_popen_tree.assert_called_once_with(client._proc)
+    fake.terminate_popen_tree_pinned.assert_not_called()
     client._proc.terminate.assert_not_called()
     client._proc.wait.assert_called_once()
 
 
-def test_posix_close_still_terminates_only_the_child(monkeypatch):
+def test_posix_close_stops_the_server_and_the_descendants_read_before_it(monkeypatch):
     fake = _platform(monkeypatch, windows=False)
     client = _client()
     client.close()
-    client._proc.terminate.assert_called_once_with()
+    fake.terminate_popen_tree_pinned.assert_called_once_with(
+        client._proc, grace_secs=5.0  # flake-ok: a mock's asserted argument; nothing here waits
+    )
     fake.kill_popen_tree.assert_not_called()
+    client._proc.terminate.assert_not_called()
+
+
+_STUB_SERVER = """\
+import json, os, sys, time
+tmp = sys.argv[1] + ".tmp"
+with open(tmp, "w") as handle:
+    handle.write(str(os.getpid()))
+os.replace(tmp, sys.argv[1])
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    if msg["method"] == "initialize":
+        result = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {}}
+    else:
+        result = {"content": [{"type": "text", "text": "pong"}]}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\\n")
+    sys.stdout.flush()
+time.sleep(30)
+"""
+
+
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="a real /bin/sh launcher tree")
+def test_a_server_behind_a_launcher_script_does_not_outlive_close(tmp_path, monkeypatch):
+    """The launcher runs the server as its child, without ``exec``, so SIGTERM to the
+    launcher alone would leave the server running under init."""
+    stub = tmp_path / "stub.py"
+    stub.write_text(_STUB_SERVER, encoding="utf-8")
+    pidfile = tmp_path / "server.pid"
+    launcher = tmp_path / "launcher.sh"
+    launcher.write_text(
+        f'{shlex.quote(sys.executable)} {shlex.quote(str(stub))} "$1"\nexit $?\n', encoding="utf-8"
+    )
+    argv = ["/bin/sh", str(launcher), str(pidfile)]
+    monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+    cron_script._resolve_mcp_server.cache_clear()
+    control = subprocess.Popen(plain_sleeper_argv(30), cwd=tmp_path)
+    server_pid = 0
+    try:
+        with (
+            patch("kiro_crew.cron_script._resolve_mcp_server", return_value=(tuple(argv), {})),
+            patch("kiro_crew.cron_script.wrap_argv", return_value=(list(argv), None)),
+            patch("kiro_crew.cron_script.cgroup_scope_argv", side_effect=lambda argv: list(argv)),
+        ):
+            client = McpToolClient("stub")
+        try:
+            assert client.call_tool("ping", {}) == "pong"
+            server_pid = int(
+                wait_until(
+                    lambda: pidfile.read_text(encoding="utf-8"), ignoring=(FileNotFoundError,)
+                )
+            )
+            assert server_pid != client._proc.pid, "the launcher must not have exec'd"
+            assert os.getpgid(control.pid) == os.getpgid(
+                client._proc.pid
+            ), "the control shares the server's group: only a by-pid stop leaves it alive"
+        finally:
+            client.close()
+        assert await_gone(server_pid), f"server {server_pid} outlived close()"
+        assert client._proc.poll() is not None
+        assert platform_compat.pid_exists(control.pid) and control.poll() is None
+    finally:
+        kill_leftovers([server_pid] if server_pid else [])
+        control.kill()
+        control.wait(timeout=10)
 
 
 def test_a_capture_file_that_cannot_be_deleted_is_logged_at_warning(tmp_path, monkeypatch, caplog):

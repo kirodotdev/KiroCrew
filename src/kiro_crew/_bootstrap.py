@@ -48,6 +48,7 @@ from typing import Callable, TypeVar
 # none can raise the ModuleNotFoundError this file exists to heal.
 from kiro_crew import dep_sync, version_line
 from kiro_crew.desktop_stdio import redirect_desktop_stdio
+from kiro_crew.inherited_signal_ignores import release_inherited_ignores
 from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
 
 _PIP_TIMEOUT_SECS = 300
@@ -113,6 +114,9 @@ def _self_heal(missing: str) -> bool:
 
 def main() -> None:
     """Import the real CLI, self-healing a stale editable install once."""
+    # Before anything below can spawn (the self-heal runs pip): a SIGTERM
+    # ignore this process inherited must not reach its children.
+    release_inherited_ignores()
     # Windows desktop: aim stdout/stderr at the shell's launch log before
     # anything below prints or raises (no-op otherwise).
     redirect_desktop_stdio()

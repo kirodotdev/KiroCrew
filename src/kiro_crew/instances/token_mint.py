@@ -26,6 +26,7 @@ import re
 import shutil
 from typing import NamedTuple
 
+from kiro_crew import platform_compat
 from kiro_crew.cloud import ssm as cloud_ssm
 from kiro_crew.config.paths import CONFIG_DIR_NAME, LEGACY_CONFIG_DIR_NAME
 from kiro_crew.deploy.engine import refresh_aws_tool_trust, refused_aws_tool, tool_spawn_env
@@ -38,6 +39,7 @@ from kiro_crew.instances.constants import (
 from kiro_crew.instances.ssh_tunnel_manager_child_text import _strip_benign_ssh_noise
 from kiro_crew.platform_compat import kill_and_reap
 from kiro_crew.security import redact
+from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +173,20 @@ class HopRetiredError(TokenMintError):
     the caller would have to infer "gone" from "failed" and would tear down a
     working chain on a network blip.
     """
+
+
+class SshAuthRefusedError(TokenMintError):
+    """ssh itself was refused the sign-in at the crew's host.
+
+    Exit status 255 (ssh's own failure, not the remote command's) with ssh's own
+    refusal in stderr, ``Permission denied (<methods>)``: the key or certificate
+    ssh offered was not accepted. A live forwarder keeps the session it opened
+    before, so the tunnel can still read connected while every mint meets this.
+    Retrying cannot fix it until the person renews the credential, and the remote
+    gateway is not the thing to check.
+    """
+
+    code = "ssh_auth_refused"
 
 
 def _validate_ttl(ttl: str) -> str:
@@ -485,6 +501,11 @@ def _build_ssh_argv(
     one-shot ssh would bind that port whenever it is free, wait after the
     remote command exits for the connections riding it, and be killed at the
     caller's timeout with all of them. No caller here wants a forward.
+    The connection-sharing option set to ``no`` keeps this ssh from starting a
+    shared background connection: that one would leave its ``ProxyCommand`` in
+    this ssh's process group, which the leader of :func:`under_group_leader`
+    signals once this ssh exits. Joining a shared connection the user already
+    has open still works.
     ``ssh_host`` is validated by the caller (registry / tunnel manager) before
     reaching here.
     """
@@ -500,6 +521,8 @@ def _build_ssh_argv(
         "AddressFamily=inet",
         "-o",
         "ClearAllForwardings=yes",
+        "-o",
+        "ControlMaster=no",  # wokeignore:rule=master
         ssh_host,
         remote_command,
     ]
@@ -547,15 +570,111 @@ def ssh_spawn_argv_env(argv: list[str]) -> tuple[list[str], dict[str, str]]:
     return [head, *argv[1:]], tool_spawn_env(head)
 
 
+#: The POSIX shell the ssh group leader runs in. Fixed and absolute, so the
+#: leader is never looked up on a PATH.
+_LEADER_SHELL = "/bin/sh"
+
+#: ``$0`` of the leader shell, so a process listing names what it is.
+_LEADER_NAME = "ssh-group-leader"
+
+# The leader: runs ssh ("$@") as its child and waits. Every signal it sends goes
+# to its own process group (``kill -TERM 0``), never to a pid it remembered: it
+# is alive and leads that group whenever it signals, so the group id cannot
+# have gone to another process, while ssh's own pid can be reused the moment
+# ssh is reaped. A SIGTERM sent to the leader alone is passed on that way (the
+# leader stops listening for TERM first, so its own signal cannot loop back) and
+# the wait resumes. Once ssh has exited, the leader SIGTERMs the group once more,
+# which reaches ssh's ProxyCommand and whatever that started, and exits with
+# ssh's status. A second ``wait`` on a reaped ssh answers 127, which never
+# replaces the status the first one read.
+# Errexit is turned off so a failing ssh cannot skip the cleanup.
+_LEADER_SCRIPT = (
+    "set +e; "
+    "t=0; trap 't=1; trap \"\" TERM; kill -TERM 0 2>/dev/null' TERM; "
+    '"$@" & c=$!; '
+    'while :; do t=0; wait "$c"; s=$?; '
+    '[ "$s" = 127 ] && [ -n "${rc+x}" ] && break; rc=$s; '
+    '[ "$t" = 1 ] || break; done; '
+    "trap '' TERM; kill -TERM 0 2>/dev/null; "
+    'exit "$rc"'
+)
+
+
+# The same leader for a caller that writes ssh's stdin. An asynchronous list in
+# a shell without job control reads ``/dev/null``, so the caller's stdin is first
+# copied to fd 3 and handed to the backgrounded ssh explicitly.
+_LEADER_SCRIPT_STDIN = "exec 3<&0; " + _LEADER_SCRIPT.replace(
+    '"$@" & c=$!; ', '"$@" <&3 3<&- & c=$!; '
+)
+
+
+def under_group_leader(argv: list[str], *, keep_stdin: bool = False) -> list[str]:
+    """*argv* (an ssh command line) run under a POSIX shell that ends what ssh leaves.
+
+    ssh runs a host's ``ProxyCommand`` in ssh's own process group, and on exit
+    sends it only SIGHUP. A proxy that ignores SIGHUP keeps running under init:
+    one more for every failed mint, probe or tunnel start during an outage. The
+    leader (:data:`_LEADER_SCRIPT`) outlives ssh and SIGTERMs the group while it
+    still holds the group id, so the signal can only reach this ssh's leftovers.
+    The caller spawns the result with ``start_new_session`` so the leader leads
+    a group of its own.
+
+    shortcut: a proxy that also ignores SIGTERM, or one that ``setsid``s out of
+    the group, is still left behind; upgrade to a SIGKILL pass if one shows up.
+
+    Off POSIX *argv* is returned unchanged: there is no ``/bin/sh`` and no
+    process group to lead. So is an *argv* whose head is not an absolute path
+    to an executable file (a bare ``ssh`` that :func:`resolve_ssh_bin` found
+    nowhere): spawning it raises the ``OSError`` callers read as "no ssh
+    client", where under the leader it would be the shell's exit 127, which a
+    remote command that is not found also exits with.
+    """
+    if not platform_compat.IS_POSIX:
+        return list(argv)
+    head = argv[0] if argv else ""
+    if not (os.path.isabs(head) and os.path.isfile(head) and os.access(head, os.X_OK)):
+        return list(argv)
+    script = _LEADER_SCRIPT_STDIN if keep_stdin else _LEADER_SCRIPT
+    return [_LEADER_SHELL, "-c", script, _LEADER_NAME, *argv]
+
+
+async def spawn_one_shot_ssh(
+    argv: list[str],
+    env: dict[str, str],
+    *,
+    stdin: int | None = None,
+    stdout: int | None = asyncio.subprocess.PIPE,
+    stderr: int | None = asyncio.subprocess.PIPE,
+    keep_stdin: bool = False,
+) -> asyncio.subprocess.Process:
+    """Spawn a one-shot ssh run (mint, remote run, probe) under its group leader.
+
+    *argv* and *env* come from :func:`ssh_spawn_argv_env`, so the ssh head and
+    the ``PATH`` are the ones resolved for ssh itself. Pass *keep_stdin* when the
+    caller writes a request to ssh's stdin: without it ssh reads ``/dev/null``.
+    """
+    return await asyncio.create_subprocess_exec(
+        *under_group_leader(argv, keep_stdin=keep_stdin),
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        env=env,
+        start_new_session=platform_compat.IS_POSIX,
+    )
+
+
 # stderr phrases meaning the ``ProxyCommand`` could not find a program it runs:
-# SSM-based proxies' own "plugin missing" wording, and a POSIX shell's
+# SSM-based proxies' own "plugin missing" wording, a POSIX shell's
 # "not found" for a ProxyCommand whose first word is not on the PATH ssh gave it
-# (bash/zsh: "command not found"; dash/bash `exec`: "exec: foo: not found").
+# (bash/zsh: "command not found"; dash/bash `exec`: "exec: foo: not found"), and
+# Windows OpenSSH's, which spawns the ProxyCommand without a shell. Not its
+# "CreateProcessW failed error:2" line: that is also a prefix of error:225.
 PROXY_TOOL_MISSING_SIGNALS: tuple[str, ...] = (
     "session-manager-plugin is not installed",
     "sessionmanagerplugin is not found",
     "command not found",
     ": not found",
+    "posix_spawnp: no such file or directory",
 )
 
 # The PATH is named in the message so the reader can see what was searched; a
@@ -764,6 +883,16 @@ def _redacted_output_tail(stdout: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
     return safe.strip()[-limit:]
 
 
+def output_tail_keeps(text: str) -> bool:
+    """Whether :func:`_redacted_output_tail` returns *text* exactly as it is.
+
+    For a remote CLI deciding what it may print on stdout for this hub to read:
+    a line that the tail's length or redaction would change could take the
+    lines after it with it.
+    """
+    return _redacted_output_tail(text) == text
+
+
 def _with_stdout_tail(primary: str, safe_stdout: str) -> str:
     """Append the redacted stdout tail to *primary* when there is one.
 
@@ -814,12 +943,7 @@ async def mint_remote_token(
     logger.info("Minting token on %s (ttl=%s)", ssh_host, ttl)  # no token in logs
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-        )
+        proc = await spawn_one_shot_ssh(argv, env)
     except OSError as e:
         raise TokenMintError(f"failed to spawn ssh for {ssh_host}: {e}") from e
 
@@ -862,7 +986,18 @@ async def mint_remote_token(
         # 255 is ssh's OWN failure status. A remote command that is not found
         # exits 127 with the same "command not found" wording from the REMOTE
         # shell, which is not a ProxyCommand problem and must not be named one.
+        # The same gate keeps a remote shell's "Permission denied" (126, a
+        # launcher it cannot execute) from reading as a refused sign-in.
         low = stderr.lower()
+        # ssh's own refusal names the methods it tried, "Permission denied
+        # (publickey)", and an expired certificate ends in the same line. A bare
+        # "Permission denied", or one followed by "(os error 13)", is a ProxyCommand
+        # that could not run, and a stray "publickey" or "certificate has expired"
+        # can come from a verbose log or a proxy's TLS, none of which a new key fixes.
+        if proc.returncode == 255 and is_ssh_auth_refusal(shown_stderr.lower()):
+            raise SshAuthRefusedError(
+                f"remote token mint on {ssh_host} exited {proc.returncode}: {detail}"
+            )
         if proc.returncode == 255 and any(sig in low for sig in PROXY_TOOL_MISSING_SIGNALS):
             refused = await asyncio.to_thread(refused_plugin_message)
             # Off the loop too: it waits for the trust lock a sweep may hold.
@@ -930,12 +1065,7 @@ async def run_remote_kirocrew(
     )
     logger.info("Running 'kirocrew %s' on %s", subcommand, ssh_host)
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
-        )
+        proc = await spawn_one_shot_ssh(argv, env)
     except OSError as e:
         return -1, f"failed to spawn ssh: {e}"
     try:

@@ -259,8 +259,8 @@ describe('ChatPage – session tab strip', () => {
     expect(focusComposerMock).not.toHaveBeenCalled()
   })
 
-  // An EMBEDDED ChatPage — popped-out window, artifact companion panel, Papyrus
-  // co-author panel, app-SDK chat panel — must neither draw the strip nor touch
+  // An EMBEDDED ChatPage — popped-out window, artifact companion panel, app-SDK
+  // chat panel — must neither draw the strip nor touch
   // the persisted set: it runs on the dashboard's origin and would otherwise
   // reconcile the same localStorage key against its own active session.
   it('draws no strip on an embedded host, even with a persisted set', async () => {

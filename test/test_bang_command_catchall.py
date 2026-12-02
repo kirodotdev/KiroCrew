@@ -28,7 +28,8 @@ async def test_unrecognized_bang_returns_error():
     assert result == ""
     slack.post_message.assert_called_once_with(
         "C1",
-        "❌ Unknown command `!foo`. Type `/kirocrew help` for available commands.",
+        "❌ Unknown command `!foo`. In a thread: `!stop`, `!bot`, `!trust`, `!title`, "
+        "`!queue`, `!steer`, `!compact`.",
         "t1",
     )
 
@@ -67,6 +68,7 @@ async def test_bare_exclamation_returns_error():
     assert result == ""
     slack.post_message.assert_called_once_with(
         "C1",
-        "❌ Unknown command `!`. Type `/kirocrew help` for available commands.",
+        "❌ Unknown command `!`. In a thread: `!stop`, `!bot`, `!trust`, `!title`, "
+        "`!queue`, `!steer`, `!compact`.",
         "t1",
     )

@@ -128,9 +128,15 @@ const SYSTEM_NOTE_TITLE_KEY = {
   moved_to_history_idle: 'components.notifications.systemNote.moved_to_history_title',
   relay_crew_added: 'components.notifications.systemNote.relay_crew_added_title',
   relay_crews_available: 'components.notifications.systemNote.relay_crews_available_title',
+  crew_mode_chats_not_moved: 'components.notifications.systemNote.crew_mode_chats_not_moved_title',
+  crew_mode_agent_unusable: 'components.notifications.systemNote.crew_mode_agent_unusable_title',
+  heartbeat_result: 'components.notifications.systemNote.heartbeat_result_title',
+  knowledge_reset: 'components.notifications.systemNote.knowledge_reset_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
-const SYSTEM_NOTE_BODY_KEY: Record<SystemNoteId, string> = {
+/** A heartbeat note's body is the user's task and the agent's result, so only
+ *  its title is copy and its body shows as stored. */
+const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, string> = {
   bot_limits_held: 'components.notifications.systemNote.bot_limits_held_body',
   turn_limit: 'components.notifications.systemNote.turn_limit_body',
   default_model_applied: 'components.notifications.systemNote.default_model_applied_body',
@@ -151,6 +157,9 @@ const SYSTEM_NOTE_BODY_KEY: Record<SystemNoteId, string> = {
   moved_to_history_idle: 'components.notifications.systemNote.moved_to_history_idle_body',
   relay_crew_added: 'components.notifications.systemNote.relay_crew_added_body',
   relay_crews_available: 'components.notifications.systemNote.relay_crews_available_body',
+  crew_mode_chats_not_moved: 'components.notifications.systemNote.crew_mode_chats_not_moved_body',
+  crew_mode_agent_unusable: 'components.notifications.systemNote.crew_mode_agent_unusable_body',
+  knowledge_reset: 'components.notifications.systemNote.knowledge_reset_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway
@@ -164,7 +173,9 @@ export function noteText(n: Notification): { title: string; body: string } {
   const params = raw && typeof raw === 'object' && !Array.isArray(raw)
     ? Object.fromEntries(Object.entries(raw).filter(([, v]) => typeof v === 'string' || typeof v === 'number'))
     : undefined
-  return { title: i18nT(SYSTEM_NOTE_TITLE_KEY[copy], params), body: i18nT(SYSTEM_NOTE_BODY_KEY[copy], params) }
+  const title = i18nT(SYSTEM_NOTE_TITLE_KEY[copy], params)
+  if (copy === 'heartbeat_result') return { title, body: n.body }
+  return { title, body: i18nT(SYSTEM_NOTE_BODY_KEY[copy], params) }
 }
 
 /** The label of the button that follows a note's `url`, for a gateway note

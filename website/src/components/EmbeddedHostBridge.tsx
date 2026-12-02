@@ -23,8 +23,10 @@ import { isEmbeddedPane } from '../lib/embedded'
 import { setFocusModeEnabled } from '../hooks/useFocusMode'
 import { noteChatCompleteChanged, setChatCompleteHostReader } from '../hooks/chatCompleteNotify'
 import { noteClipboardRelayHost, PANE_CLIPBOARD_VERSION } from '../lib/paneClipboardRelay'
-import { noteHostOrigin, setHostElectronReader } from '../lib/hostRelay'
+import { noteHostCrewPopout, noteHostOrigin, setHostElectronReader } from '../lib/hostRelay'
+import { CREW_POPOUT_VERSION } from '../lib/crewPopout'
 import { parsePaneRelayCrews } from '../lib/paneRelayCrews'
+import { isCrewIconKey } from './crewIcons'
 
 const MAC_INSET_CLASS = 'embedded-mac-inset'
 const WIN_INSET_CLASS = 'embedded-win-inset'
@@ -88,6 +90,9 @@ export function parseHostModel(data: unknown): HostModel | null {
       transport: t.transport === 'ssh' || t.transport === 'ssm' || t.transport === 'fargate'
         ? t.transport as 'ssh' | 'ssm' | 'fargate'
         : undefined,
+      // One of the known icon words or nothing, like `transport`: the bar looks the
+      // word up in its own table, so an unknown one must never reach it.
+      icon: isCrewIconKey(t.icon) ? t.icon : undefined,
     }))
     .filter(t => t.id)
   const rawSelf = d.self && typeof d.self === 'object' ? (d.self as Record<string, unknown>) : null
@@ -124,6 +129,8 @@ export function parseHostModel(data: unknown): HostModel | null {
       ? d.pinnedCrews.filter((id): id is string => typeof id === 'string')
       : [],
     relayCrews: parsePaneRelayCrews(d.relayCrews),
+    // Absence -> false: an older host sends no failure, and the group shows as before.
+    relayCrewsFailed: d.relayCrewsFailed === true,
     // Tri-state, mirroring `focusMode` above: a non-boolean (typically absent)
     // means the host predates this relay, so it has no `mc-set-stable-order`
     // handler either. `null` records "no opinion" so the bar can order by the
@@ -133,6 +140,8 @@ export function parseHostModel(data: unknown): HostModel | null {
     // Absence -> false, like `winInset`: an older host relays no opt-in, and
     // the pane's own storage then decides, as it always did.
     chatCompleteNotify: d.chatCompleteNotify === true,
+    // Absence -> false: an older host would drop the pane's request.
+    crewActions: d.crewActions === true,
   }
 }
 
@@ -208,6 +217,8 @@ export default function EmbeddedHostBridge() {
         e.origin,
         (e.data as { clipboardRelay?: unknown }).clipboardRelay === PANE_CLIPBOARD_VERSION,
       )
+      // Whether this host serves the page that frames our pop-outs in the desktop app.
+      noteHostCrewPopout((e.data as { crewPopout?: unknown }).crewPopout === CREW_POPOUT_VERSION)
       document.documentElement.classList.toggle(MAC_INSET_CLASS, model.macInset)
       document.documentElement.classList.toggle(WIN_INSET_CLASS, model.winInset)
       document.documentElement.classList.toggle(LINUX_INSET_CLASS, model.linuxInset)
@@ -248,6 +259,7 @@ export default function EmbeddedHostBridge() {
       document.documentElement.style.removeProperty(WIN_CAPTION_RESERVE_PROP)
       setFocusModeEnabled(false, { echo: false })
       noteClipboardRelayHost(null, false)
+      noteHostCrewPopout(false)
       setHostElectronReader(null)
       setChatCompleteHostReader(null)
       dispatch(setHostModel(null))

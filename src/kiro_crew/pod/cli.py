@@ -17,14 +17,17 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable, NoReturn
+from typing import Callable, Iterator, NoReturn
 
+from kiro_crew import platform_compat
 from kiro_crew.pod import env_overrides as pod_env_overrides
 from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import provision as prov
+from kiro_crew.pod import read_json
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import POD_HEALTH_WAIT_SECS_DEFAULT, PodConfig
 from kiro_crew.sel import sel
+from kiro_crew.shell_quoting import shell_quoted
 from kiro_crew.tips_text import truncate_summary
 
 logger = logging.getLogger(__name__)
@@ -55,6 +58,25 @@ def _audit(operation: str, outcome: str, resources: str = "", error: str = "") -
 def _die(msg: str) -> NoReturn:
     print(f"pod: {msg}", file=sys.stderr)
     sys.exit(1)
+
+
+@contextlib.contextmanager
+def _provision_lock(cfg: PodConfig, name: str) -> Iterator[None]:
+    """Exclude overlapping builds without holding the pod's lifecycle mutex."""
+    cfg.pods_dir.mkdir(parents=True, exist_ok=True)
+    # Keep the file: unlinking it lets contenders lock different inodes.
+    with platform_compat.open_lock_file(cfg.pods_dir / f"{name}.provision.lock") as fd:
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(platform_compat.file_lock(fd, exclusive=True, wait=False))
+            except BlockingIOError:
+                message = (
+                    f"another provision of {name} is already running; "
+                    "wait for it to finish, then run it again"
+                )
+                _audit("pod.provision", "denied", f"name={name}", error=message)
+                _die(message)
+            yield
 
 
 # The default health-wait budget for `pod up` is POD_HEALTH_WAIT_SECS_DEFAULT
@@ -450,7 +472,7 @@ def _env_overrides(name: str, args: argparse.Namespace) -> dict[str, str]:
 
 
 def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
-    name = rt.validate_name(args.name)
+    name = rt.validate_new_name(args.name)
     _require_up_user_bus(name)
     limit_updates = _limit_updates(name, args)
     env_overrides = _env_overrides(name, args)
@@ -469,15 +491,16 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
     # idempotent so we build it on demand; the dist is the slow SPA build, so we
     # only run it under explicit --provision consent and otherwise fail loud.
     if getattr(args, "provision", False):
-        if not prov.provision(checkout, build=True):
-            _die(f"provisioning {name!r} failed (see output above)")
+        with _provision_lock(cfg, name):
+            if not prov.provision(checkout, build=True):
+                _die(f"provisioning {name!r} failed (see output above)")
     else:
         if not prov.has_venv(checkout) and not prov.ensure_venv(checkout):
             _die(f"could not build venv for {name!r} (see output above)")
         if not prov.has_dist(checkout):
             _die(
                 f"no built dist for {name!r}.\n"
-                f"  Build it (slow, one-time):  cd {checkout / 'website'}\n"
+                f"  Build it (slow, one-time):  cd {shell_quoted(checkout / 'website')}\n"
                 f"                              npm run build\n"
                 f"  Or let pod do the full chain: kirocrew pod up {name} --provision"
             )
@@ -534,6 +557,18 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
         # probing would find it taken and move a running pod out from under every
         # reader. Only a pod that is not running is choosing a port at all.
         was_active = rt.is_active(cfg, name)
+        if not was_active and rt.IS_WINDOWS and rt.win_backend.pid_record_present(cfg, name):
+            # A record that reads as no process may still be a running pod's (held
+            # by another program, or mid-rewrite), and `start` refuses it anyway.
+            _audit("pod.up", "denied", f"name={name}", error="pid record unproven")
+            _die(
+                f"refusing: pod {name!r} may be running, but its pid record "
+                f"{rt.win_backend.pid_record_path(cfg, name)} cannot be read, is empty "
+                f"or names no live gateway, so :{port} was left as it is. If the pod "
+                "still answers there, another program may be holding that file: retry "
+                f"`kirocrew pod up {name}`. If nothing answers, retiring the pod deletes "
+                f"its home. {_retire_hint(name)}"
+            )
         home_was_populated = _home_holds_state(cfg, name)
         # Empty on the already-active path and set only where a gateway is really
         # started (see the capture beside `start_pod`). An already-active pod is not
@@ -1553,6 +1588,7 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "port": port,
                     "health": code,
                     **limits.as_json(),
+                    **read_json.identity(cfg, name),
                 }
             )
         )
@@ -1576,7 +1612,8 @@ def _token(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _url(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
-    print(f"http://127.0.0.1:{rt.derive_port(cfg, name)}")
+    document = read_json.url(name, rt.derive_port(cfg, name))
+    print(json.dumps(document) if getattr(args, "json", False) else document["base_url"])
 
 
 def _exec(cfg: PodConfig, args: argparse.Namespace) -> None:
@@ -1691,6 +1728,9 @@ def _logs(cfg: PodConfig, args: argparse.Namespace) -> None:
     # Gate before exec'ing the log mechanism — on an unsupported host this would
     # otherwise raise a bare FileNotFoundError instead of the documented refusal.
     rt.require_backend()
+    if getattr(args, "json", False):
+        print(json.dumps(read_json.logs(cfg, name, args.lines)))
+        return
     if rt.IS_MACOS or rt.IS_WINDOWS:
         # Neither launchd nor Task Scheduler has a journal; the plist / the .cmd
         # wrapper route stdout/stderr to files and recent_journal tails them.
@@ -1726,11 +1766,12 @@ def _install(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _provision(cfg: PodConfig, args: argparse.Namespace) -> None:
     """Build a worktree's venv + dist so it can be podded (the full on-ramp)."""
-    name = rt.validate_name(args.name)
+    name = rt.validate_new_name(args.name)
     checkout = _resolve_or_die(cfg, name)
     build = not getattr(args, "venv_only", False)
-    if not prov.provision(checkout, build=build):
-        _die(f"provisioning {name!r} failed (see output above)")
+    with _provision_lock(cfg, name):
+        if not prov.provision(checkout, build=build):
+            _die(f"provisioning {name!r} failed (see output above)")
     # Pin so a subsequent `up` (and the systemd boot) resolves the same checkout.
     # Under the per-name mutex: unlocked, a concurrent `down` finishing its
     # teardown could unlink this fresh pin.

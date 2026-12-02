@@ -99,7 +99,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers._shared_request_body import (  # noqa: F401
         _MAX_BODY_BYTES,
         _NOT_MULTIPART_ERROR,
-        _RESPONSE_READ_CHUNK_BYTES,
         _declares_json,
         _json_content_type_error,
         body_not_object_error,
@@ -108,7 +107,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         message_required_error,
         open_multipart,
         read_bounded_json,
-        read_capped_response,
         string_field_error,
     )
     from kiro_crew.dashboard.handlers._shared_route_guards import (  # noqa: F401
@@ -259,6 +257,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import extras  # noqa: F401
+    from kiro_crew import platform_compat  # noqa: F401
     from kiro_crew.agent_discovery import SKILL_URI_PREFIX  # noqa: F401
     from kiro_crew.agent_discovery import expand_skill_uri  # noqa: F401
     from kiro_crew.agent_discovery import parsed_agent_specs  # noqa: F401
@@ -270,16 +269,21 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.state import VALID_MEMORY_MODES  # noqa: F401
     from kiro_crew.dashboard.state import DashboardState  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
+    from kiro_crew.dashboard.token_auth import ANCESTORS_CLAIM  # noqa: F401
     from kiro_crew.dashboard.token_auth import MAX_SESSION_TTL_SECS  # noqa: F401
     from kiro_crew.dashboard.token_auth import MEMBER_CHAT_PRINCIPAL_KEY  # noqa: F401
     from kiro_crew.dashboard.token_auth import _b64url_decode  # noqa: F401
     from kiro_crew.dashboard.token_auth import required_peer_key_unverified  # noqa: F401
+    from kiro_crew.dashboard.token_auth import token_lineage  # noqa: F401
+    from kiro_crew.dashboard.upstream_read import read_capped_response  # noqa: F401
+    from kiro_crew.external_text import scrub_untrusted_text  # noqa: F401
     from kiro_crew.frontmatter import SKILL_LOADER  # noqa: F401
     from kiro_crew.frontmatter import parse_frontmatter  # noqa: F401
     from kiro_crew.history import TRANSCRIPT_HEADER_MAX_BYTES  # noqa: F401
     from kiro_crew.history import memory_mode_from_header_line  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError  # noqa: F401
     from kiro_crew.hooks import safe_read_file_bytes_nolink  # noqa: F401
+    from kiro_crew.link_screen_memo import ancestor_link_memo  # noqa: F401
     from kiro_crew.loop_lock import LoopBoundLock  # noqa: F401
     from kiro_crew.messaging.link import is_channel_session_key  # noqa: F401
     from kiro_crew.messaging.privacy_mode import hydrate as _hydrate_conv_flags  # noqa: F401

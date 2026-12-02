@@ -97,11 +97,10 @@ def request_principal(request: Any) -> Principal:
 
 
 def turn_initiator(messages: object) -> Principal:
-    """The author of the latest user turn in a transcript, else Unknown.
+    """The author of the newest user row in *messages*, else Unknown.
 
-    An approval or question is raised by the turn that is running, and that turn
-    was started by the most recent user message. Its author stamp is display
-    data written by the server when it accepted the message.
+    The author stamp is display data written by the server when it accepted the
+    message.
     """
     from kiro_crew.shared_crew.contracts import principal_or_unknown
 
@@ -115,6 +114,21 @@ def turn_initiator(messages: object) -> Principal:
             return principal_or_unknown(meta.get(_AUTHOR_META_KEY))
         return Principal.unknown()
     return Principal.unknown()
+
+
+def running_turn_initiator(slot: Any) -> Principal:
+    """Who started the turn *slot* is running, for what that turn raises.
+
+    A message queued behind the turn writes its row when it is sent, so the
+    newest user row can belong to someone still waiting for an answer. A turn
+    opened by a person's own row (``_turn_row``, frozen when it started) is
+    named by that row. Any other turn (a recovery replay, a nudge, a sub-agent
+    completion, no row at all) reads the newest user row.
+    """
+    row = getattr(slot, "_turn_row", None)
+    if isinstance(row, dict) and row.get("role") == "user":
+        return turn_initiator([row])
+    return turn_initiator(getattr(slot, "messages", None))
 
 
 def audit_decision_response(resolution: "Resolution", responder: Principal) -> None:
@@ -424,7 +438,7 @@ def open_slot_approval(state: Any, slot: Any, request_id: str) -> str:
         decision_id,
         DecisionKind.APPROVAL,
         str(slot.key),
-        turn_initiator(getattr(slot, "messages", None)),
+        running_turn_initiator(slot),
     )
     return decision_id
 
@@ -531,7 +545,7 @@ def resolve_slot_approval(
     """
     registry = decisions_for(state)
     decision_id = approval_decision_id(owner.key, request_id)
-    registry.open(decision_id, DecisionKind.APPROVAL, owner.key, turn_initiator(owner.messages))
+    registry.open(decision_id, DecisionKind.APPROVAL, owner.key, running_turn_initiator(owner))
     return registry.resolve(
         decision_id,
         response_id=response_id,
@@ -737,7 +751,7 @@ def resolve_pinned_slot_approval(
     decision = "approved" if approved else "rejected_once" if rejected_once else "rejected"
     registry = decisions_for(state)
     decision_id = approval_decision_id(slot.key, approval_id)
-    registry.open(decision_id, DecisionKind.APPROVAL, slot.key, turn_initiator(slot.messages))
+    registry.open(decision_id, DecisionKind.APPROVAL, slot.key, running_turn_initiator(slot))
     resolution = registry.resolve(
         decision_id,
         response_id=response_id,

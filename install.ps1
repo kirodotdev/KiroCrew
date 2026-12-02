@@ -1,17 +1,17 @@
 # ======================================================================
-#  KiroCrew — Windows setup (cloud mode)
+#  Kiro Crew -- Windows setup (cloud mode)
 # ======================================================================
 #  This is the CLOUD path: Kiro Crew runs on an EC2 Linux instance in YOUR OWN
 #  AWS account and this machine is the thin client. Use it when you want the
 #  gateway always-on and off your laptop.
 #
 #  It is NOT the only Windows option. Kiro Crew also builds and runs natively
-#  on Windows from source (`.\make.ps1 build`, then `kirocrew gateway`) — see
+#  on Windows from source (`.\make.ps1 build`, then `kirocrew gateway`) -- see
 #  docs/guides/windows-install.md, which is the supported default and covers
 #  the per-feature limits.
 #
-#  This script only ensures the client prerequisites — Python, the AWS CLI,
-#  and the SSM Session Manager plugin — then hands off to the Python launcher
+#  This script only ensures the client prerequisites -- Python, the AWS CLI,
+#  and the SSM Session Manager plugin -- then hands off to the Python launcher
 #  wizard (`kirocrew cloud launch`).
 #
 #  It NEVER stores AWS credentials: the aws CLI resolves them from your
@@ -83,7 +83,7 @@ function Ensure-WingetOrChoco {
 }
 
 Write-Host ""
-Write-Host "  KiroCrew — Windows setup (cloud mode)" -ForegroundColor Magenta
+Write-Host "  Kiro Crew -- Windows setup (cloud mode)" -ForegroundColor Magenta
 Write-Host "  Runs KiroCrew on your own AWS EC2; this PC is the client." -ForegroundColor DarkGray
 Write-Host "  For a native local install instead: .\make.ps1 build" -ForegroundColor DarkGray
 $arch = Get-RealArch
@@ -182,6 +182,15 @@ try {
         exit 1
     }
     Write-Ok "KiroCrew client installed"
+    # The memory index (memory.index.mode) needs the memory-index extra. Add it
+    # from wheels only; with none for this host the install goes on and recall
+    # keeps reading every memory.
+    & $PyExe -m pip install --quiet --only-binary usearch,numkong -e ".[memory-index]" *> $null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Ok "Memory index installed (memory-index extra)"
+    } else {
+        Write-Warn "No memory-index wheel for this host; recall keeps reading every memory"
+    }
 } finally {
     Pop-Location
 }
@@ -191,7 +200,7 @@ if (-not (Have "aws")) {
     exit 0
 }
 if (-not (Have "session-manager-plugin")) {
-    # Freshly installed above, but not yet on this shell's PATH — launching now
+    # Freshly installed above, but not yet on this shell's PATH -- launching now
     # would get through provisioning and then fail at the tunnel step.
     Write-Warn "session-manager-plugin is not on PATH yet. Restart your terminal, then run: kirocrew cloud launch"
     exit 0

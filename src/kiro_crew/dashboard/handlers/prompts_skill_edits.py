@@ -31,6 +31,7 @@ from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
+from kiro_crew.skills import SkillHasNestedSkills
 
 from ._shared import (
     _capability_manager,
@@ -73,8 +74,11 @@ def _under_skill_write_lock(fn: Any, *args: Any) -> Any:
 # core-root copy. The literals must match the prefixes _resolve_skill_root and
 # _skill_key_roots use so read and write agree on territory. The ``package/``
 # prefix is intentionally NOT listed here — that territory is handled separately;
-# this guard covers the untracked kiro-user/ and kiro-workspace/ siblings.
-READONLY_SKILL_KEY_PREFIXES = ("kiro-user/", "kiro-workspace/")
+# this guard covers the untracked kiro-user/ and kiro-workspace/ siblings, and the
+# kiro-org/ and kiro-cloud/ skills Kiro cloud syncs (kiro_crew.kiro_cloud_skills).
+#: The last two are ``kiro_cloud_skills.REPLICA_KEY_PREFIXES`` (``test_kiro_cloud_skills``
+#: pins that), spelled out so this module binds no name from outside the facade family.
+READONLY_SKILL_KEY_PREFIXES = ("kiro-user/", "kiro-workspace/", "kiro-org/", "kiro-cloud/")
 
 
 async def api_skill_pin(request: web.Request) -> web.Response:
@@ -344,7 +348,7 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             {
                 "error": (
                     f"skill '{name}' is in a read-only territory "
-                    "(kiro-user/ and kiro-workspace/ skills are managed on disk, "
+                    f"({', '.join(READONLY_SKILL_KEY_PREFIXES)} skills are managed on disk, "
                     "not through this endpoint)"
                 ),
                 "code": "readonly_skill_prefix",
@@ -359,7 +363,15 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         # the ACL and renames it into place. On network-backed storage either can
         # stall long enough to matter to every other session sharing this loop, so
         # both go to a thread the way discover.py already routes the same two calls.
-        ok = await asyncio.to_thread(skills.delete_skill, name)
+        nested: list[str] = []
+        refusal = ""
+        try:
+            ok = await asyncio.to_thread(skills.delete_skill, name)
+        except SkillHasNestedSkills as exc:
+            ok, nested, refusal = False, exc.nested, str(exc)
+        metadata: dict[str, object] = {"name": name}
+        if nested:
+            metadata.update(reason="has_nested_skills", nested=nested)
         try:
             _sel().log_tool_invocation(
                 session_key="",
@@ -368,10 +380,17 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
                 tool_name="api_skill_delete",
                 tool_kind="skill",
                 outcome="ok" if ok else "rejected",
-                metadata={"name": name},
+                metadata=metadata,
             )
         except Exception:  # noqa: BLE001 — the mutation is committed; never 500 on an audit write
             logger.debug("Could not audit skill delete outcome", exc_info=True)
+        if nested:
+            # A delete removes exactly the skill it names: the nested skills live
+            # inside this one's directory, so they go first, each by its own name.
+            return web.json_response(
+                {"error": refusal, "code": "skill_has_nested_skills", "nested": nested},
+                status=409,
+            )
         if not ok:
             return web.json_response({"error": "not found", "code": "skill_not_found"}, status=404)
         return web.json_response({"ok": True})
@@ -540,9 +559,7 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
                 )
     # A package key no listed row answers goes to the resolver, which still
     # refuses a bare key naming two distinct files.
-    if content is None and (
-        name.startswith("kiro-user/") or name.startswith("kiro-workspace/") or package_row_missed
-    ):
+    if content is None and (name.startswith(READONLY_SKILL_KEY_PREFIXES) or package_row_missed):
         # Open-standard kiro-cli skills are read-only here — load via the
         # same path-resolution logic used by the tree/file endpoints so the
         # detail modal can fetch SKILL.md regardless of which root the
@@ -631,7 +648,7 @@ async def api_skills_create(request: web.Request) -> web.Response:
             {
                 "error": (
                     f"skill name '{safe_name}' is in a reserved read-only territory "
-                    "(kiro-user/ and kiro-workspace/ skills are managed on disk)"
+                    f"({', '.join(READONLY_SKILL_KEY_PREFIXES)} skills are managed on disk)"
                 ),
                 "code": "reserved_skill_prefix",
             },

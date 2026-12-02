@@ -61,10 +61,12 @@ const GROW_SETTLE_MS = 400
  * built-in shape and the fixtures. Any other MCP spelling a backend uses (an ACP
  * backend writes `mcp__server__tool`) is read by the shared `mcpIdentityFromTitle`.
  * opencode has no `_meta` identity and fuses the title as `kirocrew-core_browser`,
- * so Crew's own server is accepted fused as well (issue #36264). The server half is
- * spelled out, not a wildcard: another server's `open_browser` must never anchor this card. */
+ * so Crew's own server is accepted fused as well (issue #36264). claude-agent-acp
+ * titles an MCP call `<server>: <tool>` and the row carries no stamped name, so
+ * `kirocrew-core: browser` is accepted too. The server half is spelled out, not a
+ * wildcard: another server's `open_browser` must never anchor this card. */
 const BROWSER_ROW_RE = /^(?:@(?:[\w.-]+\/)?)?browser(?:\s|$)/
-const FUSED_BROWSER_ROW_RE = /^kirocrew-core_+browser(?:\s|$)/
+const FUSED_BROWSER_ROW_RE = /^kirocrew-core(?:_+|:\s+)browser(?:\s|$)/
 const NAMESPACED_BROWSER_RE = /(?:^|\/|::|___)browser$/
 function namesBrowser(name: string): boolean {
   const mcp = mcpIdentityFromTitle(name)

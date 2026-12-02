@@ -113,6 +113,19 @@ def _deploy_with_progress(
     return box["result"]  # type: ignore[return-value]
 
 
+def _wait_for_creating_stack(tag: str, profile: str, region: str) -> None:
+    """Wait for a stack another launch started, printing the same progress as a deploy.
+
+    The wait only polls, so a Ctrl+C here leaves nothing to stop; the caller names the
+    stack. The caller reads the stack's outcome afterwards.
+    """
+    worker = threading.Thread(target=ec2.wait_for_create, args=(tag, profile, region), daemon=True)
+    worker.start()
+    ui.detail("Streaming CloudFormation + bootstrap progress:")
+    _stream_progress(worker, tag, profile, region, set(), set(), "")
+    worker.join()
+
+
 def _terminate_deploy(proc: object) -> None:
     """Best-effort SIGTERM→SIGKILL of an interrupted deploy child."""
     try:
@@ -170,7 +183,7 @@ def _stream_progress(
                         " /var/log/kirocrew-setup.log on the instance)"
                     )
                 seen_log_lines.add(logln)
-                ui.detail(f"      [box] {logln[:180]}")
+                ui.detail(f"      [box] {logln.strip()[:180]}")
                 printed = True
         now = _now()
         if printed:
@@ -245,6 +258,7 @@ def _verify_operational(
     *,
     assume_yes: bool = False,
     login_target: Optional[KiroLoginTarget] = None,
+    relogin: bool = True,
 ) -> str:
     """Confirm the box is FULLY operational: kiro-cli signed in AS THE RIGHT IDENTITY so chats work.
 
@@ -260,6 +274,8 @@ def _verify_operational(
     launch must not report success), or ``"unsigned"`` (no session, or the
     check itself failed). The three are distinct because the caller's exit code
     depends on it: a mismatch is a failed launch, an unsigned box is a warning.
+    With ``relogin=False`` a signed-out box is reported ``"unsigned"`` without
+    starting a new device code.
     """
     target = login_target or KiroLoginTarget()
     ui.info(f"Verifying the Kiro backend is signed in as {target.describe()} (so new chats work)…")
@@ -288,6 +304,8 @@ def _verify_operational(
         return "unsigned"
 
     ui.warn("Kiro backend is NOT signed in — a new chat would error.")
+    if not relogin:
+        return "unsigned"
     if not assume_yes and not ui.confirm("Sign in to Kiro now?", default=True):
         return "unsigned"
 
@@ -332,6 +350,9 @@ def _verify_operational(
 def _fetch_bootstrap_log(instance_id: str, profile: str, region: str) -> list[str]:
     """Best-effort read of the bootstrap's phase lines over SSM (empty on any error).
 
+    The phase lines are the template's markers and install.sh's ``  [n/m] <step>``
+    headers, so the long install phase shows which step it is on.
+
     Selected on the box from the whole log, so a phase line that scrolled past
     between two polls under build output is still returned; carriage returns
     split first, so one written after a spinner frame still starts a line.
@@ -342,7 +363,7 @@ def _fetch_bootstrap_log(instance_id: str, profile: str, region: str) -> list[st
         res = ssm.run_command(
             instance_id,
             "tr '\\r' '\\n' 2>/dev/null < /var/log/kirocrew-setup.log "
-            "| grep -aE '^(=== |--- |BOOTSTRAP FAILED)' || true",
+            "| grep -aE '^(=== |--- |BOOTSTRAP FAILED|  \\[[0-9]+/[0-9]+\\] )' || true",
             profile,
             region,
             run_as="root",
@@ -640,15 +661,12 @@ def launch(
             )
         except KeyboardInterrupt:
             # Stopping the wait does not stop CloudFormation, so say what may be left.
-            print()
-            ui.warn(
-                f"Stopped waiting, but AWS may still be creating {ec2.stack_name(tag)}; "
-                f"it bills ~${tier.approx_usd_per_hr:.2f}/hr "
-                f"({sizes.price_basis(region)}) while its instance runs."
+            _name_stack_still_creating(
+                tag,
+                profile,
+                region,
+                f"~${tier.approx_usd_per_hr:.2f}/hr ({sizes.price_basis(region)})",
             )
-            where = _cli_scope(profile, region)
-            ui.detail(f"Check it:  kirocrew cloud status --tag {tag}{where}")
-            ui.detail(f"Remove it: kirocrew cloud destroy --tag {tag}{where}")
             raise
         except AWSError as exc:
             ui.fail(str(exc))
@@ -673,6 +691,24 @@ def launch(
             _name_stack_left_behind(tag, profile, region)
             return 1
         ui.ok(f"Instance {result.instance_id} is up and KiroCrew is healthy.")
+    elif not result.instance_id and result.status == "CREATE_IN_PROGRESS":
+        tag = result.tag
+        ui.info(f"{result.stack_name} is still being created in AWS; waiting for it to finish…")
+        try:
+            _wait_for_creating_stack(tag, profile, region)
+        except KeyboardInterrupt:
+            _name_stack_still_creating(tag, profile, region)
+            raise
+        settled = _deploy_result_for_tag(tag, profile, region)
+        if settled is None or not settled.instance_id or settled.status in ec2._FAILED_STATES:
+            ui.fail(
+                f"{result.stack_name} did not finish creating "
+                f"({settled.status if settled else 'not found'})."
+            )
+            _name_stack_left_behind(tag, profile, region)
+            return 1
+        result = settled
+        ui.ok(f"Instance {result.instance_id} is up and Kiro Crew is healthy.")
     elif not result.instance_id:
         ui.warn("Previous cloud stack exists but the instance is not ready yet.")
         ui.detail("Check progress with: kirocrew cloud status")
@@ -691,6 +727,9 @@ def launch(
     # condition: it holds through the operational recheck below unless that
     # recheck positively confirms the right identity.
     mismatch_seen = False
+    # A code shown and left unapproved under -y: the launch has just pointed at
+    # `cloud login`, so the recheck below must not start a second code itself.
+    code_unapproved = False
     if skip_login:
         ui.note("Skipped (--no-login). Sign in later from the crew's Settings, or run:")
         ui.detail(target.login_command())
@@ -733,6 +772,7 @@ def launch(
             if signed:
                 ui.ok("Signed in.")
             else:
+                code_unapproved = True
                 ui.warn(f"Sign-in not approved within {login.signin_wait_limit()}.")
                 ui.detail(f"Sign in later with: {target.login_command()} (it shows a new code).")
         else:
@@ -763,7 +803,12 @@ def launch(
         "skipped"
         if skip_login
         else _verify_operational(
-            instance_id, profile, region, assume_yes=assume_yes, login_target=target
+            instance_id,
+            profile,
+            region,
+            assume_yes=assume_yes,
+            login_target=target,
+            relogin=not (assume_yes and code_unapproved),
         )
     )
     if mismatch_seen and signin_state != "ok":
@@ -950,6 +995,21 @@ def _name_stack_left_behind(tag: str, profile: str, region: str) -> None:
     where = _cli_scope(profile, region)
     ui.detail(f"The stack {ec2.stack_name(tag)} is still in your account ({status}). {bills}")
     ui.detail(f"Remove it with: kirocrew cloud destroy --tag {tag}{where}")
+
+
+def _name_stack_still_creating(tag: str, profile: str, region: str, rate: str = "") -> None:
+    """After a Ctrl+C, say the stack may still be creating and billing, and how to reach it.
+
+    Stopping the wait does not stop CloudFormation. *rate* is the hourly price when known.
+    """
+    print()
+    bills = (
+        f"it bills {rate} while its instance runs" if rate else "it bills while its instance runs"
+    )
+    ui.warn(f"Stopped waiting, but AWS may still be creating {ec2.stack_name(tag)}; {bills}.")
+    where = _cli_scope(profile, region)
+    ui.detail(f"Check it:  kirocrew cloud status --tag {tag}{where}")
+    ui.detail(f"Remove it: kirocrew cloud destroy --tag {tag}{where}")
 
 
 def _record_launch(*, profile: str, region: str, tag: str) -> None:
@@ -1159,7 +1219,7 @@ def _saved_launch_matches(cfg: LaunchState, profile: str, region: str) -> bool:
 
 
 def _saved_launch_is_usable(result: ec2.DeployResult) -> bool:
-    """True if a saved-tag stack is worth resuming (has an instance, not failed).
+    """True if a saved-tag stack is worth resuming (has an instance or is being created).
 
     A new launch saves ``last_tag`` before provisioning, so a launch that failed or was
     interrupted leaves it pointing at a ROLLBACK_COMPLETE / no-instance stack. Such a tag
@@ -1168,6 +1228,10 @@ def _saved_launch_is_usable(result: ec2.DeployResult) -> bool:
     """
     if result.status in ec2._FAILED_STATES:
         return False
+    # This installation's own launch, interrupted while AWS kept creating it: resume waits
+    # for it, so a rerun neither drops its pointer nor creates a second stack.
+    if result.status == "CREATE_IN_PROGRESS":
+        return True
     return bool(result.instance_id)
 
 

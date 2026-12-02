@@ -447,6 +447,11 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
     # discard: a refusal above leaves the old conversation (and its verdict) in
     # place.
     slot.forget_session_model_state()
+    if not replay:
+        from kiro_crew.dashboard import stop_report_hold
+
+        # The reports a Stop held for the old conversation do not reach the fresh one.
+        stop_report_hold.drop(state, slot)
     sel().log_api_access(
         caller=request.get("app", "") or "dashboard",
         operation="slot_reset_conversation",

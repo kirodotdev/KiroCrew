@@ -91,6 +91,47 @@ class TestNoteToolRead:
         assert self._read(loader, command=cmd) == ["beta"]
         assert loader._usage.score("beta")[0] == 1.0
 
+    def test_a_quoted_or_escaped_path_holding_a_space_is_credited(self, tmp_path):
+        # The shell reads a quoted or escaped path as one word, and so does the
+        # credit; an apostrophe in a `#` comment opens no quote.
+        root = tmp_path / "s pace"
+        root.mkdir()
+        loader, skills_dir = self._loader(root)
+        # A POSIX spelling on every host: a native backslash is an escape here.
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        for cmd in (
+            f"cat '{p}'",
+            f'cat "{p}"',
+            "cat " + p.replace(" ", "\\ "),
+            f"cat < '{p}'",
+            f"cat <'{p}'",
+            f'cat 0<"{p}"',
+            "cat <" + p.replace(" ", "\\ "),
+            f"cat <>'{p}'",
+            f"# let's read\ncat '{p}'",
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == ["beta"], cmd
+        assert loader.resolve_tool_read_keys(command=f"cat notes # don't\nrm '{p}'") == []
+
+    def test_a_write_or_a_here_string_naming_the_skill_is_not_credited(self, tmp_path):
+        # Only a stdin redirection hands `cat` the file: a write to the skill, a
+        # here-string naming it, or another fd opened on it delivers no body.
+        loader, skills_dir = self._loader(tmp_path)
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        for cmd in (
+            f"cat > '{p}' <<'EOF'\n# Beta\nEOF",
+            f"cat notes.md > '{p}'",
+            f"cat <<< '{p}'",
+            f"cat 3< '{p}'",
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == [], cmd
+
+    def test_a_path_named_only_inside_a_substitution_is_not_credited(self, tmp_path):
+        # The `cat` reads a file beside the skill, not the skill named in `$(...)`.
+        loader, skills_dir = self._loader(tmp_path)
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        assert loader.resolve_tool_read_keys(command=f'cat "$(dirname {p})/notes.md"') == []
+
     def test_resolution_alone_records_nothing(self, tmp_path):
         # The ACP layer resolves at call time and credits only once the tool
         # reports completion, so resolving must have no side effect.
@@ -858,6 +899,46 @@ def test_an_unresolvable_extra_path_is_skipped_on_reload(tmp_path):
     cfg = KiroCrewConfig(skills=SkillsConfig(extra_paths=[*_unresolvable_extra_paths(), str(good)]))
 
     assert SkillsLoader._screen_extra_paths(cfg) == [good.resolve()]
+
+
+def test_a_missing_extra_path_is_skipped_with_a_warning_naming_its_position(tmp_path, caplog):
+    """A root whose share is down is dropped visibly, so its missing skills have a reason."""
+    good = tmp_path / "extra"
+    good.mkdir()
+    cfg = KiroCrewConfig(skills=SkillsConfig(extra_paths=[str(tmp_path / "offline"), str(good)]))
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.skills"):
+        loader = SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False, config=cfg)
+
+    assert loader._configured_extra_paths == [good.resolve()]
+    assert [r.getMessage() for r in caplog.records if "extra_paths" in r.getMessage()] == [
+        "skills.extra_paths[0] is not a reachable directory; skipped"
+    ]
+
+
+@pytest.mark.parametrize("error", [PermissionError(13, "denied"), OSError(116, "stale handle")])
+def test_an_extra_path_whose_stat_fails_is_skipped_not_fatal(tmp_path, monkeypatch, caplog, error):
+    """``is_dir()`` re-raises EACCES/ESTALE/EIO; that root is skipped like a missing one."""
+    good = tmp_path / "extra"
+    good.mkdir()
+    blocked = (tmp_path / "blocked").resolve()
+    real_is_dir = Path.is_dir
+
+    def is_dir(self, *args, **kwargs):
+        if self == blocked:
+            raise error
+        return real_is_dir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    cfg = KiroCrewConfig(skills=SkillsConfig(extra_paths=[str(blocked), str(good)]))
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.skills"):
+        screened = SkillsLoader._screen_extra_paths(cfg)
+
+    assert screened == [good.resolve()]
+    assert [r.getMessage() for r in caplog.records if "extra_paths" in r.getMessage()] == [
+        "skills.extra_paths[0] is not a reachable directory; skipped"
+    ]
 
 
 def test_an_unresolvable_extra_path_keeps_the_other_canonical_roots(tmp_path, monkeypatch):

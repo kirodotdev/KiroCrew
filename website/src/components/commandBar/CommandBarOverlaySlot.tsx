@@ -373,7 +373,7 @@ export function commandBarOverlaySlotRenderer({
       <>
         <span className="shrink-0 w-4 flex justify-center text-muted">{parts.icon}</span>
         <span className="flex-1 min-w-0">
-          <span className={`block ${parts.wrap ? 'line-clamp-2' : 'truncate'}${parts.dim ? ' text-muted' : ''}`}>{parts.title}</span>
+          <span className={`${parts.wrap ? 'line-clamp-2' : 'block truncate'}${parts.dim ? ' text-muted' : ''}`}>{parts.title}</span>
           {parts.subtitle && (
             <span className="block truncate text-[11px] text-muted">{parts.subtitle}</span>
           )}

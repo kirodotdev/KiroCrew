@@ -21,7 +21,7 @@ import os
 import stat
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from ctypes import wintypes
 from pathlib import Path
 
@@ -51,6 +51,18 @@ _WIN_ERROR_SHARING_VIOLATION = 32
 #: How long to wait between open attempts. Short, because the holder is transient
 #: by nature; the DEADLINE decides how long the retrying lasts, not this.
 _SHARING_RETRY_SECONDS = 0.01
+
+#: The byte the Windows append lock holds (GH-44230). A ``msvcrt.locking`` lock is
+#: mandatory: no other handle can read the locked byte while it is held. Byte 0, the
+#: lock helper's default, is the first byte of the log, so a reader of the day file
+#: (the diagnostics recorder, an editor, a bundle export) got ``PermissionError`` for
+#: as long as an append held it. This byte is past any byte a log here holds -- the
+#: decision log stops at 8 MiB (``decisions.log.MAX_FILE_BYTES``) and a diagnostics
+#: day file holds one day of rows -- so a reader never meets the lock, and writers still
+#: serialize on it because each of them locks this same byte. Windows allows a lock
+#: past end-of-file. SQLite locks bytes from 1 GiB on for the same reason. POSIX
+#: ignores it: ``flock`` locks the whole file and is advisory.
+_WIN_APPEND_LOCK_OFFSET = 1 << 30
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
 
@@ -265,6 +277,13 @@ def _remaining(deadline: float) -> float:
     return remaining
 
 
+def _append_lock(fd: int, *, timeout: float | None = None) -> AbstractContextManager[None]:
+    """The exclusive lock every append to a log takes, on *fd* of that log."""
+    return platform_compat.file_lock(
+        fd, exclusive=True, timeout=timeout, win_offset=_WIN_APPEND_LOCK_OFFSET
+    )
+
+
 class LogFull(OSError):
     """The file would pass *max_bytes* with this record. Nothing was written."""
 
@@ -329,7 +348,7 @@ def append_line(path: Path, line: bytes, *, max_bytes: int | None = None) -> Non
         # bounds the lock wait and the write retries, and a create-and-pin it
         # cannot cancel does not get to spend it.
         deadline = time.monotonic() + _APPEND_TIMEOUT_SECONDS
-        with platform_compat.file_lock(fd, exclusive=True, timeout=_remaining(deadline)):
+        with _append_lock(fd, timeout=_remaining(deadline)):
             _regular_single_link(fd)
             start = os.lseek(fd, 0, os.SEEK_END)
             payload = line
