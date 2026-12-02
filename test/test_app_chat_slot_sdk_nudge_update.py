@@ -127,6 +127,45 @@ async def test_a_marked_pause_of_a_loop_that_already_stopped_changes_nothing(svc
     assert world.audit.rows == [], "nothing was written, so nothing was audited"
 
 
+@pytest.mark.asyncio
+async def test_an_unmarked_pause_of_a_stopped_loop_writes_nothing(svc, audit):
+    world = await _world(svc, audit)
+    _stop(world, MANUAL_STOP_REASON)
+    assert await _bounded(world.nudges.update(world.own.id, active=False)) is None
+    assert world.svc.get_by_id(world.own.id).stopped_reason == MANUAL_STOP_REASON
+    assert world.audit.rows == [] and world.audit.denials == []
+
+
+@pytest.mark.asyncio
+async def test_a_later_unmarked_pause_keeps_the_apps_marker(svc, audit):
+    """The verdict an app marked survives its own reconciler pausing the loop again."""
+    world = await _world(svc, audit)
+    marked = update_mod.stored_marker(APP, "campaign_complete")
+    await _bounded(
+        world.nudges.update(world.own.id, active=False, stopped_reason="campaign_complete")
+    )
+    rows = len(world.audit.rows)
+    assert await _bounded(world.nudges.update(world.own.id, active=False)) is None
+    assert world.svc.get_by_id(world.own.id).stopped_reason == marked
+    assert len(world.audit.rows) == rows, "the second pause wrote nothing"
+    assert await _bounded(world.nudges.update(world.own.id, active=True)) is None
+    assert world.svc.get_by_id(world.own.id).active is False, "the marked loop is never revived"
+
+
+@pytest.mark.parametrize("reason", [None, APP_DISABLED_REASON, CYCLE_CAP_REASON])
+@pytest.mark.asyncio
+async def test_any_later_stop_through_the_service_keeps_the_apps_marker(svc, audit, reason):
+    """The route's pause, the app-disable stop and a bound all reach ``svc.update``."""
+    world = await _world(svc, audit)
+    marked = update_mod.stored_marker(APP, "campaign_complete")
+    await _bounded(
+        world.nudges.update(world.own.id, active=False, stopped_reason="campaign_complete")
+    )
+    await _bounded(world.svc.update(world.own.id, active=False, stopped_reason=reason))
+    loop = world.svc.get_by_id(world.own.id)
+    assert loop.active is False and loop.stopped_reason == marked
+
+
 # ── a revival ───────────────────────────────────────────────────────────────
 
 

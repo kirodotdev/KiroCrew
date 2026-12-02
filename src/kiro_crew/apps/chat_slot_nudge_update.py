@@ -9,9 +9,11 @@ half of what the app's own ``PATCH /api/autonudge/{id}`` allows:
 
 * only a loop on a live slot the app owns (``AppNudges._own``), and never inside
   ``nudge_maintenance``;
-* a pause may carry a marker of the app's own, stored as ``app:<name>:<marker>``, so it
-  can never read as a stop the host recorded (a bound, a stand-down, the stop file, a
-  held row). A marked pause applies only to a loop that is still running;
+* a pause applies only to a loop that is still running, so a pause of a stopped loop
+  never writes over why it stopped. It may carry a marker of the app's own, stored as
+  ``app:<name>:<marker>``, so it can never read as a stop the host recorded (a bound, a
+  stand-down, the stop file, a held row), and the service keeps that marker through any
+  later stop of the stopped loop (``model.is_app_stop_marker``);
 * a revival applies only to a loop stopped as a plain pause (``manual``) or by the
   host's app-disable stop (``app_disabled``), while the app's own live slot holds its
   key, and never as a fresh run, so a spent bound stays spent. The route's revival is
@@ -54,7 +56,8 @@ def _host(module: str, name: str) -> Any:
 
 def stored_marker(app: str, marker: str) -> str:
     """The ``stopped_reason`` a pause marked *marker* by *app* is stored under."""
-    return f"app:{app}:{marker}"
+    prefix = str(_host("kiro_crew.autonudge_service.model", "APP_STOP_MARKER_PREFIX"))
+    return f"{prefix}{app}:{marker}"
 
 
 def revivable_reasons() -> frozenset[str]:
@@ -95,9 +98,9 @@ async def update_own_loop(
     *sdk* is the app's ``ChatSlotSDK``, *service* the live AutoNudge service and
     *owns_loop* the ``AppNudges`` ownership test. Raises ``ChatSlotRefused`` for a loop
     that is not the app's and inside ``nudge_maintenance``, ``ValueError`` for a
-    malformed call. A marked pause of a loop that has already stopped, and a refused
-    revival, change nothing and answer ``None``; the refused revival writes one denial
-    row, and so does a refused loop.
+    malformed call. A pause of a loop that has already stopped, marked or not, and a
+    refused revival change nothing and answer ``None``; the refused revival writes one
+    denial row, and so does a refused loop.
     """
     from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused, _live
 
@@ -139,10 +142,11 @@ async def update_own_loop(
             sdk._audit_denial(_OPERATION, key, NOT_LIVE_SLOT_DENIED)
             return None
         precondition = _still_revivable
-    elif marker is not None:
+    else:
         if getattr(loop, "active", False) is not True:
             return None
-        stored = stored_marker(sdk.app_name, str(marker))
+        if marker is not None:
+            stored = stored_marker(sdk.app_name, str(marker))
         precondition = _still_running
 
     authorize = _host("kiro_crew.autonudge_authz", "authorize_and_update_nudge")

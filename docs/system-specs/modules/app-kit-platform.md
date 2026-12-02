@@ -12432,11 +12432,15 @@ hand or stopped when the app was switched off, all through the service's
 *, active, stopped_reason=None)` is that call, held to less than the app's own
 `PATCH /api/autonudge/{id}` allows (`apps/chat_slot_nudge_update.py`). It acts only on a
 loop the live view finds the app's own (`_own`: a live slot it owns), never inside
-`nudge_maintenance()`, and raises `ChatSlotRefused` otherwise. `active=False` pauses: with
-no marker the service records `manual`; a marker of the app's own (1 to 48 of
-`a-z 0-9 _`, starting with a letter) is stored as `app:<ctx.name>:<marker>`, so it can never
-read as a stop the host recorded (a bound, a stand-down, the stop file, a held row), and
-applies only to a loop still running, as the pause transition. `active=True` revives only a
+`nudge_maintenance()`, and raises `ChatSlotRefused` otherwise. `active=False` pauses, and
+only a loop that is still running, marked or not, so a pause of a stopped loop never writes
+over why it stopped (`None`, nothing written): with no marker the service records `manual`;
+a marker of the app's own (1 to 48 of `a-z 0-9 _`, starting with a letter) is stored as
+`app:<ctx.name>:<marker>`, so it can never read as a stop the host recorded (a bound, a
+stand-down, the stop file, a held row). The service keeps that marker through any later
+stop of the stopped loop, whoever sends it (the route's pause, the app-disable stop, a bound;
+`autonudge_service.model.is_app_stop_marker`), so the app's verdict is never relabelled
+`manual` and revived. `active=True` revives only a
 loop stopped as a plain pause (`manual`) or by the host's app-disable stop
 (`app_loops.APP_DISABLED_REASON`), only while the app's own live slot holds its key, and
 never as a fresh run: the route's revival is the person's own Resume (`fresh_run`, which
