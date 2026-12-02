@@ -1743,7 +1743,7 @@ registered zero of them while its `mcpServers` (which need no path) registered
 fine.
 
 Builtin package dirs use **underscores** where the app name uses hyphens
-(`auto-research` ships as `builtins/auto_research`) — the same normalisation
+(`dev-fleet` ships as `builtins/dev_fleet`) — the same normalisation
 `lifecycle._resolve_hook` applies. Without it the lookup missed for every
 hyphenated builtin and fell back to the data home, reproducing the exact silent
 miss this function exists to prevent.
@@ -9048,8 +9048,8 @@ credential pass), `session_map_selection.py` (the `owning_app` field),
 
 `AppContext.lifecycle` is part of level 2 (§37 raises `APP_SDK_LEVEL` to 3): an
 `AppLifecycleSDK` (`apps/lifecycle_sdk.py`) bound to `ctx.name`, the public form of
-the `apps.manager.is_app_enabled` / `app_lifecycle_lock` pair that the auto-improvement,
-auto-research and aws-control built-ins read for their own name (auto-improvement's
+the `apps.manager.is_app_enabled` / `app_lifecycle_lock` pair that the auto-improvement
+and aws-control built-ins read for their own name (auto-improvement's
 external copy still reaches that pair by private name through its `_host`).
 
 - `is_enabled()` is `apps.manager.is_app_enabled(ctx.name)`: blocking, read-only,
@@ -9251,15 +9251,17 @@ replaces as an update does: PPTX Maker's built-in rendered `agents/` and `prompt
 from its package beside `app.json`, and its repository ships both. The record keeps
 running the built-in, whose startup hook moves the file, and the next start
 adopts. A user who never started the release carrying that hook loses nothing.
-Research Lab's campaigns database is the worked case (knowledge.md § 7).
 
 **A legacy state move holds the swap.** A built-in whose state core itself still
 moves out of a layout core used to own (outside the app's directory, masked and handed
 back by name) cannot move it from a startup hook: the old location is core's, and only
 the gateway may read it. Such a built-in has one data row in the core-owned table
-`apps/legacy_state_moves.LEGACY_STATE_MOVES` (today only Notes, whose
-`md_notebook_state` moves `md-notebook-staging/` into `apps/md-notebook/data/state/`;
-[md-notebook](md-notebook.md#state-layout)). A row is two callables of the core module
+`apps/legacy_state_moves.LEGACY_STATE_MOVES`: Notes, whose `md_notebook_state` moves
+`md-notebook-staging/` into `apps/md-notebook/data/state/`
+([md-notebook](md-notebook.md#state-layout)), and Research Lab, whose
+`research_lab_state` copies `campaigns.db`, which an earlier built-in kept beside the
+record's `app.json`, into `apps/auto-research/data/` once the built-in that copied it
+from a startup hook has left the wheel (below). A row is two callables of the core module
 that owns the move, `seal()` (run the move under its own safety checks; whether the
 state is now final in `data/`) and `start_refusal()`; no manifest field reads or adds
 one, so an app cannot declare, widen or name a move. The row key is the one place the
@@ -9267,9 +9269,23 @@ adoption machinery names an app, a stated exception rather than a seam: a row ex
 only for a layout core itself created, so the move's code is core's and so is the row
 that binds it to the app, and the built-in cannot declare it in its own package (§ 34),
 which leaves the wheel while an adopted host still needs the move. The key is a literal,
-so both name gates see it: `test_builtin_adoption_pins.py` lists it as its one exception
-and compares the live keys to that list, and `test_core_md_notebook_decoupling.py` lists
-the Notes key with the old layouts it goes with.
+so both name gates see it: `test_builtin_adoption_pins.py` lists the keys as its one
+exception and compares the live keys to that list, and `test_core_md_notebook_decoupling.py`
+and `test_core_auto_research_decoupling.py` list each key with the old layout it goes with.
+
+Research Lab's move is the built-in's own copy: SQLite's online backup (rows still in the
+old `-wal` come along) into an owner-only staging file beside the target, `PRAGMA
+quick_check`, published with a hard link that never replaces a database already there, and
+only then the old file and its sidecars removed. A database already in `data/` is the one
+the app reads, so an old one still beside `app.json` (a removal that did not finish) is
+set aside into `data/` under a `.superseded-<hex>` name with its sidecars, never deleted.
+A link at the old name (an operator's redirection) or a copy that fails (a locked file past
+five seconds, a file that is not a database) leaves everything in place and answers
+`state_move_pending`, so nothing is lost and the next boot tries again. Its
+`start_refusal` never refuses: the app's own backend reads a database left at the old
+name itself. Pinned by `test/test_research_lab_state.py`, through the real APPLY on a
+fixture app as well: without the row such a record stays `skipped` at every boot, and with
+it the database is carried into the adopted record.
 Three callers, each on the former built-in's provenance only, since the move writes
 the built-in's state into the record's `data/`:
 
@@ -9523,7 +9539,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth and Mochi the eleventh. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh and Research Lab the twelfth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can.
@@ -9573,7 +9589,7 @@ both paths and compares their grants, `test_a_pin_that_declares_more_than_the_fr
 `test_a_grant_family_registered_later_is_frozen_with_no_change`,
 `test_a_frozen_copy_stands_for_the_record_registering_that_copy_writes` and the
 `freeze` and `verify` tests). Personal Shopper's, Create Folders From Project's, Meetings',
-PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's, Notes' and Spec Builder's rows each carry the copy frozen from the parent of the commit that deleted it.
+PPTX Maker's, Agent Worlds', Design Tweak's, Design Critique's, Notes', Papyrus', Spec Builder's, Mochi's and Research Lab's rows each carry the copy frozen from the parent of the commit that deleted it.
 
 **The row freezes the limit inputs too.** Rows 1 to 4 and 9 of the table below are
 limits whose input only the wheel copy supplied, so with the copy deleted each failed
@@ -9705,7 +9721,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
 | 9 | the built-in leg of `credential_masks` (`_builtin_manifests`) and `agent_readonly_dirs` | **handled**: the frozen `credentialMasks` and `agentReadOnlyDirs` stay in the built-in leg (`_frozen_builtin_declarations`); a row without them narrows to the installed leg (the record's `app.json`), so an adopted record keeps its own masks and read-only dirs | narrows to the installed declaration only without the frozen copy | none once the deletion PR freezes the copy |
-| 10 | auto-research's `stopped_loop_tombstone`, the one other provider the same loader imports | its adopted tree registers the provider itself from `on_startup`, for the life of the gateway process. Only a process where that hook never ran (the app disabled from boot until the stop, or a never-adopted host before APPLY) has none: `_keeps_stopped_loop` then answers False, so the stop removes the loop's row like any other legacy loop's, and after the next enable the watchdog cannot tell that campaign worker's deliberate finish from an unreachable session. No security impact | fails toward the ordinary path; not a deletion blocker | none |
+| 10 | auto-research's `stopped_loop_tombstone`, the one other provider the same loader imported from a wheel copy | **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook, as the pinned 0.1.3 tree does (`register(registry)`): the hook registers the provider with the registry it is handed, in every process and whether or not the app is enabled (§30, "An adopted tree whose wheel copy is gone"). Only a never-adopted record, one that fails pin trust, or a tree without the hook has none: `_keeps_stopped_loop` then answers False, so the stop removes the loop's row like any other legacy loop's, and after the next enable the watchdog cannot tell that campaign worker's deliberate finish from an unreachable session. No security impact | fails toward the ordinary path; not a deletion blocker | none |
 
 **STAGE** (`builtin_adoption_apply.staging_pass`, kicked by
 `_kick_builtin_adoption_staging` after the listener serves) never mutates a record.
@@ -10073,11 +10089,13 @@ as `grant_source` reads the frozen block; an adopted record lists that tool as a
 first-party one, held to the frozen block, so the entry adds no reach. A fix to the app
 lands in that repository.
 
-Research Lab (`auto-research`) declares the host services its backend reaches the same
-way, so its repository can drop the private objects its `_host.py` looks up for them
-(the knowledge store and pipeline off the dashboard state, `artifacts.ArtifactStore`
-and `knowledge.llm_pool.LLMPool`, § 40). No seam is added: each already has a public
-spelling, and the wheel copy declares it. `=/api/knowledge/ingest` is the Knowledge
+Research Lab (`auto-research`) ships no wheel copy ("A pin row with no wheel copy"):
+its row's `deletedCopy` freezes the last copy's `permissions` and `grants`, which declare
+the host services its repository's backend reaches, so that tree needs none of the
+private objects a `_host.py` would look up for them (the knowledge store and pipeline off
+the dashboard state, `artifacts.ArtifactStore`, `knowledge.llm_pool.LLMPool`, the slot
+registry, the AutoNudge service and the workflow service, § 40). No seam is added for
+them: each has a public spelling. `=/api/knowledge/ingest` is the Knowledge
 Library upload. It admits an app token on its grant (`require_owner_for_dashboard_caller`
 judges only the dashboard-user class) and runs its own type, content, size, archive and
 import-budget checks, so a campaign's findings reach the person's library through the
@@ -10092,37 +10110,25 @@ admit the edit, delete, publish and sharing routes of every artifact, and `/api/
 every library route. Holding `=/api/artifacts` also admits what that path offers any app
 token that declares it: the list returns the library's records, and a `source_path` the
 create is given is read into the artifact when `_promote_verdict` admits it (home, the
-data home, a project folder or a relocate root, sensitive paths refused). The workflow
-routes are not declared. They refuse every app-owned caller ([workflows](workflows.md),
-"App-owned callers"), so an entry would reach nothing. Ruling D13 (option B) gives an app a
-run of its own instead, `ctx.workflows` (§53): the wheel copy declares
-`permissions.workflows: ["research"]`, the repository copy ships that script in its own
-`workflows` folder and runs the campaign's Dynamic Workflow mode through the seam, and the wheel copy keeps
-its private `workflow_service` reach until it is deleted. The built-in approves the entries at every start, so a builtin-owned
-record, the one an adoption compares with, holds them, and the app repository declares
-the same list. A record already adopted at the current pin no longer registers the
-wheel copy (`builtin_released`); it updates from the repository like any installed app,
-so an update that adds these entries holds them back until the owner approves them on
-the app's page (§ 13).
-The campaign worker's slot is declared the same way. The wheel copy creates it with
-`get_or_create_slot` off the dashboard state, walks the slot registry, drives its
-AutoNudge loop through the service object and auto-approves it by setting `slot._trust`
-and the session's cached approval policy itself, all private reaches (§ 40). Each has a
-public spelling behind a manifest permission, so the copy declares both:
-`permissions.chatSlots` (`ctx.chat_slots`, § 41: the slot, its title, model and loop,
-and, once its pin row carries `legacySlotKeyPrefixes`, the `research-<cid>` slots it
-already holds), which is no grant family and adds no reach, and
-`permissions.workerAutoApprove` (`ctx.auto_approve`, § 36: a SEL-audited scoped grant
-on the app's own slot, at most 24 hours, revoked with the app), whose one `ownSlots`
-entry the built-in approves at every start like the host paths above. The grant is narrower than the flag the copy sets: it is re-checked on every
-approval and ends on a disable. Neither changes what the wheel copy itself does, since
-its routes hook takes no context. An adopted manifest that declares either while the
-wheel copy does not is `permission_widening` (E9), which is why the copy declares them
-before the app repository does.
-`test/test_auto_research_host_paths.py` pins the entries, the routes they reach and the
-neighbours they do not, the approved and frozen sets, E9 against the repository's list
-and against a copy that lacks either worker declaration, and `ctx.turns`,
-`ctx.chat_slots` and `ctx.auto_approve` on the backend's context.
+data home, a project folder or a relocate root, sensitive paths refused). The campaign
+worker's slot is declared the same way: `permissions.chatSlots` (`ctx.chat_slots`, § 41:
+the slot, its title, model and loop, and the `research-<cid>` slots it already holds
+under the row's `legacySlotKeyPrefixes`), which is no grant family and adds no reach, and
+`permissions.workerAutoApprove` (`ctx.auto_approve`, § 36: a SEL-audited scoped grant on
+the app's own slot, at most 24 hours, revoked with the app), frozen with its one
+`ownSlots` grant entry. The workflow routes are not declared. They refuse every
+app-owned caller ([workflows](workflows.md), "App-owned callers"), so an entry would reach
+nothing. Ruling D13 (option B) gives an app a run of its own instead, `ctx.workflows`
+(§53): the frozen copy declares `permissions.workflows: ["research"]`, and the repository
+ships that script in its own `workflows` folder and runs the campaign's Dynamic Workflow
+mode through the seam. E9 holds an adopted manifest to that frozen copy
+(`no_copy_baseline`), so the repository declares the same list and nothing more; a
+record already adopted updates from the repository like any installed app, so an update
+that adds an entry holds it back until the owner approves it on the app's page (§ 13).
+`test/test_auto_research_permission_parity.py` reads the row's frozen copy and pins the
+entries, the routes they reach and the neighbours they do not, the frozen grants, E9
+against the repository's list, and `ctx.turns`, `ctx.workflows`, `ctx.chat_slots` and
+`ctx.auto_approve` on a context built from the frozen `permissions`.
 
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as
@@ -10872,9 +10878,9 @@ each watchdog cycle, the same re-mint at the ceiling and the same revocation pat
 no backend module imports `kiro_crew.safety_override`, and that the built-in registered
 as at startup passes the seam's own gate with nothing stubbed. Its SEL source is
 `app:issue-radar` and the scope key `app:issue-radar:grant:crew-<id>:autoapprove`.
-Research Lab's wheel copy declares it too, for its repository's campaign worker (§ 33,
-"Permission parity of the wheel copies"); the copy itself keeps setting the slot's
-trust flag until it is deleted.
+Research Lab's pin row freezes the same declaration from its deleted copy, so its
+repository holds its campaign worker's grant through the seam (§ 33, "Permission parity
+of the wheel copies").
 
 **Is the grant still held** (level 37). `holds(slot, name)` answers whether this app's
 grant *name* is still live on its own *slot*: the slot's `_app` is the app, its
@@ -12133,7 +12139,7 @@ level-30 crew log methods, not a `crew_log` name here. Three such reaches are cl
 in it: a Knowledge Library upload is the declared `=/api/knowledge/ingest` route, an
 artifact is made through `=/api/artifacts`, and a one-shot model call is
 `ctx.turns.run_oneshot` (§ 32a) in place of `knowledge.llm_pool.LLMPool`, as Research
-Lab's wheel copy declares them (§ 33, "Permission parity of the wheel copies"). The
+Lab's frozen copy declares them (§ 33, "Permission parity of the wheel copies"). The
 workflow service is not offered by name: an app runs the workflows it ships through
 `ctx.workflows` (§53, level 35), which holds each run to the app's own declaration,
 governance and runs, and every workflow route keeps refusing an app-owned caller
@@ -12433,9 +12439,11 @@ registries stay process memory: a restart empties them, an uninstall drops them
 **Legacy keys** (level 24). A former built-in opened its worker slots under a prefix of
 its own before this seam existed (Research Lab's workers under `research-<cid>`, Issue
 Radar's crews under `crew-<id>`), and its pin row may carry those prefixes
-(`legacySlotKeyPrefixes`, §33). No shipped row carries one yet: a PR that changes a row
-names that row's `Wheel-copy base:` (PR Hygiene), and both wheel copies have moved since
-their pinned commits, so each prefix lands with that app's re-pin. `is_own_key` then also accepts `<prefix><id>`, with the
+(`legacySlotKeyPrefixes`, §33). Research Lab's row carries `["research-"]` since the
+re-pin that deleted its wheel copy: a campaign that already ran keeps its `research-<cid>`
+worker and a new one opens `auto-research-<cid>`. Issue Radar's prefix lands with its own
+re-pin, since a PR that changes a row names that row's `Wheel-copy base:` (PR Hygiene).
+`is_own_key` then also accepts `<prefix><id>`, with the
 same id grammar and length bound, for that app alone (`is_legacy_key`, read from
 `builtin_adoption_pins.legacy_slot_key_prefixes` at each call, `()` on any failure), so
 `get`, `restore`, `transcript`, `slots`, `status` and the AutoNudge views keep reaching
@@ -13843,8 +13851,8 @@ Writers: `gateway_cutover/`, `service/gateway_backends.py`, `dashboard/handlers/
 
 ## 53. An app runs the Dynamic Workflows it ships, as itself (seam level 35)
 
-Research Lab's workflow mode starts, reads and cancels a Dynamic Workflow run through the
-gateway's `workflow_service` by private name, which a repository copy cannot reach, and
+Research Lab's workflow mode starts, reads and cancels a Dynamic Workflow run, which a
+repository copy cannot do through the gateway's `workflow_service` by private name, and
 every `/api/workflows/*` route refuses an app-owned caller ([workflows](workflows.md),
 "App-owned callers"). The owner's ruling D13 (option B) is: a dedicated seam, with the HTTP
 routes left as they are, so they keep refusing apps and no client outside this repository
@@ -13964,10 +13972,9 @@ none, since an app polls its run. The run's own rows (`workflow.run_started`,
 
 **Not here.** The `/api/workflows/*` routes are unchanged and keep refusing an app token and
 every internal caller an app owns. No backend SDK spelling ships: Research Lab serves its
-routes in-process. Research Lab's wheel copy declares `permissions.workflows: ["research"]`
-so its repository copy may (E9), and keeps its private `workflow_service` reach until it is
-deleted; the repository ships the `research` script in its own `workflows` folder and runs
-it through the seam. The pin
+routes in-process. Research Lab's frozen copy (§ 33) declares
+`permissions.workflows: ["research"]`, so its repository copy may (E9); the repository
+ships the `research` script in its own `workflows` folder and runs it through the seam. The pin
 tool counts `permissions.workflows` and `ctx.workflows` at level 35 (`_seam_level_uses`,
 `_CONTEXT_SEAMS`).
 
@@ -13982,7 +13989,7 @@ Writers: `apps/app_workflows.py`, `apps/workflows_sdk.py`, `apps/context.py`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/appDetailPageStagedGrants.ts`. Tests: `test/test_app_workflows_sdk.py`,
-`test/test_auto_research_host_paths.py`, `website/src/test/TrustAppModalWorkflows.test.tsx`.
+`test/test_auto_research_permission_parity.py`, `website/src/test/TrustAppModalWorkflows.test.tsx`.
 App authors: `docs/app-kit/api-reference.md` § Workflows, `docs/app-kit/manifest-reference.md`
 (`permissions.workflows`).
 

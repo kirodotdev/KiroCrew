@@ -82,22 +82,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.autoImprovement.manifest.use_case_1'],
     configuration: ['apps.autoImprovement.manifest.configuration_1'],
   },
-  'auto-research': {
-    displayName: 'apps.autoResearch.manifest.display_name',
-    description: 'apps.autoResearch.manifest.description',
-    pageLabel: 'apps.autoResearch.manifest.page_label',
-    highlights: [
-      'apps.autoResearch.manifest.highlight_1',
-      'apps.autoResearch.manifest.highlight_2',
-      'apps.autoResearch.manifest.highlight_3',
-      'apps.autoResearch.manifest.highlight_4',
-      'apps.autoResearch.manifest.highlight_5',
-      'apps.autoResearch.manifest.highlight_6',
-      'apps.autoResearch.manifest.highlight_7',
-    ],
-    useCases: ['apps.autoResearch.manifest.use_case_1'],
-    configuration: ['apps.autoResearch.manifest.configuration_1'],
-  },
   'aws-control': {
     displayName: 'apps.awsControl.manifest.display_name',
     description: 'apps.awsControl.manifest.description',

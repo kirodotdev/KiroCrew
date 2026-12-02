@@ -90,7 +90,6 @@ export type {
 import { createBrowserHarnessEndpoints } from './client/browserHarness'
 import { createDecisionsEndpoints } from './client/decisions'
 import { createMessagingEndpoints } from './client/messaging'
-import { createAutoResearchEndpoints } from './client/autoResearch'
 import { createBrowserLiveEndpoints } from './client/browserLive'
 import { createSharedCrewEndpoints } from './client/sharedCrew'
 import type { DecisionsConsentData } from './client/decisions'
@@ -1807,7 +1806,6 @@ const browserAndComputerUse = createBrowserAndComputerUseEndpoints(transport)
 const browserHarness = createBrowserHarnessEndpoints(transport)
 const decisions = createDecisionsEndpoints(transport)
 const messaging = createMessagingEndpoints(transport)
-const autoResearch = createAutoResearchEndpoints(transport)
 const browserLive = createBrowserLiveEndpoints(transport)
 const sharedCrew = createSharedCrewEndpoints(transport)
 
@@ -1987,9 +1985,7 @@ export const api = {
         : { enabled }).then(j) as Promise<DecisionsConsentData>,
   ...decisions.scopesAndFeedback,
   ...messaging.channelConfigs,
-  ...autoResearch.drafts,
   ...apps.sessionStatus,
-  ...autoResearch.campaigns,
   ...apps.fileMenu,
   ...apps.sessionCreate,
   ...artifacts.publishing,

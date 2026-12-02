@@ -56,7 +56,6 @@ export interface BuiltinAppEntry {
  */
 export const BUILTIN_COMPONENT_REGISTRY: Record<string, BuiltinAppEntry> = {
   '/auto-improvement': { component: lazy(() => import('./auto-improvement/AutoImprovementPage')), appId: 'auto-improvement' },
-  '/auto-research': { component: lazy(() => import('./auto-research/ResearchLabPage')), appId: 'auto-research' },
   '/aws-control': { component: lazy(() => import('./aws-control/AwsControlPage')), appId: 'aws-control' },
   '/file-explorer': { component: lazy(() => import('./file-explorer/FileExplorerPage')), appId: 'file-explorer', opensPathParam: FILE_EXPLORER_PATH_PARAM },
   '/code-review-sage': { component: lazy(() => import('./code-review-sage/CodeReviewSagePage')), appId: 'code-review-sage' },

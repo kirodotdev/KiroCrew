@@ -2,7 +2,7 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Ten apps ship inside the Kiro Crew package (Dev Fleet,
+backend process. Nine apps ship inside the Kiro Crew package (Dev Fleet,
 Files and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
@@ -76,7 +76,6 @@ Each line below is drawn from the app's own manifest description.
 | App | What it does |
 |---|---|
 | **Workflows** (`workflows`) | Author, run and watch multi-phase agent runs written from a plain-language goal. See [workflows.md](workflows.md). |
-| **Research Lab** (`auto-research`) | Multi-cycle research campaigns that keep working after you walk away. See [research-lab.md](research-lab.md). |
 | **Ops Mission Control** (`ops-mission-control`) | An autonomous ops first responder: claims what fires, investigates it, proposes a fix, and keeps what it learns. |
 
 ### Your machine and your cloud
@@ -180,8 +179,8 @@ uninstalled it stays uninstalled.
 
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
 From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
-Notes, Papyrus, Spec Builder and Mochi no longer ship one. Mochi's desktop pet,
-chat panel and their windows are still drawn by the desktop app.
+Notes, Papyrus, Spec Builder, Mochi and Research Lab no longer ship one. Mochi's
+desktop pet, chat panel and their windows are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro
