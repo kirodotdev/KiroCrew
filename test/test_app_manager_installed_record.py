@@ -920,3 +920,177 @@ class TestTheGrantsRowReadsTheStoreOnly:
         # The store gone: nothing is approved, and the row says so.
         manager._write_approved_grants("grants-app", None)
         self._assert_shown("grants-app", {"api": [], "events": []})
+
+
+class TestTheRowAndItsConsentCheckShareOneManifestRead:
+    """``list_apps``, ``get_app`` and the frame-sources scan read an app's ``app.json`` once.
+
+    Each hands ``_read_installed`` a reader of the manifest, so the record's consent
+    check and the caller share one read, made only after the record is read. Nothing
+    is kept between calls: the next call reads every manifest again. The apps here
+    declare no grant family, so no grant lookup (``staged_app_grants``) reads the
+    record again.
+    """
+
+    def _app(self, app_home, name, *, record=None, **manifest):
+        root = app_home / "apps" / name
+        root.mkdir(parents=True, exist_ok=True)
+        body = {"name": name, "version": "1.0.0", "displayName": name, "description": "d"}
+        (root / "app.json").write_text(json.dumps({**body, **manifest}), encoding="utf-8")
+        (root / "installed.json").write_text(
+            json.dumps({"name": name, "version": "1.0.0", "enabled": True, **(record or {})}),
+            encoding="utf-8",
+        )
+
+    def _count_manifest_reads(self, monkeypatch, app_home):
+        from kiro_crew.apps.manifest import AppManifest
+
+        reads: collections.Counter[str] = collections.Counter()
+        real = AppManifest.from_json_file.__func__
+        apps = app_home / "apps"
+
+        def counting(cls, path):
+            if Path(path).parent.parent == apps:
+                reads[Path(path).parent.name] += 1
+            return real(cls, path)
+
+        monkeypatch.setattr(AppManifest, "from_json_file", classmethod(counting))
+        return reads
+
+    def test_a_listing_reads_each_manifest_once(self, app_home, monkeypatch):
+        for name in ("app-a", "app-b", "app-c"):
+            self._app(app_home, name)
+        list_apps()  # the folder walk and the grant stores' one-time freeze
+        reads = self._count_manifest_reads(monkeypatch, app_home)
+
+        assert [r["name"] for r in list_apps()] == ["app-a", "app-b", "app-c"]
+        assert reads == {"app-a": 1, "app-b": 1, "app-c": 1}
+
+    def test_get_app_reads_its_manifest_once(self, app_home, monkeypatch):
+        self._app(app_home, "app-a")
+        get_app("app-a")  # the grant store's one-time freeze reads the manifest too
+        reads = self._count_manifest_reads(monkeypatch, app_home)
+
+        assert get_app("app-a")["name"] == "app-a"
+        assert reads == {"app-a": 1}
+
+    def test_the_frame_sources_scan_reads_each_manifest_once(self, app_home, monkeypatch):
+        from kiro_crew.apps import frame_sources
+
+        self._app(app_home, "on-app")
+        self._app(app_home, "off-app", record={"enabled": False})
+        reads = self._count_manifest_reads(monkeypatch, app_home)
+
+        assert frame_sources._scan() == []
+        assert reads == {"on-app": 1, "off-app": 1}
+
+    def test_the_record_is_judged_before_the_manifest_is_read(self, app_home, monkeypatch):
+        from kiro_crew.apps import frame_sources
+
+        # A damaged record, a folder with no record, and a disabled app whose record
+        # settles consent on its own: none of them needs the manifest.
+        self._app(app_home, "broken")
+        (app_home / "apps" / "broken" / "installed.json").write_text("[]", encoding="utf-8")
+        self._app(app_home, "no-record")
+        (app_home / "apps" / "no-record" / "installed.json").unlink()
+        self._app(
+            app_home, "held", record={"enabled": False, "sessionApprovalConsentPending": True}
+        )
+        list_apps()  # the folder walk and the grant stores' one-time freeze
+        reads = self._count_manifest_reads(monkeypatch, app_home)
+
+        assert frame_sources._scan() == []
+        assert reads == {}
+        # The listed row reads its own manifest; the damaged record is skipped unread.
+        assert [r["name"] for r in list_apps()] == ["held"]
+        assert reads == {"held": 1}
+
+    def test_an_app_whose_manifest_is_missing_or_unparseable_is_still_listed(self, app_home):
+        # No manifest to hand over: the row has none, and the consent check finds none.
+        self._app(app_home, "no-manifest")
+        (app_home / "apps" / "no-manifest" / "app.json").unlink()
+        self._app(app_home, "bad-manifest")
+        (app_home / "apps" / "bad-manifest" / "app.json").write_text("{", encoding="utf-8")
+        expected = {"bad-manifest": ({}, False), "no-manifest": ({}, False)}
+
+        listed = {
+            r["name"]: (r["manifest"], r["sessionApprovalConsentPending"]) for r in list_apps()
+        }
+        single = {
+            n: (get_app(n)["manifest"], get_app(n)["sessionApprovalConsentPending"])
+            for n in expected
+        }
+
+        assert listed == single == expected
+
+    def test_list_and_get_agree_on_consent(self, app_home):
+        # No consent key, the grant declared: never consented, so pending.
+        self._app(app_home, "unrecorded", permissions={"sessionApproval": True})
+        # Consented before the member-thread scope was declared: pending again.
+        self._app(
+            app_home,
+            "scope-added",
+            record={"sessionApprovalConsentPending": False},
+            permissions={"sessionApproval": True, "memberThreads": True},
+        )
+        # Consented with the scope: not pending.
+        self._app(
+            app_home,
+            "consented",
+            record={"sessionApprovalConsentPending": False, "memberThreadsConsented": True},
+            permissions={"sessionApproval": True, "memberThreads": True},
+        )
+        # Nothing to consent to.
+        self._app(app_home, "plain")
+        expected = {"consented": False, "plain": False, "scope-added": True, "unrecorded": True}
+
+        listed = {r["name"]: r["sessionApprovalConsentPending"] for r in list_apps()}
+        single = {n: get_app(n)["sessionApprovalConsentPending"] for n in expected}
+
+        assert listed == single == expected
+
+    def test_a_failed_read_is_not_kept_for_the_rest_of_the_call(self, app_home, monkeypatch):
+        from kiro_crew.apps.manifest import AppManifest
+
+        # The consent check's read fails once; the row's own use reads again, as the
+        # second read on main did, and shows the manifest.
+        self._app(app_home, "app-a", version="2.0.0")
+        get_app("app-a")  # the grant store's one-time freeze reads the manifest too
+        real = AppManifest.from_json_file.__func__
+        calls: list[object] = []
+
+        def first_fails(cls, path):
+            calls.append(path)
+            if len(calls) == 1:
+                raise OSError(5, "Input/output error")
+            return real(cls, path)
+
+        monkeypatch.setattr(AppManifest, "from_json_file", classmethod(first_fails))
+
+        assert get_app("app-a")["manifest"]["version"] == "2.0.0"
+        assert len(calls) == 2
+
+    def test_the_next_call_reads_an_edited_manifest(self, app_home, monkeypatch):
+        self._app(app_home, "app-a")
+        assert [r["sessionApprovalConsentPending"] for r in list_apps()] == [False]
+        assert get_app("app-a")["sessionApprovalConsentPending"] is False
+        reads = self._count_manifest_reads(monkeypatch, app_home)
+
+        # The manifest gains the grant in place; the record is not touched.
+        manifest = app_home / "apps" / "app-a" / "app.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        manifest.write_text(
+            json.dumps({**data, "version": "2.0.0", "permissions": {"sessionApproval": True}}),
+            encoding="utf-8",
+        )
+
+        rows = list_apps()
+        assert [(r["sessionApprovalConsentPending"], r["manifest"]["version"]) for r in rows] == [
+            (True, "2.0.0")
+        ]
+        single = get_app("app-a")
+        assert (single["sessionApprovalConsentPending"], single["manifest"]["version"]) == (
+            True,
+            "2.0.0",
+        )
+        assert reads == {"app-a": 2}

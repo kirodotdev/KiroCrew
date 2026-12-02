@@ -3330,7 +3330,11 @@ that ignored `permissions.sessionApproval` and never had a consent moment.
 `_read_installed` reads such a record as pending when the live manifest
 declares the grant, so `app_can_manage_session_approvals` refuses it; that
 check decides from one manifest read and one record read, and also refuses a
-record it cannot read. `_write_installed` judges the record on disk, not the
+record it cannot read. `list_apps`, `get_app` and the frame-sources scan hand
+`_read_installed` a reader of the app's manifest (`_manifest_reader`), so the
+consent check and their own use share one read of a manifest that parses, made
+after the record is read; nothing is kept between calls.
+`_write_installed` judges the record on disk, not the
 caller's copy: it never turns one that is key-less or already pending into
 "no consent needed" unless the write is `enable_app`'s consent write or the
 live manifest is readable and does not declare the grant, so no save path (a
