@@ -420,7 +420,8 @@ def _mounts_whole(descriptor: Mapping[str, Any], name: str) -> bool:
 
     Its ``tools`` is ``"*"``, holds ``"*"`` or ``@<name>``, and no ``excludedTools``
     entry could cover a tool of it: ``@<name>``, ``@<name>/<tool>`` (a
-    ``disabledTools`` entry lands there), ``@mcp``, ``@powers`` or any glob.
+    ``disabledTools`` entry lands there), ``@mcp`` or a glob that may match
+    ``@<name>/<tool>`` (:func:`_may_cover`).
     """
     tools = descriptor.get("tools")
     named = tools == "*" or (isinstance(tools, list) and ("*" in tools or f"@{name}" in tools))
@@ -431,12 +432,25 @@ def _mounts_whole(descriptor: Mapping[str, Any], name: str) -> bool:
 
 
 def _may_cover(ref: Any, name: str) -> bool:
-    """Whether ``excludedTools`` entry *ref* may exclude a tool of server *name*."""
+    """Whether ``excludedTools`` entry *ref* may exclude a tool of server *name*.
+
+    A tool of it is ``@<name>/<tool>`` to the engine, which reads ``*`` and ``?`` as
+    its only wildcards, and it also matches an exclusion against the ``@mcp`` tag
+    every MCP tool carries. A glob covers when its text before the first wildcard
+    can begin such an id or that tag: ``*delete*``, ``@<name>/x*`` and ``@mc?`` may,
+    ``shell*`` and ``@other/delete_*`` cannot. ``@powers`` names Powers tools, none
+    of which is a server the agent declares.
+    """
     if not isinstance(ref, str):
         return False
-    if "*" in ref or "?" in ref:
+    if ref == "@mcp":
         return True
-    return ref.startswith("@") and ref[1:].split("/", 1)[0] in (name, "mcp", "powers")
+    own = f"@{name}/"
+    wild = min((i for i in (ref.find("*"), ref.find("?")) if i >= 0), default=-1)
+    if wild < 0:
+        return ref == own[:-1] or ref.startswith(own)
+    literal = ref[:wild]
+    return own.startswith(literal) or literal.startswith(own) or "@mcp".startswith(literal)
 
 
 def is_moved_user_element(element: Any) -> bool:

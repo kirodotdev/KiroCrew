@@ -99,6 +99,12 @@ def test_a_user_stdio_server_moves_pinned_to_legacy_with_the_block_budget():
         ({"command": "u"}, None, {"excludedTools": ["@*/two"]}, "a glob may cover a tool"),
         ({"command": "u"}, None, {"excludedTools": ["@u*"]}, "a glob may cover the server"),
         ({"command": "u"}, None, {"excludedTools": ["*delete*"]}, "a glob may cross the slash"),
+        ({"command": "u"}, None, {"excludedTools": ["@u/delete_*"]}, "a glob on its own tools"),
+        ({"command": "u"}, None, {"excludedTools": ["@?/two"]}, "a one-character server glob"),
+        ({"command": "u"}, None, {"excludedTools": ["@u"]}, "the agent holds the server back"),
+        ({"command": "u"}, None, {"excludedTools": ["@mcp*"]}, "a glob may match the mcp tag"),
+        ({"command": "u"}, None, {"excludedTools": ["@m*"]}, "a short glob may match the tag"),
+        ({"command": "u"}, None, {"excludedTools": ["@mc?"]}, "a ? glob may match the tag"),
     ],
 )
 def test_a_user_server_keeps_the_block_when_it_cannot_move_exactly(entry, batch, over, why):
@@ -118,6 +124,22 @@ def test_an_exclusion_of_another_server_or_a_built_in_still_moves_it():
         [_active({"u": {"command": "u"}}, **over)], "kirocrew", [], user_servers=True
     )
     assert _element(array, "u") is not None and "mcpServers" not in agents[0]
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [["@powers"], ["shell*"], ["fs_?rite"], ["@other/delete_*"], ["@o*/x"], ["@u2/x", "@uu*"]],
+)
+def test_a_tag_or_glob_that_cannot_match_its_tools_still_moves_it(excluded):
+    # A tool of the server is ``@u/<tool>``: an entry whose text before its first
+    # wildcard cannot begin that id holds none of its tools back.
+    agents, array = hoist_servers_for_session(
+        [_active({"u": {"command": "u"}}, excludedTools=excluded)],
+        "kirocrew",
+        [],
+        user_servers=True,
+    )
+    assert _element(array, "u") is not None and "mcpServers" not in agents[0], excluded
 
 
 def test_without_the_engine_flag_user_servers_stay_in_the_block():
