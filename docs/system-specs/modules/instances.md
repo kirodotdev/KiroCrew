@@ -2141,8 +2141,8 @@ refuses when it is absent, because an entry that merely shares the port is a
 fail-open wearing a hit's clothing. What the credential buys is a dashboard token,
 and that token is a bearer, so the question is which listeners the name a client
 dials can reach. The answer is made safe at the SOURCE rather than by rewriting
-the destination: a gateway bound to a loopback literal also binds the other
-loopback family on the same port and the same `web.AppRunner`
+the destination: a gateway bound to a loopback literal, or to `0.0.0.0` (which
+already serves `127.0.0.1`), also binds the other loopback family on the same port and the same `web.AppRunner`
 (`_start_secondary_loopback_site`), publishing one address-keyed entry per bound
 address. A client about to dial an ambiguous name therefore requires an entry for
 EVERY family that name resolves to, and refuses when one is missing
@@ -2169,7 +2169,9 @@ expired". That gate does not depend on which families are bound. The redirect it
 host is an ambiguous loopback name, the 302 is withheld while this gateway does not
 hold every loopback family that name resolves to
 (`build_host_canonical_redirect(holds_every_family=...)`), because the browser
-would follow it carrying the host-only session cookie. The document is then served
+would follow it carrying the host-only session cookie. A `0.0.0.0` primary never
+counts as holding them: its `::1` is its own network namespace's, and a container
+that publishes only its IPv4 port leaves the browser's `[::1]` free. The document is then served
 in place, with a `not canonicalizing` warning, at the cost of split per-origin
 settings while a family is uncovered. A caller that names the loopback ADDRESS it dials reads the
 address-keyed entry and refuses when the family that address reaches is uncovered
@@ -2235,8 +2237,8 @@ Two rules keep the two halves paired:
   `mcp_cron`, `mcp_listing_relay`, `cron_script`, `cron_trigger`, `computer_use/screencast`,
   `cli_commands_gateway_api`, `doctor_checks/workload` and the Sage review driver -- and dials that same literal in its URL, NOT the
   ambiguous `localhost`. A literal reaches ONE family, so a gateway that bound only v4,
-  or a wildcard/container bind (`0.0.0.0`) that publishes a single v4-family entry,
-  still authenticates; the ambiguous name would demand BOTH families and refuse such
+  or a wildcard/container bind (`0.0.0.0`) whose `::1` bind failed and so publishes a
+  single v4-family entry, still authenticates; the ambiguous name would demand BOTH families and refuse such
   an ordinary single-family deployment even though the dial reaches that very gateway.
   `app_lifecycle_client` passes NO `dial_host`, as do `memory_forget_client`,
   `mcp_secrets` and `kas_connection_bridge`: each request
