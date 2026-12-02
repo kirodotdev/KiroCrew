@@ -82,6 +82,7 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     DELETED_COPY_KEY,
     LEGACY_SLOT_KEY_PREFIXES_KEY,
     AdoptionPin,
+    _row_error,
     parse_adoption_pins,
 )
 from kiro_crew.apps.core_route_grants import entry_grants_route  # noqa: E402
@@ -426,11 +427,15 @@ def _shipped(name: str) -> tuple[Path, dict[str, Any]] | None:
 
 
 def _current_row(name: str) -> dict[str, Any]:
-    """*name*'s row in the shipped table, the only record of the app once its wheel copy is gone."""
+    """*name*'s row in the shipped table, the only record of the app once its wheel copy is gone.
+
+    The row of that name that validates: the table may also hold rows that do not,
+    which ``verify`` reports and goes past.
+    """
     document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
     if name not in parse_adoption_pins(document):
         raise SystemExit(f"{name}: no shipped built-in and no pin row of that name")
-    return next(row for row in document["pins"] if row["name"] == name)
+    return next(row for row in document["pins"] if not _row_error(row) and row["name"] == name)
 
 
 #: Where the wheel copies live, relative to the checkout root.

@@ -286,3 +286,22 @@ def test_a_failed_fetch_fails_its_row_instead_of_the_run(
     err = capsys.readouterr().err.splitlines()
     assert f"{NAME}: {type(failure).__name__}: {failure}" in err
     assert err[-1] == f"1 of 1 rows failed: {NAME}"
+
+
+@pytest.mark.parametrize(
+    "bad", [{}, "not a row", {"name": NAME}], ids=["nameless", "not-an-object", "same-name"]
+)
+def test_a_malformed_row_before_a_gone_copy_row_leaves_it_checked(
+    monkeypatch, tmp_path, capsys, bad
+):
+    """Through the real ``_measure``: a gone copy's row is read from the rows that validate."""
+    tool = _pin_tool(monkeypatch)
+    table, _pin = _gone_copy_table(monkeypatch, tmp_path, tool)
+    document = json.loads(table.read_text(encoding="utf-8"))
+    document["pins"].insert(0, bad)
+    table.write_text(json.dumps(document), encoding="utf-8")
+
+    assert tool._verify() == 1
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [f"{NAME}: ok"]
+    assert "a row of the shipped pin file does not validate" in captured.err.splitlines()
