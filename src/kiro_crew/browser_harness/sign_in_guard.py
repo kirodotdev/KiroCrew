@@ -19,7 +19,8 @@ Two kinds of pattern (:func:`patterns`): every ``Document`` response, to catch a
 whose ``Location`` is a sign-in host; and every request to a sign-in host, of any
 resource type. Both are failed, so the browser never sends a request to a sign-in
 host and the sign-in host never sets a cookie in it. Only a tab's main frame is
-signed; a frame is blocked only.
+signed; a frame is blocked only. A main-frame ``fetch`` or XHR to a sign-in host is
+blocked and only reported, as ``page_request_blocked``.
 
 **Which origin.** The origin of the URL whose response redirected (or, for a
 script that went to the sign-in host itself, the page the tab is on), never the
@@ -66,6 +67,8 @@ SIGN_METHOD = "sign_in_for_origin"
 OUTCOME_SIGNED_IN = "signed_in"
 OUTCOME_NOT_SIGNED = "not_signed"
 OUTCOME_HELD = "held"
+#: A main-frame ``fetch``/XHR to a sign-in host: failed, never signed, only reported.
+PAGE_REQUEST_BLOCKED = "page_request_blocked"
 
 #: The codes a provider may answer; anything else reads as ``other``.
 PROVIDER_REASONS = frozenset(
@@ -89,6 +92,10 @@ REASON_TEXT = {
     "refused": "this site cannot be signed in to automatically",
     "other": "could not sign in automatically",
     "origin_not_requested": "the page was sent to sign in for a site the agent did not open",
+    PAGE_REQUEST_BLOCKED: (
+        "the page's own request to sign in was blocked and is never signed, "
+        "so parts of the page may not load"
+    ),
     "provider_timeout": "the sign-in timed out; try again later",
     "provider_failed": "could not sign in automatically",
     "provider_bad_shape": "could not sign in automatically",
@@ -99,6 +106,12 @@ REASON_TEXT = {
     "moved_on": "signed in; the page was left where the last action took it",
     "resubmit": "signed in; the form was not sent, so send it again",
 }
+#: The ``origin_not_requested`` note for the one case opening the site cures: the host
+#: was neither asked for nor signed in this context.
+_OPEN_IT_NOTE = (
+    "the page was sent to sign in for a site the agent did not open; "
+    "open that site yourself, then this page again"
+)
 
 #: A host signed in a context this recently that bounces again is not re-signed.
 RENEW_WINDOW_S = 30.0
@@ -453,6 +466,8 @@ class SignInGuard:
             pending = self._pending.setdefault(target_id, set())
             pending.add(task)
             task.add_done_callback(pending.discard)
+        elif event.get("frameId") == target_id and event.get("resourceType") in ("Fetch", "XHR"):
+            self._note_page_request(target_id, host_of(sign_in_url))
         reason = "Aborted" if event.get("responseStatusCode") is not None else "BlockedByClient"
         await self._answer(
             session_id, "Fetch.failRequest", {"requestId": request_id, "errorReason": reason}
@@ -747,16 +762,14 @@ class SignInGuard:
         who, unheld = await self._authorizer(key, target_id, origin, page_url)
         if not unheld:
             return {**told, "outcome": OUTCOME_HELD, "reason": None}
-        if (
-            who is None
-            or not self.active
-            or not (
-                host in self._requested.get(target_id, ())
-                or host in self._requested.get(who, ())
-                or (context, host) in self._signed
-            )
-        ):
+        if who is None or not self.active:
             return {**told, "reason": "origin_not_requested"}
+        if not (
+            host in self._requested.get(target_id, ())
+            or host in self._requested.get(who, ())
+            or (context, host) in self._signed
+        ):
+            return {**told, "reason": "origin_not_requested", "message": _OPEN_IT_NOTE}
         signed_at = self._signed.get((context, host))
         if signed_at is not None and time.monotonic() - signed_at < RENEW_WINDOW_S:
             return {**told, "reason": "still_redirected"}
@@ -938,6 +951,24 @@ class SignInGuard:
         }
         return all((c["name"], c["path"], c["value"]) in held for c in cookies)
 
+    def _note_page_request(self, target_id: str, host: str) -> None:
+        """Tell the next op a page's own request to *host* was blocked; once per host,
+        since such a page retries every few seconds."""
+        if any(
+            o.get("reason") == PAGE_REQUEST_BLOCKED and o.get("host") == host
+            for o in self._outcomes.get(target_id, ())
+        ):
+            return
+        self._record(
+            target_id,
+            {
+                "outcome": OUTCOME_NOT_SIGNED,
+                "provider": credentials.provider_name(self.provider),
+                "host": host,
+                "reason": PAGE_REQUEST_BLOCKED,
+            },
+        )
+
     def _record(self, target_id: str, outcome: dict[str, Any]) -> None:
         held = self._outcomes.setdefault(target_id, [])
         held.append(outcome)
@@ -1115,10 +1146,12 @@ async def halt(guard: SignInGuard | None, relay: Any) -> SignInGuard | None:
 
 
 def told(outcomes: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The op result's ``sign_in`` block: the last outcome, with the agent's text."""
+    """The op result's ``sign_in`` block: the last outcome, with the agent's text. A
+    sign outranks a blocked page request reported for the same op."""
     if not outcomes:
         return None
-    last = dict(outcomes[-1])
+    signs = [o for o in outcomes if o.get("reason") != PAGE_REQUEST_BLOCKED]
+    last = dict((signs or outcomes)[-1])
     last.pop("count", None)
     last.pop("during_navigate", None)
     reason = last.get("reason")
