@@ -27,8 +27,9 @@ but claim-push is the primary, event-driven path.
 Import-light on purpose: imported from ``acp/client.py`` and
 ``acp/session_provider.py`` (hot paths) and must not pull in config loading.
 The only non-stdlib imports are ``platform_compat`` (process start tokens for
-the PID-recycle guard), ``executors`` (offloads the /proc token read from the
-event loop), ``loop_lock`` (stdlib only) and ``mcp_gateway.transport`` — all already in the
+the PID-recycle guard), ``mcp_gateway.claim_pool`` (offloads the /proc token
+read from the event loop, on a pool of its own so busy teardown work cannot hold
+a claim), ``loop_lock`` (stdlib only) and ``mcp_gateway.transport`` — all already in the
 ``transport -> platform_compat -> executors`` chain, which reaches no config
 loader; transport is needed because the endpoint is a unix socket on POSIX
 and a named pipe on Windows, and this module must not know which.
@@ -45,9 +46,9 @@ from collections import OrderedDict
 from typing import Any, Optional
 
 from kiro_crew import platform_compat
-from kiro_crew.executors import subprocess_executor
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_gateway import transport
+from kiro_crew.mcp_gateway.claim_pool import claim_executor
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +178,7 @@ async def _send_claim_inner(
     # loop (a leaked worker thread on a wedge is survivable; a frozen loop
     # is not). send_claim's aggregate wait_for still bounds this await.
     frame = await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(),
+        claim_executor(),
         build_claim_frame,
         pid,
         session_key,
@@ -648,7 +649,7 @@ async def send_agent_binding(
         # wedge on a D-state target), and cache it so a replay reuses it.
         try:
             pid_start_id = await asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), platform_compat.get_process_start_id, pid
+                claim_executor(), platform_compat.get_process_start_id, pid
             )
         except Exception:  # graceful: an unknown token never denies a resolution
             pid_start_id = None
@@ -658,7 +659,7 @@ async def send_agent_binding(
         backend = acp_backend if isinstance(acp_backend, str) else ""
         # Off the loop: the tier read can touch the governance profile.
         if await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), runtime_confined, backend, sandbox_mode
+            claim_executor(), runtime_confined, backend, sandbox_mode
         ):
             _CONFINED_BINDINGS.add(stub_session_token)
         else:

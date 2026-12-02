@@ -171,11 +171,15 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: local-assignment value helpers into the new sibling ``security.shell_normalizer_values``
 #: to stay under the 2,000-line cap, and imports them back; the module count rose by that
 #: one file and nothing new loads.
+#: Raised by 1 for each server: ``mcp_gateway.claim`` reads a claim's start token on its
+#: own pool, ``kiro_crew.mcp_gateway.claim_pool`` (so busy teardown work cannot hold a
+#: claim), which it imports at its top; every module that pool imports was loaded
+#: already, so that one file is the whole rise.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 513,
-    "mcp-cron": 377,
-    "mcp-guide": 371,
-    "mcp-mate": 374,
+    "mcp-core": 514,
+    "mcp-cron": 378,
+    "mcp-guide": 372,
+    "mcp-mate": 375,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
