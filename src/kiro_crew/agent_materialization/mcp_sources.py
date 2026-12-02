@@ -450,7 +450,9 @@ def _merge_source_owned(
     if name not in stale:
         return
     stale.discard(name)
-    drop_superseded_registry_marker(existing, spec)
+    # In registry mode the marker is the only way the server runs; keep it.
+    if not managed_mcp._mcp_registry_mode():
+        drop_superseded_registry_marker(existing, spec)
     _project_modifier_keys(existing, spec)
     if not edition_owned:
         _previous = _merge_command_unit(existing, spec)
@@ -923,7 +925,8 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 # mcps[name] is a private copy (globals were copied in above),
                 # so update() does not mutate any source dict.
                 mcps[name].update(own)
-                drop_superseded_registry_marker(mcps[name], spec)
+                if not managed_mcp._mcp_registry_mode():
+                    drop_superseded_registry_marker(mcps[name], spec)
                 # An edition-supplied name keeps the env keys the edition ships:
                 # the store's own env keys win, but a same-named store entry
                 # must not drop the keys the server needs to run as shipped.

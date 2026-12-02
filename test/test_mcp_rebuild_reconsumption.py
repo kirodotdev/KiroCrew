@@ -491,3 +491,28 @@ class TestASupersededRegistryMarkerIsDropped:
             tmp_path, cfg_dir, {}, kirocrew_servers={"srv": {**_POINTER, **_LOCAL_LAUNCH}}
         )
         assert out["srv"]["type"] == "registry"
+
+    def test_registry_mode_keeps_the_marker_a_store_launch_meets(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """In registry mode the marker is the only way the server runs, so it stays."""
+        from kiro_crew.agent_materialization import managed_mcp
+
+        monkeypatch.setattr(managed_mcp, "_mcp_registry_mode", lambda: True)
+        cfg_dir = _bundled_defaults(tmp_path)
+        out = _emitted(
+            tmp_path, cfg_dir, {"srv": _POINTER}, kirocrew_servers={"srv": _LOCAL_LAUNCH}
+        )
+        assert out["srv"]["type"] == "registry"
+
+    def test_registry_mode_keeps_the_marker_a_kiro_global_switch_meets(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """The same holds when the Kiro global itself swaps its pointer for a launch."""
+        from kiro_crew.agent_materialization import managed_mcp
+
+        monkeypatch.setattr(managed_mcp, "_mcp_registry_mode", lambda: True)
+        cfg_dir = _bundled_defaults(tmp_path)
+        _emitted(tmp_path, cfg_dir, {"srv": _POINTER})
+        out = _emitted(tmp_path, cfg_dir, {"srv": _LOCAL_LAUNCH})
+        assert out["srv"]["type"] == "registry"
