@@ -20,9 +20,6 @@ acp/launch.py::_self_served_bin_caches
 acp/runtime_process_tree.py::_CHILDREN_INTERFACE
 acp/runtime_process_tree.py::_ps_table_cache
 acp/runtime_session_load.py::_PENDING_ABANDONED_CLOSES
-acp/seed_provenance.py::_LIVE
-acp/seed_provenance.py::_RECORDS
-acp/seed_provenance.py::_SHARERS
 acp/skill_projection_parts/side_files.py::_LAST_PER_SPAWN_PRUNE
 acp/skill_projection_parts/view_ownership.py::_PROVED_CURRENT
 acp/skill_projection_parts/view_sources.py::_VIEW_SOURCES
