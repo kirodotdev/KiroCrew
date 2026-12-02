@@ -3631,11 +3631,12 @@ pins the contract.
     (`render_unit(user_scope=True)`, managed with `systemctl --user`), so
     every OTHER verb accounts for both scopes and names the one it reports on:
     `status` prints `system scope: …` then `user scope: …`. `install` itself
-    reads the user scope once, before its first write: a loaded user unit of
-    ours that is enabled or running (`_UnitState.starts_gateway`, which reads
-    `UnitFileState` beside the other `show` properties) is refused with the
-    cleanup, so the two scopes never both hold an enabled unit for one data
-    home by the installer's hand; `kirocrew doctor` names that state, with the
+    reads the user scope once, before its first write: a user unit of ours that
+    is running, or loaded and enabled (`_UnitState.starts_gateway`, which reads
+    `UnitFileState` beside the other `show` properties), is refused with the
+    cleanup when this shell can reach the user scope (a `sudo` shell cannot), so
+    the two scopes never both hold an enabled unit for one data home by the
+    installer's hand; `kirocrew doctor` names that state, with the
     same cleanup, where an earlier install left it (`two_scope_unit_note`). One guard is
     shared by every verb that acts on the name (`_UnitState.ours`): the
     canonical `Id` `show` answers must be `kirocrew.service`. An operator's

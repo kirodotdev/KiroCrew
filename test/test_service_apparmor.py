@@ -858,6 +858,8 @@ class TestProfileLoadsBeforeTheServiceStarts:
         order: list[str] = []
         monkeypatch.setenv("USER", "tester")
         monkeypatch.setattr(svc_linux, "_current_user", lambda: "tester")
+        # A root runner reads the user scope as unreachable and skips its `show`.
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
         monkeypatch.setattr(svc_linux, "render_unit", lambda *_a, **_kw: "unit")
         monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
         monkeypatch.setattr(
