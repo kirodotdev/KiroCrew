@@ -4,7 +4,8 @@ A review subagent spawned on a model the account is not served runs on the
 account's default instead, and its verdict is read as the pinned model's. So the
 script checks each profile pin against the account's model listing, moves an
 unserved pin to the first served model in its ``model_tier``, and exits 2 when the
-tier has none.
+tier has none, refusing only that lane's brief. An operator may name a weaker
+served model for such a lane with ``--lane-model``, and its brief then says so.
 """
 
 from __future__ import annotations
@@ -124,7 +125,7 @@ def test_a_missing_kiro_cli_is_an_unreadable_listing(monkeypatch):
     assert local_review.list_served_models() is None
 
 
-def _cli(parity_repo, tmp_path, served):
+def _cli(parity_repo, tmp_path, served, *extra):
     return local_review.main(
         [
             "--worktree",
@@ -138,8 +139,13 @@ def _cli(parity_repo, tmp_path, served):
             "--served-models",
             served,
             "--json",
+            *extra,
         ]
     )
+
+
+#: The opus pin and gpt-5.6-sol: no model in the gpt lane's tier.
+SERVED_WITHOUT_GPT_TIER = "{},gpt-5.6-sol".format(PROFILE_MODELS["opus"]["model"])
 
 
 def test_cli_briefs_a_lane_on_the_served_tier_model_and_says_so(parity_repo, tmp_path, capsys):
@@ -155,12 +161,89 @@ def test_cli_briefs_a_lane_on_the_served_tier_model_and_says_so(parity_repo, tmp
     assert "drop to" not in brief
 
 
-def test_cli_exits_2_when_a_lane_has_no_served_model(parity_repo, tmp_path, capsys):
+def test_cli_exits_2_refusing_only_the_lane_with_no_served_model(parity_repo, tmp_path, capsys):
     capsys.readouterr()
-    assert _cli(parity_repo, tmp_path, "claude-opus-5.5,gpt-5.6-sol") == local_review.EXIT_ENV
-    err = capsys.readouterr().err
-    assert PROFILE_MODELS["gpt"]["model"] in err and "gpt-5.6-sol" in err
+    assert _cli(parity_repo, tmp_path, SERVED_WITHOUT_GPT_TIER) == local_review.EXIT_ENV
+    captured = capsys.readouterr()
+    assert PROFILE_MODELS["gpt"]["model"] in captured.err and "gpt-5.6-sol" in captured.err
+    assert "--lane-model gpt=MODEL" in captured.err
+    summary = json.loads(captured.out)
+    assert sorted(summary["tasks"]) == ["opus"] and Path(summary["tasks"]["opus"]).is_file()
+    assert len(summary["refused"]) == 1 and PROFILE_MODELS["gpt"]["model"] in summary["refused"][0]
+    assert not (tmp_path / "out" / "local-review-gpt.md").exists()
+
+
+def test_cli_runs_a_lane_on_the_operators_model_and_says_it_is_weaker(
+    parity_repo, tmp_path, capsys
+):
+    capsys.readouterr()
+    rc = _cli(parity_repo, tmp_path, SERVED_WITHOUT_GPT_TIER, "--lane-model", "gpt=gpt-5.6-sol")
+    assert rc == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["refused"] == []
+    lanes = {lane["name"]: lane for lane in summary["lanes"]}
+    gpt, opus = lanes["gpt"], lanes["opus"]
+    assert gpt["local_model"] == "gpt-5.6-sol" and gpt["model_override"] is True
+    assert opus["local_model"] == PROFILE_MODELS["opus"]["model"]
+    assert opus["model_override"] is False
+    (note,) = [w for w in gpt["warnings"] if w.startswith("MODEL OVERRIDE")]
+    for part in ("gpt-5.6-sol", PROFILE_MODELS["gpt"]["model"], gpt["ci_model"], "weaker"):
+        assert part in note
+    brief = Path(summary["tasks"]["gpt"]).read_text(encoding="utf-8")
+    assert "- Model: `gpt-5.6-sol`, the operator's override" in brief
+    assert "CI pins `{}`".format(gpt["ci_model"]) in brief
+    assert "weaker model than CI's lane runs" in brief
+
+
+def test_cli_refuses_an_override_the_account_is_not_served(parity_repo, tmp_path, capsys):
+    capsys.readouterr()
+    rc = _cli(parity_repo, tmp_path, SERVED_WITHOUT_GPT_TIER, "--lane-model", "gpt=gpt-9.9-nova")
+    assert rc == local_review.EXIT_ENV
+    captured = capsys.readouterr()
+    assert "gpt-9.9-nova" in captured.err
+    assert sorted(json.loads(captured.out)["tasks"]) == ["opus"]
+
+
+def test_cli_refuses_an_override_for_a_lane_the_profile_lacks(parity_repo, tmp_path, capsys):
+    capsys.readouterr()
+    rc = _cli(parity_repo, tmp_path, _lr.SERVED_PINS, "--lane-model", "sonnet=gpt-5.6-sol")
+    assert rc == local_review.EXIT_ENV
+    assert "sonnet" in capsys.readouterr().err
     assert not (tmp_path / "out").exists() or not any((tmp_path / "out").iterdir())
+
+
+def test_an_override_equal_to_the_pin_is_just_the_pin(parity_repo, tmp_path, capsys):
+    capsys.readouterr()
+    pin = PROFILE_MODELS["gpt"]["model"]
+    assert _cli(parity_repo, tmp_path, _lr.SERVED_PINS, "--lane-model", "gpt=" + pin) == 0
+    lanes = json.loads(capsys.readouterr().out)["lanes"]
+    gpt = next(lane for lane in lanes if lane["name"] == "gpt")
+    assert gpt["local_model"] == pin and gpt["model_override"] is False
+    assert not any(w.startswith("MODEL OVERRIDE") for w in gpt["warnings"])
+
+
+def test_an_override_with_no_listing_is_passed_on_and_marked_unverified():
+    notes = local_review._models.resolve_lane_override(
+        "gpt", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6.x", "openai.gpt-6.1-sol", None
+    )
+    assert [note.split(":")[0] for note in notes] == ["MODEL OVERRIDE", "SERVED MODEL UNVERIFIED"]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [["gpt"], ["=gpt-5.6-sol"], ["gpt="], ["gpt=gpt-5.6-sol", "gpt=gpt-5"]],
+    ids=["no-equals", "no-name", "no-model", "twice"],
+)
+def test_lane_model_takes_one_name_equals_model_per_lane(values):
+    with pytest.raises(SystemExit) as exc:
+        local_review.main([arg for value in values for arg in ("--lane-model", value)])
+    assert exc.value.code == local_review.EXIT_ENV
+
+
+def test_lane_model_cannot_be_combined_with_model_inherited():
+    with pytest.raises(SystemExit) as exc:
+        local_review.main(["--model-inherited", "--lane-model", "gpt=gpt-5.6-sol"])
+    assert exc.value.code == local_review.EXIT_ENV
 
 
 def test_cli_briefs_every_lane_on_the_chats_model_when_the_dispatch_cannot_pin(
