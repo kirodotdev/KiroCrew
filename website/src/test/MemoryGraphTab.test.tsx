@@ -64,19 +64,19 @@ const cosmos = vi.hoisted(() => {
     }
     drawnCounts: number[] = []
     positionHistory: Float32Array[] = []
-    setPointPositions(p: Float32Array) { this.positions = p; this.drawnCounts.push(p.length / 2); this.positionHistory.push(p) }
+    setPointPositions(p: Float32Array) { this.positions = p; this.drawnCounts.push(p.length / 2); this.positionHistory.push(p); this.staged = true }
     colorUploads = 0
     colorHistory: Float32Array[] = []
     sizes = new Float32Array()
     sizeUploads = 0
-    setPointColors(c: Float32Array) { this.colors = c; this.colorUploads++; this.colorHistory.push(c) }
-    setPointSizes(s: Float32Array) { this.sizes = s; this.sizeUploads++ }
+    setPointColors(c: Float32Array) { this.colors = c; this.colorUploads++; this.colorHistory.push(c); this.staged = true }
+    setPointSizes(s: Float32Array) { this.sizes = s; this.sizeUploads++; this.staged = true }
     shapes = new Float32Array()
     setPointShapes(s: Float32Array) { this.shapes = s }
     links = new Float32Array()
     linkColors = new Float32Array()
     setLinks(l: Float32Array) { this.links = l }
-    setLinkColors(c: Float32Array) { this.linkColors = c }
+    setLinkColors(c: Float32Array) { this.linkColors = c; this.staged = true }
     setLinkWidths() {}
     imageIndices = new Float32Array()
     imageSizes = new Float32Array()
@@ -93,14 +93,27 @@ const cosmos = vi.hoisted(() => {
     setConfigPartial(c: Config) { Object.assign(this.config, c) }
     /** cosmos.gl draws after each change; the patched draw then calls kcAfterDraw. */
     drew() { (this.config.kcAfterDraw as (() => void) | undefined)?.() }
-    render(_alpha?: number, duration?: number) { this.renders.push(duration); this.drew() }
+    /** As cosmos.gl does: a render with a duration starts a motion that ends on the first frame past it; a render with
+     *  something staged ends one running; destroy() drops it with no signal. */
+    motion: { at: number; ms: number } | null = null
+    staged = false
+    frame = 0
+    end(interrupted: boolean) { this.motion = null; (this.config.onTransitionEnd as ((i: boolean) => void) | undefined)?.(interrupted) }
+    step = () => { if (this.motion) { if (performance.now() - this.motion.at >= this.motion.ms) this.end(false); else this.frame = requestAnimationFrame(this.step) } }
+    render(_alpha?: number, duration?: number) {
+      this.renders.push(duration)
+      if (this.motion && this.staged) this.end(true)
+      if (duration && this.staged) { this.motion = { at: performance.now(), ms: duration }; (this.config.onTransitionStart as (() => void) | undefined)?.(); this.frame = requestAnimationFrame(this.step) }
+      this.staged = false
+      this.drew()
+    }
     transforms = 0
     view = { k: 0, x: 0, y: 0 }
     ks: number[] = []
     setViewTransform(t: { k: number; x: number; y: number }) { this.transforms++; this.view = t; this.ks.push(t.k); this.drew() }
     /** cosmos.gl's own d3-zoom; `accept` is the filter the tab left on it. */
     zoomInstance = { behavior: { accept: null as null | (() => boolean), filter(f: () => boolean) { this.accept = f } } }
-    destroy() {}
+    destroy() { cancelAnimationFrame(this.frame); this.motion = null }
   }
   return { instances, FakeGraph, set failNext(v: boolean) { state.failNext = v }, set deviceFails(v: boolean) { state.deviceFails = v } }
 })

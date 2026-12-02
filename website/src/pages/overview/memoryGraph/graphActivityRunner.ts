@@ -12,6 +12,8 @@ export type RunnerDeps = {
   shown: () => { mode: 'clusters' | 'nodes'; items: readonly (GraphCluster | GraphNodeRow)[] }
   layout: () => string | undefined
   dark: () => boolean; movedAt: () => number; now?: () => number
+  /** Draws what was staged; the tab's own never ends a running motion. */
+  draw?: () => void
 }
 export class ActivityRunner {
   readonly uniforms: ActivityUniforms = { clock: [0, 0, 0, 0], centre: [0, 0, LIT_GROWTH, 0], light: [0, 0, 0, 0] }
@@ -128,7 +130,7 @@ export class ActivityRunner {
     }
     const upload = (g as unknown as { setPointActivity?: (at: Float32Array, strength: Float32Array) => void }).setPointActivity
     if (upload) upload.call(g, at, hold)
-    else { g.setPointImageIndices(at); g.setPointImageSizes(hold); g.render(0, 0) }
+    else { g.setPointImageIndices(at); g.setPointImageSizes(hold); if (this.deps.draw) this.deps.draw(); else g.render(0, 0) }
     this.uploaded = this.lights.size > 0
   }
   private tick() {
