@@ -70,7 +70,6 @@ from kiro_crew.apps.plugin_import import (
     read_manifest_name,
 )
 from kiro_crew.apps.scaffold import scaffold_app
-from kiro_crew.cli_server import _marker_port, resolve_client_port
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import (
     ConfigReadError,
@@ -155,7 +154,7 @@ from kiro_crew.memory_stores import (
     retire_unpublished_allocation,
 )
 from kiro_crew.platform import redact_log_via_context
-from kiro_crew.port_resolution import resolve_client_port_ex
+from kiro_crew.port_resolution import _marker_port, resolve_client_port, resolve_client_port_ex
 from kiro_crew.project_scope import scope_is_admissible, scope_selector_is_inadmissible
 from kiro_crew.secrets.migrate import (
     MigrationConflictError,
