@@ -3591,8 +3591,10 @@ x-crew-scopes:
   conversations:read: Read the conversations this grant opened, their events and approvals (read only)
   instance:read: Receive instance-level notices sent to this grant that belong to no conversation
   webhooks:manage: Choose the event types to be called back for; the address comes from the manifest (phase 3)
-  bots:chat: Chat with the Bots in the grant's range (unchecked by default on the consent page). In such a conversation
-    the Bot has none of its usual tools, reads no private memory, and its briefing and rules are not in the prompt.
+  bots:chat: Give work to the Bots in the grant's range and read their answers (unchecked on the consent page). In such a
+    conversation the Bot uses its own tools under its own permissions, its rules apply, and it reads its memory as the grant's
+    memory setting says. A grant issued to a third party's product can hold a Bot only while every tool that Bot runs without
+    asking is read-only.
   bots:read: 'Read only: the roster and status of the Bots in the grant''s range, and their goals, key results,
     progress and reports (with body). No private chat, briefing or rules.'
   bots:wake: Wake a Bot in the grant's range, passing only a reference number ref; the gateway writes a fixed reminder;
