@@ -7,6 +7,7 @@ never collected.
 
 from __future__ import annotations
 
+import sys
 from collections import Counter
 
 from conftest_guards import per_test_guard
@@ -24,3 +25,21 @@ def _fresh_would_refuse_session_key_log(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(token_auth_callers, "_would_refuse_log_last", {})
     _floor_monkeypatch.setattr(token_auth_callers, "_WOULD_REFUSE_COUNTS", Counter())
+
+
+@per_test_guard
+def _reset_crew_api_grant_sessions():
+    """Forget the local grant's bound and held session keys around every test."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.crew_api_grant_engine")
+        if module is not None:
+            with module._lock:
+                module._grant_sessions.clear()
+                module._held_sessions.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

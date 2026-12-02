@@ -39,7 +39,12 @@ from kiro_crew import build_reuse
 from kiro_crew import sandbox as sandbox_mod
 from kiro_crew import session_head
 from kiro_crew.acp import kas_agents as kas_agents_mod
-from kiro_crew.acp import kas_approve_for_me, kas_build_default, kas_client_secret
+from kiro_crew.acp import (
+    kas_approve_for_me,
+    kas_build_default,
+    kas_client_secret,
+    kas_grant_batch,
+)
 from kiro_crew.acp import kas_route as kas_route_mod
 from kiro_crew.acp._dispatch import advertised_mode_origin
 from kiro_crew.acp.child_env_defaults import apply_child_env_defaults
@@ -1362,6 +1367,8 @@ class KasHarness(MembershipHarness):
             except ParentLimitsUnreadable as exc:
                 # Refused, never started without its parents' denies.
                 raise AcpAgentUnavailable(str(exc), agent=agent) from exc
+            # Last, over the finished batch: a grant's session asks for every call.
+            custom_agents = kas_grant_batch.batch_for_session(custom_agents, agent, session_key)
             return (
                 custom_agents,
                 snapshot,

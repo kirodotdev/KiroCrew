@@ -3488,6 +3488,16 @@ spec the same way kiro-cli v2 does where the wire allows it:
   kiro-cli 2.35.1: the deny with the target excluded left the call to its
   permission request, with another name excluded it was refused by the rule, and
   the allow ran it with no request.
+- A session whose key a local grant's turn bound (`dashboard/crew_api_grant_engine.py`,
+  see `dashboard-token-auth.md`) is projected to ask for every tool call.
+  `KasHarness.session_extras` ends its build on `batch_for_session`
+  (`acp/kas_grant_batch.py`), over the finished
+  batch: it drops every `allow` rule and every record of what Kiro Crew answers by
+  itself from each entry, the sub-agent targets included, adds an unscoped `ask` on
+  every capability no unscoped `ask` or `deny` holds (with the shell guard `deny` a
+  hook's shell `ask` carries), and refuses the session (`AcpAgentUnavailable`) when an
+  entry would still decide a call by itself. For any other key it
+  returns the batch it was given.
 - The agent's `availableAgents` names are registered in the same batch
   (`acp/kas_subagent_targets.py`, appended by `KasHarness.session_extras`, so
   `session/load` re-sends them too). KAS's `invoke_sub_agent` looks a name up only
