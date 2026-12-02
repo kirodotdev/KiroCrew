@@ -3202,6 +3202,14 @@ about the code. Each is a hermeticity gap, and each has one fix:
   spawns and waits for overrides `server_bind` to call `socketserver.TCPServer.server_bind`
   and set `server_name` from the address it already has, as the stand-in in
   `test_decisions_local_runtime_real_spawn.py` and `plumb_cpu.py` do.
+- **The board scrubber asks DNS for this machine's names.** It takes them out of every
+  code-channel and Conductor-thread board row. `board.model._host_names` reads them once
+  per process, and its `socket.getfqdn` is a reverse DNS lookup, so unpinned, the first
+  test on a worker that renders a row waits on the host's resolver, and later ones read
+  the names it cached. `_no_board_host_name_lookup` (`test/conftest_slack.py`) pins
+  made-up names for every test; a test about particular names pins its own on top, and
+  the lookup's own test captures the real function at import (`_REAL_HOST_NAMES` in
+  `test_slack_code_channel_board.py`).
 - **A live ssh-agent is the operator's, not the test's.** A registry git network step
   that keeps the ssh agent repairs a stale `SSH_AUTH_SOCK` from the agent sockets on the
   host (`subprocess_env._git_network_step_env`), so on a developer host with a live
