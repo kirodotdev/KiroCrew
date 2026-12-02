@@ -577,7 +577,8 @@ regular file that no link screen can see, only the inode's link count — and th
 validation pass and the copy loop read that same held descriptor — the source rewound
 with `seek(0)`, the destination one `O_RDWR|O_APPEND` handle for both its scan and the
 append. Validating a name and then re-opening it are two resolutions of the same string,
-and the staging tree is agent-writable, so a swap between them would append the link
+and the staging tree can be agent-writable (a restore the sandbox launched extracts into
+the visible `staging` leaf, `snapshot_scratch`), so a swap between them would append the link
 target's bytes into the live `notifications.jsonl` under a validation that had vouched
 for a different file. `O_NONBLOCK` is load-bearing, not hygiene: without it a name that
 became a FIFO blocks the open forever, converting a refused restore into a hung one.
@@ -731,6 +732,9 @@ module outside the snapshot family imports an owner.
   with its rollback.
 - `kiro_crew.snapshot_merge` owns the merge algorithms: memory rows, cron jobs,
   notification records and no-overwrite trees.
+- `kiro_crew.snapshot_scratch` owns where a build or a restore holds its tree in the clear
+  (`scratch_tree`): a per-call directory under the masked `transfer-staging` root, or the
+  `staging` leaf for a run the sandbox launched ([security](security.md), `staging`).
 - `kiro_crew.snapshot_build` builds a bundle: the size estimate
   (`_estimate_selected_bytes`) and the `MANIFEST.json` writer (`_build_snapshot`), which
   stages the selected components and publishes the owner-only tarball.

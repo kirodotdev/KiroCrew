@@ -255,14 +255,15 @@ _CREW_SECRET_LEAVES: list[str] = [
     # opens every one of them directly rather than through this gate, so the app
     # keeps working and future state files are covered without a new entry.
     "apps/aws-control/data",
-    # The gateway-owned transfer staging. Not a secret store: it holds
-    # object bytes in flight between the AWS CLI's write and the gateway's
-    # read-back. It is fenced because the destination path is what a same-UID
-    # agent would swap for a link to make the CLI -- which writes with the
-    # gateway's reach -- land those bytes on a credential file. Every agent
-    # sandbox masks the directory as well (``sandbox._CREW_HIDDEN_LEAVES``); the
-    # one CLI spawn that must write into it is granted its per-call subdirectory
-    # explicitly.
+    # The gateway-owned transfer staging. It holds object bytes in flight between
+    # the AWS CLI's write and the gateway's read-back, and the copy of the data
+    # home a snapshot build or restore makes in the clear (``snapshot_scratch``).
+    # It is fenced because the destination path is what a same-UID agent would
+    # swap for a link to make the CLI -- which writes with the gateway's reach --
+    # land those bytes on a credential file, and because that copy carries the
+    # credential leaves it was made from. Every agent sandbox masks the directory
+    # as well (``sandbox._CREW_HIDDEN_LEAVES``); the one CLI spawn that must write
+    # into it is granted its per-call subdirectory explicitly.
     "transfer-staging",
     # The staging leaf the AWS Control app's own copies stage under, fenced exactly as
     # above until a later change confirms no host still holds data under it.
@@ -707,8 +708,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # working.
     "auth-store-staging",
     # Gateway-only staging holds wheels between their digest check and install,
-    # and import trees before restore. Both have the same top-level, whole-directory
-    # sandbox mask as auth-store-staging; the gateway opens them directly.
+    # and import uploads and trees before restore. Both have the same top-level,
+    # whole-directory sandbox mask as auth-store-staging; the gateway opens them
+    # directly.
     "update-staging",
     "import-staging",
     # Mediated-secret owner-signed egress policy: writable, it would let an agent try

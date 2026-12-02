@@ -13,7 +13,9 @@ for a link and then resolved again.
 
 Core owns it, so the MicroVM control calls (``cloud/microvm/api.py``) and an app's own
 CLI calls (``apps/aws_cli_sdk.py``) cut their directories from the same root, and no
-app has to be installed for core to have one. Nothing here names an app.
+app has to be installed for core to have one. Nothing here names an app. A snapshot
+build and a restore cut theirs here too (``snapshot_scratch``): each holds a copy of the
+data home in the clear, which the mask keeps out of every sandbox's reach.
 
 The mask hides the directory from the sandboxed CLI as well. :func:`cli_window_dirs`
 names a per-call directory in every spelling the masks use for the data home, which is

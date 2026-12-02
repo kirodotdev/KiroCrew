@@ -1214,59 +1214,59 @@ creates a key's directory and `sweep_work_root` reclaims idle ones. It is a hidd
 leaf that is precreated, so a sandbox spawned before the first allocation does not watch it
 appear.
 
-`staging` is the large-transfer staging root, `<data home>/staging` (`kiro_crew.staging`):
-snapshot build, snapshot restore and the dashboard state import (its uploaded `.zip` SPOOL
-and its EXTRACTION) each stage hundreds of MB to GB there before producing their final
-artifact, staged off the system temp dir so a tmpfs `/tmp` does not hold the data home in
-RAM. The spool is a per-request `kc_import_*` directory holding one `import.zip`. The data
-home may be NFS, so no call on it runs on the serving event loop:
-`part_stream.stream_part_off_loop` runs the create, every write, the close and the discard
-on one worker thread in submission order, which keeps the shared module's
-cancellation-safety guarantees without the synchronous on-loop create the other two upload
-handlers keep. Because the leaf is agent-writable, the spool directory is created and
-removed through a pin on the staging root and its file is created through the directory's
-descriptor (`dashboard/handlers/portability.py`), so a name swapped for a link is refused
-rather than followed into a hidden leaf. The spool holds
-the same bytes as the extraction beside it, so it adds no exposure the extraction does not
-already have. Its disposition is `VISIBLE`, and
-the disposition is chosen from the destination rather than by default (AGENTS.md: never add
-a mask a task did not ask for). The rule: a staging copy should be no
-more and no less exposed than the artifact it becomes. The destinations these sites
-produce are all visible — the CLI/dashboard snapshot's archive lands in the `snapshots`
-leaf (fully unfenced: not in `_CREW_HIDDEN_LEAVES`, `_CREW_READONLY_LEAVES` or
-`_CREW_SECRET_LEAVES`), or a user-named path; a restore and an import install into the
-sandbox-visible data home.
-A sibling agent could already read the finished snapshot, so staging the same bytes beside
-it adds no new exposure. The off-host `backup` leaf IS hidden: the AWS nightly backup
-reaches the SAME snapshot builder (`run_snapshot_backup` -> `snapshot_main`) but publishes
-its archive through the masked `aws-control-staging` / `backup` path (`storage.pinned_staging`).
-That masks the archive, not the inner build staging here: the in-the-clear build copy adds
-no exposure the finished visible snapshot does not already carry, so the build-staging leaf
-stays unmasked for that caller too and the hidden destination does not pull staging toward
-`HIDDEN`. The root is therefore left unmasked: it is owner-only
-(0700) and link-checked like every data-home directory, but it is NOT on
-`sandbox._CREW_HIDDEN_LEAVES`, `sandbox._CREW_PRECREATE_HIDDEN_DIR_LEAVES` or
-`security.paths._CREW_SECRET_LEAVES`.
+`staging` is the large-transfer staging root, `<data home>/staging` (`kiro_crew.staging`).
+Snapshot build, snapshot restore and the dashboard state import each stage hundreds of MB to
+GB before producing their final artifact, staged on the data home's disk, off the system
+temp dir, so a tmpfs `/tmp` does not hold the data home in RAM. Each of those copies holds
+the data home in the clear, including the leaves a sandbox withholds at their own path (the
+cron store with each job's session key, the named memory stores), so each is staged under a
+leaf every sandbox masks, never in the visible `staging` leaf:
 
-Because it is unmasked, the caller context forces no fallback. The import
-extraction (a dashboard route), the hourly sweep (`process_entry`) and the nightly backup
-(aws-control backend) run in the gateway; the one caller that can run in-sandbox is an agent
-shelling out to `kirocrew snapshot` / `kirocrew restore`, which runs `snapshot_main` /
-`restore_main` locally in that process (it does not proxy to the gateway). With no mask over
-the leaf, that in-sandbox CLI stages on real disk exactly like the gateway — the
-sandbox-visible data-home root carries it — so there is no tmpfs mask to work around and
-`staging_dir()` returns the real root unconditionally. Because the staging leaf is
+- the snapshot build's staging tree and the restore's extraction are made in a per-call
+  directory that `deploy.transfer_staging.pinned_staging` cuts under the masked
+  `transfer-staging` root (`snapshot_scratch.scratch_tree`), pinned and owner-only, and
+  removed with its tree when the command returns, whether it succeeded, refused or raised.
+  `_build_snapshot` takes a `scratch_dir` for a caller that already holds a masked
+  directory of its own. Every caller of the builder is covered: the CLI, and the AWS
+  nightly backup (`run_snapshot_backup` -> `snapshot_main`), whose archive is then
+  published through the masked `aws-control-staging` / `backup` path
+  (`storage.pinned_staging`).
+- the dashboard import's uploaded `.zip` SPOOL, a per-request `kc_import_*` directory
+  holding one `import.zip`, and its EXTRACTION are both made under the masked
+  `import-staging` leaf (`staging_dir(IMPORT_STAGING_DIRNAME)`). The data home may be NFS,
+  so no call on it runs on the serving event loop: `part_stream.stream_part_off_loop` runs
+  the create, every write, the close and the discard on one worker thread in submission
+  order, which keeps the shared module's cancellation-safety guarantees without the
+  synchronous on-loop create the other two upload handlers keep. The spool directory is
+  created and removed through a pin on the leaf and its file is created through the
+  directory's descriptor (`dashboard/handlers/portability.py`), so a name swapped for a
+  link is refused rather than followed into another leaf.
+
+No mask was added for this: `transfer-staging` and `import-staging` are already
+`_CREW_HIDDEN_LEAVES`, precreated (`sandbox._CREW_PRECREATE_HIDDEN_DIR_LEAVES`) and in
+`security.paths._CREW_SECRET_LEAVES`, and the gateway is their only writer.
+
+`staging` itself stays unmasked (AGENTS.md: never add a mask a task did not ask for): it is
+owner-only (0700) and link-checked like every data-home directory, but it is NOT on
+`sandbox._CREW_HIDDEN_LEAVES`, `sandbox._CREW_PRECREATE_HIDDEN_DIR_LEAVES` or
+`security.paths._CREW_SECRET_LEAVES`. Its one writer is a `kirocrew snapshot` /
+`kirocrew restore` the sandbox itself launched (an agent shelling out, a command cron),
+which runs `snapshot_main` / `restore_main` locally in that process (it does not proxy to
+the gateway). The masked root is an empty read-only stand-in inside the sandbox (macOS
+denies it), so `scratch_tree` stages such a run in `staging` on real disk, as before, and
+the run copies only what its own sandbox already reads (`snapshot_build` skips every masked
+tree as `masked_by_sandbox`). `staging_dir()` returns the real root whether or not the
+sandbox marker is set. Because the staging leaf is
 agent-writable (VISIBLE), `staging.sweep_staging` does NOT trust a by-name check of the
 root: it PINS the root by descriptor (`platform_compat.pinned_directory`, `O_NOFOLLOW`)
 before listing it and removes each idle subtree through `pinned_fs.remove_tree_pinned` with
 the parent resolved and the child name literal, so a root or child swapped for a symlink
 mid-sweep cannot redirect a delete onto a governance file (e.g. `security_policy.json`)
-outside the tree. It reclaims a crash orphan — a `TemporaryDirectory` subtree idle past a 6h
-grace, where an mtime more than a day past the sweep's clock (an extracted archive member
+outside the tree. It reclaims a crash orphan — a per-call subtree idle past a 6h
+grace, in `staging`, `import-staging` and `transfer-staging` alike, where an mtime more than a day past the sweep's clock (an extracted archive member
 can carry one) is read as the entry's change time instead (Windows has none, so it stands there); every staging site produces a directory subtree,
 so a bare top-level file is left untouched — on the gateway's hourly maintenance wake; there is no separate boot sweep,
-because a reboot orphan is a visible staging tree no worse than the visible `snapshots`
-archive beside it and the hourly wake clears it within the grace window regardless.
+because the hourly wake clears a reboot orphan within the grace window regardless.
 
 Masking a credential leaf as a FILE leaves its publish temp to account for separately,
 because a mask covers a path and the temp has a different one. The gateway's two auth
