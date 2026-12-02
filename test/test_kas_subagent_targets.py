@@ -477,6 +477,12 @@ async def test_registration_stops_at_the_cap_and_counts_the_rest(agents_dir):
 
     assert _ids(extras) == ["delegator", *names[:MAX_SUBAGENT_TARGETS]]
     assert "2 more agents" in extras.withheld_credentials_notice
+    delegator = next(e for e in extras.custom_agents if e["id"] == "delegator")
+    assert {
+        "capability": "subagent",
+        "match": sorted(names[MAX_SUBAGENT_TARGETS:]),
+        "effect": "deny",
+    } in delegator["permissions"]["rules"]
 
 
 @pytest.mark.asyncio
