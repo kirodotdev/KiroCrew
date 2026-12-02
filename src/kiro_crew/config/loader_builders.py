@@ -81,6 +81,8 @@ from kiro_crew.config.sections import (
     coerce_fallback_model,
     coerce_role_efforts,
     coerce_role_models,
+    coerce_task_kind_efforts,
+    coerce_task_kind_models,
 )
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MAX, SUBAGENT_TIMEOUT_MIN
 from kiro_crew.crewmate_worktree import coerce_branch_prefix
@@ -806,6 +808,8 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         model=section.get("model"),
         role_models=coerce_role_models(section.get("role_models")),
         role_efforts=coerce_role_efforts(section.get("role_efforts")),
+        task_kind_models=coerce_task_kind_models(section.get("task_kind_models")),
+        task_kind_efforts=coerce_task_kind_efforts(section.get("task_kind_efforts")),
         optimizer_instructions=section.get("optimizer_instructions"),
         model_context_tokens=section.get("model_context_tokens"),
         spec_pins=coerce_spec_pins(section.get("spec_pins")),

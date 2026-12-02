@@ -433,6 +433,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                 "backend": {"type": "string"},
                                 "label": {"type": "string"},
                                 "light": {"type": "boolean"},
+                                "task_kind": {"type": "string"},
                             },
                             "required": ["task"],
                             "additionalProperties": False,
@@ -440,7 +441,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "description": (
                             "Multiple tasks to run in parallel as one wave. Each entry is a "
                             "prompt string, or an object {task, model?, "
-                            "reasoning_effort?, backend?, label?, light?} whose fields override the "
+                            "reasoning_effort?, backend?, label?, light?, task_kind?} whose fields override the "
                             "call's batch-wide value for that task only, e.g. the same review "
                             "prompt on two models or two backends, delivered together."
                         ),
@@ -563,6 +564,22 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "agent.subagent_light_tier is on, and only for a "
                             "model or reasoning_effort this call leaves unset. Batch-wide; a "
                             "tasks[] object's own true or false wins for that task."
+                        ),
+                    },
+                    "task_kind": {
+                        "type": "string",
+                        "enum": ["coding", "research", "writing", "review"],
+                        "description": (
+                            "Optional. What the work IS: 'coding' (writing or changing "
+                            "code), 'research' (looking things up, reading), 'writing' "
+                            "(drafting prose) or 'review' (judging a change or a draft). "
+                            "The owner can set a default model and reasoning effort per "
+                            "kind; a kind the owner has not set "
+                            "changes nothing. It never names a model or a level: an "
+                            "explicit 'model' / 'reasoning_effort' here, the configured "
+                            "sub-agent role pins, a crew's own defaults and an agent "
+                            "template's pin all outrank it. Batch-wide; a tasks[] object "
+                            "can override it per task."
                         ),
                     },
                     "label": {
