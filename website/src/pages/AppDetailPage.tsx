@@ -69,7 +69,7 @@ import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetai
 import { actionGrant } from '../composerActions/composerActionRegistry'
 import { memoryAccessLabel, memoryRequested } from '../components/appstore/memoryAccessLabel'
 import { managerLabel, originLabel } from './appDetailPageLabels'
-import { AgentToolsStaged, AppDetailAgentTools, GrantsReconsentUndo, BrowserRecipesBox, StagedBrowserRecipes, BrowserVerbsBox, BrowserVerbsStaged, KiroOperationsBox, StagedCodeList, ChatLaunchBox, ChatSlotsBox, DesktopCapabilitiesBox, DesktopCapabilitiesStaged, HiddenSessionsBox, UserSessionReachBox, UserSessionReachStaged, WebhookSourceBox, WorkerAutoApproveBox, WorkerAutoApproveStaged, MembersStaged, browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs } from './AppDetailGrantBoxes'
+import { AgentToolsStaged, AppDetailAgentTools, GrantsReconsentUndo, BrowserRecipesBox, StagedBrowserRecipes, BrowserVerbsBox, BrowserVerbsStaged, KiroOperationsBox, StagedCodeList, ChatLaunchBox, ChatSlotsBox, DesktopCapabilitiesBox, DesktopCapabilitiesStaged, HiddenSessionsBox, HostDataStaged, hostDataLabels, UserSessionReachBox, UserSessionReachStaged, WebhookSourceBox, WorkerAutoApproveBox, WorkerAutoApproveStaged, MembersStaged, browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs } from './AppDetailGrantBoxes'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { stagedGrantsOf } from './appDetailPageStagedGrants'
@@ -110,7 +110,7 @@ export default function AppDetailPage() {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants: hasOtherStagedGrants, firstKiroApproval: firstKiroOnly,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants: hasOtherStagedGrants, firstKiroApproval: firstKiroOnly,
   } = stagedGrantsOf(app)
   // Bot scopes the owner has not approved wait the same way (`AppDetailBotGrants.tsx`).
   const stagedBots = stagedBotScopes(app)
@@ -346,7 +346,7 @@ export default function AppDetailPage() {
             desktopCapabilitiesGrant: installed.desktopCapabilitiesGrant,
             frameSourcesGrant: installed.frameSourcesGrant,
             browserSitesGrant: installed.browserSitesGrant,
-            kiroOperationsGrant: installed.kiroOperationsGrant, agentToolsGrant: installed.agentToolsGrant, githubCliGrant: installed.githubCliGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant,
+            kiroOperationsGrant: installed.kiroOperationsGrant, agentToolsGrant: installed.agentToolsGrant, githubCliGrant: installed.githubCliGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant, hostDataGrant: installed.hostDataGrant,
             browserRecipesGrant: installed.browserRecipesGrant,
             browserGrant: installed.browserGrant,
             managed: installed.managed,
@@ -477,7 +477,7 @@ export default function AppDetailPage() {
             desktopCapabilitiesGrant: installed.desktopCapabilitiesGrant,
             frameSourcesGrant: installed.frameSourcesGrant,
             browserSitesGrant: installed.browserSitesGrant,
-            kiroOperationsGrant: installed.kiroOperationsGrant, agentToolsGrant: installed.agentToolsGrant, githubCliGrant: installed.githubCliGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant,
+            kiroOperationsGrant: installed.kiroOperationsGrant, agentToolsGrant: installed.agentToolsGrant, githubCliGrant: installed.githubCliGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant, hostDataGrant: installed.hostDataGrant,
             browserRecipesGrant: installed.browserRecipesGrant,
             browserGrant: installed.browserGrant,
             managed: installed.managed,
@@ -1218,6 +1218,7 @@ export default function AppDetailPage() {
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_github_cli')} entries={stagedGithubCli} testId="staged-github-cli" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_aws_cli')} entries={stagedAwsCli.map(op => `aws ${op}`)} testId="staged-aws-cli" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_workflows')} entries={stagedWorkflows} testId="staged-workflows" />
+              <HostDataStaged staged={stagedHostData} />
               <StagedBrowserRecipes label={i18nT('pages.appDetailPage.grants_reconsent_browser_recipes')} entries={stagedBrowserRecipes} />
               {stagedComposerActions.length > 0 && (
                 <div>
@@ -1254,7 +1255,7 @@ export default function AppDetailPage() {
               primary
               onClick={async () => {
                 startAction('approve_grants')
-                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? ['fullUrl'] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? ['fullUrl'] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? ['workerAutoApprove'] : []), ...(stagedMembers ? ['members'] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedGithubCli, ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
+                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? ['fullUrl'] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? ['fullUrl'] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? ['workerAutoApprove'] : []), ...(stagedMembers ? ['members'] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedGithubCli, ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
                 try {
                   const result = await api.enableApp(app.name, false, {
                     api: stagedApi,
@@ -1273,7 +1274,7 @@ export default function AppDetailPage() {
                     desktopCapabilities: stagedDesktopCapabilities,
                     frameSources: stagedFrameSources,
                     browserSites: stagedBrowserSites,
-                    kiroOperations: stagedKiroOperations, ...(stagedAgentTools.length ? { agentTools: stagedAgentTools.map(t => t.entry) } : {}), ...(stagedGithubCli.length ? { githubCli: stagedGithubCli } : {}), ...(stagedAwsCli.length ? { awsCli: stagedAwsCli } : {}), ...(stagedWorkflows.length ? { workflows: stagedWorkflows } : {}),
+                    kiroOperations: stagedKiroOperations, ...(stagedAgentTools.length ? { agentTools: stagedAgentTools.map(t => t.entry) } : {}), ...(stagedGithubCli.length ? { githubCli: stagedGithubCli } : {}), ...(stagedAwsCli.length ? { awsCli: stagedAwsCli } : {}), ...(stagedWorkflows.length ? { workflows: stagedWorkflows } : {}), ...(stagedHostData.length ? { hostData: stagedHostData } : {}),
                     browserRecipes: stagedBrowserRecipes,
                     browser: stagedBrowser,
                   })

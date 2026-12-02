@@ -222,6 +222,14 @@ turns: each task gated, admitted and asked of ``capabilities.spawn`` as ``ctx.tu
 is, in a work dir inside the app's own data directory, at its own model and reasoning
 effort, with a redacted tool-event callback, under one per-app bound the app may lower
 but never raise past the host's ceiling; it runs only one of the app's own agents.
+
+Level 39 adds ``permissions.hostData``, the gateway's own records an app reads or edits
+through the gateway, each an entry of a frozen table shown at install, an added one held
+for the owner, and every call checked against the live declaration, the approved set and
+the owner's enable: ``ctx.aws_profiles``, the deploy profile registry read
+(``awsProfiles.read``) and edited under the registry's own lock (``awsProfiles.edit``);
+and ``ctx.artifact_library``, the person's artifact library listed and read, read-only,
+every read through a pinned, no-follow open (``artifacts.read``).
 """
 
-APP_SDK_LEVEL = 38
+APP_SDK_LEVEL = 39
