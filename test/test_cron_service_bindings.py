@@ -67,7 +67,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_ack_job_locked": ("function", False, "1dcd84422c4a", "job_writes"),
     "_adopt_job_locked": ("function", False, "a32584aeae3d", "job_ownership"),
     "_alert_interrupt": ("function", False, "a8bd674a6d78", "run_execution"),
-    "_alert_timeout": ("function", False, "a8bd674a6d78", "run_execution"),
+    "_alert_timeout": ("function", False, "82eb4de9eff9", "run_execution"),
     "_apply_held_run_record": ("staticmethod", False, "98caeae2438c", "run_merge"),
     "_apply_held_run_records_to": ("function", False, "ee6ebb250947", "run_merge"),
     "_apply_loop_stall_breaker": ("function", False, "f21e39ec5ffb", "stall_breaker"),
@@ -196,12 +196,14 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "retire_finished_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "run_job": ("function", False, "965a55e3568d", "run_registry"),
     "running_since": ("function", False, "987a386c5e2e", "run_registry"),
+    "run_teardown": ("function", False, "07c596b0a8f1", "run_registry"),
     "run_trigger": ("function", False, "7d3f7de35812", "run_registry"),
     # When a claimed run in its jitter wait starts executing; the Schedule page's
     # reader, beside ``running_since``.
     "run_waiting_until": ("function", False, "987a386c5e2e", "run_registry"),
     "set_interrupt_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_refresh_callback": ("function", False, "7a2c52d9ea93", "run_registry"),
+    "set_run_ending_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_timeout_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     # The save's rising-edge auto-pause notice callback, per-service like the
     # timeout and interrupt alerts.

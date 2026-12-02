@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         data_home,
         effective_job_approval_mode,
         effective_wake_budget,
+        inject_cron_run_ending_to_dashboard,
         live,
         logger,
         provider_model_pin_refused,
@@ -302,7 +303,8 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # caller_unidentified, and sub-agent/widget/question/approval routing
         # finds no surface row. The tab must exist DURING the run. Eligibility
         # lives in the helper. After the fire-time gate, since a denied run
-        # needs no tab; a run that then fails leaves an empty tab, accepted.
+        # needs no tab; a run that then fails gets its ending row
+        # (inject_cron_run_ending_to_dashboard).
         # The guarded wrapper keeps a failed mint from killing or consuming a
         # one-shot run (see _pre_create_cron_slot).
         if self.dashboard_state:
@@ -415,6 +417,14 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         fut.add_done_callback(self._auto_pause_alerts.discard)
 
     _cron_svc.set_auto_pause_alert(_notify_auto_pause)
+
+    # The deadline-ended runs' tab rows, from the run's own state the service hands
+    # in. The dashboard is read when a run ends: the gateway boots it after this.
+    def _write_run_ending(run: CronJob, detail: str) -> None:
+        if self.dashboard_state is not None:
+            inject_cron_run_ending_to_dashboard(self.dashboard_state, run, detail)
+
+    _cron_svc.set_run_ending_alert(_write_run_ending)
     if self._no_crons:
         logger.info("Cron scheduler disabled (--no-crons)")
     else:

@@ -672,6 +672,9 @@ class CronService:
         # and the alerts in flight: the loop keeps only weak references to tasks.
         self._timeout_alert: Callable[[CronJob, str], Coroutine[Any, Any, None]] | None = None
         self._timeout_alerts: set[asyncio.Task[None]] = set()
+        # The gateway's tab row for a run its deadline ended (set_run_ending_alert),
+        # handed a copy of the run's job taken when the deadline ended it.
+        self._run_ending_alert: Callable[[CronJob, str], None] | None = None
         # The gateway's notice for a run stop() cut short (set_interrupt_alert),
         # and the notices in flight, which stop() waits for before it returns.
         self._interrupt_alert: Callable[[CronJob, str], Coroutine[Any, Any, None]] | None = None
@@ -789,8 +792,10 @@ class CronService:
     running_since = _run_registry.running_since
     run_waiting_until = _run_registry.run_waiting_until
     run_trigger = _run_registry.run_trigger
+    run_teardown = _run_registry.run_teardown
     set_refresh_callback = _run_registry.set_refresh_callback
     set_timeout_alert = _run_registry.set_timeout_alert
+    set_run_ending_alert = _run_registry.set_run_ending_alert
     set_interrupt_alert = _run_registry.set_interrupt_alert
     trigger_run = _run_registry.trigger_run
     run_job = _run_registry.run_job

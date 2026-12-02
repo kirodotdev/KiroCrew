@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         append_fallback_story,
         channel_namespace_of,
         escape_mrkdwn,
+        inject_cron_run_ending_to_dashboard,
         logger,
         payload_from_legacy,
         redact,
@@ -694,6 +695,15 @@ async def _cron_single_failure(
         exc_detail = f"{_rerun_detail.rstrip('.')}. The first attempt failed with {exc_detail}"
         exc_detail = exc_detail[:_CRON_FAILURE_DETAIL_CAP]
         _exc_text = f"{_rerun_text.rstrip('.')}. The first attempt failed with {_exc_text}"
+    # The run's tab gets how it ended, whatever the alert below holds back
+    # (``silent``, a repeat). A run ``cancel()`` took posts nothing; a run the
+    # reaper took says so, since the turn only sees its runtime being killed.
+    teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
+    if self.dashboard_state is not None and teardown != "cancelled":
+        ending = exc_detail
+        if teardown == "reaped":
+            ending = f"it ran past its time limit and was stopped ({exc_detail})"
+        inject_cron_run_ending_to_dashboard(self.dashboard_state, job, ending)
     # Dedup hashes the STORY-FREE error text: the walk can differ
     # between two occurrences of the same backend error (a
     # candidate momentarily unadvertised changes `walked`; a
