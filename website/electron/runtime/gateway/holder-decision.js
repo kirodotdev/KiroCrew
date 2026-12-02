@@ -185,14 +185,38 @@ function createHolderDecision({
   }
 
   /**
-   * Stop the orphan `judgedPid` the user chose to stop, with the command the
+   * The one listener on PORT when it holds this data folder's gateway.lock
+   * (sameHomeGatewayPid), for a packaged app off Windows, else 0. Such a
+   * gateway is this home's whatever path it runs from (another install tree,
+   * a runtime copy), so an older one is warned about like a bundled one, and
+   * offered the stop when no service restarts it. Windows proves its holder
+   * through provenWindowsHomeGateway instead.
+   *
+   * On Linux a systemd user unit's gateway has the per-user manager as its
+   * parent, not PID 1, so the port owner reads it as a plain local one; its
+   * cgroup names the unit, and such a holder (or one whose cgroup cannot be
+   * read) is not this proof's, because the unit would restart it.
+   */
+  async function homeLockHolderPid() {
+    if (!app.isPackaged || IS_WIN) return 0;
+    const pid = await sameHomeGatewayPid();
+    if (!pid || processObj.platform !== "linux") return pid;
+    let cgroup = "";
+    try { cgroup = String(await fs.promises.readFile(`/proc/${pid}/cgroup`, "utf8")); } catch { return 0; }
+    const inServiceUnit = cgroup.split("\n").some((line) => line.trim().endsWith(".service"));
+    return inServiceUnit || !cgroup.trim() ? 0 : pid;
+  }
+
+  /**
+   * Stop the holder `judgedPid` the user chose to stop, with the command the
    * dialog named, and report "spawn" once its port is free, or {stopFailed}
    * while it still holds the port. The dialog can stay open for minutes, so
-   * the holder is proven again first: a port that emptied meanwhile is spawned
-   * into, and any other holder goes back through the ordinary decision.
+   * the holder is proven again first, by the same `prove` that judged it: a
+   * port that emptied meanwhile is spawned into, and any other holder goes
+   * back through the ordinary decision.
    */
-  async function stopOrphanedGateway(judgedPid, rebindDepth) {
-    if ((await orphanedHolderPid()) !== judgedPid) {
+  async function stopOrphanedGateway(judgedPid, rebindDepth, prove = orphanedHolderPid) {
+    if ((await prove()) !== judgedPid) {
       if (await portNowFree()) {
         glog(`orphaned gateway: :${PORT} emptied while the dialog was open, starting the bundled backend`);
         return "spawn";
@@ -215,13 +239,14 @@ function createHolderDecision({
    * port. `stale` is a same-family gateway older than this app; `stuck` is a
    * gateway for this app's own data folder that keeps failing its health check.
    * Both name the same lock-checked command, so the copy is built in one place.
-   * A stale gateway that is `orphaned` (orphanedHolderPid) is also offered the
-   * stop, because nothing would start it again.
+   * A stale gateway that is `stoppable` (an orphan, or this home's lock holder
+   * with no service behind it) is also offered the stop, because nothing would
+   * start it again.
    *
    * @returns {Promise<"continue"|"stop-restart"|"quit">}
    */
   async function askAboutExistingGateway(kind, {
-    localOwner, orphaned = false, oldVersion = "", appVersion = app.getVersion(),
+    localOwner, stoppable = false, oldVersion = "", appVersion = app.getVersion(),
   }) {
     const stopCommand = `kirocrew stop --port ${PORT}`;
     const serviceNote = localOwner === "service"
@@ -251,7 +276,7 @@ function createHolderDecision({
       });
       return "quit";
     }
-    if (orphaned) {
+    if (stoppable) {
       const { response } = await dialog.showMessageBox({
         type: "warning",
         message: "The gateway is still running an older version.",
@@ -457,11 +482,14 @@ function createHolderDecision({
     const holders = [];
     const localOwner = remoteHost ? "foreign" : await probeGatewayPortOwner(PORT, { holders });
     let bundleVersion = "";
+    // This home's lock holder counts only for a plain local owner: a service
+    // would start the old gateway again, so there is nothing to offer it.
     const bundledGateway = getRunLocalGateway()
       && health?.version !== app.getVersion()
       && (localOwner === "kirocrew" || localOwner === "service")
       && (await isCurrentBundleGateway()
-        || Boolean(bundleVersion = await previousManagedVersionFolder(health?.version)));
+        || Boolean(bundleVersion = await previousManagedVersionFolder(health?.version))
+        || (localOwner === "kirocrew" && Boolean(await homeLockHolderPid())));
     const decision = decideGatewayAction(app.getVersion(), health, {
       localOwner, bundledGateway, bundleVersion, ownEdition: readBakedEdition(),
     });
@@ -512,12 +540,17 @@ function createHolderDecision({
     if (decision.action === "warn-stale") {
       glog(`bundled gateway ${decision.oldVersion} predates app ${bundleVersion || app.getVersion()} — warning before reuse`);
       const orphanPid = await orphanedHolderPid();
+      const homePid = !orphanPid && localOwner === "kirocrew" ? await homeLockHolderPid() : 0;
       const choice = await askAboutExistingGateway("stale", {
-        localOwner, orphaned: Boolean(orphanPid), oldVersion: decision.oldVersion,
+        localOwner, stoppable: Boolean(orphanPid || homePid), oldVersion: decision.oldVersion,
         appVersion: bundleVersion || app.getVersion(),
       });
       if (choice === "quit") return "abort";
-      if (choice === "stop-restart") return stopOrphanedGateway(orphanPid, rebindDepth);
+      if (choice === "stop-restart") {
+        return orphanPid
+          ? stopOrphanedGateway(orphanPid, rebindDepth)
+          : stopOrphanedGateway(homePid, rebindDepth, homeLockHolderPid);
+      }
     }
     if (decision.action === "reuse" || decision.action === "warn-stale") {
       // Adopt-or-wait. Only a positive shutting-down verdict refuses adoption;

@@ -1,0 +1,132 @@
+"use strict";
+
+// An older gateway for this data folder that runs from neither this app's
+// bundle nor its sibling version folder (another install tree, a runtime
+// copy). Off Windows it is proven this home's by its gateway.lock, then warned
+// about and offered a stop when no service restarts it.
+
+const path = require("node:path");
+const { test } = require("node:test");
+const assert = require("node:assert");
+
+const { createHolderDecision } = require("../runtime/gateway/holder-decision");
+
+const OTHER_TREE_COMMAND = "/opt/kirocrew-runtime/0.13.1/bin/python3.12 -m kiro_crew gateway --no-open --port 5476";
+const STOP_BUTTONS = ["Stop and restart", "Continue with existing gateway", "Quit"];
+const TERMINAL_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/vte-spawn-1.scope\n";
+const USER_UNIT_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kirocrew.service\n";
+
+function homeHolder({
+  choose = "Continue with existing gateway",
+  lockPid = 4242,
+  lockPidAfterDialog = null,
+  localOwner = "kirocrew",
+  isPackaged = true,
+  health = { app: "kirocrew", version: "0.13.1" },
+  platform = "darwin",
+  cgroup = TERMINAL_CGROUP,
+} = {}) {
+  const dialogs = [];
+  const stops = [];
+  const ownership = [];
+  const port = { held: true };
+  let dialogShown = false;
+  const decision = createHolderDecision({
+    fs: {
+      promises: {
+        async readFile(file) {
+          assert.strictEqual(file, "/proc/4242/cgroup");
+          if (cgroup === null) throw new Error("ENOENT");
+          return cgroup;
+        },
+      },
+    },
+    app: { isPackaged, getVersion: () => "0.14.0" },
+    store: { get: () => undefined },
+    dialog: {
+      async showMessageBox(options) {
+        dialogs.push(options);
+        dialogShown = true;
+        if (lockPidAfterDialog === 0) port.held = false;
+        return { response: Math.max(0, options.buttons.indexOf(choose)) };
+      },
+    },
+    path: path.posix,
+    processObj: { platform, resourcesPath: "/Applications/KiroCrew.app/Contents/Resources", env: {} },
+    port: 5476,
+    isWindows: false,
+    log: () => {},
+    quitting: () => false,
+    mainWindow: () => null,
+    sendStatus: () => {},
+    setTimeoutFn: (fn) => setImmediate(fn),
+    getRunLocalGateway: () => true,
+    setGatewayOwnership: (value) => ownership.push(value),
+    probeGatewayPortOwner: async () => localOwner,
+    probeGatewayPortBinding: async () => (port.held ? "bound" : "free"),
+    snapshotGatewayPortPids: async () => (port.held ? [4242] : []),
+    psCommand: async () => OTHER_TREE_COMMAND,
+    psPpid: async () => "99",
+    sameHomeGatewayPid: async () => (dialogShown && lockPidAfterDialog !== null ? lockPidAfterDialog : lockPid),
+    async runPortStop() { stops.push("port"); port.held = false; return true; },
+    async runGatewayStop() { throw new Error("the stale stop runs the command the dialog names"); },
+    fetchHealthInfo: async () => health,
+    fetchGatewayReadiness: async () => "ready",
+    waitForPortFree: async () => !port.held,
+    waitForIncumbentExit: async () => "exited",
+    resolveFamilyConflict: async () => "family",
+    isLaunchdJob: async () => true,
+  });
+  return { decision, dialogs, stops, ownership };
+}
+
+test("an older gateway holding this home's lock from another tree is warned about and offered a stop", async () => {
+  const { decision, dialogs, stops, ownership } = homeHolder();
+  assert.strictEqual(await decision.resolveGatewayConflict(), "reuse");
+  assert.strictEqual(dialogs.length, 1);
+  assert.strictEqual(dialogs[0].message, "The gateway is still running an older version.");
+  assert.deepStrictEqual(dialogs[0].buttons, STOP_BUTTONS);
+  assert.strictEqual(dialogs[0].cancelId, 1, "Escape continues; it never stops the gateway");
+  assert.match(dialogs[0].detail, /app is version 0\.14\.0\. The gateway is still running version 0\.13\.1/);
+  assert.deepStrictEqual(stops, [], "Continue stops nothing");
+  assert.deepStrictEqual(ownership, ["reused-local"]);
+});
+
+test("Stop and restart stops this home's older gateway and starts the bundled backend", async () => {
+  for (const platform of ["darwin", "linux"]) {
+    const { decision, stops } = homeHolder({ choose: "Stop and restart", platform });
+    assert.strictEqual(await decision.resolveGatewayConflict(), "spawn", platform);
+    assert.deepStrictEqual(stops, ["port"], platform);
+  }
+});
+
+test("Quit aborts and stops nothing", async () => {
+  const { decision, stops } = homeHolder({ choose: "Quit" });
+  assert.strictEqual(await decision.resolveGatewayConflict(), "abort");
+  assert.deepStrictEqual(stops, []);
+});
+
+test("a holder that left the port while the dialog was open is replaced without a stop", async () => {
+  const { decision, stops } = homeHolder({ choose: "Stop and restart", lockPidAfterDialog: 0 });
+  assert.strictEqual(await decision.resolveGatewayConflict(), "spawn");
+  assert.deepStrictEqual(stops, []);
+});
+
+test("an unproven, service-owned, same-version or unpackaged holder keeps today's silent reuse", async () => {
+  for (const options of [
+    { lockPid: 0 },
+    { localOwner: "service" },
+    { health: { app: "kirocrew", version: "0.14.0" } },
+    { health: { app: "kirocrew", version: "0.15.0" } },
+    { isPackaged: false },
+    // A systemd user unit's gateway: its parent is the per-user manager, so
+    // it reads as a plain local owner, and its unit would restart it.
+    { platform: "linux", cgroup: USER_UNIT_CGROUP },
+    { platform: "linux", cgroup: null },
+  ]) {
+    const { decision, dialogs, stops } = homeHolder({ choose: "Stop and restart", ...options });
+    assert.strictEqual(await decision.resolveGatewayConflict(), "reuse", JSON.stringify(options));
+    assert.strictEqual(dialogs.length, 0, JSON.stringify(options));
+    assert.deepStrictEqual(stops, []);
+  }
+});
