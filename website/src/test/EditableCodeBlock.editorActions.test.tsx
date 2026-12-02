@@ -37,17 +37,14 @@ vi.mock('../pierre', async importOriginal => ({
 }))
 
 // The rendered block is a separate component with its own tests; here it only
-// has to be distinguishable from the editor and to host the header/footer
-// actions -- kept in separately-labelled wrappers so a test can tell which
-// row a given action landed in.
+// has to be distinguishable from the editor and to host the header actions.
 vi.mock('../components/CodeBlock', () => ({
-  CodeBlock: ({ code, lang, headerActions, footerActions }: {
-    code: string; lang?: string; headerActions?: React.ReactNode; footerActions?: React.ReactNode
+  CodeBlock: ({ code, lang, headerActions }: {
+    code: string; lang?: string; headerActions?: React.ReactNode
   }) => (
     <div data-testid="rendered-block" className="code-block" data-lang={lang ?? ''}>
       <span data-testid="rendered-code">{code}</span>
       <div data-testid="header-actions">{headerActions}</div>
-      <div data-testid="footer-actions">{footerActions}</div>
     </div>
   ),
 }))
@@ -57,12 +54,7 @@ vi.mock('../utils/clipboard', () => ({ copyCode: vi.fn(() => Promise.resolve(tru
 import { copyCode } from '../utils/clipboard'
 import EditableCodeBlock from '../components/EditableCodeBlock'
 
-/** The mock always renders both rows regardless of height (the real CodeBlock
- *  only renders the footer once tall), so tests that don't care which row
- *  drive from the header's copy -- scope to it rather than a bare
- *  `getByLabelText`, which would now match both. */
 const headerActions = () => within(screen.getByTestId('header-actions'))
-const footerActionsRow = () => within(screen.getByTestId('footer-actions'))
 const openEditor = () => fireEvent.click(headerActions().getByLabelText('Edit code block'))
 const editorFile = () => hoisted.files[hoisted.files.length - 1]
 /** The editor header holds exactly the close and copy buttons; copy is the one
@@ -156,20 +148,17 @@ describe('EditableCodeBlock editor width', () => {
   // The editor's scroller adds no content width, so a host that sizes to its
   // content (a Thread panel crewmate bubble) would collapse the open editor to
   // its header line. The editor carries the read-only block's width instead.
-  it.each([
-    ['header', headerActions],
-    ['footer', footerActionsRow],
-  ])('keeps the width the block had when opened from the %s pencil', (_row, row) => {
+  it('keeps the width the block had when opened', () => {
     render(<EditableCodeBlock code="const a = 1" lang="ts" complete />)
     Object.defineProperty(screen.getByTestId('rendered-block'), 'clientWidth', { value: 548 })
-    fireEvent.click(row().getByLabelText('Edit code block'))
+    openEditor()
     expect(screen.getByTestId('editor-width-spacer')).toHaveStyle({ width: '548px' })
     // A host that narrows while the editor is open still bounds it.
     expect(screen.getByTestId('editor-width-spacer')).toHaveClass('max-w-full')
 
     fireEvent.click(screen.getByLabelText('Close editor'))
     Object.defineProperty(screen.getByTestId('rendered-block'), 'clientWidth', { value: 320 })
-    fireEvent.click(row().getByLabelText('Edit code block'))
+    openEditor()
     expect(screen.getByTestId('editor-width-spacer')).toHaveStyle({ width: '320px' })
   })
 })
@@ -260,18 +249,6 @@ describe('EditableCodeBlock run-in-terminal action', () => {
     }
   })
 
-  it('keeps Run out of the footer row even when the header carries it', () => {
-    // max-two-buttons-per-row (AUTOSDE, blocking): the header's Run + Edit is
-    // pre-existing and holds legacy status, but the footer is a row this component
-    // adds -- mirroring the header there would put 3 siblings (Run, Edit,
-    // Copy) in a NEW row and violate the cap. The footer stays Edit-only.
-    setTerminalEnabledFlag(true)
-    render(<EditableCodeBlock code="ls -la" lang="bash" complete />)
-    expect(headerActions().getByLabelText('Run in terminal')).toBeInTheDocument()
-    expect(headerActions().getByLabelText('Edit code block')).toBeInTheDocument()
-    expect(footerActionsRow().queryByLabelText('Run in terminal')).toBeNull()
-    expect(footerActionsRow().getByLabelText('Edit code block')).toBeInTheDocument()
-  })
 })
 
 describe('EditableCodeBlock edit re-anchors the block only when its top has scrolled off', () => {
@@ -282,7 +259,7 @@ describe('EditableCodeBlock edit re-anchors the block only when its top has scro
   // wrapperRef only exists on the EDITING-mode root (className "code-block ..."),
   // which mounts fresh the instant the click flips `editing` -- there is no
   // element to grab a handle on beforehand, so the stub is keyed off that
-  // class the same way CodeBlock.tallFooter.test.tsx keys off `.pierre-surface`.
+  // class the same way CodeBlock.stickyHeader.test.tsx keys off `.pierre-surface`.
   function stubWrapperTop(top: number) {
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
       const t = this.classList.contains('code-block') ? top : 0
@@ -301,10 +278,10 @@ describe('EditableCodeBlock edit re-anchors the block only when its top has scro
     HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect
   })
 
-  it('scrolls when the wrapper top is above the viewport (the tall-block/footer case)', () => {
+  it('scrolls when the wrapper top is above the viewport (an edit from the stuck header mid-block)', () => {
     stubWrapperTop(-400)
     render(<EditableCodeBlock code="const a = 1" lang="ts" complete />)
-    fireEvent.click(footerActionsRow().getByLabelText('Edit code block'))
+    fireEvent.click(headerActions().getByLabelText('Edit code block'))
     flushRaf()
 
     expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'smooth' })
