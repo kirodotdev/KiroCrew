@@ -835,6 +835,17 @@ def stall_brief(*, item_id: str, status: str | None) -> str:
     return f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
 
 
+def recheck_brief(*, item_id: str) -> str:
+    """Text for a ``pending`` acceptance whose recheck time has come.
+
+    Neither a report nor a silence: the conductor's own ``pending`` verdict named a
+    ``pending_wake_at``, and the patrol reached it. ``status=done`` sends the conductor
+    to ``accept_eval`` for the item (:data:`WAKE_READ_POINTER`). Structural only, for
+    the reason :func:`wake_brief` gives.
+    """
+    return f"[work-ledger wake] item={item_id} reason=recheck_due status=done"
+
+
 def undelivered_wake_brief(*, item_id: str, tool: str) -> str:
     """Text for a worker whose ``work_report`` / ``work_brief`` call never arrived.
 
