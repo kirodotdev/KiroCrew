@@ -760,6 +760,9 @@ def write_mate_spec(
     under the owner lock an existing entry (a file, a link, anything) is kept
     byte-for-byte and ``None`` returned, with no owner record and no publish; a
     file that appears after that check is kept too (:func:`_publish_if_absent`).
+    With both, the *unbound* refusal comes first: a bound name raises even where
+    *only_if_absent* would keep the existing file, so a create that lost the race
+    is never reported as a file kept.
     """
     from kiro_crew.config.loader import publish_mate_agents
     from kiro_crew.mate_worker import drop_partial_platform_servers
