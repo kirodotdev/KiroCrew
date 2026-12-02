@@ -48,7 +48,7 @@ export function remoteEditorUrl(
   const encode = (segment: string) =>
     encodeURIComponent(segment).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
   try {
-    return `${editor}:${sshRemoteAuthority}${host}${segments.map(encode).join('/')}${kind === 'file' ? ':1' : '?windowId=_blank'}`
+    return `${editor}:${sshRemoteAuthority}${host}${segments.map(encode).join('/')}${kind === 'file' ? ':1' : `?${new URLSearchParams({ windowId: '_blank' })}`}`
   } catch {
     return null
   }
