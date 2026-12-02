@@ -852,6 +852,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
                     f"version took that name. Your copy was moved to {path} and is no "
                     "longer loaded. To use it again, rename that folder to a name no "
                     "built-in skill uses, without the leading dot.",
+                    i18n={"id": "skill_set_aside", "params": {"name": name, "path": str(path)}},
                 )
 
         task = asyncio.create_task(_notify_set_aside_skills(sync_task))

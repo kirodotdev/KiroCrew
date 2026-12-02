@@ -7251,7 +7251,9 @@
         "crew_mode_agent_unusable_body": "agent.crew_mode_agent indica {{configured}}, que no es una plantilla de agente ({{why}}). Los chats en Conductor mode siguen con {{fallback}} hasta que se instale o cambie el ajuste.",
         "heartbeat_result_title": "Heartbeat",
         "knowledge_reset_title": "Se restableció la biblioteca de conocimiento",
-        "knowledge_reset_body": "El archivo de tu biblioteca de conocimiento estaba dañado, así que se creó una biblioteca nueva y vacía. El archivo anterior se guardó como {{file}}. Vuelve a añadir tus fuentes."
+        "knowledge_reset_body": "El archivo de tu biblioteca de conocimiento estaba dañado, así que se creó una biblioteca nueva y vacía. El archivo anterior se guardó como {{file}}. Vuelve a añadir tus fuentes.",
+        "skill_set_aside_title": "Tu copia de la habilidad \"{{name}}\" se apartó",
+        "skill_set_aside_body": "No coincidía con la habilidad integrada \"{{name}}\", así que la versión integrada tomó ese nombre. Tu copia se movió a {{path}} y ya no se carga. Para volver a usarla, cambia el nombre de esa carpeta por uno que no use ninguna habilidad integrada, sin el punto inicial."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",
