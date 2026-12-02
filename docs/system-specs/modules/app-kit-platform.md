@@ -10729,8 +10729,10 @@ built-in snapshot (`discovery._manifest_to_builtin_dict`) keep it.
 **Where it is read.** Per spawn, cached on each manifest's device, inode, size and mtime:
 every shipped package's `apps/builtins/<package>/app.json` whose `name` is the package
 name hyphenated (and, for a pinned app whose package has no `app.json` left, the entries
-its pin row froze from the deleted copy, section 33, which no backend lift reads), and
-every `<data home>/apps/<dir>/app.json` whose `name` is `<dir>`. The
+its pin row froze from the deleted copy, section 33, which no backend lift reads; the
+package listing is kept while the `apps/builtins/` directory's inode and mtime stay the
+same, once that mtime is more than two seconds old),
+and every `<data home>/apps/<dir>/app.json` whose `name` is `<dir>`. The
 name comes from where the manifest sits, so one app cannot declare a leaf under another
 app's directory. A sidecar (`.`-prefixed) directory is not an app. An absent, unreadable
 or non-JSON manifest, or one nested past the parser's depth, declares nothing; an invalid
