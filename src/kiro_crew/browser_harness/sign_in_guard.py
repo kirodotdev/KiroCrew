@@ -785,10 +785,15 @@ class SignInGuard:
         page_url = str((info.get("targetInfo") or {}).get("url") or "")
         context = self.relay.context_of(target_id)
         key = (context, host)
-        last = max(
-            self._signed.get(key, -RENEW_WINDOW_S), self._page_asked.get(key, -RENEW_WINDOW_S)
-        )
-        if time.monotonic() - last < RENEW_WINDOW_S or key in self._page_inflight:
+
+        def waiting() -> bool:
+            """Asked or signed within the window, or in flight now."""
+            last = max(
+                self._signed.get(key, -RENEW_WINDOW_S), self._page_asked.get(key, -RENEW_WINDOW_S)
+            )
+            return time.monotonic() - last < RENEW_WINDOW_S or key in self._page_inflight
+
+        if waiting():
             return
         if (
             not self.active
@@ -798,7 +803,9 @@ class SignInGuard:
             or not await self._allowed_now(target_id, host)
         ):
             return refused()
-        if key in self._page_inflight:  # read again after the awaits: one per host
+        # Read again after the awaits: another request for this host may have been
+        # asked, and finished, while this one waited.
+        if waiting():
             return
         shared = asyncio.ensure_future(
             self._audited(self._sign_named(target_id, key, origin, page_url))
