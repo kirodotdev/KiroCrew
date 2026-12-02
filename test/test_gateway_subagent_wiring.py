@@ -26,6 +26,7 @@ import pytest
 
 from kiro_crew import runtime_death
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard.chat_runner import _STARTED_QUEUE_IDS
 from kiro_crew.dashboard.handlers import messaging as messaging_handlers
 from kiro_crew.slack import gateway as gw_mod
 from kiro_crew.subagent import HostSpawnDecision, SubagentInfo
@@ -224,6 +225,9 @@ class _Done:
         if self.drain_refuses or not slot._queue:
             return False
         head = slot._queue.pop(0)
+        started = _STARTED_QUEUE_IDS.get()
+        if started is not None:
+            started.append(head["id"])
         task = asyncio.create_task(
             self._run_chat(state, slot, head["content"], _turn_actor="subagent")
         )

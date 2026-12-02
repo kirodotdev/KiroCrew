@@ -2599,6 +2599,61 @@ processes.
 |--------|-----------------------|------------------|
 | Any Stop through `stop_slot_turn` (it opens the card) | yes, once its card settles as stopped | no |
 
+**After a person's Stop, the tab's sub-agent reports wait for its next turn.** A Stop
+on the stop route (`POST /api/chat/slots/{slot}/stop`) without an app token holds the
+tab (`dashboard/stop_report_hold.py`), on a running or an idle slot, the same press that
+holds a Bot thread (`mate_thread_wakes.hold_after_stop`). A Stop a compaction declined,
+or one that raised before it moved the slot's stop state, holds nothing and leaves the
+queue in its order. The Stop sets aside every report already queued, and tells open
+dashboards the queue changed; the tab route
+(`_route_subagent_to_tab`) sets aside each report that arrives while the tab is held,
+and takes a turn its drain starts as the report's only when the drain started that
+entry (`_STARTED_QUEUE_IDS`); the queue drain
+(`_start_next_queued_turn`) sets aside again at its top. A report is a
+`subagent_completion` entry or a recovery that replays one (`_replays_completion`),
+except a recovery the replay ledger tracks: a Stop that moves the stop count revokes
+that one at the drain. An armed fan-out synthesis stays armed but does not fire: the fire site, its
+outage re-check and a synthesis task already launched refuse while the tab is held (that
+task still drains a message queued meanwhile), and the activity list, the wake check and
+the idle-compaction check do not count it. The wake check (`background_wake_pending`)
+does not count the tab's running children either, so the stopped turn's `chat_done` does
+not read as `continuing`. So a finishing child starts no
+parent turn and cannot start the next wave. A message queued behind a held report runs,
+and the queue's readers (queue depth, session status, Resume, Fresh start) do not see a
+held report. A child the blocking spawn tool already returned inline is settled where it
+waits (`_settle_collected_on_slot`). The next turn that is not a re-run ends the hold at
+the dispatch gate, beside the Bot thread's own hold, and so does a Continue, whoever
+sends it. A turn the Stop landed on before its dispatch ends at the stop gate first, so
+it does not end the hold. The held reports go back to the head of the queue, and that
+turn's end delivers them, and fires the synthesis, as any turn end does. After that, a
+child still running reports as it would without a Stop, as a Bot thread's worker does
+once its hold ends. A `/clear` turn is not handed them. A conversation discard drops
+them and the synthesis they armed, and settles their delivery as a drained queue's
+(`settle_drained_subagent_notices`); the hold stays for the next turn, so a child of
+the dropped conversation that reports later starts no turn either: it is held, and the
+next turn's end delivers it into the fresh conversation. That holds whichever
+way the discard lands (the deferred discard of `/clear`, Fresh start and
+`reset_conversation`; a native clear the session confirms; the `reset-conversation`
+route without replay). A rewind takes the reports of the suffix it cuts, queued or held
+when it began, wherever they are by its commit. An app's `discard_queued` drops them
+with its queue. A tab bound to another session since the Stop (a channel, cron or
+workflow binding) ends its hold at the next drain, report or turn there
+(`end_if_rebound`): what was held is dropped, settled, since it was the dashboard
+session's, and the bound session's own reports run as they would without a Stop. A
+report ends it before it arms its batch's synthesis. Until then nothing the hold kept
+fires in either session. A hard kill's queue
+discard does not take them: they stay held for the next turn. They live in memory, so
+`quiescence` counts them, and a synthesis the hold keeps armed, as queued messages, as
+it counts a paused crew's send, until their delivery is settled (on a tab bound since
+the Stop too), and the idle sweep does not archive a tab that holds them. Past
+`MAX_LIVE_QUEUE_ENTRIES` held reports, or `MAX_DURABLE_QUEUE_BYTES` of them (each whole
+entry, measured as the saved queue measures one), the hold ends and they queue as
+before. The
+children keep running. A tab bound to another session (`linked_session_key`: a channel
+thread, a cron or workflow run) is not held, because that session's turns can start on
+its own path. An app token's Stop, `session_stop`, the Crew board's Stop, a code
+channel's Stop and a parent with no tab are not held either.
+
 **After the snapshot's ids, the store rows accepted before the snapshot.** A row held
 only by the store — a memory-deferred spawn, or one waiting past the window — is in
 neither the queue nor `_agents`, so no snapshot names it, and left alone it would stay
@@ -3733,6 +3788,9 @@ per-sub-agent completion note. Dashboard chat only.
   When synthesis does not fire, a user message queued while the gate read the
   store is drained as at a normal turn end (`_start_next_queued_turn`, which
   keeps its own `hold_users` rule). `_synthesis_inflight` prevents duplicates.
+  After a person's Stop the fire site, its re-check and a synthesis task already
+  launched leave the arm in place until the tab's next turn (*Dashboard Stop and
+  subagent UI*).
   There is **no readiness wait**:
   readiness is latched at gateway boot and refreshed only on explicit user action,
   so parking the arm on it would strand the synthesis indefinitely. The task

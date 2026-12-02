@@ -216,6 +216,7 @@ from kiro_crew.dashboard.chat_turn.queue_cycle import (
     note_message_failed_before_start,
 )
 from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
+    _REPLAYS_COMPLETION_KEY,
     _RESTORED_DRAIN_IDS,
     _STARTED_QUEUE_IDS,
     _arm_queued_delivery_settlement,
@@ -224,6 +225,7 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     drain_idle_parent_queue_for_stall,
     idle_slot_admits_drain,
     read_tab_notices,
+    settle_drained_subagent_notices,
     subagents_hold_user_messages,
 )
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
@@ -1400,6 +1402,10 @@ async def _run_chat(
             elif event.kind == EVENT_CLEAR_STATUS:
                 _clear_is_ours = await _on_clear_status(turn, event)
                 if _clear_is_ours:
+                    from kiro_crew.dashboard import stop_report_hold
+
+                    # The sub-agent reports a Stop held go with the cleared conversation.
+                    stop_report_hold.drop(state, slot)
                     await _keep_cleared_turns(turn)
                 _replay_pending = turn._replay_pending
             elif event.kind == EVENT_AGENT_SWITCHED:
