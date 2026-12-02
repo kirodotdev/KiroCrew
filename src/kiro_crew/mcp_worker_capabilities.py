@@ -111,8 +111,10 @@ def worker_capabilities_tool() -> Tool:
                 "agent": {
                     "type": "string",
                     "description": (
-                        "The worker's agent, as you would pass it to session_create. "
-                        "Omit for the one session_create would pick."
+                        "The agent you will dispatch with, as you would pass it to "
+                        "session_create. Omitted, the answer is for what session_create "
+                        "with no agent opens: a Bot's chat or conducting worker gets "
+                        "its Bot's worker, any other caller its own agent."
                     ),
                 },
                 "backend": {

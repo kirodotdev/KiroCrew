@@ -531,7 +531,9 @@ Takes one optional argument, `logins` (boolean). Advertised only while `work_led
 ### `worker_capabilities`
 
 Takes three optional arguments: `agent` and `backend` (as `session_create` takes
-them; omitted, the ones `session_create` would pick) and `query` (a server, tool
+them; pass the agent you will dispatch with, since with no `agent` the answer is
+for what `session_create` with no `agent` opens: a Bot's chat or its conducting
+worker gets the Bot's worker, any other caller its own agent) and `query` (a server, tool
 or skill name or keyword, at most 100 characters). Template additions count only on a backend that
 reads them at spawn. It answers for the worker your next `session_create` or
 `work_dispatch` would open: a Bot's own chat, and its worker that conducts, get
