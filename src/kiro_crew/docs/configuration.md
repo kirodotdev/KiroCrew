@@ -1461,7 +1461,9 @@ as V2 installations.
 The `timezone` key affects three things:
 
 - the `[CURRENT DATE]` line injected into every LLM prompt, so "today" is not
-  ambiguous on a host whose system clock is UTC
+  ambiguous on a host whose system clock is UTC. The line names the zone in full
+  (`18:26 PST (America/Los_Angeles)`), so an abbreviation two zones share, such
+  as `CST`, still says which one it is
 - cron schedule display (`kirocrew cron list`, the Slack Home Tab)
 - `skip_dates` evaluation for cron jobs
 

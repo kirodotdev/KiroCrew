@@ -459,7 +459,10 @@ ledger, and the queue and `decisions.md` stay the detail behind that row. The
 pipeline conductor auto-approves `work_ledger_read`, `work_ledger_record` and
 `work_ask_record` (the shared protocol's relay step: a person wait counts on any
 surface only once its ask is recorded); the
-worker verbs stay gated.
+worker verbs stay gated. The shared protocol block ends with the goal conductors'
+`user_times` rule, the same copy: the work-ledger, GitHub and log stamps the
+conductor reads are UTC, so a time it writes for the person is converted to the zone
+`[CURRENT DATE]` names.
 
 One sibling agent shares this one's installer mechanics and nothing else:
 `kirocrew-conductor` (the `goal-conductor` skill) decomposes a free-form goal and
