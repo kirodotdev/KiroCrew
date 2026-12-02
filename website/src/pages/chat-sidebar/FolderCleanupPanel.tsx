@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { Clock, FolderX } from 'lucide-react'
 import { api } from '../../api/client'
+import { cronJobsQuery } from '../../api/cronJobsQuery'
 import { invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
 import ErrorNotice from '../../components/ErrorNotice'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
@@ -11,7 +12,7 @@ import { joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { closeBusyReasons, openWorkerCount } from '../../lib/closeBusyGate'
-import { closeWorkerCount, reasonLine, workersLine } from '../../lib/closeConfirmPrompt'
+import { closeWorkerCount, jobsLine, reasonLine, reportingJobNames, workersLine } from '../../lib/closeConfirmPrompt'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { deleteSlot } from '../../store/chatSlice'
 import { collectFolderSubtreeIds } from '../../utils/folderTree'
@@ -131,6 +132,10 @@ export default function FolderCleanupPanel({ folders, root, slots = [], onClose 
     }
     return joinSentences(lines)
   }), shallowEqual)
+  // The cached job list, never fetched from here: a row names the scheduled
+  // jobs that report to it.
+  const { data: cronJobs } = useQuery({ ...cronJobsQuery, enabled: false })
+  const notes = toClose.map((s, i) => joinSentences([busy[i], jobsLine(reportingJobNames(s.key, cronJobs), 'close')]))
   const cleanup = useMutation({
     mutationFn: async () => {
       // The open chat closes last, so its close lands outside this tree
@@ -185,7 +190,7 @@ export default function FolderCleanupPanel({ folders, root, slots = [], onClose 
               return (
                 <div key={s.key} className="text-[12px] text-muted py-0.5 px-1">
                   <div className="truncate" title={path}>{path}</div>
-                  {busy[i] && <div className="text-[11px] text-warn" data-testid="folder-cleanup-busy">{busy[i]}</div>}
+                  {notes[i] && <div className="text-[11px] text-warn" data-testid="folder-cleanup-busy">{notes[i]}</div>}
                   {workerCountFailed(s.key) && (
                     // Wrapped, so the hand-off takes its own line in this narrow row.
                     <ErrorNotice message={i18nT('pages.chatSidebar.worker_count_failed')} variant="inline" askAgent className="flex-wrap" messageClassName="grow basis-[calc(100%-2rem)]" testId="folder-cleanup-workers-error" />

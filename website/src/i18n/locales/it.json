@@ -11072,7 +11072,14 @@
         "reason_workers_unknown": "Ha worker aperti, che si chiudono con lei.",
         "reason_workers_one": "Ha {{count}} worker aperto, che si chiude con lei.",
         "reason_workers_many": "Ha {{count}} worker aperti, che si chiudono con lei.",
-        "reason_workers_other": "Ha {{count}} worker aperti, che si chiudono con lei."
+        "reason_workers_other": "Ha {{count}} worker aperti, che si chiudono con lei.",
+        "job_name": "«{{name}}»",
+        "jobs_more_one": "{{count}} altro",
+        "jobs_more_many": "{{count}} altri",
+        "jobs_more_other": "{{count}} altri",
+        "reason_jobs_one": "Il job pianificato {{jobs}} invia i suoi risultati in questa chat. Mentre la chat è chiusa, i risultati arrivano come notifiche, finché non la riapri.",
+        "reason_jobs_many": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Mentre la chat è chiusa, i risultati arrivano come notifiche, finché non la riapri.",
+        "reason_jobs_other": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Mentre la chat è chiusa, i risultati arrivano come notifiche, finché non la riapri."
       },
       "reload_failed": "Ricarica della sessione non riuscita. L'agente potrebbe essere impegnato in un turno o il gateway non raggiungibile; riprova quando la sessione è inattiva.",
       "duplicate_unreachable": "Impossibile duplicare questa sessione. {{productName}} non è raggiungibile. Controlla la connessione e riprova.",
@@ -14899,7 +14906,10 @@
       "hide_linked_items": "Nascondi elementi collegati",
       "show_linked_items_failed_one": "Mostra {{count}} elemento collegato, un controllo non è riuscito",
       "show_linked_items_failed_many": "Mostra {{count}} elementi collegati, un controllo non è riuscito",
-      "show_linked_items_failed_other": "Mostra {{count}} elementi collegati, un controllo non è riuscito"
+      "show_linked_items_failed_other": "Mostra {{count}} elementi collegati, un controllo non è riuscito",
+      "delete_history_session_jobs_one": "Il job pianificato {{jobs}} invia i suoi risultati in questa chat. Eliminando la chat, il job passa alla pagina Pianificazione, dove continua a girare senza chat.",
+      "delete_history_session_jobs_many": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Eliminando la chat, i job passano alla pagina Pianificazione, dove continuano a girare senza chat.",
+      "delete_history_session_jobs_other": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Eliminando la chat, i job passano alla pagina Pianificazione, dove continuano a girare senza chat."
     },
     "connectionsPage": {
       "action_failed": "Azione non riuscita: {{error}}",

@@ -10564,7 +10564,10 @@
         "conductor_confirm": "모두 닫기",
         "conductor_title_unknown": "이 세션과 열린 Worker를 닫으시겠습니까?",
         "reason_workers_unknown": "열린 Worker가 있으며 함께 닫힙니다.",
-        "reason_workers_other": "열린 Worker가 {{count}}개 있으며 함께 닫힙니다."
+        "reason_workers_other": "열린 Worker가 {{count}}개 있으며 함께 닫힙니다.",
+        "job_name": "‘{{name}}’",
+        "jobs_more_other": "외 {{count}}개",
+        "reason_jobs_other": "예약 작업 {{jobs}}의 결과가 이 채팅으로 옵니다. 채팅이 닫혀 있는 동안에는 다시 열 때까지 결과가 알림으로 옵니다."
       },
       "reload_failed": "세션 다시 로드에 실패했습니다. 에이전트가 응답 중이거나 게이트웨이에 연결할 수 없습니다. 세션이 유휴 상태일 때 다시 시도하세요.",
       "duplicate_unreachable": "이 세션을 복제할 수 없습니다. {{productName}}에 연결할 수 없습니다. 연결을 확인한 뒤 다시 시도하세요.",
@@ -14093,7 +14096,8 @@
       "reclick_toggles_side_panel_shortcut": "다시 클릭하면 사이드 패널을 표시하거나 숨깁니다 ({{shortcut}})",
       "show_linked_items_other": "연결된 항목 {{count}}개 보기",
       "hide_linked_items": "연결된 항목 숨기기",
-      "show_linked_items_failed_other": "연결된 항목 {{count}}개 보기, 실패한 검사 있음"
+      "show_linked_items_failed_other": "연결된 항목 {{count}}개 보기, 실패한 검사 있음",
+      "delete_history_session_jobs_other": "예약 작업 {{jobs}}의 결과가 이 채팅으로 옵니다. 채팅을 삭제하면 작업은 스케줄 페이지로 넘어가 채팅 없이 계속 실행됩니다."
     },
     "connectionsPage": {
       "action_failed": "작업에 실패했습니다: {{error}}",

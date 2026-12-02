@@ -7041,6 +7041,8 @@
       "also_shows_untagged_sessions": "Also shows untagged sessions",
       "archive_sessions_with_no_activity_in_the_last": "Archive sessions with no activity in the last:",
       "are_you_sure_you_want_to_delete_this_history_ses": "Are you sure you want to delete this history session?",
+      "delete_history_session_jobs_one": "The scheduled job {{jobs}} reports to this chat. Deleting the chat releases the job to the Schedule page, where it keeps running with no chat.",
+      "delete_history_session_jobs_other": "The scheduled jobs {{jobs}} report to this chat. Deleting the chat releases the jobs to the Schedule page, where they keep running with no chat.",
       "cancel": "Cancel",
       "checks_failed": "Checks failed",
       "checks_passed": "Checks passed",

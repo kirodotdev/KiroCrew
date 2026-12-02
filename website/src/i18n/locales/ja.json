@@ -10564,7 +10564,10 @@
         "conductor_confirm": "すべて閉じる",
         "conductor_title_unknown": "このセッションと開いている Worker を閉じますか？",
         "reason_workers_unknown": "開いている Worker があり、一緒に閉じられます。",
-        "reason_workers_other": "開いている Worker が {{count}} 個あり、一緒に閉じられます。"
+        "reason_workers_other": "開いている Worker が {{count}} 個あり、一緒に閉じられます。",
+        "job_name": "「{{name}}」",
+        "jobs_more_other": "ほか {{count}} 件",
+        "reason_jobs_other": "スケジュール済みジョブ {{jobs}} の結果はこのチャットに届きます。チャットを閉じている間は、再び開くまで結果が通知として届きます。"
       },
       "reload_failed": "セッションの再読み込みに失敗しました。エージェントが応答中かゲートウェイに接続できない可能性があります。セッションがアイドルのときに再試行してください。",
       "duplicate_unreachable": "このセッションを複製できませんでした。{{productName}} に接続できませんでした。接続を確認してもう一度お試しください。",
@@ -14093,7 +14096,8 @@
       "reclick_toggles_side_panel_shortcut": "もう一度クリックするとサイドパネルの表示を切り替えます（{{shortcut}}）",
       "show_linked_items_other": "関連項目を {{count}} 件表示",
       "hide_linked_items": "関連項目を隠す",
-      "show_linked_items_failed_other": "関連項目を {{count}} 件表示（失敗したチェックあり）"
+      "show_linked_items_failed_other": "関連項目を {{count}} 件表示（失敗したチェックあり）",
+      "delete_history_session_jobs_other": "スケジュール済みジョブ {{jobs}} の結果はこのチャットに届きます。チャットを削除すると、ジョブは「スケジュール」ページに移り、チャットなしで動き続けます。"
     },
     "connectionsPage": {
       "action_failed": "操作に失敗しました: {{error}}",

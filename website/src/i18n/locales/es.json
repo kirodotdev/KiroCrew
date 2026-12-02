@@ -11072,7 +11072,14 @@
         "reason_workers_unknown": "Tiene workers abiertos, que se cierran con ella.",
         "reason_workers_one": "Tiene {{count}} worker abierto, que se cierra con ella.",
         "reason_workers_many": "Tiene {{count}} workers abiertos, que se cierran con ella.",
-        "reason_workers_other": "Tiene {{count}} workers abiertos, que se cierran con ella."
+        "reason_workers_other": "Tiene {{count}} workers abiertos, que se cierran con ella.",
+        "job_name": "“{{name}}”",
+        "jobs_more_one": "{{count}} más",
+        "jobs_more_many": "{{count}} más",
+        "jobs_more_other": "{{count}} más",
+        "reason_jobs_one": "La tarea programada {{jobs}} envía sus resultados a este chat. Mientras el chat esté cerrado, sus resultados llegan como notificaciones, hasta que lo vuelvas a abrir.",
+        "reason_jobs_many": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Mientras el chat esté cerrado, sus resultados llegan como notificaciones, hasta que lo vuelvas a abrir.",
+        "reason_jobs_other": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Mientras el chat esté cerrado, sus resultados llegan como notificaciones, hasta que lo vuelvas a abrir."
       },
       "reload_failed": "No se pudo recargar la sesión. Puede que el agente esté respondiendo o que el gateway no esté accesible; inténtalo de nuevo cuando la sesión esté inactiva.",
       "duplicate_unreachable": "No se pudo duplicar esta sesión. No se pudo contactar con {{productName}}. Comprueba tu conexión e inténtalo de nuevo.",
@@ -14899,7 +14906,10 @@
       "hide_linked_items": "Ocultar elementos vinculados",
       "show_linked_items_failed_one": "Mostrar {{count}} elemento vinculado, una comprobación falló",
       "show_linked_items_failed_many": "Mostrar {{count}} elementos vinculados, una comprobación falló",
-      "show_linked_items_failed_other": "Mostrar {{count}} elementos vinculados, una comprobación falló"
+      "show_linked_items_failed_other": "Mostrar {{count}} elementos vinculados, una comprobación falló",
+      "delete_history_session_jobs_one": "La tarea programada {{jobs}} envía sus resultados a este chat. Al eliminar el chat, la tarea pasa a la página Programación, donde sigue ejecutándose sin chat.",
+      "delete_history_session_jobs_many": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Al eliminar el chat, las tareas pasan a la página Programación, donde siguen ejecutándose sin chat.",
+      "delete_history_session_jobs_other": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Al eliminar el chat, las tareas pasan a la página Programación, donde siguen ejecutándose sin chat."
     },
     "connectionsPage": {
       "action_failed": "La acción falló: {{error}}",

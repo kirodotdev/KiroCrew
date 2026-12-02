@@ -5367,7 +5367,12 @@
         "conductor_title_unknown": "Close this session and its open workers?",
         "reason_workers_unknown": "It has open workers, which close with it.",
         "reason_workers_one": "It has {{count}} open worker, which closes with it.",
-        "reason_workers_other": "It has {{count}} open workers, which close with it."
+        "reason_workers_other": "It has {{count}} open workers, which close with it.",
+        "job_name": "“{{name}}”",
+        "jobs_more_one": "{{count}} more",
+        "jobs_more_other": "{{count}} more",
+        "reason_jobs_one": "The scheduled job {{jobs}} reports to this chat. While the chat is closed, its results arrive as notifications instead, until you reopen it.",
+        "reason_jobs_other": "The scheduled jobs {{jobs}} report to this chat. While the chat is closed, their results arrive as notifications instead, until you reopen it."
       },
       "reload_failed": "Session reload failed. The agent may be mid-turn or the gateway unreachable; try again when the session is idle.",
       "duplicate_unreachable": "Couldn't duplicate this session. {{productName}} couldn't be reached. Check your connection and try again.",
