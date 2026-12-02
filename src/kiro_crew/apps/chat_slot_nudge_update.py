@@ -121,6 +121,12 @@ async def update_own_loop(
     def _on_own_live_slot(row: Any) -> bool:
         return bool(sdk.owns(_live(state, getattr(row, "slot_key", None))))
 
+    def _still_revivable(row: Any) -> bool:
+        return row.active is not True and _revivable(row) and _on_own_live_slot(row)
+
+    def _still_running(row: Any) -> bool:
+        return row.active is True
+
     precondition: Callable[[Any], bool] | None = None
     stored: str | None = None
     if active:
@@ -132,17 +138,12 @@ async def update_own_loop(
         if not _on_own_live_slot(loop):
             sdk._audit_denial(_OPERATION, key, NOT_LIVE_SLOT_DENIED)
             return None
-
-        def precondition(row: Any) -> bool:
-            return row.active is not True and _revivable(row) and _on_own_live_slot(row)
-
+        precondition = _still_revivable
     elif marker is not None:
         if getattr(loop, "active", False) is not True:
             return None
         stored = stored_marker(sdk.app_name, str(marker))
-
-        def precondition(row: Any) -> bool:
-            return row.active is True
+        precondition = _still_running
 
     authorize = _host("kiro_crew.autonudge_authz", "authorize_and_update_nudge")
     updated, error, status = await authorize(
