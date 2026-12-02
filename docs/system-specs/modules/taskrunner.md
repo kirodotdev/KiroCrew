@@ -1005,7 +1005,8 @@ home directory), a hardlinked inode, or a FIFO or other non-regular file is refu
 without being read or opened for blocking, and that refusal (`could not be read
 safely`) fails the step too. Any other status, or none,
 lets the step go on to verification and review unchanged, unless its reply ends with
-an `[OPTIONS:]` ask (below). The file is read as
+an `[OPTIONS:]` ask (below) or an unattended run refused one of its calls (Scope
+limitation, below). The file is read as
 found: a file an earlier run left in the same work directory counts.
 
 A failure the step declared is not retried and not re-planned around. It also
@@ -1415,7 +1416,7 @@ rule mandates, with no independent approval state living on the run:
 
 ### Scope limitation (cron / MCP unattended runs)
 
-Per-run trust is reachable only through the dashboard launch endpoints' `_gate_auto_approve()` check. `cli_server.py` does not request it when it constructs the standalone runner, so `kirocrew run TASK.md` cannot turn on run-scoped tool approval. With no `on_tool_approval` callback, the step's permission ladder rejects every tool request that lacks explicit hook approval; `test_taskrunner_autoapprove.py::test_headless_no_authorization_rejects` pins this fail-closed posture.
+Per-run trust is reachable only through the dashboard launch endpoints' `_gate_auto_approve()` check. `cli_server.py` does not request it when it constructs the standalone runner, so `kirocrew run TASK.md` cannot turn on run-scoped tool approval. With no `on_tool_approval` callback, the step's permission ladder rejects every tool request that lacks explicit hook approval; `test_taskrunner_autoapprove.py::test_headless_no_authorization_rejects` pins this fail-closed posture. A step that had any call refused on that rung, in any attempt, fails at the end of its first completed turn and fails its run, unless that turn ends with an `[OPTIONS:]` ask, which pauses the run as before (`task_unattended.fail_on_unattended_refusals`), like a declared status-file failure: it is not retried or re-planned around, because the run's authorization is fixed and another turn would be refused alike. The error names how many calls were refused and the `hooks.auto_approve_tools` remedy, so `kirocrew run` exits 1 instead of reporting the step passed. Pinned by `test_taskrunner_autoapprove.py::test_headless_refused_call_fails_the_step_and_its_run` and `::test_a_refusal_in_an_abandoned_attempt_still_fails_the_step`.
 
 This tool-authorization default does not convert `requires_approval` into an unattended task gate: `execute_single_task()` continues a `requires_approval` task when no `on_approval` callback exists. A spec that needs an attended task boundary uses `force_approval`; the standalone CLI then stops as failed rather than proceeding.
 

@@ -80,7 +80,7 @@ A nonempty text or Markdown file is accepted. The runner sends its content to th
 Approval depends on how the run was launched:
 
 - **Dashboard / chat / Slack `task run`** (inside the gateway): tool calls that aren't allow/deny-listed **prompt** interactively.
-- **`kirocrew run TASK.md`** (standalone CLI): no interactive channel, so it's **deny-by-default** — a tool runs only if it matches `hooks.auto_approve_tools`; otherwise it's rejected and logged with `reason: headless_no_authorization`. (`TOOL_DENY` / `auto_deny_tools` always wins; the allowlist works with or without a handler.)
+- **`kirocrew run TASK.md`** (standalone CLI): no interactive channel, so it's **deny-by-default** — a tool runs only if it matches `hooks.auto_approve_tools`; otherwise it's rejected and logged with `reason: headless_no_authorization`. (`TOOL_DENY` / `auto_deny_tools` always wins; the allowlist works with or without a handler.) A step with a call rejected this way did not do its work, so it fails on that attempt, with no retry or re-plan, and the run fails with it: `kirocrew run` exits 1 and its error says how many calls were refused.
 
 During **step execution**, an allowlisted **shell** tool is additionally
 verified before the grant is honoured: each program name in the command must
