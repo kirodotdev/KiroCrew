@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { forwardRef, useImperativeHandle } from 'react'
 import { renderWithProviders } from './helpers'
 
@@ -13,6 +13,21 @@ const { api, seen } = vi.hoisted(() => ({
   seen: { scrollParent: null as HTMLElement | null, count: 0, scrolledTo: [] as number[], endReached: undefined as undefined | (() => void) },
 }))
 vi.mock('../api/client', () => ({ api }))
+// While `deferred.freeze` is set, the list's useDeferredValue keeps returning the answer
+// it held when the freeze began, the way React shows the last answer until a background pass.
+const deferred = vi.hoisted(() => ({ freeze: false, held: undefined as unknown }))
+vi.mock('react', async importOriginal => {
+  const actual = await importOriginal<typeof import('react')>()
+  return {
+    ...actual,
+    useDeferredValue: <T,>(value: T): T => {
+      // Only the list's own answer (`{ rows, searching, ... }`) is held.
+      if (!(value && typeof value === 'object' && 'rows' in value && 'searching' in value)) return value
+      if (!deferred.freeze) deferred.held = value
+      return (deferred.freeze ? deferred.held : value) as T
+    },
+  }
+})
 // The test DOM has no layout, so Virtuoso itself would render no rows: this
 // stand-in renders every item through the list's own List and Item components.
 vi.mock('react-virtuoso', () => ({
@@ -39,6 +54,7 @@ const ancestorStyle = window.getComputedStyle
 beforeEach(() => {
   vi.clearAllMocks()
   seen.scrolledTo = []
+  deferred.freeze = false
   sessionStorage.clear()
   api.memoryStores.mockResolvedValue({ stores: [], active: 'default' })
   api.memoryRecordHistory.mockResolvedValue({ entries: [], has_more: false, current_revision: 1 })
@@ -130,6 +146,39 @@ describe('the windowed memory list', () => {
     await screen.findByText('Value 1')
     observer.disconnect()
     expect(discarded).toBe(0)
+  })
+
+  it('scrolls a graph pick to its place in the new answer, not to its place in the list on screen', async () => {
+    api.memoryRecords.mockResolvedValue({ entries: [row(1), row(2), row(3)], total: 3, has_more: false, facets: {} })
+    const page = (jump?: { refs: string[]; open: { kind: 'fact'; id: string }; seq: number }) => <div data-scroller="1"><MemoryList jump={jump} store="member-x" storeName="x" privateMemory selecting={false} onSelectingChange={() => {}} /></div>
+    const view = renderWithProviders(page())
+    const list = await screen.findByRole('list', { name: 'Memories' })
+    await within(list).findByText('Value 3')
+    // The pick's answer puts the record first; on screen it is third.
+    api.memoryRecords.mockResolvedValue({ entries: [row(3), row(1)], total: 2, has_more: false, facets: {} })
+    view.rerender(page({ refs: ['fact:fact.3', 'fact:fact.1'], open: { kind: 'fact', id: 'fact.3' }, seq: 1 }))
+    await waitFor(() => expect(document.querySelector('[data-memory-focus]')?.textContent).toMatch(/Value 3/))
+    await waitFor(() => expect(seen.scrolledTo).toEqual([0]))
+  })
+
+  it('selects the page on screen, not rows that have not been shown yet', async () => {
+    const page = (from: number, n: number, more: boolean) => ({ entries: Array.from({ length: n }, (_, i) => row(from + i)), total: 65, has_more: more, facets: {} })
+    let nextPage = false
+    api.memoryRecords.mockImplementation((_store: string, _query: unknown, offset: number) => {
+      if (offset) nextPage = true
+      return Promise.resolve(offset ? page(51, 15, false) : page(1, 50, true))
+    })
+    renderWithProviders(<div data-scroller="1"><MemoryList store="member-x" storeName="x" privateMemory selecting onSelectingChange={() => {}} /></div>)
+    const list = await screen.findByRole('list', { name: 'Memories' })
+    await within(list).findByText('Value 50')
+    // The next page lands, but the list on screen still shows the first 50.
+    deferred.freeze = true
+    seen.endReached!()
+    await waitFor(() => expect(nextPage).toBe(true))
+    await act(async () => {})
+    expect(within(list).queryByText('Value 51')).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select this page' }))
+    expect(await screen.findByText('Selected: 50')).toBeInTheDocument()
   })
 
   it('loads the next page when the windowed list reaches its end, not before', async () => {
