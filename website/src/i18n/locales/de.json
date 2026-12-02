@@ -8407,6 +8407,7 @@
       "restart_cancelled": "Neustart abgebrochen.",
       "restart_to_update": "Zum Aktualisieren neu starten",
       "skip_this_version": "Diese Version überspringen",
+      "this_container_pull_then_recreate": "Lade das neue Image herunter und erstelle diesen Container dann neu, damit er mit dem neuen Image startet.",
       "this_version_is_below_minimum": "Dieses Update ist erforderlich – Versionen unter {{version}} werden nicht mehr unterstützt.",
       "update_apply_failed": "Das letzte Update wurde nicht installiert, die alte Version läuft weiter: {{error}}",
       "update_armed_note": "Das Update ist vorgemerkt. Es wird beim nächsten Neustart von {{productName}} installiert; jetzt wird nichts neu gestartet.",

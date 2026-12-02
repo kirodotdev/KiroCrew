@@ -3563,6 +3563,7 @@
       "up": "up {{time}}"
     },
     "updateFoundModal": {
+      "this_container_pull_then_recreate": "Pull the new image, then recreate this container to start on it.",
       "this_version_is_below_minimum": "This update is required — versions below {{version}} are no longer supported.",
       "update_required": "Update required",
       "work_holder_age": "{{kind}} ({{age}})",

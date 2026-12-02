@@ -8204,6 +8204,7 @@
       "restart_cancelled": "已取消重启。",
       "restart_to_update": "重启以更新",
       "skip_this_version": "跳过此版本",
+      "this_container_pull_then_recreate": "先拉取新镜像，然后重新创建此容器，使其从新镜像启动。",
       "this_version_is_below_minimum": "此更新为必需更新——低于 {{version}} 的版本已不再受支持。",
       "update_apply_failed": "上次更新未能安装，仍在运行旧版本：{{error}}",
       "update_armed_note": "更新已设定。下次重启 {{productName}} 时安装；现在不会重启任何内容。",

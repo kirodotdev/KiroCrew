@@ -8204,6 +8204,7 @@
       "restart_cancelled": "재시작을 취소했습니다.",
       "restart_to_update": "재시작하여 업데이트",
       "skip_this_version": "이 버전 건너뛰기",
+      "this_container_pull_then_recreate": "새 이미지를 받은 다음, 이 컨테이너를 다시 만들어 새 이미지로 시작하세요.",
       "this_version_is_below_minimum": "이 업데이트는 필수입니다. {{version}} 미만 버전은 더 이상 지원되지 않습니다.",
       "update_apply_failed": "지난 업데이트가 설치되지 않았고 이전 버전이 계속 실행 중입니다: {{error}}",
       "update_armed_note": "업데이트가 예약되었습니다. 다음에 {{productName}}을(를) 다시 시작할 때 설치되며, 지금은 아무것도 다시 시작되지 않습니다.",

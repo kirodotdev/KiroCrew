@@ -406,7 +406,10 @@ every wheel apply checks the pin again under the update lock before downloading
   - **pip and pipx installs** only light the update badge, even when the feed
     has nothing newer.
   - **Docker and the desktop app's bundled gateway** (without a provider) do
-    not apply from the backend; a container needs a newer image. The app's own
+    not apply from the backend; a container needs a newer image. In a
+    container the update-found prompt opens only once the gateway has
+    confirmed it can pull a newer image that reaches the floor: it cannot be
+    dismissed and shows the `docker pull` command. The app's own
     updater does not act on the floor: with the app's update switch off, the
     floor only makes the update-found prompt undismissable, and with it on (the
     default) the app downloads the build itself. Either way, once a build that
@@ -415,6 +418,11 @@ every wheel apply checks the pin again under the update lock before downloading
     on quit and only until the person sets it with "Install when I quit".
     After that the dialog can be closed and the build installs on quit. The
     app restarts only when the person presses the restart button.
+    The release feed's own floor (`min_version` in `latest-cli.json`, see
+    [release.md](../../build/release.md#breaking-releases-the-forced-update-floor))
+    reaches both installs the same way, with one difference in the app: while
+    the build the app offers is still below the feed floor, and this policy
+    floor does not bind, the update-found prompt can be dismissed.
   - No floor forces a restart, however long the update has been waiting.
 - **`check_command`** / **`apply_command`** — select the command update
   provider (`platform/update_provider.py` `CommandProvider`), which then owns

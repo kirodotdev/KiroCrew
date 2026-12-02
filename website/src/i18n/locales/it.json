@@ -8610,6 +8610,7 @@
       "restart_cancelled": "Riavvio annullato.",
       "restart_to_update": "Riavvia per aggiornare",
       "skip_this_version": "Salta questa versione",
+      "this_container_pull_then_recreate": "Scarica la nuova immagine, poi ricrea questo container perché si avvii con essa.",
       "this_version_is_below_minimum": "Questo aggiornamento è obbligatorio: le versioni precedenti alla {{version}} non sono più supportate.",
       "update_apply_failed": "L'ultimo aggiornamento non è stato installato e continua a girare la versione precedente: {{error}}",
       "update_armed_note": "L'aggiornamento è impostato. Si installa al prossimo riavvio di {{productName}}; ora non si riavvia nulla.",

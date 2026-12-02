@@ -8204,6 +8204,7 @@
       "restart_cancelled": "再起動をキャンセルしました。",
       "restart_to_update": "再起動してアップデート",
       "skip_this_version": "このバージョンをスキップ",
+      "this_container_pull_then_recreate": "新しいイメージを取得してから、このコンテナを作り直して新しいイメージで起動してください。",
       "this_version_is_below_minimum": "この更新は必須です。{{version}} より前のバージョンはサポートされなくなりました。",
       "update_apply_failed": "前回のアップデートはインストールされず、以前のバージョンが動作しています: {{error}}",
       "update_armed_note": "アップデートを設定しました。次に {{productName}} を再起動したときにインストールされます。今は何も再起動されません。",

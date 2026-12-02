@@ -8610,6 +8610,7 @@
       "restart_cancelled": "Reinicio cancelado.",
       "restart_to_update": "Reiniciar para actualizar",
       "skip_this_version": "Omitir esta versión",
+      "this_container_pull_then_recreate": "Descarga la imagen nueva y después vuelve a crear este contenedor para que arranque con ella.",
       "this_version_is_below_minimum": "Esta actualización es obligatoria: las versiones anteriores a {{version}} ya no son compatibles.",
       "update_apply_failed": "La última actualización no se instaló y sigue en ejecución la versión anterior: {{error}}",
       "update_armed_note": "La actualización está programada. Se instala la próxima vez que reinicies {{productName}}; ahora no se reinicia nada.",

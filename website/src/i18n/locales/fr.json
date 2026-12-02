@@ -8610,6 +8610,7 @@
       "restart_cancelled": "Redémarrage annulé.",
       "restart_to_update": "Redémarrer pour mettre à jour",
       "skip_this_version": "Ignorer cette version",
+      "this_container_pull_then_recreate": "Récupère la nouvelle image, puis recrée ce conteneur pour qu'il démarre avec elle.",
       "this_version_is_below_minimum": "Cette mise à jour est requise : les versions antérieures à {{version}} ne sont plus prises en charge.",
       "update_apply_failed": "La dernière mise à jour ne s'est pas installée et l'ancienne version tourne toujours : {{error}}",
       "update_armed_note": "La mise à jour est programmée. Elle s'installe au prochain redémarrage de {{productName}} ; rien ne redémarre maintenant.",
