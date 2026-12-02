@@ -648,6 +648,27 @@ _SHIPPED_PINS = [
         "archiveSha256": "abfbd1a0b2729b10d51edb7ef23d88b194b63cf93638fb4d1fcf735845626f44",
         "minAppSdkLevel": 7,
         "legacyNav": {"route": "/crew-companion", "icon": "Ghost"},
+        # ``adoption_pin.py freeze crew-companion``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/crew-companion",
+                    "/api/apps/crew-companion/*",
+                ],
+                "storage": True,
+                "cron": False,
+                "network": True,
+                "events": ["crew-companion:fire"],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/crew-companion",
+                    "/api/apps/crew-companion/*",
+                ],
+                "events": ["crew-companion:fire"],
+            },
+        },
     },
     {
         "name": "mochi",

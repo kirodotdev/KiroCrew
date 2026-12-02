@@ -1351,41 +1351,6 @@
         "useNamed": "{{name}}を使う",
         "usePet": "このコンパニオンを使う"
       },
-      "header": {
-        "browser_note": "これはブラウザー表示です。ここに表示される内容はすべてリアルタイムですが、コンパニオン自体は {{productName}} デスクトップアプリに表示されます。",
-        "desktop_tip": "デスクトップ上のコンパニオンをクリックしてそのパネルを開きます。右クリックしてアバターを変更します。",
-        "subtitle": "休憩のリズムを設定し、リマインダーを追加し、コンパニオンが何について告げるかを選択し、一緒に過ごした時間を振り返ります。",
-        "title": "Crew Companion"
-      },
-      "manifest": {
-        "use_case_1": "デスクトップコンパニオンから、休憩の通知、自然言語のリマインダー、呼吸リセット、セッション通知を受け取ります。",
-        "configuration_1": "Kiro Crew Desktop でアプリを有効にし、そのページで休憩間隔と完了通知を設定します。アバターはコンパニオンの Gallery で選択できます。",
-        "description": "Kiro Crewのデスクトップコンパニオン。1日のペースを保つのに役立ちます。休憩を取るように促し、プレーンテキストで設定したリマインダーを保持し、リセットが必要な場合は短い呼吸エクササイズを実行します。セッションが終了した場合、失敗した場合、またはOKが必要な場合も通知します。",
-        "display_name": "Crew Companion",
-        "highlight_1": "優しい休憩の促し — 水を飲む、ストレッチ、目をそらす — あなたが選んだ間隔で",
-        "highlight_2": "プレーンテキストで設定したリマインダー。「20分で水を飲んで」のように",
-        "highlight_3": "必要な時にリセットするための短い呼吸運動",
-        "highlight_4": "セッションが終了した場合、失敗した場合、またはOKが必要な場合に通知します",
-        "highlight_5": "交換可能なアバターを備えたデスクトップに浮かぶ",
-        "page_label": "Crew Companion"
-      },
-      "memories": {
-        "days_together_other": "一緒に過ごした{{count}}日",
-        "dur_hm": "{{h}}時間{{m}}分",
-        "dur_hours": "{{h}}時間",
-        "dur_min": "{{n}}分",
-        "empty": "まだ振り返ることがありません。",
-        "from_last_session": "最後に一緒にいたときから",
-        "loading": "振り返り中…",
-        "offline": "デスクトップアプリを開いてあなたのメモリーを見てください。",
-        "row_breathing_other": "{{name}}と{{count}}回呼吸しました",
-        "row_earliest": "最初の開始: {{time}}",
-        "row_latest": "あなた2人が最後に起きていた時間: {{time}}",
-        "row_reminders_other": "{{count}}個のリマインダーを設定",
-        "row_streak": "{{streak}}日連続",
-        "row_time": "{{time}}あなたに付き添っていました",
-        "title": "メモリーズ"
-      },
       "menu": {
         "change_avatar": "アバターを変更",
         "quit": "コンパニオンをオフにする"
@@ -1396,13 +1361,6 @@
         "open_session": "セッションを開く",
         "stoppedNamed": "停止: {{name}}",
         "taskStopped": "タスクを停止しました"
-      },
-      "offline": {
-        "body": "開いて休憩の促しを変更してリマインダーを設定してください — それらはあなたのMac内のコンパニオンの内部に存在します。",
-        "couldnt_open": "コンパニオンを開けませんでした — {{error}}",
-        "couldnt_turn_off": "コンパニオンをオフにできませんでした — {{error}}",
-        "open": "Crew Companionを開く",
-        "title": "Crew Companionが実行されていません"
       },
       "panel": {
         "add": {
@@ -1437,50 +1395,6 @@
         "sessionOff": "タスク通知オフ",
         "sessionOn": "タスク通知オン",
         "upNext": "次の予定"
-      },
-      "reminders": {
-        "add_aria": "何についてリマインドしますか？",
-        "add_button": "追加",
-        "add_placeholder": "何を覚えておくべきか教えてください…",
-        "couldnt_add": "そのリマインダーを追加できませんでした — {{error}}",
-        "couldnt_remove": "そのリマインダーを削除できませんでした — {{error}}",
-        "couldnt_reschedule": "スケジュールを変更できませんでした — {{error}}",
-        "couldnt_save": "その設定を保存できませんでした — {{error}}",
-        "couldnt_skip": "それをスキップできませんでした — {{error}}",
-        "default_text": "リマインダー",
-        "edit_aria": "「{{text}}」を編集",
-        "empty": "まだ何もスケジュールされていません。",
-        "loading": "あなたのリマインダーを読み込み中…",
-        "needs_time": "いつかも教えてください — 「20分で水を飲んで」または「1時間ごとに立ってください」のような。",
-        "offline": "リマインダーを更新できませんでした。再試行中…",
-        "remove_aria": "「{{text}}」を削除",
-        "remove_title": "削除",
-        "schedule_daily": "毎日",
-        "schedule_hourly": "毎時",
-        "schedule_minute_aria": "毎時何分",
-        "schedule_once": "1回のみ",
-        "schedule_repeat_aria": "繰り返し",
-        "schedule_time_aria": "時刻",
-        "schedule_title": "スケジュールを変更",
-        "schedule_weekday_aria": "曜日",
-        "schedule_weekly": "毎週",
-        "scheduled_count_other": "{{count}}個予定済み",
-        "skip_title": "次のものだけをスキップ",
-        "tag_done": "完了",
-        "title": "リマインダー"
-      },
-      "settings": {
-        "always_notify_note": "失敗とあなたのOKが待機している場合は常に通知され、これらが何に設定されているかに関係なく。",
-        "break_nudges": "休憩の促し",
-        "break_nudges_hint": "水を飲む、ストレッチ、目をそらす — 約{{mins}}分ごと。",
-        "custom_minutes": "カスタム間隔(分)",
-        "custom_placeholder": "分",
-        "how_often": "頻度",
-        "offline_hint": "デスクトップアプリを開いてこれらを変更してください。",
-        "preset_aria": "{{mins}}分ごとに促してください",
-        "session_done": "セッションが完了したら教えてください",
-        "session_done_hint": "タスク終了時の短い促し。",
-        "title": "設定"
       },
       "sprite": {
         "assignHint": "下の待機・ステータス・ランダムに割り当ててください。割り当てないものは無視されます。",

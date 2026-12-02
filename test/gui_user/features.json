@@ -4,16 +4,16 @@
   "counts": {
     "smoke": 42,
     "nightly": 158,
-    "native-only": 12,
+    "native-only": 11,
     "needs-secret": 25,
     "excluded": 23,
-    "total": 260
+    "total": 259
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
     "P2": 153,
-    "P3": 60
+    "P3": 59
   },
   "per_feature": {
     "chat": {
@@ -124,7 +124,7 @@
     "apps": {
       "smoke": 3,
       "nightly": 5,
-      "native-only": 1,
+      "native-only": 0,
       "needs-secret": 5,
       "excluded": 1
     },
@@ -3599,33 +3599,6 @@
         "app-code-review-sage-review-pr"
       ],
       "component": "website/src/apps/code-review-sage/CodeReviewSagePage.tsx"
-    },
-    {
-      "id": "app-crew-companion-reminders",
-      "feature": "apps",
-      "title": "Crew Companion: set break interval and add a reminder",
-      "user_story": "As a desktop user, I want to configure break nudges and add a plain-language reminder, so that the floating companion paces my day.",
-      "start_url": "/crew-companion",
-      "entry_path": "Kiro Crew Desktop > enable Crew Companion > Rail > Crew Companion > Settings section > Reminders section",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "platform.requiresDesktopApp=true; the companion runs as a separate desktop process on 127.0.0.1:7778 proxied via /apps/crew-companion/api. In a browser the page shows a 'not running' state."
-      },
-      "runnable": "native-only",
-      "estimated_steps": 5,
-      "rationale": "Requires the Electron desktop app and its companion process; the target has no Electron. Degradable to web-only only for the offline landing state and cached Memories.",
-      "source": [
-        "src/kiro_crew/apps/builtins/crew_companion/app.json",
-        "website/src/apps/crew-companion/CrewCompanionPage.tsx",
-        "website/src/lib/electron.ts"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-crew-companion-reminders"
-      ],
-      "component": "website/src/apps/crew-companion/CrewCompanionPage.tsx"
     },
     {
       "id": "app-issue-radar-connect-triage",

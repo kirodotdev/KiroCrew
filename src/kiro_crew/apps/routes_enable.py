@@ -249,7 +249,7 @@ async def handle_enable_app(request: web.Request) -> web.Response:
     server-install app the script is part of bringing the app up, so a failure
     means the app would be enabled but broken and rolling back is right. A client
     app's script instead launches a desktop application distributed SEPARATELY
-    (``crew-companion``'s ``open "$HOME/Applications/Crew Companion.app"``), so on
+    (an ``open "$HOME/Applications/<App>.app"``), so on
     a host where the user has not installed that application yet the script can
     only fail — and rolling back made the dashboard half of the app impossible to
     enable at all, reporting "onEnable script failed — app remains disabled" with

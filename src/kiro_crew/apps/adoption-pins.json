@@ -569,6 +569,29 @@
       "legacyNav": {
         "route": "/crew-companion",
         "icon": "Ghost"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/crew-companion",
+            "/api/apps/crew-companion/*"
+          ],
+          "storage": true,
+          "cron": false,
+          "network": true,
+          "events": [
+            "crew-companion:fire"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/api/apps/crew-companion",
+            "/api/apps/crew-companion/*"
+          ],
+          "events": [
+            "crew-companion:fire"
+          ]
+        }
       }
     },
     {

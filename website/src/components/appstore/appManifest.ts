@@ -110,20 +110,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.codeReviewSage.manifest.use_case_1'],
     configuration: ['apps.codeReviewSage.manifest.configuration_1'],
   },
-  'crew-companion': {
-    displayName: 'apps.crewCompanion.manifest.display_name',
-    description: 'apps.crewCompanion.manifest.description',
-    pageLabel: 'apps.crewCompanion.manifest.page_label',
-    highlights: [
-      'apps.crewCompanion.manifest.highlight_1',
-      'apps.crewCompanion.manifest.highlight_2',
-      'apps.crewCompanion.manifest.highlight_3',
-      'apps.crewCompanion.manifest.highlight_4',
-      'apps.crewCompanion.manifest.highlight_5',
-    ],
-    useCases: ['apps.crewCompanion.manifest.use_case_1'],
-    configuration: ['apps.crewCompanion.manifest.configuration_1'],
-  },
   'dev-fleet': {
     displayName: 'apps.devFleet.manifest.display_name',
     description: 'apps.devFleet.manifest.description',

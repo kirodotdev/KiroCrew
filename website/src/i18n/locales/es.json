@@ -1391,47 +1391,6 @@
         "useNamed": "Usar {{name}}",
         "usePet": "Usar este compañero"
       },
-      "header": {
-        "browser_note": "Esta es la vista del navegador. Todo aquí está en vivo, pero el compañero en sí aparece en la aplicación de escritorio de {{productName}}.",
-        "desktop_tip": "Haz clic en el compañero en tu escritorio para abrir su panel; haz clic derecho para cambiar su avatar.",
-        "subtitle": "Define tu ritmo de descansos, agrega recordatorios, elige de qué quieres que te avise tu compañero y recuerda el tiempo que han pasado juntos.",
-        "title": "Crew Companion"
-      },
-      "manifest": {
-        "description": "Un acompañante de escritorio para Kiro Crew que te ayuda a marcar el ritmo de tu día: te recuerda tomar descansos, guarda los recordatorios que creas en lenguaje natural y hace un ejercicio corto de respiración cuando necesitas despejarte. También te avisa cuando una sesión termina, falla o necesita tu aprobación.",
-        "display_name": "Crew Companion",
-        "highlight_1": "Avisos suaves para descansar — agua, estirarse, mirar a lo lejos — en el intervalo que elijas",
-        "highlight_2": "Recordatorios que creas en lenguaje natural, como \"toma agua en 20 minutos\"",
-        "highlight_3": "Un ejercicio corto de respiración para despejarte cuando lo necesitas",
-        "highlight_4": "Te avisa cuando una sesión termina, falla o necesita tu aprobación",
-        "highlight_5": "Flota en tu escritorio con un avatar intercambiable",
-        "page_label": "Crew Companion",
-        "use_case_1": "Usa un compañero de escritorio para avisos de descanso, recordatorios en lenguaje sencillo, ejercicios de respiración y notificaciones de sesiones.",
-        "configuration_1": "Usa Kiro Crew Desktop, activa la app y configura en su página el intervalo de descanso y las notificaciones de finalización; los avatares se eligen en la Gallery del compañero."
-      },
-      "memories": {
-        "days_together_many": "{{count}} días juntos",
-        "days_together_one": "{{count}} día juntos",
-        "days_together_other": "{{count}} días juntos",
-        "dur_hm": "{{h}} h {{m}} min",
-        "dur_hours": "{{h}} h",
-        "dur_min": "{{n}} min",
-        "empty": "Aún no hay nada que recordar.",
-        "from_last_session": "De tu última vez juntos",
-        "loading": "Mirando atrás…",
-        "offline": "Abre la aplicación de escritorio para ver tus recuerdos.",
-        "row_breathing_many": "Respiró {{count}} veces con {{name}}",
-        "row_breathing_one": "Respiró {{count}} vez con {{name}}",
-        "row_breathing_other": "Respiró {{count}} veces con {{name}}",
-        "row_earliest": "Inicio más temprano: {{time}}",
-        "row_latest": "Lo más tarde que estuvieron despiertos: {{time}}",
-        "row_reminders_many": "{{count}} recordatorios configurados",
-        "row_reminders_one": "{{count}} recordatorio configurado",
-        "row_reminders_other": "{{count}} recordatorios configurados",
-        "row_streak": "Racha de {{streak}} días",
-        "row_time": "Te acompañó durante {{time}}",
-        "title": "Recuerdos"
-      },
       "menu": {
         "change_avatar": "Cambiar avatar",
         "quit": "Apagar compañero"
@@ -1442,13 +1401,6 @@
         "open_session": "Abrir sesión",
         "stoppedNamed": "Detenida: {{name}}",
         "taskStopped": "Tarea detenida"
-      },
-      "offline": {
-        "body": "Ábrelo para cambiar los recordatorios de descanso y programar recordatorios: esos viven dentro del compañero en tu Mac.",
-        "couldnt_open": "No se pudo abrir el acompañante — {{error}}",
-        "couldnt_turn_off": "No se pudo apagar el compañero — {{error}}",
-        "open": "Abrir Crew Companion",
-        "title": "Crew Companion no se está ejecutando"
       },
       "panel": {
         "add": {
@@ -1483,52 +1435,6 @@
         "sessionOff": "avisos de tareas desactivados",
         "sessionOn": "avisos de tareas activados",
         "upNext": "PRÓXIMOS"
-      },
-      "reminders": {
-        "add_aria": "¿De qué quieres que te recuerde?",
-        "add_button": "Agregar",
-        "add_placeholder": "Dime qué quieres recordar…",
-        "couldnt_add": "No se pudo agregar ese recordatorio — {{error}}",
-        "couldnt_remove": "No se pudo eliminar ese recordatorio — {{error}}",
-        "couldnt_reschedule": "No se pudo cambiar el horario — {{error}}",
-        "couldnt_save": "No se pudo guardar ese ajuste — {{error}}",
-        "couldnt_skip": "No se pudo omitir ese — {{error}}",
-        "default_text": "Recordatorio",
-        "edit_aria": "Editar \"{{text}}\"",
-        "empty": "Nada programado todavía.",
-        "loading": "Cargando tus recordatorios…",
-        "needs_time": "Dime también cuándo — prueba \"beber agua en 20 minutos\" o \"levantarte cada hora\".",
-        "offline": "No se pudieron actualizar los recordatorios. Reintentando…",
-        "remove_aria": "Eliminar \"{{text}}\"",
-        "remove_title": "Eliminar",
-        "schedule_daily": "Cada día",
-        "schedule_hourly": "Cada hora",
-        "schedule_minute_aria": "Minutos después de la hora en punto",
-        "schedule_once": "Una vez",
-        "schedule_repeat_aria": "Repetir",
-        "schedule_time_aria": "Hora",
-        "schedule_title": "Cambiar horario",
-        "schedule_weekday_aria": "Día de la semana",
-        "schedule_weekly": "Cada semana",
-        "scheduled_count_many": "{{count}} programados",
-        "scheduled_count_one": "{{count}} programado",
-        "scheduled_count_other": "{{count}} programados",
-        "skip_title": "Omitir solo el próximo",
-        "tag_done": "Listo",
-        "title": "Recordatorios"
-      },
-      "settings": {
-        "always_notify_note": "Los errores y todo lo que te espera siempre te avisan, sin importar cómo esté esto configurado.",
-        "break_nudges": "Recordatorios de descanso",
-        "break_nudges_hint": "Agua, estiramientos, mirar a lo lejos — cada {{mins}} minutos, más o menos.",
-        "custom_minutes": "Intervalo personalizado en minutos",
-        "custom_placeholder": "min",
-        "how_often": "Con qué frecuencia",
-        "offline_hint": "Abre la aplicación de escritorio para cambiar esto.",
-        "preset_aria": "Recuérdamelo cada {{mins}} minutos",
-        "session_done": "Avísame cuando las sesiones terminen",
-        "session_done_hint": "Un aviso breve cuando una tarea termina.",
-        "title": "Configuración"
       },
       "sprite": {
         "assignHint": "Asigna estos a Reposo, Estado y Aleatorio abajo. Los no asignados se ignoran.",

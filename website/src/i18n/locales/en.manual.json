@@ -1100,32 +1100,6 @@
         "useNamed": "Use {{name}}",
         "usePet": "Use this companion"
       },
-      "header": {
-        "browser_note": "This is the browser view. Everything here is live, but the companion itself appears in the {{productName}} desktop app.",
-        "desktop_tip": "Click the companion on your desktop to open its panel; right-click to change its avatar.",
-        "subtitle": "Set your break rhythm, add reminders, choose what your companion tells you about, and look back on your time together.",
-        "title": "Crew Companion"
-      },
-      "memories": {
-        "days_together_one": "{{count}} day together",
-        "days_together_other": "{{count}} days together",
-        "dur_hm": "{{h}} h {{m}} min",
-        "dur_hours": "{{h}} h",
-        "dur_min": "{{n}} min",
-        "empty": "Nothing to look back on yet.",
-        "from_last_session": "From your last time together",
-        "loading": "Looking back…",
-        "offline": "Open the desktop app to see your memories.",
-        "row_breathing_one": "Breathed with {{name}} {{count}} time",
-        "row_breathing_other": "Breathed with {{name}} {{count}} times",
-        "row_earliest": "Earliest start: {{time}}",
-        "row_latest": "Latest you two were up: {{time}}",
-        "row_reminders_one": "Set {{count}} reminder",
-        "row_reminders_other": "Set {{count}} reminders",
-        "row_streak": "{{streak}}-day streak",
-        "row_time": "Kept you company for {{time}}",
-        "title": "Memories"
-      },
       "menu": {
         "change_avatar": "Change avatar",
         "quit": "Turn off companion"
@@ -1136,13 +1110,6 @@
         "open_session": "Open session",
         "stoppedNamed": "Stopped: {{name}}",
         "taskStopped": "Stopped a task"
-      },
-      "offline": {
-        "body": "Open it to change break nudges and set reminders — those live inside the companion on your Mac.",
-        "couldnt_open": "Couldn’t open the companion — {{error}}",
-        "couldnt_turn_off": "Couldn’t turn the companion off — {{error}}",
-        "open": "Open Crew Companion",
-        "title": "Crew Companion isn’t running"
       },
       "panel": {
         "add": {
@@ -1177,51 +1144,6 @@
         "sessionOff": "task alerts off",
         "sessionOn": "task alerts on",
         "upNext": "UP NEXT"
-      },
-      "reminders": {
-        "add_aria": "What should I remind you about?",
-        "add_button": "Add",
-        "add_placeholder": "Tell me what to remember…",
-        "couldnt_add": "Couldn’t add that reminder — {{error}}",
-        "couldnt_remove": "Couldn’t remove that reminder — {{error}}",
-        "couldnt_reschedule": "Couldn’t change that schedule — {{error}}",
-        "couldnt_save": "Couldn’t save that setting — {{error}}",
-        "couldnt_skip": "Couldn’t skip that one — {{error}}",
-        "default_text": "Reminder",
-        "edit_aria": "Edit “{{text}}”",
-        "empty": "Nothing scheduled yet.",
-        "loading": "Loading your reminders…",
-        "needs_time": "Tell me when, too — try “drink water in 20 minutes” or “stand up every hour”.",
-        "offline": "Couldn’t refresh your reminders. Retrying…",
-        "remove_aria": "Remove “{{text}}”",
-        "remove_title": "Remove",
-        "schedule_daily": "Every day",
-        "schedule_hourly": "Every hour",
-        "schedule_minute_aria": "Minutes past the hour",
-        "schedule_once": "Once",
-        "schedule_repeat_aria": "Repeat",
-        "schedule_time_aria": "Time",
-        "schedule_title": "Change schedule",
-        "schedule_weekday_aria": "Day of the week",
-        "schedule_weekly": "Every week",
-        "scheduled_count_one": "{{count}} scheduled",
-        "scheduled_count_other": "{{count}} scheduled",
-        "skip_title": "Skip just the next one",
-        "tag_done": "Done",
-        "title": "Reminders"
-      },
-      "settings": {
-        "always_notify_note": "Failures and anything waiting on you always notify, whatever these are set to.",
-        "break_nudges": "Break nudges",
-        "break_nudges_hint": "Water, stretch, look away — about every {{mins}} minutes.",
-        "custom_minutes": "Custom interval in minutes",
-        "custom_placeholder": "min",
-        "how_often": "How often",
-        "offline_hint": "Open the desktop app to change these.",
-        "preset_aria": "Nudge me every {{mins}} minutes",
-        "session_done": "Tell me when sessions are done",
-        "session_done_hint": "A short nudge when a task finishes.",
-        "title": "Settings"
       },
       "sprite": {
         "assignHint": "Assign these to Idle, Status and Random below. Unassigned ones are ignored.",

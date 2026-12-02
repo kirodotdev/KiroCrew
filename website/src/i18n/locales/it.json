@@ -1391,47 +1391,6 @@
         "useNamed": "Usa {{name}}",
         "usePet": "Usa questo compagno"
       },
-      "header": {
-        "browser_note": "Questa è la vista browser. Tutto qui è in tempo reale, ma il compagno stesso appare nell’app desktop di {{productName}}.",
-        "desktop_tip": "Fai clic sul compagno sul desktop per aprire il suo pannello; fai clic con il tasto destro per cambiare avatar.",
-        "subtitle": "Imposta il tuo ritmo delle pause, aggiungi promemoria, scegli di cosa il tuo compagno ti tiene aggiornato e ripensa al tempo passato insieme.",
-        "title": "Crew Companion"
-      },
-      "manifest": {
-        "description": "Un compagno da scrivania per Kiro Crew che ti aiuta a dare ritmo alla giornata: ti invita a fare pause, conserva i promemoria che imposti in linguaggio naturale e propone un breve esercizio di respirazione quando hai bisogno di ricaricarti. Ti avvisa anche quando una sessione finisce, va in errore o attende un tuo OK.",
-        "display_name": "Crew Companion",
-        "highlight_1": "Inviti gentili a fare una pausa — bere, allungarsi, guardare lontano — con l’intervallo che scegli tu",
-        "highlight_2": "Promemoria che imposti in linguaggio naturale, come «bere acqua tra 20 minuti»",
-        "highlight_3": "Un breve esercizio di respirazione per ricaricarti quando ne hai bisogno",
-        "highlight_4": "Ti dice quando una sessione finisce, va in errore o attende un tuo OK",
-        "highlight_5": "Galleggia sulla scrivania con un avatar sostituibile",
-        "page_label": "Crew Companion",
-        "use_case_1": "Usa un compagno desktop per promemoria delle pause, promemoria in linguaggio semplice, esercizi di respirazione e notifiche delle sessioni.",
-        "configuration_1": "Usa Kiro Crew Desktop, attiva l'app, quindi imposta nella sua pagina l'intervallo delle pause e le notifiche di completamento; gli avatar si scelgono nella Gallery del compagno."
-      },
-      "memories": {
-        "days_together_many": "{{count}} giorni insieme",
-        "days_together_one": "{{count}} giorno insieme",
-        "days_together_other": "{{count}} giorni insieme",
-        "dur_hm": "{{h}} h {{m}} min",
-        "dur_hours": "{{h}} h",
-        "dur_min": "{{n}} min",
-        "empty": "Ancora niente da ricordare.",
-        "from_last_session": "Dalla vostra ultima volta insieme",
-        "loading": "Uno sguardo al passato…",
-        "offline": "Apri l'app desktop per vedere i tuoi ricordi.",
-        "row_breathing_many": "Ha respirato {{count}} volte con {{name}}",
-        "row_breathing_one": "Ha respirato {{count}} volta con {{name}}",
-        "row_breathing_other": "Ha respirato {{count}} volte con {{name}}",
-        "row_earliest": "Inizio più presto: {{time}}",
-        "row_latest": "Il più tardi che siete stati svegli insieme: {{time}}",
-        "row_reminders_many": "{{count}} promemoria impostati",
-        "row_reminders_one": "{{count}} promemoria impostato",
-        "row_reminders_other": "{{count}} promemoria impostati",
-        "row_streak": "Serie di {{streak}} giorni",
-        "row_time": "Ti ha tenuto compagnia per {{time}}",
-        "title": "Ricordi"
-      },
       "menu": {
         "change_avatar": "Cambia avatar",
         "quit": "Disattiva companion"
@@ -1442,13 +1401,6 @@
         "open_session": "Apri sessione",
         "stoppedNamed": "Interrotta: {{name}}",
         "taskStopped": "Attività interrotta"
-      },
-      "offline": {
-        "body": "Aprilo per cambiare i promemoria per le pause e impostare i promemoria — vivono all'interno del compagno sul tuo Mac.",
-        "couldnt_open": "Impossibile aprire il compagno — {{error}}",
-        "couldnt_turn_off": "Impossibile disattivare il compagno — {{error}}",
-        "open": "Apri Crew Companion",
-        "title": "Crew Companion non è in esecuzione"
       },
       "panel": {
         "add": {
@@ -1483,52 +1435,6 @@
         "sessionOff": "avvisi attività non attivi",
         "sessionOn": "avvisi attività attivi",
         "upNext": "PROSSIMI"
-      },
-      "reminders": {
-        "add_aria": "Di cosa vuoi che ti ricordi?",
-        "add_button": "Aggiungi",
-        "add_placeholder": "Dimmi cosa ricordare…",
-        "couldnt_add": "Impossibile aggiungere quel promemoria — {{error}}",
-        "couldnt_remove": "Impossibile rimuovere quel promemoria — {{error}}",
-        "couldnt_reschedule": "Impossibile cambiare l’orario — {{error}}",
-        "couldnt_save": "Impossibile salvare quell'impostazione — {{error}}",
-        "couldnt_skip": "Impossibile saltare quello — {{error}}",
-        "default_text": "Promemoria",
-        "edit_aria": "Modifica «{{text}}»",
-        "empty": "Ancora niente in programma.",
-        "loading": "Carico i tuoi promemoria…",
-        "needs_time": "Dimmi anche quando — prova «bere acqua tra 20 minuti» o «alzarti ogni ora».",
-        "offline": "Impossibile aggiornare i promemoria. Nuovo tentativo…",
-        "remove_aria": "Rimuovi «{{text}}»",
-        "remove_title": "Rimuovi",
-        "schedule_daily": "Ogni giorno",
-        "schedule_hourly": "Ogni ora",
-        "schedule_minute_aria": "Minuti dopo l’ora",
-        "schedule_once": "Una volta",
-        "schedule_repeat_aria": "Ripeti",
-        "schedule_time_aria": "Ora",
-        "schedule_title": "Cambia orario",
-        "schedule_weekday_aria": "Giorno della settimana",
-        "schedule_weekly": "Ogni settimana",
-        "scheduled_count_many": "{{count}} in programma",
-        "scheduled_count_one": "{{count}} in programma",
-        "scheduled_count_other": "{{count}} in programma",
-        "skip_title": "Salta solo il prossimo",
-        "tag_done": "Fatto",
-        "title": "Promemoria"
-      },
-      "settings": {
-        "always_notify_note": "Gli errori e tutto ciò che ti aspetta ti avvisano sempre, comunque siano impostate queste opzioni.",
-        "break_nudges": "Promemoria per le pause",
-        "break_nudges_hint": "Acqua, stretching, guarda lontano — più o meno ogni {{mins}} minuti.",
-        "custom_minutes": "Intervallo personalizzato in minuti",
-        "custom_placeholder": "min",
-        "how_often": "Ogni quanto",
-        "offline_hint": "Apri l'app desktop per modificare queste opzioni.",
-        "preset_aria": "Ricordamelo ogni {{mins}} minuti",
-        "session_done": "Avvisami quando le sessioni sono finite",
-        "session_done_hint": "Un breve avviso quando un'attività finisce.",
-        "title": "Impostazioni"
       },
       "sprite": {
         "assignHint": "Assegnali a Inattivo, Stato e Casuale qui sotto. Quelli non assegnati vengono ignorati.",

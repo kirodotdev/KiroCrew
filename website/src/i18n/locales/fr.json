@@ -1475,47 +1475,6 @@
         "useNamed": "Utiliser {{name}}",
         "usePet": "Utiliser ce compagnon"
       },
-      "header": {
-        "browser_note": "Ceci est la vue navigateur. Tout ici est en direct, mais le compagnon lui-même apparaît dans l’application de bureau {{productName}}.",
-        "desktop_tip": "Clique sur le compagnon sur ton bureau pour ouvrir son panneau ; clique droit pour changer son avatar.",
-        "subtitle": "Définis ton rythme de pauses, ajoute des rappels, choisis ce dont ton compagnon te parle, et repense au temps passé ensemble.",
-        "title": "Crew Companion"
-      },
-      "manifest": {
-        "description": "Un compagnon de bureau pour Kiro Crew qui t’aide à rythmer ta journée : il t’invite à faire des pauses, garde les rappels que tu formules en langage courant et propose un court exercice de respiration quand tu as besoin de souffler. Il te signale aussi quand une session se termine, échoue ou attend ton accord.",
-        "display_name": "Crew Companion",
-        "highlight_1": "De légers rappels de pause — boire, s’étirer, regarder au loin — à l’intervalle que tu choisis",
-        "highlight_2": "Des rappels que tu formules en langage courant, comme « bois de l’eau dans 20 minutes »",
-        "highlight_3": "Un court exercice de respiration pour souffler quand tu en as besoin",
-        "highlight_4": "Te signale quand une session se termine, échoue ou attend ton accord",
-        "highlight_5": "Flotte sur ton bureau avec un avatar interchangeable",
-        "page_label": "Crew Companion",
-        "use_case_1": "Utilise un compagnon de bureau pour les rappels de pause, les rappels en langage courant, les exercices de respiration et les notifications de session.",
-        "configuration_1": "Utilise Kiro Crew Desktop, active l'app, puis règle sur sa page l'intervalle des pauses et les notifications de fin ; les avatars se choisissent dans la Gallery du compagnon."
-      },
-      "memories": {
-        "days_together_many": "{{count}} jours ensemble",
-        "days_together_one": "{{count}} jour ensemble",
-        "days_together_other": "{{count}} jours ensemble",
-        "dur_hm": "{{h}} h {{m}} min",
-        "dur_hours": "{{h}} h",
-        "dur_min": "{{n}} min",
-        "empty": "Rien à se remémorer pour l’instant.",
-        "from_last_session": "De ton dernier moment ensemble",
-        "loading": "Retour en arrière…",
-        "offline": "Ouvre l’application de bureau pour voir tes souvenirs.",
-        "row_breathing_many": "A respiré {{count}} fois avec {{name}}",
-        "row_breathing_one": "A respiré {{count}} fois avec {{name}}",
-        "row_breathing_other": "A respiré {{count}} fois avec {{name}}",
-        "row_earliest": "Départ le plus tôt : {{time}}",
-        "row_latest": "Le plus tard éveillés ensemble : {{time}}",
-        "row_reminders_many": "{{count}} rappels définis",
-        "row_reminders_one": "{{count}} rappel défini",
-        "row_reminders_other": "{{count}} rappels définis",
-        "row_streak": "{{streak}} jours d’affilée",
-        "row_time": "T’a tenu compagnie pendant {{time}}",
-        "title": "Souvenirs"
-      },
       "menu": {
         "change_avatar": "Changer d’avatar",
         "quit": "Désactiver le compagnon"
@@ -1526,13 +1485,6 @@
         "open_session": "Ouvrir la session",
         "stoppedNamed": "Interrompue : {{name}}",
         "taskStopped": "Tâche interrompue"
-      },
-      "offline": {
-        "body": "Ouvre-le pour modifier les rappels de pause et définir des rappels — ils vivent dans le compagnon sur ton Mac.",
-        "couldnt_open": "Impossible d’ouvrir le compagnon — {{error}}",
-        "couldnt_turn_off": "Impossible de désactiver le compagnon — {{error}}",
-        "open": "Ouvrir Crew Companion",
-        "title": "Crew Companion n’est pas lancé"
       },
       "panel": {
         "add": {
@@ -1567,52 +1519,6 @@
         "sessionOff": "alertes de tâches désactivées",
         "sessionOn": "alertes de tâches activées",
         "upNext": "À VENIR"
-      },
-      "reminders": {
-        "add_aria": "De quoi dois-je te rappeler ?",
-        "add_button": "Ajouter",
-        "add_placeholder": "Dis-moi quoi retenir…",
-        "couldnt_add": "Impossible d’ajouter ce rappel — {{error}}",
-        "couldnt_remove": "Impossible de supprimer ce rappel — {{error}}",
-        "couldnt_reschedule": "Impossible de modifier l’horaire — {{error}}",
-        "couldnt_save": "Impossible d’enregistrer ce réglage — {{error}}",
-        "couldnt_skip": "Impossible de passer celui-ci — {{error}}",
-        "default_text": "Rappel",
-        "edit_aria": "Modifier «{{text}}»",
-        "empty": "Rien de prévu pour l’instant.",
-        "loading": "Chargement de tes rappels…",
-        "needs_time": "Dis-moi quand aussi — essaie « boire de l’eau dans 20 minutes » ou « te lever chaque heure ».",
-        "offline": "Impossible d’actualiser tes rappels. Nouvel essai…",
-        "remove_aria": "Supprimer « {{text}} »",
-        "remove_title": "Supprimer",
-        "schedule_daily": "Tous les jours",
-        "schedule_hourly": "Toutes les heures",
-        "schedule_minute_aria": "Minutes après l’heure pile",
-        "schedule_once": "Une fois",
-        "schedule_repeat_aria": "Répétition",
-        "schedule_time_aria": "Heure",
-        "schedule_title": "Modifier l’horaire",
-        "schedule_weekday_aria": "Jour de la semaine",
-        "schedule_weekly": "Toutes les semaines",
-        "scheduled_count_many": "{{count}} prévus",
-        "scheduled_count_one": "{{count}} prévu",
-        "scheduled_count_other": "{{count}} prévus",
-        "skip_title": "Passer seulement le prochain",
-        "tag_done": "Terminé",
-        "title": "Rappels"
-      },
-      "settings": {
-        "always_notify_note": "Les échecs et tout ce qui t’attend te préviennent toujours, quels que soient ces réglages.",
-        "break_nudges": "Rappels de pause",
-        "break_nudges_hint": "Bois, étire-toi, regarde au loin — environ toutes les {{mins}} minutes.",
-        "custom_minutes": "Intervalle personnalisé en minutes",
-        "custom_placeholder": "min",
-        "how_often": "À quelle fréquence",
-        "offline_hint": "Ouvre l’application de bureau pour modifier ces réglages.",
-        "preset_aria": "Rappelle-moi toutes les {{mins}} minutes",
-        "session_done": "Préviens-moi quand les sessions sont terminées",
-        "session_done_hint": "Un petit rappel quand une tâche se termine.",
-        "title": "Paramètres"
       },
       "sprite": {
         "assignHint": "Attribuez-les à Repos, État et Aléatoire ci-dessous. Les non attribués sont ignorés.",

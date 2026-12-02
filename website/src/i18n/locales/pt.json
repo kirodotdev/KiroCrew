@@ -1391,47 +1391,6 @@
         "useNamed": "Usar {{name}}",
         "usePet": "Usar este companheiro"
       },
-      "header": {
-        "browser_note": "Esta é a visualização do navegador. Tudo aqui é ao vivo, mas o companheiro em si aparece no aplicativo de desktop do {{productName}}.",
-        "desktop_tip": "Clique no companheiro na sua área de trabalho para abrir o painel dele; clique com o botão direito para trocar o avatar.",
-        "subtitle": "Defina seu ritmo de pausas, adicione lembretes, escolha sobre o que seu companheiro te conta e relembre o tempo que passaram juntos.",
-        "title": "Crew Companion"
-      },
-      "manifest": {
-        "description": "Um companheiro de desktop para o Kiro Crew que ajuda você a dosar o seu dia: ele lembra você de fazer pausas, guarda os lembretes que você define em linguagem simples e conduz um exercício curto de respiração quando você precisa se recompor. Também avisa quando uma sessão termina, falha ou precisa do seu OK.",
-        "display_name": "Crew Companion",
-        "highlight_1": "Lembretes leves de pausa — beber água, se alongar, olhar para longe — no intervalo que você escolher",
-        "highlight_2": "Lembretes que você define em linguagem simples, como “beber água em 20 minutos”",
-        "highlight_3": "Um exercício curto de respiração para se recompor quando precisar",
-        "highlight_4": "Avisa quando uma sessão termina, falha ou precisa do seu OK",
-        "highlight_5": "Flutua na sua área de trabalho com um avatar que você pode trocar",
-        "page_label": "Crew Companion",
-        "use_case_1": "Use um companheiro de desktop para lembretes de pausa, lembretes em linguagem simples, exercícios de respiração e notificações de sessões.",
-        "configuration_1": "Use o Kiro Crew Desktop, ative o app e defina na página dele o intervalo das pausas e as notificações de conclusão; os avatares ficam na Gallery do companheiro."
-      },
-      "memories": {
-        "days_together_many": "{{count}} dias juntos",
-        "days_together_one": "{{count}} dia juntos",
-        "days_together_other": "{{count}} dias juntos",
-        "dur_hm": "{{h}} h {{m}} min",
-        "dur_hours": "{{h}} h",
-        "dur_min": "{{n}} min",
-        "empty": "Nada para relembrar ainda.",
-        "from_last_session": "Da sua última vez juntos",
-        "loading": "Relembrando…",
-        "offline": "Abra o aplicativo de desktop para ver suas lembranças.",
-        "row_breathing_many": "Respirou {{count}} vezes com {{name}}",
-        "row_breathing_one": "Respirou {{count}} vez com {{name}}",
-        "row_breathing_other": "Respirou {{count}} vezes com {{name}}",
-        "row_earliest": "Início mais cedo: {{time}}",
-        "row_latest": "O mais tarde que vocês dois ficaram acordados: {{time}}",
-        "row_reminders_many": "{{count}} lembretes definidos",
-        "row_reminders_one": "{{count}} lembrete definido",
-        "row_reminders_other": "{{count}} lembretes definidos",
-        "row_streak": "Sequência de {{streak}} dias",
-        "row_time": "Fez companhia a você por {{time}}",
-        "title": "Lembranças"
-      },
       "menu": {
         "change_avatar": "Trocar avatar",
         "quit": "Desligar companheiro"
@@ -1442,13 +1401,6 @@
         "open_session": "Abrir sessão",
         "stoppedNamed": "Interrompida: {{name}}",
         "taskStopped": "Tarefa interrompida"
-      },
-      "offline": {
-        "body": "Abra-o para alterar os lembretes de pausa e definir lembretes — eles ficam dentro do companheiro no seu Mac.",
-        "couldnt_open": "Não foi possível abrir o companheiro — {{error}}",
-        "couldnt_turn_off": "Não foi possível desligar o companheiro — {{error}}",
-        "open": "Abrir o Crew Companion",
-        "title": "O Crew Companion não está em execução"
       },
       "panel": {
         "add": {
@@ -1483,52 +1435,6 @@
         "sessionOff": "avisos de tarefa inativos",
         "sessionOn": "avisos de tarefa ativos",
         "upNext": "A SEGUIR"
-      },
-      "reminders": {
-        "add_aria": "Do que você quer que eu lembre?",
-        "add_button": "Adicionar",
-        "add_placeholder": "Me diga o que lembrar…",
-        "couldnt_add": "Não foi possível adicionar esse lembrete — {{error}}",
-        "couldnt_remove": "Não foi possível remover esse lembrete — {{error}}",
-        "couldnt_reschedule": "Não foi possível mudar o horário — {{error}}",
-        "couldnt_save": "Não foi possível salvar essa configuração — {{error}}",
-        "couldnt_skip": "Não foi possível pular esse — {{error}}",
-        "default_text": "Lembrete",
-        "edit_aria": "Editar \"{{text}}\"",
-        "empty": "Nada agendado ainda.",
-        "loading": "Carregando seus lembretes…",
-        "needs_time": "Me diga também quando — tente \"beber água em 20 minutos\" ou \"levantar a cada hora\".",
-        "offline": "Não foi possível atualizar os lembretes. Tentando de novo…",
-        "remove_aria": "Remover \"{{text}}\"",
-        "remove_title": "Remover",
-        "schedule_daily": "Todos os dias",
-        "schedule_hourly": "A cada hora",
-        "schedule_minute_aria": "Minutos após a hora cheia",
-        "schedule_once": "Uma vez",
-        "schedule_repeat_aria": "Repetir",
-        "schedule_time_aria": "Horário",
-        "schedule_title": "Mudar horário",
-        "schedule_weekday_aria": "Dia da semana",
-        "schedule_weekly": "Toda semana",
-        "scheduled_count_many": "{{count}} agendados",
-        "scheduled_count_one": "{{count}} agendado",
-        "scheduled_count_other": "{{count}} agendados",
-        "skip_title": "Pular só o próximo",
-        "tag_done": "Pronto",
-        "title": "Lembretes"
-      },
-      "settings": {
-        "always_notify_note": "Erros e qualquer coisa que espera por você sempre avisam, não importa como isto esteja configurado.",
-        "break_nudges": "Lembretes de pausa",
-        "break_nudges_hint": "Água, alongamento, olhar para longe — mais ou menos a cada {{mins}} minutos.",
-        "custom_minutes": "Intervalo personalizado em minutos",
-        "custom_placeholder": "min",
-        "how_often": "Com que frequência",
-        "offline_hint": "Abra o aplicativo de desktop para alterar isto.",
-        "preset_aria": "Me lembre a cada {{mins}} minutos",
-        "session_done": "Me avise quando as sessões terminarem",
-        "session_done_hint": "Um aviso rápido quando uma tarefa termina.",
-        "title": "Configurações"
       },
       "sprite": {
         "assignHint": "Atribua estes a Ocioso, Status e Aleatório abaixo. Os não atribuídos são ignorados.",
