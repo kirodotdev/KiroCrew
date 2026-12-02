@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 import test_app_host_data as _host_data
 
+from conftest import requires_symlinks
 from kiro_crew import pinned_fs
 from kiro_crew.apps import host_data_grants as grants
 from kiro_crew.apps import host_export_conversations as conv
@@ -33,6 +34,7 @@ from kiro_crew.apps import host_exports_sdk as ex
 from kiro_crew.apps.context import build_app_context
 from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 APP = "cloud-app"
@@ -42,7 +44,14 @@ _refused = _host_data._refused
 granted = _host_data.granted
 rows = _host_data.rows
 SECRET = github_classic(seed=7)
-_POSIX_ONLY = pytest.mark.skipif(os.name != "posix", reason="a symlink, hard link or pinned walk")
+#: The sessions and snapshot exports walk their trees through descriptors, and where the
+#: platform cannot (Windows lists no directory by descriptor) both refuse instead of
+#: walking by name; ``test_a_host_without_o_nofollow_refuses_the_sessions_export`` and
+#: ``test_a_platform_without_the_pinned_walk_refuses`` pin that refusal on every platform.
+_PINNED_WALK = pytest.mark.skipif(
+    not pinned_fs.supports_pinned_tree_walk(),
+    reason="the export refuses on a platform that cannot walk a tree through descriptors",
+)
 
 
 @pytest.fixture()
@@ -127,7 +136,7 @@ def test_every_export_needs_the_grant(granted, rows, homes, change, reason) -> N
     assert _exports(homes) == []
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_the_conversations_need_their_own_entry(granted, rows, homes) -> None:
     (homes["data"] / "sessions" / "a.jsonl").write_text("{}\n")
     granted["approved"] = {"export.sessions"}
@@ -234,7 +243,7 @@ def test_a_failed_snapshot_exports_nothing(granted, rows, homes, monkeypatch) ->
     assert _exports(homes) == []
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_no_file_the_snapshot_export_makes_lands_outside_its_staging_directory(
     granted, rows, homes, monkeypatch
 ) -> None:
@@ -316,7 +325,7 @@ def test_the_upload_switch_still_decides_the_cli_upload(monkeypatch, tmp_path) -
 # ── the sessions ────────────────────────────────────────────────────────────
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_the_sessions_walk_redacts_and_follows_no_link(granted, homes, tmp_path) -> None:
     sessions = homes["data"] / "sessions"
     (sessions / "s1").mkdir()
@@ -343,7 +352,7 @@ def test_the_sessions_walk_redacts_and_follows_no_link(granted, homes, tmp_path)
     assert len(_exports(homes)) == 2
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_member_name_the_redactor_would_change_is_left_out(granted, homes) -> None:
     (homes["data"] / "sessions" / f"{SECRET}.txt").write_text("x\n")
     (homes["data"] / "sessions" / "kept.txt").write_text("y\n")
@@ -352,7 +361,7 @@ def test_a_member_name_the_redactor_would_change_is_left_out(granted, homes) -> 
     assert result["leftOut"] == 1
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_sessions_folder_that_cannot_be_opened_is_counted_left_out(
     granted, homes, monkeypatch
 ) -> None:
@@ -373,7 +382,7 @@ def test_a_sessions_folder_that_cannot_be_opened_is_counted_left_out(
     assert result["leftOut"] == 1
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_folder_that_cannot_be_listed_is_counted_left_out(granted, homes, monkeypatch) -> None:
     (homes["data"] / "sessions" / "a.jsonl").write_text("{}\n")
     (homes["cli"] / "x.json").write_text("{}")
@@ -392,7 +401,7 @@ def test_a_folder_that_cannot_be_listed_is_counted_left_out(granted, homes, monk
     assert result["leftOut"] == 1 and refused
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_file_that_grows_past_the_bound_while_read_is_left_out(
     granted, homes, monkeypatch
 ) -> None:
@@ -418,7 +427,7 @@ def test_a_file_that_grows_past_the_bound_while_read_is_left_out(
     assert result["leftOut"] == 1
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_symlinked_home_still_exports_its_sessions(granted, homes, tmp_path, monkeypatch) -> None:
     """The operator's own link on the way to the data home is followed, as the built-in did."""
     (homes["data"] / "sessions" / "a.jsonl").write_text("{}\n")
@@ -428,7 +437,7 @@ def test_a_symlinked_home_still_exports_its_sessions(granted, homes, tmp_path, m
     assert _sdk(homes).sessions()["files"] == 1
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_link_at_the_sessions_folder_adds_nothing(granted, rows, homes, tmp_path) -> None:
     sessions = homes["data"] / "sessions"
     sessions.rmdir()
@@ -441,7 +450,7 @@ def test_a_link_at_the_sessions_folder_adds_nothing(granted, rows, homes, tmp_pa
     assert raised.value.reason == ex.NOTHING_TO_EXPORT
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_sessions_build_that_raises_hands_over_nothing(granted, rows, homes, monkeypatch) -> None:
     (homes["data"] / "sessions" / "a.jsonl").write_text("{}\n")
 
@@ -516,7 +525,7 @@ def companion(monkeypatch) -> dict[str, Any]:
     return state
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_companion_only_credential_is_masked_in_the_sessions_export(
     granted, homes, companion
 ) -> None:
@@ -528,7 +537,7 @@ def test_a_companion_only_credential_is_masked_in_the_sessions_export(
     assert b"[REDACTED:corp]" in members["crew/a.jsonl"]
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_member_name_only_the_companion_recognizes_is_left_out(granted, homes, companion) -> None:
     (homes["data"] / "sessions" / f"{COMPANION}.jsonl").write_text("{}\n")
     (homes["data"] / "sessions" / "b.jsonl").write_text("{}\n")
@@ -536,7 +545,7 @@ def test_a_member_name_only_the_companion_recognizes_is_left_out(granted, homes,
     assert sorted(_members(result["path"])) == ["crew/b.jsonl"] and result["leftOut"] == 1
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_companion_only_credential_is_masked_in_the_conversation_tables(
     granted, homes, store, companion, tmp_path
 ) -> None:
@@ -551,7 +560,7 @@ def test_a_companion_only_credential_is_masked_in_the_conversation_tables(
     assert COMPANION not in value and "[REDACTED:corp]" in value
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_companion_only_credential_is_masked_in_the_snapshot_export(
     granted, rows, homes, companion, monkeypatch
 ) -> None:
@@ -568,7 +577,7 @@ def test_a_companion_only_credential_is_masked_in_the_snapshot_export(
     assert any(b"[REDACTED:corp]" in body for body in members.values())
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_a_credential_policy_that_cannot_compose_exports_nothing(
     granted, rows, homes, store, companion, monkeypatch
 ) -> None:
@@ -635,7 +644,7 @@ def store(tmp_path, monkeypatch) -> dict[str, Any]:
     return state
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 def test_the_conversation_tables_are_carried_redacted_and_audited(
     granted, homes, store, tmp_path
 ) -> None:
@@ -658,7 +667,7 @@ def test_the_conversation_tables_are_carried_redacted_and_audited(
     assert store["audits"] == [(conv.READ_ID, "success")]
 
 
-@_POSIX_ONLY
+@_PINNED_WALK
 @pytest.mark.parametrize(
     ("change", "skipped"),
     [
@@ -676,17 +685,27 @@ def test_a_store_outside_the_fence_or_unaudited_is_not_carried(
     assert not any(n.startswith("conversations/") for n in _members(result["path"]))
 
 
-@_POSIX_ONLY
-def test_a_linked_store_is_refused(granted, homes, store, tmp_path) -> None:
-    """A link at the store's name, or at an ancestor, is refused before it is stat-ed."""
+@pytest.mark.parametrize(
+    "shape", [pytest.param("symlink", marks=requires_symlinks), "dir_link", "linked_folder"]
+)
+def test_a_linked_store_is_refused(granted, homes, store, tmp_path, shape) -> None:
+    """A link at the store's name, or at an ancestor, is refused before it is stat-ed.
+
+    A directory link is a junction on Windows, so only the file symlink needs the symlink
+    privilege there.
+    """
     real = store["db"]
-    linked = tmp_path / "linked" / "data.sqlite3"
-    linked.parent.mkdir()
-    linked.symlink_to(real)
-    store["db"] = linked
-    assert conv.store_location() == (None, "store_rejected_link")
-    (tmp_path / "alias").symlink_to(real.parent, target_is_directory=True)
-    store["db"] = tmp_path / "alias" / "data.sqlite3"
+    if shape == "linked_folder":
+        make_dir_link(tmp_path / "alias", real.parent)
+        store["db"] = tmp_path / "alias" / "data.sqlite3"
+    else:
+        linked = tmp_path / "linked" / "data.sqlite3"
+        linked.parent.mkdir()
+        if shape == "symlink":
+            linked.symlink_to(real)
+        else:
+            make_dir_link(linked, real.parent)
+        store["db"] = linked
     assert conv.store_location() == (None, "store_rejected_link")
     store["db"] = real
     assert conv.store_location() == (real, "")
@@ -723,8 +742,6 @@ def test_the_writer_creates_one_new_file_in_exports(tmp_path) -> None:
 
 def test_a_linked_exports_folder_is_refused(tmp_path) -> None:
     """A symlink on POSIX and a junction on Windows: the pinned open refuses it."""
-    from kiro_crew.testing.links import make_dir_link
-
     (tmp_path / "app").mkdir()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -746,15 +763,23 @@ def test_a_failed_copy_leaves_no_partial_file(tmp_path) -> None:
     assert list((tmp_path / "app" / out.EXPORTS_DIR).iterdir()) == []
 
 
-@_POSIX_ONLY
-def test_a_built_file_that_is_a_link_or_hard_linked_is_refused(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "shape", [pytest.param("symlink", marks=requires_symlinks), "hardlink", "dir_link"]
+)
+def test_a_built_file_that_is_a_link_or_hard_linked_is_refused(tmp_path, shape) -> None:
+    """A file symlink, a hard link, and a directory link (a junction on Windows) at the name."""
     real = tmp_path / "real"
     real.write_bytes(b"x")
-    (tmp_path / "link").symlink_to(real)
-    os.link(real, tmp_path / "hard")
-    for name in ("link", "hard"):
-        with pytest.raises(OSError):
-            out.open_built_file(tmp_path / name)
+    built = tmp_path / "built"
+    if shape == "symlink":
+        built.symlink_to(real)
+    elif shape == "hardlink":
+        os.link(real, built)
+    else:
+        (tmp_path / "folder").mkdir()
+        make_dir_link(built, tmp_path / "folder")
+    with pytest.raises(OSError):
+        out.open_built_file(built)
 
 
 # ── shown at install ────────────────────────────────────────────────────────
