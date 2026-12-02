@@ -10,6 +10,10 @@ What these tests pin:
   as the Daily History cell is;
 * a fold that dropped units, boards or tasks says ``partial`` ("At least"), a
   fold that is not warm reads ``pending`` and asks one prime;
+* the runs of a scheduled job whose stored ``member_id`` is the Bot's count under
+  every key a run is filed by, and a reply typed in a tab linked to one counts by
+  its ``transcript``; a job store present but unusable says ``partial``, and no
+  job id reaches the answer;
 * the route keeps the goals GET's gate: another Bot's binding, an app caller and
   an unknown period all get no figures.
 """
@@ -31,7 +35,9 @@ from member_goals_helpers import (  # noqa: F401 -- the autouse fixtures registe
     _seed,
     _slug,
 )
+from member_memory_helpers import declare_v2_store
 
+from kiro_crew import cron as cron_mod
 from kiro_crew import members as members_mod
 from kiro_crew.acp.types import TurnUsage
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, _invalidate_config_cache
@@ -39,8 +45,10 @@ from kiro_crew.crew_log import projection, slot_prime
 from kiro_crew.crew_log.entry_types import WORK_ENTRY_TYPE
 from kiro_crew.crew_log.projection_kernel import Checkpoint
 from kiro_crew.crew_log.schema import Entry
+from kiro_crew.cron_service.store import _CRONS_FILE, _is_loadable_record
 from kiro_crew.dashboard.handlers import member_usage
 from kiro_crew.dashboard.handlers import usage as usage_rows
+from kiro_crew.dashboard.handlers.members_thread import _member_thread_slot
 
 ROUTE = ("GET", "/api/members/{slug}/usage", member_usage.api_member_usage)
 #: As ``session_create`` answers it (``target`` is the bare slot key) and a
@@ -48,6 +56,9 @@ ROUTE = ("GET", "/api/members/{slug}/usage", member_usage.api_member_usage)
 WORKER = "chat-7-worker"
 OTHER = "chat-8-unbound"
 DAY = 86400.0
+#: The Bot's roster ``member_id``, which a job made as the Bot stores.
+MEMBER_ID = "m-scout"
+JOB = "a1b2c3d4"
 
 _seq = iter(range(1, 10_000))
 
@@ -80,8 +91,8 @@ def _row(slot: str, at: float, **usage: Any) -> None:
 def _bind(member: str, created: float) -> tuple[str, str]:
     """Bind *member*'s thread as opening its chat does, created at *created*."""
     slug = _slug(member)
-    slot = members_mod.DM_SLOT_KEY_PREFIX + slug
-    members_mod.write_dm_binding(slug, member=member, slot_key=slot)
+    slot, store = _member_thread_slot(KiroCrewConfig.load(), member, slug)
+    members_mod.write_dm_binding(slug, member=member, slot_key=slot, memory_store=store)
     path = members_mod.dm_binding_path(slug)
     binding = json.loads(path.read_text())
     binding["created_ts"] = datetime.fromtimestamp(created, timezone.utc).strftime(
@@ -305,3 +316,165 @@ def test_a_period_other_than_today_7_or_30_days_is_refused(_floor_monkeypatch, _
     status, _text, body = _get(slug, days)
     assert status == 400 and body["code"] == "invalid_days"
     assert asked == []
+
+
+def _seed_member_id() -> None:
+    """The Bot with its own member store, so its roster entry carries ``member_id``."""
+    _seed()
+    store = "member-" + MEMBER_ID
+    declare_v2_store(cron_mod.config_dir(), store, MEMBER_ID)
+    path = cron_mod.config_dir() / "config.json"
+    raw = json.loads(path.read_text())
+    raw.setdefault("memory_stores", {})[store] = {
+        "memory_version": 2,
+        "owner_member": MEMBER_ID,
+        "owner_member_id": MEMBER_ID,
+    }
+    raw["agents"][ORDINARY].update(memory_store=store, member_id=MEMBER_ID)
+    path.write_text(json.dumps(raw))
+    _invalidate_config_cache()
+
+
+def _job(job_id: Any, **fields: Any) -> dict[str, Any]:
+    """One stored job record, paused, as the scheduler loads it."""
+    return {
+        "id": job_id,
+        "name": f"job {job_id}",
+        "message": "check the queue",
+        "schedule": {"kind": "every", "every_ms": 3_600_000},
+        "enabled": False,
+        **fields,
+    }
+
+
+def _store(*records: dict[str, Any]) -> None:
+    path = cron_mod.config_dir() / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"jobs": list(records)}))
+
+
+def _job_usage(_floor_monkeypatch, _now, *records: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Bind the Bot with its member id, store *records* and seed one 1-credit thread row."""
+    _seed_member_id()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot, WORKER))
+    _store(*records)
+    _row(slot, _now - DAY, credits=1.0)
+    return slug, slot
+
+
+@pytest.mark.parametrize(
+    "key",
+    [f"cron:{JOB}", f"cron:{JOB}:9f8e7d6c"],
+    ids=["persistent", "stateless-run"],
+)
+def test_a_scheduled_job_run_of_the_bot_is_counted_under_its_run_key(
+    _floor_monkeypatch, _now, key: str
+):
+    assert _is_loadable_record(_job(JOB, member_id=MEMBER_ID))
+    slug, _slot = _job_usage(_floor_monkeypatch, _now, _job(JOB, member_id=MEMBER_ID))
+    _row(key, _now - DAY, credits=2.5)
+    status, text, body = _get(slug)
+    assert status == 200, text
+    assert body["usage"]["credits"] == 3.5 and body["usage"]["partial"] is False
+    assert JOB not in text and f"job {JOB}" not in text
+
+
+def test_every_step_of_a_bot_job_sequence_is_counted(_floor_monkeypatch, _now):
+    record = _job(JOB, member_id=MEMBER_ID, agent_sequence=["planner", "writer"])
+    slug, _slot = _job_usage(_floor_monkeypatch, _now, record)
+    _row(f"cron:{JOB}:planner", _now - DAY, credits=2.0)
+    _row(f"cron:{JOB}:writer", _now - DAY, credits=4.0)
+    assert _get(slug)[2]["usage"]["credits"] == 7.0
+
+
+def test_a_reply_in_a_tab_linked_to_the_job_counts_by_its_transcript(_floor_monkeypatch, _now):
+    slug, _slot = _job_usage(_floor_monkeypatch, _now, _job(JOB, member_id=MEMBER_ID))
+    when = datetime.fromtimestamp(_now - DAY).astimezone()
+    for tab, transcript in (("chat-31", f"cron:{JOB}"), ("chat-32", f"cron:{JOB}:9f8e7d6c")):
+        record = usage_rows._build_token_record(
+            tab, "auto", TurnUsage(credits=0.5), "acp", when, transcript=transcript
+        )
+        usage_rows._write_token_record(record, when)
+    assert _get(slug)[2]["usage"]["credits"] == 2.0
+
+
+def test_a_tab_named_like_the_job_without_a_link_is_not_counted(_floor_monkeypatch, _now):
+    slug, _slot = _job_usage(_floor_monkeypatch, _now, _job(JOB, member_id=MEMBER_ID))
+    _row(f"cron-{JOB}-notes", _now - DAY, credits=6.0)
+    _row(f"cron_{JOB}_notes", _now - DAY, credits=6.0)
+    _row(f"cron:{JOB}0", _now - DAY, credits=6.0)
+    assert _get(slug)[2]["usage"]["credits"] == 1.0
+
+
+def test_a_row_of_a_worker_and_of_a_job_counts_once(_floor_monkeypatch, _now):
+    """A fold worker key comes from the caller, so it can be a job's run key."""
+    _seed_member_id()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot, f"cron:{JOB}"))
+    _store(_job(JOB, member_id=MEMBER_ID))
+    _row(f"cron:{JOB}", _now - DAY, credits=2.5)
+    assert _get(slug)[2]["usage"]["credits"] == 2.5
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"member_id": "m-other"}, {}, {"member_id": ""}, {"owner_member_id": MEMBER_ID}],
+    ids=["another-bot", "no-member", "empty-member", "made-by-the-bot-only"],
+)
+def test_a_job_not_bound_to_the_bot_is_not_counted(_floor_monkeypatch, _now, fields):
+    slug, _slot = _job_usage(_floor_monkeypatch, _now, _job(JOB, **fields))
+    _row(f"cron:{JOB}", _now - DAY, credits=9.0)
+    assert _get(slug)[2]["usage"]["credits"] == 1.0
+
+
+def test_a_bot_with_no_member_id_counts_no_job_rows(_floor_monkeypatch, _now):
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    _store(_job(JOB, member_id=""))
+    _row(slot, _now - DAY, credits=1.0)
+    _row(f"cron:{JOB}", _now - DAY, credits=9.0)
+    usage = _get(slug)[2]["usage"]
+    assert usage["credits"] == 1.0 and usage["partial"] is False
+
+
+@pytest.mark.parametrize("bad_id", [None, 7, "", ["x"]])
+def test_a_job_record_with_no_string_id_is_skipped(_floor_monkeypatch, _now, bad_id):
+    slug, _slot = _job_usage(
+        _floor_monkeypatch,
+        _now,
+        _job(JOB, member_id=MEMBER_ID),
+        _job(bad_id, member_id=MEMBER_ID),
+    )
+    _row(f"cron:{JOB}", _now - DAY, credits=2.0)
+    _row("cron:", _now - DAY, credits=9.0)
+    _row("cron:None", _now - DAY, credits=9.0)
+    _row("cron:7", _now - DAY, credits=9.0)
+    assert _get(slug)[2]["usage"]["credits"] == 3.0
+
+
+def test_a_job_row_before_the_binding_is_not_counted(_floor_monkeypatch, _now):
+    slug, _slot = _job_usage(_floor_monkeypatch, _now, _job(JOB, member_id=MEMBER_ID))
+    _row(f"cron:{JOB}", _now - 5 * DAY, credits=8.0)
+    _row(f"cron:{JOB}:9f8e7d6c", _now - DAY, credits=2.0)
+    assert _get(slug)[2]["usage"]["credits"] == 3.0
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["{not json", json.dumps({"jobs": [{}]}), json.dumps([])],
+    ids=["unparseable", "no-loadable-record", "wrong-shape"],
+)
+def test_a_job_store_that_cannot_be_used_reads_at_least(_floor_monkeypatch, _now, raw: str):
+    slug, _slot = _job_usage(_floor_monkeypatch, _now)
+    (cron_mod.config_dir() / _CRONS_FILE).write_text(raw)
+    usage = _get(slug)[2]["usage"]
+    assert usage["partial"] is True and usage["credits"] == 1.0
+
+
+def test_a_missing_job_store_is_no_jobs_not_at_least(_floor_monkeypatch, _now):
+    slug, _slot = _job_usage(_floor_monkeypatch, _now)
+    (cron_mod.config_dir() / _CRONS_FILE).unlink()
+    usage = _get(slug)[2]["usage"]
+    assert usage["partial"] is False and usage["credits"] == 1.0

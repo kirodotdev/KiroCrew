@@ -1420,7 +1420,10 @@ modes, heartbeat maintenance ticks) never call a model and must not write a row.
 (`dashboard/handlers/member_usage.py`, `GET /api/members/{slug}/usage`) reads the
 shards of its period (`usage_store._shards_in_window`, `bounded_records`, bad lines
 skipped) and sums `credits`, `cost`, `turns`, `input` and `output` over the rows whose
-`slot` is the Bot's thread slot or one of its bound worker sessions, stamped inside
+`slot` is the Bot's thread slot, one of its bound worker sessions or a run key
+(`cron:<id>`, `cron:<id>:…`) of a scheduled job bound to the Bot's `member_id`, or
+whose `transcript` is such a run key (a reply typed in a tab linked to the job; rows
+before 2026-11-13 carry no `transcript`), each row once, stamped inside
 the period and at or after the thread binding's `created_ts`; it decides each figure
 with `usage_series._report_cell`'s not-reported rule (crew-mode, Goals tab).
 

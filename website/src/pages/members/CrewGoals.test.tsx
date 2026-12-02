@@ -879,9 +879,12 @@ describe('CrewGoalsPane usage', () => {
     expect(sections.slice(0, 4)).toEqual(['Goals', 'Credits used', 'Usage', 'Milestones'])
     expect(within(screen.getByTestId('crew-goals-spend')).getByTestId('crew-goals-spend-value')).toHaveTextContent('3.75 credits')
     expect(screen.getByTestId('crew-goals-spend')).toHaveTextContent("Credits reported by the sessions doing Scout's tasks.")
-    expect(figure(card, 'credits')).toHaveTextContent(/^Chat and task credits3\.75$/)
-    expect(card).toHaveTextContent("Over this period: Scout's chat, with its heartbeat and check-ins, and the sessions doing its tasks.")
-    expect(card).toHaveTextContent('Scheduled job runs, channel threads and sub-agent turns are not counted yet.')
+    expect(figure(card, 'credits')).toHaveTextContent(/^Chat, task and schedule credits3\.75$/)
+    expect(card).toHaveTextContent(
+      "Over this period: Scout's chat, with its heartbeat and check-ins, the sessions doing its tasks, and its scheduled jobs' runs and chats. "
+      + 'Tokens and model calls count only turns whose agent reports them. '
+      + "Not counted: a removed job's runs (a one-time job removes itself after a run that succeeds), workers its scheduled runs start, channel threads and sub-agent turns.",
+    )
   })
 
   it('says not reported, never zero, for a figure no harness reported', async () => {
