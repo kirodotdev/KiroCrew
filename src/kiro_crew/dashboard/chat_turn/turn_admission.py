@@ -94,6 +94,7 @@ if TYPE_CHECKING:
         _slot_predecessor_store,
     )
     from kiro_crew.dashboard.chat_turn.eager_spawn import _clear_eager_spawn_failures
+    from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_step_mode_reader
     from kiro_crew.dashboard.chat_turn.mcp_session import (
         _drain_session_init_oauth_requests,
         _notice_crew_left_out_mcp,
@@ -119,10 +120,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.regenerate_swap import rows_before_regenerate_target
     from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset
     from kiro_crew.dashboard.chat_turn.slash_commands import _refuse_blocked_slash
-    from kiro_crew.dashboard.chat_turn.tool_approval import (
-        _kas_step_mode_reader,
-        _persistable_session_policy,
-    )
+    from kiro_crew.dashboard.chat_turn.tool_approval import _persistable_session_policy
     from kiro_crew.dashboard.chat_turn.turn_context import (
         _dm_member_binding_changed,
         _message_rewritten_before_build,
