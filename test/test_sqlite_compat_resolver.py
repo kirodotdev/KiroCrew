@@ -183,6 +183,9 @@ STDLIB_CONNECT_SITES = {
         "the skill's ledger, in its own process"
     ),
     "onboarding_scan.py": "a private snapshot of another agent's database",
+    "research_lab_state.py": (
+        "Research Lab's old campaigns database, copied once into the app's data directory"
+    ),
     "taskq/store.py": "the task queue database, which only the stdlib driver opens",
 }
 
