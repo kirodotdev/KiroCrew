@@ -1325,7 +1325,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
 
   // ---- search over every node, on the server -----------------------------------
 
-  useEffect(() => { clearSelection() }, [clearSelection, searchInput, search])
+  // A box counts what the search lights in one mode: another query or mode drops it.
+  useEffect(() => { clearSelection() }, [clearSelection, searchInput, search, mode])
   useEffect(() => { const t = setTimeout(() => setSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS); return () => clearTimeout(t) }, [searchInput])
   useEffect(() => {
     if (!ready) return

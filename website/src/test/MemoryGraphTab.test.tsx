@@ -1160,6 +1160,28 @@ describe('the memory graph over every memory', () => {
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()
   })
 
+  it('drops a box selection when the search switches between words and meaning', async () => {
+    motion.reduced = true
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0 }], total: 1 } as never)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const jump = renderTab()
+    const g = await drawn()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
+    await waitFor(() => expect(alphaOf(g, 'aa')).toBeLessThan(0.2))
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
+    // The words count is still out when the mode changes: neither it nor the box survives.
+    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 5 }) })
+    expect(screen.queryByText(/selected/)).toBeNull()
+    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
+    expect(jump).not.toHaveBeenCalled()
+  })
+
   it('drops a pending box count when search words change', async () => {
     let answer: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
