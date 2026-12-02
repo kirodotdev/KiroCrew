@@ -20,7 +20,11 @@ from kiro_crew.dashboard.chat_persistence import (
     _validate_turn_timeout_secs,
 )
 from kiro_crew.dashboard.chat_utils import CRON_NOTIFICATION_KIND, redact_display_content
-from kiro_crew.dashboard.chat_utils_slots import cron_tab_name
+from kiro_crew.dashboard.chat_utils_slots import (
+    cron_tab_name,
+    effective_session_key,
+    slot_history_key,
+)
 from kiro_crew.dashboard.display_floor import DISPLAY_FLOOR_KEY, clip_to_floor, read_display_floor
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.slot_persistence.metadata_values import (
@@ -1091,8 +1095,7 @@ async def post_result_to_target_session(
     session_member = (execution.member_id if execution is not None else None) or ""
     if session_member != (job.member_id or ""):
         return False
-    linked = getattr(slot, "linked_session_key", "") or ""
-    if (linked and linked != key) or _app_owned(slot):
+    if not shows_own_dashboard_session(slot, key) or _app_owned(slot):
         return False
     safe_result, _ = redact_exfiltration_urls(result_text)
     safe_result, _ = redact_credentials(safe_result)
@@ -1110,9 +1113,19 @@ async def post_result_to_target_session(
         isinstance(note, dict) and note.get("content") == content for note in held
     ):
         return False
+    # Body-scope, as slot_note's route imports it: the session-control facade.
+    from kiro_crew.dashboard.session_control import _has_channel_mirror
+
     # Nothing suspends between the checks above and deliver_note's first write.
+    # A chat mirrored to a channel gets the visible note only: its next turn's
+    # reply is republished there, so the result must not shape that turn.
     delivery = await deliver_note(
-        state, slot, content=content, source=CRON_TARGET_NOTE_SOURCE, durable=True
+        state,
+        slot,
+        content=content,
+        source=CRON_TARGET_NOTE_SOURCE,
+        durable=True,
+        context_withheld=_has_channel_mirror(state, slot),
     )
     if not isinstance(delivery, NoteDelivery):
         logger.info(
@@ -1122,6 +1135,16 @@ async def post_result_to_target_session(
         )
         return False
     return True
+
+
+def shows_own_dashboard_session(slot: Any, key: str) -> bool:
+    """Whether *slot* runs on and stores to the dashboard session *key* itself.
+
+    Both keys must match: a channel-born slot surfaced unbound has an empty
+    ``linked_session_key`` and a ``dashboard:`` session key, yet its transcript
+    is the channel's (:func:`slot_history_key`), so a write would land there.
+    """
+    return effective_session_key(slot) == key and slot_history_key(slot) == key
 
 
 def _app_owned(slot: Any) -> bool:

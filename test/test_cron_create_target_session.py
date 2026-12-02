@@ -49,8 +49,12 @@ def session_member(monkeypatch):
     return members
 
 
-def _chat(linked: str = "", app: str = "") -> SimpleNamespace:
-    return SimpleNamespace(linked_session_key=linked, messages=[], _app=app)
+def _chat(
+    linked: str = "", app: str = "", *, key: str = "chat-1", channel_origin: bool = False
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        key=key, linked_session_key=linked, messages=[], _app=app, channel_origin=channel_origin
+    )
 
 
 async def _create(tmp_path, body, slots):
@@ -211,7 +215,12 @@ def notes(monkeypatch):
         return chat_handlers.NoteDelivery(deferred=False, context_skipped=False)
 
     monkeypatch.setattr(chat_handlers, "deliver_note", _deliver)
+    monkeypatch.setattr("kiro_crew.dashboard.session_control._has_channel_mirror", _no_mirror)
     return sent
+
+
+def _no_mirror(_state, _slot, **_kw) -> bool:
+    return False
 
 
 def _state_with(slots: dict) -> MagicMock:
@@ -318,6 +327,7 @@ async def test_existing_pending_target_loads_window_before_reading_messages(
     monkeypatch, notes, session_member
 ):
     class PendingChat:
+        key = "chat-1"
         linked_session_key = ""
         window_pending = True
 
@@ -404,3 +414,31 @@ async def test_a_target_post_advances_duplicate_suppression(monkeypatch, posted)
         _orchestrator(), job, "cron:abcd1234", MagicMock(), "same", "hash-same", None, None
     )
     assert job.last_posted_hash == ("hash-same" if posted else "")
+
+
+@pytest.mark.asyncio
+async def test_unbound_channel_tab_is_not_a_dashboard_target(tmp_path, notes, session_member):
+    """A channel tab surfaced unbound stores to the channel's transcript, not this key's."""
+    channel_tab = _chat(key="slack_C1_1.2", channel_origin=True)
+    slots = {"slack_C1_1.2": channel_tab}
+
+    resp, data, jobs = await _create(tmp_path, _body(session_key="slack_C1_1.2"), slots)
+    assert (resp.status, data["code"], jobs) == (400, "unknown_session", [])
+
+    state = _state_with(slots)
+    job = _job("dashboard:slack_C1_1.2")
+    assert await cron_inject.post_result_to_target_session(state, job, "hi") is False
+    assert notes == []
+
+
+@pytest.mark.asyncio
+async def test_mirrored_chat_gets_the_note_without_its_context(monkeypatch, notes, session_member):
+    """A chat mirrored to a channel republishes its next reply there: no context half."""
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.session_control._has_channel_mirror", lambda _state, _slot, **_k: True
+    )
+    state = _state_with({"chat-1": _chat()})
+
+    assert await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hi")
+    ((_slot, kwargs),) = notes
+    assert kwargs["context_withheld"] is True
