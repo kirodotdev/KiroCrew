@@ -706,7 +706,7 @@ _APP_WINDOWS_SUBDIR = "src/apps"
 _TIME_WAIT_BUDGET_SECS = 240
 
 
-SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1"}
+SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1", "0.0.0.0": "::1"}
 
 #: Hostnames that name a SET of loopback listeners rather than one, so reaching
 #: them can land on either family. The client side keeps the same list
