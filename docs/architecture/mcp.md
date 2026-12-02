@@ -938,7 +938,10 @@ is stdio.
   both in the emitted agent spec (`agent_materialization/mcp_sources.py`) and
   in the probe's spawn. Any other name stays literal, so no other variable's
   value is written into a spec or put on argv; the source `mcp.json` keeps its
-  `${HOME}` text.
+  `${HOME}` text. A set name left literal here (`${SystemRoot}`, `${PATH}`) is
+  logged as set but not filled by this expansion (in `env`, the reader that
+  launches the server may still resolve it); only a name the filtered view also
+  lacks is logged as credential-filtered.
 - At session start, a stdio server whose `env` references a variable that is not
   set is named: `acp.mcp_ref_guard.warn_unset_env_placeholders` logs one warning
   listing each such server and variable, and the session's MCP problem summary
@@ -3059,7 +3062,8 @@ One missing identity reaches a reader through three refusals -- this
 `memory_recall` and every other reflexive tool when none is, and the lesson writers'
 (`learn_add`, `learn_remove`, `learn_update`) answer to the gateway's `400 missing_session_key` (mapped
 onto the same established-session refusal instead of echoing the header name). When the
-process carries neither the session token nor a launcher host pid
+process carries none of the session token, a launcher host pid and the pool marker the
+MCP gateway daemon sets on each backend it spawns
 (`mcp_shared.spawned_without_gateway_identity`), nothing the gateway does at spawn
 happened to it, and all three append the same `mcp_shared.external_client_identity_note`:
 a server started outside a Kiro Crew session (an editor's own MCP config) has no identity

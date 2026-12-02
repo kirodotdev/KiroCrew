@@ -343,9 +343,15 @@ def _malloc_trim() -> bool:
 # ~90 such heaps holding ~2.2 GB. A/B on paired seeded pods:
 # a cap of 4 cut peak RSS ~4.0 -> ~3.1 GB and heap RSS ~2.2 -> ~1.1 GB with no
 # throughput or p95 regression; a cap of 2 saved slightly more but cost ~3%
-# throughput and +5-7% p95 on /api/sessions under saturation, so 4 is the default.
+# throughput and +5-7% p95 on /api/sessions under pod saturation.
+# Later paired runs (6 + 6, interleaved, real data copy) measured 2 against 4:
+# on 8 cores with 8 concurrent dashboard clients, steady PSS 1330 -> 1160 MiB and
+# peak 1390 -> 1230 MiB; on 32 cores with 16 and 64 closed-loop clients
+# saturating the gateway, PSS after load fell 90-110 MiB and throughput and p95
+# stayed inside cap 4's own run-to-run spread. So 2 is the default;
+# KIROCREW_MALLOC_ARENA_MAX=4 restores the old cap.
 _M_ARENA_MAX = -8
-GATEWAY_MALLOC_ARENA_MAX = 4
+GATEWAY_MALLOC_ARENA_MAX = 2
 #: Operator override for the gateway's arena cap: a positive integer replaces the
 #: default, ``0`` (or any non-positive value) leaves glibc's own default alone.
 MALLOC_ARENA_MAX_ENV = "KIROCREW_MALLOC_ARENA_MAX"

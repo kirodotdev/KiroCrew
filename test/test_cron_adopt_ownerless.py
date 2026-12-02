@@ -33,6 +33,8 @@ def _job(job_id="abc12345", *, session_key="", created_by=""):
     job.project_path = ""
     job.folder_id = ""
     job.member_id = ""
+    # `CronJob.health()` as a healthy job answers it; a bare mock would read as failing.
+    job.health.return_value = None
     return job
 
 

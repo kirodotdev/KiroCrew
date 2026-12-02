@@ -1260,11 +1260,12 @@ class _SshTunnel:
         """Signal the group recorded at spawn until the child settles (POSIX).
 
         Reached only for a child that has not settled, which needs a recorded
-        group with a live member, or on Windows an SSM pipe still open; the
-        latter is only logged. SIGTERM first unless this teardown already
-        sent one, then SIGKILL, each followed by a bounded wait to settle. The id
-        was read while the leader was un-reaped and a group id is not reused
-        while any member lives, so it still names this tunnel's group.
+        group with a live member or, with no group, a child still running or on
+        Windows an SSM pipe still open; those two are only logged. SIGTERM first
+        unless this teardown already sent one, then SIGKILL, each followed by a
+        bounded wait to settle. The id was read while the leader was un-reaped
+        and a group id is not reused while any member lives, so it still names
+        this tunnel's group.
         """
         pgid = self._child_pgid
         if pgid is None:
@@ -1274,6 +1275,16 @@ class _SshTunnel:
                 logger.warning(
                     "SSM forwarder for %s still holds its pipes after stop; "
                     "port 127.0.0.1:%d may still be held",
+                    self._id,
+                    self._local_port,
+                )
+            else:
+                # Unsettled with no group means the child itself is still
+                # running: _terminate's single-process kill was the last signal.
+                logger.warning(
+                    "%s forwarder for %s did not exit after kill; "
+                    "port 127.0.0.1:%d may still be held",
+                    self._transport.upper(),
                     self._id,
                     self._local_port,
                 )

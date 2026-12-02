@@ -238,7 +238,10 @@ gets none, as with the scheduler rules. Both copies ride the command line: the S
 passes `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows
 caps, with the rest of the line, at 32,767 characters. Settings past
 `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without Crew's copy of these rules, with a
-warning, so the spawn does not fail with `E2BIG`. On Windows the rule set is larger
+warning, so the spawn does not fail with `E2BIG`. The budget counts the bytes the frame
+sends: a lone surrogate, such as a held project server name Kiro Crew cannot pass on,
+counts as the U+FFFD written in its place, so measuring it never stops a start before the
+bad-name refusal or the whole-file hold decides it. On Windows the rule set is larger
 than that budget, so there only a seed Crew governs carries them. Another open Crew
 session's seed that the exclusion leaves out, recorded in this data home, carries the
 same rules; those equal to the session's own count as Crew's copy, not the project's
@@ -2010,6 +2013,42 @@ switch that reads on is never blocked.
 409s, the 502 of both switches and each description shape;
 `ModelEffortDropdown.fastMode.test.tsx`, `ChatPane.pickerMenus.test.tsx` and
 `ChatPage.composerDock.test.tsx` pin the disabled switch and its hint.
+
+### The Auto mode switch
+
+A claude session confirmed in `auto` (`_claude_confirmed_mode`: a requested `auto`
+Crew applied, or one the session started in from the user's own Claude settings; a
+session on the shared runtime keeps no confirmed mode and gets none) gets an Auto
+mode switch in the model picker, below the Fast mode switch, that reads on and only
+turns off. `AcpProvider.auto_mode_enabled` answers `True` for such a session,
+`False` once the user turned it off in this session
+(`ClaudeAcpClient.claude_auto_mode_turned_off`, the `_claude_auto_mode_turned_off`
+mark `leave_claude_auto_mode` sets after an answered move and every session start
+clears in `_track_claude_starting_mode`), and `None` otherwise (another harness, a
+session never in `auto`). So `selection-capabilities` carries `auto_mode: true` while
+it is on, `auto_mode: false` after the move, and nothing otherwise; the picker keeps
+the row in place after the move, off and disabled, its hint saying calls are now
+approved here and the switch cannot be turned back on in this chat, until the session
+restarts. `POST
+/api/chat/slots/{slot}/auto-mode` with `{"enabled": false}` is the ultracode route's
+writer (`slot_effort._write_session_switch`): it refuses with 409
+`auto_mode_not_offered` when the session is not in `auto` and `turn_in_flight` while a
+turn runs or another holder has the session's turn lease, which the move holds until
+`session/set_mode` is answered, so a message sent meanwhile waits for it, and answers
+`{"ok": true, "auto_mode": false}`; a repeat `{"enabled": false}` on a session already
+off sends nothing and answers the same. The move is
+`ClaudeAcpClient.leave_claude_auto_mode`, the model switch's move to `default`
+(`_set_claude_pinned_mode_or_stop`): a refused or unanswered move stops the session
+and the route answers 502 `auto_mode_refused`. It updates only the confirmed mode,
+never `_permission_mode` or the settings seed, so later unasked calls are recorded as
+`claude_unattributed`, not `claude_classifier`, and a restart or resume starts in the
+operator's mode again, which shows the switch on again. `{"enabled": true}` is refused
+with 400 `auto_mode_on_not_offered` before the session is read: the dashboard never moves
+a live session into `auto`, `acceptEdits`, `bypassPermissions`, `dontAsk` or `plan`
+([2026-11-12](../../decisions/2026-11-12-a-claude-code-chat-in-auto-mode-can-be-moved-to-default-between-replies.md)).
+`test_claude_auto_mode_switch.py` pins the read's three states, the move, the repeat,
+each refusal and the wait for the turn lease; `ModelEffortDropdown.autoMode.test.tsx`
+and `ChatPane.pickerMenus.test.tsx` pin the switch at both render sites.
 
 ## Model registry
 

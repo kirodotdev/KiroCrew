@@ -134,6 +134,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "consolidation_retry_state": ("function", "945c2956ab9c", "history_marker"),
     "delete_in_flight": ("function", "1eda252b53bd", "history_locks"),
     "delete_in_flight_window": ("function", "e1e3936a7475", "history_locks"),
+    "delete_if_metadata_only": ("function", "3d87abfb463e", "history"),
     "delete_memory_consolidation_session": ("function", "8cd62139c6bd", "history"),
     "delete_session": ("function", "822cf7171de0", "history"),
     "derivation_hold": ("function", "dfeef8bbc1c0", "history_derivation"),

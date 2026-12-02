@@ -142,7 +142,9 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         # without a gateway restart (cross-surface consistency).
         heartbeat_hooks = _build_heartbeat_hooks(self.ctx_builder.hooks)
         _acquired = False
-        timed_out = False
+        # A turn that timed out or wrote nothing has not said the task is
+        # finished: its notice is delivered and the line is kept.
+        kept_unfinished = False
         # Whether this task's prompt landed, read from its completion's stop
         # reason, so the finally can settle the skill-body record its build
         # wrote: a prompt that never landed must not leave the next task of
@@ -257,8 +259,18 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 # Per-interaction telemetry, as every landed-turn engine reports it.
                 record_interaction_event(client, session_key, "heartbeat")
 
-            if not result_text:
-                result_text = "_No response._"
+            if not result_text.strip():
+                # An empty reply says nothing about whether the work is
+                # done, so it is handled like a timeout, not a completion.
+                logger.info(
+                    "Heartbeat task wrote no reply, keeping: %s",
+                    redact_log_via_context(task_text)[:80],
+                )
+                kept_unfinished = True
+                result_text = (
+                    "_Heartbeat task turn wrote no reply. It stays in HEARTBEAT.md "
+                    "and runs again next beat._"
+                )
             result_text = _annotate_model_fallback(
                 result_text, client, stop_reason=_turn_stop["reason"]
             )
@@ -321,7 +333,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 logger.warning("Heartbeat: session reset after timeout failed", exc_info=True)
             # Produce a graceful incomplete result rather than crashing the loop.
             # The task stays in HEARTBEAT.md and runs again next beat.
-            timed_out = True
+            kept_unfinished = True
             result_text = (
                 f"_Heartbeat task timed out after {HEARTBEAT_TASK_TIMEOUT_SECS}s "
                 "and was cancelled. It stays in HEARTBEAT.md and runs again next beat._"
@@ -355,7 +367,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         display_text = strip_keep_sentinel(result_safe)
         # Only notify when task is complete — suppress delivery for
         # incomplete tasks (HEARTBEAT_KEEP) to avoid spamming every cycle.
-        if is_keep_response(result_safe) and not timed_out:
+        if is_keep_response(result_safe) and not kept_unfinished:
             # Gate-side LOG line, so it takes the context spelling: a host with
             # a companion loaded must not have this text scanned with the
             # weaker OSS pass. Truncation comes AFTER redaction — the
@@ -377,7 +389,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 display_text,
                 deliver,
             )
-        if timed_out:
+        if kept_unfinished:
             # Delivered above; the sentinel keeps the line for the next beat.
             from kiro_crew.heartbeat import _KEEP_SENTINEL
 

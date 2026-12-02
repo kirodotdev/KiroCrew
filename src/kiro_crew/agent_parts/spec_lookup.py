@@ -11,6 +11,7 @@ here; see :mod:`kiro_crew.agent_parts`.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -121,7 +122,9 @@ def _spec_path_shape_refusal(path: Path, agents_dir: Path) -> str | None:
     off the event loop it answers inline, so a resolver child that misses its
     deadline cannot refuse a plain spec as a sensitive target.
     """
-    if path.is_symlink():
+    # Not ``path.is_symlink()``: from Python 3.14 it reads a failed probe as "no link".
+    probe = platform_compat.stat_unless_absent(path, follow_symlinks=False)
+    if probe is not None and stat.S_ISLNK(probe.st_mode):
         return "a link stands at the spec's name"
     resolved = path.resolve()
     agents_resolved = agents_dir.resolve()

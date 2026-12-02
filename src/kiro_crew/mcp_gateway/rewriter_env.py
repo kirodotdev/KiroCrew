@@ -261,7 +261,8 @@ def _expand_env_placeholders(
     :func:`_placeholder_source_env` view), leaving an unresolved reference as a
     literal ``${VAR}`` (kiro-cli parity, including dropping the ``env:`` prefix
     on a miss). A reference to a credential-filtered name is the same miss,
-    logged so the operator can tell a refusal from a typo. On Windows a name
+    logged so the operator can tell a refusal from a typo; a set name that only
+    a narrower *source* leaves out is logged as not filled. On Windows a name
     matches in any letter case, as the platform's own environment does.
 
     Encountering any reference marks the pass uncacheable via *notes* (see
@@ -284,15 +285,23 @@ def _expand_env_placeholders(
                     return f"${{{name}}}"
                 logged.add((server, name))
             key = _placeholder_key(name)
-            if key in os.environ or key in _configured_agent_env():
+            if key not in os.environ and key not in _configured_agent_env():
+                logger.warning(
+                    "declared env placeholder %r for MCP server %r is unset; " "left as a literal",
+                    name,
+                    server,
+                )
+            elif _placeholder_value(_placeholder_source_env(), name) is None:
                 logger.warning(
                     "declared env placeholder ${%s} names a credential-filtered "
                     "variable; left as a literal",
                     name,
                 )
             else:
+                # A narrower caller *source* left out a name the default view holds.
                 logger.warning(
-                    "declared env placeholder %r for MCP server %r is unset; " "left as a literal",
+                    "declared env placeholder ${%s} for MCP server %r is set but "
+                    "not filled by this expansion; left as a literal",
                     name,
                     server,
                 )

@@ -24,7 +24,10 @@ of the commit that deleted it, written out whole so the copy is read as the gate
 readers read a shipped one. ``verify`` checks both rules, re-derives every
 ``deletedCopy`` from that parent commit, and runs E9 and E10 against it, so it reads
 this checkout's git history: run it after committing the deletion, in a clone that is
-not shallow.
+not shallow. A row with a ``deletedCopy`` has no copy to fall back on, so ``verify``
+also refuses one whose pinned ``minKiroCrewVersion`` is newer than this checkout's
+``kiro_crew.__version__``, compared as E3 compares it (``check_min_version``): a
+release cut from this tree would refuse the pin ``host_too_old`` and lose the app.
 
 ``minAppSdkLevel`` is ``--min-sdk-level`` (default 1); the tool never raises it on
 its own. The tree is scanned for the App Kit seams above level 1 it uses
@@ -57,6 +60,7 @@ from typing import Any
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "src"))
 
+import kiro_crew  # noqa: E402
 from kiro_crew.apps import agent_mcp_policy_entry, audit_sdk, backend_sdk  # noqa: E402
 from kiro_crew.apps import builtin_adoption_fetch as fetch  # noqa: E402
 from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL  # noqa: E402
@@ -79,12 +83,14 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     parse_adoption_pins,
 )
 from kiro_crew.apps.core_route_grants import entry_grants_route  # noqa: E402
+from kiro_crew.apps.version import check_min_version  # noqa: E402
 from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
-#: (app-kit-platform.md §32a, §32b, §36, §40, §48, §49, §50, §51, §53, §54). An app reads them
-#: as ``ctx.<seam>`` or feature-detects them with ``getattr(<context>, "<seam>", None)``.
+#: (app-kit-platform.md §32a, §32b, §36, §40, §44, §48, §49, §50, §51, §53, §54, §55). An
+#: app reads them as ``ctx.<seam>`` or feature-detects them with
+#: ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
     "untrusted": 2,
@@ -110,6 +116,9 @@ _CONTEXT_SEAMS = {
     "aws_cli": 33,
     "workflows": 35,
     "members": 36,
+    "aws_profiles": 39,
+    "artifact_library": 39,
+    "chat_launch": 40,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -262,7 +271,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``permissions.sandboxedChildren`` at level 29, ``permissions.githubCli`` at level
     32, ``permissions.awsCli`` at level 33, a ``permissions.api`` entry that admits a
     host route a later level serves, at that level, ``permissions.workflows`` at
-    level 35 and ``permissions.members`` at level 36), the context seams any non-test
+    level 35, ``permissions.members`` at level 36 and ``permissions.hostData`` at level
+    39), the context seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
     once one of them names the package,
     each backend SDK name or keyword published above level 7 that any of them
@@ -346,6 +356,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.workflows"] = 35
     if permissions.get("members") is True:
         uses["app.json permissions.members"] = 36
+    if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
+        uses["app.json permissions.hostData"] = 39
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)
@@ -384,6 +396,21 @@ def _sdk_level_refusal(name: str, level: int, uses: dict[str, int]) -> str | Non
     return (
         f"{name}: minAppSdkLevel {level} is below App Kit seam level {needed}, which the "
         f"pinned tree uses ({evidence}); compute it with --min-sdk-level {needed} or higher"
+    )
+
+
+def _host_version_refusal(name: str, min_version: str) -> str | None:
+    """Why a release cut from this tree would refuse *name*'s pinned tree (E3).
+
+    The gateway's own comparison against this tree's ``kiro_crew.__version__``, so a
+    prerelease or build suffix counts as its release: ``0.15.0-rc.2`` adopts a
+    ``0.15.0`` minimum and refuses ``0.16.0``.
+    """
+    if check_min_version(min_version) is None:
+        return None
+    return (
+        f"{name}: minKiroCrewVersion {min_version} is newer than this tree's version "
+        f"{kiro_crew.__version__}; this release would refuse to adopt it (host_too_old)"
     )
 
 
@@ -522,6 +549,10 @@ def _download(url: str, dest: Path) -> str:
     return digest.hexdigest()
 
 
+#: Where :func:`_measure` extracts the pinned archive under its work directory.
+_PINNED_TREE_DIR = "extracted"
+
+
 def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     """Fetch *pin* both ways under *work* and return the row it should be."""
     from kiro_crew.apps.manifest import AppManifest
@@ -532,7 +563,7 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     archive_sha = _download(pin.archive_url, archive)
     pin = AdoptionPin(**{**pin.__dict__, "archive_sha256": archive_sha})
     git_tree = fetch.adoption_tree_digest(checkout)
-    extracted = work / "extracted"
+    extracted = work / _PINNED_TREE_DIR
     extracted.mkdir()
     fetch._extract_archive(archive, extracted, root=pin.archive_root)
     archive_tree = fetch.adoption_tree_digest(extracted)
@@ -659,6 +690,8 @@ def _freeze(name: str) -> int:
 
 
 def _verify() -> int:
+    from kiro_crew.apps.manifest import AppManifest
+
     document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
     pins = parse_adoption_pins(document)
     if len(pins) != len(document.get("pins", [])):
@@ -669,6 +702,14 @@ def _verify() -> int:
     for name, pin in sorted(pins.items()):
         with tempfile.TemporaryDirectory() as tmp:
             row = _measure(pin, Path(tmp))
+            pinned = AppManifest.from_json_file(Path(tmp) / _PINNED_TREE_DIR / "app.json")
+        # Only a row whose copy is gone: a shipped copy still serves a release that
+        # refuses the pin.
+        too_new = (
+            _host_version_refusal(name, pinned.minKiroCrewVersion or "")
+            if pin.deleted_copy
+            else None
+        )
         expected = {
             "version": pin.version,
             "treeSha256": pin.tree_sha256,
@@ -684,6 +725,9 @@ def _verify() -> int:
             actual[DELETED_COPY_KEY] = _frozen_deleted_copy(name)
         if actual != expected:
             print(f"{name}: shipped {expected} but measured {actual}", file=sys.stderr)
+        if too_new:
+            print(too_new, file=sys.stderr)
+        if actual != expected or too_new:
             failed += 1
         else:
             print(f"{name}: ok")

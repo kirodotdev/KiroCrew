@@ -11,11 +11,6 @@
       "prose": 5,
       "template": 2
     },
-    "apps/auto-research/ResearchLabPage.tsx": {
-      "total": 4,
-      "array": 3,
-      "template": 1
-    },
     "apps/dev-fleet/DevFleetPage.tsx": {
       "total": 20,
       "prose": 12,

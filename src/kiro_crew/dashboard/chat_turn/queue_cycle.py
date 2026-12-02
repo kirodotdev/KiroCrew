@@ -106,6 +106,15 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
         if not slot._pending_synthesis or crew_pause.holds_slot(slot):
             await _finish_queue_cycle(state, slot)
             return
+        from kiro_crew.dashboard import stop_report_hold
+
+        if stop_report_hold.holds(slot):
+            # A person's Stop keeps it armed for the tab's next turn; what else is
+            # queued still runs.
+            if slot._queue and await _start_next_queued_turn(state, slot):
+                return
+            await _finish_queue_cycle(state, slot)
+            return
         if slot._queue:
             state.push_slots_update()
             # The caller reached here only on a `clear` verdict
@@ -113,8 +122,8 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
             # batch: no second read.
             if await _start_next_queued_turn(state, slot, end_batch=True):
                 return
-            # That drain awaited: a Pause all published meanwhile holds this too.
-            if crew_pause.holds_slot(slot):
+            # That drain awaited: a Pause all or a Stop published meanwhile holds this too.
+            if crew_pause.holds_slot(slot) or stop_report_hold.holds(slot):
                 await _finish_queue_cycle(state, slot)
                 return
         # The fire gate's verdict was taken by the caller (`_finish_queue_cycle`
@@ -228,10 +237,13 @@ def _arm_synthesis_recheck(state: DashboardState, slot: _ChatSlot) -> None:
 
     async def _recheck() -> None:
         slot._synthesis_recheck = None
+        from kiro_crew.dashboard import stop_report_hold
 
         def _still_wanted() -> bool:
             return bool(
                 slot._pending_synthesis
+                # A person's Stop since the timer was armed holds it too.
+                and not stop_report_hold.holds(slot)
                 and not slot._synthesis_inflight
                 and not slot.turn_running
                 and not slot._closing
@@ -342,11 +354,15 @@ async def _finish_queue_cycle(
     a cycle of local commands and cancelled replays has no reply to title and
     no remote work to re-read."""
 
+    from kiro_crew.dashboard import stop_report_hold
+
     will_synthesize = False
     verdict = SYNTHESIS_HELD
     if (
         allow_automatic_successor
         and slot._pending_synthesis
+        # After a person's Stop it stays armed for the tab's next turn.
+        and not stop_report_hold.holds(slot)
         and not slot._synthesis_inflight
         # A slot gone from the registry is being torn down, so it has no next
         # user turn to owe a held note to -- withholding there would lose it.

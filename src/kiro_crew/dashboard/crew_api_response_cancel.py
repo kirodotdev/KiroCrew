@@ -35,11 +35,13 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import logging
 from typing import Any, Final
 
 from aiohttp import web
 
 from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approvals import stop_turn_refusing_its_approvals
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -47,6 +49,8 @@ from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _find, _missing, _unreadable, _Unreadable
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore
 from kiro_crew.dashboard.turn_dispatch import native_cancel_ack_timeout_secs
+
+logger = logging.getLogger(__name__)
 
 CANCEL_PATH: Final = "/v1/responses/{response_id}/cancel"
 
@@ -85,6 +89,45 @@ async def _cancel(request: web.Request) -> web.Response:
     if built is None:
         return _missing(request)
     return web.json_response(built)
+
+
+async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
+    """Stop every running turn whose session belongs to local grant *grant_id*.
+
+    Each is stopped as :func:`_cancel` stops one, so a tool approval it waits on is
+    refused in the step that starts the stop and cannot be allowed afterwards. A
+    stop that raises is logged and the next turn is stopped all the same. The wait
+    for all of them to be kept is one cancel-acknowledgement budget. Returns how
+    many were running.
+
+    shortcut: only the owner's revoke route calls this. A grant the app gives up
+    (``POST /oauth/revoke``) or one revoked for a replayed code or refresh token
+    keeps its running turns; stop them from those paths when a route starts a turn
+    for a grant.
+    """
+    store: ResponseStore | None = request.app.get(STORE_KEY)
+    if store is None:
+        return 0
+    state = request.app["state"]
+    running = [entry for entry in list(store.live.values()) if grant_of(entry["slot"]) == grant_id]
+    for entry in running:
+        slot = entry["slot"]
+        stream = entry["stream"]
+        try:
+            await stop_turn_refusing_its_approvals(
+                state,
+                request,
+                slot.key,
+                functools.partial(stop_slot_turn, state, slot, source="crew_api", escalate=False),
+                refused=stream.ended_by_cancel if stream is not None else None,
+            )
+        except Exception:  # noqa: BLE001 - one turn's failed stop must not skip the others
+            logger.warning("could not stop a turn of a revoked local grant", exc_info=True)
+    if running:
+        await asyncio.wait(
+            {entry["ended"] for entry in running}, timeout=native_cancel_ack_timeout_secs()
+        )
+    return len(running)
 
 
 #: POST /v1/responses/{response_id}/cancel. Served by the owner gate, then by the

@@ -332,15 +332,46 @@
     {
       "name": "auto-research",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-research",
-      "commit": "a4688e7331d3a280d56e90eedfbd437601f9de52",
-      "version": "0.1.2",
-      "treeSha256": "0743a9946ee27b4a06292ee56512233f6b9750553cf62ba32f006a2c6f6eaf4a",
-      "archiveSha256": "67ca258c341add3653fc854caf353fcd07131ddb8c94c01343c89c55db47e2c7",
-      "minAppSdkLevel": 2,
+      "commit": "294c180516082b746dabd79f77007f854f103786",
+      "version": "0.1.3",
+      "treeSha256": "0e9c6aedcc89ffddfaed2325e7887d15a45bd8daecc25682d64a6df58898a667",
+      "archiveSha256": "5e0571cf64b8f5c7f8cba6fc0d5a31c9a7087557b17c5b26f584164dd4ec6601",
+      "minAppSdkLevel": 37,
       "legacyNav": {
         "route": "/auto-research",
         "icon": "FlaskConical"
-      }
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/auto-research",
+            "=/api/knowledge/ingest",
+            "=/api/artifacts"
+          ],
+          "agentTurns": true,
+          "chatSlots": true,
+          "workerAutoApprove": true,
+          "workflows": [
+            "research"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/api/apps/auto-research",
+            "=/api/knowledge/ingest",
+            "=/api/artifacts"
+          ],
+          "workerAutoApprove": [
+            "ownSlots"
+          ],
+          "workflows": [
+            "research"
+          ]
+        }
+      },
+      "legacySlotKeyPrefixes": [
+        "research-"
+      ]
     },
     {
       "name": "aws-control",
@@ -530,14 +561,37 @@
     {
       "name": "crew-companion",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-crew-companion",
-      "commit": "2eb2e98469149ea740d7f82b6df701dbf872c9a3",
-      "version": "1.0.1",
-      "treeSha256": "adc679f0cbaabed51d978a660303cb050076eb4ebb277f50600e644d854c5808",
-      "archiveSha256": "abfbd1a0b2729b10d51edb7ef23d88b194b63cf93638fb4d1fcf735845626f44",
-      "minAppSdkLevel": 7,
+      "commit": "e84d68868399647b39fa837e935debe18041c9b4",
+      "version": "1.0.2",
+      "treeSha256": "841f09c95ba2aaa7abdcd14186a437b0e85344e09f888ae93e09dc03f8650232",
+      "archiveSha256": "31ca11767494f3906c482dd4053e3113928c5984022086932b6f11bec9f2e691",
+      "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/crew-companion",
         "icon": "Ghost"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/crew-companion",
+            "/api/apps/crew-companion/*"
+          ],
+          "storage": true,
+          "cron": false,
+          "network": true,
+          "events": [
+            "crew-companion:fire"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/api/apps/crew-companion",
+            "/api/apps/crew-companion/*"
+          ],
+          "events": [
+            "crew-companion:fire"
+          ]
+        }
       }
     },
     {

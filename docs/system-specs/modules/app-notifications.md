@@ -299,6 +299,9 @@ template (`crew_mode_agent_unusable`), in `dashboard/crew_mode_migration.py::NOT
 and a heartbeat result on `heartbeat` (`heartbeat_result`,
 `slack/gateway_runtime/result_egress.py::_deliver_result`), whose title is the copy
 and whose body, the task and its result, stays as written;
+and the note that a damaged knowledge library was moved aside and an empty one
+started (`knowledge_reset`, `dashboard/state_parts/dashboard_state.py::knowledge_store`,
+with the `file` param, the name the damaged file was kept as);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -308,6 +311,7 @@ producer, its English against the catalog and the meta refusal;
 `test_folder_agent_member_key.py` pins the folder Default agent notes (`folder_agent_label`, `folder_agent_key`) and their English;
 `test_slot_retention.py` pins both History ids, their params and their English;
 `test_crew_mode_migration_edges.py` pins both conductor mode ids, their params and their English;
+`test_notification_dashboard_copy.py` also pins the knowledge reset id, its param and its English;
 `test_heartbeat_deliver_default.py` pins the heartbeat id and its English title;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
@@ -355,8 +359,12 @@ buffer filling up. It is sound-only for the same reason as `'turn'`: the hook
 already shows the error, and the sound is for someone dictating without watching
 the screen. A stop the user makes, a cancel and an unmount stay silent.
 `APPROVAL_KIND` (`'approval'`) is synthesized at
-three sites:
+four sites:
 
+- a `chat_done` that stops for the user, in place of `TURN_DONE_KIND`: a
+  `needs_input` end with no live question card in this window, or a turn that
+  ended in a terminal error row
+  ([turn-complete-chime](turn-complete-chime.md));
 - an `approval` frame (a coordinator-registry approval: a Slack, cron, or
   sub-agent spawn gate). The same frame *separately* adds an approval
   notification to the feed — so a coordinator approval both chimes and shows a
@@ -395,7 +403,7 @@ three sites:
   snapshot and the transcript rehydration, not through this frame, and stays
   silent.
 
-Every synthesized chime (`TURN_DONE_KIND` and all three `APPROVAL_KIND`
+Every synthesized chime (`TURN_DONE_KIND` and all four `APPROVAL_KIND`
 sites) is suppressed during reconnect catch-up replay, and
 `shouldChimeOnTurnDone` also suppresses slot-less turn completions. A real feed
 `notification` frame fires `MC_NOTIFICATION_EVENT` with its own `kind`, except

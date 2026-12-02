@@ -665,7 +665,16 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    is `app:<grant id>`, `request["app"]` is `local-grant:<grant id>` and
    `request["is_dashboard_user"]` is `False`. Both values are built from the grant id
    the gateway made. An installed app's name holds no `:`, so neither can be one, and
-   any non-empty `request["app"]` fails every owner gate. The `client_id` is the calling
+   any non-empty `request["app"]` fails every owner gate. A session whose owner is that
+   `local-grant:<grant id>` claim is the grant's (`crew_api_app_turn.grant_of`); no route
+   creates one yet. Its turn is run as a Dashboard card's turn is (`_card_origin`, see
+   `common/injected-messages.md`), so a tool call takes no auto-approval from session
+   trust, trust-reads, a trusted pattern or YOLO and reaches the approval prompt. The
+   session is not seeded with a Bot's Profile Permissions (`crewmate_approval.seed_for_turn`),
+   stores an empty session approval policy, and waits for an approval for the attended
+   window (`approval_timeout_for`), since its owner answers from another client. Like an
+   installed app's session, it is refused a turn that would run as a Bot
+   (`chat_turn.app_agent_binding`). The `client_id` is the calling
    program's own choice: it is written to the audit row only, as printable ASCII of at
    most 64 characters, and never becomes part of an identity. Each refusal writes one
    `crew_api.app_credential` row (`denied`, with `not-direct-local` or the audit

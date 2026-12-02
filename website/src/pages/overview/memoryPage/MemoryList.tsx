@@ -6,7 +6,7 @@
  * The server does every filter, sort, search and count and sends one page at a
  * time; the next page loads as the end of the list scrolls near.
  */
-import { cloneElement, forwardRef, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MutableRefObject, type ReactElement, type ReactNode, type Ref } from 'react'
+import { cloneElement, forwardRef, isValidElement, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MutableRefObject, type ReactElement, type ReactNode, type Ref } from 'react'
 import { Virtuoso, type Components, type ContextProp, type ItemProps, type ListProps, type VirtuosoHandle } from 'react-virtuoso'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -97,6 +97,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   }, [])
   // The sheet holds its own open state, so opening it renders only the sheet.
   const openSheet = useRef<() => void>(() => {})
+  const [cover] = useState<ListCover>(() => ({ covered: false, release: () => {} }))
   const [railOpen, setRailOpenState] = useState(() => safeGetItem(FILTERS_COLLAPSED_KEY) !== '1')
   const setRailOpen = (open: boolean) => { setRailOpenState(open); savePrefExplicitly(FILTERS_COLLAPSED_KEY, open ? '0' : '1') }
   const [railWidth, setRailWidth] = useState(() => { const saved = Number(safeGetItem(FILTERS_WIDTH_KEY)); return saved ? clampRail(saved) : RAIL_DEFAULT })
@@ -198,17 +199,16 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   // list says so itself (its first frame is shorter than its rows); otherwise a
   // marker under the last row is watched.
   const [windowed, setWindowed] = useState(false)
-  const end = useRef<HTMLDivElement>(null)
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = records
-  useEffect(() => {
-    const node = end.current
-    if (!node || windowed || !hasNextPage || isFetchingNextPage || typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void fetchNextPage() }, { rootMargin: LOAD_AHEAD })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [windowed, hasNextPage, isFetchingNextPage, fetchNextPage, rows.length])
   const detail = rows.find(row => recordIdentity(row) === detailKey) ?? null
   const [jumpFocus, setJumpFocus] = useState<string | null>(null)
+  // A new answer lays out its rows at transition priority, in slices between
+  // frames, so one landing mid-drag does not hold the slider's frame. The first
+  // render takes the answer as it is, so a cached list still shows in the first frame.
+  // The row to scroll to is deferred with the rows, so a jump never finds its
+  // record at its place in the list it replaces.
+  const landingKey = landing ? focusKey : undefined
+  const listed = useDeferredValue(useMemo(() => ({ rows, total, searching, narrowing, jumpFocus, landingKey }), [rows, total, searching, narrowing, jumpFocus, landingKey]))
   // A selection from the graph replaces the search, kind and filters: it names exact
   // records, which any of those would hide. Filters picked afterwards narrow it.
   useEffect(() => {
@@ -329,7 +329,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   const railHide = useMemo(() => <IconButton aria-label={t('memoryPage.hide_filters')} title={t('memoryPage.hide_filters')} aria-expanded className="pi-morph -mr-2.5 flex h-9 w-9 shrink-0 items-center justify-center text-muted" onClick={() => ui.current.setRailOpen(false)}><PanelLeftLight size={16} aria-hidden="true" /></IconButton>, [t])
   const toolbar = <div className="space-y-3">
     {selecting ? <div className="flex min-h-[52px] flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-card px-3 py-2" role="toolbar" aria-label={t('memoryPage.selection_toolbar')}>
-      {rows.length > 0 && <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]"><input type="checkbox" className="h-4 w-4 accent-accent" aria-label={t('memoryEditing.select_page')} checked={rows.every(isSelected)} disabled={!!all && all.exclude.size >= MANUAL_LIMIT && rows.every(isSelected)} onChange={() => picked.choosePage(rows)} />{t('memoryEditing.select_page')}</label>}
+      {listed.rows.length > 0 && <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]"><input type="checkbox" className="h-4 w-4 accent-accent" aria-label={t('memoryEditing.select_page')} checked={listed.rows.every(isSelected)} disabled={!!all && all.exclude.size >= MANUAL_LIMIT && listed.rows.every(isSelected)} onChange={() => picked.choosePage(listed.rows)} />{t('memoryEditing.select_page')}</label>}
       <span className="text-[13px] font-medium tabular-nums text-text" role="status">{t('memoryEditing.selected', { count: fmtNumber(selectedCount) })}</span>
       {!all && !meaning && selectedCount > 0 && total > rows.length && <Btn className="min-h-11 border-transparent text-accent" disabled={searching || !!records.error || total > SELECT_ALL_LIMIT} onClick={() => picked.selectAll(query, total)}>{t('memoryEditing.select_all', { count: fmtNumber(total) })}</Btn>}
       {!all && <span className="text-[12px] text-muted">{t('memoryPage.select_limit_hint', { limit: fmtNumber(MANUAL_LIMIT) })}</span>}
@@ -362,21 +362,21 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
       actions={queryReadFailed(counts) ? <button type="button" aria-disabled={counts.isFetching || undefined} onClick={() => { if (!counts.isFetching) void counts.refetch() }}>{t('memoryV2.retry_read')}</button> : undefined} />}
     {meaningUnavailable && <Btn className="min-h-11 w-fit" onClick={() => setMode('words')}>{t('memoryPage.search_words_instead')}</Btn>}
     {queryReadFailed(records) && <div className="flex flex-wrap gap-2"><Btn className="min-h-11 aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={records.isFetching || undefined} onClick={() => { if (!records.isFetching) void records.refetch() }}>{t('memoryV2.retry_read')}</Btn>{onRecovery && <Btn className="min-h-11" onClick={onRecovery}>{t('memoryPage.open_recovery')}</Btn>}</div>}
-    {!searching && !records.error && !rows.length && !weaker && <Card className="mb-0 py-6">
+    {!listed.searching && !records.error && !listed.rows.length && !weaker && <Card className="mb-0 py-6">
       <EmptyState icon={<Search className="lucide-inline" />} title={narrowed ? t('memoryV2.no_matches') : t(privateMemory ? 'memoryV2.empty_title' : 'memoryV2.store_empty_title')} subtitle={narrowed ? t('memoryV2.no_matches_hint') : t(privateMemory ? 'memoryV2.empty_body' : 'memoryV2.store_empty_body')} />
       <div className="mt-3 flex flex-wrap justify-center gap-2">{narrowed ? <>{view.q && <Btn className="min-h-11" onClick={clearSearch}>{t('memoryV2.clear_search')}</Btn>}{(activeFilterCount(view.filters) > 0 || !!view.range) && <Btn className="min-h-11" onClick={clearFilters}>{t('memoryPage.clear_all')}</Btn>}</> : emptyActions}</div>
     </Card>}
-    {!records.error && <RecordList rows={rows} loading={searching} busy={narrowing} onWindowed={setWindowed}
+    {!records.error && <RecordList rows={listed.rows} loading={listed.searching} busy={listed.narrowing} onWindowed={setWindowed}
       onEnd={hasNextPage && !isFetchingNextPage ? () => void fetchNextPage() : undefined} sort={sort} meaning={meaning} kind={view.kind} selecting={selecting} isSelected={isSelected} lockedRow={picked.lockedRow}
-      chip={rowChip} detailKey={detailKey} onOpen={setDetailKey} actions={rowActions} jumpFocus={jumpFocus} landingKey={landing ? focusKey : undefined} focusScrolled={focusScrolled}
+      chip={rowChip} detailKey={detailKey} onOpen={setDetailKey} actions={rowActions} jumpFocus={listed.jumpFocus} landingKey={listed.landingKey} focusScrolled={focusScrolled}
       footer={weaker > 0 && !hasNextPage ? <li className="flex min-h-[52px] items-center gap-2 bg-bg-hover px-4 text-[13px] text-muted sm:min-h-11">
         <span>{t('memoryPage.weaker_hidden', { count: fmtNumber(weaker) })}</span>
         <Btn className="ml-auto min-h-11 border-transparent text-accent sm:min-h-8" onClick={() => setWeak(true)}>{t('memoryPage.show_weaker')}</Btn>
       </li> : undefined} />}
     {/* Watched for the next page; it sits under the last row. */}
-    {hasNextPage && !searching && !windowed && <div ref={end} aria-hidden="true" className="h-px" />}
+    {hasNextPage && !searching && !windowed && !isFetchingNextPage && <NextPageMarker onReach={fetchNextPage} />}
     {isFetchingNextPage && <LoadingRows count={2} />}
-    {!searching && !records.error && total > PAGE_SIZE && <p className="text-[12px] tabular-nums text-muted">{t('memoryEditing.page_range', { from: fmtNumber(1), to: fmtNumber(rows.length), total: fmtNumber(total) })}</p>}
+    {!listed.searching && !records.error && listed.total > PAGE_SIZE && <p className="text-[12px] tabular-nums text-muted">{t('memoryEditing.page_range', { from: fmtNumber(1), to: fmtNumber(listed.rows.length), total: fmtNumber(listed.total) })}</p>}
   </div>
 
   const detailPanel = detail && <MemoryRecordDetail store={store} row={detail} phone={phone} fadeLine={storeDecay?.fade_line}
@@ -386,7 +386,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     onProposal={(proposal, operation) => { setDetailKey(null); edit.takeProposal(detail, proposal, operation) }} />
 
   return <div ref={rootRef} className="min-w-0" data-testid="memory-list">
-    {stacked ? <div className="space-y-4">{toolbar}{list}{detailPanel}</div> : <div className="flex gap-6">
+    {stacked ? <div className="space-y-4"><HeldUnderSheet cover={cover}><>{toolbar}{list}</></HeldUnderSheet>{detailPanel}</div> : <div className="flex gap-6">
       {/* The rail stays in view while the list scrolls, as tall as the window, and scrolls on its own. */}
       {!compact && <FilterRail open={railOpen} width={railWidth} onResize={resizeRail}>
         <FilterPanel bot={botName} capped view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range}
@@ -395,17 +395,78 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
       <div className="min-w-0 flex-1 space-y-4">{toolbar}{list}</div>
       <MemoryDetailSlide contentKey={detail ? detailKey : null}>{detailPanel}</MemoryDetailSlide>
     </div>}
-    {sheet && <FilterSheet openRef={openSheet} phone={phone} canClear={activeFilterCount(view.filters) > 0} onClear={stable.clear}><FilterPanel bot={botName} view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range} /></FilterSheet>}
+    {sheet && <FilterSheet cover={cover} openRef={openSheet} phone={phone} canClear={activeFilterCount(view.filters) > 0} onClear={stable.clear}><FilterPanel bot={botName} view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range} /></FilterSheet>}
     {edit.dialog}
   </div>
 }
 
 
+/** The marker under the last row of a list that is not windowed: it watches
+ *  itself, so it works wherever it mounts, also inside a list held under the
+ *  phone's sheet that renders it only once the sheet closes. It mounts again
+ *  after each page loads, so a marker still in view asks for the next one. */
+function NextPageMarker({ onReach }: { onReach: () => unknown }) {
+  const node = useRef<HTMLDivElement>(null)
+  const reach = useRef(onReach)
+  reach.current = onReach
+  useEffect(() => {
+    const el = node.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void reach.current() }, { rootMargin: LOAD_AHEAD })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  return <div ref={node} aria-hidden="true" className="h-px" />
+}
+
+/** Whether the phone's filters sheet covers the list. Opening the sheet tells
+ *  no one: the list reads `covered` when it renders. Closing it calls `release`,
+ *  and the list then shows the latest answer. */
+type ListCover = { covered: boolean; release: () => void }
+
+/** The toolbar and list, kept as they are while the phone's sheet covers them:
+ *  a new answer or filter leaves the page behind the sheet alone, since laying them out on each
+ *  slider step would hold the sheet's frames. The sheet closing renders the
+ *  latest list, at transition priority so the close animation keeps its frames. */
+function HeldUnderSheet({ cover, children }: { cover: ListCover; children: ReactElement }) {
+  const held = useRef(children)
+  const [, setReleased] = useState(0)
+  // Bumped once the filters have rested: the page behind the sheet catches up.
+  const [rested, setRested] = useState(0)
+  const caughtUp = useRef(0)
+  useEffect(() => {
+    cover.release = () => startTransition(() => setReleased(n => n + 1))
+    return () => { cover.release = () => {} }
+  }, [cover])
+  // A page newer than the one shown is laid out once nothing has changed for
+  // REST_MS, still under the sheet and at transition priority, so closing the
+  // sheet finds it already laid out. Each new change restarts the wait, so a
+  // drag in progress never pays for it.
+  const behind = cover.covered && held.current !== children
+  useEffect(() => {
+    if (!behind) return
+    const timer = setTimeout(() => startTransition(() => setRested(n => n + 1)), REST_MS)
+    return () => clearTimeout(timer)
+  })
+  if (!cover.covered || rested !== caughtUp.current) { held.current = children; caughtUp.current = rested }
+  // The same element as last time: React leaves everything under it as it is.
+  return held.current
+}
+// How long the filters stay unchanged before the page behind the sheet catches up.
+const REST_MS = 400
+
 /** The Filters sheet on a narrow screen. It owns its open state: opening it
  *  through `openRef` renders the sheet alone, not the page and list behind it. */
-function FilterSheet({ openRef, phone, canClear, onClear, children }: { openRef: MutableRefObject<() => void>; phone: boolean; canClear: boolean; onClear: () => void; children: ReactNode }) {
+function FilterSheet({ cover, openRef, phone, canClear, onClear, children }: { cover: ListCover; openRef: MutableRefObject<() => void>; phone: boolean; canClear: boolean; onClear: () => void; children: ReactNode }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  // A phone's sheet covers the list; a wider screen's leaves it in view, so the list follows there.
+  const covers = open && phone
+  useLayoutEffect(() => {
+    if (!covers) return
+    cover.covered = true
+    return () => { cover.covered = false; cover.release() }
+  }, [covers, cover])
   // The dialog shell paints first and its body a frame later, so the tap
   // answers within one frame.
   const [body, setBody] = useState(false)
@@ -511,7 +572,7 @@ function RecordList({ rows, loading, busy, footer, onEnd, onWindowed, sort, mean
     {loading ? <LoadingRows count={3} />
       : !items.length || scroller === undefined ? null
       : scroller ? <Virtuoso<ListItem, ListContext> ref={virtuoso} customScrollParent={scroller} data={items} context={{ listProps }}
-          increaseViewportBy={VIEWPORT_MARGIN} components={VIRTUAL_COMPONENTS} endReached={onEnd}
+          increaseViewportBy={VIEWPORT_MARGIN} defaultItemHeight={ROW_HEIGHT} components={VIRTUAL_COMPONENTS} endReached={onEnd}
           computeItemKey={(_index, item) => typeof item === 'string' ? item : recordIdentity(item)}
           itemContent={(_index, item) => renderItem(item)} />
       : <ul {...listProps}>{items.map(item => renderItem(item))}</ul>}
@@ -525,8 +586,16 @@ const GRAPH_SELECTION_KEYS = ['ref', 'box', 'box_layout', 'box_kinds', 'box_coun
 
 type ListItem = MemoryRecord | 'divider' | 'footer'
 type ListContext = { listProps: ComponentPropsWithoutRef<'ul'> }
-// Rows mounted beyond the view on each side, so Tab and a quick scroll reach rows that are already there.
-const VIEWPORT_MARGIN = { top: 600, bottom: 600 }
+// Rows mounted beyond the view on each side, so Tab and a quick scroll reach rows
+// that are already there. About two rows: every row in it is laid out again when
+// a new answer replaces the list, which a confidence drag does on each settle.
+const VIEWPORT_MARGIN = { top: 200, bottom: 200 }
+// A row's usual height: the `[contain-intrinsic-size:auto_112px]` on `RecordRow`
+// in MemoryListParts.tsx, which Tailwind needs as a literal class, so change
+// both together. The list mounts the rows
+// that fit by this before it measures them, so a new answer is laid out in one
+// pass, not one pass and a second for the rows the first guess left out.
+const ROW_HEIGHT = 112
 // The list is the page's own <ul>; each item is the row's own <li>, given the
 // attributes the windowed list measures it by.
 const VIRTUAL_COMPONENTS: Components<ListItem, ListContext> = {

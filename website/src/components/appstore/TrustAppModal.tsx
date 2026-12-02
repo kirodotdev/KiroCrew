@@ -32,6 +32,7 @@ import { Badge, Btn } from '../ui'
 import SessionApprovalModes from './SessionApprovalModes'
 import { chatLaunchLine, chatLaunchScopeLine, type ChatLaunchDeclaration } from './chatLaunch'
 import TrustAppDesktopBox from './TrustAppDesktopBox'
+import TrustAppHostDataBox from './TrustAppHostDataBox'
 import type { DesktopRequest } from './desktopRequest'
 import { i18nT } from '../../i18n/t'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
@@ -109,6 +110,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   workflows?: string[]
   /** The app declares `permissions.members`: it creates, runs and retires Bots of its own. */
   members?: boolean
+  /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
+  hostData?: string[]
   /**
    * The manifest's `permissions.api` entries. The dialog lists the ones outside
    * the app's own namespace (`hostApiPaths`): the Kiro Crew endpoints it calls.
@@ -913,6 +916,7 @@ export default function TrustAppModal({
               </div>
             </div>
           )}
+          <TrustAppHostDataBox declared={app.hostData} />
           {app.hiddenSessions && (
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-hidden-sessions">
               <div className="flex items-center gap-2 font-semibold text-text">

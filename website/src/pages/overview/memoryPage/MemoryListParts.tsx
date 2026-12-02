@@ -239,6 +239,14 @@ export const FilterPanel = memo(function FilterPanel({ view, facets, decay, trai
   // from the next one, so opening it never lays out the values in its first frame.
   const [budget, setBudget] = useState(capped ? Infinity : 0)
   const nextBatch = useFrameBudget()
+  // The two sliders hold most of the sheet's first elements (a tick per step), so
+  // they mount in the frame after the sheet opens, and the value rows after them.
+  const [slidersIn, setSlidersIn] = useState(capped)
+  useEffect(() => {
+    if (slidersIn) return
+    const frame = requestAnimationFrame(() => setSlidersIn(true))
+    return () => cancelAnimationFrame(frame)
+  }, [slidersIn])
   // New counts render at transition priority, between frames: most values'
   // counts change on every filter change, and the ticks must not wait for them.
   const counted = useDeferredValue(facets)
@@ -274,10 +282,10 @@ export const FilterPanel = memo(function FilterPanel({ view, facets, decay, trai
     return () => cancelAnimationFrame(frame)
   }, [tipsReady, allMounted])
   useEffect(() => {
-    if (budget >= rowCount) return
+    if (!slidersIn || budget >= rowCount) return
     const frame = requestAnimationFrame(time => { const add = nextBatch(time); setBudget(old => old + add) })
     return () => cancelAnimationFrame(frame)
-  }, [budget, rowCount, nextBatch])
+  }, [slidersIn, budget, rowCount, nextBatch])
   const mounted = useMemo(() => {
     let left = budget
     return shown.map(item => { const values = item.values.slice(0, Math.max(0, left)); left -= values.length; return { ...item, values } }).filter(item => item.values.length)
@@ -293,10 +301,10 @@ export const FilterPanel = memo(function FilterPanel({ view, facets, decay, trai
     </div>
     {view.kind !== 'episode' && !needle && <section aria-label={t('memoryPage.facet_confidence')}>
       <PanelSectionHeader label={view.kind === 'all' ? t('memoryPage.for_facts_lessons', { group: t('memoryPage.facet_confidence') }) : t('memoryPage.facet_confidence')} />
-      <div className="space-y-3 pt-1">
+      {slidersIn && <div className="space-y-3 pt-1">
         <SettledSlider label={t('memoryPage.conf_lowest')} showValue min={0} max={1} step={0.05} value={low} formatValue={fmtScore} resetKey={rangeReset} onSettle={value => onRange('conf_min', value)} />
         <SettledSlider label={t('memoryPage.conf_highest')} showValue min={0} max={1} step={0.05} value={high} formatValue={fmtScore} resetKey={rangeReset} onSettle={value => onRange('conf_max', value)} />
-      </div>
+      </div>}
     </section>}
     {needle && !shown.length && <p role="status" className="text-[13px] text-muted">{t('memoryV2.no_matches')}</p>}
     <FacetGroups mounted={mounted} kind={kind} capped={capped} bot={bot} decay={decay} handler={handler} tipsReady={tipsReady} />
@@ -400,13 +408,30 @@ export type VirtualItemAttrs = { 'data-index'?: number; 'data-item-index'?: numb
   /** Its `overflowAnchor: 'none'`, so the browser never anchors scrolling on a row the list re-measures. */
   style?: CSSProperties }
 
-/** One record in the list: text, chips, key, and its actions menu. Memoized, and
- *  each handler takes the row, so stable handlers let an unchanged row skip a render. */
-export const RecordRow = memo(function RecordRow({ row, sort, meaning = false, selecting, selected, selectDisabled, open, focus, saved = false, chip, onSelect: select, onOpen: openRow, onEdit: editRow, onForget: forgetRow, focusRef, ...item }: {
+type RecordRowProps = {
   row: MemoryRecord; sort: MemoryRecordSort; meaning?: boolean; selecting: boolean; selected: boolean; selectDisabled: boolean; open: boolean; focus?: boolean; saved?: boolean; chip?: ChipFilter
   onSelect: (row: MemoryRecord) => void; onOpen: (row: MemoryRecord) => void; onEdit: (row: MemoryRecord) => void; onForget: (row: MemoryRecord) => void
+}
+
+/** One record in the list: text, chips, key, and its actions menu. Memoized, and
+ *  each handler takes the row, so stable handlers let an unchanged row skip a render.
+ *  The windowed list's place attributes change for every row below one that
+ *  comes or goes; they sit on the `<li>` alone, so the row's content skips that render. */
+export const RecordRow = memo(function RecordRow({ focusRef, row, sort, meaning, selecting, selected, selectDisabled, open, focus, saved, chip, onSelect, onOpen, onEdit, onForget, ...item }: RecordRowProps & {
   focusRef?: React.Ref<HTMLLIElement>
 } & VirtualItemAttrs) {
+  useLanguageGeneration()
+  const phone = useIsMobile()
+  // The first and last rows take the list's inner corner radius (16 px less its
+  // 1 px border), so the saved and open tints follow the rounded corners. An
+  // off-screen row is neither laid out nor painted (`content-visibility`), so a
+  // list scrolled thousands of rows deep stays as quick as its first page.
+  return <li ref={focusRef} {...item} data-memory-focus={focus || undefined} className={`grid gap-x-4 border-b [contain:layout_style] [contain-intrinsic-size:auto_112px] [content-visibility:auto] border-border px-4 py-3.5 first:rounded-t-[15px] last:rounded-b-[15px] last:border-b-0 ${focus ? ROW_SAVED : open || selected ? ROW_PICKED : ''}`} style={{ ...item.style, gridTemplateColumns: `${selecting ? '20px ' : ''}minmax(0,1fr)${phone ? '' : ' auto'}` }}>
+    <RecordRowContent row={row} sort={sort} meaning={meaning} selecting={selecting} selected={selected} selectDisabled={selectDisabled} open={open} focus={focus} saved={saved} chip={chip} onSelect={onSelect} onOpen={onOpen} onEdit={onEdit} onForget={onForget} />
+  </li>
+})
+
+const RecordRowContent = memo(function RecordRowContent({ row, sort, meaning = false, selecting, selected, selectDisabled, open, focus, saved = false, chip, onSelect: select, onOpen: openRow, onEdit: editRow, onForget: forgetRow }: RecordRowProps) {
   useLanguageGeneration()
   const { t } = useTranslation()
   const onSelect = () => select(row)
@@ -427,11 +452,7 @@ export const RecordRow = memo(function RecordRow({ row, sort, meaning = false, s
       <DropdownMenuItem disabled={!row.revision} onSelect={onForget}>{t('memoryV2.forget')}</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>
-  // The first and last rows take the list's inner corner radius (16 px less its
-  // 1 px border), so the saved and open tints follow the rounded corners. An
-  // off-screen row is neither laid out nor painted (`content-visibility`), so a
-  // list scrolled thousands of rows deep stays as quick as its first page.
-  return <li ref={focusRef} {...item} data-memory-focus={focus || undefined} className={`grid gap-x-4 border-b [contain:layout_style] [contain-intrinsic-size:auto_112px] [content-visibility:auto] border-border px-4 py-3.5 first:rounded-t-[15px] last:rounded-b-[15px] last:border-b-0 ${focus ? ROW_SAVED : open || selected ? ROW_PICKED : ''}`} style={{ ...item.style, gridTemplateColumns: `${selecting ? '20px ' : ''}minmax(0,1fr)${phone ? '' : ' auto'}` }}>
+  return <>
     {selecting && <span className="pt-1"><input type="checkbox" className="h-4 w-4 accent-accent" aria-label={t('memoryEditing.select_record', { text: body })} checked={selected} disabled={selectDisabled} onChange={onSelect} /></span>}
     <div className="min-w-0 space-y-1.5">
         {focus && saved && <p data-testid="memory-just-saved" className="flex items-center gap-1 text-[12px] font-medium text-ok-text"><Check className="lucide-inline" aria-hidden="true" />{t('memoryPage.just_saved')}</p>}
@@ -445,7 +466,7 @@ export const RecordRow = memo(function RecordRow({ row, sort, meaning = false, s
       {pending > 0 && <Btn className="mt-1 min-h-11" onClick={onOpen}><History className="lucide-inline" />{t('memoryEditing.review_proposals', { count: fmtNumber(pending) })}</Btn>}
     </div>
     {!phone && menu}
-  </li>
+  </>
 })
 
 

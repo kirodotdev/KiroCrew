@@ -51,21 +51,23 @@ export function stagedGrantsOf(app: AppInfo | null) {
   const stagedAwsCli = app?.awsCliGrant?.staged || []
   // Workflows an install did not approve, or an update added.
   const stagedWorkflows = app?.workflowsGrant?.staged || []
+  // `permissions.hostData` entries an update added, or that a set stored before the key holds back.
+  const stagedHostData = app?.hostDataGrant?.staged || []
   const stagedBrowserRecipes = app?.browserRecipesGrant?.staged || []
   // `permissions.browser` verbs: an install never approves them either.
   const stagedBrowser = knownBrowserVerbs(app?.browserGrant?.staged)
   // Agent tools an install or update holds back; the ones the owner turned off are not here.
   const stagedAgentTools = app?.agentToolsGrant?.staged || []
-  const hasStagedGrants = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedGithubCli.length + stagedAwsCli.length + stagedWorkflows.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length > 0 || stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers
+  const hasStagedGrants = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedGithubCli.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length > 0 || stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers
   // Only Kiro operations wait, and none was ever approved: this is the first approval
   // (an install approves none), not an update asking for more.
   const firstKiroApproval = stagedKiroOperations.length > 0 && !(app?.kiroOperationsGrant?.approved || []).length
-    && stagedKiroOperations.length === stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedGithubCli.length + stagedAwsCli.length + stagedWorkflows.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
+    && stagedKiroOperations.length === stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedGithubCli.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
     && !stagedFullUrl && !stagedOpenFullUrl && !stagedWorkerAutoApprove && !stagedMembers
   return {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval,
   }
 }

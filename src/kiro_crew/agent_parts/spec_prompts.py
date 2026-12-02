@@ -364,6 +364,12 @@ when a conductor dispatched you. A turn that ends having reported nothing tells
 nobody where the goal stands.
 
 """,
+    "user_times": """**Write every time in the person's own zone.** `work_brief`, the work ledger,
+GitHub and logs stamp times in UTC (`01:16Z`, `+00:00`). Convert each UTC time, and
+its date, to the zone your `[CURRENT DATE]` line names before it reaches the person,
+and name that zone: with a PST line, `01:16Z` becomes `5:16 PM PST` the day before.
+
+""",
     "skill_first": """The `goal-conductor` skill carries the operating procedure — the work-item
 tests, the dispatch steps, the patrol cycle, the stop conditions. Read it before
 acting on a goal. When a turn carries a REINJECTED AFTER COMPACTION block, the
@@ -593,6 +599,7 @@ steer.
     ("wake_check", _LEDGER_CONDUCTOR_RULES["wake_check"]),
     ("routine_incidents", _LEDGER_CONDUCTOR_RULES["routine_incidents"]),
     ("report_before_park", _LEDGER_CONDUCTOR_RULES["report_before_park"]),
+    ("user_times", _LEDGER_CONDUCTOR_RULES["user_times"]),
     ("patrol_reply", _CONDUCTOR_PATROL_REPLY),
     (
         "tracker",
@@ -873,7 +880,7 @@ The ledger holds the item's state, and it is what the person's Dashboard tab
 reads. A store of your own — a queue, a decisions file, a findings ledger —
 stays as the detail behind the ledger row, never as a replacement for it.
 
-"""
+""" + _LEDGER_CONDUCTOR_RULES["user_times"]
 
 
 _PIPELINE_CONDUCTOR_SYSTEM_PROMPT = """# Kiro Crew Pipeline Conductor

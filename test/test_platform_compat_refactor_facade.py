@@ -212,6 +212,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _win_check_within _win_final_path _win_unlink_within _WIN_FILE_READ_ATTRIBUTES
         _RESOLVE_RETURNS_LOOPS _WINERROR_CANT_RESOLVE_FILENAME is_symlink_loop_error
         resolve_refusing_loops
+        _PROBE_ABSENT_ERRNOS _PROBE_ABSENT_WINERRORS stat_unless_absent
         """.split()),
     "kiro_crew.platform_compat_files": tuple("""
         _RENAME_NOREPLACE_FN _RENAME_NOREPLACE_FLAG _SYS_RENAMEAT2_BY_MACHINE

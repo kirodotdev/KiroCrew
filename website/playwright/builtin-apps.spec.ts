@@ -51,16 +51,6 @@ test.describe('Builtin App Route resolution', () => {
     await expect(page.getByText('No channels yet')).toBeVisible({ timeout: 10000 })
   })
 
-  // ── /auto-research — ResearchLabPage ──────────────────────────────────────
-
-  test('/auto-research renders Research Lab page', async ({ page }) => {
-    await page.goto('/auto-research', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/auto-research/)
-    await expect(page.getByRole('heading', { name: 'Research Lab' })).toBeVisible({ timeout: 10000 })
-    // Confirms the description text is present (unconditional render)
-    await expect(page.getByText('Research-only.')).toBeVisible({ timeout: 10000 })
-  })
-
   // ── /code-review-sage — CodeReviewSagePage ────────────────────────────────
 
   test('/code-review-sage renders Code Review Sage page', async ({ page }) => {

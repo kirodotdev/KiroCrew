@@ -291,12 +291,15 @@ _ECS_TARGET = (
 )
 
 
-def _manager(tmp_path, versions=("0.9.0", "0.9.1"), *, verify_secs=0.0):
+def _manager(tmp_path, versions=("0.9.0", "0.9.1"), *, verify_secs=0.0, status=(True, {})):
     """A real manager whose peers answer ``/api/version`` from *versions* in turn.
 
     The last answer repeats; ``None`` is a peer that does not answer. The
     post-restart window defaults to closed, so a version that never changes
     ends the job at once instead of after the production window.
+
+    ``/api/status`` answers *status*, an ``(ok, payload)`` pair (an exception
+    instance is raised instead); every read is counted in ``status_reads``.
     """
     from kiro_crew.instances.registry import InstancesRegistry
     from kiro_crew.instances.ssh_tunnel_manager import SshTunnelManager
@@ -309,8 +312,14 @@ def _manager(tmp_path, versions=("0.9.0", "0.9.1"), *, verify_secs=0.0):
     mgr = SshTunnelManager(reg, base_port=53790, mint_token=_no_mint)
     answers = list(versions)
     reads: list[str] = []
+    status_reads: list[str] = []
 
     async def _peer_capability(iid, path):
+        if path == "/api/status":
+            status_reads.append(iid)
+            if isinstance(status, BaseException):
+                raise status
+            return status
         assert path == "/api/version"
         reads.append(iid)
         answer = answers.pop(0) if len(answers) > 1 else answers[0]
@@ -323,6 +332,7 @@ def _manager(tmp_path, versions=("0.9.0", "0.9.1"), *, verify_secs=0.0):
     mgr._remote_update_verify_interval_secs = 0.0
     mgr._remote_update_idle_poll_secs = 0.0
     mgr.version_reads = reads
+    mgr.status_reads = status_reads
     return reg, mgr
 
 

@@ -657,13 +657,14 @@ class AgentTurnSDK:
         another app's, ``asyncio.TimeoutError`` for the budget and ``TurnRefused`` for
         admission.
         """
-        return await self._gated_turn(
+        reply, _provider = await self._gated_turn(
             self.check_key(key),
             text,
             agent=agent,
             timeout_secs=timeout_secs,
             cancel_ack_secs=cancel_ack_secs,
         )
+        return reply
 
     async def _gated_turn(
         self,
@@ -675,8 +676,8 @@ class AgentTurnSDK:
         cancel_ack_secs: float,
         open_kwargs: dict[str, Any] | None = None,
         observer: Callable[[Any], Awaitable[None]] | None = None,
-    ) -> str:
-        """One gated, admitted turn on the checked key *key*; its reply.
+    ) -> tuple[str, Any]:
+        """One gated, admitted turn on the checked key *key*; the reply and its provider.
 
         :meth:`run`'s whole path, shared with the pool (``agent_turn_pool``):
         *open_kwargs* adds the session-open options a pooled turn names (its model,
@@ -749,7 +750,7 @@ class AgentTurnSDK:
         except BaseException:
             sessions.release(key)
             raise
-        return await self._drive(
+        reply = await self._drive(
             provider,
             sessions,
             key,
@@ -760,6 +761,7 @@ class AgentTurnSDK:
             cancel_ack_secs=cancel_ack_secs,
             observer=observer,
         )
+        return reply, provider
 
     async def run_member_turn(
         self,

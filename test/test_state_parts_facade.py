@@ -688,6 +688,8 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_stop_generation": ("value", "0"),
     "_stop_state_raw": ("value", "'idle'"),
     "_subagent_deliveries_inflight": ("value", "0"),
+    "_reports_held": ("value", "False"),
+    "_held_reports": ("value", "[]"),
     "_subagent_delivery_pending": ("value", "{}"),
     "_subagents_inline_collected": ("value", "set()"),
     "_summary_in_flight": ("value", "False"),
