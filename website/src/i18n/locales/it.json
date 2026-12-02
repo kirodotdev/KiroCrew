@@ -5004,7 +5004,7 @@
         "host_data_exports_heading": "Questa app può anche far creare copie di backup dei tuoi dati",
         "host_data_exports_desc": "{{productName}} crea ogni copia da sé, rimuove prima le credenziali e mette solo la copia ripulita nella cartella dell’app.",
         "host_data_export_snapshot": "Una copia dei tuoi dati salvati (memoria, impostazioni, area di lavoro e altro). Se un file non può essere mostrato senza credenziali, non viene copiato nulla.",
-        "host_data_export_sessions": "Una copia delle tue sessioni di chat.",
+        "host_data_export_sessions": "Una copia delle tue sessioni di chat e, se l’app li chiede, dei file di sessione di kiro-cli.",
         "host_data_export_conversations": "Le conversazioni di kiro-cli, aggiunte alla copia delle sessioni. Il tuo accesso resta escluso.",
         "hidden_sessions_heading": "Le sue chat non compaiono nel tuo elenco delle sessioni",
         "hidden_sessions_desc": "Le chat che crea come proprie chat private non compaiono nella barra laterale né in Sessioni precedenti; aprile dalla pagina dell'app. Le sue altre chat restano elencate sotto l'app. Approvazioni e domande delle chat nascoste ti arrivano comunque.",

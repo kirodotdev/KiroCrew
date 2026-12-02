@@ -4716,7 +4716,7 @@
         "host_data_exports_heading": "此应用还能让系统为你的数据制作备份副本",
         "host_data_exports_desc": "{{productName}} 会亲自制作每份副本，先移除凭据，再只把清理后的副本放进应用自己的文件夹。",
         "host_data_export_snapshot": "你已保存数据（记忆、设置、工作区等）的副本。若有文件无法证明不含凭据，则不复制任何内容。",
-        "host_data_export_sessions": "聊天会话的副本。",
+        "host_data_export_sessions": "聊天会话的副本；应用要求时，也包括 kiro-cli 的会话文件。",
         "host_data_export_conversations": "kiro-cli 自己的对话，会加入会话副本。不包含你的登录信息。",
         "hidden_sessions_heading": "它的对话不显示在你的会话列表中",
         "hidden_sessions_desc": "它作为自身私有对话创建的对话不会出现在侧边栏和“较早的会话”中，请在应用页面里打开。它的其他对话仍显示在该应用下。隐藏对话中的审批和提问仍会通知你。",

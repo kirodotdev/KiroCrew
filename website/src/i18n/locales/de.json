@@ -4860,7 +4860,7 @@
         "host_data_exports_heading": "Diese App kann außerdem Sicherungskopien deiner Daten anfertigen lassen",
         "host_data_exports_desc": "{{productName}} erstellt jede Kopie selbst, entfernt vorher Zugangsdaten und legt nur die bereinigte Kopie im eigenen Ordner der App ab.",
         "host_data_export_snapshot": "Eine Kopie deiner gespeicherten Daten (Gedächtnis, Einstellungen, Arbeitsbereich und mehr). Ist eine Datei nicht nachweislich frei von Zugangsdaten, wird nichts kopiert.",
-        "host_data_export_sessions": "Eine Kopie deiner Chat-Sitzungen.",
+        "host_data_export_sessions": "Eine Kopie deiner Chat-Sitzungen und, wenn die App sie anfordert, der Sitzungsdateien von kiro-cli.",
         "host_data_export_conversations": "Die eigenen Unterhaltungen von kiro-cli, zur Kopie der Sitzungen hinzugefügt. Deine Anmeldung bleibt außen vor.",
         "hidden_sessions_heading": "Die Chats der App erscheinen nicht in deiner Sitzungsliste",
         "hidden_sessions_desc": "Chats, die die App als eigene private Chats erstellt, erscheinen nicht in deiner Seitenleiste oder unter Ältere Sitzungen; öffne sie auf der Seite der App. Die anderen Chats der App bleiben unter ihr aufgeführt. Freigaben und Fragen aus ausgeblendeten Chats erreichen dich weiterhin.",

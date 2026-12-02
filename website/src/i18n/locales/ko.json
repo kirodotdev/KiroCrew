@@ -4662,7 +4662,7 @@
         "host_data_exports_heading": "이 앱은 데이터 백업 사본도 만들게 할 수 있습니다",
         "host_data_exports_desc": "{{productName}}이(가) 사본마다 직접 만들고, 먼저 자격 증명을 제거한 뒤, 정리된 사본만 앱 전용 폴더에 둡니다.",
         "host_data_export_snapshot": "저장된 데이터(메모리, 설정, 작업 공간 등)의 사본. 자격 증명이 없음을 보일 수 없는 파일이 있으면 아무것도 복사하지 않습니다.",
-        "host_data_export_sessions": "채팅 세션의 사본.",
+        "host_data_export_sessions": "채팅 세션의 사본. 앱이 요청하면 kiro-cli 세션 파일도 포함합니다.",
         "host_data_export_conversations": "kiro-cli 자체 대화로, 세션 사본에 추가됩니다. 로그인 정보는 포함되지 않습니다.",
         "hidden_sessions_heading": "이 앱의 채팅은 세션 목록에 표시되지 않습니다",
         "hidden_sessions_desc": "앱이 자체 비공개 채팅으로 만든 채팅은 사이드바나 이전 세션에 표시되지 않습니다. 앱 페이지에서 여세요. 다른 채팅은 계속 앱 아래에 표시됩니다. 숨겨진 채팅의 승인과 질문은 계속 전달됩니다.",
