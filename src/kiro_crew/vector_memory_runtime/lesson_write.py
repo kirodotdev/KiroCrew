@@ -677,7 +677,7 @@ def write_lesson(
     # The write has landed, so a failed eviction is logged rather than raised; the
     # next write retries it.
     try:
-        _lesson_total.hold(self, source, written=key, newest=not matched)
+        _lesson_total.hold(self, source, written=key)
     except vm.sqlite3.Error:
         logger.warning("Lesson total: eviction after %s failed", key, exc_info=True)
 

@@ -129,8 +129,8 @@ LESSON_APPLIES_INSTRUCTION = (
 #: the value's content. The JSONL store answers both cases with the bare
 #: ``refused`` outcome it shares with :class:`LessonWriteOutcome`, so a route that
 #: reported every refusal as ``volatile_session_fact`` told a user who hit the row
-#: cap to reword a rule that was never the problem. The vector store returns it as
-#: its refusal reason at the same cap.
+#: cap to reword a rule that was never the problem. The vector store's ``write_lesson``
+#: returns it as its refusal reason at the same cap.
 LESSON_REFUSED_AT_CAPACITY = "store_at_capacity"
 
 #: The most lessons one store keeps, in ``lessons.jsonl`` and in a vector store alike.

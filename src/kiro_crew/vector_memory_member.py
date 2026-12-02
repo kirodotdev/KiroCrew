@@ -846,9 +846,9 @@ def apply_consolidation(
         _embedding_repair.queue_fresh_vectors(self, kind, identities)
     if fresh["directive"]:
         # The pass's own rows are the newest, so a full store evicts its oldest rows,
-        # or one of these when every older row outranks it.
+        # or one of these (never the last) when every older row outranks it.
         try:
-            _lesson_total.hold(self, source, written=fresh["directive"][-1], newest=False)
+            _lesson_total.hold(self, source, written=fresh["directive"][-1])
         except vm.sqlite3.Error:
             # The pass has committed; the next write retries the eviction.
             logger.warning("Lesson total: eviction after %s failed", source_id, exc_info=True)

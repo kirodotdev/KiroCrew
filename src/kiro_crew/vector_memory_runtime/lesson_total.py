@@ -20,12 +20,20 @@ from kiro_crew.lesson_validation import MAX_LESSONS_TOTAL, lessons_to_evict
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 
 if TYPE_CHECKING:
+    from kiro_crew._sqlite_compat import sqlite3
     from kiro_crew.vector_memory import VectorMemoryStore
 
 logger = logging.getLogger("kiro_crew.vector_memory")
 
 #: The ``supersede_reason`` every eviction's audit event carries.
 EVICTION_REASON = "lesson_total"
+
+#: The active lesson rows; ``semantic_memory`` is a view in the crew lineage.
+_ACTIVE = "FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+
+#: Appended to a tombstone UPDATE: it applies only while the store holds more than
+#: ``?`` lessons, decided inside that statement.
+OVER_TOTAL_GUARD = f" AND (SELECT COUNT(*) {_ACTIVE}) > ?"
 
 #: How many fresh reads ``hold`` makes when concurrent writers keep moving its rows.
 _PASSES = 3
@@ -34,19 +42,20 @@ _PASSES = 3
 def _rows_oldest_first(store: VectorMemoryStore) -> list[dict]:
     # ``key`` breaks a ``created_at`` tie, so the order is total on a coarse clock.
     rows = store._fetch_all_locked(
-        "SELECT key, value_json, created_at FROM semantic_memory "
-        "WHERE is_deleted = 0 AND key LIKE 'lesson.%' ORDER BY created_at, key",
-        scan="semantic",
+        f"SELECT key, value_json, created_at {_ACTIVE} ORDER BY created_at, key", scan="semantic"
     )
     return [dict(row) for row in rows]
 
 
 def live_lesson_count(store: VectorMemoryStore) -> int:
     """The active ``lesson.*`` rows, counted now rather than through the count cache."""
-    rows = store._fetch_all_locked(
-        "SELECT COUNT(*) AS n FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
-    )
+    rows = store._fetch_all_locked(f"SELECT COUNT(*) AS n {_ACTIVE}")
     return int(rows[0]["n"]) if rows else 0
+
+
+def is_full(db: sqlite3.Connection) -> bool:
+    """Whether connection *db* sees the total already held; the caller holds its lock."""
+    return int(db.execute(f"SELECT COUNT(*) {_ACTIVE}").fetchone()[0]) >= MAX_LESSONS_TOTAL
 
 
 def _tier(row: dict) -> str:
@@ -72,14 +81,14 @@ def admits(
     return len(tiers) - 1 not in lessons_to_evict(tiers, len(tiers) - MAX_LESSONS_TOTAL)
 
 
-def hold(store: VectorMemoryStore, source: str, *, written: str, newest: bool) -> None:
+def hold(store: VectorMemoryStore, source: str, *, written: str) -> None:
     """Evict the lessons past the total after *written* landed.
 
-    *newest* ranks *written* as the newest row whatever its stored ``created_at``
-    says (a re-added rule keeps the stamp of its old tombstone) and keeps it out of
-    the eviction, which ``admits`` already decided. An enrichment passes ``False``:
-    the row keeps its place, as an enriched ``lessons.jsonl`` line does. A delete
-    that loses its compare to a concurrent writer is retried on a fresh read, at
+    *written* is never evicted: an insert ``admits`` already let in, or an
+    enrichment, which keeps its row as an enriched ``lessons.jsonl`` line does. Each
+    tombstone is guarded on the store still holding more than the total, in the
+    UPDATE itself, so overlapping passes (another thread or process) never take the
+    store below it. A delete that loses its compare is retried on a fresh read, at
     most ``_PASSES`` times.
 
     shortcut: nothing serializes ``admits`` with this call, so two concurrent writes
@@ -94,8 +103,9 @@ def hold(store: VectorMemoryStore, source: str, *, written: str, newest: bool) -
         rows = _rows_oldest_first(store)
         total = max(total, len(rows))
         over = len(rows) - MAX_LESSONS_TOTAL
-        if newest:
-            rows = [row for row in rows if row["key"] != written]
+        if over <= 0:
+            break
+        rows = [row for row in rows if row["key"] != written]
         missed = False
         for index in lessons_to_evict([_tier(row) for row in rows], over):
             row = rows[index]
@@ -103,10 +113,9 @@ def hold(store: VectorMemoryStore, source: str, *, written: str, newest: bool) -
                 row["key"],
                 source,
                 expect_value_json=row["value_json"],
-                # A row is never recorded as superseded by itself: when the written
-                # row is the one to go, its tombstone is a plain forget.
-                superseded_by=written if row["key"] != written else None,
+                superseded_by=written,
                 supersede_reason=EVICTION_REASON,
+                while_lessons_over=MAX_LESSONS_TOTAL,
             ):
                 evicted += 1
             else:

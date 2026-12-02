@@ -296,3 +296,63 @@ def test_an_eviction_that_loses_its_compare_is_retried(
     assert store.write_lesson(new, "knowledge").outcome is LessonWriteOutcome.INSERTED
     assert lost == [_lesson_key(rules[0])]
     assert _active_rules(store) == set(rules[1:]) | {new}
+
+
+def test_an_enrich_of_the_oldest_row_past_the_total_keeps_it(store: VectorMemoryStore) -> None:
+    rules = _seed(store, [None] * (_MAX_LESSONS_TOTAL + 1))
+
+    result = store.write_lesson(rules[0], "knowledge", negative="never on a weekend")
+
+    assert result.outcome is LessonWriteOutcome.ENRICHED
+    assert _active_rules(store) == set(rules) - {rules[1]}
+
+
+def test_overlapping_evictions_never_take_the_store_below_the_total(
+    store: VectorMemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.vector_memory_runtime import lesson_total
+
+    tiers: list[str | None] = [LESSON_APPLIES_ON_TOPIC] + [LESSON_APPLIES_ALWAYS] * 199
+    rules = _seed(store, tiers + [LESSON_APPLIES_ON_TOPIC, LESSON_APPLIES_ALWAYS])
+    first, second = _lesson_key(rules[-2]), _lesson_key(rules[-1])
+    stale = lesson_total._rows_oldest_first(store)
+    # Both passes rank the snapshot they read before either one evicted.
+    monkeypatch.setattr(lesson_total, "_rows_oldest_first", lambda _store: list(stale))
+    monkeypatch.setattr(lesson_total, "live_lesson_count", lambda _store: len(stale))
+
+    lesson_total.hold(store, "user_explicit", written=first)
+    lesson_total.hold(store, "user_explicit", written=second)
+
+    assert store.count_lessons() == _MAX_LESSONS_TOTAL
+
+
+@pytest.mark.parametrize("bot", [False, True])
+def test_a_re_added_rule_ranks_as_the_newest_row(
+    store: VectorMemoryStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bot: bool
+) -> None:
+    target = store
+    if bot:
+        from member_memory_helpers import declare_v2_store
+
+        from kiro_crew import memory_stores
+        from kiro_crew.vector_memory import open_member_database
+
+        monkeypatch.setattr(memory_stores, "memory_stores_root", lambda: tmp_path / "memory_stores")
+        directory = declare_v2_store(tmp_path, "member-alice")
+        target = open_member_database(
+            directory / "memory.db", member_id="alice", store_id="member-alice", embedding_dim=32
+        )
+    try:
+        rules = _rules(_MAX_LESSONS_TOTAL)
+        for rule in rules:
+            target.write_lesson(rule, "knowledge", applies=LESSON_APPLIES_ON_TOPIC)
+        assert target.delete_lesson(rules[0], exact=True)
+        target.write_lesson(rules[0], "knowledge", applies=LESSON_APPLIES_ON_TOPIC)
+        new = _rules(1, start=500)[0]
+
+        target.write_lesson(new, "knowledge", applies=LESSON_APPLIES_ON_TOPIC)
+
+        assert _active_rules(target) == set(rules) - {rules[1]} | {new}
+    finally:
+        if bot:
+            target.close()

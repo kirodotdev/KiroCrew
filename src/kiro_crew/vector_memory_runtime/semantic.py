@@ -26,15 +26,12 @@ from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_schema, memory_v2
 from kiro_crew.config.memory_sections import relevance_rule_mode_from
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE, stop_if_abandoned
-from kiro_crew.lesson_validation import (
-    LESSON_APPLIES_VALUES,
-    MAX_LESSONS_TOTAL,
-    order_by_request_relevance,
-)
+from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_relevance
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.user_json import strict_json_equal
 from kiro_crew.validation import ALLOWED_LESSON_CATEGORIES
 from kiro_crew.vector_memory_runtime import embedding as _embedding
+from kiro_crew.vector_memory_runtime import lesson_total as _lesson_total
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import term_index as _term_index
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
@@ -724,14 +721,8 @@ def insert_if_absent(
         ).fetchone()
         if existing is not None:
             return "existing"
-        # A merge never evicts: a new lesson is refused once the store holds the total
-        # (``lesson_total``), counted under the same lock as the insert.
-        if key.startswith("lesson.") and (
-            store.db.execute(
-                "SELECT COUNT(*) FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
-            ).fetchone()[0]
-            >= MAX_LESSONS_TOTAL
-        ):
+        # A merge never evicts: a new lesson is refused once the store holds the total.
+        if key.startswith("lesson.") and _lesson_total.is_full(store.db):
             logger.info("Refused %s: the store holds the lesson total", key)
             return "rejected"
         now = vm._now_iso()
@@ -800,6 +791,7 @@ def delete_semantic(
     refuse_source: str | None = None,
     superseded_by: str | None = None,
     supersede_reason: str | None = None,
+    while_lessons_over: int | None = None,
 ) -> bool:
     """Tombstone a semantic memory entry with its full prior revision.
 
@@ -835,6 +827,9 @@ def delete_semantic(
       revision's ``after`` snapshot, which is what ``get_record_metadata`` reads.)
     * the audit event records ``superseded_by`` / ``supersede_reason`` as its
       ``new_value`` instead of a bare ``None``.
+
+    Pass *while_lessons_over* to tombstone the row only while the store holds more
+    than that many active lessons, decided in the same UPDATE (``lesson_total``).
 
     IDENTITIES only -- ``superseded_by`` is the winner's ``lesson.<digest>`` row
     id, never its text. A lesson can hold whatever the user tells the agent, and
@@ -880,6 +875,9 @@ def delete_semantic(
         if refuse_source is not None:
             guard += " AND source IS NOT NULL AND source != '' AND source != ?"
             params += (refuse_source,)
+        if while_lessons_over is not None:
+            guard += _lesson_total.OVER_TOTAL_GUARD
+            params += (while_lessons_over,)
         cursor = store.db.execute(
             f"UPDATE {store._sem_rel} SET is_deleted=1, updated_at=? "
             f"WHERE key=?{guard}{store._sem_guard}",

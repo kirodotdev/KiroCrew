@@ -254,8 +254,8 @@ def _write_instruction(
             1.0,
             "import",
         )
-        # ``rejected`` includes a store already holding the lesson total: the absent-only
-        # writer never evicts, the remaining-room rule the JSONL branch keeps below.
+        # ``rejected`` includes a store that already holds the lesson total. The
+        # absent-only writer never evicts, as the JSONL branch below never writes past it.
         return _WriteOutcome(outcome if outcome in ("imported", "rejected") else "existing")
 
     if lesson_store is None:
