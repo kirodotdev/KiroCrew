@@ -1,4 +1,4 @@
-"""Pause and revive an app's own AutoNudge loop: ``AppNudges.update`` (seam level 36).
+"""Pause and revive an app's own AutoNudge loop: ``AppNudges.update`` (seam level 37).
 
 A former built-in that drives its worker through an AutoNudge loop pauses that loop and
 revives it with the service's ``update(loop_id, active=...)``: a pause while a verdict

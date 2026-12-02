@@ -260,7 +260,7 @@ class WorkerAutoApprove:
         return True
 
     def holds(self, slot: Any, name: str) -> bool:
-        """Whether this app's grant *name* is still live on its own *slot* (seam level 36).
+        """Whether this app's grant *name* is still live on its own *slot* (seam level 37).
 
         True only when the slot is this app's (``slot._app``), carries this app's scope
         *name* (``slot._trust_scope``) and that scope has time left. A person's narrower

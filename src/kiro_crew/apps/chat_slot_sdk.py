@@ -1212,7 +1212,7 @@ class AppNudges:
         active: bool | None = None,
         stopped_reason: str | None = None,
     ) -> Any | None:
-        """Pause or revive this app's loop *loop_id* (seam level 36); the loop, or ``None``.
+        """Pause or revive this app's loop *loop_id* (seam level 37); the loop, or ``None``.
 
         ``active=False`` pauses it. *stopped_reason* is a marker of the app's own,
         1 to 48 of ``a-z 0-9 _`` starting with a letter, recorded on the loop as

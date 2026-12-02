@@ -428,7 +428,7 @@ def test_revoking_an_app_leaves_other_apps_grants_alone(tmp_path):
     assert _active("app:other-app:grant:job-1:autoapprove")
 
 
-# ── holds: is the app's own grant still live on its slot (seam level 36) ───
+# ── holds: is the app's own grant still live on its slot (seam level 37) ───
 
 
 def test_holds_answers_true_only_while_the_apps_own_grant_is_live_on_the_slot(tmp_path):

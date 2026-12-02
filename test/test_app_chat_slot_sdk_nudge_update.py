@@ -1,4 +1,4 @@
-"""``ctx.chat_slots.nudges().update``: an app pauses and revives its own loop (seam level 36).
+"""``ctx.chat_slots.nudges().update``: an app pauses and revives its own loop (seam level 37).
 
 A former built-in pauses its worker's AutoNudge loop while a verdict waits for the
 running turn, marks the pause with that verdict before it commits it, and revives a loop

@@ -10760,7 +10760,7 @@ Research Lab's wheel copy declares it too, for its repository's campaign worker 
 "Permission parity of the wheel copies"); the copy itself keeps setting the slot's
 trust flag until it is deleted.
 
-**Is the grant still held** (level 36). `holds(slot, name)` answers whether this app's
+**Is the grant still held** (level 37). `holds(slot, name)` answers whether this app's
 grant *name* is still live on its own *slot*: the slot's `_app` is the app, its
 `_trust_scope` is that grant's scope key, and `SafetyOverride.scope_remaining_secs` has
 time left. A person's narrower approval choice on the slot (`slot_approval._end_trust_scopes`
@@ -10772,7 +10772,7 @@ malformed name raises `ValueError` as `hold` does.
 
 **Seam level.** The seam itself adds no level; an app feature-detects it
 with `getattr(ctx, "auto_approve", None)`, which is `None` on an older host and for an app
-that does not declare it, and `holds` with `getattr` (level 36).
+that does not declare it, and `holds` with `getattr` (level 37).
 
 Writers: `apps/worker_auto_approve.py`, `apps/point_grants.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/manager_lookup.py`, `apps/manager_records.py`,
@@ -12160,7 +12160,7 @@ approval and stop paths a typed dashboard message takes.
 keywords to `open`, `archive` and `send`, and level 24 the methods `slots`, `status`,
 `set_model`, `revoke_trust`, `set_close_hooks`, `clear_close_hooks` and
 `nudge_stop_reasons` and the `agent` and `workspace` keywords of `open`, level 30 the
-crew log methods `append_log_entry` and `read_log`, and level 36 `update` on the
+crew log methods `append_log_entry` and `read_log`, and level 37 `update` on the
 `AppNudges` view; an app tests for a method with `getattr` and
 an older host raises `TypeError` for a keyword it lacks. The pin tool counts
 `ctx.chat_slots` at level 7 and does not count these, so a row whose tree calls one
@@ -12424,7 +12424,7 @@ the owner's ruling on unbounded app loops. `nudge_stop_reasons()` (level 24) map
 `CONSECUTIVE_FAILURE_REASON`, read at each call and answered as a fresh dict, so an
 app tells a deliberate stop from a stand-down by the gateway's own spelling.
 
-**Pause and revival** (level 36). A former built-in paused its worker's loop while a
+**Pause and revival** (level 37). A former built-in paused its worker's loop while a
 verdict waited for the running turn, marked that pause with the verdict before it
 committed it (so a restart in between still finds it), and revived a loop paused by
 hand or stopped when the app was switched off, all through the service's
