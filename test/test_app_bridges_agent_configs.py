@@ -870,15 +870,34 @@ class TestRegisterPrunesUpgradedAwayResources:
         # The still-declared agent survives the prune.
         assert (app_env["kiro_agents"] / "test-app--my-agent.json").is_file()
 
-    def test_an_unreadable_record_keeps_registered_resources(self, tmp_path, app_env) -> None:
+    def test_an_unreadable_record_keeps_registered_resources(
+        self, tmp_path, app_env, monkeypatch
+    ) -> None:
         """A record that is valid JSON but not an object is not evidence of a disable.
 
         Boot skips the app: it neither re-registers nor unregisters it, so its agent
         config and even a resource a later manifest dropped stay byte-identical. Once
         the record is repaired, the next boot reconciles the app normally.
+
+        Driven through the real boot pass, ``start_enabled_app_backends``: the skip
+        comes from its ``list_apps`` read, and the per-app reconcile it calls for each
+        admitted app lists nothing itself. A recorder around that reconcile counts the
+        apps boot reconciled.
         """
+        import kiro_crew.apps.backend as backend_mod
         from kiro_crew.apps import bridges as bridges_mod
         from kiro_crew.apps.manager import enable_app
+
+        reconciled: list[str] = []
+        real_reconcile = bridges_mod.reconcile_enabled_app_resources
+
+        def _recording_reconcile(name: str):
+            reconciled.append(name)
+            return real_reconcile(name)
+
+        monkeypatch.setattr(bridges_mod, "reconcile_enabled_app_resources", _recording_reconcile)
+        # The test home holds no prior backend generation; never signal a process.
+        monkeypatch.setattr(backend_mod, "_reap_stale_app_backends", lambda: 0)
 
         src = _make_app_source(tmp_path)
         install_app(src)
@@ -893,17 +912,17 @@ class TestRegisterPrunesUpgradedAwayResources:
         good_record = record.read_bytes()
         record.write_text("[]", encoding="utf-8")
 
-        counts = bridges_mod.reconcile_enabled_app_resources()
+        backend_mod.start_enabled_app_backends()
 
-        assert counts["apps"] == 0
+        assert reconciled == []
         assert agent.read_bytes() == agent_bytes
         assert ghost.exists(), "an unreadable record must not prune or unregister"
         assert record.read_text(encoding="utf-8") == "[]", "the record is left untouched"
 
         record.write_bytes(good_record)
-        counts = bridges_mod.reconcile_enabled_app_resources()
+        backend_mod.start_enabled_app_backends()
 
-        assert counts["apps"] == 1
+        assert reconciled == ["test-app"]
         assert agent.is_file()
         assert not ghost.exists(), "the repaired app is reconciled on the next boot"
 
