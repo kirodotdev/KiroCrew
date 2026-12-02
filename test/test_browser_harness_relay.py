@@ -10,7 +10,10 @@ bounded ``wait_for``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import gc
 import json
+import logging
 import sys
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -22,6 +25,7 @@ from aiohttp import web
 
 from kiro_crew.browser_harness import relay as relay_mod
 from kiro_crew.browser_harness.relay import RELAY_ID_BASE, CdpError, CdpRelay, RelayClosed
+from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
 #: A hang ceiling only: every wait below awaits a signal the relay emits.
 _WAIT = 30.0
@@ -577,6 +581,325 @@ async def test_emulate_refuses_a_tab_outside_the_ledger_and_any_other_command(
             await relay.emulate("T-agent", "Runtime.evaluate", {"expression": "1"})
     assert _emulation_sessions(browser) == []
     assert not [m for m in browser.seen if m.get("params", {}).get("targetId") == "T-user"]
+
+
+#: How each upstream's send fails once the browser has hung up and before the reader
+#: has seen it go: aiohttp's websocket write, and the debugging pipe's drain.
+_hung_up = pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (aiohttp.ClientConnectionResetError, "Cannot write to closing transport"),
+        (ConnectionResetError, "Connection lost"),
+    ],
+    ids=["websocket", "pipe"],
+)
+
+
+@_hung_up
+@pytest.mark.asyncio
+async def test_a_send_the_browser_hung_up_on_raises_relay_closed(
+    relay: CdpRelay, monkeypatch: pytest.MonkeyPatch, error: type[OSError], text: str
+) -> None:
+    upstream = relay._up
+    assert upstream is not None
+    hang_up = error(text)
+
+    async def _send(raw: str) -> None:
+        raise hang_up
+
+    monkeypatch.setattr(upstream, "send", _send)
+    with pytest.raises((RelayClosed, OSError)) as caught:
+        await relay.send("Browser.getVersion")
+    # Callers catch RelayClosed for a browser that is gone, never the transport's error.
+    assert isinstance(caught.value, RelayClosed)
+    assert caught.value.__cause__ is hang_up
+
+
+@pytest.mark.parametrize("session_id", [None, "", 7], ids=["null", "empty", "number"])
+@pytest.mark.asyncio
+async def test_an_attach_reply_that_names_no_session_is_refused_and_registers_no_session(
+    relay: CdpRelay, browser: FakeBrowser, monkeypatch: pytest.MonkeyPatch, session_id: object
+) -> None:
+    reply = browser._reply
+
+    def _named(msg: dict[str, Any]) -> dict[str, Any]:
+        answer = reply(msg)
+        if msg.get("method") == "Target.attachToTarget":
+            answer["result"]["sessionId"] = session_id
+        return answer
+
+    async def _no_events(msg: dict[str, Any]) -> None:
+        return None
+
+    monkeypatch.setattr(browser, "_reply", _named)
+    with pytest.raises(CdpError, match="named no session"):
+        await relay.attach("T-agent", _no_events)
+    assert relay._own_sessions == {}
+
+
+def _track_adoptions(relay: CdpRelay, monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Task[None]]:
+    """Each task the relay starts to adopt a tab.
+
+    With the sign-in guard off and no emulate call nothing awaits one, so an
+    exception it ends with is never retrieved: asyncio logs it as such once the task
+    is collected, and the gateway writes it to its crash log.
+    """
+    tasks: list[asyncio.Task[None]] = []
+    adopt_once = relay._adopt_once
+
+    def _tracked(target_id: str) -> asyncio.Task[None]:
+        task = adopt_once(target_id)
+        tasks.append(task)
+        return task
+
+    monkeypatch.setattr(relay, "_adopt_once", _tracked)
+    return tasks
+
+
+@pytest.mark.parametrize("method", ["Target.attachToTarget", "Emulation.setFocusEmulationEnabled"])
+@_hung_up
+@pytest.mark.asyncio
+async def test_a_browser_that_hangs_up_during_a_tabs_adoption_leaves_no_failed_task(
+    relay: CdpRelay,
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[OSError],
+    text: str,
+    method: str,
+) -> None:
+    # Before the tab holds a session, and after.
+    upstream = relay._up
+    assert upstream is not None
+    send = upstream.send
+
+    async def _hung_up_at(raw: str) -> None:
+        if json.loads(raw).get("method") == method:
+            raise error(text)
+        await send(raw)
+
+    monkeypatch.setattr(upstream, "send", _hung_up_at)
+    adoptions = _track_adoptions(relay, monkeypatch)
+    async with Client(relay) as client:
+        await _create_agent_tab(client)
+    [adoption] = adoptions
+    await async_wait_until(adoption.done, describe=lambda: adoption)
+    assert adoption.exception() is None
+
+
+@pytest.mark.asyncio
+async def test_an_attach_reply_with_no_session_leaves_no_failed_task_and_emulate_attaches_again(
+    relay: CdpRelay, browser: FakeBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reply = browser._reply
+
+    def _no_session(msg: dict[str, Any]) -> dict[str, Any]:
+        answer = reply(msg)
+        if msg.get("method") == "Target.attachToTarget":
+            del answer["result"]["sessionId"]
+        return answer
+
+    monkeypatch.setattr(browser, "_reply", _no_session)
+    adoptions = _track_adoptions(relay, monkeypatch)
+    async with Client(relay) as client:
+        await _create_agent_tab(client)
+    [adoption] = adoptions
+    await async_wait_until(adoption.done, describe=lambda: adoption)
+    assert adoption.exception() is None
+    # Not attached, so an emulate attaches again instead of re-raising the first failure.
+    with pytest.raises(CdpError, match="holds no session"):
+        await relay.emulate("T-agent", "Emulation.clearDeviceMetricsOverride", {})
+    assert [m["method"] for m in browser.seen].count("Target.attachToTarget") == 2
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="--remote-debugging-pipe is POSIX-only: on Windows the supervisor launches "
+    "Chromium on a loopback port (_launch_chromium_port) and never builds a pipe upstream",
+)
+@pytest.mark.asyncio
+async def test_a_pipe_that_hangs_up_while_a_relay_send_drains_leaves_no_unread_failure() -> None:
+    """A browser that exits while a relay-owned send waits in the pipe's drain.
+
+    The browser has stopped reading and its input pipe is full, so the send parks in
+    ``drain()``. Its output closes first: the reader fails every pending request,
+    this one included. Its input closes next, and the drain raises. The send ends
+    with :class:`RelayClosed`, and the failure the reader set on its reply must have
+    been read, or asyncio reports it as never retrieved once the reply is collected
+    (the gateway writes that to its crash log).
+    """
+    import os
+
+    to_browser_r, to_browser_w = os.pipe()
+    from_browser_r, from_browser_w = os.pipe()
+    # The test's own writer on the browser's input, to fill it whatever its capacity.
+    stuffing = os.dup(to_browser_w)
+    os.set_blocking(stuffing, False)
+    loop = asyncio.get_running_loop()
+    browser_in = asyncio.StreamReader()
+    in_tr, _ = await loop.connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(browser_in), os.fdopen(to_browser_r, "rb", 0)
+    )
+    out_tr, out_pr = await loop.connect_write_pipe(
+        asyncio.streams.FlowControlMixin, os.fdopen(from_browser_w, "wb", 0)
+    )
+    browser_out = asyncio.StreamWriter(out_tr, out_pr, None, loop)
+
+    async def answer_discovery_then_stop_reading() -> None:
+        request = json.loads((await browser_in.readuntil(b"\0"))[:-1])
+        in_tr.pause_reading()
+        browser_out.write(json.dumps({"id": request["id"], "result": {}}).encode() + b"\0")
+        await browser_out.drain()
+
+    reported: list[dict[str, Any]] = []
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: reported.append(context))
+    r = CdpRelay()
+    try:
+        upstream = await relay_mod.pipe_upstream_from_fds(from_browser_r, to_browser_w)
+        answered = asyncio.ensure_future(answer_discovery_then_stop_reading())
+        await r.start(upstream)
+        await await_until(answered, what="the browser to answer the discovery request")
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(stuffing, b" " * 4096)
+        to_browser = upstream._writer.transport
+        _, high_water = to_browser.get_write_buffer_limits()
+        # The pipe is full, so the whole request is buffered, past the high-water mark.
+        big = {"expression": "x" * (high_water * 2)}
+        sending = asyncio.ensure_future(r.send("Runtime.evaluate", big))
+        await async_wait_until(
+            lambda: to_browser.get_write_buffer_size() > high_water,
+            describe=lambda: f"{to_browser.get_write_buffer_size()} bytes buffered",
+        )
+        browser_out.close()
+        await async_wait_until(lambda: r.closed, describe=lambda: r._pending)
+        assert not sending.done(), "the send left its drain before the browser's input closed"
+        in_tr.close()
+        with pytest.raises(RelayClosed):
+            await await_until(sending, what="the send the browser hung up on")
+        del sending
+        gc.collect()
+    finally:
+        loop.set_exception_handler(previous)
+        os.close(stuffing)
+        browser_out.close()
+        in_tr.close()
+        await r.close()
+    unread = [c for c in reported if "never retrieved" in str(c.get("message"))]
+    assert unread == []
+
+
+@_hung_up
+@pytest.mark.asyncio
+async def test_a_daemon_command_the_browser_hung_up_on_logs_no_error_and_the_client_closes_cleanly(
+    relay: CdpRelay,
+    browser: FakeBrowser,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: type[OSError],
+    text: str,
+) -> None:
+    upstream = relay._up
+    assert upstream is not None
+    send = upstream.send
+    hung_up_on: list[str] = []
+
+    async def _hung_up_on_the_daemon(raw: str) -> None:
+        if json.loads(raw)["id"] < RELAY_ID_BASE:
+            hung_up_on.append(raw)
+            raise error(text)
+        await send(raw)
+
+    monkeypatch.setattr(upstream, "send", _hung_up_on_the_daemon)
+    async with aiohttp.ClientSession() as session:
+        async with session.ws_connect(relay.ws_url, autoping=False) as ws:
+            await ws.send_str(json.dumps({"id": 1, "method": "Page.navigate", "params": {}}))
+            await async_wait_until(lambda: hung_up_on, describe=lambda: relay.forwarded_up)
+            # The browser is gone; the relay's reader sees it go and closes every client.
+            await browser.stop()
+            closing = await finished(ws.receive(), "the relay to close the client")
+    # aiohttp logs a request handler's escaped exception on its own loggers.
+    logged = [
+        r for r in caplog.records if r.name.startswith("aiohttp") and r.levelno >= logging.ERROR
+    ]
+    assert [r.getMessage() for r in logged] == []
+    # A close frame from the relay, not a connection dropped under the client.
+    assert closing.type is aiohttp.WSMsgType.CLOSE, closing
+
+
+@pytest.mark.asyncio
+async def test_a_send_queued_on_the_upstream_while_the_relay_closes_raises_relay_closed(
+    relay: CdpRelay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A browser that stopped reading keeps one send on the upstream for as long as it
+    # likes. close() takes no lock, so a send queued behind that one gets the lock
+    # after the upstream is gone.
+    upstream, lock = relay._up, relay._up_lock
+    assert upstream is not None and lock is not None
+    send = upstream.send
+    holding, release = asyncio.Event(), asyncio.Event()
+
+    async def _stalled_on_hold(raw: str) -> None:
+        if json.loads(raw).get("method") == "Hold.upstream":
+            holding.set()
+            await release.wait()
+            return
+        await send(raw)
+
+    monkeypatch.setattr(upstream, "send", _stalled_on_hold)
+    held = asyncio.ensure_future(relay.send("Hold.upstream"))
+    try:
+        await await_until(holding, what="the first send to hold the upstream")
+        queued = asyncio.ensure_future(relay.send("Queued.behind"))
+        await until_parked(lock)
+        await finished(relay.close(), "the relay to close")
+    finally:
+        release.set()
+    ended = await await_until(
+        asyncio.gather(held, queued, return_exceptions=True), what="both sends to end"
+    )
+    assert [type(outcome) for outcome in ended] == [RelayClosed, RelayClosed], ended
+
+
+@pytest.mark.asyncio
+async def test_a_send_queued_while_the_relay_closes_never_reaches_the_browser(
+    relay: CdpRelay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The send holding the upstream ends while close() is still running, before the
+    # upstream is cleared. The send queued behind it has already been told the relay
+    # closed, so it must not go out: a browser that ran it would change state the
+    # caller believes never changed.
+    upstream, lock = relay._up, relay._up_lock
+    assert upstream is not None and lock is not None
+    send, close = upstream.send, upstream.close
+    holding, release = asyncio.Event(), asyncio.Event()
+    written: list[str] = []
+
+    async def _stalled_on_hold(raw: str) -> None:
+        method = json.loads(raw).get("method")
+        if method == "Hold.upstream":
+            holding.set()
+            await release.wait()
+            return
+        written.append(method)
+        await send(raw)
+
+    async def _close_once_the_queued_send_ran() -> None:
+        release.set()
+        await async_wait_until(queued.done, describe=lambda: queued)
+        await close()
+
+    monkeypatch.setattr(upstream, "send", _stalled_on_hold)
+    monkeypatch.setattr(upstream, "close", _close_once_the_queued_send_ran)
+    held = asyncio.ensure_future(relay.send("Hold.upstream"))
+    await await_until(holding, what="the first send to hold the upstream")
+    queued = asyncio.ensure_future(relay.send("Queued.behind"))
+    await until_parked(lock)
+    await finished(relay.close(), "the relay to close")
+    ended = await await_until(
+        asyncio.gather(held, queued, return_exceptions=True), what="both sends to end"
+    )
+    assert [type(outcome) for outcome in ended] == [RelayClosed, RelayClosed], ended
+    assert "Queued.behind" not in written
 
 
 @pytest.mark.asyncio

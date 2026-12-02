@@ -139,7 +139,10 @@ def binding_has_mate_tools(binding: Any, member: str = "") -> bool:
 
 def _chat_mounts_mate_tools(spec: dict, member: str) -> bool:
     """Whether crewmate *member*'s chat gains the server its *spec* lacks."""
-    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MEMBER_PANEL
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKENDS_ACP_CLIENT_SPAWNABLE,
+        ACP_BACKENDS_MEMBER_PANEL,
+    )
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.mate_worker import crewmate_worker_backend
 
@@ -157,10 +160,17 @@ def _chat_mounts_mate_tools(spec: dict, member: str) -> bool:
         return False
     try:
         # The crewmate's chat and its worker run on the one backend it resolves to.
-        return crewmate_worker_backend(KiroCrewConfig.load(), member) in ACP_BACKENDS_MEMBER_PANEL
+        backend = crewmate_worker_backend(KiroCrewConfig.load(), member)
     except Exception:
         logger.debug("backend for %r unreadable; no tools assumed", member, exc_info=True)
         return False
+    if backend not in ACP_BACKENDS_MEMBER_PANEL:
+        return False
+    # A spec that declares ``"tools": []`` gets no member mount on a chat the client
+    # composes (``AcpClient._member_mount_withheld``).
+    tools = spec.get("tools")
+    zero_tools = isinstance(tools, list) and not tools
+    return not (zero_tools and backend in ACP_BACKENDS_ACP_CLIENT_SPAWNABLE)
 
 
 def chat_lacks_goal_tools(agent: str, spec: Any) -> bool:

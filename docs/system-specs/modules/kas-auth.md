@@ -44,7 +44,15 @@
 > callback), Crew answers no credential callback for that process, and the
 > identity sweep counts the key (`receives_kiro_cli_api_key`), so a key change or a
 > later Kiro sign-in retires the process. A stored sign-in still wins, even an
-> expired one, and with the setting off an ambient key keeps being stripped. `kirocrew doctor` names the key as
+> expired one, and with the setting off an ambient key keeps being stripped. While a
+> stored sign-in keeps a set key out (`auth.bridge.api_key_waits_on_sign_out`), the
+> bundle spawn records it on its route (`KasRoute.key_waits`), and a KAS sign-in
+> message for that engine and `kirocrew doctor`'s `auth owner:` row end with the way
+> out (`host_auth.kas_key_waits_note`): `kirocrew kas logout`, then `kirocrew restart`.
+> Not inside a pod, where those commands would act on the host's Kiro Crew. The
+> sentence follows the signed-out sentence, so the row stays a signed-out row; the
+> dashboard draws that row as its sign-in strip, whose title is fixed, so there the
+> sentence is read in the row's text (Slack, the CLI) and on the model-refused error. `kirocrew doctor` names the key as
 > the auth owner then, and the turn-starting readiness gate
 > (`kiro_readiness.kas_crew_signin_ready`) accepts it, from the setting for a cold
 > start and from that process's own launch for a live session the turn keeps. The dashboard reads the
@@ -395,10 +403,15 @@ stop this reuse.
 An Identity Center start URL is canonicalized before `StartDeviceAuthorization`
 (`auth/service._canonical_start_url`, through the cloud login target's
 `normalize_start_url`, so the vault and a cloud target record the same string): a
-missing `https://` and a missing `/start` are added and a `#/...` fragment is dropped,
-because SSO-OIDC answers `Invalid start url provided` to `<org>.awsapps.com/start`
-and to `https://<org>.awsapps.com`. A URL it cannot canonicalize (`http://`, a port,
-shell characters, which include a query's `?`) is refused with `invalid_start_url`
+missing `https://` is added and a `#/...` fragment is dropped, because SSO-OIDC
+answers `Invalid start url provided` to `<org>.awsapps.com/start`. A missing path
+becomes `/start` on an `<org>.awsapps.com` or `<org>.awsapps.cn` host only:
+SSO-OIDC gives that same answer to `https://<org>.awsapps.com`, and also to an
+instance-named portal (`https://ssoins-<id>.<region>.portal.amazonaws.com`,
+`https://ssoins-<id>.portal.<region>.app.aws`) once `/start` is added, so those
+hosts are sent with no path. A path the user typed is kept. A URL it cannot
+canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
+refused with `invalid_start_url`
 before AWS is called; the message says what is wrong in plain words ("That does not
 look like a web address."), then shows the access portal URL's shape, and the
 answer's `reason` names the broken rule (`characters`, `not_a_url`, `not_https`,
@@ -688,7 +701,7 @@ nothing to act on there. The verbs deliberately speak kiro-cli's vocabulary:
 |---|---|---|
 | `kas login [--provider builder_id\|idc\|google\|github] [--start-url] [--region]` | device-code sign-in (the one transport that needs no callback to reach the host), polls until approved, saves to the vault | prints `Open <verification URL>` and `code: XXXX-XXXX`, then once stored `Signed in to Kiro Crew with <method>.`, the method in plain words (`AWS Builder ID`, `IAM Identity Center (<start URL>)`, `Google`, `GitHub`; a provider class with no name there is printed as is), and exits 0; on a vault that already holds a usable identity prints `already signed in` and exits 0 (switching is `logout` then `login`). `--start-url` is only consumed by `idc` and `--region` only by the AWS providers (`builder_id`, `idc`); passed beside a provider that would ignore it, each is reported ignored on stderr and the sign-in proceeds with the chosen provider, rather than silently dropping the flag |
 | `kas whoami [--format json]` | who the vault is signed in as: `KasToken.is_usable` (the predicate the spawn reads) AND no refresh-rejected marker on the slot, so a sign-in doctor and the card call "expired -- sign in again" reads as signed out here too and `kas login` replaces it | exit 0 + text `Signed in to Kiro Crew: <accountType> (...)`, `  start URL: <url>` when recorded, `  profile:   <ARN>` when the vault holds a profile ARN (a Builder ID sign-in stores none); `--format json` prints the `kiro-cli whoami --format json` keys (`auth/whoami.whoami_document`: `accountType`, and `startUrl` when recorded -- no profile key, never a token or e-mail); exit 1 when signed out |
-| `kas logout` | removes every stored identity (`KasLoginService.logout`) and bumps the store's **sign-out generation** (below) | a running gateway retires its agent processes on the next turn: the vault is in its identity fingerprint and the pre-turn identity-change check runs the same sweep the dashboard's sign-out runs; a dashboard login pending at that moment is refused when its code is approved; when the built-in engine still signs in with `KIRO_API_KEY` after it (`kas_bundle.api_key_state`, as the CLI's own environment and the data home's `.env` show it), a second line says so and names `kirocrew config set agent.kas_api_key_sign_in false` |
+| `kas logout` | removes every stored identity (`KasLoginService.logout`) and bumps the store's **sign-out generation** (below) | a running gateway retires its agent processes on the next turn: the vault is in its identity fingerprint and the pre-turn identity-change check runs the same sweep the dashboard's sign-out runs; a dashboard login pending at that moment is refused when its code is approved; when the built-in engine still signs in with `KIRO_API_KEY` after it (`agent_sdk/engine_sign_in.py` `engine_sign_in()` answers kind `API_KEY`, as the CLI's own environment and the data home's `.env` show it), a second line says so and names `kirocrew config set agent.kas_api_key_sign_in false` |
 | `kas route` | which program owns the Kiro sign-in on this host | `kas-bundle` when `agent.acp_backend == "kas"` AND Crew owns the credential: the vault holds an identity (every KAS spawn then draws on it, so a sign-in never flips the answer back to kiro-cli), or the bundle route (`agent.kas_bundle` on, or chosen automatically because kiro-cli's relay cannot run here, `acp/kas_route.py`); `kiro-cli` otherwise; a config that cannot be read -- a load that raised, OR one the loader returned as defaults with `_base_unreadable` / `_overlay_unreadable` set (`auth/whoami.load_sign_in_owner_config`) -- is a plain-language error naming the path and the fault, exit 1: the owner is then UNKNOWN, never kiro-cli, so a remote script neither runs a kiro-cli branch on a bundle-route box nor signs the wrong store out. The predicate itself is `auth/whoami.agent_owns_sign_in(agent)`, the one in-process spelling |
 
 `accountType` is spelled as kiro-cli spells it (`BuilderId`, `IamIdentityCenter`,

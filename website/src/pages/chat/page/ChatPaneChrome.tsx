@@ -153,7 +153,7 @@ export default function ChatPaneChrome({
           Suppressed when EMBEDDED for the same reason it is suppressed
           behind the side panel: `fixed` anchors it to the VIEWPORT, not to
           the host's pane, so it lands on whatever the host put in that
-          corner -- in Papyrus, on the toolbar's back button, giving two
+          corner -- on an app's toolbar, its back button, giving two
           overlapping tap targets on the app's primary exit. A host that
           embeds one scoped conversation has no sessions list to open. */}
       {isMobile && !embedded && !sidebarOpen && !inlineSidePanelShowing && !titleInTopbar && !(activeSlot && (messages.length > 0 || slotRunning)) && (

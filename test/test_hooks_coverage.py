@@ -462,7 +462,7 @@ class TestValidateFilePath:
         )
         seen: list[str] = []
 
-        def _realpath(path):
+        def _realpath(path, *, strict=False):
             seen.append(path)
             return path
 

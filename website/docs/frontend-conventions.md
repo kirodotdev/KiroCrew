@@ -315,7 +315,8 @@ so the panel's effects keep one order.
 | `useChatPaneDraft.ts` | the pane-local composer draft, parked and restored per slot |
 | `useChatPaneUploads.ts` | uploads, drops, and their per-slot notices |
 | `useChatPanePickers.ts`, `ChatPanePickerMenus.tsx` | the agent and model pickers' data and actions, and their two portaled menus |
-| `ChatPaneCrewModeChip.tsx` | the Conductor Mode chip row above the composer on a new session, run through the main chat's `pages/chat/page/crewModeSwitch.ts` (the one module outside `pages/ChatPage.tsx` that imports a page owner) and the pane's own agent switch |
+| `ChatPaneCrewModeChip.tsx` | the Memory mode and Conductor Mode chip row above the composer on a new session; the Conductor Mode chip runs through the main chat's `pages/chat/page/crewModeSwitch.ts` (the one module outside `pages/ChatPage.tsx` that imports a page owner) and the pane's own agent switch |
+| `useChatPaneMemorySwitch.ts` | the Memory mode chip's switch, held and bounded as on the main chat; `pages/chat/memoryModeSwitch.ts` (`runPaneMemorySwitch`, loaded on demand) creates the replacement, which the host puts in the pane's place (`onReplaceSession`) |
 | `useChatPaneSend.ts` | send, steer, the slash commands the pane intercepts, the message quote, the question card's one-click answer (its 404 fallback, `onFallbackSend`, stays in `ChatPane.tsx`) |
 | `useChatPaneTurnControl.ts` | the Stop press protocol and the run-state reconciliation |
 | `useChatPaneContinue.ts` | the pane's side of Resume: the composer's and the newest error row's offer for the pane's own slot, and the notice when the gateway refuses it. The press and its spinner are `hooks/useContinuePress.ts`, the one ChatPage's `useTurnRecovery` uses too |
@@ -660,9 +661,9 @@ card, which counts the replaced text from 1.
 How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
 the label as inert text with **no anchor** — never `<a href="">`, whose empty
-href resolves to the current page — matching `md-notebook/Preview.tsx`'s
-`href ? <a …> : <span>` trade. A test that pins an anchor existing for a
-destination the transform rejects is pinning a defect.
+href resolves to the current page — the `href ? <a …> : <span>` trade. A test
+that pins an anchor existing for a destination the transform rejects is pinning
+a defect.
 
 The inert label is not silent in the chat renderers (`MdAnchor` and Mochi's
 `ChatPanelMarkdown`): it wears a muted dotted underline built from existing
@@ -678,8 +679,7 @@ cue covers every input that reaches the guard: the `''` sentinel, an href the
 sanitizer deleted (`javascript:`, `data:`), and a raw `<a>` with no href, which
 arrives in the same absent shape. A named in-page anchor (`name` or `id`) and
 an anchor with no content are targets, not links, and keep the plain span
-(`components/markdown/refusedLinkCue.ts`). `md-notebook/Preview.tsx` is not a chat
-renderer and keeps the plain span.
+(`components/markdown/refusedLinkCue.ts`).
 
 One deliberate, key-scoped exception exists: a Windows absolute path
 (`WINDOWS_ABS_PATH_RE` — a drive-letter path) is passed through **for image

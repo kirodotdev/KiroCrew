@@ -34,6 +34,7 @@ import {
 } from '../utils/errorReport'
 import { __resetInstanceFailuresForTests } from '../utils/instanceFailureReport'
 import { __resetConnectBackoffForTests, autoConnectDue, noteAutoConnectFailed } from '../lib/connectBackoff'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -205,6 +206,7 @@ describe('InstancesPanel', () => {
     expect(trigger).toHaveTextContent('AWS SSM Session Manager')
     expect(screen.getByLabelText('SSM target (instance id)')).toBeInTheDocument()
     expect(screen.queryByLabelText('SSH host / alias')).not.toBeInTheDocument()
+    await waitForMenuFocusRestore()
   })
 
   it('switching to AWS Fargate asks for an ECS task target and drops the fields a task cannot use', async () => {
@@ -275,6 +277,7 @@ describe('InstancesPanel', () => {
     fireEvent.click(trigger)
     fireEvent.click(await screen.findByRole('option', { name: 'SSH tunnel' }))
     expect(portInput).toHaveValue('8080')
+    await waitForMenuFocusRestore()
   })
 
   it('formats a token lifetime down to the unit that reads naturally', () => {

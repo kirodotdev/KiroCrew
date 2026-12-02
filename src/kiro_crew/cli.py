@@ -12,6 +12,7 @@ Commands:
     kirocrew spawn run "task"     Spawn a background subagent
     kirocrew spawn list           List subagents that no session started
     kirocrew learn add|list|remove Save and manage learned corrections
+    kirocrew skills list|show        Inspect skills without changing them
     kirocrew setup                Interactive setup wizard
     kirocrew doctor               Verify setup
 """
@@ -675,6 +676,7 @@ def main() -> None:
     cli_parser_agent.register_computer_parser(sub)
     cli_parser_agent.register_trace_parser(sub)
     cli_parser_agent.register_learn_parser(sub)
+    cli_parser_agent.register_skills_parser(sub)
     cli_parser_agent.register_artifact_parser(sub)
     cli_parser_agent.register_memory_parser(sub)
     cli_parser_agent.register_agent_parser(sub)
@@ -771,6 +773,15 @@ def main() -> None:
     if args.command == "gateway":
         _refuse_unpersistable_data_home()
         live_target_exec = maybe_reexec(sys.argv[1:])
+        # numpy sizes its BLAS pool when it loads: one thread per core, each
+        # spinning after every product the gateway's vector scoring runs. Load
+        # it here with a one-thread pool, in the image that will serve, before
+        # the dispatch below imports it and before this process has a second
+        # thread or a child. Not an environment default like the mcp-* one
+        # above: the gateway's children would inherit it.
+        from kiro_crew.numpy_blas_pool import load_numpy_single_threaded
+
+        load_numpy_single_threaded()
 
     # ``gateway --seed <fixture>`` runs BEFORE ``KiroCrewConfig.load()`` and the
     # file-log handler: both call ``config_dir()``, which ``mkdir``s $KIROCREW_HOME
@@ -1110,6 +1121,10 @@ def main() -> None:
         from kiro_crew.tracing.render import trace_show
 
         trace_show(args)
+    elif args.command == "skills":
+        from kiro_crew.cli_skills import _skills
+
+        _skills(args)
     elif args.command == "artifact":
         from kiro_crew.cli_commands import _artifact
 

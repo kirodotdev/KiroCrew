@@ -3236,6 +3236,7 @@
         "extraction_instructions": "",
         "lesson_origin_gate": "off",
         "fact_origin_gate": "off",
+        "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
         "lesson_topic_index": "off",
@@ -3255,6 +3256,11 @@
           "timeout_secs": 3.0,
           "switched_at": 0.0,
           "stop_learning_ack": false
+        },
+        "index": {
+          "mode": "off",
+          "backend": "local",
+          "exact_rows": 20000
         }
       }
     },
@@ -3896,6 +3902,20 @@
       "defaultValue": "off"
     },
     {
+      "path": "memory.defer_unattended_consolidation",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Wait for Your Message to Consolidate",
+      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "memory.lesson_tier_policy",
       "kind": "core",
       "type": "string",
@@ -4198,6 +4218,70 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "memory.index",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory Index",
+      "help": "Whether recall reads candidates from an index instead of every memory. See memory.index.mode.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "mode": "off",
+        "backend": "local",
+        "exact_rows": 20000
+      }
+    },
+    {
+      "path": "memory.index.mode",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory Index Mode",
+      "help": "'off' reads every memory on each recall, as before. 'shadow' builds an index beside each store and checks its answers against that full read without changing them. 'on' answers recall from the index once it is built, and falls back to the full read while it builds.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "shadow",
+        "on"
+      ],
+      "defaultValue": "off"
+    },
+    {
+      "path": "memory.index.backend",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory Index Backend",
+      "help": "Which index backend serves the stores. 'local' keeps the index in files beside each store; 'exact' is the reference scan.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "local"
+    },
+    {
+      "path": "memory.index.exact_rows",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory Index Exact Rows",
+      "help": "Below this many stored vectors a store's vector search compares every vector instead of an approximate graph.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 20000
     },
     {
       "path": "knowledge",
@@ -11194,6 +11278,7 @@
         "default_project": "",
         "session_folder_root": "",
         "default_session_folder": "",
+        "new_chat_previous_project": false,
         "theme_mode": "",
         "theme_schedule_light": "",
         "theme_schedule_dark": "",
@@ -11620,7 +11705,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Session-less internal calls",
-      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
+      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes; an 'unchecked' row means the check was skipped while busy, so that caller is not yet shown clear); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": [
         "log",
@@ -12875,6 +12960,20 @@
       "defaultValue": ""
     },
     {
+      "path": "dashboard.new_chat_previous_project",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Use the Previous Chat's Working Directory for New Chats",
+      "help": "Open a New dashboard chat in the working directory of the chat you last had open. A folder you pick that is linked to a project keeps its project. A chat with a Bot, or one an agent, an app, a schedule or a messaging channel started, lends nothing. A directory that is gone or cannot be used falls back to where new chats start, with a notice.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.theme_mode",
       "kind": "core",
       "type": "string",
@@ -13840,7 +13939,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Relay Lease Service URL",
-      "help": "The base URL of the lease service this Crew calls RenewCrewLease on, to hold its lease and get host tokens. Empty (the default) uses the built-in Kiro control plane URL for the Crew's Region: the sign-in profile's on the Kiro sign-in, and Relay Lease Region otherwise, us-east-1 when that is empty. Must be https:// (http:// only for a loopback port-forward).",
+      "help": "The base URL of the lease service this Crew calls RenewCrewLease on, to hold its lease and get host tokens. Empty (the default) uses the built-in Kiro control plane URL for the Crew's Region: the sign-in profile's on the Kiro sign-in, and Relay Lease Region otherwise, us-east-1 when that is empty. A set URL must name a built-in Kiro lease service host over https://, a host the KIROCREW_RELAY_LEASE_HOSTS environment variable names, or this machine's loopback for a local test lease service.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": "",

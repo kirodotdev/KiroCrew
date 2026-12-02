@@ -62,26 +62,6 @@ export const WATCH_PRIORITY_KEY = {
 } as const
 
 /**
- * Activity-log entry kinds.
- *
- * The five backend kinds are the literals `log_activity(..., kind, ...)` is called
- * with (`activity_log.py` takes `kind` as a free string, so the vocabulary lives at
- * the call sites); `plan` is synthesized in the frontend by `formatActivity`, which
- * puts the current narrative at the top of the list. A drift guard in
- * `test_mochi_activity.py` ties this map to those call sites.
- */
-export const ACTIVITY_TYPE_KEY = {
-  budget: 'apps.mochi.activity.type.budget',
-  memory: 'apps.mochi.activity.type.memory',
-  presence: 'apps.mochi.activity.type.presence',
-  notification: 'apps.mochi.activity.type.notification',
-  plan: 'apps.mochi.activity.type.plan',
-  sleep: 'apps.mochi.activity.type.sleep',
-  spawn: 'apps.mochi.activity.type.spawn',
-  system: 'apps.mochi.activity.type.system',
-} as const
-
-/**
  * Watch-item kinds.
  *
  * `url` and `custom` are the two seed kinds a user picks in the add form;
@@ -144,12 +124,6 @@ export function watchStatusLabel(status: string): string {
 export function watchPriorityLabel(priority: string): string {
   const k = priority as keyof typeof WATCH_PRIORITY_KEY
   return WATCH_PRIORITY_KEY[k] ? i18nT(WATCH_PRIORITY_KEY[k]) : priority
-}
-
-/** Localized activity-log entry kind, falling back to the raw kind. */
-export function activityTypeLabel(type: string): string {
-  const k = type as keyof typeof ACTIVITY_TYPE_KEY
-  return ACTIVITY_TYPE_KEY[k] ? i18nT(ACTIVITY_TYPE_KEY[k]) : type
 }
 
 /** Localized watch-item kind, falling back to the raw kind. */

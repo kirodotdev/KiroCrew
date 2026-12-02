@@ -353,6 +353,7 @@ describe('the working-folder question', () => {
   it.each([
     ['a roots row with no answer', { can_stub: false, cwd_roots: true }, true],
     ['a roots row already answered "No"', { can_stub: false, cwd_roots: true, cwd_use: 'not_used' }, false],
+    ['a roots row that also opts into the session label', { can_stub: false, cwd_roots: true, session_label: true }, false],
     ['a row that did not ask for roots', {}, false],
   ])('decides whether to offer the "does not use the folder" answer on %s', (_label, over, offered) => {
     expect(offersRootsAnswer(server(over) as McpManagedServer)).toBe(offered)

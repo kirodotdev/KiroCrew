@@ -371,9 +371,11 @@ async def api_memory_retired(request: web.Request) -> web.Response:
 async def api_memory_retired_restore(request: web.Request) -> web.Response:
     """POST /api/memory/retired/restore — clear one episode's tombstone in place.
 
-    Restores rather than re-inserting, so the row keeps its id, its text, its
-    vector and its ``created_at``; a re-insert would look like a new memory and
-    would re-enter the similarity dedup that may have been what removed it.
+    Restores rather than re-inserting, so the row keeps its id, its text and its
+    ``created_at``; a re-insert would look like a new memory and would re-enter
+    the similarity dedup that may have been what removed it. A tombstone whose
+    vector the daily reclaim already cleared (``memory_disk``) comes back with
+    none, and the repair loop embeds it again.
     """
     denial = await require_owner_dashboard_request(request, "memory.retired.restore")
     if denial is not None:

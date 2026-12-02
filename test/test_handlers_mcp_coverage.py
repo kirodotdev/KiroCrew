@@ -685,6 +685,35 @@ class TestRemove:
         assert sandbox.synced == [("ghost", False, True)]
 
     @pytest.mark.asyncio
+    async def test_a_ghost_only_the_agent_spec_holds_is_removed(
+        self,
+        sandbox: SimpleNamespace,
+        no_capability_manager: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A server that left its source file while ``kirocrew.json`` kept it is
+        dropped from the spec and reported removed. Red before: removed:false."""
+        from kiro_crew.dashboard.handlers import agents, mcp_agent_sync
+
+        spec = tmp_path / "kirocrew.json"
+        ghost = {"mcpServers": {"ghost": {"command": "x"}, "keep": {"command": "y"}}}
+        spec.write_text(json.dumps({**ghost, "tools": ["@ghost", "@keep"]}), encoding="utf-8")
+        monkeypatch.setattr(agents, "_installed_agent_config", lambda: spec)
+        # The sandbox records the sync; this test needs the real one.
+        unlocked = mcp_agent_sync._sync_mcp_to_agent_unlocked
+        monkeypatch.setattr(
+            mcp_mod, "_sync_mcp_to_agent", lambda n, e, remove=False: unlocked(n, e, remove=remove)
+        )
+        _write_global(sandbox, {})
+        resp = await mcp_mod.api_mcp_remove(_request({"name": "ghost"}))
+        assert resp.status == 200
+        assert _payload(resp) == {"ok": True, "name": "ghost", "removed": True}
+        after = json.loads(spec.read_text(encoding="utf-8"))
+        assert list(after["mcpServers"]) == ["keep"]
+        assert after["tools"] == ["@keep"]
+
+    @pytest.mark.asyncio
     async def test_removes_add_custom_store_entry(
         self, sandbox: SimpleNamespace, no_capability_manager: MagicMock
     ) -> None:

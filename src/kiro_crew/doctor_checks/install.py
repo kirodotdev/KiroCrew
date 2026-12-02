@@ -387,19 +387,26 @@ def _doctor_path_launcher() -> None:
     Read-only: it resolves and compares paths, and never writes or relinks.
     """
     from kiro_crew.agent import _resolve_kirocrew_bin
-    from kiro_crew.env_own_kirocrew import forwarder_target
+    from kiro_crew.env_own_kirocrew import exe_interpreter, forwarder_target
 
     found = shutil.which("kirocrew")
-    on_path = found
-    if on_path:
-        # An agent shell on Windows finds the crew home's forwarder first.
-        on_path = forwarder_target(on_path) or on_path
-    if not on_path:
+    if not found:
         # Not an error on its own: the desktop app runs its bundled backend
         # directly, and a user who never wanted a terminal command is fine.
         print("  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)")
         return
-    running = _resolve_kirocrew_bin()
+    # An agent shell on Windows finds the crew home's entry first: a launcher
+    # running an interpreter, compared with this one, or a forwarder to a launcher,
+    # which is also what that launcher runs when one sits beside it.
+    on_path = exe_interpreter(found)
+    beside = os.path.splitext(found)[0] + ".cmd"
+    if on_path is not None and os.path.isfile(beside):
+        found, on_path = beside, None
+    if on_path is not None:
+        running = sys.executable
+    else:
+        on_path = forwarder_target(found) or found
+        running = _resolve_kirocrew_bin()
     if not os.path.isabs(running) or os.path.realpath(on_path) == os.path.realpath(running):
         # Canonical spelling, matching the Data Home row and the comparison above.
         print(f"  kirocrew CLI: ✅ {os.path.realpath(on_path)}")
@@ -418,7 +425,7 @@ def _doctor_path_launcher() -> None:
             "terminal runs the one on PATH, which may be a different version or "
             "channel. Run `kirocrew setup` from the install you want to own the name."
         )
-    if found and found.lower().endswith((".cmd", ".bat")):
+    if found.lower().endswith((".cmd", ".bat")):
         # cmd.exe parses a batch launcher's arguments before Python sees them, so
         # a value is cut or rewritten with exit code 0 and nothing else says so.
         print(f"{render._INDENT}launcher kind: batch file ({os.path.basename(found)})")

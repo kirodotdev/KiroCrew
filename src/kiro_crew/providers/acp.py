@@ -1165,6 +1165,12 @@ class AcpProvider(LLMProvider):
             server_name
         )
 
+    def starts_mcp_sign_in_when_named(self) -> bool:
+        return (
+            isinstance(self._client, AcpSessionProvider)
+            and self._client.starts_mcp_sign_in_when_named()
+        )
+
     @property
     def member_dispatch_mounted(self) -> bool | None:
         # Both transports answer from the composition that built THIS session's
@@ -1505,6 +1511,16 @@ class AcpProvider(LLMProvider):
         err = getattr(self._client, "last_infra_error", None)
         return err if isinstance(err, InfraError) else None
 
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """The inner session's refusals of this turn that no steer delivered.
+
+        Read through like ``last_infra_error``: only the runtime's
+        ``AcpSessionProvider`` records any, so the placeholder AcpClient answers none.
+        """
+        refusals = getattr(self._client, "undelivered_host_refusals", ())
+        return refusals if isinstance(refusals, tuple) else ()
+
     def touch_activity(self) -> None:
         """Refresh the CLIENT's activity clock.
 
@@ -1569,6 +1585,8 @@ class AcpProvider(LLMProvider):
     fast_mode_enabled = _acp_model_effort.fast_mode_enabled
     fast_mode_unavailable = _acp_model_effort.fast_mode_unavailable
     set_fast_mode = _acp_model_effort.set_fast_mode
+    auto_mode_enabled = _acp_model_effort.auto_mode_enabled
+    leave_auto_mode = _acp_model_effort.leave_auto_mode
     # A cold start on a shared ``AcpRuntime``: ``kiro_crew.providers.acp_runtime_start``.
     _start_kiro_runtime = _acp_runtime_start._start_kiro_runtime
     _emit_kiro_startup_metric = _acp_runtime_start._emit_kiro_startup_metric

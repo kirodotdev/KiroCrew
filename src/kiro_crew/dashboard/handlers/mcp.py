@@ -54,6 +54,7 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
     _agent_home_not_owned,
     _agent_home_not_owned_response,
     _app_owned_apply_refusal,
+    _app_owned_mcp_servers,
     _app_owned_server_refusal,
     _builtin_apply_refusal,
     _builtin_server_refusal,
@@ -973,7 +974,9 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
 
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(lambda: _sync_mcp_to_agent(name, False, remove=True))
+                dropped = await asyncio.to_thread(
+                    lambda: _sync_mcp_to_agent(name, False, remove=True)
+                )
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight: another process claimed
                 # the specs between that check and this write. Answered as the
@@ -986,7 +989,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
 
     _mark_live_sessions(request)
     await _forget_owner_servers([name])
-    return web.json_response({"ok": True, "name": name, "removed": removed})
+    return web.json_response({"ok": True, "name": name, "removed": removed or bool(dropped)})
 
 
 # ---------------------------------------------------------------------------
@@ -1231,7 +1234,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
     from kiro_crew.config.loader import read_endorsed_config_text  # noqa: F401
     from kiro_crew.dashboard.handlers.mcp_agent_sync import (  # noqa: F401
-        _app_owned_mcp_servers,
         _builtin_mcp_server_names,
         _is_builtin_mcp_server,
         _is_page_placeholder,
@@ -1241,12 +1243,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sync_mcp_to_agent_unlocked,
     )
     from kiro_crew.dashboard.handlers.mcp_config_entries import (  # noqa: F401
+        _SWITCHED_OFF_KEY,
         _another_scope_declares,
         _get_kirocrew_entry,
+        _kirocrew_switched_off_names,
         _muted_raw_keys,
         _remove_from_agent_file,
         _replace_kirocrew_spec,
         _rmw_remove_entry,
+        _shared_mcp_servers,
+        _switched_off_digest,
     )
     from kiro_crew.dashboard.handlers.mcp_config_files import (  # noqa: F401
         _KIROCREW_MCP_JSON,
@@ -1296,6 +1302,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.mcp_gateway_stubs import (  # noqa: F401
         _MAX_STUB_BATCH,
+        _apply_deferred_stubs,
         _grant_trust_from_row,
         _launch_already_approved,
         _record_stub_decisions,
@@ -1309,6 +1316,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MCP_PROBE_CACHE_SECS,
         _agent_mcp_server_names,
         _annotate_agent_drops,
+        _annotate_harness_sign_in,
         _annotate_kas_chat_sign_in,
         _annotate_owner_sign_in,
         _annotate_quarantine,
@@ -1318,6 +1326,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _bg_measure_all,
         _edited_since_probe,
         _evaluate_shareability,
+        _harness_sign_in_unused,
         _invalid_flag_reason,
         _kirocrew_mcp_servers,
         _live_backend_of_slot,
@@ -1336,6 +1345,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _recheck_routed,
         _record_probe_verdicts,
         _run_mcp_probe,
+        _sign_in_rows,
         _stamp_config_state,
         _start_first_sight_measure,
         api_mcp_active,
@@ -1543,6 +1553,13 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 status=409,
             )
     uninstall_keys = {n: change_keys[n] for n in uninstall_names if n in change_keys}
+    # An installed app's server is never recorded for All on: its row comes back by
+    # the app, and a store copy left once the app is gone must stay off.
+    app_owned = (
+        await asyncio.to_thread(_app_owned_mcp_servers)
+        if any(isinstance(c, dict) and not bool(c.get("kirocrew", True)) for c in changes)
+        else {}
+    )
 
     try:
         if uninstall_names:
@@ -1700,6 +1717,8 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                     enabled=desired_mc,
                     spec=preserved_spec,
                     preferred=keys.get(SCOPE_KIROCREW),
+                    record_switch_off=name not in app_owned
+                    and mcp_server_alias(name) not in app_owned,
                 )
 
                 # Apply Kiro and CC (add/remove from their respective globals).

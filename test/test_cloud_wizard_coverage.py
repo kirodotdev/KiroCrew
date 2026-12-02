@@ -103,6 +103,8 @@ class TestStreamProgress:
         assert slept == [wizard._PROGRESS_POLL_SECS] * 2
 
     def test_a_quiet_stretch_prints_the_elapsed_time(self, monkeypatch, capsys, slept):
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
         monkeypatch.setattr(ec2, "list_stack_events", lambda *_a: [])
         monkeypatch.setattr(wizard, "_now", mock.Mock(side_effect=[100, 110, 131, 140]))
         wizard._stream_progress(
@@ -214,12 +216,20 @@ class TestVerifyOperational:
     def _signed_out(self, _floor_monkeypatch):
         _floor_monkeypatch.setattr(login, "is_logged_in", lambda *_a, **_k: False)
         _floor_monkeypatch.setattr(login, "remote_identity_state", lambda *_a, **_k: "absent")
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        _floor_monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
 
     def test_declining_the_sign_in_prompt_leaves_the_box_unsigned(self, monkeypatch):
         start = mock.Mock()
         monkeypatch.setattr(ui, "confirm", lambda *_a, **_k: False)
         monkeypatch.setattr(login, "start_device_login", start)
         assert wizard._verify_operational(*ARGS) == "unsigned"
+        start.assert_not_called()
+
+    def test_relogin_off_reports_unsigned_without_a_new_code(self, monkeypatch):
+        start = mock.Mock()
+        monkeypatch.setattr(login, "start_device_login", start)
+        assert wizard._verify_operational(*ARGS, assume_yes=True, relogin=False) == "unsigned"
         start.assert_not_called()
 
     def test_a_device_login_that_cannot_start_leaves_the_box_unsigned(self, monkeypatch, capsys):

@@ -134,6 +134,9 @@ def _arm_pending_reset_retry(state: "DashboardState", slot: "_ChatSlot") -> None
                     started = await _start_next_queued_turn(state, slot)
                 finally:
                     slot._turn_admission_reserved = False
+                    # The slot list read the reservation as running; a drain
+                    # that started nothing has no task to publish the idle slot.
+                    state.push_slots_update()
                 if started:
                     return
             # The drain can start nothing on a non-empty queue, and the hold also
@@ -422,8 +425,9 @@ async def _consume_pending_reset(
                 # Shielded: the eager-spawn task awaiting this is cancelled by the
                 # next slot signal, and a cancel after the pop would leak the
                 # process holding the session lock. Cancelled, the flag stays armed.
+                # ``forget_unused_start``: a start no turn prompted is not resumed.
                 reset_ok = await asyncio.shield(
-                    state.sessions.reset(pending_key, skip_if_busy=True)
+                    state.sessions.reset(pending_key, skip_if_busy=True, forget_unused_start=True)
                 )
             except Exception:
                 # A teardown that raised leaves the session in a state this
@@ -558,6 +562,10 @@ async def _consume_pending_reset(
             slot._pending_subagent_failures.clear()
             if notices:
                 settle_drained_subagent_notices(state, slot, notices)
+            from kiro_crew.dashboard import stop_report_hold
+
+            # So are the sub-agent reports a Stop held for it.
+            stop_report_hold.drop(state, slot)
             if slot._pending_discard_drops_plan:
                 # A /clear's discard: the completion turn it waited on may have re-sent
                 # the old conversation's plan, which goes with it as at a landed /clear.

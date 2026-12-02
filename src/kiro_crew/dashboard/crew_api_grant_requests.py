@@ -208,6 +208,14 @@ async def revoke_grant(request: web.Request) -> web.Response:
         return _error(*_UNAVAILABLE)
     if not revoked:
         return _error(404, "not_found", "no such grant, or it has expired")
+    # The grant is revoked whatever happens next. The turns it runs are stopped too;
+    # a stop that raises is logged. Imported here: the cancel module imports this one.
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+
+    try:
+        await stop_turns_of_grant(request, grant_id)
+    except Exception:  # noqa: BLE001 - the revoke itself has been written and audited
+        logger.warning("could not stop the turns of a revoked local grant", exc_info=True)
     return web.json_response({"id": grant_id, "object": "grant", "deleted": True})
 
 

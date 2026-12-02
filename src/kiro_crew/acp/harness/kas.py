@@ -72,6 +72,7 @@ from kiro_crew.acp.kas_endpoints import CLOUD_CONFIG_ENDPOINT_ENV
 from kiro_crew.acp.kas_host_auth import (
     answer_get_access_token,
     api_key_sign_in_applies_off_loop,
+    api_key_waits_on_sign_out_off_loop,
     vault_holds_identity_off_loop,
 )
 from kiro_crew.acp.kas_mcp_json_legacy import legacy_mcp_json
@@ -113,6 +114,7 @@ from kiro_crew.acp.kas_transport import (
 from kiro_crew.acp.kas_withheld_notice import withheld_credentials_notice
 from kiro_crew.acp.node_compile_cache import apply_node_compile_cache, ensure_engine_bundle_cache
 from kiro_crew.acp.session_mcp import session_mcp_disabled_servers, session_mcp_disabled_tools
+from kiro_crew.acp.spec_read_remedy import spec_read_refusal
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
@@ -651,6 +653,10 @@ class KasHarness(MembershipHarness):
         from kiro_crew.acp.session_handle import AcpRuntimeError
         from kiro_crew.config.loader import KiroCrewConfig
 
+        # A stored sign-in that wins over a key the operator turned on: recorded
+        # on the route, so a sign-in message for this engine names the sign-out.
+        if await api_key_waits_on_sign_out_off_loop(ctx.environ):
+            route = replace(route, key_waits=True)
         kas_route_mod.note_spawn_route(route)
         self.spawn_route = route
         bundle = await asyncio.to_thread(kas_bundle_mod.installed_bundle)
@@ -1395,7 +1401,8 @@ class KasHarness(MembershipHarness):
         except ForkGovernanceUnresolved as exc:
             raise AcpRuntimeError(str(exc)) from exc
         except KasAgentTranslationError as exc:
-            raise AcpRuntimeError(f"cannot project agent {agent!r} onto KAS: {exc}") from exc
+            msg = await asyncio.to_thread(spec_read_refusal, agent, "Kiro Agent", exc)
+            raise AcpRuntimeError(msg) from exc
 
     def session_request(
         self,

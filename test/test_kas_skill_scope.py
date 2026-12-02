@@ -265,6 +265,143 @@ async def test_a_narrow_scope_denies_an_untrusted_projects_skill_through_exclude
     assert _denied(rules, "proj-front")
 
 
+@pytest.mark.parametrize(
+    "agent, spec", [("kirocrew-worker", {"tools": ["*"]}), ("plain", {"tools": ["fs_read"]})]
+)
+@pytest.mark.asyncio
+async def test_a_default_tree_scope_denies_an_untrusted_projects_skill(home, agent, spec):
+    kiro, checkout, _package = home
+    _untrusted_project_skill(checkout)
+    _agent(kiro, agent, spec)
+
+    entry = await _entry(agent, checkout)
+
+    rules = _skill_rules(entry)
+    kept = [f"global-{i}" for i in range(5)]
+    assert rules == [{"capability": "skill", "exclude": kept, "effect": "deny"}]
+    assert _denied(rules, "proj-front")
+
+
+@pytest.mark.asyncio
+async def test_a_default_tree_scope_is_held_in_the_sessions_own_cwd(home, tmp_path):
+    kiro, runtime_dir, _package = home
+    child = _child_checkout(tmp_path)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    extras = await KasHarness().session_extras(
+        "kirocrew-worker", work_dir=str(runtime_dir), session_cwd=str(child)
+    )
+    [entry] = extras.custom_agents
+
+    assert _denied(_skill_rules(entry), "proj-front")
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_default_tree_scope_past_the_exclude_bound_denies_the_projects_skill(home):
+    kiro, checkout, _package = home
+    _untrusted_project_skill(checkout)
+    count = kas_skill_scope._MAX_PATTERNS_PER_RULE + 6
+    for i in range(5, count):
+        _skill(kiro / "skills", f"global-{i}")
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    rules = _skill_rules(entry)
+    assert [p for r in rules for p in r.get("match", [])] == ["proj-front"]
+    assert not any(_denied(rules, f"global-{i}") for i in range(count))
+
+
+@pytest.mark.parametrize(
+    "extra, held", [(0, True), (kas_skill_scope._MAX_PATTERNS_PER_RULE, False)]
+)
+@pytest.mark.asyncio
+async def test_a_platform_that_cannot_walk_holds_a_default_tree_scope_up_to_the_bound(
+    home, monkeypatch, extra, held
+):
+    # Past the bound only a deny of every skill could hold the tree back there.
+    kiro, checkout, _package = home
+    _untrusted_project_skill(checkout)
+    for i in range(5, 5 + extra):
+        _skill(kiro / "skills", f"global-{i}")
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    rules = _skill_rules(entry)
+    assert _denied(rules, "proj-front") is held
+    assert not any(_denied(rules, f"global-{i}") for i in range(5 + extra))
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_trusted_projects_skill_leaves_a_default_tree_scope_without_a_rule(home):
+    kiro, checkout, _package = home
+    _skill(checkout / ".kiro" / "skills", "proj-dir", name="proj-front")
+    skill_trust.grant_project_trust(checkout)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    assert _skill_rules(entry) == []
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_home_under_a_bracketed_folder_keeps_its_skills(home, monkeypatch, tmp_path):
+    _kiro, checkout, _package = home
+    kiro = tmp_path / "home [1]" / "kiro"
+    monkeypatch.setattr(paths_mod, "kiro_home", lambda: kiro)
+    _skill(kiro / "skills", "mine")
+    replica = kiro / "cloud-cache" / "resolved" / "config"
+    _skill(replica / "user" / "skills", "cloud-one")
+    (replica / "state.json").write_text('{"layers": []}', encoding="utf-8")
+    _untrusted_project_skill(checkout)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    kept = ["cloud-one", "mine"]
+    assert _skill_rules(entry) == [{"capability": "skill", "exclude": kept, "effect": "deny"}]
+
+
+@pytest.mark.asyncio
+async def test_a_default_tree_scope_keeps_a_skill_named_beside_a_comment(home):
+    # KAS reads the front matter as YAML, so the trailing comment is no part of the name.
+    kiro, checkout, _package = home
+    path = kiro / "skills" / "mine" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "---\nname: mine # personal skill\ndescription: my own skill\n---\nbody\n",
+        encoding="utf-8",
+    )
+    _untrusted_project_skill(checkout)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    rules = _skill_rules(entry)
+    assert not _denied(rules, "mine")
+    assert _denied(rules, "proj-front")
+
+
+@pytest.mark.asyncio
+async def test_a_skill_with_a_bad_yaml_tag_leaves_a_default_tree_scope_held(home):
+    # PyYAML raises a LookupError on that tag, not a YAMLError.
+    kiro, checkout, _package = home
+    path = kiro / "skills" / "odd" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text('---\nname: odd\ndescription: d\nx: !!int ""\n---\nbody\n', encoding="utf-8")
+    _untrusted_project_skill(checkout)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    rules = _skill_rules(await _entry("kirocrew-worker", checkout))
+
+    assert not _denied(rules, "global-0")
+    assert _denied(rules, "proj-front")
+
+
 _SCOPE_FAILED = "could not work out which skills"
 
 

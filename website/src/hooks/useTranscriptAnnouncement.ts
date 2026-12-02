@@ -37,7 +37,7 @@ import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { isInvisibleOnly } from '../utils/invisibleText'
 import { isSystemNoticeKind } from '../lib/systemNotice'
-import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
+import { displayBasename, stripTrailingSeparators } from '../utils/pathBasename'
 import { resolveGatewayNotice } from '../pages/chat/gatewayNotice'
 import type { ChatMessage } from '../types'
 import { messageAnnouncementText } from '../utils/messageAnnouncement'
@@ -172,7 +172,7 @@ export function sentSpokenSource(markdown: string): string {
   return markdown.replace(/^\[attached_(?:file|dir) \d+\] (.+)$/gm, (_m, path: string) => {
     // The shared path helpers: a backslash separates segments only in a
     // Windows-shaped path, so a POSIX file named `foo\bar` keeps its name.
-    const name = pathBasename(stripTrailingSeparators(path.trim()))
+    const name = displayBasename(stripTrailingSeparators(path.trim()))
     return name || path.trim()
   })
 }

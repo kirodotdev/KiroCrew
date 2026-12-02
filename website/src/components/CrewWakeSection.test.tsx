@@ -237,6 +237,33 @@ describe('CrewWakeSection', () => {
     expect((await screen.findByLabelText(/Run gh-autofix-dispatcher now/) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('marks a job whose cron matches no calendar date as never running, off the row field', async () => {
+    H.crons.mockResolvedValue({ jobs: [
+      { ...JOB, never_runs: true, next_run_ts: null },
+      { ...JOB, id: 'j2', name: 'daily', never_runs: false },
+      // An older gateway sends no field, which reads as a job that runs.
+      { ...JOB, id: 'j3', name: 'old gateway' },
+    ] })
+    wrap(<CrewWakeSection crew="kirocrew-autofix" memberId="kirocrew-autofix" isDefaultCrew={false} />)
+    const badge = await screen.findByTestId('wake-never-runs-badge')
+    expect(badge).toHaveTextContent('Never runs')
+    expect(badge).toHaveAttribute('title', expect.stringMatching(/matches no calendar date/))
+    expect(screen.getAllByTestId('wake-never-runs-badge')).toHaveLength(1)
+    // The reason sits in the row text too, where the next run would read.
+    expect(screen.getByTestId('wake-never-runs-note')).toHaveTextContent('No date matches · edit the schedule')
+    expect(screen.getAllByText('active')).toHaveLength(2)
+    // Pause and run stay available: the job is enabled, only its date is wrong.
+    expect((screen.getByLabelText(/Run gh-autofix-dispatcher now/) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('a paused job whose cron matches no date still reads as paused', async () => {
+    H.crons.mockResolvedValue({ jobs: [{ ...JOB, enabled: false, never_runs: true, next_run_ts: null }] })
+    wrap(<CrewWakeSection crew="kirocrew-autofix" memberId="kirocrew-autofix" isDefaultCrew={false} />)
+    expect(await screen.findByText('paused')).toBeTruthy()
+    expect(screen.queryByTestId('wake-never-runs-badge')).toBeNull()
+    expect(screen.queryByTestId('wake-never-runs-note')).toBeNull()
+  })
+
   it('surfaces a thrown pause failure too', async () => {
     H.crons.mockResolvedValue({ jobs: [JOB] })
     H.toggleCron.mockRejectedValue(new Error('network down'))

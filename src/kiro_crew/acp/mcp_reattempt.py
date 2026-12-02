@@ -12,8 +12,13 @@ server per session. Two readings decide which failures qualify:
 :func:`is_recoverable_auth_failure`, an error that reads as a missing or rejected
 credential, which a later credential can cure; and :func:`is_start_timeout_failure`,
 a start that ran out of time (a slow credential or cache warm-up), which a later
-attempt can finish. Any other start failure (a bad command, a crash, a protocol
-error) is left alone: re-running it costs a process spawn and cannot succeed. A
+attempt can finish. A failure the session never saw start qualifies too, whatever
+its error: KAS keeps one binding per identical declaration and hands a later session
+the one that already failed, and a launcher entry is the same declaration in every
+chat of its agent (``kas_env_launch.SHARED_SESSION``), so nothing started it for this
+session (``session_handle_mcp._note_mcp_sign_in_status``). Any other start failure
+(a bad command, a crash, a protocol error) is left alone: re-running it costs a
+process spawn and cannot succeed. A
 kiro-cli session is not re-attempted: that engine exposes no client request that
 re-initializes one server, so the session's MCP report names a credential failure
 for a restart instead.
@@ -72,15 +77,18 @@ MCP_NOT_CONNECTED = "MCP tool call failed: Not connected"
 # one. The word "credential" alone does not qualify: a start failure that merely
 # mentions one ("loaded credentials from profile default", then a crash) is not
 # cured by a later credential, so it counts only next to wording that says the
-# credential is absent or bad. A refused or expired login is not spelled here:
-# it is the shared auth vocabulary, ``transport_errors.is_auth_failure_output``.
+# credential is absent or bad. A hyphen right after the word makes it part of a
+# program or file name (a credential helper such as ``git-credential-manager``),
+# and a missing program is a start failure a later credential cannot cure. A
+# refused or expired login is not spelled here: it is the shared auth
+# vocabulary, ``transport_errors.is_auth_failure_output``.
 _CREDENTIAL_ABSENT = re.compile(
     r"\b(?:"
     r"(?:no|missing|invalid|expired|bad|partial)\s+(?:[\w-]+\s+){0,2}credentials?"
     r"|(?:unable|failed|could\s+not|cannot|can't)\s+(?:to\s+)?"
     r"(?:locate|load|find|resolve|obtain|get|refresh|retrieve)\s+"
     r"(?:[\w-]+\s+){0,2}credentials?"
-    r"|credentials?\b[^\n]{0,40}?\b(?:not\s+(?:found|available|provided|set)"
+    r"|credentials?\b(?!-)[^\n]{0,40}?\b(?:not\s+(?:found|available|provided|set)"
     r"|missing|expired|invalid|rejected|unavailable|required)"
     r"|(?:security|session)\s+token\b[^.\n]{0,60}?\bexpired"
     r"|nocredentials\w*"

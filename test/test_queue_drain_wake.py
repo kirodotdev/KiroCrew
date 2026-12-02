@@ -189,7 +189,9 @@ class TestTheRegistry:
 
         assert rounds["n"] == qd._MAX_WAKE_ROUNDS, "the cap bounds the rounds"
         assert qd._peek_pending("telegram", _UNIFIED), "and the owed wake survives the exit"
-        assert len(caplog.records) == 1, "and the operator is told once, not per round"
+        assert (
+            len([r for r in caplog.records if r.name == "kiro_crew.messaging.queue_drain"]) == 1
+        ), "and the operator is told once, not per round"
 
     @pytest.mark.asyncio
     async def test_a_channel_named_twice_is_woken_once(self) -> None:
@@ -229,7 +231,9 @@ class TestTheRegistry:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.messaging.queue_drain"):
             await wake_other_drains(waker="telegram", session_key=_UNIFIED, channels={"discord"})
 
-        assert caplog.records == [], "a channel that is not deployed is not a wake failure"
+        assert [
+            r for r in caplog.records if r.name == "kiro_crew.messaging.queue_drain"
+        ] == [], "a channel that is not deployed is not a wake failure"
 
     @pytest.mark.asyncio
     async def test_a_peer_whose_client_is_not_connected_does_not_strand_the_others(

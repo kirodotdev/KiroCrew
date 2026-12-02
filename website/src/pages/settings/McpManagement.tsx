@@ -42,6 +42,7 @@ import {
   launchPreviewErrorKey,
   notApprovableKey,
   readLaunchPreviews,
+  shareMany,
   stubErrorKey,
   type McpView,
   rowState,
@@ -477,23 +478,14 @@ export function McpManagement({
   const turnOn = useMutation({
     mutationFn: async (auto: Array<{ name: string; expected: string }>) => {
       const res = await api.mcpGatewayEnable(true)
-      const skippedNames: string[] = []
-      const failed: string[] = []
-      let shared = 0
-      let restart = res.restart_required === true
-      let inEffect: string[] | undefined
-      for (const { name, expected } of auto) {
-        try {
-          const w = await api.mcpGatewaySetStub(name, true, expected, true)
-          if (w.stubbed?.includes(name)) shared++
-          else skippedNames.push(name)
-          if (w.restart_required) restart = true
-          if (Array.isArray(w.stub_servers)) inEffect = w.stub_servers
-        } catch {
-          failed.push(name)
-        }
+      const out = await shareMany(auto)
+      return {
+        pingOk: res.ping_ok,
+        shared: out.shared,
+        skippedNames: settleSkipped(out.skipped, out.inEffect).skipped,
+        failed: out.failed,
+        restart: res.restart_required === true || out.restart,
       }
-      return { pingOk: res.ping_ok, shared, skippedNames: settleSkipped(skippedNames, inEffect).skipped, failed, restart }
     },
     onSuccess: r => {
       invalidate()
@@ -625,29 +617,12 @@ export function McpManagement({
   })
   const enableAll = useMutation({
     mutationFn: async (plan: Array<{ name: string; expected: string }>) => {
-      let shared = 0
-      const failed: string[] = []
-      let restart = false
+      const out = await shareMany(plan)
       // What the writes themselves report, not the status read before them:
       // another tab may have turned sharing on in between.
-      let sharingOn = !!status?.enabled
-      const skippedNames: string[] = []
-      let inEffect: string[] | undefined
-      for (const { name, expected } of plan) {
-        try {
-          const res = await api.mcpGatewaySetStub(name, true, expected, true)
-          if (res.stubbed?.includes(name)) shared++
-          else skippedNames.push(name)
-          if (res.restart_required) restart = true
-          if (typeof res.sharing_on === 'boolean') sharingOn = res.sharing_on
-          if (Array.isArray(res.stub_servers)) inEffect = res.stub_servers
-        } catch {
-          failed.push(name)
-        }
-      }
-      const settled = settleSkipped(skippedNames, inEffect)
-      shared += settled.stubbed.length
-      return { shared, skippedNames: settled.skipped, failed, restart, sharingOn }
+      const sharingOn = out.sharingOn ?? !!status?.enabled
+      const settled = settleSkipped(out.skipped, out.inEffect)
+      return { shared: out.shared + settled.stubbed.length, skippedNames: settled.skipped, failed: out.failed, restart: out.restart, sharingOn }
     },
     onSuccess: r => {
       invalidate()

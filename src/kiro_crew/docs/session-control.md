@@ -56,6 +56,7 @@ conductor: a session that can dispatch but cannot edit a file. Always pass
 | `model` | no | Model the session starts on, pinned as if the person picked it in the model dropdown (same guard; refused with `model_rejected` when the picker would refuse it). Omitted, it is filled as below |
 | `reasoning_effort` | no | Reasoning effort the session starts at, one of the five standard levels: `low`, `medium`, `high`, `xhigh`, `max`. Any other value is refused with `effort_rejected` before anything is created. Omitted, it is filled as below |
 | `backend` | no | Harness (agent backend) the session runs on, spelled as `spawn_run`'s `backend` takes it: `kiro`, `claude`, `codex`, ... It is kept for the session's whole life (every turn, restart, reset and compaction), it outranks a Bot's own harness setting, and a `spawn_run` from that session with no `backend` (and no `crew`) starts its child on it too. One that is unknown, not allowed by policy or not installed is refused before anything is created (`unknown_backend`, `backend_not_installed`, `backend_restart_required`), listing the ones that can start. `model` must then be an id that harness serves (`model_rejected`). Not taken with `crew` (`backend_with_crew`). Omit to run on the default harness. Offered only while the feature preview `dashboard.feature_previews.session_harness` is on (Settings > Developer > Feature previews > Agent Harness for worker chats); off, it is not in the schema and one passed is refused with code session_harness_preview_off (HTTP 403) and nothing is created |
+| `skills` | no | Up to 32 skill keys whose triggers may fire in the new session; `skills.max_triggered` still caps them, and `skill_search` and `$key` still reach the whole skill scope. Only for a `kirocrew-worker` or a Bot's own worker (`skills_not_for_agent` otherwise). A key outside the session's skill scope refuses the create (`unknown_skills`), with nothing created. Omit for the usual trigger matching |
 | `autocompact_pct` | no | Context-usage percent (5 to 90) at which the NEW session auto-compacts, set as its own override as if the person set "Auto-compact at" in its context meter. Only the new session gets it; the global `session.autocompact_pct` and every other session are unchanged. The tool schema refuses an out-of-range value before any request reaches the dashboard. The reply is `Error: autocompact_pct: must be <= 90.0`, or `Error: autocompact_pct: must be >= 5.0` for a value below the range. Omit to follow the agent's own default, else the global value |
 | `message` | no | The new session's first message, delivered in the same call through `session_send`'s own path: same authorization, same size limit (`message_too_long`), same `[sent by session …]` line. A message `session_send` would refuse is refused before anything is created, and so is any message from an agent that auto-approves `session_create` but not `session_send` (`message_needs_send_approval`). If the session opens but delivery fails, the reply still names the key and the delivery error, and the session is kept |
 
@@ -217,7 +218,7 @@ whatever the step would be refused on its own. It is not auto-approved.
 | `title`, `acceptance` | yes | As `action=create` takes them |
 | `agent` | yes | The worker's agent, as `session_create` takes it |
 | `seed` | yes | The seed prompt, sent only after the bind succeeded |
-| `agent_kind`, `folder`, `model`, `reasoning_effort`, `backend` | no | As `session_create` takes them |
+| `agent_kind`, `folder`, `model`, `reasoning_effort`, `backend`, `skills` | no | As `session_create` takes them |
 | **session_title** | no | The session's sidebar title; defaults to `title` |
 
 The reply names the `item_id` and `worker_session_key`. A failure names the step
@@ -530,8 +531,10 @@ Takes one optional argument, `logins` (boolean). Advertised only while `work_led
 ### `worker_capabilities`
 
 Takes three optional arguments: `agent` and `backend` (as `session_create` takes
-them; omitted, the ones `session_create` would pick) and `query` (a server name or
-keyword, at most 100 characters). Template additions count only on a backend that
+them; pass the agent you will dispatch with, since with no `agent` the answer is
+for what `session_create` with no `agent` opens: a Bot's chat or its conducting
+worker gets the Bot's worker, any other caller its own agent) and `query` (a server, tool
+or skill name or keyword, at most 100 characters). Template additions count only on a backend that
 reads them at spawn. It answers for the worker your next `session_create` or
 `work_dispatch` would open: a Bot's own chat, and its worker that conducts, get
 the Bot's worker whatever `agent` names, as `session_create` does. With no
@@ -541,7 +544,32 @@ hit as `server/tool`), and names the switched-on servers this gateway has that
 match while the worker lacks them. Names only, 30 per list and then a count, so
 the answer stays a line or two. A tool match is a hint: tool names are compared
 literally and gateway-wide per-tool switch-offs are not read, so the worker's MCP
-report after the dispatch stays the authority. It writes nothing. It passes the caller checks
+report after the dispatch stays the authority.
+
+A `query` is also answered for skills, because a conductor or a Bot's own chat
+loads only the skills it names itself and cannot see one that only its worker
+reaches. The yes or no stays about servers and tools. Beside it the answer names
+the matching skill keys the worker can load and the installed ones it cannot,
+with the way to add one: for a
+Bot's worker, a `request_capabilities` card or the Bot's **Abilities**; for any
+other worker, mapping the skill to its agent under **Customize → Custom agents →
+Skills**. What a worker can load depends on what was added to it:
+
+| Worker | Skills it can load |
+|---|---|
+| A Bot's worker, no skill added under Abilities | every installed skill |
+| A Bot's worker, skills added under Abilities | only the added skills |
+| `kirocrew-worker` | what the default agent maps, or every installed skill when it maps none |
+| Any other agent | what it maps; with none mapped, the `~/.kiro/skills` and trusted workspace `.kiro/skills` folders on Kiro CLI and KAS, and none elsewhere |
+
+On KAS a worker that maps no skill also loads the `~/.kiro/skills` and trusted
+workspace folders, which KAS reads by itself. A Bot's worker never runs on Kiro
+CLI.
+
+Keys only, 30 per list and then a count. When the worker's skills cannot be read
+just now the answer says so instead of saying no.
+
+It writes nothing. It passes the caller checks
 `session_status` passes, so a channel-linked, mirrored, incognito or app-scoped
 session is refused. It is auto-approved for conductors, team leads and Bots.
 

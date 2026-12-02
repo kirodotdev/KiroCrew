@@ -43,6 +43,7 @@ from kiro_crew.acp.types import (
     STOP_CLASS_SUCCEEDED,
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
+    STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
@@ -71,6 +72,7 @@ from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE_REFUSAL,
     EMPTY_TURN_NOTICE_UNCLOSED,
     EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK,
+    STEP_LIMIT_TURN_NOTICE,
     UNFINISHED_TURN_NOTICE,
 )
 from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES, channel_namespace_of
@@ -168,6 +170,8 @@ def directive_event_observer(tracker: DirectiveTracker) -> Callable[[Any], Await
         kind = getattr(event, "kind", "")
         if kind == EVENT_TOOL_CALL:
             tracker.record_tool_call(event)
+        elif kind == EVENT_TOOL_CALL_UPDATE:
+            tracker.record_tool_call_update(event)
         elif kind == EVENT_SUBAGENT_ACTIVITY:
             tracker.on_subagent_activity(event)
         elif kind == EVENT_TOOL_RESULT:
@@ -1167,6 +1171,8 @@ class TurnDriver:
                     directives.record_tool_call(event)
                 await hooks.on_tool_call(event)
             elif kind == EVENT_TOOL_CALL_UPDATE:
+                if directives is not None:
+                    directives.record_tool_call_update(event)
                 # The call's real title, for the card its tool_call opened: the
                 # same derivation as that call's, from the update's redacted
                 # ``tool_input`` (never ``raw_tool_params``), with the call's
@@ -1573,6 +1579,18 @@ class TurnDriver:
                     await self.renderer.dispatch(
                         OutputEvent(kind=TEXT_CHUNK, text=separator + UNFINISHED_TURN_NOTICE)
                     )
+                elif (event.stop_reason or "") == STOP_REASON_MAX_TURN_REQUESTS:
+                    # The backend cut the turn at its request cap: the same
+                    # shape as above, with the continue remedy, since the
+                    # session is fine and the steps before the cap ran. The
+                    # sentence is part of the returned text too, so the
+                    # transcript records it and an undelivered one is judged.
+                    self.empty_turn_notice = ""
+                    separator = "\n\n" if accumulated.strip() else ""
+                    await self.renderer.dispatch(
+                        OutputEvent(kind=TEXT_CHUNK, text=separator + STEP_LIMIT_TURN_NOTICE)
+                    )
+                    accumulated += separator + STEP_LIMIT_TURN_NOTICE
                 await self.renderer.dispatch(
                     OutputEvent(
                         kind=DONE, stop_reason=event.stop_reason, notice=self.empty_turn_notice

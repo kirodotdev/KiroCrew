@@ -93,6 +93,8 @@ beforeEach(() => {
   // The hero's memory read: answered with no figures unless a test says otherwise.
   vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue({ using_now_bytes: null, with_sharing_bytes: null, open_chats: 0, stale_chats: [] } as never)
   answerBatchPreviewsPerName()
+  // The one apply after a gesture's deferred writes.
+  vi.spyOn(api, 'mcpGatewayApplyStubs').mockResolvedValue({ ok: true, applied: true, restart_required: false } as never)
 })
 afterEach(cleanup)
 
@@ -729,7 +731,41 @@ describe('turning sharing on', () => {
 
     await waitFor(() => expect(setStub).toHaveBeenCalledTimes(1), { timeout: 5000 })
     expect(order).toEqual(['enable', 'stub:never-set'])
-    expect(setStub).toHaveBeenCalledWith('never-set', true, 'never-set-id', true)
+    expect(setStub).toHaveBeenCalledWith('never-set', true, 'never-set-id', true, undefined, false, true)
+  })
+
+  it('records each server it turns on without a restart, then applies them all once', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled: false }) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [server({ name: 'one-mcp' }), server({ name: 'two-mcp' }), server({ name: 'three-mcp' })],
+    } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockImplementation((async (name: string) => ({
+      name, commands: [['/x']], envs: [[]], complete: true, expected_launch: `${name}-id`,
+    })) as never)
+    const order: string[] = []
+    vi.spyOn(api, 'mcpGatewayEnable').mockResolvedValue({ ping_ok: true } as never)
+    const setStub = vi.spyOn(api, 'mcpGatewaySetStub').mockImplementation((async (name: string) => {
+      order.push(`stub:${name}`)
+      return { ok: true, name, stub: true, stubbed: [name], applied: false, restart_required: false, apply_deferred: true }
+    }) as never)
+    const apply = vi.spyOn(api, 'mcpGatewayApplyStubs').mockImplementation((async () => {
+      order.push('apply')
+      return { ok: true, applied: true, restart_required: false, stub_servers: ['one-mcp', 'two-mcp', 'three-mcp'] }
+    }) as never)
+
+    mount()
+    const sharing = await findSharing()
+    await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
+    fireEvent.click(sharing)
+    const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
+    fireEvent.click(within(dialog).getByRole('button', { name: M('confirm_turn_on') }))
+
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    // Every write defers its apply; the one apply comes after the last write.
+    expect(order).toEqual(['stub:one-mcp', 'stub:two-mcp', 'stub:three-mcp', 'apply'])
+    for (const name of ['one-mcp', 'two-mcp', 'three-mcp']) {
+      expect(setStub).toHaveBeenCalledWith(name, true, `${name}-id`, true, undefined, false, true)
+    }
   })
 
   it('turning it off writes no per-server choice, so the next on restores them', async () => {

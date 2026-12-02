@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,8 @@ from kiro_crew.computer_use.backend import UnsupportedBackend
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
+    OMITTED_CAPTURE_FAILED,
+    OMITTED_MINIMIZED,
     AppRef,
     ClickRequest,
     ComputerUseError,
@@ -36,6 +39,11 @@ def _snap(**kw) -> Snapshot:  # type: ignore[no-untyped-def]
         image_height=10,
         **kw,
     )
+
+
+def _no_image(**kw) -> Snapshot:  # type: ignore[no-untyped-def]
+    """A permitted walk whose backend attached no pixels."""
+    return replace(_snap(image_jpeg=b""), image_width=0, image_height=0, **kw)
 
 
 class _Stub(UnsupportedBackend):
@@ -125,9 +133,49 @@ class TestCaptureFloor:
         out = svc.snapshot(APP, SnapshotRequest(want_image=True), session_key="s")
         try:
             assert out.image_path and Path(out.image_path).read_bytes() == JPEG
+            assert out.image_omitted == ""
             assert len(relayed) == 1 and relayed[0].image_path == out.image_path
         finally:
             Path(out.image_path).unlink(missing_ok=True)
+
+    def test_a_backend_that_attaches_nothing_without_a_reason_gets_the_generic_one(self) -> None:
+        """A requested, permitted capture that comes back with no image and no
+        ``image_omitted`` is stamped at the seam, so no backend can hand the model a
+        tree with no screenshot and no reason (the driver-runtime backend's missing
+        or unconvertible PNG has exactly this shape)."""
+        svc = _service(_Stub(_no_image()))
+        out = svc.snapshot(APP, SnapshotRequest(want_image=True), session_key="s")
+        assert out.image_path == ""
+        assert out.image_omitted == OMITTED_CAPTURE_FAILED
+
+    def test_a_backends_own_reason_is_kept(self) -> None:
+        snap = _no_image(image_omitted=OMITTED_MINIMIZED)
+        out = _service(_Stub(snap)).snapshot(APP, SnapshotRequest(want_image=True), session_key="s")
+        assert out.image_omitted == OMITTED_MINIMIZED
+
+    def test_no_reason_is_stamped_when_no_image_was_wanted(self) -> None:
+        """A refresh walk asked for nothing, so there is nothing to explain."""
+        out = _service(_Stub(_no_image())).snapshot(
+            APP, SnapshotRequest(want_image=False), session_key="s"
+        )
+        assert out.image_omitted == ""
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"elements": (ElementRec(index=0, role="password text", secure=True),)},
+            {"truncated": True},
+            {"app": AppRef(name="x", pid=1, window_id=0)},
+        ],
+        ids=["secure", "truncated", "no-window"],
+    )
+    def test_no_reason_is_stamped_for_a_withheld_frame(self, kw) -> None:  # type: ignore[no-untyped-def]
+        """The floor's refusals are the renderer's to announce from the flags, so the
+        seam leaves a withheld frame alone."""
+        out = _service(_Stub(_snap(**kw))).snapshot(
+            kw.get("app", APP), SnapshotRequest(want_image=True), session_key="s"
+        )
+        assert out.image_omitted == ""
 
     def test_a_raising_relay_never_fails_the_observation(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
         def boom(snap):  # type: ignore[no-untyped-def]

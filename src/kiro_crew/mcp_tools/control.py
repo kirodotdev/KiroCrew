@@ -153,7 +153,8 @@ class _WaitStep(DeferredTool):
         self.seconds = seconds
         self.reason_safe = reason_safe
         self.identified = identified
-        self.deadline = mcp_core.time.monotonic() + seconds
+        self.started = mcp_core.time.monotonic()
+        self.deadline = self.started + seconds
         # Identity for THIS sleep. The dashboard's "end wait now" button echoes
         # it back through the keepalive response, so a request left over from
         # an earlier sleep can never terminate the next one in the same
@@ -278,8 +279,10 @@ class _WaitStep(DeferredTool):
         )
 
     def _finish(self, *, ended_early: bool, ended_by: str) -> str:
-        seconds = self.seconds
-        waited = max(0, int(seconds - max(0.0, self.deadline - mcp_core.time.monotonic())))
+        # Measured on the same monotonic clock as the deadline, so the reply
+        # states the time that really passed, even when a step ran late.
+        waited = max(0.0, mcp_core.time.monotonic() - self.started)
+        elapsed = f"{waited:.1f}s of the requested {self.seconds}s"
         self._retire_card()
         # Deliberately a normal return, NOT ToolCancelled: the loop suppresses
         # the response of a cancelled call, so raising here would leave kiro-cli
@@ -288,14 +291,11 @@ class _WaitStep(DeferredTool):
         if ended_early and ended_by:
             return (
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
-                f"{waited}s of {seconds}s. Resuming: {self.reason_safe}"
+                f"{elapsed}. Resuming: {self.reason_safe}"
             )
         if ended_early:
-            return (
-                f"Wait ended early by the user after {waited}s of {seconds}s. "
-                f"Resuming: {self.reason_safe}"
-            )
-        return f"Waited {seconds}s. Resuming: {self.reason_safe}"
+            return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
+        return f"Waited {elapsed}. Resuming: {self.reason_safe}"
 
 
 #: Bound on one keepalive POST from a parked ``wait``. Loopback normally
@@ -703,6 +703,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _count,
         _McpWaitStep,
         _quoted,
+        _registry_mode,
     )
     from kiro_crew.mcp_tools.control_parts.monitor import (  # noqa: F401
         _arming_preflight_refusal,

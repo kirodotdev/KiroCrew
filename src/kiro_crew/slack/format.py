@@ -414,9 +414,9 @@ def is_wait_identity(tool_name: str) -> bool:
 # Action ID prefix for OPTIONS buttons: one button per choice, suffixed with its index.
 OPTIONS_ACTION_PREFIX = "options_choice_"
 
-# The ⋯ overflow menu on an OPTIONS card, and its one item: "Choose several...",
-# which opens a modal (callback OPTIONS_SEVERAL_CALLBACK) whose checkboxes
-# submit several choices together.
+# The "Choose several..." button that ends an OPTIONS card (a ⋯ overflow menu
+# with that one item on cards posted before it): it opens a modal (callback
+# OPTIONS_SEVERAL_CALLBACK) whose checkboxes submit several choices together.
 OPTIONS_SEVERAL_ACTION = "options_several"
 OPTIONS_SEVERAL_VALUE = "choose_several"
 OPTIONS_SEVERAL_CALLBACK = "options_several_submit"
@@ -528,8 +528,9 @@ def build_options_blocks(
     """Build the Slack OPTIONS card: one plain button per choice.
 
     One click sends that choice. More than ``OPTIONS_BUTTONS_PER_ROW`` choices
-    wrap into further rows, and the last row ends in a ⋯ overflow menu whose
-    "Choose several..." item opens a modal for picking more than one.
+    wrap into further rows, and the last row ends in a "Choose several..."
+    button (on a row of its own when the last row is full) that opens a modal
+    for picking more than one.
 
     This is the single chokepoint for every Slack producer of OPTIONS blocks
     (renderer footer, legacy handler, cron delivery, subagent footer,
@@ -569,18 +570,16 @@ def build_options_blocks(
         for i in range(0, len(buttons), OPTIONS_BUTTONS_PER_ROW)
     ]
     if len(safe) > 1:
-        rows[-1].append(
-            {
-                "type": "overflow",
-                "action_id": OPTIONS_SEVERAL_ACTION,
-                "options": [
-                    {
-                        "text": {"type": "plain_text", "text": "Choose several…"},
-                        "value": OPTIONS_SEVERAL_VALUE,
-                    }
-                ],
-            }
-        )
+        several: dict[str, Any] = {
+            "type": "button",
+            "text": {"type": "plain_text", "text": "Choose several…", "emoji": True},
+            "action_id": OPTIONS_SEVERAL_ACTION,
+            "value": OPTIONS_SEVERAL_VALUE,
+        }
+        if len(rows[-1]) < OPTIONS_BUTTONS_PER_ROW:
+            rows[-1].append(several)
+        else:
+            rows.append([several])
     blocks: list[dict] = []
     for row, elements in enumerate(rows):
         actions: dict = {"type": "actions", "elements": elements}

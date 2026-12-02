@@ -24,7 +24,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_prestream_exhausted_cycles``, ``_prev_turn_ctx_session``, ``_prev_turn_ctx_used``, ``_prev_turn_ended_at``, ``_promise_only_retries``, ``_prompt_busy_retries``,
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
-``_refusal_fallback_session_key``, ``_refusal_pick_gen``,
+``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_reports_held``, ``_held_reports``,
 ``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
 ``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
 ``_session_not_found_retry_used``,``_stale_recovery_exhausted_emitted``,
@@ -96,6 +96,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # fire-gate requires this to be 0 so a concurrently-finishing sibling
     # can't let an earlier turn fire synthesis before its result lands.
     self._subagent_deliveries_inflight = 0
+    # A person's Stop holds the tab's sub-agent reports until its next turn
+    # (``dashboard/stop_report_hold.py``).
+    self._reports_held = False
+    self._held_reports = []
     # IDs of sub-agents whose results were already delivered inline via the
     # blocking spawn_sub_agents MCP tool.  _subagent_done skips injection
     # for these to prevent a duplicate turn that clobbers [OPTIONS:] buttons.

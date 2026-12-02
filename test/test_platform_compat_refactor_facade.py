@@ -185,7 +185,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         exit_after_failed_restart_exec _drain_event_log_for_exit _WINDOWS_ARM_MACHINES
         is_windows_on_arm BUNDLED_BACKEND_DIST_DIRNAME is_bundled_interpreter
         _PYTHON_OPTIONS_WITH_VALUES isolated_python_argv _soften_non_unicode_posix_streams
-        ensure_utf8_console
+        ensure_utf8_console _NO_CWD_LOOKUP _NO_CWD_LOOKUP_OURS startfile_with_user_lookup
+        browser_open_with_user_lookup _OPENER_CHILD_HEAD _STARTFILE_CHILD_SOURCE
+        _BROWSER_CHILD_SOURCE _run_opener_child
         ensure_line_buffered_stdout _is_windows_store_python_stub find_python_interpreter
         process_alarm_available arm_process_alarm boottime_now awake_now process_start_boot_secs
         process_age_secs strftime raise_nofile_soft_limit nofile_soft_limit python_launcher_hops
@@ -208,6 +210,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _WIN_OPEN_ALWAYS _WIN_FILE_ATTRIBUTE_TAG_INFO win_fd_is_link _win_reparse_refused
         win_open_no_reparse open_create_no_reparse names_a_verbatim_only_file
         _win_check_within _win_final_path _win_unlink_within _WIN_FILE_READ_ATTRIBUTES
+        _RESOLVE_RETURNS_LOOPS _WINERROR_CANT_RESOLVE_FILENAME is_symlink_loop_error
+        resolve_refusing_loops
+        _PROBE_ABSENT_ERRNOS _PROBE_ABSENT_WINERRORS stat_unless_absent
         """.split()),
     "kiro_crew.platform_compat_files": tuple("""
         _RENAME_NOREPLACE_FN _RENAME_NOREPLACE_FLAG _SYS_RENAMEAT2_BY_MACHINE
@@ -221,6 +226,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _SHARING_VIOLATION_WINERRORS _RMTREE_MAX_ATTEMPTS _RMTREE_BACKOFF_SECONDS
         remove_with_retry
         open_file_for_shared_read open_lock_file_for_sweep path_volume_is_remote
+        _WIN_ERROR_SHARING_VIOLATION file_held_open_elsewhere
         _WINDOWS_RUNNABLE_HOOK_SUFFIXES is_executable_file is_readonly_filesystem
         ensure_owner_rwx_dirs _SYS_STATX_BY_MACHINE _AT_FDCWD _AT_EMPTY_PATH _STATX_INO
         _STATX_MNT_ID _STATX_SIZE _statx_mnt_id_unreported _statx_call mount_identity
@@ -255,6 +261,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         process_cwd get_ppid _ANCESTRY_MAX_DEPTH _PYTHON_INTERPRETER_NAME
         process_executable_path _is_python_interpreter_path is_exec_supervisor_of_this_process is_exec_supervisor_of _exec_supervisor_walk
         get_process_start_identity get_process_start_id process_namespaces_match
+        process_mount_namespaces_match_without_user_namespaces _bracketed_namespace_identities
         process_is_sandboxed process_can_read_under_sandbox ProcessIdentitySource
         _WINDOWS_EXIT_FILETIME_TIMEOUT_SECS _WINDOWS_EXIT_FILETIME_POLL_SECS
         _windows_process_handle_identity process_matches process_image_name
@@ -282,7 +289,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _linux_direct_child_pids _direct_child_pids_for_identity_walk
         _atomic_process_descendant_identities _posix_process_snapshot
         _posix_process_identity_map _ordered_posix_descendant_identities _windows_chain_to_root
-        _windows_process_descendant_identities process_descendant_identities process_descendants
+        _windows_process_descendant_identities process_descendant_identities process_descendants pinned_descendants
         attributed_descendants created_after _windows_process_parent_map
         _WINDOWS_CLEANUP_ROOT_LIMIT _WINDOWS_CLEANUP_IDENTITY_LIMIT
         _WINDOWS_CLEANUP_SNAPSHOT_LIMIT WindowsCleanupCapacityError _WindowsTreeOverflow
@@ -294,9 +301,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _windows_process_query_creation _windows_foreign_descendant_pids _windows_is_older_orphan
         descendant_termination_handles close_process_handle descendant_termination_handles_async
         _JOB_OBJECT_LIMIT_ACTIVE_PROCESS _JOB_OBJECT_LIMIT_JOB_MEMORY
-        _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS apply_job_limits _TH32CS_SNAPTHREAD
+        _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS apply_job_limits _JOB_OBJECT_LIMIT_BREAKAWAY_OK assign_windows_tree_job _TH32CS_SNAPTHREAD
         _THREAD_SUSPEND_RESUME _INVALID_HANDLE_VALUE _RESUME_THREAD_FAILED
         resume_process_main_thread _adopt_job
+        _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE open_kill_on_close_job
         """.split()),
     "kiro_crew.platform_compat_wintree": tuple("""
         _WINDOWS_TERMINATE_REFUSAL_WAIT_MS terminate_process_handle process_handle_active
@@ -314,8 +322,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree
-        kill_process_tree_pinned kill_pid_pinned terminate_pids_pinned kill_pid_async
-        kill_process_tree_async
+        kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned terminate_pids_pinned kill_pid_async
+        kill_process_tree_async _signal_pinned_pid terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
         terminate_and_reap terminate_and_reap_sync
@@ -425,6 +433,8 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     ),
     "kiro_crew.platform_compat_kill": frozenset(
         {
+            # pinned_descendants reads the tree terminate_popen_tree_pinned stops.
+            "kiro_crew.platform_compat_descendants",
             "kiro_crew.platform_compat_identity",
             "kiro_crew.platform_compat_liveness",
             "kiro_crew.platform_compat_native",

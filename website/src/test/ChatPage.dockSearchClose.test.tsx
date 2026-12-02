@@ -28,10 +28,6 @@ vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
   useIsMobile: () => viewport.mobile,
 }))
 
-// jsdom lays nothing out, so the side panel's on-screen check would read the
-// open panel as lost and close it; the close rules below need it left alone.
-vi.mock('../hooks/useSidePanelHealth', () => ({ useSidePanelHealth: () => {} }))
-
 // --- Stub the chat message components: AssistantMessage exposes the real
 // handler props as clickable buttons so we can fire the actual ChatPage
 // handlers without rendering the full markdown/tool tree.

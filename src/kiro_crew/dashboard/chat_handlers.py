@@ -108,6 +108,7 @@ from kiro_crew.dashboard.chat_api import resume_window as _owner_resume_window
 from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
+from kiro_crew.dashboard.chat_api import slot_birth_project as _owner_slot_birth_project
 from kiro_crew.dashboard.chat_api import slot_create as _owner_slot_create
 from kiro_crew.dashboard.chat_api import slot_detail as _owner_slot_detail
 from kiro_crew.dashboard.chat_api import slot_discard as _owner_slot_discard
@@ -303,16 +304,24 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     bare_approval_decide_allowed,
     deny_session_approval_caller,
 )
-from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
-    _app_hides_own_mode,
+from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
+    PreviousChatCarry,
     _birth_default_project,
     _birth_project,
+    _previous_chat_carry,
+    _previous_chat_lends_project,
+    _previous_chat_source,
+    _resolved_birth_project,
+)
+from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
+    _app_hides_own_mode,
     _check_new_slot_assignment,
     _created_slot_row,
     _default_template_stamp,
     _mate_home_locked_response,
     _persist_app_agent_owner,
     _persist_birth_line,
+    _resolved_birth_bindings,
     _retract_failed_newborn,
     api_chat_slot_create,
 )
@@ -348,6 +357,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     _restart_for_approve_for_me,
     _write_session_switch,
     api_chat_slot_approve_for_me,
+    api_chat_slot_auto_mode,
     api_chat_slot_fast_mode,
     api_chat_slot_reasoning_effort,
     api_chat_slot_selection_capabilities,
@@ -358,12 +368,14 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.slot_guards import (  # noqa: F401
     _CommitToken,
     _record_explicit_agent_selection,
+    _replay_gap_open,
     _reset_slot_session_or_warn,
     _send_writes_persona,
     _slot_replaced_while_queued,
     _subagents_attached_detail,
     _subagents_attached_response,
     _switch_target_busy,
+    _take_turn_lease,
 )
 from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _RESOURCE_SUBSCRIPTION_RETIRE_SECS,
@@ -562,6 +574,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     SESSION_START_FAILED_KIND,
     SLOT_DETAIL_MAX_LIMIT,
     SYNTHETIC_RECOVERY_KIND,
+    TEXT_INJECTED_META_KEY,
     TURN_END_WIRE_CLS,
     _broadcast_expired_oauth_banners,
     _build_stream_chunk,
@@ -653,8 +666,10 @@ from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
 )
 from kiro_crew.dashboard.slot_color import write_slot_color  # noqa: F401
 from kiro_crew.dashboard.slot_ownership import (  # noqa: F401
+    AGENT_CHECK_UNAVAILABLE,
     BOT_IDENTITY_DENIED,
     SESSION_CONTROL_DENIED,
+    app_agent_refusal,
     app_may_control_session,
     app_names_bot,
     app_new_key_refusal,
@@ -713,6 +728,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     _MAX_DISMISSED_SOURCE_LINKS,
     TURN_OPENING_INJECT_KINDS,
     DashboardState,
+    SlotOrigin,
     _ChatSlot,
     _mark_permission_resolved,
     _normalize_slot_key,
@@ -865,6 +881,8 @@ _SESSION_RELOAD_NOTICE = (
 #: caller-supplied one would label typed text as a page's, or the reverse.
 #: ``SLACK_TEXT_META_KEY`` is the gateway's record that a row was copied in from a
 #: Slack thread, which the fallback title reads as Slack mrkdwn.
+#: ``TEXT_INJECTED_META_KEY`` is the gateway's record that a row's text is not the
+#: person's, which Regenerate reads; a caller-supplied one would mislabel typed text.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -885,6 +903,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         "noteRowFor",
         CARD_ORIGIN_META_KEY,
         SLACK_TEXT_META_KEY,
+        TEXT_INJECTED_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).
@@ -923,9 +942,10 @@ _UNOWED_WINDOW_ROLES = _TRANSIENT_ROLES - {"permission", "elicitation", "chunk",
 # Modes a slot may be CREATED with. A deliberate superset of the mode-SWITCH
 # allowlist (chat_folders._VALID_MODES) and the fork override allowlist
 # (chat_fork): beyond "", each entry is an app-worker mode a shipped built-in app
-# registers for itself (apps/seams.py worker_slot_modes) and assigns at birth to the
-# throwaway worker slots it opens — the custom mode keeps them off the chat sidebar,
-# which renders only plain "" slots (chat/page/pageEnvironment.ts filteredSlots).
+# registers for itself, or its pin row froze once its copy was deleted (apps/seams.py
+# worker_slot_modes), and that the app assigns at birth to the throwaway worker slots
+# it opens; the custom mode keeps them off the chat sidebar, which renders only plain
+# "" slots (chat/page/pageEnvironment.ts filteredSlots).
 # Switching an existing session INTO an app-worker mode, or forking one with it as an
 # override, is not a real flow, so those two allowlists deliberately stay narrower — do
 # not "sync" them to this one.
@@ -1551,6 +1571,7 @@ _facade_compose(
         _owner_resume_window,
         _owner_session_relaunch,
         _owner_slot_approval,
+        _owner_slot_birth_project,
         _owner_slot_create,
         _owner_slot_detail,
         _owner_slot_discard,

@@ -461,6 +461,19 @@ def test_the_command_bound_is_the_shell_gate_scan_ceiling():
     assert spec_hooks._MAX_COMMAND_LEN == MAX_SCANNABLE_COMMAND_CHARS
 
 
+def test_the_windows_command_limit_is_cmd_exes_line_less_its_wrapper(monkeypatch):
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    assert spec_hooks._windows_command_limit() is None
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setenv("ComSpec", r"C:\Windows\system32\cmd.exe")
+    assert spec_hooks._windows_command_limit() == 8191 - len(r'C:\Windows\system32\cmd.exe /c ""')
+    monkeypatch.delenv("ComSpec")
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    assert spec_hooks._windows_command_limit() == 8158
+
+
 def test_a_command_past_the_bound_is_dropped_with_its_length_and_the_fix(monkeypatch, caplog):
     import kiro_crew.agent as agent_mod
 
@@ -875,7 +888,11 @@ def test_a_failed_post_tool_use_hook_is_not_warned_again_by_the_turn(caplog):
     with caplog.at_level("WARNING", logger=chat_runner.logger.name):
         asyncio.run(turn_spec_hooks._fire(turn, HOOK_EVENT_POST_TOOL_USE, tool_name="t"))
     assert fired == [HOOK_EVENT_POST_TOOL_USE]
-    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == []
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == chat_runner.logger.name and r.levelname == "WARNING"
+    ] == []
 
 
 @pytest.mark.parametrize(

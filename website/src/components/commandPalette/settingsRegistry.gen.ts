@@ -2278,6 +2278,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.chat_turn_timeout_secs"
   },
   {
+    "id": "chat.use-the-previous-chat-s-working-directory-for-new-chats",
+    "label": "Use the Previous Chat's Working Directory for New Chats",
+    "labelKey": "pages.settings.chatPanel.new_chat_previous_project",
+    "description": "New opens in the working directory of the chat you last had open.",
+    "hint": "A folder you pick that is linked to a project keeps its project, and a default sidebar folder linked to a different project leaves the new chat out. With New Session Folders on, the new chat reuses that directory instead of a fresh folder. A chat with a Bot, or one an agent, an app, a schedule or a messaging channel started, lends nothing.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.new_chat_previous_project"
+  },
+  {
     "id": "chat.what-enter-does-while-the-agent-is-working",
     "label": "What Enter does while the agent is working",
     "labelKey": "pages.settings.chatPanel.what_enter_does_while_the_agent_is_working",
@@ -3505,7 +3519,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Approvals and questions",
-    "description": "When the agent needs a tool approval or an answer"
+    "description": "When the agent needs a tool approval or an answer, or a turn stops on an error"
   },
   {
     "id": "notifications.sound-category-turn",
@@ -3517,7 +3531,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Conversation handoffs",
-    "description": "When a conversation finishes and hands control back to you. Agent questions use the “Approvals and questions” sound instead."
+    "description": "When a conversation finishes and hands control back to you. A turn that stops on a question or an error uses the “Approvals and questions” sound instead."
   },
   {
     "id": "notifications.sound-category-cron",

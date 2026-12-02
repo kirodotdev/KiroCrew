@@ -23,7 +23,8 @@ import { Field, INHERIT_MODEL, ModelField } from '../../components/crew/crewFiel
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
-import { APPROVAL_MODES, slackCodeDraftFrom, type SlackCodeDraft } from './slackCodeDraft'
+import { APPROVAL_MODES, conductorModeFromEarlierKey, slackCodeDraftFrom, type SlackCodeDraft } from './slackCodeDraft'
+import { SlackUnsavedMark } from './SlackUnsavedMark'
 
 const APPROVAL_LABEL_KEY: Record<string, string> = {
   ask: 'components.approvalModePicker.normal_label',
@@ -106,9 +107,11 @@ function PreviewRow({ icon, label, value, source }: { icon: React.ReactNode; lab
   )
 }
 
-export default function SlackCodeChannelDefaults({ data, draft, onChange, readOnly }: {
+export default function SlackCodeChannelDefaults({ data, draft, saved, onChange, readOnly }: {
   data: SlackConfigData
   draft: SlackCodeDraft
+  /** The slice as saved: a pick that differs from it is marked "Not saved yet". */
+  saved: SlackCodeDraft
   onChange: (patch: Partial<SlackCodeDraft>) => void
   readOnly: boolean
 }) {
@@ -157,12 +160,12 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
   // page's Behavior section. Pinned by config.local.json: the server's
   // (overlay-applied) value, never a draft kept from before the pin; unreadable:
   // off, as the bind and the save read it (fail-closed, as for the helper-agents
-  // switch); otherwise the draft, which is on while the switch was never chosen
-  // and the earlier code-channel key is on. The preview and the picker read this
-  // one value.
+  // switch); otherwise the draft, or the earlier code-channel key while the
+  // switch was never chosen: new code channels follow that key, though the
+  // switch reads off. The preview and the picker read this one value.
   const conductorValue = conductorOverlay === 'pinned'
     ? data.code_channel_defaults?.conductor_mode === true
-    : conductorOverlay === 'unreadable' ? false : draft.conductorMode
+    : conductorOverlay === 'unreadable' ? false : draft.conductorMode || conductorModeFromEarlierKey(data)
   const conductorOn = conductorModeOffered && conductorValue
   const conductorAgent = data.code_channel_conductor_agent ?? ''
 
@@ -304,6 +307,7 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                     disabled={readOnly}
                     aria-label={i18nT('pages.settings.slackPanel.slackCode.folder')}
                   />
+                  {draft.folder !== saved.folder && <SlackUnsavedMark />}
                 </Field>
                 </div>
                 {/* Display only, full width above the agent it concerns: a conductor
@@ -332,8 +336,13 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                     disabled={readOnly || conductorOn}
                     aria-label={i18nT('pages.settings.slackPanel.slackCode.agent')}
                   />
+                  {draft.agent !== saved.agent && <SlackUnsavedMark />}
                 </Field>
-                <ModelField options={modelOptions} value={draft.model} onChange={v => onChange({ model: v })} disabled={readOnly} hint={i18nT('pages.settings.slackPanel.slackCode.model_hint')} />
+                {/* ModelField has no slot under its picker, so the mark sits in one grid cell with it. */}
+                <div className="flex flex-col gap-1.5">
+                  <ModelField options={modelOptions} value={draft.model} onChange={v => onChange({ model: v })} disabled={readOnly} hint={i18nT('pages.settings.slackPanel.slackCode.model_hint')} />
+                  {draft.model !== saved.model && <SlackUnsavedMark />}
+                </div>
                 <Field label={i18nT('pages.kiroCrewAgentsPage.reasoning_effort')} hint={i18nT('pages.settings.slackPanel.slackCode.effort_hint')}>
                   <SimpleSelect
                     options={[...EFFORT_LEVELS]}
@@ -343,6 +352,7 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                     disabled={readOnly}
                     aria-label={i18nT('pages.kiroCrewAgentsPage.edit_reasoning_effort')}
                   />
+                  {draft.effort !== saved.effort && <SlackUnsavedMark />}
                 </Field>
                 <Field
                   label={i18nT('components.approvalModePicker.approval_mode')}
@@ -358,6 +368,7 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                     disabled={readOnly}
                     aria-label={i18nT('components.approvalModePicker.approval_mode')}
                   />
+                  {draft.approval !== saved.approval && <SlackUnsavedMark />}
                 </Field>
               </div>
               {draft.approval === 'trust' && (
@@ -442,6 +453,7 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                 const created = await api.createChatFolder(d.name, undefined, {
                   project_dir: d.projectDir || undefined,
                   default_agent: d.defaultAgent || undefined,
+                  chat_expiry_hours: d.chatExpiryHours.trim() ? Number(d.chatExpiryHours) : undefined,
                   color: d.color || undefined,
                   icon: d.icon || undefined,
                   tags: d.tags.length > 0 ? d.tags : undefined,

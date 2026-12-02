@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 from typing import Iterable
 
+from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared_workspace import active_project_dir
 from kiro_crew.dashboard.state import DashboardState
@@ -130,17 +131,17 @@ def _dedupe_resolved(paths: list[Path]) -> list[Path]:
     both a directory and a symlink into it — and that is NOT an ambiguity. Only
     distinct FILES are.
 
-    ``Path.resolve()`` raises ``RuntimeError`` (not ``OSError``) on a symlink
-    loop, and a looping ``SKILL.md`` is yielded by ``glob`` because a literal
-    pattern matches the dirent without following it. Catching only ``OSError``
-    would turn that into a 500 on a browser-triggered request, so an
-    unresolvable path is skipped instead: it cannot be read anyway.
+    ``platform_compat.resolve_refusing_loops`` raises ``RuntimeError`` (not
+    ``OSError``) on a symlink loop, and a looping ``SKILL.md`` is yielded by
+    ``glob`` because a literal pattern matches the dirent without following it.
+    Catching only ``OSError`` would turn that into a 500 on a browser-triggered
+    request, so an unresolvable path is skipped instead: it cannot be read anyway.
     """
     out: list[Path] = []
     seen: set[Path] = set()
     for p in paths:
         try:
-            key = p.resolve()
+            key = platform_compat.resolve_refusing_loops(p)
         except (OSError, RuntimeError):
             continue
         if key in seen:

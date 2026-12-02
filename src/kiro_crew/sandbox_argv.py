@@ -128,6 +128,9 @@ _SANDBOX_ARTIFACT_PREFIX = "kirocrew_sandbox_"
 #: same prefix.
 _LAUNCHER_SCRIPT_SUFFIX = ".py"
 _SEATBELT_PROFILE_SUFFIX = ".sb"
+#: The plan the Windows harness-mask launcher reads once, as it starts
+#: (``sandbox_windows.mask_argv``).
+_WINDOWS_MASK_PLAN_SUFFIX = ".json"
 _PI_GATE_ARTIFACT_PREFIX = "kirocrew_pi_gate_"
 # Named ONCE because two sweeps accept this family: the run dir still holds artifacts
 # written before they moved, and the gate dir holds the current ones. Two spellings could
@@ -137,7 +140,11 @@ _PI_GATE_ARTIFACT_PREFIX = "kirocrew_pi_gate_"
 # the sweep reclaims one a dead gateway left behind.
 _PI_GATE_ARTIFACT_SUFFIXES: tuple[str, ...] = (".sh", ".cmd", ".ts", ".tmp", ".json")
 _RUN_DIR_ARTIFACTS: dict[str, tuple[str, ...]] = {
-    _SANDBOX_ARTIFACT_PREFIX: (_SEATBELT_PROFILE_SUFFIX, _LAUNCHER_SCRIPT_SUFFIX),
+    _SANDBOX_ARTIFACT_PREFIX: (
+        _SEATBELT_PROFILE_SUFFIX,
+        _LAUNCHER_SCRIPT_SUFFIX,
+        _WINDOWS_MASK_PLAN_SUFFIX,
+    ),
     # The run sweep accepts pi artifacts as well as sandbox launchers.
     _PI_GATE_ARTIFACT_PREFIX: _PI_GATE_ARTIFACT_SUFFIXES,
 }

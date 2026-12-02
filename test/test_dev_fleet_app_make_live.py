@@ -251,12 +251,12 @@ async def test_make_live_already_live(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_make_live_missing_venv(monkeypatch, tmp_path):
-    """No .venv/bin/kirocrew -> actionable Provision error."""
+    """No .venv/bin/kirocrew -> an actionable error that says to provision it."""
     wt = _mk_make_live_wt(tmp_path, venv=False, dist=True)
     _stub_make_live(monkeypatch, wt)
     res = await mod._make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "missing_venv"
-    assert "Provision" in res["error"]
+    assert "provision it first" in res["error"]
 
 
 @pytest.mark.asyncio
@@ -282,12 +282,12 @@ async def test_make_live_venv_not_executable(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_make_live_missing_dist(monkeypatch, tmp_path):
-    """Built venv but no dist/index.html -> actionable Pull+Build error."""
+    """Built venv but no dist/index.html -> an actionable error that says to build it."""
     wt = _mk_make_live_wt(tmp_path, venv=True, dist=False)
     _stub_make_live(monkeypatch, wt)
     res = await mod._make_live(str(wt), dry_run=True)
     assert res["ok"] is False and res["code"] == "missing_dist"
-    assert "Pull+Build" in res["error"]
+    assert "build it first" in res["error"]
 
 
 @pytest.mark.asyncio
@@ -817,3 +817,31 @@ async def test_live_user_unit_status_ok_and_missing(monkeypatch):
 
     monkeypatch.setattr(runtime_mod, "_run_cmd", cat_missing)
     assert await mod._live_user_unit_status() == "no_user_unit"
+
+
+@pytest.mark.asyncio
+async def test_make_live_runs_the_windows_venv_entry_point(monkeypatch, tmp_path):
+    """On Windows a checkout's venv runs ``.venv/Scripts/kirocrew.exe``, the entry point
+    ``live_target`` validates and the gateway re-executes into. The cutover checks that
+    one, plans it, and stages the pointer with the manual restart, as on every host it
+    cannot restart itself. Before, it looked for ``.venv/bin/kirocrew`` and refused every
+    Windows checkout ``missing_venv``."""
+    wt = _mk_make_live_wt(tmp_path, dist=True)
+    exe = wt / ".venv" / "Scripts" / "kirocrew.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    exe.chmod(0o755)
+    ptr_dir = tmp_path / "ptr"
+    _stub_make_live(
+        monkeypatch, wt, platform="win32", unit_status="no_systemd", pointer_dir=ptr_dir
+    )
+
+    res = await mod._make_live(str(wt), dry_run=True)
+    assert res["ok"] is True, res
+    assert res["plan"]["exec"] == str(exe)
+    assert res["plan"]["restart"] == "manual"
+
+    res = await mod._make_live(str(wt))
+    assert res["ok"] is True and res["staged_only"] is True, res
+    assert res["manual_restart"] == "kirocrew restart"
+    assert live_mod.live_target.read_target() == wt.resolve()

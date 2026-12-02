@@ -1201,6 +1201,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_crew_mode')} description={i18nT('pages.settings.chatPanel.new_chat_crew_mode_description')} hint={i18nT('pages.settings.chatPanel.new_chat_crew_mode_hint')} configKey="dashboard.new_chat_crew_mode" checked={dashCfg.new_chat_crew_mode ?? false} onChange={v => setDash({ new_chat_crew_mode: v })} disabled={dashDisabled} />
           )}
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_previous_project')} description={i18nT('pages.settings.chatPanel.new_chat_previous_project_description')} hint={i18nT('pages.settings.chatPanel.new_chat_previous_project_hint')} configKey="dashboard.new_chat_previous_project" checked={dashCfg.new_chat_previous_project ?? false} onChange={v => setDash({ new_chat_previous_project: v })} disabled={dashDisabled} />
           <SettingsInput
             label={i18nT('pages.settings.chatPanel.session_folder_root')}
             description={i18nT('pages.settings.chatPanel.session_folder_root_desc')}

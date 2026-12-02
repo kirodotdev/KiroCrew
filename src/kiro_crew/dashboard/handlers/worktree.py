@@ -83,6 +83,11 @@ from kiro_crew import platform_compat
 from kiro_crew.dashboard.chat_handlers import deny_non_dashboard_caller
 from kiro_crew.dashboard.handlers import worktree_leftovers as leftovers
 from kiro_crew.git_config_hooks import ConfigHookScanError, config_hook_disable_args_sandboxed
+from kiro_crew.git_dubious_ownership import (
+    GIT_DUBIOUS_OWNERSHIP_CODE,
+    GIT_DUBIOUS_OWNERSHIP_FRAGMENT,
+    GIT_DUBIOUS_OWNERSHIP_MESSAGE,
+)
 from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform import redact_via_context
@@ -401,10 +406,9 @@ _GIT_DIAGNOSTIC_PREFIXES = ("fatal:", "error:", "warning:")
 # "not a git repository (or any ...".
 _NOT_A_REPO_REASONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     (
-        "git_dubious_ownership",
-        ("detected dubious ownership",),
-        "git refuses this repository because another user owns it "
-        "(see git's safe.directory setting)",
+        GIT_DUBIOUS_OWNERSHIP_CODE,
+        (GIT_DUBIOUS_OWNERSHIP_FRAGMENT,),
+        GIT_DUBIOUS_OWNERSHIP_MESSAGE,
     ),
     (
         "git_permission_denied",

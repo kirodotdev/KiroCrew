@@ -175,6 +175,11 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/spawn/{agent_id}/continue", handlers.api_spawn_continue)
     app.router.add_post("/api/spawn/{agent_id}/steer", handlers.api_spawn_steer)
     app.router.add_post("/api/spawn/{agent_id}/release", handlers.api_spawn_release)
+    # The conversation tools' question before a transcript read; a session a Slack
+    # shared user drives is refused it (dashboard/shared_turn.py). MCP-only.
+    from kiro_crew.dashboard.shared_turn import HISTORY_ACCESS_PATH, api_history_access
+
+    app.router.add_post(HISTORY_ACCESS_PATH, api_history_access)
     app.router.add_get("/api/lessons", handlers.api_lessons)
     app.router.add_post("/api/lessons", handlers.api_lessons_create)
     app.router.add_delete("/api/lessons", handlers.api_lessons_delete)
@@ -407,6 +412,8 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/member/self/notes", "api_member_self_notes"),
     ):
         app.router.add_route(_method, _path, _deferred("member_goals", _name))
+    # The Goals tab's Usage section, under the goals GET's own gate.
+    app.router.add_get("/api/members/{slug}/usage", _deferred("member_usage", "api_member_usage"))
     # Spelled with ``add_put``: the ``crewmate.goal``, ``crewmate.key_results``
     # and ``crewmate.check_ins`` cards apply and undo through these routes, and
     # the card hook's route list is pinned against them.
@@ -707,6 +714,11 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/app-tools/call", _deferred("app_agent_tools", "api_app_agent_tool_call")
     )
+    # The approved third-party tools that server lists: the approvals are in a store
+    # the session sandbox masks. Same trust class as the call.
+    app.router.add_get(
+        "/api/app-tools/list", _deferred("app_agent_tools", "api_app_agent_tool_list")
+    )
     # The parked ``browser`` tool's hand-back poll while the person holds the browser.
     app.router.add_post("/api/browser/handback", handlers.api_browser_handback)
     # The parked ``ask`` op's poll: an outcome word, never what the person typed.
@@ -828,6 +840,7 @@ def _register_mcp_routes(app: web.Application) -> None:
         api_workflow_run_update_definition,
         api_workflow_run_update_preview,
         api_workflow_runs,
+        api_workflow_step_transcript,
     )
 
     app.router.add_post("/api/workflows/author", api_workflow_author)
@@ -847,6 +860,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_get("/api/workflows/runs", api_workflow_runs)
     app.router.add_get("/api/workflows/runs/{run_id}", api_workflow_run_get)
+    app.router.add_get(
+        "/api/workflows/runs/{run_id}/agents/{agent_id}/transcript", api_workflow_step_transcript
+    )
     app.router.add_post("/api/workflows/runs/{run_id}/promote", api_workflow_run_promote)
     app.router.add_get(
         "/api/workflows/runs/{run_id}/update-definition", api_workflow_run_update_preview

@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
 from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_CWD_BOUND_SESSIONS,
     ACP_BACKENDS_MODEL_AT_LAUNCH,
 )
@@ -92,6 +93,7 @@ from kiro_crew.session_allocation_parts.scratch_cwd import (  # noqa: F401 (re-e
     _stored_cwd_is_hidden_scratch,
 )
 from kiro_crew.session_lifecycle import adopt_parked_queue, allocation_identity
+from kiro_crew.session_map_selection import require_app_conversation
 from kiro_crew.start_priority import (
     START_QUEUE_COLD_START,
     START_QUEUE_LOG_MIN_MS,
@@ -841,6 +843,10 @@ async def _get_or_create_impl(
         or key in constants.stateless_keys
         or any(key.startswith(prefix) for prefix in constants.stateless_prefixes)
     ) and not owner._is_continuable_key(key)
+    # An app's own ``<app>-<id>`` key: asked here and at registration whose it is.
+    app_keyed = bool(owning_app) and not is_stateless and key.startswith(f"{owning_app}-")
+    if app_keyed:
+        require_app_conversation(owner._session_map, key, owning_app)
     if not is_stateless:
         resume_sid = owner._session_map.get(key)
         if not resume_sid:
@@ -1075,6 +1081,10 @@ async def _get_or_create_impl(
         # Crew-owned Connection on it kept the vendor's own element instead of
         # the gateway bridge. Cold-starting projects the bridge for this key.
         pool_decision = "bypass_crew_oauth_bridge"
+    elif key.startswith("subagent:") and owner._cfg.agent.acp_backend == ACP_BACKEND_OPENCODE:
+        # A pooled opencode child's inline config was built with no session key, so it
+        # switches none of opencode's own servers off. Cold-starting builds it for this run.
+        pool_decision = "bypass_subagent_mcp"
     elif key.startswith("subagent:") and await asyncio.to_thread(
         _held_to_parent_denies, owner, key, agent
     ):
@@ -1661,6 +1671,8 @@ async def _get_or_create_impl(
             # and ``get_or_create`` allocates again once the fence has
             # lifted, so the request lands under the recorded key.
             self._refuse_if_ending(key, _reservation)
+            if app_keyed:
+                require_app_conversation(owner._session_map, key, owning_app)
             # Through the spawn door's far side: from here to the end of
             # this lock hold there is no await, and the process is either
             # published below (visible to any map read) or a won race's
@@ -1738,6 +1750,7 @@ async def _get_or_create_impl(
                 if replay_needed and provider_label != constants.provider_label_default:
                     owner._session_map.clear_sid(key)
                 self._install_work_dir_claim_probe(key, provider)
+                session.registering_task = asyncio.current_task()
                 self._sessions[key] = session
                 if _reservation is not None:
                     self.forget_starting_agent(key, _reservation)
@@ -1839,6 +1852,9 @@ async def _get_or_create_impl(
                             cwd=provider_cwd,
                             kas_memory="",
                         )
+                if app_keyed:
+                    # Beside the id just recorded: the app this conversation is (``ctx.turns``).
+                    owner._session_map.stamp_app_owner(key, owning_app)
 
                 # Cleanup owns its task slot; allocation only asks the
                 # facade to ensure it once the new session is registered.
@@ -1847,6 +1863,7 @@ async def _get_or_create_impl(
                 # wait, so doing it under _lock does not invert lock order.
                 await session.semaphore.acquire()
                 session.turn_owner = asyncio.current_task()
+                session.registering_task = None
                 self._deps.inc_session_created()
                 result = (provider, True, resumed)
     except BaseException:

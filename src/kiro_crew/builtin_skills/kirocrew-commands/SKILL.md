@@ -176,7 +176,7 @@ Browsing is not a `kirocrew` subcommand.
 | `kirocrew cron update JOB_ID --agent myagent` | Update job agent |
 | `kirocrew cron update JOB_ID --approval-mode auto` | Set auto-approval |
 | `kirocrew cron update JOB_ID --approval-mode default` | Reset approval to default |
-| `kirocrew cron remove JOB_ID` | Remove a cron job |
+| `kirocrew cron remove JOB_ID` | Remove a cron job; an agent uses `cron_remove`, as its shell is refused |
 | `kirocrew cron pause JOB_ID` | Pause a cron job |
 | `kirocrew cron resume JOB_ID` | Resume a paused job |
 | `kirocrew cron adopt JOB_ID --session-of SESSION` | Give the job an owning chat session, so that session manages it and receives its results |
@@ -221,7 +221,7 @@ A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.re
 | `kirocrew memory migrate` | Migrate legacy markdown memory to vector store |
 | `kirocrew memory backup [--keep N]` | Back up active memory stores now |
 | `kirocrew memory backups [--store <name>]` | List memory backups, newest first |
-| `kirocrew memory restore [--store <name>] [--from FILE \| --cancel-pending]` | Restore a store from a backup (default: its newest) |
+| `kirocrew memory restore [--store <name>] [--from FILE \| --cancel-pending \| --merge-from DB [--apply]]` | Restore a store from a backup (default: its newest); `--merge-from` adds back only missing rows, dry run unless `--apply` |
 | `kirocrew memory carve --store <name>` | Filter or count a crew store's memory by carve facets (`--scope`, `--surface`, `--crew`, `--session-key`) |
 | `kirocrew memory retired [--restore ID]` | List episodes a semantic write superseded, and restore one |
 | `kirocrew memory forget KEY` | Delete one semantic memory key after you confirm it (owner only; needs a terminal and the running gateway; not on native Windows). `--superseded-by KEY` records the live key that replaces it |

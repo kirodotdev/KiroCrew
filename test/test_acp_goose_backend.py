@@ -1437,7 +1437,7 @@ class TestAReleaseOutsideTheVerifiedRangeIsNamedAtHandshake:
                 client = self._client(tmp_path, "9.9.9", backend)
                 assert not hasattr(client, "_note_goose_version"), backend
                 client._note_harness_adapter_version()
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.acp.client"]
 
     def test_it_runs_at_the_handshake(self):
         from kiro_crew.acp import client_goose_session

@@ -122,7 +122,9 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # 15: an agent's own server is wrapped only when its ``tools`` names it.
 # 16: unchanged launches inherit their pre-fold approval instead of a cached refusal.
 # 17: roots-requesting servers with vault references keep their gateway stubs.
-_FINGERPRINT_SCHEMA = 17
+# 18: a routed name's own folder decision wins over its alias twin's.
+# 19: a server that opts into the per-session label is not wrapped.
+_FINGERPRINT_SCHEMA = 19
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.
@@ -794,9 +796,17 @@ def rewrite_agents(
     if approvals is not None:
         approvals.full_pass = True
     if folder_census:
-        roots_excluded = roots_excluded | read_declarations(
-            source_dir, mate_source_dir
-        ).folder_users(configured_stub_set, folder_free, cwd_answers or {}, cwd_bindings or {})
+        census = read_declarations(source_dir, mate_source_dir)
+        # A server that opted into the per-session label stays per chat on
+        # every start as well: a ``stub_overrides`` on recorded before the
+        # opt-in was declared must not pool a backend no chat's label can reach.
+        roots_excluded = (
+            roots_excluded
+            | census.folder_users(
+                configured_stub_set, folder_free, cwd_answers or {}, cwd_bindings or {}
+            )
+            | census.labelled_among(configured_stub_set)
+        )
 
     written: set[str] = set()
     # The ``name`` of every agent overlay this pass published: a crewmate whose
@@ -1554,6 +1564,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _admit_launch,
         _build_stub_entry,
         _hashable_args,
+        _kept_per_chat,
         _named_in_tools,
         _refusing_stub_entry,
         is_unpoolable,

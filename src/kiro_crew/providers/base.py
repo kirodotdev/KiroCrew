@@ -401,6 +401,18 @@ class LLMProvider(ABC):
         """
         return None
 
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """This turn's ``(title, reason, cause)`` host refusals that never reached the model.
+
+        The transport refuses some calls itself, before any consumer sees them
+        (``AcpSessionHandle._reject_with_host_notice``). On a backend with no
+        refusal steer the model reads only a user denial, so the consumer that owns
+        the turn reads these at its end and delivers the reasons. Empty by default:
+        a provider that refuses nothing itself has nothing to hand over.
+        """
+        return ()
+
     def context_window_tokens(self) -> int:
         """Return the real served context window in tokens (0 if unknown).
 
@@ -1182,6 +1194,15 @@ class LLMProvider(ABC):
         """
         return False
 
+    def starts_mcp_sign_in_when_named(self) -> bool:
+        """Whether a user message naming a server that waits for a sign-in starts it.
+
+        True on a KAS session, where that message is the one trigger
+        (``AcpSessionHandle.want_mcp_sign_in_named``). A provider with no such
+        trigger answers False.
+        """
+        return False
+
     def note_user_message(self, text: str) -> None:
         """Hand the user's own message, as typed, to the MCP sign-in trigger.
 
@@ -1243,6 +1264,20 @@ class LLMProvider(ABC):
     async def set_fast_mode(self, enabled: bool) -> bool | None:
         """Turn the session's Fast mode switch on or off and return the value read
         back. Default ``None``: no switch, nothing sent."""
+        return None
+
+    def auto_mode_enabled(self) -> bool | None:
+        """``True`` while the session runs in its harness's auto mode, in which the
+        harness approves calls without asking Crew; ``False`` once the user turned it
+        off in this session, until the session starts again; ``None`` (the default)
+        otherwise."""
+        return None
+
+    async def leave_auto_mode(self) -> bool | None:
+        """Move the session out of its harness's auto mode into the mode that asks
+        Crew, and return :meth:`auto_mode_enabled` read back (``False`` once moved,
+        with nothing sent again for a session already turned off). Default ``None``:
+        no such mode, nothing sent."""
         return None
 
     async def change_effort(self, level: str) -> bool:

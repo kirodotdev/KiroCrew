@@ -1049,8 +1049,10 @@ async def _sandboxed_backend_argv(
     resolve: such a server does not start, which is the closed side. A
     third-party backend is never started unwrapped where a sandbox applies.
     """
+    from kiro_crew.platform.bootstrap import compose_policy_context_unbooted
+    from kiro_crew.platform.context import scoped_context
     from kiro_crew.sandbox import cgroup_scope_argv
-    from kiro_crew.sandbox_spawn import wrap_argv_async
+    from kiro_crew.sandbox_spawn import wrap_argv, wrap_argv_async
 
     if managed_control_plane or platform_compat.IS_WINDOWS:
         return argv, None, False
@@ -1074,11 +1076,26 @@ async def _sandboxed_backend_argv(
     dropped = _scrubbed_env_keys(env, forward_ssh)
     argv = _with_chrome_sandbox_off(argv)
     try:
+        # gatewayd runs no boot, and the wrap reads the edition's sandbox and
+        # governance policy from the platform context: compose the policy slots boot
+        # would install (a booted process keeps its own), off the loop, and apply
+        # them to this wrap only. Composed before every wrap because the daemon runs
+        # no policy refresh, so a ceiling tightened since the last wrap binds this one.
+        policy = await asyncio.to_thread(compose_policy_context_unbooted)
+
+        def _wrap_under_policy(*args: Any, **kwargs: Any) -> tuple[list[str], str | None]:
+            if policy is None:
+                # The process's own context answers: no scope, its own state.
+                return wrap_argv(*args, **kwargs)
+            with scoped_context(policy):
+                return wrap_argv(*args, **kwargs)
+
         wrapped, cleanup = await wrap_argv_async(
             argv,
             mode="standard",
             forward_ssh_auth_sock=forward_ssh,
             extra_writable_dirs=(str(backend_tmp),) if backend_tmp is not None else (),
+            _prepare=_wrap_under_policy,
         )
     except Exception as exc:  # noqa: BLE001 -- any failure to build it refuses the share
         # SandboxUnavailableError is the usual one (no sandbox backend here);

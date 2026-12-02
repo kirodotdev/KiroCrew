@@ -904,15 +904,19 @@ def _monitor_loop_drives(slot_key: str) -> bool:
     """Whether a monitor loop that will fire again is bound to *slot_key*'s thread.
 
     Between two of its cycles the thread is idle, so the idle check alone would
-    let a heartbeat wake into work the loop already drives. The answer is the
-    work ledger's own (``ledger_wake.worker_looping``: the bare, ``dashboard_``
-    and channel keys, an active loop with budget left); anything unreadable
+    let a gateway wake (the heartbeat here, the stale-fields wake in
+    ``stale_wake``) into work the loop already drives. The answer is the work
+    ledger's own (``ledger_wake.worker_loop_will_fire``: the bare, ``dashboard_``
+    and channel keys, an active bounded loop with budget left and not in its
+    person-wait hold). A work-ledger patrol whose open items all wait on a person
+    fires nothing until the ledger moves, with no bound on the hold, so it drives
+    no work the wake would duplicate and does not count. Anything unreadable
     reads as no loop, so the wake runs as it would without one.
     """
     from kiro_crew import ledger_wake
     from kiro_crew.autonudge import get_instance
 
-    return ledger_wake.worker_looping(get_instance(), slot_key)
+    return ledger_wake.worker_loop_will_fire(get_instance(), slot_key)
 
 
 async def milestones_card_waiting(state: Any, slot_key: str) -> bool:

@@ -260,6 +260,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SPAWN_RELEASE_SCHEMA,
         SPAWN_RUN_SCHEMA,
         SPAWN_RUN_TASK_ITEM_SCHEMA,
+        SPAWN_STATUS_LIMIT_MAX,
+        SPAWN_STATUS_OFFSET_MAX,
         SPAWN_STATUS_SCHEMA,
         SPAWN_STEER_SCHEMA,
         SPAWN_SUB_AGENTS_SCHEMA,
@@ -326,12 +328,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _validate_hook_update,
     )
     from kiro_crew.validation_parts.field_engine import (  # noqa: F401
+        _ACCEPTED_FIELDS_MAX_CHARS,
         _CLAMP_NOTE,
         _CLAMP_NOTE_RE,
         _MAX_EXACT_INT,
         FieldSpec,
         ToolSchema,
         ValidationError,
+        _accepted_fields_hint,
         _coerce_number_to_string_for_string_field,
         clamp_report,
         clamp_to_max_len,

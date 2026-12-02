@@ -1660,6 +1660,42 @@ pinned by `test_computer_use_snapshot.py::TestASuppressedScreenshotAlwaysSaysSoW
 including one case through the real `dispatch_tool` path, because neither is visible
 to a `render_tree` unit test on its own.
 
+**A capture that RAN and attached nothing says why too** (`Snapshot.image_omitted`,
+read by `render._render_image_note`). The two notes above are refusals decided before
+any capture. After them a capture can still attach nothing: on Windows the blank-frame
+gate in `_capture_window_bitmap` drops a `PrintWindow` frame that drew no distinct pixels
+(a swapchain window such as WindowsTerminal; the gate raises `BlankFrame` so the caller
+can tell the drop from a failed GDI call, which returns `None`) and a minimized window is
+refused up front; wherever a backend captures, a native call, the encoder or the spool can fail
+(`capture_macos`'s empty-encode and failed-persist exits, the driver-runtime backend's
+missing or unconvertible PNG, `service._persist_image`'s spool failure). A snapshot
+returned unchanged from any of them renders as the tree, no screenshot and no reason —
+the retry loop again. The exits that know why stamp a specific `OMITTED_*` code
+(`OMITTED_BLANK_FRAME`, `OMITTED_MINIMIZED`, `OMITTED_CAPTURE_FAILED`) on the snapshot
+they return, and `service.snapshot` fills in `OMITTED_CAPTURE_FAILED` at the seam every
+backend passes when a requested, permitted capture arrives with no image and no code,
+so a backend that stamps nothing cannot produce the silent shape for a permitted
+capture (a frame withheld for `WITHHELD_NO_WINDOW` is still unannounced). The renderer
+maps
+the code through
+`IMAGE_OMITTED_NOTES` to `BLANK_FRAME_NOTE`, `MINIMIZED_WINDOW_NOTE` or
+`CAPTURE_FAILED_NOTE` where the other notes go. The field carries a code and never the
+text: the note is appended after the redaction pass, so every line that can appear there
+must be one `render` owns, and an unrecognised code falls back to the generic failure
+note rather than to silence or to the stamped string. The note appears after the secure
+and truncated notes (which keep precedence, so each note's "the tree above is complete"
+holds by construction), only when the walk requested an image, and only when no image is
+attached. The blank-frame note states only what the gate measured, not a diagnosis: a
+uniform frame is what a swapchain surface produces, and also what an unprobed minimized
+window or an empty window produces. The notes carry no path and no pixel data, and there
+is still no `BitBlt` fallback. Pinned by
+`test_computer_use_snapshot.py::TestADroppedCaptureSaysWhy` (render, including the
+unknown-code fallback), `test_computer_use_capture_windows.py::TestCaptureSnapshotImageEndToEnd`
+(each Windows exit), the degradation cases in `test_computer_use_capture.py` (macOS),
+`TestScreenshotSpoolNamesAreUnique::test_a_spool_failure_still_degrades_to_a_tree_only_result`
+(the spool) and `test_computer_use_floors.py::TestCaptureFloor` (the seam stamp, a
+backend's own code kept, and no stamp for an unwanted or withheld image).
+
 **Every refusal is audited, including exits before the audit-only gate.** There are
 two audited exits and no third: `_refusal` handles failures that can quote the
 desktop (stale indices, target-policy and driver failures) and applies the observation
@@ -2458,19 +2494,25 @@ return-code check catches. Two interfaces here did exactly that:
   slot is 3, anchored by slot 8 returning `20.13` (a ViewSize FRACTION, so not a
   percent) and slot 10 returning `1` for `VerticallyScrollable` (a `VARIANT_BOOL`,
   so not a double).
-- `LegacyIAccessiblePattern.DoDefaultAction` at slot 4 is `Select`. The correct slot
-  is 3, anchored by `get_CurrentRole` (slot 10) returning `ROLE_SYSTEM_PUSHBUTTON`
-  on a real Button and `get_CurrentDefaultAction` (slot 15) returning `'Press'` on
-  the same element.
+- `LegacyIAccessiblePattern.DoDefaultAction` at slot 3 is `Select`, which needs a
+  `SELFLAG` argument the call never passes, so it answers `E_INVALIDARG` and presses
+  nothing. The correct slot is 4: the interface's order is `Select` (3),
+  `DoDefaultAction` (4), `SetValue` (5), then the getters from `get_CurrentChildId`
+  (6). `get_CurrentRole` (slot 10, `ROLE_SYSTEM_PUSHBUTTON` on a real Button) and
+  `get_CurrentDefaultAction` (slot 15, `'Press'`) sit after the action slots, so they
+  anchor the getters only. Measured on a real push button: slot 3 returned
+  `0x80070057` with no click, slot 4 returned `S_OK` and raised `BN_CLICKED`.
 
-`test_computer_use_windows_input.py` pins both as numbers with their anchors, so a
-future edit that "tidies" a slot back to the header's apparent order fails.
+`test_computer_use_windows_input.py` pins both as numbers, and checks every bound
+`LegacyIAccessible` slot against the declared member order.
 
 A minimized window is refused up front with its own reason. It is still `IsWindow`
 and still `IsWindowVisible` (that flag means "not explicitly hidden"), and its rect
 is parked off-screen at `-32000, -32000`, so the capture SUCCEEDS over a uniform
-buffer and the blank-frame gate rejects it with no cause anyone can report. The
-tree is still returned — the UIA tree of a minimized window reads perfectly well.
+buffer and the blank-frame gate would reject it as a blank frame rather than for the
+real cause. The tree is still returned — the UIA tree of a minimized window reads
+perfectly well — and the result carries `MINIMIZED_WINDOW_NOTE` so the model is told
+why there is no image.
 
 The gateway reads the Settings permission rows from a short-lived child,
 `python -m kiro_crew.computer_use.permission_probe`, deliberately NOT an

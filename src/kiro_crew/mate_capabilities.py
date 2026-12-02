@@ -295,18 +295,18 @@ def _base_approvals() -> dict[str, set[str]]:
     }
 
 
-def _revoked(path: Any) -> set[str]:
-    """The approvals revoked on this crewmate's file; none when unreadable. Blocking."""
+def _revoked(member: str) -> set[str]:
+    """The approvals revoked on crewmate *member*'s file; none when unreadable. Blocking."""
     from kiro_crew import mate_approval_revocations as revocations
 
     try:
-        return set(revocations.revoked(path.stem))
+        return set(revocations.revoked(member))
     except revocations.RevocationsUnreadable:
         return set()
 
 
 def _approval_rows(
-    path: Any, rows: dict[str, dict], base: dict[str, set[str]] | None = None
+    member: str, rows: dict[str, dict], base: dict[str, set[str]] | None = None
 ) -> dict[str, dict[str, bool]]:
     """Each approval the worker carries or had, and whether it is on. Blocking.
 
@@ -314,7 +314,7 @@ def _approval_rows(
     so the owner can switch a base grant off and turn a revoked one back on.
     """
     base = _base_approvals() if base is None else base
-    revoked = _revoked(path)
+    revoked = _revoked(member)
     out: dict[str, dict[str, bool]] = {}
     for section in _APPROVAL_SECTIONS:
         state = dict.fromkeys(rows[section], True)
@@ -341,7 +341,7 @@ def _approval_server(ref: str) -> str | None:
     return ref[1:].split("/", 1)[0] if ref.startswith("@") else None
 
 
-def _base_toggles(path: Any, body: Any) -> tuple[list[str], list[str]]:
+def _base_toggles(member: str, body: Any) -> tuple[list[str], list[str]]:
     """``(base approvals *body* switches off, revoked ones it turns on)``. Blocking.
 
     A base approval is not a file row, so it moves only in the revocation record.
@@ -349,7 +349,7 @@ def _base_toggles(path: Any, body: Any) -> tuple[list[str], list[str]]:
     from kiro_crew.agent_capabilities import validate_request
 
     base = _base_approvals()
-    revoked = _revoked(path)
+    revoked = _revoked(member)
     off: list[str] = []
     on: list[str] = []
     commit = isinstance(body, dict) and "preview_token" in body
@@ -428,7 +428,7 @@ def get(member: str, catalog: dict[str, str]) -> dict:
 
     path, spec = _load_spec(member)
     rows = _rows(spec, catalog)
-    output = _view_rows(rows, _approval_rows(path, rows), _listed_skills(spec))
+    output = _view_rows(rows, _approval_rows(member, rows), _listed_skills(spec))
     return safe_view(
         {
             "schema_version": 1,
@@ -696,9 +696,7 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
         from kiro_crew.mate_worker_kit import _worker_base_or_none, slot_directions
 
         try:
-            directions = slot_directions(
-                file_spec, _worker_base_or_none(), _path.stem if _path else member
-            )
+            directions = slot_directions(file_spec, _worker_base_or_none(), member)
         except Exception:  # noqa: BLE001 - a summary is display only
             logger.debug("Bot directions unreadable; no directions row", exc_info=True)
     if directions:
@@ -800,9 +798,8 @@ def preview(member: str, body: Any, catalog: dict[str, str]) -> dict:
         if tool not in kept_settings
     ]
     # A base approval switched off or on moves no file row but is an impact.
-    path, _ = _load_spec(member)
-    base_off, base_on = _base_toggles(path, body)
-    approvals = _approval_rows(path, proposed_rows)
+    base_off, base_on = _base_toggles(member, body)
+    approvals = _approval_rows(member, proposed_rows)
     for section in _APPROVAL_SECTIONS:
         for ref in base_off:
             if ref in approvals[section] and ref not in proposed_rows[section]:
@@ -863,16 +860,16 @@ def put(member: str, body: Any, catalog: dict[str, str]) -> dict:
         removed, added = revocations.changed_approvals(
             _rows(spec, catalog), _rows(new_spec, catalog)
         )
-        base_off, base_on = _base_toggles(path, body)
+        base_off, base_on = _base_toggles(member, body)
         regrants = list(dict.fromkeys([*added, *base_on]))
-        revocations.record(path.stem, list(dict.fromkeys([*removed, *base_off])), [])
+        revocations.record(member, list(dict.fromkeys([*removed, *base_off])), [])
         if _digest(new_spec) == _digest(spec):
             # Nothing to write (a no-op edit, governance stripped the delta, or
             # only a base approval moved, which lives in the record).
-            revocations.record(path.stem, [], regrants)
+            revocations.record(member, [], regrants)
             return get(member, catalog)
         atomic_write(path, json.dumps(new_spec, indent=2) + "\n", restrict_to_owner=True)
-        revocations.record(path.stem, [], regrants)
+        revocations.record(member, [], regrants)
     try:
         from kiro_crew.sel import sel
 

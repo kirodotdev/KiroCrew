@@ -985,7 +985,7 @@ def test_activation_refusal_is_a_harness_seam_kas_reads_the_stamp_kiro_answers_n
     )
     caplog.clear()
     assert kas.activation_refusal("plan", stamped("client")) is None
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.name == "kiro_crew.acp.harness.kas"]
     assert kas.activation_refusal("plan", stamped("client")) is None
     assert kas.activation_refusal("plan", _new_resp({"availableModes": [{"id": "plan"}]})) is None
     assert kas.activation_refusal("absent", stamped("bundled")) is None

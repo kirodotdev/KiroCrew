@@ -159,7 +159,10 @@ Kiro Agent's built-in engine (`agent.kas_bundle`, or the route taken when
 `kiro-cli` cannot run) ignores the key unless `agent.kas_api_key_sign_in` is on
 and no Kiro Crew sign-in is stored, and the Kiro account tab in Settings says so:
 turn it on with `kirocrew config set agent.kas_api_key_sign_in true` and restart
-the gateway. With the key as the sign-in, Sign out does not turn it off (it is not
+the gateway. A stored Kiro Crew sign-in is used first, even an expired one. When
+that keeps the key out, the chat's sign-in error and `kirocrew doctor` say so: run
+`kirocrew kas logout`, then `kirocrew restart`, to sign in with the key. With the
+key as the sign-in, Sign out does not turn it off (it is not
 a stored sign-in): to stop using the key, set `agent.kas_api_key_sign_in` back to
 `false` and restart. The credit counter shows the balance of the key's account.
 If it says Kiro Crew is running on a `KIRO_API_KEY` and shows no balance, Kiro

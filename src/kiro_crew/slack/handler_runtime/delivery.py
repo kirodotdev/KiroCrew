@@ -36,12 +36,12 @@ if TYPE_CHECKING:
         _convert_tables,
         _dashboard_state,
         _display_redactor,
+        _final_update_landed,
         _is_slack_restricted,
         _maybe_auto_title_slack,
         _mirror_to_dashboard,
         _post_review_draft,
         _reply_by_voice,
-        _safe_final_update,
         _SlackTurn,
         annotate_model_fallback,
         auto_title,
@@ -298,6 +298,12 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             fallback=clean_text,
             log_message="dashboard.decorate_reply failed; sending undecorated reply",
         )
+        # mrkdwn has no table, so an edit below can put the reply in as Markdown,
+        # where Slack draws one. A reply the per-chunk redaction or the decorator
+        # changed stays text, as one ``markdown_table_parts`` redacts does.
+        _reply_markdown = (
+            _body_text if clean_text == _pre_decorate and not answer.had_redaction else ""
+        )
         # Re-run the redaction passes on any text the decorator INTRODUCED. Redaction
         # above (3493-3498) ran before decoration, so a decorator that appends a URL or
         # a credential-shaped token would otherwise reach Slack unscanned (link-preview
@@ -414,7 +420,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         #       * No answer text (tool-only turn): reached by definition.
         #
         #   answer-carrying sends: stream appends, the no-stream fallback send
-        #     (``_safe_final_update`` / ``post_message``), and the timing footer
+        #     (``_final_update_landed`` / ``post_message``), and the timing footer
         #     WHEN it carries [OPTIONS], whose choices ride only there.
         #   decoration sends: the ``stop_stream`` seal, the redaction overwrite of
         #     a delivered stream, thinking posts, the credential notice, and a
@@ -452,6 +458,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                         _render_redacted or exfil_warnings or cred_warnings or answer.refused_drop
                     ),
                     footer_blocks=None if options else _build_footer(None)[0],
+                    markdown=_reply_markdown,
                 )
                 if _answer_text_to_send:
                     _answer_reached = answer.delivered
@@ -461,13 +468,14 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                 # nothing streamed — so a primary-send failure raises and books a
                 # failure; a send that returns is confirmed delivery.
                 final_text = _convert_tables(clean_text) if clean_text else _NO_RESPONSE
-                await _safe_final_update(
+                await _final_update_landed(
                     slack,
                     channel,
                     answer.stream_ts,
                     final_text or _NO_RESPONSE,
                     reply_ts,
                     raise_on_primary_failure=True,
+                    markdown=_reply_markdown,
                 )
                 _answer_reached = True
             else:

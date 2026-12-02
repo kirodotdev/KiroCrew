@@ -4,6 +4,7 @@ import { motion, useReducedMotion } from 'framer-motion'
 import { useZoomCtx } from '../../hooks/ZoomProvider'
 import type { FontFamily } from '../../hooks/useZoom'
 import { useTheme } from '../../hooks/useTheme'
+import { useThemeSheetsPrewarm } from '../../hooks/themeSheetsPrewarm'
 import type { ColorTheme, ModePreference } from '../../hooks/useTheme'
 import { useUIMode } from '../../hooks/useUIMode'
 import { SettingsSection, SettingsCard, SettingsSelect, SettingsStepper, SettingsButtonGroup, SettingsInput, SettingsCombobox, SettingsToggle } from '../../components/settings'
@@ -137,7 +138,10 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     customThemesLoadError,
     customThemesLoaded,
     customThemeDataMap,
+    prewarmThemeSheets,
   } = useTheme()
+  // The theme picker is on this panel: ready the installed packs once it is idle.
+  useThemeSheetsPrewarm(prewarmThemeSheets)
   // Scheduled's times are saved on blur: a time field reports every segment it
   // edits, and '' while one is cleared, so saving each edit would re-theme the
   // dashboard and write the workspace once per keystroke. After a refused save

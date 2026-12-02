@@ -17,11 +17,14 @@ describe('useMessageSearch', () => {
     expect(result.current.focusNonce).toBe(1)
   })
 
-  it('close() closes it', () => {
+  it('close() closes it', async () => {
     const { result } = renderHook(() => useMessageSearch('slot-1'))
     act(() => result.current.open())
     act(() => result.current.close())
     expect(result.current.isOpen).toBe(false)
+    // close() hands focus to the composer one frame later; let that frame land
+    // in this test.
+    await new Promise<void>(r => requestAnimationFrame(() => r()))
   })
 
   it('Ctrl/Cmd+F opens the search and bumps focusNonce (select-all trigger)', () => {
@@ -66,9 +69,6 @@ describe('useMessageSearch when the host does not offer it', () => {
   })
 
   it('closes an open search when the host stops offering it, leaving focus where the user moved it', async () => {
-    // An earlier case's close() hands focus over one frame later; let that
-    // frame pass before a composer exists to receive it.
-    await new Promise<void>(r => requestAnimationFrame(() => r()))
     const other = document.createElement('input')
     const composer = document.createElement('textarea')
     composer.setAttribute('data-composer-input', '')

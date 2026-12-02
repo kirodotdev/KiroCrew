@@ -777,6 +777,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SUBAGENT_COMPLETION_KIND,
         SUBAGENT_DELIVERY_KINDS,
         SYNTHETIC_RECOVERY_KIND,
+        TEXT_INJECTED_META_KEY,
         TRANSIENT_RETRY_KIND,
         USAGE_LIMIT_KIND,
         WORKFLOW_FOLLOWUP_KIND,

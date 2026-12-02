@@ -28,7 +28,9 @@ def _doctor_managed_service_policy(issues: list[str]) -> None:
     a loaded systemd unit that lags this build's (the lines `service status`
     prints, :func:`kiro_crew.service.controller.stale_unit_notes`). A unit whose
     ``Restart=`` is not ``always`` is warned about but is not an issue
-    (:func:`kiro_crew.service.controller.restart_policy_notes`)."""
+    (:func:`kiro_crew.service.controller.restart_policy_notes`). Our unit held by
+    both systemd scopes is an issue, reported with the per-user unit's cleanup
+    (:func:`kiro_crew.service.controller.two_scope_unit_note`), never run."""
     state = cli_doctor.service_controller.installed_service_has_managed_marker()
     if state is None:
         return
@@ -39,6 +41,13 @@ def _doctor_managed_service_policy(issues: list[str]) -> None:
         print("  watchdog:    ⚠️  installed definition predates managed-service defaults")
         print("               Fix: run `kirocrew service install` once, then restart the service")
         issues.append("managed service definition is outdated")
+    two_scopes = cli_doctor.service_controller.two_scope_unit_note()
+    if two_scopes:
+        headline, *cleanup = two_scopes.splitlines()
+        print(f"  scopes:      ⚠️  {headline}")
+        for line in cleanup:
+            print(f"               {line}")
+        issues.append("managed service unit is installed in both systemd scopes")
     notes = cli_doctor.service_controller.stale_unit_notes()
     for note in notes:
         print(f"  unit:        ⚠️  {note}")

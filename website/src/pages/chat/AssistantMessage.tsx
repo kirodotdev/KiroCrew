@@ -9,6 +9,7 @@ import MessageActionMenuItems, { useMessageActionsFor, useMessageActionsLoadFail
 import { copyRichToClipboard, copyToClipboard } from '../../utils/clipboard'
 import { markdownToCleanHtml, rangeToCleanHtml } from '../../components/markdown/richTextClipboard'
 import { stripKeepVisibleMarker } from '../../app-sdk/protocol/keepVisibleMarker'
+import { stripOptionActionTag } from '../../app-sdk/protocol/optionActionTag'
 import { copySessionLink } from '../../utils/shareUrl'
 import { ICON_ACTION_ROW_CLS } from '../../utils/touchActions'
 import { isTouchDevice } from '../../utils/isTouchDevice'
@@ -501,7 +502,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   // parsing consumed (an options-only reply) has nothing to quote, so no
   // seat, no menu item and no context-menu entry offer a control that would
   // do nothing on click.
-  const quotableText = stripKeepVisibleMarker(steerCleaned).trimEnd()
+  const quotableText = stripKeepVisibleMarker(stripOptionActionTag(steerCleaned)).trimEnd()
   const quoteOffered = !!onQuoteMessage && quotableText.length > 0
   const forkRow = !!onFork && forkIndex !== undefined && !forkMessageId
   const regenRow = !!onRegenerate && !slotRunning
@@ -540,7 +541,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   // only (More where the reply has one, and the right-click menu on every
   // finished reply): the footer row gains no button and loses none.
   const copyMessage = (format: 'markdown' | 'rich' = 'markdown', fromClosedMenu = false) => {
-    const stripped = stripKeepVisibleMarker(steerCleaned)
+    const stripped = stripKeepVisibleMarker(stripOptionActionTag(steerCleaned))
     const markdown = stripped === steerCleaned ? stripped : stripped.trimEnd()
     const write = format === 'rich'
       ? copyRichToClipboard(markdownToCleanHtml(markdown), markdown)
@@ -811,9 +812,12 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
         reply hierarchy the transcript does not have. */}
     <SpeakerHeadingText text={speakerName || i18nT('pages.chat.assistantMessage.speaker_heading')} />
     {inlineThinking && !body && <div className="mb-1"><ThinkingBlock content={inlineThinking} disclosureKey={messageTs ? `inline-thinking:${messageTs}` : undefined} /></div>}
-    {/* 'message-bubble' is a stable theming hook — see website/docs/theming-contract.md */}
+    {/* 'message-bubble' is a stable theming hook — see website/docs/theming-contract.md.
+        `flow-root overflow-clip` clips and contains margins as `overflow-hidden`
+        would, without making the bubble a scroll container: a code block's
+        sticky header (CodeBlock) has to stick to the transcript's scroller. */}
     <MessageContextMenu items={contextItems} onCopyFailed={() => setCopyFailed(true)} yieldToSelection={!quoteOffered}>
-    <div ref={contentRef} data-hl-scope="" className={`message-bubble mc-message-font-scope msg-content group/bubble relative leading-relaxed text-text overflow-hidden${bubbleClassName ? ` ${bubbleClassName}` : ''}`} data-testid="message-bubble" data-bordered={bubbleClassName ? '' : undefined} style={rawMode && rawBoxHeight !== null && !isStreaming
+    <div ref={contentRef} data-hl-scope="" className={`message-bubble mc-message-font-scope msg-content group/bubble relative leading-relaxed text-text flow-root overflow-clip${bubbleClassName ? ` ${bubbleClassName}` : ''}`} data-testid="message-bubble" data-bordered={bubbleClassName ? '' : undefined} style={rawMode && rawBoxHeight !== null && !isStreaming
       ? { overflowWrap: 'anywhere', wordBreak: 'break-word', height: rawBoxHeight, overflowY: 'auto', fontSize: 'var(--mc-message-font-size, 14px)' }
       : { overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
       {body ?? <MessageErrorBoundary rawContent={smoothedText}>

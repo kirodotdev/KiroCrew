@@ -285,10 +285,12 @@ async def _inject_with_retry(
     stream, so a directive only a person's turn may issue (``set_project``, ...)
     is refused and audited (``person_only_directive_refuser``, as on a cron
     turn). Every refusal of the call, a retried attempt's included, leads the
-    reply.
+    reply. For the same reason every attempt sends *msg* as injected context, so a
+    picture its text names stays a path (:mod:`kiro_crew.prompt_segments`).
     """
     from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
+    from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
     from kiro_crew.session_directive import strip_quoted_markers
 
     refusals: list[str] = []
@@ -306,7 +308,7 @@ async def _inject_with_retry(
         try:
             response = await stream_and_collect(
                 client,
-                msg,
+                SegmentedPrompt([(SOURCE_INJECTED, msg)]),
                 retry_transient=False,
                 on_complete=_note_complete,
                 on_event=_refuse_person_only,

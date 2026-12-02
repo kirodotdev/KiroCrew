@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.dashboard import chat_history_search as shs
 from kiro_crew.history import ConversationLog
@@ -152,7 +153,11 @@ def test_kind_files_and_images_filter_by_what_the_row_carries(tmp_path):
     rows = [
         _row(0, "[attached_file 1] /home/u/report.pdf"),
         _row(1, "look", files=[str(cat)]),
-        _row(2, f"drawn ![chart](<{chart.as_posix()}>)", role="assistant"),
+        _row(
+            2,
+            f"drawn ![chart](<{md_image_dest(chart.as_posix(), angle_wrapped=True)}>)",
+            role="assistant",
+        ),
         _row(3, "plain words"),
     ]
     log = _PagedRows(rows)
@@ -166,6 +171,14 @@ def test_kind_files_and_images_filter_by_what_the_row_carries(tmp_path):
     assert images["hits"][0]["snippet"] == "drawn"
     assert files["hits"][1]["snippet"] == ""
     assert files["hits"][1]["file_count"] == 1
+
+
+def test_a_reference_inside_another_ones_title_goes_with_it_and_the_words_after_stay():
+    # The scan reports the inner reference as well as the outer one, and
+    # cutting the inner one first moves the text under the outer span.
+    row = 'see ![a](/home/u/a.png "next to ![b](/home/u/b.png) here") and pick one'
+
+    assert shs.readable_text(row) == "see  and pick one"
 
 
 def test_kind_links_keeps_rows_with_a_web_link_and_the_snippet_reads_as_text():
@@ -265,9 +278,9 @@ def test_a_widget_reply_is_found_by_its_title_and_prose_never_its_body():
 def test_only_a_markdown_widget_body_counts_its_pictures_and_videos(tmp_path):
     quoted, shot = tmp_path / "example.png", tmp_path / "shot.png"
     replies = [
-        f'<mcwidget title="Ex"><pre>![example](<{quoted.as_posix()}>)</pre></mcwidget>',
+        f'<mcwidget title="Ex"><pre>![example](<{md_image_dest(quoted.as_posix(), angle_wrapped=True)}>)</pre></mcwidget>',
         '<mcwidget title="Ex"><pre>![clip](/home/u/clip.mp4)</pre></mcwidget>',
-        f'<mcwidget title="Board">![shot](<{shot.as_posix()}>)</mcwidget>',
+        f'<mcwidget title="Board">![shot](<{md_image_dest(shot.as_posix(), angle_wrapped=True)}>)</mcwidget>',
         '<mcwidget title="Reel">![reel](/home/u/reel.mp4)</mcwidget>',
     ]
     log = _PagedRows([_row(i, text, role="assistant") for i, text in enumerate(replies)])

@@ -4,6 +4,7 @@ import type { AudioSample } from './mic'
 import { streamErrorMessage } from '../lib/sttProviders'
 import type { SttModelProgress } from '../lib/sttProviders'
 import { joinTranscript } from '../lib/dictationText'
+import type { TranscriptParts } from '../lib/dictationText'
 import { i18nT } from '../i18n/t'
 import { MAX_TIMER_DELAY_MS } from '../utils/timerDelay'
 import { withBase } from '@/lib/basePath'
@@ -62,8 +63,8 @@ export const streamingSupported =
   typeof navigator.mediaDevices.getUserMedia === 'function'
 
 interface Opts {
-  onPartial: (text: string) => void
-  onFinal: (text: string) => void
+  onPartial: (text: string, parts: TranscriptParts) => void
+  onFinal: (text: string, parts: TranscriptParts) => void
   /** Capture ended and finals may still arrive, including an automatic buffer stop. */
   onCaptureStop?: () => void
   onError?: (msg: string) => void
@@ -352,14 +353,16 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           // Transcribe partials cover only the current unstable utterance;
           // emit accumulated finals + current partial so the UI grows
           // monotonically instead of flickering between utterances.
-          onPartialRef.current(joinTranscript([...finalsRef.current, text]))
+          const parts = [...finalsRef.current, text]
+          onPartialRef.current(joinTranscript(parts), { parts, finals: finalsRef.current.length })
         }
         else if (msg.type === 'final') {
-          if (msg.text) finalsRef.current.push(msg.text)
+          finalsRef.current.push(msg.text || '')
           lastPartial = ''  // this partial has been finalized by Transcribe
           // Re-emit so UI reflects the new committed segment even if no
           // follow-up partial arrives (e.g. user stops mid-silence).
-          onPartialRef.current(joinTranscript(finalsRef.current))
+          const parts = [...finalsRef.current]
+          onPartialRef.current(joinTranscript(parts), { parts, finals: parts.length })
         } else if (msg.type === 'error') {
           // Keyed off `code`, not `message`: the backend's message is advisory
           // English and this UI renders in 12 languages. It reaches a state of its
@@ -447,13 +450,15 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       if (session.cancelled || superseded) { if (isCurrent) cleanup(); return }
       // Finals commit earlier utterances; a last partial belongs to the next
       // unfinished utterance and must survive an interrupted connection too.
-      const combined = joinTranscript([...finalsRef.current, lastPartial])
+      const parts = [...finalsRef.current, lastPartial]
+      const combined = joinTranscript(parts)
+      const transcript = { parts, finals: parts.length }
       if (!captureStoppedRef.current) {
         dispatchMcNotification(DICTATION_STOPPED_KIND)
         if (!reportedError) onErrorRef.current?.(i18nT('hooks.useStreamingStt.stt_connection_lost'))
       }
-      if (combined) onFinalRef.current(combined)
-      else onPartialRef.current('')  // clear any dangling partial when nothing transcribed
+      if (combined) onFinalRef.current(combined, transcript)
+      else onPartialRef.current('', transcript)  // clear any dangling partial when nothing transcribed
       if (isCurrent) cleanup()
     }
 

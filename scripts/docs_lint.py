@@ -429,11 +429,6 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
 _CODE_REF_IGNORE_SUBSTRINGS: tuple[str, ...] = (
     # Electron's own repository layout, cited to explain an accelerator string.
     "docs/api/accelerator.md",
-    # PPTX Maker's spec, which left core with its wheel copy. Papyrus's wheel copy
-    # (`backend/tectonic.py`) still cites it for the no-system-package decision, which
-    # PPTX Maker's own repository now records. That copy changes only after its app
-    # repository does, and it leaves core with Papyrus's own deletion; drop this then.
-    "docs/system-specs/modules/pptx-maker.md",
 )
 _CODE_REF_IGNORE_PATH_PARTS: tuple[str, ...] = (
     # Review-bot fixtures embed arbitrary diff paths as test DATA.

@@ -1270,6 +1270,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _HEADER_NAME_CHARS,
         _REMOTE_ANSWER_SECS,
         _STDERR_TAIL_READ_SPAN,
+        _STOP_GRACE_SECS,
         KeptMcpServers,
         McpToolClient,
         McpToolError,

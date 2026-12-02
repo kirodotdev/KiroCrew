@@ -947,8 +947,9 @@ class TestBuildLauncherScript:
 
         Not hypothetical: ``security.sensitive_home_dirs()`` is not all directories
         (``sel_hmac.key``, ``token_signing.key``, ``.kiro/crew/.env`` are files), and
-        Papyrus passes that whole list as ``extra_hidden_dirs`` so a ``.tex`` cannot
-        ``\\input`` the gateway's own secrets into a rendered PDF.
+        the backend SDK's ``hide_data_home_secrets`` passes that whole list as
+        ``extra_hidden_dirs`` so a ``.tex`` an app compiles cannot ``\\input`` the
+        gateway's own secrets into a rendered PDF.
 
         Every path goes in BOTH lists and the CHILD classifies it — see the next test
         for why that, rather than deciding here.

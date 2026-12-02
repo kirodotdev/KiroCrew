@@ -921,6 +921,44 @@ class TestDoList:
         _status, payload = await handlers._do_list()
         assert len(payload["sites"]) == 1
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("failing", "listed", "tail"),
+        [
+            (1, 1, None),
+            (10, 10, None),
+            (11, 11, "1 more failing profile is not listed"),
+            (25, 11, "15 more failing profiles are not listed"),
+        ],
+    )
+    async def test_profile_errors_past_the_tenth_are_counted(
+        self, monkeypatch, failing, listed, tail
+    ):
+        registry = {
+            "profiles": [{"name": f"p{i:02d}", "region": "us-west-2"} for i in range(failing)]
+        }
+        monkeypatch.setattr(profiles_mod, "load_registry", lambda: registry)
+
+        def _boom(profile, region):
+            raise engine.AWSError(f"denied for {profile}")
+
+        monkeypatch.setattr(engine, "list_sites", _boom)
+        status, payload = await handlers._do_list()
+        assert status == 200 and payload["sites"] == []
+        errors = payload["profile_errors"]
+        assert len(errors) == listed
+        named = errors[:10]
+        assert named == [f"p{i:02d}: denied for p{i:02d}" for i in range(min(failing, 10))]
+        assert errors[10:] == ([tail] if tail else [])
+
+    @pytest.mark.asyncio
+    async def test_no_failing_profile_sets_no_profile_errors(self, monkeypatch):
+        registry = {"profiles": [{"name": "p", "region": "us-west-2"}]}
+        monkeypatch.setattr(profiles_mod, "load_registry", lambda: registry)
+        monkeypatch.setattr(engine, "list_sites", lambda *a, **kw: [])
+        _status, payload = await handlers._do_list()
+        assert "profile_errors" not in payload
+
 
 # --- aiohttp adapters -------------------------------------------------------
 
