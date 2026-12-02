@@ -315,6 +315,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.crew_log.projection_readers import (  # noqa: F401
         _NEWEST_UNITS,
         _NEWEST_UNITS_LIMIT,
+        _NEWEST_UNITS_MAX_UNITS,
         _WORKERS_PART_FOLDS,
         _WORKERS_READ_LOCKS,
         _WORKERS_REVISIONS,
