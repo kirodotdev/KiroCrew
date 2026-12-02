@@ -650,7 +650,9 @@ class TestAcpRuntimeLoadSession:
         assert (
             load_params["_meta"]["kiro"]
             == build_session_new_params(
-                "/work", kas_custom_agents=[{"id": "kirocrew", "prompt": "p", "tools": []}]
+                "/work",
+                kas_custom_agents=[{"id": "kirocrew", "prompt": "p", "tools": []}],
+                kas_memory_mode="disabled",
             )["_meta"]["kiro"]
         )
 

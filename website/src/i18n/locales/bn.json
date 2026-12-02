@@ -14845,7 +14845,7 @@
       "agentBackendTab": {
         "orchestrator_memory_label": "Kiro Memory",
         "orchestrator_memory_description": "ব্যক্তিগত চ্যাটে Kiro-এর বিদ্যমান স্মৃতি ব্যবহার করো। এজেন্টের সেশন শুরু হলে পরিবর্তনগুলো প্রযোজ্য হয়; আপডেট করা সেটিং ব্যবহার করতে নতুন চ্যাট শুরু করো।",
-        "orchestrator_memory_hint": "অন্য Kiro ক্লায়েন্টে সংরক্ষিত স্মৃতি পেতে {{productName}}-এর বিদ্যমান মেমরির পাশাপাশি Kiro Memory ব্যবহার করে। এখানে এই স্মৃতিগুলো শুধু পড়ার জন্য। {{productName}}-এর শেখার আচরণ এবং প্রতিটি Bot-এর আলাদা মেমরি অপরিবর্তিত থাকে।",
+        "orchestrator_memory_hint": "অন্য Kiro ক্লায়েন্টে সংরক্ষিত স্মৃতি পেতে {{productName}}-এর বিদ্যমান মেমরির পাশাপাশি Kiro Memory ব্যবহার করে। এখানে এই স্মৃতিগুলো শুধু পড়ার জন্য। {{productName}}-এর শেখার আচরণ এবং প্রতিটি Bot-এর আলাদা মেমরি অপরিবর্তিত থাকে। এটি বন্ধ থাকলে, অন্য Kiro ক্লায়েন্টের মেমরি সেটিং যা-ই হোক, এখানে Kiro Agent-এর চ্যাট Kiro-এর স্মৃতি ব্যবহার করে না।",
         "orchestrator_memory_preview": "প্রিভিউ",
         "orchestrator_memory_save_failed": "Kiro Memory সেটিং সেভ করা যায়নি। আবার চেষ্টা করো।",
         "approval_agent_spec": "প্রতিটি টুলের আগে জিজ্ঞেস করে, কারণ {{productName}} তাই ঠিক করে দেয়।",

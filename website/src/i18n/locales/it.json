@@ -15261,7 +15261,7 @@
       "agentBackendTab": {
         "orchestrator_memory_label": "Kiro Memory",
         "orchestrator_memory_description": "Usa i ricordi esistenti di Kiro nelle chat personali. Le modifiche si applicano all’avvio di una sessione dell’agente; avvia una nuova chat per usare l’impostazione aggiornata.",
-        "orchestrator_memory_hint": "Usa Kiro Memory insieme alla memoria esistente di {{productName}} per accedere ai ricordi salvati in altri client Kiro. Qui questi ricordi sono di sola lettura. Il comportamento di apprendimento di {{productName}} e la memoria separata di ogni Bot restano invariati.",
+        "orchestrator_memory_hint": "Usa Kiro Memory insieme alla memoria esistente di {{productName}} per accedere ai ricordi salvati in altri client Kiro. Qui questi ricordi sono di sola lettura. Il comportamento di apprendimento di {{productName}} e la memoria separata di ogni Bot restano invariati. Finché è disattivato, le chat di Kiro Agent qui non usano ricordi di Kiro, qualunque sia l’impostazione della memoria negli altri client Kiro.",
         "orchestrator_memory_preview": "Anteprima",
         "orchestrator_memory_save_failed": "Impossibile salvare l’impostazione di Kiro Memory. Riprova.",
         "approval_agent_spec": "Chiede prima di ogni strumento, perché {{productName}} glielo impone.",

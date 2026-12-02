@@ -4535,8 +4535,8 @@ When `acp.kas_memory.memory_plan` returns a plan with `MemoryPlan.rotate` set,
 `provider_switch_replay` — the five steps above, for the same reason: the
 conversation has to move to a session the current answer applies to. A
 successful load retains and re-saves the mapped SID's actual mode; a fallback
-`session/new` uses the current requested mode. With the setting off, no
-request states a mode, so a resume re-saves none. Turning
+`session/new` uses the current requested mode. With the setting off, every
+local KAS request states `disabled`, so a resume re-saves `disabled`. Turning
 the setting ON rotates nothing, so an existing chat keeps the engine session it
 has. Contract:
 [memory-skills-hooks](memory-skills-hooks.md#the-engines-own-memory-store-agentorchestrator_memory).

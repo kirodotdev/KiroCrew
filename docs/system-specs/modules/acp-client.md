@@ -2527,10 +2527,11 @@ record (KAS's teardown verb, `_kiro/session/delete`, removes it) -- and then
 that SID actually stated (recorded on its handle, `""` when it stated none) into
 the load, so the refreshed custom-agent frame retains the matching memory-tool
 mount without trying to change KAS's stored policy, whatever
-`agent.orchestrator_memory` reads now. A local KAS load that states a policy
-does so for a missing record and validates the response's native memory
-acknowledgement before returning a handle; a SID that stated none is reloaded
-with none and checked for none. The
+`agent.orchestrator_memory` reads now. A local KAS load states a policy,
+which the engine applies to a missing record or one saved with no choice, and
+validates the response's native memory acknowledgement before returning a
+handle; a cloud SID, which stated none, is reloaded with none and checked for
+none. The
 load's failure arms end the
 session through `terminate_session`, whose KAS verb deletes the stored record,
 and inside that scope the call evicts instead. The engine replays the
