@@ -209,6 +209,13 @@ starts no other session, and retires them through the dashboard's delete, never 
 person or another app made. A Bot is the app's while its roster record names the app as
 its source, the grant is read with the owner's approval and enable on every call, and it
 is shown at install and held on an update that adds it.
+
+Level 37 adds the controls an app needs to run an unattended worker loop of its own:
+``update`` on ``ctx.chat_slots.nudges()``, which pauses one of the app's own AutoNudge
+loops, optionally marked ``app:<name>:<marker>``, and revives one only from a plain
+pause or the host's app-disable stop, on the app's own live slot, never as a fresh run;
+and ``ctx.auto_approve.holds``, which reads whether the app's worker grant is still live
+on its slot, so a grant a person took away is not minted again.
 """
 
-APP_SDK_LEVEL = 36
+APP_SDK_LEVEL = 37

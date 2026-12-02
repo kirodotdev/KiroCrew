@@ -1205,6 +1205,42 @@ class AppNudges:
             return False
         return await self.remove(loop_id, stop_reason=stop_reason)
 
+    async def update(
+        self,
+        loop_id: str,
+        *,
+        active: bool | None = None,
+        stopped_reason: str | None = None,
+    ) -> Any | None:
+        """Pause or revive this app's loop *loop_id* (seam level 36); the loop, or ``None``.
+
+        ``active=False`` pauses it. *stopped_reason* is a marker of the app's own,
+        1 to 48 of ``a-z 0-9 _`` starting with a letter, recorded on the loop as
+        ``app:<this app>:<marker>`` and only while the loop is still running; without
+        one the host records ``manual``. ``active=True`` revives a loop stopped as a
+        plain pause (``manual``) or by the host's app-disable stop (``app_disabled``),
+        while this app's own live slot holds its key, and never resets a spent bound,
+        so a loop stopped for any other reason, the app's own markers included, stays
+        stopped: remove it and arm a new one. ``None`` when nothing was applied; a
+        refused revival also writes one denial row. Through the chokepoint
+        ``PATCH /api/autonudge/{id}`` uses, audited under ``app:<this app>`` before
+        the write (``chat_slot_nudge_update``). Raises :class:`ChatSlotRefused` for a
+        loop that is not this app's and inside :meth:`ChatSlotSDK.nudge_maintenance`,
+        ``ValueError`` for a malformed call.
+        """
+        from kiro_crew.apps.chat_slot_nudge_update import update_own_loop
+
+        return await update_own_loop(
+            sdk=self._sdk,
+            service=self._service,
+            state=self._state,
+            owns_loop=self._own,
+            maintenance=self._maintenance,
+            loop_id=loop_id,
+            active=active,
+            marker=stopped_reason,
+        )
+
     async def deactivate_and_wait(self, loop_id: str, *, stopped_reason: str | None = None) -> bool:
         """Pause this app's loop *loop_id* and wait out a fire in flight; whether it was found.
 

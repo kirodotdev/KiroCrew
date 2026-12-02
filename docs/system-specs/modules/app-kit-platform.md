@@ -8641,7 +8641,10 @@ machine owner's alone and the pointer state and removal lease an app token's exa
 entry reaches (§52);
 level 35 adds `permissions.workflows` with `ctx.workflows`, an app running the Dynamic
 Workflows it ships as itself and reading and cancelling only its own runs (§53); level 36 adds `permissions.members` with
-`ctx.members`, Bots of the app's own that it creates, runs and retires (§54).
+`ctx.members`, Bots of the app's own that it creates, runs and retires (§54);
+level 37 adds `update` on `ctx.chat_slots.nudges()`, the pause and the narrowed revival of
+an app's own AutoNudge loop (§41), and `ctx.auto_approve.holds`, the read of whether the
+app's worker grant is still live on its slot (§36).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -10757,9 +10760,19 @@ Research Lab's wheel copy declares it too, for its repository's campaign worker 
 "Permission parity of the wheel copies"); the copy itself keeps setting the slot's
 trust flag until it is deleted.
 
-**Seam level.** `APP_SDK_LEVEL` is unchanged; an app feature-detects the seam with
-`getattr(ctx, "auto_approve", None)`, which is `None` on an older host and for an app
-that does not declare it.
+**Is the grant still held** (level 36). `holds(slot, name)` answers whether this app's
+grant *name* is still live on its own *slot*: the slot's `_app` is the app, its
+`_trust_scope` is that grant's scope key, and `SafetyOverride.scope_remaining_secs` has
+time left. A person's narrower approval choice on the slot (`slot_approval._end_trust_scopes`
+clears the scope off it), a disable (`revoke_app`), the TTL and the ceiling each make it
+False. That is what lets an app tell a grant a person took away from a slot it never
+granted (a new slot after a restart), and not mint it again over the person's choice. It
+only reads: `scope_remaining_secs` neither expires a lapsed grant nor writes a row, and a
+malformed name raises `ValueError` as `hold` does.
+
+**Seam level.** The seam itself adds no level; an app feature-detects it
+with `getattr(ctx, "auto_approve", None)`, which is `None` on an older host and for an app
+that does not declare it, and `holds` with `getattr` (level 36).
 
 Writers: `apps/worker_auto_approve.py`, `apps/point_grants.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/manager_lookup.py`, `apps/manager_records.py`,
@@ -12146,8 +12159,9 @@ approval and stop paths a typed dashboard message takes.
 (§30.1). An app tests for `ctx.chat_slots` itself, never the level alone. Level 21 added
 keywords to `open`, `archive` and `send`, and level 24 the methods `slots`, `status`,
 `set_model`, `revoke_trust`, `set_close_hooks`, `clear_close_hooks` and
-`nudge_stop_reasons` and the `agent` and `workspace` keywords of `open`, and level 30 the
-crew log methods `append_log_entry` and `read_log`; an app tests for a method with `getattr` and
+`nudge_stop_reasons` and the `agent` and `workspace` keywords of `open`, level 30 the
+crew log methods `append_log_entry` and `read_log`, and level 36 `update` on the
+`AppNudges` view; an app tests for a method with `getattr` and
 an older host raises `TypeError` for a keyword it lacks. The pin tool counts
 `ctx.chat_slots` at level 7 and does not count these, so a row whose tree calls one
 names the level itself (`--min-sdk-level`).
@@ -12410,6 +12424,35 @@ the owner's ruling on unbounded app loops. `nudge_stop_reasons()` (level 24) map
 `CONSECUTIVE_FAILURE_REASON`, read at each call and answered as a fresh dict, so an
 app tells a deliberate stop from a stand-down by the gateway's own spelling.
 
+**Pause and revival** (level 36). A former built-in paused its worker's loop while a
+verdict waited for the running turn, marked that pause with the verdict before it
+committed it (so a restart in between still finds it), and revived a loop paused by
+hand or stopped when the app was switched off, all through the service's
+`update(loop_id, active=..., stopped_reason=...)` by private name. `AppNudges.update(loop_id,
+*, active, stopped_reason=None)` is that call, held to less than the app's own
+`PATCH /api/autonudge/{id}` allows (`apps/chat_slot_nudge_update.py`). It acts only on a
+loop the live view finds the app's own (`_own`: a live slot it owns), never inside
+`nudge_maintenance()`, and raises `ChatSlotRefused` otherwise. `active=False` pauses: with
+no marker the service records `manual`; a marker of the app's own (1 to 48 of
+`a-z 0-9 _`, starting with a letter) is stored as `app:<ctx.name>:<marker>`, so it can never
+read as a stop the host recorded (a bound, a stand-down, the stop file, a held row), and
+applies only to a loop still running, as the pause transition. `active=True` revives only a
+loop stopped as a plain pause (`manual`) or by the host's app-disable stop
+(`app_loops.APP_DISABLED_REASON`), only while the app's own live slot holds its key, and
+never as a fresh run: the route's revival is the person's own Resume (`fresh_run`, which
+resets a spent bound), an app's is not, so a spent cap or budget stays spent. A loop
+stopped for any other reason, the app's own markers included, stays stopped; the app
+removes it and arms a new one. Every write goes through `authorize_and_update_nudge`, the
+route's chokepoint, which writes its critical `invoked` row under `app:<ctx.name>` before
+the service writes and refuses when that row cannot be written; the conditions are passed
+as the service's `precondition`, taken again on the live row under the store's lock, so a
+loop that changed in between is left alone and the chokepoint answers 409. The call
+answers the updated loop, or `None` when nothing was applied. A refused loop, a refusal
+inside `nudge_maintenance()` and a refused revival each write one app-isolation denial row
+(`audit_app_slot_denial`, operation `autonudge_update`); a malformed call (`active` not a
+bool, a marker on a revival, a marker outside the grammar) raises `ValueError` and writes
+nothing. Pinned by `test/test_app_chat_slot_sdk_nudge_update.py`.
+
 **Crew log** (level 30). A former built-in kept its worker's durable record as a fold
 of entries it appended to the worker's session crew log by private name (Issue Radar's
 crew ledger, `radar/recorded`, through `crew_log.emit`, `projection`, `resolve` and
@@ -12531,7 +12574,7 @@ carries them and adopting it is no widening
 (`test/test_spec_builder_permission_parity.py`).
 
 Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_controls.py`,
-`apps/chat_slot_crew_log.py`, `crew_log/schema.py`, `crew_log/projection_catalogue.py`,
+`apps/chat_slot_nudge_update.py`, `autonudge_authz.py`, `apps/chat_slot_crew_log.py`, `crew_log/schema.py`, `crew_log/projection_catalogue.py`,
 `crew_log/emit_surfaces.py`,
 `apps/builtin_adoption_pins.py`,
 `apps/adoption-pins.json`, `dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
@@ -12545,7 +12588,7 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `test/test_app_chat_slot_sdk_set_model.py`,
 `test/test_app_chat_slot_sdk_revoke_trust.py`,
 `test/test_app_chat_slot_sdk_close_hooks.py`,
-`test/test_app_chat_slot_sdk_nudge_admission.py`,
+`test/test_app_chat_slot_sdk_nudge_admission.py`, `test/test_app_chat_slot_sdk_nudge_update.py`,
 `test/test_app_chat_slot_sdk_nudge_stop_reasons.py`, `test/test_app_chat_slot_sdk_notice_token.py`,
 `test/test_app_chat_slot_sdk_refusal_audit.py`, `test/test_app_chat_slot_crew_log.py`,
 `test/test_crew_log_session_app_guest.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
