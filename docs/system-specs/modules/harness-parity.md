@@ -492,7 +492,9 @@ one of three outcomes, of which only the second is recorded on the MCP report:
 
 - **Registered**: nothing is recorded; its own frames and the mount check speak for it.
 - **Confirmed unregistered**: a handoff that did not load, or a per-server cause, is
-  a FAILED row naming that cause.
+  a FAILED row naming that cause. The host also logs each server and its cause at
+  WARNING, including a same-named entry in pi's own `mcp.json` or an unreadable
+  file, so a headless session exposes the cause without a UI notification.
 - **Unconfirmed**: no scratch window or no valid receipt is a WARNING log line
   naming the cause and nothing on the report. It never reaches the failed bucket,
   because every reader of that bucket (the subagent spawn notice, which tells a run
