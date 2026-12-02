@@ -3696,12 +3696,23 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   the cron timer itself stops firing once the event is set) starts no turn and
   logs `skipped: the gateway is stopping`. A wake whose thread a monitor loop
   drives (`goal_reminder._monitor_loop_drives`, the work ledger's own
-  `ledger_wake.worker_looping` over `autonudge.get_instance()`: the bare,
-  `dashboard_` and channel keys, an active bounded loop with budget left; any
-  failure reads as no loop) starts no turn either and logs
-  `skipped: a monitor loop is running`, since between two loop cycles the
-  thread is idle. While a `crewmate.key_results` card the Bot proposed is
-  pending or applying in the thread (`goal_reminder.milestones_card_waiting`;
+  `ledger_wake.worker_loop_will_fire` over `autonudge.get_instance()`: the
+  bare, `dashboard_` and channel keys, an active bounded loop with budget left
+  and not in its person-wait hold; any failure reads as no loop) starts no turn
+  either and logs `skipped: a monitor loop is running`, since between two loop
+  cycles the thread is idle. A loop in its person-wait hold (`waiting_on_person`,
+  set by `_holds_for_person_wait` while every open work-ledger item waits on a
+  person with a current ask record and nothing moved since the loop's last
+  turn) does not count: a held tick fires no turn and the hold has no bound, so
+  the wake runs as it would with no loop until the patrol's next tick finds the
+  hold released (a report, a `decide` or a `close`). The loops are judged one by
+  one, so a held patrol under one key spelling does not hide a loop that will
+  fire under another. `ledger_wake.worker_looping` still counts the held loop,
+  because the work ledger's stale check, the crew row and session activity read
+  that answer. The stale-fields wake (`dashboard/stale_wake.py`) reads the same
+  `_monitor_loop_drives`, so it skips and runs by the same rule. While a
+  `crewmate.key_results` card the Bot proposed is pending or applying in the
+  thread (`goal_reminder.milestones_card_waiting`;
   an unreadable card store counts as no card), the prompt drops new milestones
   from its next steps and says the card already waits on the user, so a wake
   does not propose a second card.
