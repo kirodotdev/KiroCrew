@@ -4023,6 +4023,9 @@ derived `<agent>--readonly` spec; claude, goose and Strands: a `side_read_only`
 session, with the boundary `THREAD_BOUNDARY_PROMPT_NO_SHELL`,
 `THREAD_BOUNDARY_PROMPT_LISTING` and `THREAD_BOUNDARY_PROMPT_FILE_READS`
 respectively); elsewhere `REJECT_ALL` with `THREAD_BOUNDARY_PROMPT_NO_TOOLS`. Actions go through the main chat, and the boundary prompt says so.
+On a `READ_ONLY` thread turn where Kiro Crew fires the agent spec's own `hooks`, each
+permission request first asks the PreToolUse hooks of the spec the session runs, under the
+thread key, as a Side Chat turn does (`channel_spec_hooks.SessionSpecGate`; see [side](side.md)).
 A finished turn's stored reply loses each line that only quotes a directive tool's marker
 (`session_directive.strip_quoted_markers`; the interrupted partial answer keeps it): under
 `REJECT_ALL` the slot's own spec runs,
