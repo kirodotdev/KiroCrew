@@ -1010,7 +1010,7 @@ def _store_session_config(self: AcpClient, resp: dict) -> None:
     raw_sdk_tasks.forget_tasks(self)
 
 
-def _handle_config_option_update(self: AcpClient, msg: JsonRpcMessage) -> None:
+def _handle_config_option_update(self: AcpClient, msg: JsonRpcMessage) -> bool:
     """Process a config_option_update session notification.
 
     ACP emits this when config changes (e.g. model switch rebuilds effort options).
@@ -1023,21 +1023,25 @@ def _handle_config_option_update(self: AcpClient, msg: JsonRpcMessage) -> None:
     not load. The start and new-conversation drains pass frames here without a
     native-child filter (the turn path filters first), so the check lives in the
     handler every caller shares. A frame that names no session is still this one's.
+
+    Returns False for a frame it left alone because it names another session, so
+    the start's drain can still hand that report to the drift check; True otherwise.
     """
     params = msg.params or {}
     frame_session = params.get("sessionId")
     own = self._session_id
     if isinstance(frame_session, str) and frame_session and own and frame_session != own:
         logger.debug("ACP config options update for session %s ignored", frame_session)
-        return
+        return False
     update = params.get("update", {})
     if not isinstance(update, dict):
-        return
+        return True
     config_options = update.get("configOptions")
     if isinstance(config_options, list):
         self._acp_config_options = config_options
         logger.debug("ACP config options updated: %d entries", len(config_options))
         self._sync_effort_levels()
+    return True
 
 
 def _sync_effort_levels(self: AcpClient) -> None:

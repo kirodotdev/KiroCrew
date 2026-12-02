@@ -1271,7 +1271,13 @@ async def _drain_notifications(
         params = msg.params or {}
         update = params.get("update", {})
         if isinstance(update, dict) and update.get("sessionUpdate") == UPDATE_CONFIG_OPTION:
-            self._handle_config_option_update(msg)
+            # A report naming another session is not stored, but the drift check
+            # below still reads it, as it reads the mode reports (H13: membership).
+            if (
+                not self._handle_config_option_update(msg)
+                and self.backend in ACP_BACKEND_FORBIDDEN_MODES
+            ):
+                self._drain_mode_reports.append(update)
         elif (
             isinstance(update, dict)
             and update.get("sessionUpdate") == UPDATE_CURRENT_MODE

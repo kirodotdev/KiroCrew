@@ -21,6 +21,7 @@ from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
+    ACP_BACKEND_COPILOT,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_OPENCODE,
 )
@@ -95,7 +96,7 @@ def _ids(client: AcpClient) -> list[str]:
 )
 def test_handler_keeps_parent_options_after_a_child_update(backend: str) -> None:
     client = _loaded_parent(backend)
-    client._handle_config_option_update(_config_update(CHILD))
+    assert client._handle_config_option_update(_config_update(CHILD)) is False
     assert _ids(client) == ["mode", "model", "effort"]
 
 
@@ -104,9 +105,34 @@ def test_handler_still_replaces_options_for_its_own_or_an_unnamed_session(
     session_id: str | None,
 ) -> None:
     client = _loaded_parent()
-    client._handle_config_option_update(_config_update(session_id))
+    assert client._handle_config_option_update(_config_update(session_id)) is True
     assert _ids(client) == ["model"]
     assert not client.supports_config_option("effort")
+
+
+@pytest.mark.asyncio
+async def test_a_harness_outside_the_drift_check_keeps_no_ignored_report() -> None:
+    client = _loaded_parent(ACP_BACKEND_KIRO)
+    client._mcp_notifications = [_config_update(CHILD)]
+    client._read_message = AsyncMock(return_value=None)
+    await client._drain_notifications(duration=0)
+    assert client._drain_mode_reports == []
+
+
+def test_the_turn_path_keeps_no_ignored_report_for_the_drift_check() -> None:
+    """In a turn the reader's own tripwire reads each frame; a kept report would
+    outlive a stopped harness and stop the respawned session too."""
+    client = _loaded_parent(ACP_BACKEND_COPILOT)
+    client._track_usage_update(_config_update(CHILD))
+    assert client._drain_mode_reports == []
+    assert _ids(client) == ["mode", "model", "effort"]
+
+
+def test_handler_replaces_options_for_a_named_frame_before_the_client_has_a_session_id() -> None:
+    client = _loaded_parent()
+    client._session_id = None
+    client._handle_config_option_update(_config_update(CHILD))
+    assert _ids(client) == ["model"]
 
 
 @pytest.mark.asyncio
