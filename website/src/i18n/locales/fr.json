@@ -22881,6 +22881,7 @@
       "goals_usage_at_least": "Au moins {{value}}",
       "goals_usage_hint": "Sur cette période : le chat de {{name}}, avec son battement et ses points réguliers, les sessions qui font ses tâches, et les exécutions et les chats de ses tâches planifiées. Les tokens et les appels au modèle ne comptent que les tours dont l’agent les communique. Non comptés : les exécutions d’une tâche planifiée supprimée (une tâche ponctuelle se supprime après une exécution réussie), les assistants lancés par ses exécutions planifiées, les fils de canal et les tours de sous-agents.",
       "goals_usage_load_failed": "Impossible de charger l’utilisation.",
+      "goals_spend_load_failed": "Impossible de charger les crédits utilisés.",
       "goals_add": "Créer un objectif",
       "goals_new_goal": "Nouvel objectif",
       "goals_new_goal_lead": "Un objectif, c’est la grande chose que tu veux que {{name}} réalise.",

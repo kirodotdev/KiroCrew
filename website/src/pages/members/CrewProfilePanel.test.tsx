@@ -150,6 +150,25 @@ describe('CrewProfilePanel rail (Tablist labels="active")', () => {
 })
 
 describe('CrewProfilePanel Profile tab', () => {
+  it('has one Credits used row, in its own box under the tiles, that pushes the spend page', () => {
+    setup({ spendBody: <div data-testid="host-spend">host spend</div>, spendValue: '42.4 credits' })
+    const row = screen.getByTestId('crew-profile-spend')
+    expect(row).toHaveTextContent('Credits used')
+    expect(row).toHaveTextContent('42.4 credits')
+    expect(screen.getByTestId('crew-profile-workspace').compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Its own box: the Notes group is a different one.
+    expect(row.parentElement).not.toContainElement(screen.getByTestId('crew-profile-notes'))
+    expect(screen.queryByTestId('host-spend')).toBeNull()
+    fireEvent.click(row)
+    expect(within(screen.getByTestId('crew-profile-page-spend')).getByTestId('host-spend')).toBeInTheDocument()
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Credits used')
+  })
+
+  it('shows no Credits used row without a spend page', () => {
+    setup()
+    expect(screen.queryByTestId('crew-profile-spend')).toBeNull()
+  })
+
   it('is a summary with doors: description, memory, workspace folder, notes', () => {
     const h = setup()
     expect(screen.getByTestId('crew-profile-name')).toHaveTextContent('oncall')

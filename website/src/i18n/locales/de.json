@@ -22308,6 +22308,7 @@
       "goals_usage_at_least": "Mindestens {{value}}",
       "goals_usage_hint": "In diesem Zeitraum: der Chat von {{name}} mit Herzschlag und Check-ins, die Sitzungen für seine Aufgaben sowie Läufe und Chats seiner geplanten Jobs. Tokens und Modellaufrufe zählen nur in Durchläufen, deren Agent sie meldet. Nicht gezählt: Läufe eines entfernten Jobs (ein einmaliger Job entfernt sich nach einem erfolgreichen Lauf selbst), Helfer, die seine geplanten Läufe starten, Kanal-Threads und Durchläufe von Sub-Agenten.",
       "goals_usage_load_failed": "Der Verbrauch konnte nicht geladen werden.",
+      "goals_spend_load_failed": "Die verbrauchten Credits konnten nicht geladen werden.",
       "goals_add": "Ziel anlegen",
       "goals_new_goal": "Neues Ziel",
       "goals_new_goal_lead": "Ein Ziel ist die große Sache, die {{name}} für dich erreichen soll.",

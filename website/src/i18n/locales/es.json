@@ -22881,6 +22881,7 @@
       "goals_usage_at_least": "Al menos {{value}}",
       "goals_usage_hint": "En este periodo: el chat de {{name}}, con su latido y sus seguimientos, las sesiones que hacen sus tareas, y las ejecuciones y los chats de sus tareas programadas. Los tokens y las llamadas al modelo solo cuentan los turnos cuyo agente los informa. No se cuentan: las ejecuciones de una tarea programada eliminada (una tarea de una sola vez se elimina tras una ejecución correcta), los ayudantes que inician sus ejecuciones programadas, los hilos de canal ni los turnos de subagentes.",
       "goals_usage_load_failed": "No se pudo cargar el uso.",
+      "goals_spend_load_failed": "No se pudieron cargar los créditos usados.",
       "goals_add": "Crear un objetivo",
       "goals_new_goal": "Nuevo objetivo",
       "goals_new_goal_lead": "Un objetivo es lo grande que quieres que {{name}} haga realidad.",
