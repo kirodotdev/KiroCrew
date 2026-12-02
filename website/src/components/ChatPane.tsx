@@ -56,6 +56,7 @@ import { useChatPanePromptAbove } from './useChatPanePromptAbove'
 import { PROMPT_ABOVE_IDX } from '../utils/pinnedPrompt'
 import { useJevAutoSend } from '../pages/chat/useJevAutoSend'
 import { useConnected } from '../hooks/useConnected'
+import { useProjectGit } from '../hooks/useProjectGit'
 import type { DisplayItem } from '../pages/chat/types'
 import { viewSubagentSlots } from '../lib/subagentReplayScope'
 import { useSlotActivity } from '../pages/members/useSlotActivity'
@@ -594,6 +595,8 @@ export default function ChatPane({
   )
 
   const pickerModels = useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch, dashCfg })
+  // The project chip's branch, read through the main chat's own query.
+  const { projectGit, projectGitError, projectBranch } = useProjectGit(paneSlot?.project ?? '')
   const {
     installedAgents, displayAgents, agentChoices, defaultAgent, paneAgentName, queryClient, navigate, agentDD, selectionCapabilitiesQ, codexPairModels,
     jevRouteOn, modelDD, anchorAgentBtn, anchorModelBtn, shownModel, effortSupported, defaultEffort, effectiveEffort, effortNotOffered,
@@ -1577,8 +1580,8 @@ export default function ChatPane({
           project={paneSlot?.project ?? ''}
           turnProject={paneSlot?.turn_project}
           turnProjectFallback={paneSlot?.turn_project_fallback}
-          // No `projectBranch`: its copy button would make the agent/project
-          // chip group three buttons, over `max-two-buttons-per-row`.
+          projectBranch={projectBranch}
+          projectDetached={!projectGitError && !!projectGit?.detached}
           projectLocked={pickerModels.projectLocked}
           projectSwitching={pickerActions.projectSwitching}
           onProjectClick={(rect, trigger) => { pickerModels.anchorProjectBtn(rect, trigger); pickerModels.setProjectPickerOpen(o => !o) }}
