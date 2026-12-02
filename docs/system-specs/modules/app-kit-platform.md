@@ -9702,7 +9702,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
 | 9 | the built-in leg of `credential_masks` (`_builtin_manifests`) and `agent_readonly_dirs` | **handled**: the frozen `credentialMasks` and `agentReadOnlyDirs` stay in the built-in leg (`_frozen_builtin_declarations`); a row without them narrows to the installed leg (the record's `app.json`), so an adopted record keeps its own masks and read-only dirs | narrows to the installed declaration only without the frozen copy | none once the deletion PR freezes the copy |
-| 10 | auto-research's `stopped_loop_tombstone`, the one other provider the same loader imported from a wheel copy | **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook: the hook registers the provider with the registry it is handed, in every process and whether or not the app is enabled (§30, "An adopted tree whose wheel copy is gone"). Only a never-adopted record, one that fails pin trust, or a tree without the hook has none: `_keeps_stopped_loop` then answers False, so the stop removes the loop's row like any other legacy loop's, and after the next enable the watchdog cannot tell that campaign worker's deliberate finish from an unreachable session. No security impact | fails toward the ordinary path; not a deletion blocker | none |
+| 10 | auto-research's `stopped_loop_tombstone`, the one other provider the same loader imported from a wheel copy | **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook, as the pinned 0.1.3 tree does (`register(registry)`): the hook registers the provider with the registry it is handed, in every process and whether or not the app is enabled (§30, "An adopted tree whose wheel copy is gone"). Only a never-adopted record, one that fails pin trust, or a tree without the hook has none: `_keeps_stopped_loop` then answers False, so the stop removes the loop's row like any other legacy loop's, and after the next enable the watchdog cannot tell that campaign worker's deliberate finish from an unreachable session. No security impact | fails toward the ordinary path; not a deletion blocker | none |
 
 **STAGE** (`builtin_adoption_apply.staging_pass`, kicked by
 `_kick_builtin_adoption_staging` after the listener serves) never mutates a record.
@@ -12420,9 +12420,11 @@ registries stay process memory: a restart empties them, an uninstall drops them
 **Legacy keys** (level 24). A former built-in opened its worker slots under a prefix of
 its own before this seam existed (Research Lab's workers under `research-<cid>`, Issue
 Radar's crews under `crew-<id>`), and its pin row may carry those prefixes
-(`legacySlotKeyPrefixes`, §33). No shipped row carries one yet: a PR that changes a row
-names that row's `Wheel-copy base:` (PR Hygiene), and both wheel copies have moved since
-their pinned commits, so each prefix lands with that app's re-pin. `is_own_key` then also accepts `<prefix><id>`, with the
+(`legacySlotKeyPrefixes`, §33). Research Lab's row carries `["research-"]` since the
+re-pin that deleted its wheel copy: a campaign that already ran keeps its `research-<cid>`
+worker and a new one opens `auto-research-<cid>`. Issue Radar's prefix lands with its own
+re-pin, since a PR that changes a row names that row's `Wheel-copy base:` (PR Hygiene).
+`is_own_key` then also accepts `<prefix><id>`, with the
 same id grammar and length bound, for that app alone (`is_legacy_key`, read from
 `builtin_adoption_pins.legacy_slot_key_prefixes` at each call, `()` on any failure), so
 `get`, `restore`, `transcript`, `slots`, `status` and the AutoNudge views keep reaching

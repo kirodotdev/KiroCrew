@@ -459,12 +459,38 @@ _SHIPPED_PINS = [
     {
         "name": "auto-research",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-research",
-        "commit": "a4688e7331d3a280d56e90eedfbd437601f9de52",
-        "version": "0.1.2",
-        "treeSha256": "0743a9946ee27b4a06292ee56512233f6b9750553cf62ba32f006a2c6f6eaf4a",
-        "archiveSha256": "67ca258c341add3653fc854caf353fcd07131ddb8c94c01343c89c55db47e2c7",
-        "minAppSdkLevel": 2,
+        "commit": "294c180516082b746dabd79f77007f854f103786",
+        "version": "0.1.3",
+        "treeSha256": "0e9c6aedcc89ffddfaed2325e7887d15a45bd8daecc25682d64a6df58898a667",
+        "archiveSha256": "5e0571cf64b8f5c7f8cba6fc0d5a31c9a7087557b17c5b26f584164dd4ec6601",
+        "minAppSdkLevel": 37,
         "legacyNav": {"route": "/auto-research", "icon": "FlaskConical"},
+        # ``adoption_pin.py freeze auto-research``: the copy at the parent of the commit
+        # that deleted it, with the worker declarations (``chatSlots``, ``workerAutoApprove``).
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/auto-research",
+                    "=/api/knowledge/ingest",
+                    "=/api/artifacts",
+                ],
+                "agentTurns": True,
+                "chatSlots": True,
+                "workerAutoApprove": True,
+                "workflows": ["research"],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/auto-research",
+                    "=/api/knowledge/ingest",
+                    "=/api/artifacts",
+                ],
+                "workerAutoApprove": ["ownSlots"],
+                "workflows": ["research"],
+            },
+        },
+        # The campaign workers' ``research-<cid>`` slots the copy opened (§ 41, legacy keys).
+        "legacySlotKeyPrefixes": ["research-"],
     },
     {
         "name": "aws-control",
