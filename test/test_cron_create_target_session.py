@@ -100,6 +100,12 @@ async def test_no_session_key_stores_no_target(tmp_path, session_member, body):
         ("chat-1", {"chat-1": _chat("slack:C1:1.2")}, "unknown_session"),
         # An app's own chat: delivery never posts into it, so naming it is refused.
         ("chat-1", {"chat-1": _chat(app="some-app")}, "unknown_session"),
+        # A chat a script cron opened: no binder adopts it, so neither does delivery.
+        (
+            "chat-1",
+            {"chat-1": SimpleNamespace(**vars(_chat()), _created_by="cron:j1")},
+            "unknown_session",
+        ),
         ("slack:C1:1.2", {}, "unsupported_session_namespace"),
         (42, {}, "invalid_session_key"),
         # Within the cap bare, over it once namespaced.
@@ -113,6 +119,22 @@ async def test_unusable_chat_is_refused_and_nothing_is_written(
     assert resp.status == 400
     assert data["code"] == code
     assert jobs == []
+
+
+@pytest.mark.asyncio
+async def test_app_naming_a_target_chat_is_denied_and_audited(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.handlers import cron_jobs
+
+    audits: list[tuple] = []
+    monkeypatch.setattr(cron_jobs, "_audit_app_cron", lambda *a: audits.append(a))
+    request = _request({}, CronService(base_dir=tmp_path), {"chat-1": _chat()})
+    request.get = lambda name, default=None: "some-app" if name == "app" else default
+    key, err = await cron_jobs._resolve_target_session(
+        request, request.app["state"], {"session_key": "chat-1"}, "", False
+    )
+    assert key == ""
+    assert err is not None and err.status == 403
+    assert audits == [("some-app", "crons.create", "denied", "an app cannot name a target chat")]
 
 
 @pytest.mark.asyncio

@@ -773,7 +773,8 @@ async def _resolve_target_session(
         return _target_session_refusal(str(exc), "invalid_session_key")
     if not name:
         return "", None
-    if _app_caller(request):
+    if app := _app_caller(request):
+        _audit_app_cron(app, "crons.create", "denied", "an app cannot name a target chat")
         return "", _owner_denial_response(request)
     key = name if ":" in name else f"dashboard:{name}"
     if not key.startswith("dashboard:"):
