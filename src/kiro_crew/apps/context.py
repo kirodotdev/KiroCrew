@@ -657,6 +657,9 @@ def build_app_context(
         from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
         workflows = AppWorkflowsSDK(app_name, turn_host)
+    # The hook contexts hand ``permissions.hostData`` as declared
+    # (``approved_manifest_permissions`` keeps it), so an entry the owner approves after
+    # an update reaches this context; each call reads the approval again.
     host_data = set(declared_host_data(perms.get("hostData")))
     profile_entries = {AWS_PROFILES_READ, AWS_PROFILES_EDIT}
     aws_profiles = AwsProfilesSDK(app_name) if host_data & profile_entries else None

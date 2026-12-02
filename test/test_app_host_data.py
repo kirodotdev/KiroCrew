@@ -125,6 +125,32 @@ def test_each_context_seam_needs_its_own_entry(tmp_path) -> None:
         assert ctx.aws_profiles is None and ctx.artifact_library is None
 
 
+def test_an_entry_the_owner_approves_after_an_update_works_with_no_restart(
+    granted, rows, store, tmp_path
+) -> None:
+    """The hook context is built once: its seams follow the declaration, each call the approval.
+
+    ``approved_manifest_permissions`` is what the gateway hands the context builder; an
+    update that added the entries is held for the owner, and their approval on the app's
+    page reaches the context that already exists.
+    """
+    from kiro_crew.apps.manager_records import approved_manifest_permissions
+
+    _make(store, "doc", "<p>doc</p>", "2026-01-01T00:00:00+00:00")
+    granted["approved"] = set()
+    info = {"name": APP, "manifest": {"permissions": {"hostData": list(grants.DECLARABLE)}}}
+    perms = approved_manifest_permissions(info)
+    assert perms["hostData"] == list(grants.DECLARABLE)
+    ctx = build_app_context(APP, tmp_path / "data", permissions=perms)
+    assert ctx.aws_profiles is not None and ctx.artifact_library is not None
+    with pytest.raises(grants.HostDataRefused) as raised:
+        ctx.artifact_library.read("doc")
+    assert raised.value.reason == grants.NOT_APPROVED
+    granted["approved"] = set(grants.DECLARABLE)
+    assert ctx.artifact_library.read("doc")["content"] == "<p>doc</p>"
+    _allowed(rows, "artifact_library_read")
+
+
 def test_the_family_is_staged_and_an_added_entry_waits_for_the_owner(granted, rows) -> None:
     from kiro_crew.apps.point_grants import explicit_only_grant_families, point_grant_families
 
