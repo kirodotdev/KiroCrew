@@ -775,7 +775,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    *  overview (Refresh, a store write) gives them new clusters. */
   /** Positions moved on the server (a rebuilt layout was adopted): drop every
    *  cached node and count, read the overview again, then the nodes in view. */
-  /** A relayout reads the view itself once its overview arrives; that refresh is not read twice. */
+  /** A relayout's view is read by the overview effect once React commits the new
+   *  overview: before that, this render's callbacks still hold the old clusters. */
   const relayoutPending = useRef(false)
   const relayout = useCallback(() => {
     relayoutPending.current = true
@@ -784,9 +785,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     void refetch().then(r => {
       // A failed read runs no overview effect, so none would clear the flag.
       if (!r.isSuccess) relayoutPending.current = false
-      // Read again against the build the overview now names, before any effect runs.
-      layoutRef.current = r.data?.layout
-      if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
     })
   }, [clearSelection, refetch])
   /** Light reads only with motion allowed and the tab in view. */
@@ -826,7 +824,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   useEffect(() => {
     const was = layoutRef.current
     layoutRef.current = overview?.layout
-    if (relayoutPending.current) { relayoutPending.current = false; return }
+    if (relayoutPending.current) {
+      // The relayout already dropped the cache and the selection; draw the new build.
+      relayoutPending.current = false
+      if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
+      return
+    }
     if (was !== undefined) {
       fetchGen.current++
       if (was !== overview?.layout) clearSelection()

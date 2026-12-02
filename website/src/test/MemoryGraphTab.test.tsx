@@ -315,6 +315,34 @@ describe('the memory graph over every memory', () => {
     }
   })
 
+  it('draws the new clusters when a search reply relayouts a store shown as clusters', async () => {
+    motion.reduced = true
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(2 * NODE_BUDGET) as never)
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    try {
+      const g = await drawn(1)
+      expect([...g.positions]).toEqual([0, 0])
+      const clock = cameraClock()
+      // Settled on the cluster: a store this big reads no tiles at this zoom.
+      for (let i = 0; i < 8; i++) await clock.settle()
+      expect([...g.positions]).toEqual([0, 0])
+      const tiles = vi.mocked(api.memoryGraphNodes).mock.calls.length
+      // The search answers from a newer build whose one cluster moved.
+      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(2 * NODE_BUDGET), layout: 'L2', clusters: [{ id: 0, x: 30, y: 20, r: 60, count: 2 * NODE_BUDGET, label: 'topic' }] } as never)
+      vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L2', matches: [], total: 0 } as never)
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+      await clock.frame(SEARCH_DEBOUNCE_MS)
+      for (let i = 0; i < 4; i++) await clock.frame(16)
+      expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2)
+      expect([...g.positions]).toEqual([30, 20])
+      expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(tiles)
+    } finally {
+      tab.unmount()
+      client.clear()
+    }
+  })
+
   it.each(['forget', 'edit'] as const)('refreshes cached nodes after a Memories tab %s with the same layout revision', async action => {
     const cached = vi.spyOn(NodeCache.prototype, 'all')
     onTestFinished(() => cached.mockRestore())
@@ -911,6 +939,8 @@ describe('the memory graph over every memory', () => {
       pointer('pointerup', window, { clientX: 200, clientY: 150 })
     }
     await clock.frame(250)
+    await clock.frame(250)
+    // A relayout reads its tiles once React commits the new overview, one step later.
     await clock.frame(250)
     expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2)
     expect([...g.positions]).toEqual((change === 'kind' ? [NODES[0]] : NODES).flatMap(n => [n.x, n.y]))
