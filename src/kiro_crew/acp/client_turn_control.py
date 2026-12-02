@@ -462,7 +462,7 @@ async def stream_command(
         },
     )
     async for event in drop_end_token(
-        self._dispatch_events(req_id, timeout, extract_agent_from_result=True)
+        self._dispatch_turn_events(req_id, timeout, extract_agent_from_result=True)
     ):
         yield event
 
@@ -1225,7 +1225,7 @@ async def _dispatch_prompt_events(
     self._steer_turn = turn
     pi_steer_turn.open_turn(self, req_id)
     try:
-        async with aclosing(drop_end_token(self._dispatch_events(req_id, timeout))) as events:
+        async with aclosing(drop_end_token(self._dispatch_turn_events(req_id, timeout))) as events:
             async for event in events:
                 if (
                     event.kind == EVENT_COMPLETE
