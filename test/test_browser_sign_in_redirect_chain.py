@@ -45,6 +45,12 @@ def _loaded(url: str, *, frame: str = TAB) -> dict[str, Any]:
     }
 
 
+@pytest.fixture(autouse=True)
+def _no_load_grace(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """A re-open never waits for a late sign here: no test feeds one after the load."""
+    _floor_monkeypatch.setattr(sign_in, "LOAD_GRACE_S", 0.0)
+
+
 def _hop(url: str, to: str, *, frame: str = TAB) -> dict[str, Any]:
     """A main-frame (or *frame*) 302 that *url* answers, to *to*."""
     event = _redirect(to, frame=frame)
@@ -309,12 +315,13 @@ async def test_a_redirect_judged_as_its_op_ends_leaves_the_next_op_alone() -> No
 
 
 @pytest.mark.asyncio
-async def test_a_second_site_the_reopen_signs_tells_the_agent_to_open_the_page(
+async def test_a_second_site_the_reopen_signs_gets_one_more_reopen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # example.com bounces and is signed; the op opens it again, and it now redirects to
-    # app.example.com, which bounces too. That sign stands, and since the op re-opens
-    # once, the agent is told to open the page itself.
+    # app.example.com, which bounces too. That new host's sign earns one more re-open;
+    # app.example.com bouncing again there signs no new host (``still_redirected``),
+    # so the re-opens stop.
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     opened: list[str] = []
@@ -337,9 +344,8 @@ async def test_a_second_site_the_reopen_signs_tells_the_agent_to_open_the_page(
     ctx = harness_ops.OpContext(helper=helper, step=lambda _s: None)
     supervisor = SimpleNamespace(active_sign_in_guard=lambda: guard)
     result = await sign_in.run_op("navigate", {"url": "https://example.com/"}, ctx, supervisor)
-    assert opened == ["https://example.com/"]
+    assert opened == ["https://example.com/", "https://example.com/"]
     origins = [asked[1] for asked in provider.asked]
     assert origins == ["https://example.com", "https://app.example.com"]
     block = result["sign_in"]
-    assert (block["outcome"], block["host"]) == ("signed_in", "app.example.com")
-    assert block["reason"] == "nav_failed" and "open it yourself" in block["note"]
+    assert (block["host"], block["reason"]) == ("app.example.com", "still_redirected")

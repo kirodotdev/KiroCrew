@@ -29,7 +29,12 @@ sign-in URL. It must be ``https``, in BOTH ``domains()`` and
 own ``navigate`` asked for (:meth:`SignInGuard.begin`), a host that an HTTP redirect
 of that navigation's own requests led to from a listed host it may sign
 (:meth:`SignInGuard._follow_chain`), or a host already signed in this browser context
-(a renewal). Anything else is ``origin_not_requested``.
+(a renewal). Any other host is one the tab's page moved to by itself (a script, a
+meta refresh, a link): with the provider's ``page_request_origin`` (below) it is
+signed for itself, ``via=page_move``: with the sign-in URL when that host's own
+HTTP 3xx answer named it, else (the page went to the sign-in host itself) with none,
+starting at the origin as a page request's sign does; without the method, it is
+``origin_not_requested``.
 
 **A page's own request.** A main-frame ``fetch`` or XHR to a sign-in host is failed,
 and signs nothing unless the provider has the OPTIONAL third method
@@ -76,6 +81,8 @@ SIGN_METHOD = "sign_in_for_origin"
 PAGE_REQUEST_METHOD = "page_request_origin"
 #: ``target.reason`` of a sign a page's own request started.
 REASON_PAGE_REQUEST = "page_request"
+#: The ``via`` of a sign for a host the tab's page moved to by itself.
+VIA_PAGE_MOVE = "page_move"
 #: The resource types of a page's own request (``fetch``, ``XMLHttpRequest``).
 _PAGE_REQUEST_TYPES = frozenset({"Fetch", "XHR"})
 
@@ -120,7 +127,13 @@ REASON_TEXT = {
     "nav_failed": "signed in, but the page was not opened again; open it yourself",
     "moved_on": "signed in; the page was left where the last action took it",
     "resubmit": "signed in; the form was not sent, so send it again",
+    "reopen_cap": (
+        "signed in after the most re-opens one navigate makes, "
+        "so the page was not opened again; open it yourself"
+    ),
 }
+#: The reason of a new host that signed only after ``sign_in.REOPENS_MAX`` re-opens.
+REOPEN_CAP = "reopen_cap"
 #: The ``origin_not_requested`` note for the one case opening the site cures: the host
 #: was neither asked for nor signed in this context.
 _OPEN_IT_NOTE = (
@@ -397,6 +410,10 @@ class SignInGuard:
     #: Tabs waiting on each sign in ``_inflight``.
     _waiters: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     _pending: dict[str, set[asyncio.Task[None]]] = field(default_factory=dict)
+    #: Tab -> how many signs have started on it, and the event a waiter for the next
+    #: one holds (:meth:`next_sign`).
+    _signs_started: dict[str, int] = field(default_factory=dict)
+    _sign_started: dict[str, asyncio.Event] = field(default_factory=dict)
     _outcomes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     # ── the relay's hooks ──
@@ -484,7 +501,9 @@ class SignInGuard:
             and event.get("resourceType") in _PAGE_REQUEST_TYPES
             and callable(getattr(self.provider, PAGE_REQUEST_METHOD, None))
         ):
-            task = asyncio.ensure_future(self._sign_page_request(target_id, sign_in_url))
+            # Taken now, before any await: a sign during the agent's navigate re-runs it.
+            during = target_id in self._navigating
+            task = asyncio.ensure_future(self._sign_page_request(target_id, sign_in_url, during))
         elif action == "sign" and event.get("frameId") == target_id:
             # Taken now, before any await: an op that starts meanwhile is a move.
             bounce = (self._ops.get(target_id, 0), target_id in self._navigating)
@@ -500,6 +519,10 @@ class SignInGuard:
             pending = self._pending.setdefault(target_id, set())
             pending.add(task)
             task.add_done_callback(pending.discard)
+            self._signs_started[target_id] = self._signs_started.get(target_id, 0) + 1
+            started = self._sign_started.pop(target_id, None)
+            if started is not None:
+                started.set()
         reason = "Aborted" if event.get("responseStatusCode") is not None else "BlockedByClient"
         await self._answer(
             session_id, "Fetch.failRequest", {"requestId": request_id, "errorReason": reason}
@@ -635,14 +658,34 @@ class SignInGuard:
         self._navigating.discard(target_id)
         self._navigate_url.pop(target_id, None)
         self._chain_next.pop(target_id, None)
+        self._signs_started.pop(target_id, None)
+        self._sign_started.pop(target_id, None)
         for task in self._pending.pop(target_id, set()):
             task.cancel()
 
-    async def settle(self, target_id: str) -> None:
-        """Wait (bounded) for a sign in flight on *target_id*'s tab."""
+    async def settle(self, target_id: str, timeout: float | None = None) -> None:
+        """Wait (bounded, and by *timeout* when shorter) for a sign in flight on
+        *target_id*'s tab."""
         tasks = set(self._pending.get(target_id, ()))
         if tasks:
-            await asyncio.wait(tasks, timeout=SIGN_IN_PROVIDER_S + 2)
+            bound = SIGN_IN_PROVIDER_S + 2
+            await asyncio.wait(tasks, timeout=bound if timeout is None else min(bound, timeout))
+
+    def signs_started(self, target_id: str) -> int:
+        """How many signs have started on *target_id*'s tab so far."""
+        return self._signs_started.get(target_id, 0)
+
+    async def next_sign(self, target_id: str, after: int, timeout: float) -> bool:
+        """Wait up to *timeout* for a sign to start on *target_id*'s tab once
+        :meth:`signs_started` passed *after*; whether one did."""
+        if self.signs_started(target_id) > after:
+            return True
+        started = self._sign_started.setdefault(target_id, asyncio.Event())
+        try:
+            await asyncio.wait_for(started.wait(), max(0.0, timeout))
+        except asyncio.TimeoutError:
+            pass
+        return self.signs_started(target_id) > after
 
     def take(self, target_id: str) -> list[dict[str, Any]]:
         """The outcomes on *target_id* since the last take."""
@@ -751,7 +794,7 @@ class SignInGuard:
             outcome["during_navigate"] = True  # the op's navigate re-runs (``sign_in``)
         self._record(target_id, outcome)
 
-    async def _sign_page_request(self, target_id: str, sign_in_url: str) -> None:
+    async def _sign_page_request(self, target_id: str, sign_in_url: str, during: bool) -> None:
         """A main-frame ``fetch`` or XHR of *target_id*'s page went to a sign-in host:
         sign in the origin the provider's ``page_request_origin`` reads from that URL.
 
@@ -759,10 +802,14 @@ class SignInGuard:
         bare ``https://host``, not a sign-in host, in both domain lists, and pass the
         caller's URL gate, the live settings and the ceiling. The page's URL is only
         read for that name: the provider gets no sign-in URL (``""``) and starts its own
-        sign-in at the origin. The request stays failed and nothing is re-opened; the
-        page's own retry carries the cookie. A refused name is reported as
-        ``page_request_blocked``, as without the method; a host asked within the
-        window, or in flight, is neither asked again nor reported."""
+        sign-in at the origin. The request stays failed and the guard re-opens nothing.
+        A sign that lands while the agent's ``navigate`` runs (*during*) is marked so,
+        and that op opens its page again (``sign_in.run_op``, bounded), for a page that
+        asks only once; otherwise the page's own retry carries the cookie. The request
+        itself is never re-sent: after its cross-origin redirect to the sign-in host
+        the browser sends it with ``Origin: null``, which an API refuses. A refused
+        name is reported as ``page_request_blocked``, as without the method; a host
+        asked within the window, or in flight, is neither asked again nor reported."""
 
         def refused() -> None:
             self._note_page_request(target_id, host_of(sign_in_url))
@@ -816,6 +863,8 @@ class SignInGuard:
         finally:
             if self._page_inflight.get(key) is shared:
                 del self._page_inflight[key]
+        if during and outcome["outcome"] == OUTCOME_SIGNED_IN:
+            outcome = {**outcome, "during_navigate": True}  # the op's navigate re-runs
         self._record(target_id, outcome)
 
     async def _sign_named(
@@ -902,17 +951,33 @@ class SignInGuard:
             return {**told, "outcome": OUTCOME_HELD, "reason": None}
         if who is None or not self.active:
             return {**told, "reason": "origin_not_requested"}
-        if not (
+        # A host the tab's page moved to by itself (a script, a meta refresh, a link):
+        # signed for itself, when the provider can start a sign-in at an origin. The
+        # provider gets the sign-in URL only when that host's own HTTP response named
+        # it (a 3xx ``Location``); a page that went to the sign-in host itself built
+        # that URL, so the sign-in starts at the origin instead.
+        moved = not (
             host in self._requested.get(target_id, ())
             or host in self._requested.get(who, ())
             or (context, host) in self._signed
-        ):
+        )
+        if moved and not callable(getattr(self.provider, PAGE_REQUEST_METHOD, None)):
             return {**told, "reason": "origin_not_requested", "message": _OPEN_IT_NOTE}
+        if moved:
+            told["via"] = VIA_PAGE_MOVE
         signed_at = self._signed.get((context, host))
         if signed_at is not None and time.monotonic() - signed_at < RENEW_WINDOW_S:
             return {**told, "reason": "still_redirected"}
         generation = self.generation
-        cookies, reason, message = await self._ask(target_id, context, origin, sign_in_url, event)
+        built = moved and event.get("responseStatusCode") is None
+        cookies, reason, message = await self._ask(
+            target_id,
+            context,
+            origin,
+            "" if built else sign_in_url,
+            event,
+            why=REASON_PAGE_REQUEST if built else "",
+        )
         if reason is not None:
             return {**told, "reason": reason, **({"message": message} if message else {})}
         # Asked again after the provider's wait: a takeover, the switch turned off, or

@@ -596,7 +596,8 @@ domain lists, not a sign-in host, and either a host the agent asked for in the
 op now running (its `navigate` URL, or a `tabs new` URL for the tab it opens; a
 `tabs new` that reuses a blank current tab counts for that tab), a host an HTTP
 redirect of that `navigate` led to, or a host already signed in that browser
-context (`origin_not_requested` otherwise). A redirect adds the host it leads to
+context, or a host the page moved to by itself (below; `origin_not_requested`
+otherwise). A redirect adds the host it leads to
 only while it is part of the navigation the agent started: a main-frame
 `Document` answer of 301, 302, 303, 307 or 308 with a `Location` (the redirect
 signal `Fetch.requestPaused` carries), where both hosts are `https` and each passes
@@ -621,7 +622,21 @@ plain `http`. Only the op's own re-open of its URL after a sign
 (`SignInGuard.restart_chain`) starts it again. The redirect to a sign-in host
 leaves the chain as it is, since it is failed and the navigation goes nowhere. A
 page that moves itself by script, a frame, a `tabs new`, any other op, and the next
-op add nothing.
+op add nothing to the chain.
+A host none of those cover is one the tab's main frame moved to by itself (a
+script, a meta refresh, a `location` change, a link) and was then sent to sign in
+from. When the provider has the optional `page_request_origin` (below), that host
+is signed for itself (`via=page_move`), under the owner's decision
+`docs/decisions/2026-12-02-a-page-that-moves-itself-signs-the-listed-host-it-lands-on.md`:
+it passes every other check above (`https`, both domain lists, not a sign-in host,
+the caller's URL gate, the live settings, the governance ceiling), and the provider
+gets the sign-in URL only when that host's own HTTP 3xx answer named it (the
+server's `Location`, as a `navigate` sign gets it); when the page went to the
+sign-in host itself (a request-stage `Document`), the page built that URL, so the
+provider gets `target.reason` `page_request` and an empty one and starts its own
+sign-in at `https://<host>/`.
+Without the method it stays `origin_not_requested`. A frame that moves itself is
+still blocked only.
 A page's own `fetch` or XHR to a sign-in host is always failed. It signs nothing
 unless the provider has the optional `page_request_origin(sign_in_url)`, which
 reads the bare `https://host` origin that URL would sign in (a console's API host,
@@ -636,8 +651,12 @@ host, the live settings, the governance ceiling). There is no limit on how many
 origins one page names. The provider gets `target.reason` `page_request` and an
 empty sign-in URL, never the page's: the page built that URL, so the provider starts
 its own sign-in at the origin. Each (context, host) is asked at most once per 30 s,
-signed or not, and one at a time. The request stays failed and nothing is
-re-opened: the page's own retry carries the new cookie. A request it refuses (no
+signed or not, and one at a time. The request stays failed and is never re-sent:
+after its cross-origin redirect to the sign-in host the browser would send it again
+with `Origin: null`, which a console's API refuses. The guard re-opens nothing; a
+sign that lands while the agent's `navigate` runs re-runs that navigate (below,
+bounded), for a page that asks only once at start, and otherwise the page's own
+retry carries the new cookie. A request it refuses (no
 origin named, an origin off the lists or the gate, the ceiling, a held tab) is
 reported as below; a host asked within the window, or in flight, is not. A sign
 that ran is recorded on the tab and in SEL with `via=page_request`. The
@@ -677,10 +696,22 @@ loads, a main-frame document the caller's gate refuses (a redirect off its sites
 is failed, as an op's committed-URL check would refuse it; a `navigate` (`browser_harness/sign_in.py`)
 opens its URL again through `navigate_to` (bounded by `budgets.SIGN_IN_NAV_S`), so
 the agent gets a judged landing; only a sign whose bounce happened during that
-navigate re-runs it, never a renewal already in flight. It re-runs once, since the
-route's budget holds one sign and one re-open: a sign the re-open itself bounced
-for (a second site that redirect led to) is reported `signed_in` with `nav_failed`,
-and the agent opens the page again.
+navigate, or a page request's sign that started and succeeded during it, re-runs
+it, never a renewal already in flight. After a re-open it re-runs again only when a
+host not signed before that re-open signed during it (a second site its redirect
+led to, a host the re-opened page moved to, an API host it names), at most
+`sign_in.REOPENS_MAX` (3) re-opens per navigate, and only while a whole re-open
+(`SIGN_IN_NAV_S`) still fits in the route's sign-in budget
+(`budgets.SIGN_IN_WORST_S`, counted from the op's end; each wait for a sign is cut
+to what is left of it). After each re-open's `navigate_to` returns it also waits up
+to `sign_in.LOAD_GRACE_S` (3 s, inside that budget) for a sign the re-opened page
+starts by itself, such as a console asking its API host for its user once its
+script runs; one that starts then counts for the next re-open, and a navigate that
+signed nothing never waits. A host that only signs again, or the last re-open's sign,
+is reported `signed_in` with `nav_failed`, and the agent opens the page again; a
+new host that signed during the last allowed re-open is reported `reopen_cap`
+instead, and the gateway logs one line naming the hosts (never a URL), so a site
+that needs more re-opens shows.
 After every op and every sign, each cookie on a sign-in host, or a parent-domain cookie
 one would be sent on a domain outside both domain lists, is deleted from every
 context (`SignInGuard.sweep`), and the bulk `cookies()` pull never sets one, nor a
@@ -695,7 +726,7 @@ that host itself and then the page again only when the host was neither asked fo
 nor signed in that context, while a refusal by the domain lists, the governance
 ceiling, the caller's URL gate or the switch keeps the plain note,
 `page_request_blocked`, `provider_timeout`, `provider_failed`, `provider_bad_shape`,
-`cross_host`, `readback_missing`, `still_redirected`, `nav_failed`, `moved_on`, `resubmit`: a bounced form post is
+`cross_host`, `readback_missing`, `still_redirected`, `nav_failed`, `reopen_cap`, `moved_on`, `resubmit`: a bounced form post is
 never re-sent as a GET); `note` is a fixed sentence or the
 provider's
 `message`, through the exfiltration-URL and credential redactors whole, then cut
