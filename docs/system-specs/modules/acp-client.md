@@ -5085,6 +5085,41 @@ whose transport behaviour this module owns.
   `classify_provider_error`, and worded to start a fresh session.
 - `AcpPromptBusy` — a prompt is already in progress on the session, classified via `_PROMPT_BUSY_RE` from kiro-cli's "already in progress" text or goose's "session already has active run" (its -32602 answer to a `session/prompt` sent while its own run is live), and raised at prompt-dispatch sites. `slack/handler_runtime/turn.py` catches it and auto-resets the wedged session (`sessions.reset`) before recording the failure, so the next message cold-starts cleanly.
 
+### KAS model-gateway errors
+
+An organization can send Kiro's model calls through its own model gateway. When the
+gateway, the path to it, or the user's gateway key fails, KAS answers the model call
+with an error frame whose `data.errorType` is one of
+`acp/kas_gateway_errors.KAS_GATEWAY_ERROR_TYPES` (`GatewayError`,
+`GatewayNoReplyError`, `GatewayKeyMissingError`, `GatewayKeyRejectedError`,
+`GatewayKeySwitchedError`, `GatewayConfigurationError`,
+`GatewayKeyFileUnreadableError`, `GatewayKeyFileUnwritableError` and
+`GatewayAttestationError`, the types kiro-agent's `acp-type-covenant` exports), and
+whose `message` KAS wrote for the user, with the gateway's own text where it sent any.
+The core's text rules misread that message: `_RE_AUTH_STATUS` reads the `HTTP 401` or
+`HTTP 403` a gateway answered as an expired Kiro sign-in, and the 5xx and throttle
+patterns retry a call KAS already retried against the gateway.
+
+So `_raise_acp_error` first asks `acp/kas_gateway_errors.py` about the frame. For a
+gateway type, compared exactly and on any backend, it raises a plain `AcpError` with
+KAS's `message`, scrubbed (exfiltration URLs, then credentials, as
+`error_frames._scrub` does), with control, format (bidi, zero-width) and
+line-separator characters turned into spaces and cut to 500 characters, or the type
+itself when the message is empty. `raw_detail` keeps the redacted frame, `requestId`
+included, for the log line. The error is `user_worded`, not transient, and carries no sign-in, throttle,
+server-error, connection, model, usage-limit or structural tag, so no retry ladder
+resends the turn and model fallback does not start. `AcpError.kas_gateway_error`
+names the type. The text fallbacks in `llm_helpers_parts/backend_errors.py`
+(`is_prompt_busy`, `is_context_overflow_error`, `acp_error_is_session_not_found`,
+`acp_error_needs_sign_in`), the knowledge worker's sign-in checks
+(`knowledge/llm_pool_session.py::_kas_signed_out`,
+`knowledge/llm_pool.py::_kiro_cli_signed_out`), the task queue's dependency classifier
+(`taskq/dependency.py::classify_exception`, which returns no signal, so no adapter
+reads the gateway's status) and the machine-mode token refusal (`agent_sdk/kas_machine.py::raise_turn_error`) skip an
+error that carries it, and the dashboard runner's reset-and-requeue gate reads a busy
+prompt through `is_prompt_busy`. Untyped frames and KAS's other types take the formatter as
+before.
+
 ### `AcpProcessDied` on a stalled stdin write
 
 | Constant | Value | Governs |
