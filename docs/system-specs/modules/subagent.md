@@ -2712,6 +2712,9 @@ conversation it describes: the next turn on the key belongs to whatever session 
 key serves next, which would read a retired run's completion text as its own. So a
 marked run announces nothing, and the gate sits in the choke point rather than at
 the six callers, where it would have to be restated and could drift.
+On the idle-tab path the caller is the drained turn's end, and it skips the
+choke point when that turn's consumption cell reads consumed (see the
+`_route_subagent_to_tab` row below).
 
 The WAVE DIGEST needs more than the id gate, because its flush record is synthetic. A
 member parks its siblings' announces on its own digest (`_digest_held_at`,
@@ -4781,7 +4784,7 @@ inside the manager.
 |---|---|
 | `dashboard/handlers/messaging.py::parent_work_supported`, `dashboard/messaging_api/spawn.py::api_spawn` | Resolves the actual parent slot and reports delivery capability in the receipt. |
 | `subagent_manager/admission`, `subagent_persistence.py` | Existing capacity/queue/depth/cleanup rules remain authoritative; delegation metadata follows the run. |
-| `slack/gateway_runtime/subagent_injection.py::_route_subagent_to_tab` | Busy dashboard turns are awaited through `asyncio.shield`, then completion is queued and an idle tab drains it; the parent edit is not interrupted. While a completion is being handed to the tab (`_subagent_deliveries_inflight`) or waits in its queue, `_start_next_queued_turn` keeps holding user messages as it does for a running child, so the last result reaches its turn before a message held for the children and the batch's synthesis stays armed; a delivery that starts no turn drains the idle tab once on its way out. Delivery retention starts on consumption. |
+| `slack/gateway_runtime/subagent_injection.py::_route_subagent_to_tab` | Busy dashboard turns are awaited through `asyncio.shield`, then completion is queued and an idle tab drains it; the parent edit is not interrupted. While a completion is being handed to the tab (`_subagent_deliveries_inflight`) or waits in its queue, `_start_next_queued_turn` keeps holding user messages as it does for a running child, so the last result reaches its turn before a message held for the children and the batch's synthesis stays armed; a delivery that starts no turn drains the idle tab once on its way out. Delivery retention starts on consumption. The drain hands the route the started turn's consumption cell beside its id (`_STARTED_TURN_CONSUMPTION`), the same cell `_arm_queued_delivery_settlement` reads for the `delivered` tombstone, and the route reads it when that turn ends: a turn that ends with an exception reports the run undelivered (`notify_injection_failed`, reason redacted) only while the cell does not read consumed. Once the model consumed the announce, a later failure (the turn ceiling, a crash) is the parent turn's own and its own card shows it; a cancelled turn reports nothing; a turn the drain wired no consumption hook for (a row that owes no delivery) has no cell and reports every failure. |
 
 The existing full-batch barrier remains: collect all terminal outcomes before
 new dispatch. A failed/cancelled child is terminal for the barrier, not a

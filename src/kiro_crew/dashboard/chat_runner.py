@@ -219,6 +219,7 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     _REPLAYS_COMPLETION_KEY,
     _RESTORED_DRAIN_IDS,
     _STARTED_QUEUE_IDS,
+    _STARTED_TURN_CONSUMPTION,
     _arm_queued_delivery_settlement,
     _drain_parked_queues,
     _start_next_queued_turn,
