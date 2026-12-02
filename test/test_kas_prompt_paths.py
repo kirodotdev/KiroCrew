@@ -13,15 +13,27 @@ target: the refusal is on the path, before any read.
 from __future__ import annotations
 
 import sys
+import threading
 
 import pytest
 
+import kiro_crew.security.paths as security_paths
 from kiro_crew.acp.kas_agents import KasAgentTranslationError, resolve_prompt
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path
+from kiro_crew.subprocess_pool import SubprocessPoolExecutor, SubprocessPoolTimeout
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX home layout")
 
 _HOME_CREDENTIALS = [".ssh/id_rsa", ".aws/credentials", ".config/gh/hosts.yml", ".netrc"]
+
+#: The two ways a resolution misses its budget: a child took the request and did not
+#: answer in time, or no child was free to take it for the whole budget.
+_MISSES = {
+    "child-missed-deadline": lambda: SubprocessPoolTimeout(
+        "child did not answer within the budget", child_syscall=None
+    ),
+    "no-child-free": TimeoutError,
+}
 
 
 @pytest.fixture
@@ -31,6 +43,23 @@ def agents(tmp_path, monkeypatch):
     agents.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     return agents
+
+
+@pytest.fixture(params=sorted(_MISSES))
+def every_resolution_misses(request, monkeypatch) -> list[int]:
+    """Make every resolver request miss its budget; return the ops this thread sent."""
+    caller = threading.get_ident()
+    sent: list[int] = []
+    miss = _MISSES[request.param]
+
+    def missed(self, op, payload, timeout=None):
+        if threading.get_ident() == caller:
+            sent.append(op)
+        raise miss()
+
+    monkeypatch.setattr(SubprocessPoolExecutor, "call_op", missed)
+    monkeypatch.setattr(security_paths, "_home_targets_cache", {})
+    return sent
 
 
 def _resolve(ref, agents):
@@ -127,3 +156,17 @@ def test_an_absolute_prompt_outside_home_still_loads(agents, tmp_path):
     p.parent.mkdir()
     p.write_text("absolute", encoding="utf-8")
     assert _resolve(f"file://{p}", agents) == "absolute"
+
+
+def test_a_prompt_loads_while_every_resolution_misses_its_budget(agents, every_resolution_misses):
+    (agents / "prompt.md").write_text("persona", encoding="utf-8")
+    assert _resolve("file://./prompt.md", agents) == "persona"
+    assert every_resolution_misses == []
+
+
+def test_a_credential_is_still_refused_while_every_resolution_misses(
+    agents, every_resolution_misses
+):
+    with pytest.raises(KasAgentTranslationError, match="not an allowed location"):
+        _resolve("file://../../.aws/credentials", agents)
+    assert every_resolution_misses == []
