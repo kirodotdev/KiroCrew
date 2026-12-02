@@ -935,6 +935,37 @@ def test_the_session_folds_are_read_from_the_unit_the_slot_writes(_real_log) -> 
     assert data["state"] != NOT_RECORDED
 
 
+def test_a_refresh_reads_the_warm_session_memo_not_the_savepoint(_real_log, monkeypatch) -> None:
+    # Every crew-log entry of the slot re-binds the card's numbers, and the eager
+    # folder has already continued these folds in memory: a refresh must not resume
+    # the unit from its savepoint beside the log again.
+    from kiro_crew.crew_log import projection, projection_session
+
+    emit = _real_log
+    emit.on_session_opened("unit-w", slot="root", agent="default", memory="global")
+    emit.on_turn_started("unit-w", 1)
+    emit.on_turn_completed("unit-w", 1, credits=0.5, stop_reason="end_turn")
+    assert_drained()
+    try:
+        cold = projection.fold_session("unit-w", ("status", "usage", "approvals"))
+        projection.fold_session_warm("unit-w")
+        resumed: list[str] = []
+        real = projection_session._resume_from_disk
+
+        def _counted(handle, wanted):
+            resumed.append(str(wanted))
+            return real(handle, wanted)
+
+        monkeypatch.setattr(projection_session, "_resume_from_disk", _counted)
+        reads = card_lifecycle._read_card_folds("root")
+        card_lifecycle._read_card_folds("root")
+        assert resumed == []
+        for name in ("status", "usage", "approvals"):
+            assert reads[name] == cold.projection(name).value, name  # type: ignore[literal-required]
+    finally:
+        projection.forget_session_folds()
+
+
 def test_a_slot_with_no_unit_reads_not_recorded_rather_than_zero(_real_log) -> None:
     emit = _real_log
     emit.on_session_opened("unit-b", slot="other", agent="default", memory="global")

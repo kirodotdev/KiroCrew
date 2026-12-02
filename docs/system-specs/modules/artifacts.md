@@ -103,6 +103,12 @@ three-state in words: a missing key reads `not recorded`, a fold that could not 
 reads `could not be read`. No value is a percentage, and every count states its
 denominator where one exists.
 
+The card re-reads those renders on every entry its slot's crew log commits
+(`card_lifecycle._read_card_folds`). `status`, `usage` and `approvals` come from the
+warm session memo (`fold_session_warm`), the one the eager folder continues on each
+entry and the session panel reads, so a refresh is a memo lookup rather than a resume
+from the savepoint beside the log; `work` is a slot memo lookup.
+
 The model designs the card's layout but writes no number. It receives
 the folded values under `facts` as read-only text and binds each one by field name with
 `data-dashboard-field`; its own data is exactly `lede`, `you` and `notes`. The publish
