@@ -115,6 +115,7 @@ _LISTING_IMPORTS = (
     "conductor_patrol.py",
     "config/__init__.py",
     "config/loader.py",
+    "config/sections.py",
     "constants.py",
     "context_management.py",
     "cron_service/model.py",
