@@ -16,6 +16,7 @@ imports it, and a patch of it belongs on that owner.
 * :mod:`kiro_crew.snapshot_restore` -- the bundle predicates, the content-soundness refusal,
   the destination guards, and the replace transaction with its rollback
 * :mod:`kiro_crew.snapshot_merge` -- merge-mode algorithms
+* :mod:`kiro_crew.snapshot_scratch` -- where a build or a restore holds its tree in the clear
 * :mod:`kiro_crew.snapshot_build` -- building a bundle: the size estimate and the staging
   pass that writes ``MANIFEST.json`` and publishes the tarball
 * :mod:`kiro_crew.snapshot_merge_driver` -- the ``--mode merge`` driver and the
@@ -32,7 +33,6 @@ import shutil  # noqa: F401 - facade re-exports (tests patch snapshot.shutil)
 import socket
 import sys
 import tarfile
-import tempfile
 from contextlib import ExitStack, closing  # noqa: F401 - facade re-exports
 from dataclasses import dataclass  # noqa: F401 - facade re-exports
 from datetime import datetime, timezone
@@ -246,7 +246,7 @@ if TYPE_CHECKING:
     from kiro_crew import snapshot_redact
 
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.staging import staging_dir
+from kiro_crew.snapshot_scratch import scratch_tree
 
 try:
     from kiro_crew.config.loader import DASHBOARD_PORT as _DASHBOARD_PORT
@@ -1241,19 +1241,10 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ This snapshot could not be extracted ({e}).\n   Nothing was restored.")
         return 1
 
-    with (
-        closing(tar),
-        tempfile.TemporaryDirectory(dir=str(staging_dir())) as work_str,
-        named_workspace_scope(),
-    ):
-        work = Path(work_str)
-        # Staged under the data home's ``staging`` leaf, not the system temp dir: the
-        # bundle can be GBs and would sit in RAM on a tmpfs /tmp. It is no more exposed
-        # than the data home it is installed into; a crash orphan is reclaimed by
-        # ``staging.sweep_staging``. Locked to the owner before any member is written,
-        # because the extracted bundle sits here in the clear.
-        platform_compat.restrict_dir_to_owner(work)
-
+    # The extracted bundle sits in the clear until it is installed, so it is made where no
+    # sandbox can read it, on the data home's disk rather than a tmpfs /tmp
+    # (`snapshot_scratch`), and owner-only before any member is written.
+    with closing(tar), scratch_tree("restore-") as work, named_workspace_scope():
         # Security checks are enforced inside _data_filter (no TOCTOU gap).
         # Extraction can still fail where listing passed (conflicting members, a truncated
         # stream); that must report and exit 1 like every other refusal, not traceback.
