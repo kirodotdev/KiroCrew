@@ -254,6 +254,24 @@ def strict_identity_diagnosis(server: str = "kirocrew-core") -> str:
             f"not verify{suffix}. Check `kirocrew doctor` (trust root) — {server} "
             f"does not need routing when this channel works."
         )
+    from kiro_crew.install_liveness import is_pooled_backend
+
+    if is_pooled_backend():
+        # The MCP gateway daemon spawned this process as a shared backend, so it
+        # carries the daemon's environment, never one session's: the only
+        # channel it has is the caller the daemon attaches per forwarded call,
+        # and that caller is missing. The server is already routed and no
+        # editor started it, so neither the routing advice nor the
+        # editor-config note below applies.
+        return (
+            f" No identity channel for this call: {server} runs as a shared "
+            f"backend of the MCP gateway daemon (it is already routed through "
+            f"mcp_gateway.stub_servers; nothing to add), and the daemon forwarded "
+            f"this call without a per-call caller. It attaches one only after the "
+            f"gateway's identity claim has bound the calling stub's session token "
+            f"to its session, and that claim had not reached it. Retry once the "
+            f"session's claim lands; `kirocrew doctor` reports the gateway's state."
+        )
     # Reaching here means no token on the element and no launcher pid, the same
     # shape ``spawned_without_gateway_identity`` reads; the note is gated on it
     # anyway so this branch and the tool-policy refusal agree by construction.

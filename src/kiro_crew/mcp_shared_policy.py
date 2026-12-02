@@ -269,7 +269,9 @@ def spawned_without_gateway_identity() -> bool:
     -- and has no channel through which it could ever prove a session identity.
     ``KIROCREW_SESSION_KEY`` is deliberately NOT consulted here: it is exactly the
     variable a person copies into an editor config by hand, so its presence says
-    nothing about who spawned the process.
+    nothing about who spawned the process. A shared backend the MCP gateway
+    daemon spawned carries neither either -- it has the daemon's environment --
+    but its pool marker says who started it, so it is not one.
 
     Read-only and env-only, so the answer is the same before and after a refusal
     and never depends on the gateway being reachable.
@@ -283,7 +285,9 @@ def spawned_without_gateway_identity() -> bool:
         return False
     if os.environ.get("KIROCREW_HOST_PID", "").isdigit():
         return False
-    return True
+    from kiro_crew.install_liveness import is_pooled_backend
+
+    return not is_pooled_backend()
 
 
 def external_client_identity_note(server: str = "kirocrew-core") -> str:

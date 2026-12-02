@@ -3059,8 +3059,8 @@ One missing identity reaches a reader through three refusals -- this
 `memory_recall` and every other reflexive tool when none is, and the lesson writers'
 (`learn_add`, `learn_remove`, `learn_update`) answer to the gateway's `400 missing_session_key` (mapped
 onto the same established-session refusal instead of echoing the header name). When the
-process carries neither the session token nor a launcher host pid
-(`mcp_shared.spawned_without_gateway_identity`), nothing the gateway does at spawn
+process carries neither the session token nor a launcher host pid nor the pool marker
+`KIROCREW_MCP_POOLED_BACKEND` (`mcp_shared.spawned_without_gateway_identity`), nothing the gateway does at spawn
 happened to it, and all three append the same `mcp_shared.external_client_identity_note`:
 a server started outside a Kiro Crew session (an editor's own MCP config) has no identity
 channel and its identity-bearing tools are not supported; `KIROCREW_SESSION_KEY` is a
@@ -3071,7 +3071,10 @@ spawning the server, and that server's entry in `~/.kiro/settings/mcp.json` is t
 leftover state the design invariant at the top of this document names. The note
 decorates a denial and never grants: which calls are refused is unchanged, and a server
 the gateway did spawn keeps its existing wording (token present, or the quoted spawn
-denial below).
+denial below). A shared backend the MCP gateway daemon spawned gets its own strict
+diagnosis instead: the server is already routed, and what is missing is the per-call
+caller the daemon attaches only once the gateway's identity claim has bound the calling
+stub's session token.
 
 `resolution_failed` -- no usable answer, meaning nothing came back, a `5xx` said the
 gateway is broken, or the resolve itself raised -- passes that test and refuses. Every

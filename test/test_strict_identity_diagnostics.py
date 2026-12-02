@@ -48,6 +48,31 @@ class TestStrictIdentityDiagnosis:
         assert "session-unbound" in out
         assert "doctor" in out
 
+    @pytest.mark.parametrize("server", ["kirocrew-core", "kirocrew-cron"])
+    def test_a_shared_backend_names_the_missing_claim_not_routing(
+        self, monkeypatch, server
+    ) -> None:
+        """A backend the gateway daemon spawned has the daemon's environment, so
+        it carries no token and no launcher pid; it is already routed and no
+        editor started it. The text names the missing per-call caller and the
+        claim it waits on, and neither the routing advice nor the editor note."""
+        from kiro_crew import install_liveness, mcp_shared
+
+        monkeypatch.setenv(
+            install_liveness.POOLED_BACKEND_ENV, install_liveness.POOLED_BACKEND_VALUE
+        )
+        monkeypatch.delenv("KIROCREW_STUB_SESSION_TOKEN", raising=False)
+        monkeypatch.delenv("KIROCREW_HOST_PID", raising=False)
+        monkeypatch.delenv("KIROCREW_SESSION_KEY", raising=False)
+        with patch.object(mcp_core, "current_caller", return_value=None):
+            out = mcp_core.strict_identity_diagnosis(server)
+        assert f"{server} runs as a shared backend" in out
+        assert "already routed" in out
+        assert "identity claim" in out
+        assert "is not in mcp_gateway.stub_servers" not in out
+        assert mcp_shared.external_client_identity_note(server) not in out
+        assert not mcp_shared.spawned_without_gateway_identity()
+
     def test_a_declared_host_pid_points_at_signing_not_routing(self, monkeypatch) -> None:
         """When the launcher DID declare a host pid the channel exists and the
         sidecar is what failed, so advising the operator to route the server
@@ -189,6 +214,7 @@ class TestExternalClientNote:
     def _unspawned(monkeypatch) -> None:
         monkeypatch.delenv("KIROCREW_STUB_SESSION_TOKEN", raising=False)
         monkeypatch.delenv("KIROCREW_HOST_PID", raising=False)
+        monkeypatch.delenv("KIROCREW_MCP_POOLED_BACKEND", raising=False)
 
     def test_the_note_is_actionable_and_names_no_machine(self) -> None:
         from kiro_crew import mcp_shared
