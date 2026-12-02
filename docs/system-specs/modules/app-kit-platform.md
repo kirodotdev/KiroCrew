@@ -9548,7 +9548,15 @@ which deletes the fixture app's wheel package and keeps its row. Personal Shoppe
 the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth and Crew Companion the thirteenth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
-the record and its data but stays without the app until it can.
+the record and its data but stays without the app until it can. A release with no copy
+also has nothing to fall back on when E3 refuses the pin, so `adoption_pin.py verify`
+refuses a row with a `deletedCopy` whose pinned `app.json` sets a `minKiroCrewVersion`
+newer than the checkout's own `kiro_crew.__version__`, compared by `check_min_version`
+as E3 compares it (a prerelease or build suffix counts as its release: `0.15.0-rc.2`
+adopts a `0.15.0` minimum and refuses `0.16.0`). A row whose copy still ships is not
+held to it, since that copy keeps serving the app while E3 refuses the pin. Pinned by
+`test_the_pin_tool_refuses_a_gone_copy_pin_this_release_cannot_adopt` and
+`test_the_pin_tool_leaves_a_shipped_copy_to_serve_a_pin_too_new_for_it`.
 
 **The row freezes the deleted copy for E9.** While a copy ships, `register_builtin_apps`
 rewrites the builtin-owned record from it at every start: its `app.json` copy and an
