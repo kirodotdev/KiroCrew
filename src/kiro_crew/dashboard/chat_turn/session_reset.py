@@ -425,8 +425,9 @@ async def _consume_pending_reset(
                 # Shielded: the eager-spawn task awaiting this is cancelled by the
                 # next slot signal, and a cancel after the pop would leak the
                 # process holding the session lock. Cancelled, the flag stays armed.
+                # ``forget_unused_start``: a start no turn prompted is not resumed.
                 reset_ok = await asyncio.shield(
-                    state.sessions.reset(pending_key, skip_if_busy=True)
+                    state.sessions.reset(pending_key, skip_if_busy=True, forget_unused_start=True)
                 )
             except Exception:
                 # A teardown that raised leaves the session in a state this
