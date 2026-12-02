@@ -4,6 +4,7 @@ Loads app modules using importlib.util.spec_from_file_location to avoid
 sys.path pollution. Modules are registered in sys.modules with unique
 namespaced keys to prevent collisions between apps.
 """
+
 from __future__ import annotations
 
 import importlib.machinery
@@ -16,6 +17,11 @@ from typing import Any, Callable
 
 from kiro_crew.apps import seams
 from kiro_crew.apps.execution import app_execution_denied, is_builtin_app
+from kiro_crew.log_packages import (
+    register_log_package,
+    register_log_packages,
+    unregister_log_owner,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -23,7 +29,7 @@ logger = logging.getLogger(__name__)
 # Builtin apps ship inside the KiroCrew package and are trusted like core code.
 # Anything loaded from outside this directory is a third-party / operator-installed
 # app whose Python executes in-process with full gateway privileges (CSE SEC-012).
-_BUILTINS_DIR = (Path(__file__).resolve().parent / "builtins")
+_BUILTINS_DIR = Path(__file__).resolve().parent / "builtins"
 
 # One-time-per-app guard so the SEC-012 trust warning is not logged on every hook load.
 _warned_third_party_apps: set[str] = set()
@@ -412,8 +418,7 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
 
     if not file_path.is_file():
         raise ImportError(
-            f"Module file not found: {file_path} "
-            f"(app={app_name}, hook={module_path})"
+            f"Module file not found: {file_path} " f"(app={app_name}, hook={module_path})"
         )
 
     # Path containment check — reject paths that escape the app root
@@ -465,6 +470,8 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
     # The dotted key makes __package__ point at a synthetic parent — register the
     # whole ancestor chain so relative imports in the module body can resolve.
     _ensure_namespace_packages(app_name, dotted_path, app_dir)
+    if third_party:
+        register_log_package(_app_namespace_root(app_name), owner=f"app:{app_name}")
 
     module = importlib.util.module_from_spec(spec)
     sys.modules[unique_name] = module
@@ -474,9 +481,14 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
     except Exception as exc:
         # Clean up on failure
         _rollback_app_modules(app_name, preexisting)
-        raise ImportError(
-            f"Failed to execute module {file_path}: {exc}"
-        ) from exc
+        if third_party and not _app_module_keys(app_name):
+            unregister_log_owner(f"app:{app_name}")
+        raise ImportError(f"Failed to execute module {file_path}: {exc}") from exc
+
+    if third_party:
+        real_roots = {key.split(".", 1)[0] for key in _app_real_name_keys(app_name)}
+        if real_roots:
+            register_log_packages(real_roots, owner=f"app:{app_name}")
 
     # Mirror normal import semantics: bind the module on its parent package so a
     # sibling can reach it as an attribute (``from .routes import register``).
@@ -496,13 +508,10 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
     if not callable(func):
         _rollback_app_modules(app_name, preexisting)
         raise ImportError(
-            f"{callable_name!r} in {file_path} is not callable "
-            f"(got {type(func).__name__})"
+            f"{callable_name!r} in {file_path} is not callable " f"(got {type(func).__name__})"
         )
 
-    logger.debug(
-        "Loaded app module: %s -> %s:%s", unique_name, file_path, callable_name
-    )
+    logger.debug("Loaded app module: %s -> %s:%s", unique_name, file_path, callable_name)
     sel().log_api_access(
         caller="gateway",
         operation="app_module_load",
@@ -592,6 +601,7 @@ def unload_app_modules(app_name: str) -> int:
                 delattr(parent, leaf_name)
     to_remove = [*synthetic, *real_name]
     clear_shutdown_callable(app_name)
+    unregister_log_owner(f"app:{app_name}")
     # A seam provider the app registered from its installed code now imports
     # modules that are gone; a builtin's provider for the same seam takes it back.
     seams.release_app(app_name)

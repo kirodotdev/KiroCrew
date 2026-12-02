@@ -9,11 +9,13 @@ running with the open-source defaults (which could drop a security overlay).
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.metadata
 import logging
 from typing import TYPE_CHECKING, List, Sequence
 
 from kiro_crew import edition
+from kiro_crew.log_packages import register_log_packages, unregister_log_owner
 from kiro_crew.platform.admission import (
     AdmissionPolicy,
     PluginManifest,
@@ -114,6 +116,31 @@ def refresh_installed_plugin_config_keys() -> frozenset[str]:
         return extension_config_keys("plugins")
 
 
+def _companion_log_roots(
+    ep: importlib.metadata.EntryPoint,
+    build_context: object | None = None,
+    ctx: object | None = None,
+) -> set[str]:
+    roots: set[str] = set()
+    mod = getattr(ep, "module", None) or (
+        ep.value.split(":", 1)[0] if getattr(ep, "value", "") else ""
+    )
+    if mod:
+        roots.add(mod.split(".", 1)[0])
+    if build_context is not None:
+        bc_mod = getattr(build_context, "__module__", "")
+        if bc_mod:
+            roots.add(bc_mod.split(".", 1)[0])
+    if ctx is not None and dataclasses.is_dataclass(ctx):
+        for field in dataclasses.fields(ctx):
+            val = getattr(ctx, field.name, None)
+            if val is not None:
+                val_mod = getattr(type(val), "__module__", "")
+                if val_mod:
+                    roots.add(val_mod.split(".", 1)[0])
+    return roots
+
+
 def discover_companion_context(
     profile: str,
     cfg: "KiroCrewConfig",
@@ -203,12 +230,17 @@ def discover_companion_context(
     logger.info("plugin %r admitted: %s", ep.name, decision.reason)
     refresh_plugin_config_keys([decision.manifest] if decision.manifest is not None else [])
 
+    log_owner = f"edition:{ep.name}"
+    register_log_packages(_companion_log_roots(ep), owner=log_owner)
     try:
         build_context = ep.load()
     except Exception as exc:  # pragma: no cover - import-time companion failure
+        unregister_log_owner(log_owner)
         raise PlatformCompositionError(
             f"failed to load companion entry point {ep.name!r}: {exc}"
         ) from exc
+
+    register_log_packages(_companion_log_roots(ep, build_context), owner=log_owner)
 
     # Normalize ANY composition-root failure to PlatformCompositionError so the
     # fail-closed boot guard recognizes it. A companion that raises a plain
@@ -218,13 +250,17 @@ def discover_companion_context(
     try:
         ctx = build_context(cfg)
     except PlatformCompositionError:
+        unregister_log_owner(log_owner)
         raise
     except Exception as exc:
+        unregister_log_owner(log_owner)
         raise PlatformCompositionError(
             f"companion entry point {ep.name!r} failed to compose a context: {exc}"
         ) from exc
     if ctx is None:
+        unregister_log_owner(log_owner)
         raise PlatformCompositionError(
             f"companion entry point {ep.name!r} returned no PlatformContext."
         )
+    register_log_packages(_companion_log_roots(ep, build_context, ctx), owner=log_owner)
     return ctx

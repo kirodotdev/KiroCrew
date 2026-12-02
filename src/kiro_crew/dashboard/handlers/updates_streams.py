@@ -39,6 +39,7 @@ from kiro_crew.dashboard.ws_event_scope import (
     audit_owner_only_withheld,
     owner_only_note,
 )
+from kiro_crew.log_packages import set_managed_log_level
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 
@@ -70,11 +71,12 @@ def apply_log_level(level_name: str, *, source: str) -> bool:
     name = str(level_name or "").upper()
     if name not in _LOG_LEVELS:
         return False
+    target_level = _LOG_LEVELS[name]
     root = logging.getLogger("kiro_crew")
-    if root.level == _LOG_LEVELS[name]:
-        return True
-    root.setLevel(_LOG_LEVELS[name])
-    logger.info("Log level changed to %s via %s", name, source)
+    already_set = root.level == target_level
+    set_managed_log_level(target_level)
+    if not already_set:
+        logger.info("Log level changed to %s via %s", name, source)
     return True
 
 

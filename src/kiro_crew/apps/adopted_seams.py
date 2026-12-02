@@ -93,6 +93,9 @@ def _load_hook(name: str, tree: Path, hook: str) -> Callable[..., Any]:
     dotted, _, function = hook.partition(":")
     path = _hook_file(tree, dotted)
     root = namespace_root(name)
+    from kiro_crew.log_packages import register_log_package
+
+    register_log_package(root, owner=f"adopted:{name}")
     segments = dotted.split(".")
     parent, search = root, tree
     for segment in (None, *segments[:-1]):
