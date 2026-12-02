@@ -255,7 +255,7 @@ _CREW_SECRET_LEAVES: list[str] = [
     # opens every one of them directly rather than through this gate, so the app
     # keeps working and future state files are covered without a new entry.
     "apps/aws-control/data",
-    # The same app's gateway-owned transfer staging. Not a secret store: it holds
+    # The gateway-owned transfer staging. Not a secret store: it holds
     # object bytes in flight between the AWS CLI's write and the gateway's
     # read-back. It is fenced because the destination path is what a same-UID
     # agent would swap for a link to make the CLI -- which writes with the
@@ -263,6 +263,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # sandbox masks the directory as well (``sandbox._CREW_HIDDEN_LEAVES``); the
     # one CLI spawn that must write into it is granted its per-call subdirectory
     # explicitly.
+    "transfer-staging",
+    # The staging leaf the AWS Control app's own copies stage under, fenced exactly as
+    # above until a later change confirms no host still holds data under it.
     "aws-control-staging",
     # Kiro Space store sign-ins, one folder per added store. Only the gateway and the
     # CLI child it runs open them; an agent that could write one could swap in another

@@ -164,14 +164,17 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # App data holding live credentials or owner-authorization bits. Whole DIRECTORY,
     # not the leaf file, because an atomic write renames a sibling temp into place.
     "apps/aws-control/data",
-    # Gateway-owned transfer staging for the aws-control app: the AWS CLI lands
-    # object bytes here before the gateway reads them back. Masked so a same-UID
-    # agent cannot swap a destination for a link between the gateway's create
-    # and the CLI's open; the CLI spawn that must write into it names its
-    # per-call directory in ``extra_visible_dirs``, which lifts the mask for
-    # that one fixed-argv child only. A TOP-LEVEL leaf rather than one under
-    # ``apps/aws-control/``: a mask covers the leaf, not its ancestors, and an
-    # agent-writable ancestor could be renamed out from under it mid-transfer.
+    # Gateway-owned transfer staging (``deploy.transfer_staging.STAGING_DIR_LEAF``): the
+    # AWS CLI lands object bytes here before the gateway reads them back. Masked so a
+    # same-UID agent cannot swap a destination for a link between the gateway's create
+    # and the CLI's open; a CLI spawn that must reach one per-call directory is shown
+    # that directory alone, for that one child. A TOP-LEVEL leaf: a mask covers the
+    # leaf, not its ancestors, and an agent-writable ancestor could be renamed out from
+    # under it mid-transfer.
+    "transfer-staging",
+    # The staging leaf the AWS Control app's own copies stage under, with exactly the
+    # disposition above, so a host that holds files there keeps them masked. It stays
+    # until a later change confirms no host still holds data under it.
     "aws-control-staging",
     # Kiro Space store sign-ins (``apps.market_registries.MARKET_REGISTRIES_LEAF``):
     # one folder per added store holding that store's CLI config and credential file,

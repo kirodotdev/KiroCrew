@@ -509,7 +509,7 @@ attribute, so `recipe` holds no module `__getattr__` and mirrors no surface. Wit
 provider, `runtime_path` and `bundle_digest_of` raise
 `RecipeRefused`, and `check_layout` still answers because it reads only the bundle.
 The sandbox-masked staging root that `api.staging_dir` cuts a secret's file under is
-core's own (`deploy/transfer_staging.py`, the `aws-control-staging` leaf), so it needs
+core's own (`deploy/transfer_staging.py`, the `transfer-staging` leaf), so it needs
 no app; a root it cannot cut raises rather than falling back to the shared temp
 directory, which a same-UID agent could read.
 `test_cloud_microvm_recipe.py::TestTheRuntimeComesFromTheCrewRuntimeSeam` pins the
