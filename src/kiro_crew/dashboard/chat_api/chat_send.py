@@ -1553,6 +1553,12 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         )
     finally:
         slot._turn_admission_reserved = _prior_reserved
+        if not _prior_reserved:
+            # The slot list reads a reservation as running
+            # (``slot_projection.turn_in_flight``), so a frame pushed across the
+            # awaits above said so. A refusal returns from here with nothing
+            # else published: the idle slot goes out now (coalesced).
+            state.push_slots_update()
     if turn_admission.rejected:
         slot._has_reader = False
         return turn_admission.refusal_response()
@@ -1910,7 +1916,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         finally:
             if _reserve_turn_admission:
                 slot._turn_admission_reserved = False
-    state.push_slots_update()
+            # Every exit publishes the slot the clear above leaves: the row read
+            # as running across the hold, and a Stop or a close that ended the
+            # turn inside it returns from the `try` with no task to publish it.
+            state.push_slots_update()
 
     if ws_mode:
         # Carry the server-minted user-row `mid` back (see the append above). A

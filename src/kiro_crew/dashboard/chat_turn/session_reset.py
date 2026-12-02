@@ -134,6 +134,9 @@ def _arm_pending_reset_retry(state: "DashboardState", slot: "_ChatSlot") -> None
                     started = await _start_next_queued_turn(state, slot)
                 finally:
                     slot._turn_admission_reserved = False
+                    # The slot list read the reservation as running; a drain
+                    # that started nothing has no task to publish the idle slot.
+                    state.push_slots_update()
                 if started:
                     return
             # The drain can start nothing on a non-empty queue, and the hold also

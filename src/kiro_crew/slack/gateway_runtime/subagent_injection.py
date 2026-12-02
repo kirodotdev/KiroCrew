@@ -874,6 +874,10 @@ async def _route_subagent_to_tab(
                             )
                         finally:
                             _injection_slot._turn_admission_reserved = False
+                            # The slot list read the reservation as running; a
+                            # drain that started nothing has no task to publish
+                            # the idle slot.
+                            self.dashboard_state.push_slots_update()
             if _tab_gone:
                 _notify_subagent_tab_gone(self, info, title, body, parent_key, _slot_name)
                 return

@@ -32,7 +32,17 @@ and publishing `slot.task`, the window that holds the automatic Slack link
 (`chat_slack.maybe_auto_link_slack`, at most `AUTO_LINK_HOLD_SECS`), so a second
 send arriving in that window takes the queue path instead of dispatching a
 second turn; the handler's busy branch reads the same flag, and a `finally`
-clears it on every path out of the window. With Shared Crew admission on, the
+clears it on every path out of the window. The slots projection reads that same
+`running` (`slot_projection.turn_in_flight`, which adds the linked session's
+turn lease) for the row's `running` and `interrupted`, so the trailing user row
+of a reserved first turn is a turn on its way, not one a restart cut off, and the
+row never reads "Turn interrupted" across the hold; the bulk Resume's candidate
+set (`chat_resume_all.collect_interrupted_idle`) reads the same predicate, so
+the banner's count and the server's total agree. Because a frame pushed inside
+either reserved window (the fair-admission await, the link hold) reads the slot
+as running, each window's `finally` also pushes a slots frame, so a refusal, a
+Stop or a close that leaves the window with no task does not leave that frame
+as the last one. With Shared Crew admission on, the
 busy branch and the subagent hold accept the queued message as parked work before
 it enters the queue, so it is bounded and charged to its sender, and a send whose
 `Idempotency-Key` was already accepted is answered from its record before any
