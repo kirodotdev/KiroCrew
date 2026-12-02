@@ -1010,6 +1010,11 @@ What each consumer does with it:
 - **The enterprise governance pin** (`updates.min_version` in
   `security_policy.json`) is independent and OR'd with the feed floor;
   either alone makes the update mandatory.
+- **The desktop app's "Update ready" dialog**, shown once the app has
+  downloaded a build, reads the same `update_required` verdict: for a build
+  that reaches the floor it cannot be closed until the person sets the build
+  to install on quit
+  ([governance.md](../system-specs/modules/governance.md#update-pins-updates--policy-only)).
 
 Rules for setting the floor:
 
