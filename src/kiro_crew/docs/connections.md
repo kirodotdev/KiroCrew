@@ -349,17 +349,19 @@ organization, then **Connectors → Atlassian MCP server**.
   Atlassian notes the consent page can still appear from a blocked address; the
   tool calls then fail.
 
-**3. What the sign-in asks for (Kiro Crew).** When Kiro Crew runs the sign-in
-itself, it asks for every scope Atlassian's server advertises, because
-Atlassian's sign-in challenge names none and the catalogue recommends none. That
-is about 40 scopes today, each shaped `<verb>:<product>:agent-interface`, for
-example `read:jira:agent-interface`, `write:jira:agent-interface`,
-`delete:jira:agent-interface` and `manage:jira:agent-interface`, plus scopes for
-Confluence, Jira Service Management, Bitbucket, Loom, Talent, Assets and more,
-and `offline_access`. The live list is the `scopes_supported` field of
-[Atlassian's resource document](https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp).
-When Kiro CLI or the KAS engine runs the sign-in, that runtime chooses
-the scopes. The scope verbs do not map one to one onto the Permissions tab: the
+**3. What the sign-in asks for (Kiro Crew).** The Atlassian card asks for
+every scope Atlassian's server advertises, whether Kiro Crew, Kiro CLI or the
+KAS engine runs the sign-in. That is 40 scopes, each shaped
+`<verb>:<product>:agent-interface`, for example `read:jira:agent-interface`,
+`write:jira:agent-interface`, `delete:jira:agent-interface` and
+`manage:jira:agent-interface`, plus scopes for Confluence, Jira Service
+Management, Bitbucket, Loom, Talent, Assets and more, and `offline_access`. The
+card carries the `scopes_supported` list of
+[Atlassian's resource document](https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp)
+as read on 2026-12-01. A connection made before the card named these keeps its
+grant, which may lack Bitbucket: press **Disconnect**, then **Connect**, to get
+a new one. Disconnect keeps a sign-in that another server entry for the same
+address shares (the card says so), so sign that entry out as well. The scope verbs do not map one to one onto the Permissions tab: the
 tab has Read, Write and Search, while the scopes also say `delete` and `manage`,
 and Atlassian's docs do not say which permission governs those.
 
