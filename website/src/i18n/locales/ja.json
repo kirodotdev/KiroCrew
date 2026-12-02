@@ -6888,7 +6888,9 @@
         "crew_mode_agent_unusable_body": "agent.crew_mode_agent が指定している {{configured}} はエージェントテンプレートではありません（{{why}}）。インストールされるか設定が変わるまで、Conductor mode のチャットは {{fallback}} のままです。",
         "heartbeat_result_title": "ハートビート",
         "knowledge_reset_title": "ナレッジライブラリがリセットされました",
-        "knowledge_reset_body": "ナレッジライブラリのファイルが破損していたため、新しい空のライブラリを作成しました。古いファイルは {{file}} として保存されています。ソースをもう一度追加してください。"
+        "knowledge_reset_body": "ナレッジライブラリのファイルが破損していたため、新しい空のライブラリを作成しました。古いファイルは {{file}} として保存されています。ソースをもう一度追加してください。",
+        "skill_set_aside_title": "スキル「{{name}}」のあなたのコピーを別の場所に移しました",
+        "skill_set_aside_body": "組み込みスキル「{{name}}」と一致しなかったため、その名前は組み込み版が使うことになりました。あなたのコピーは {{path}} に移動され、読み込まれなくなりました。もう一度使うには、そのフォルダーの名前を、どの組み込みスキルも使っていない名前に変更し、先頭のドットを外してください。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",

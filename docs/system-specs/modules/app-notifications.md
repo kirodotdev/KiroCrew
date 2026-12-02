@@ -302,6 +302,9 @@ and whose body, the task and its result, stays as written;
 and the note that a damaged knowledge library was moved aside and an empty one
 started (`knowledge_reset`, `dashboard/state_parts/dashboard_state.py::knowledge_store`,
 with the `file` param, the name the damaged file was kept as);
+and the note that the built-in skill sync set aside the user's copy of a skill a
+built-in now names (`skill_set_aside`, `slack/gateway_runtime/service_boot.py::_init_dashboard`,
+with the skill's `name` and the `path` the copy was moved to);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -313,6 +316,7 @@ producer, its English against the catalog and the meta refusal;
 `test_crew_mode_migration_edges.py` pins both conductor mode ids, their params and their English;
 `test_notification_dashboard_copy.py` also pins the knowledge reset id, its param and its English;
 `test_heartbeat_deliver_default.py` pins the heartbeat id and its English title;
+`test_slack_gateway_more_coverage.py` pins the skill set-aside id, its params and its English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 
