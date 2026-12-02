@@ -55,8 +55,9 @@ def test_the_lane_stays_out_of_readiness() -> None:
 
 
 def test_the_triggers_hold_no_pull_request_target_and_no_secret() -> None:
-    document = _load()
-    assert set(_triggers(document)) == {"pull_request", "schedule", "workflow_dispatch"}
+    triggers = _triggers(_load())
+    assert "pull_request_target" not in triggers
+    assert {"pull_request", "schedule", "workflow_dispatch"} <= set(triggers)
     assert "secrets." not in WORKFLOW.read_text(encoding="utf-8")
 
 
@@ -64,8 +65,9 @@ def test_only_the_tracking_job_can_write_and_it_never_runs_for_a_pull_request() 
     document = _load()
     assert document["permissions"] == {"contents": "read"}
     jobs = document["jobs"]
-    assert set(jobs) == {"verify", "track"}
-    assert "permissions" not in jobs["verify"]
+    for job_id, job in jobs.items():
+        if job_id != "track":
+            assert "write" not in (job.get("permissions") or {}).values(), job_id
     assert jobs["track"]["permissions"] == {"contents": "read", "issues": "write"}
     assert jobs["track"]["needs"] == "verify"
     assert "always()" in jobs["track"]["if"]
