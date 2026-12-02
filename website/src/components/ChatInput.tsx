@@ -797,7 +797,7 @@ function ChatInput({
   // measurement waits for a strip box that would never appear.
   const hasQuote = !!pendingQuote
   const uploadsRunning = useComposerUploadsRunning(uploadSlot)
-  const { terminalHeaderRef, fileStripRef, sessionStripRef, uploadStripRef, stripH } = useStripHeights({
+  const { terminalHeaderRef, fileStripRef, sessionStripRef, stripH } = useStripHeights({
     terminalActive: terminal.active, pendingFilesCount: pendingFiles.length, pendingDirsCount: pendingDirs.length, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef,
   })
   /** True when the composer holds something a send would carry.
@@ -1397,8 +1397,10 @@ function ChatInput({
         )}
         </AnimatePresence>
         <SessionRefStrip refs={pendingSessions} onRemove={onRemoveSessionRef} rootRef={sessionStripRef} />
-        <UploadingStrip slot={uploadSlot} rootRef={uploadStripRef} focusAfterLast={() => { const trigger = plus.plusBtnRef.current; if (trigger) trigger.focus(); else composerControl()?.focus() }} />
-        <FilePreviewStrip files={pendingFiles} dirs={pendingDirs} resizedInfo={resizedInfo} onRemove={removeFileEndingUndoBurst} onRemoveDir={removeDirEndingUndoBurst} rootRef={fileStripRef} />
+        <FilePreviewStrip
+          files={pendingFiles} dirs={pendingDirs} resizedInfo={resizedInfo} onRemove={removeFileEndingUndoBurst} onRemoveDir={removeDirEndingUndoBurst} rootRef={fileStripRef}
+          trailing={uploadsRunning && <UploadingStrip slot={uploadSlot} focusAfterLast={() => { const trigger = plus.plusBtnRef.current; if (trigger) trigger.focus(); else composerControl()?.focus() }} />}
+        />
 
         {/* Why Send is dimmed, in words, while a draft waits on an attachment.
             The Send tooltip alone reaches no touch, keyboard or screen-reader
