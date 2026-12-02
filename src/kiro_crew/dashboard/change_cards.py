@@ -540,6 +540,7 @@ class CardStore:
                 status,
                 rec["title"],
                 failed_step=error.get("step") if error.get("op") == catalog.OP_APPLY else None,
+                context=rec.get("context"),
             ),
         }
         self._dirty()
@@ -1021,7 +1022,11 @@ class CardStore:
             rec["finished_at"] = self._clock()
             rec["result"] = {
                 "summary": catalog.result_summary(
-                    rec["kind"], rec["params"], STATUS_FAILED, rec["title"]
+                    rec["kind"],
+                    rec["params"],
+                    STATUS_FAILED,
+                    rec["title"],
+                    context=rec.get("context"),
                 )
             }
             self._dirty()

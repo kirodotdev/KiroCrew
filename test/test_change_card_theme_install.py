@@ -1,0 +1,507 @@
+"""The ``theme.install`` change card: an agent proposes, the owner's press installs.
+
+The catalog half is pure: params are checked with the installer's own rules, the
+preview shows the pack, its validator result, what it replaces and the current
+theme, and the apply plan is the dashboard's own Install Theme route. The
+end-to-end half runs the REAL card routes, the REAL card hook and the REAL
+install handler over a temporary themes directory: the agent's own direct
+install is refused, nothing is installed until the owner's browser sends the
+card's step, and a ``.zip`` path installs through the same code an upload uses.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import zipfile
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from guide_route_helpers import in_dashboard_turn
+from theme_install_helpers import _VALID_VARS, _make_theme, _write
+
+import kiro_crew.dashboard.handlers.themes as theme_handlers
+from kiro_crew import change_card_catalog as catalog
+from kiro_crew.dashboard import change_cards_readers as readers
+from kiro_crew.dashboard.change_cards import CardStore
+from kiro_crew.dashboard.handlers import change_cards as routes
+from kiro_crew.dashboard.handlers.themes import api_themes_install
+from kiro_crew.dashboard.state import _ChatSlot
+
+KIND = "theme.install"
+SLOT = "chat-1"
+SK = f"dashboard:{SLOT}"
+
+
+# ── catalog ──
+
+
+@pytest.mark.parametrize(
+    "params,code",
+    [
+        ({}, "invalid_param"),
+        ({"source": "local"}, "invalid_param"),
+        ({"source": {"type": "ftp", "path": "/tmp/x"}}, "invalid_param"),
+        ({"source": {"type": "local"}}, "invalid_param"),
+        ({"source": {"type": "local", "path": ""}}, "invalid_param"),
+        ({"source": {"type": "local", "path": "/tmp/x"}, "select": "yes"}, "invalid_param"),
+        ({"source": {"type": "local", "path": "/tmp/x"}, "extra": 1}, "unknown_param"),
+        ({"source": {"type": "github", "url": "http://github.com/a/b"}}, "invalid_param"),
+        ({"source": {"type": "github", "url": "https://gitlab.com/a/b"}}, "invalid_param"),
+        (
+            {"source": {"type": "github", "url": "https://user:pw@github.com/a/b"}},
+            "invalid_param",
+        ),
+        (
+            {"source": {"type": "github", "url": "https://github.com/a/b?x=1"}},
+            "invalid_param",
+        ),
+        ({"source": {"type": "zip", "path": "/tmp/pack.zip", "url": "x"}}, "unknown_param"),
+    ],
+)
+def test_bad_params_are_refused(params, code):
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        catalog.validate_params(KIND, params)
+    assert exc.value.code == code
+
+
+def test_the_kind_is_listed_for_list_change_kinds():
+    listed = {k["id"]: k for k in catalog.list_kinds()}
+    assert KIND in listed
+    assert listed[KIND]["editable"] == ["select"]
+    assert "source" in listed[KIND]["params_schema"]["properties"]
+
+
+def test_params_keep_the_source_exactly_as_given():
+    p = catalog.validate_params(
+        KIND,
+        {
+            "source": {"type": "github", "url": "https://github.com/leozhad/KiroCrew"},
+            "select": True,
+        },
+    )
+    assert p == {
+        "source": {"type": "github", "url": "https://github.com/leozhad/KiroCrew"},
+        "select": True,
+    }
+    # Default-off: an omitted select is false in the stored params.
+    assert (
+        catalog.validate_params(KIND, {"source": {"type": "local", "path": "/p"}})["select"]
+        is False
+    )
+
+
+def _context(**extra: Any) -> dict[str, Any]:
+    ctx = {
+        "name": "LCARS",
+        "slug": "lcars",
+        "emoji": "🖖",
+        "level": 2,
+        "variables": {"dark": 12, "light": 9},
+        "files": 7,
+        "bytes": 2048,
+        "replaces": True,
+        "diff": {
+            "added": ["topbar/dark.html"],
+            "changed": ["theme.json"],
+            "removed": [],
+            "added_count": 1,
+            "changed_count": 1,
+            "removed_count": 0,
+        },
+        "selected_theme": "custom-matrix",
+        "selected_theme_label": "Matrix",
+    }
+    ctx.update(extra)
+    return ctx
+
+
+def test_preview_shows_the_pack_the_source_and_the_install_plan():
+    p = catalog.validate_params(KIND, {"source": {"type": "local", "path": "/packs/lcars"}})
+    preview = catalog.build_preview(KIND, p, {}, _context())
+    assert preview["title"] == "Install theme “LCARS”"
+    assert preview["risk"] == "code_exec"
+    rows = {row["label"]: row for row in preview["changes"]}
+    assert rows["Theme"]["after"] == "LCARS (lcars)"
+    assert rows["Source"]["after"] == "local folder: /packs/lcars"
+    assert rows["Level"]["after"] == "L2"
+    assert rows["Variables"]["after"] == "dark 12 · light 9"
+    assert rows["Size"]["after"] == "7 files · 2.0 KB"
+    assert rows["Installed"]["after"] == "replaces this pack"
+    assert rows["File changes"]["after"] == "1 added, 1 changed"
+    assert rows["Current theme"]["after"] == "Matrix (unchanged)"
+    assert preview["apply"] == [
+        {
+            "method": "POST",
+            "path": "/api/themes/install",
+            "body": {"source": {"type": "local", "path": "/packs/lcars"}},
+        }
+    ]
+    assert preview["undo_unavailable_reason"] == catalog.UNDO_NO_IDENTITY_CHECK
+
+
+def test_a_level_zero_pack_is_normal_risk_and_select_is_opt_in():
+    p = catalog.validate_params(
+        KIND,
+        {"source": {"type": "github", "url": "https://github.com/o/r"}, "select": True},
+    )
+    preview = catalog.build_preview(KIND, p, {}, _context(level=0, replaces=False, diff=None))
+    assert preview["risk"] == "normal"
+    rows = {row["label"]: row for row in preview["changes"]}
+    assert rows["Installed"]["after"] == "new install"
+    assert rows["Current theme"]["after"] == "Matrix → LCARS"
+    assert "File changes" not in rows
+    assert preview["apply"][0]["body"] == {
+        "source": {"type": "github", "url": "https://github.com/o/r"}
+    }
+
+
+def test_the_result_line_names_the_slug_and_level():
+    p = catalog.validate_params(KIND, {"source": {"type": "local", "path": "/packs/lcars"}})
+    assert (
+        catalog.result_summary(KIND, p, "applied", "Install theme “LCARS”", context=_context())
+        == "Done: installed theme “LCARS” (lcars, L2)"
+    )
+    assert (
+        catalog.result_summary(KIND, p, "failed", "Install theme “LCARS”", context=_context())
+        == "Failed: install theme “LCARS” (lcars, L2)"
+    )
+
+
+# ── the real source, validated off-loop ──
+
+
+def _isolate_themes(tmp_path: Path, monkeypatch) -> Path:
+    root = tmp_path / "themes"
+    root.mkdir()
+    monkeypatch.setattr(theme_handlers, "_themes_dir", lambda: root)
+    monkeypatch.setattr(theme_handlers, "_installed_theme_dir", lambda slug: root / slug)
+    return root
+
+
+def test_read_context_validates_the_pack_and_reads_the_selected_theme(tmp_path, monkeypatch):
+    _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src", name="Leo Test Pack")
+    state = MagicMock()
+    slot = _ChatSlot(SLOT)
+    slot.color_theme = "custom-matrix"
+    state.get_slot.return_value = slot
+
+    ctx = asyncio.run(
+        readers.read_context(
+            KIND,
+            {"source": {"type": "local", "path": str(src)}, "select": False},
+            {},
+            state=state,
+            app=None,
+            slot_key=SLOT,
+        )
+    )
+    assert ctx["name"] == "Leo Test Pack"
+    assert ctx["slug"] == "lcars"
+    assert ctx["level"] == 0
+    assert ctx["variables"] == {"dark": 3, "light": 3}
+    assert ctx["files"] == 2
+    assert ctx["bytes"] > 0
+    assert ctx["replaces"] is False
+    assert ctx["selected_theme"] == "custom-matrix"
+    assert ctx["selected_theme_label"] == "matrix"
+
+
+def test_read_context_refuses_an_invalid_pack(tmp_path, monkeypatch):
+    _isolate_themes(tmp_path, monkeypatch)
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    _write(bad / "theme.json", {"name": "Bad", "level": 0, "formatVersion": 1})
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        asyncio.run(
+            readers.read_context(
+                KIND,
+                {"source": {"type": "local", "path": str(bad)}, "select": False},
+                {},
+                state=None,
+                app=None,
+            )
+        )
+    assert exc.value.code == "invalid_theme"
+    assert "variables.json" in exc.value.message
+
+
+def test_preview_reports_a_reinstall_diff_and_installs_nothing(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src", name="LCARS")
+    theme, err, status = theme_handlers._do_install("local", {"path": str(src)})
+    assert (err, status) == (None, 200)
+
+    # Change one file and add another, then dry-run the same pack over it.
+    _write(
+        src / "variables.json",
+        {
+            "dark": {**_VALID_VARS["dark"], "--accent-fg": "#ffffff"},
+            "light": _VALID_VARS["light"],
+        },
+    )
+    (src / "readme.md").write_text("new notes", encoding="utf-8")
+    ctx = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
+    assert ctx["replaces"] is True
+    assert ctx["diff"]["added"] == ["readme.md"]
+    assert ctx["diff"]["changed"] == ["variables.json"]
+    assert ctx["diff"]["removed"] == []
+    # The dry run wrote nothing: the installed pack is still the original.
+    assert sorted(p.name for p in (themes_root / "lcars").iterdir()) == [
+        "theme.json",
+        "variables.json",
+    ]
+
+
+def test_zip_source_validates_like_an_upload(tmp_path, monkeypatch):
+    _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src", name="Zip Pack")
+    archive = tmp_path / "pack.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for entry in src.rglob("*"):
+            zf.write(entry, entry.relative_to(src).as_posix())
+    ctx = theme_handlers.preview_theme_install({"type": "zip", "path": str(archive)})
+    assert ctx["name"] == "Zip Pack"
+    assert ctx["slug"] == "lcars"
+
+    not_zip = tmp_path / "pack.txt"
+    not_zip.write_text("nope", encoding="utf-8")
+    assert theme_handlers.preview_theme_install({"type": "zip", "path": str(not_zip)}) == {
+        "error": "theme archive must be a .zip file"
+    }
+    assert theme_handlers.preview_theme_install(
+        {"type": "zip", "path": str(tmp_path / "missing.zip")}
+    ) == {"error": f"not a file: {tmp_path / 'missing.zip'}"}
+
+
+def test_preview_refuses_the_paths_install_theme_refuses(tmp_path, monkeypatch):
+    _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src", name="Path Pack")
+    link = tmp_path / "link"
+    link.symlink_to(src, target_is_directory=True)
+    assert theme_handlers.preview_theme_install({"type": "local", "path": str(link)}) == {
+        "error": "local path must not be a symlink"
+    }
+    assert theme_handlers.preview_theme_install({"type": "local", "path": ""}) == {
+        "error": "local 'path' is required"
+    }
+    # A sensitive location is refused before anything is read.
+    monkeypatch.setattr(theme_handlers, "is_sensitive_canonical_path", lambda _p: True)
+    assert theme_handlers.preview_theme_install({"type": "local", "path": str(src)}) == {
+        "error": "local path is not an allowed location"
+    }
+    archive = tmp_path / "pack.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.write(src / "theme.json", "theme.json")
+    assert theme_handlers.preview_theme_install({"type": "zip", "path": str(archive)}) == {
+        "error": "local path is not an allowed location"
+    }
+    assert theme_handlers.preview_theme_install({"type": "ftp", "path": "/x"}) == {
+        "error": "source.type must be 'local', 'github' or 'zip'"
+    }
+    assert theme_handlers.preview_theme_install(
+        {"type": "github", "url": "https://evil.example/a/b"}
+    ) == {"error": "only https github.com URLs are allowed"}
+
+
+# ── the real routes ──
+
+
+class _State:
+    """The slice of ``DashboardState`` the card routes and theme route read."""
+
+    owner_id = ""
+
+    def __init__(self) -> None:
+        self._slots: dict[str, _ChatSlot] = {SLOT: in_dashboard_turn(_ChatSlot(SLOT))}
+        self._slots[SLOT].color_theme = "custom-matrix"
+        self._change_card_store = CardStore(None)
+        self.conversation_log = None
+        self.push_slots_update = MagicMock()
+
+    def get_slot(self, name: str):
+        return self._slots.get(name)
+
+    async def deliver_ws_owners(self, kind: str, payload: dict[str, Any]) -> int:
+        return 1
+
+    def broadcast_ws(self, kind: str, payload: dict[str, Any]) -> None:
+        return None
+
+
+@web.middleware
+async def _fake_auth(request: web.Request, handler):
+    if request.headers.get("X-Test-Auth") == "internal":
+        request["user"] = "kiro-cli"
+        request["internal_auth"] = True
+        request["peer_verified"] = True
+        request["app"] = ""
+    else:
+        request["app"] = ""
+        request["user"] = "local-app"
+    return await handler(request)
+
+
+class _Audit:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def log_api_access(self, **kwargs: Any) -> None:
+        self.rows.append(kwargs)
+
+    def operations(self) -> list[tuple[str, str]]:
+        return [(str(r["operation"]), str(r["outcome"])) for r in self.rows]
+
+
+def _run(state: _State, fn, monkeypatch, tmp_path: Path):
+    audit = _Audit()
+    monkeypatch.setattr(routes, "sel", lambda: audit)
+    monkeypatch.setattr(theme_handlers, "_theme_install_admission", lambda: None)
+    _isolate_themes(tmp_path, monkeypatch)
+
+    async def main():
+        app = web.Application(middlewares=[_fake_auth, routes.change_card_middleware])
+        app["state"] = state
+        routes.register_change_card_routes(app)
+        app.router.add_post("/api/themes/install", api_themes_install)
+        async with TestClient(TestServer(app)) as client:
+            await fn(client)
+            if routes._BACKGROUND:
+                await asyncio.gather(*list(routes._BACKGROUND))
+
+    asyncio.run(main())
+    return audit
+
+
+AGENT = {"X-Test-Auth": "internal", "X-Session-Key": SK}
+
+
+def _step(card: dict[str, Any]) -> dict[str, str]:
+    return {
+        "X-Test-Auth": "owner",
+        "X-Card-Id": card["id"],
+        "X-Card-Revision": str(card["revision"]),
+        "X-Card-Op": "apply",
+        "X-Card-Step": "0",
+    }
+
+
+async def _propose(c: TestClient, params: dict[str, Any]):
+    return await c.post(
+        "/api/cards/agent/propose",
+        json={"kind": KIND, "params": params},
+        headers=AGENT,
+    )
+
+
+def test_agent_proposes_and_only_the_owners_press_installs(tmp_path, monkeypatch):
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    state = _State()
+
+    async def go(c):
+        r = await _propose(c, {"source": {"type": "local", "path": str(src)}})
+        assert r.status == 200, await r.text()
+        card = await r.json()
+        assert card["kind"] == KIND
+        assert card["params"]["select"] is False
+        rows = {row["label"]: row for row in card["changes"]}
+        assert rows["Theme"]["after"] == "Card Pack (lcars)"
+        assert rows["Current theme"]["after"] == "matrix (unchanged)"
+        assert card["plan"]["apply"] == [
+            {
+                "method": "POST",
+                "path": "/api/themes/install",
+                "body": {"source": {"type": "local", "path": str(src)}},
+            }
+        ]
+        # No token rides on the card the agent can read.
+        assert "token" not in json.dumps(card).lower()
+
+        # The agent's own direct install is refused: it has no owner cookie.
+        direct = await c.post(
+            "/api/themes/install",
+            json={"source": {"type": "local", "path": str(src)}},
+            headers=AGENT,
+        )
+        assert direct.status == 403, await direct.text()
+        assert not (tmp_path / "themes" / "lcars").exists()
+
+        # The owner's press runs the same route and installs the pack.
+        r = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert r.status == 200, await r.text()
+        body = await r.json()
+        assert body["ok"] is True
+        assert body["slug"] == "lcars"
+        assert (tmp_path / "themes" / "lcars" / "theme.json").is_file()
+        # The card's result is the outcome only: no token, no extra route.
+        assert set(body) == {"ok", "slug", "theme"}
+        stored = state._change_card_store.get(card["id"])
+        assert stored["status"] == "applied"
+        assert stored["result"]["summary"] == "Done: installed theme “Card Pack” (lcars, L0)"
+
+    audit = _run(state, go, monkeypatch, tmp_path)
+    # The audit trail records the proposal, and the card itself records the
+    # user-applied outcome (status, evidence, result) — not an agent install.
+    assert ("cards.propose", "ok") in audit.operations()
+
+
+def test_zip_path_card_installs_through_the_upload_code(tmp_path, monkeypatch):
+    src = _make_theme(tmp_path / "src", name="Zip Card Pack")
+    archive = tmp_path / "pack.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for entry in src.rglob("*"):
+            zf.write(entry, entry.relative_to(src).as_posix())
+    state = _State()
+
+    async def go(c):
+        r = await _propose(c, {"source": {"type": "zip", "path": str(archive)}})
+        assert r.status == 200, await r.text()
+        card = await r.json()
+        r = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert r.status == 200, await r.text()
+        assert (await r.json())["slug"] == "lcars"
+        assert (tmp_path / "themes" / "lcars" / "variables.json").is_file()
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_a_failed_install_records_the_routes_own_error(tmp_path, monkeypatch):
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    state = _State()
+
+    async def go(c):
+        r = await _propose(c, {"source": {"type": "local", "path": str(src)}})
+        card = await r.json()
+        # The source disappears after the preview: the apply step runs the real
+        # route, which refuses it, and the card records that failure.
+        for entry in sorted(src.rglob("*"), reverse=True):
+            if entry.is_file():
+                entry.unlink()
+            else:
+                entry.rmdir()
+        src.rmdir()
+        r = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert r.status == 400, await r.text()
+        assert "not a directory" in (await r.json())["error"]
+        stored = state._change_card_store.get(card["id"])
+        assert stored["status"] == "failed"
+        assert "not a directory" in stored["error"]["message"]
+
+    _run(state, go, monkeypatch, tmp_path)
