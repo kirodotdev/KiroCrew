@@ -83,7 +83,7 @@ from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
-#: (app-kit-platform.md §32a, §32b, §36, §40, §48, §49, §50). An app reads them as
+#: (app-kit-platform.md §32a, §32b, §36, §40, §48, §49, §50, §51, §53). An app reads them as
 #: ``ctx.<seam>`` or feature-detects them with ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
@@ -108,6 +108,7 @@ _CONTEXT_SEAMS = {
     "is_local_internal_caller": 31,
     "github_cli": 32,
     "aws_cli": 33,
+    "workflows": 35,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -226,11 +227,12 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     gate fences an installed app's masks as it fences the built-ins', a page's
     ``opensPathParam`` at level 21, ``permissions.mcpInventory`` at level 25,
     ``permissions.sandboxedChildren`` at level 29, ``permissions.githubCli`` at level
-    32, ``permissions.awsCli`` at level 33 and a ``permissions.api`` entry that admits
-    a host route a later level serves, at that level), the context
-    seams any non-test ``.py`` file reaches, the backend SDK package (level 7) any of
-    them names, and, once one of them names the package, each backend SDK name or
-    keyword published above level 7 that any of them mentions, at that name's level,
+    32, ``permissions.awsCli`` at level 33, a ``permissions.api`` entry that admits a
+    host route a later level serves, at that level, and ``permissions.workflows`` at
+    level 35), the context seams any non-test ``.py`` file reaches, the backend SDK
+    package (level 7) any of them names, and, once one of them names the package,
+    each backend SDK name or keyword published above level 7 that any of them
+    mentions, at that name's level,
     and each audit writer method published after ``record`` that any of them
     mentions, at its level, and each ``agent_mcp_policy.json`` entry key published
     after the file that any of them mentions, at its level. A miss lets a pin adopt on a host without the seam, so the
@@ -306,6 +308,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.githubCli"] = 32
     if isinstance(permissions.get("awsCli"), list) and permissions.get("awsCli"):
         uses["app.json permissions.awsCli"] = 33
+    if isinstance(permissions.get("workflows"), list) and permissions["workflows"]:
+        uses["app.json permissions.workflows"] = 35
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)

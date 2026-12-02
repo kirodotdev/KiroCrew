@@ -24,7 +24,8 @@
   },
   "permissions": {
     "api": ["/api/apps/auto-research", "=/api/knowledge/ingest", "=/api/artifacts"],
-    "agentTurns": true
+    "agentTurns": true,
+    "workflows": ["research"]
   },
   "ui": {
     "pages": [

@@ -8633,7 +8633,9 @@ under the operator's recorded consent, behind `permissions.awsCli`, core's own t
 staging root, and the seam providers of a tree adopted under pin trust (§51, §30);
 level 34 adds the live-target routes under `/api/gateway/live-target`, the cutover the
 machine owner's alone and the pointer state and removal lease an app token's exact
-entry reaches (§52).
+entry reaches (§52);
+level 35 adds `permissions.workflows` with `ctx.workflows`, an app running the Dynamic
+Workflows it ships as itself and reading and cancelling only its own runs (§53).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -9967,9 +9969,11 @@ token that declares it: the list returns the library's records, and a `source_pa
 create is given is read into the artifact when `_promote_verdict` admits it (home, the
 data home, a project folder or a relocate root, sensitive paths refused). The workflow
 routes are not declared. They refuse every app-owned caller ([workflows](workflows.md),
-"App-owned callers"), so an entry would reach nothing, and the campaign's Dynamic
-Workflow mode keeps its private `workflow_service` reach until a ruling gives an app a
-run of its own. The built-in approves the entries at every start, so a builtin-owned
+"App-owned callers"), so an entry would reach nothing. Ruling D13 (option B) gives an app a
+run of its own instead, `ctx.workflows` (§53): the wheel copy declares
+`permissions.workflows: ["research"]`, the repository copy ships that script in its own
+`workflows` folder and runs the campaign's Dynamic Workflow mode through the seam, and the wheel copy keeps
+its private `workflow_service` reach until it is deleted. The built-in approves the entries at every start, so a builtin-owned
 record, the one an adoption compares with, holds them, and the app repository declares
 the same list. A record already adopted at the current pin no longer registers the
 wheel copy (`builtin_released`); it updates from the repository like any installed app,
@@ -11973,9 +11977,10 @@ in it: a Knowledge Library upload is the declared `=/api/knowledge/ingest` route
 artifact is made through `=/api/artifacts`, and a one-shot model call is
 `ctx.turns.run_oneshot` (§ 32a) in place of `knowledge.llm_pool.LLMPool`, as Research
 Lab's wheel copy declares them (§ 33, "Permission parity of the wheel copies"). The
-workflow service is not offered: every workflow route refuses an app-owned caller
-([workflows](workflows.md)), and a seam that ran one for an app would open what those
-routes close. `platform.boot_platform` was vetted for level 17 and left out: it
+workflow service is not offered by name: an app runs the workflows it ships through
+`ctx.workflows` (§53, level 35), which holds each run to the app's own declaration,
+governance and runs, and every workflow route keeps refusing an app-owned caller
+([workflows](workflows.md)). `platform.boot_platform` was vetted for level 17 and left out: it
 is no predicate, constant or argv builder but the edition's composition root, which
 reads the operator's config, runs companion discovery and the companion's code,
 registers ACP backends and speech providers and installs the whole platform context,
@@ -13638,6 +13643,151 @@ tests run through its facade onto the same code.
 Writers: `gateway_cutover/`, `service/gateway_backends.py`, `dashboard/handlers/gateway_cutover.py`,
 `dashboard/route_access.py`, `shared_crew/teammate_access.py`,
 `apps/core_route_grants.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`.
+
+## 53. An app runs the Dynamic Workflows it ships, as itself (seam level 35)
+
+Research Lab's workflow mode starts, reads and cancels a Dynamic Workflow run through the
+gateway's `workflow_service` by private name, which a repository copy cannot reach, and
+every `/api/workflows/*` route refuses an app-owned caller ([workflows](workflows.md),
+"App-owned callers"). The owner's ruling D13 (option B) is: a dedicated seam, with the HTTP
+routes left as they are, so they keep refusing apps and no client outside this repository
+is affected; it runs only the workflows the manifest declares, as the app, through the same
+approval, admission and audit as any run; the app reads and cancels only the runs it
+started; and it is shown at install. `ctx.workflows` (`apps/workflows_sdk.py`, with the
+declaration and ownership half in `apps/app_workflows.py`) is that shape.
+
+**A workflow is a script the app ships.** `permissions.workflows` lists ids. The id `<id>`
+is the Dynamic Workflow script `workflows/<id>.py` beside the app's `app.json`, 1 to 64 of
+`a-z 0-9 -`, starting and ending with a letter or digit and never a Windows device name,
+so it is one plain file name on every platform; anything but a list, an invalid id and a
+repeat declare nothing, and past 32 ids the rest are dropped (`declared_workflows`). The
+gateway reads the script itself from the app's own tree (the shipped package of a
+built-in, else its folder under the apps root) with `hooks.safe_read_file_bytes_nolink`
+inside that tree, so a link, a hardlinked or non-regular file, a path that leaves the tree
+or a sensitive one, a file over `validate.MAX_SCRIPT_BYTES` and one that is not UTF-8 is
+`workflow_unavailable`. The app never hands a source over, so the ids the trust prompt
+showed are all that can run.
+
+**The declaration and the grant.** Each id is an entry of the `workflows` grant family,
+registered explicit-only in `point_grants`: an install approves the declared ids, an update
+that adds one holds it until the owner approves it on the app's page (`workflowsGrant` on
+both app rows, `staged-workflows` on the page), and a set stored before this host knew the
+key approves none. The trust prompt lists every declared id (`trust-workflows`), a store
+entry discloses them before install (`_disclosed_permissions_manifest`), and the CLI's
+install summary prints a `Workflows:` line. `ctx.workflows` is present when the manifest has
+a `permissions.workflows` list and the gateway's Application is wired in (`turn_host`). The
+hook contexts are built from the approved list (`approved_manifest_permissions`), which is
+empty while every declared id waits for the owner, and the seam stays then: each start
+reads the approval again, so an id the owner approves later runs with no restart. An
+adopted copy declares only the ids its wheel copy declares (E9,
+`builtin_adoption_checks.widening_refusal`); an id both declare is no widening even when the
+record's approved set was stored before the family existed, since every start reads the
+owner's approval itself.
+
+**A start** (`await run(workflow, *, args=None, name="")`), in a fixed order, a refusal at
+any step starting nothing: the argument types (`invalid_arguments`: an id of the grammar
+above, `args` a JSON object of at most 256 KiB, `name` at most 200 printable characters);
+the live manifest declares the id (`not_declared`), the owner's sealed enable marker stands
+(`host_exec_grants.host_exec_granted`, `not_enabled`) and the approved set holds the id
+(`not_approved`), each read fresh, an unreadable one refusing as `not_enabled`; the script
+(`workflow_unavailable`); the service (`service_unavailable`); Shared Crew fair admission
+(`shared_crew.admission_entry.admit_app_workflow_run`), charged to the app's bounded system
+principal (`Principal.system("app:<name>")`, the one `admit_app_spawn` charges) as the
+`workflow` operation with the probe and the deadline cancel every background run registers,
+and never queued (`admission_refused`, the reason code as `error`). The admitted call is
+`WorkflowService.start` with the script, `args`, `name`, `author` `app:<name>` and the
+execution context a run with no launching session captures (`capture_execution()`) with
+the app named: the engine's own validation, ceilings, task queue and SEL run rows, as any
+run. A start the service refuses, or that raises, is `start_failed` with the service's
+reason redacted as `error`, and gives the admission slot back; a started run is attached to
+it with its step session keys. Nothing raises.
+
+**Governed as the app.** The run's `ExecutionContext.app` is the app's name, and
+`WorkflowService._runner` hands it to both executors. Each `ctx.agent()` step is vetted
+against `capabilities.spawn` under the app (`vet_step_spawn`, as before); its tool calls are
+judged by the gate under the app's own profile (`stream_and_collect(app=)`, through
+`agent_exec.step_gate_app_kwargs`), so `POLICY ∩ PROFILE` binds them as it binds the app's
+own turns; and its session opens with `owning_app` (`shared_nodes.owning_app_kwargs`), on a
+process of its own, never a chat's shared KAS process. A run nobody attributed to an app
+passes neither keyword, so every other run is unchanged.
+
+**What a step may hand on is withheld at the spec.** A step's session key names a run
+(`wf:`, `wf-pool:`, `wf-unpooled:`, `wf-worker:`), not an app, while every tool on Kiro
+Crew's managed servers acts as the session that calls it and records what it starts
+against that session's key: a `spawn_run`, `session_create`, `cron_add`, `workflow_run` or
+`aws_access` from a step would run with the person's reach, outside the app's profile. So
+`GET /api/session-tool-policy` answers a step of an app's run with every server in
+`mcp_cleanup.KIROCREW_BIN_MCP_SERVERS` withheld whole (`app_workflows.withhold_crew_servers`:
+an empty `include` entry, the answer a spec's `managedToolPolicy.excludeServers` gets), which
+every managed server enforces on every harness by its own name: it lists none of its tools
+and refuses each call. The answer comes before the route resolves the step's agent: the
+agent's own policy cannot widen a server withheld whole, and a step that names no agent
+records none, where the route's "agent not resolved" answer would leave every tool listed.
+The run is read from the live registry, else from its durable record (`step_session_app`),
+and a step whose run's owner cannot be read is withheld too. This is
+a listing the model never sees, not a refusal matched on tool names, so no spelling is left
+to chase and a tool added to those servers later is withheld as well. The cost is stated:
+an app's workflow steps have no memory, skill or artifact tool of Kiro Crew's; they keep the
+agent's built-in tools and every other MCP server it mounts, under the gate. The script's
+own session verbs already refuse a run with no launching session (`no_launching_session`,
+[workflows](workflows.md) "Session verbs act AS the launching session"), and `ctx.nudge`
+finds no slot to arm.
+
+**What a step calls without a tool is the app's.** A step's agent can still reach the
+gateway from its own shell, with its session key on the internal transport. So
+`derive_caller_app` attributes a step key to the app its run's execution context names
+(its fifth lookup, `app_workflows.live_step_run_app`, which reads the live run registry
+only, since the middleware runs on the event loop), and every app-owned refusal on that
+transport applies: the `/api/workflows/*` routes refuse it as they refuse the app's own
+calls, so a step cannot read, start or cancel a run. The registry never evicts a running
+run, so a step key whose run it does not hold, or whose run's owner cannot be read, is
+`caller_record_missing` (`caller_record_is_missing`), refused rather than read as the
+person. A step of a person's run is attributed to no app, as before.
+
+**Own runs only.** `await status(run_id)`, `await result(run_id)` and `await cancel(run_id)`
+answer only for a run whose handle's execution context names this app
+(`app_workflows.run_app`) and whose author is `app:<name>`, both of which the gateway set at
+the start, keeps on the handle and in the run's durable record, keyed by the name the
+gateway gave the app's context. Another app's run and a person's run are `not_own_run`, and
+so is a rerun a person starts from one of the app's runs: it keeps that run's execution
+context, so it is still governed as the app, but its author is the person. A run whose
+owner cannot be read is `ownership_unknown`, an unknown run `run_not_found` and a malformed
+id `invalid_arguments`; none is read or cancelled. `status` is the compact snapshot, `result` the full one with the
+event stream and the result, each a detached JSON copy passed through the workflow routes'
+own `_redact_obj` (keys included) under `redaction_switch.always_scan`, so the owner's
+redaction setting never stands it down for an app.
+
+**Every decision is recorded.** Each refusal writes one Security Event Log row, caller
+`app:<name>`, source `app_context`, operation `app_workflow_run`, `app_workflow_status`,
+`app_workflow_result` or `app_workflow_cancel`, outcome `denied`, the refusal code as the
+error and `workflow=<id>` or `run=<id>` as the resource. An admitted start and an admitted
+cancel write one `allowed` row naming the run, never the `args`. An admitted read writes
+none, since an app polls its run. The run's own rows (`workflow.run_started`,
+`workflow.agent_call`, `workflow.run_finished`) carry `author` `app:<name>`.
+
+**Not here.** The `/api/workflows/*` routes are unchanged and keep refusing an app token and
+every internal caller an app owns. No backend SDK spelling ships: Research Lab serves its
+routes in-process. Research Lab's wheel copy declares `permissions.workflows: ["research"]`
+so its repository copy may (E9), and keeps its private `workflow_service` reach until it is
+deleted; the repository ships the `research` script in its own `workflows` folder and runs
+it through the seam. The pin
+tool counts `permissions.workflows` and `ctx.workflows` at level 35 (`_seam_level_uses`,
+`_CONTEXT_SEAMS`).
+
+Writers: `apps/app_workflows.py`, `apps/workflows_sdk.py`, `apps/context.py`,
+`apps/manifest_sections.py` (`Permissions.workflows`), `apps/point_grants.py`,
+`apps/manager_lookup.py`, `apps/permissions.py` (`format_permissions_summary`),
+`apps/official_catalog.py`, `apps/builtin_adoption_checks.py` (`widening_refusal`),
+`shared_crew/admission_entry.py` (`admit_app_workflow_run`), `workflows/agent_exec.py`,
+`workflows/agent_pool.py`, `workflows/shared_nodes.py`,
+`dashboard/handlers/sessions_parts/tool_policy.py`, `redaction_seams.py`,
+`security_posture_sinks_gateway.py`, `scripts/adoption_pin.py`,
+`website/src/components/appstore/TrustAppModal.tsx`,
+`website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
+`website/src/pages/appDetailPageStagedGrants.ts`. Tests: `test/test_app_workflows_sdk.py`,
+`test/test_auto_research_host_paths.py`, `website/src/test/TrustAppModalWorkflows.test.tsx`.
+App authors: `docs/app-kit/api-reference.md` § Workflows, `docs/app-kit/manifest-reference.md`
+(`permissions.workflows`).
 
 ## Windows stale-backend cleanup capacity
 

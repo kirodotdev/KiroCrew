@@ -9,7 +9,6 @@
  * runtime code and never imports the page.
  */
 import type { AppLink } from './AppDetailLinks'
-import type { AgentToolGrant } from '../components/appstore/agentTools'
 import type {
   AppAdoptionRow,
   ComposerActionGrantRow,
@@ -18,9 +17,10 @@ import type {
   MessageActionGrantRow,
   RegistryApp,
   SelectionActionGrantRow,
+  StagedGrantRows,
 } from '../components/appstore/types'
 
-type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & {
+type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & StagedGrantRows & {
   catalogListed?: boolean
   name: string
   displayName: string
@@ -77,28 +77,6 @@ type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & {
   linkOpenGrant?: LinkOpenGrantRow
   composerActionGrant?: ComposerActionGrantRow
   selectionActionGrant?: SelectionActionGrantRow
-  /** Whether the owner approved `permissions.workerAutoApprove`; absent when undeclared. */
-  workerAutoApproveGrant?: { approved: boolean; staged: boolean }
-  /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
-  userSessionReachGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
-  desktopCapabilitiesGrant?: { approved: string[]; staged: string[] }
-  /** `ui.frameSources` origins the owner approved, and the ones an update or edit holds back; absent when undeclared. */
-  frameSourcesGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.browserSites` pages the owner approved, and the ones waiting; absent when undeclared. */
-  browserSitesGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.kiroOperations` the owner approved, and the ones waiting; absent when undeclared. */
-  kiroOperationsGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
-  githubCliGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.awsCli` operations: approved, and held for the owner (apps/aws_cli_operations.py). */
-  awsCliGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.browserRecipes` the owner approved, the ones waiting, the watch ones split by the separate run-by-itself yes, and whether the `app_browser_sdk` preview is on; grant entries, absent when undeclared. */
-  browserRecipesGrant?: { approved: string[]; staged: string[]; watchOn?: string[]; watchOff?: string[]; preview?: boolean }
-  /** Third-party `agentTools` the owner approved, and the ones an update holds back; absent when none. */
-  agentToolsGrant?: { approved: AgentToolGrant[]; staged: AgentToolGrant[]; revoked?: AgentToolGrant[] }
-  /** `permissions.browser` verbs the owner approved, the ones waiting, and whether the `app_browser_sdk` preview is on; absent when undeclared. */
-  browserGrant?: { approved: string[]; staged: string[]; preview: boolean }
   managed?: string
   source?: string
   installedAt?: string
