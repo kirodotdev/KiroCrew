@@ -203,7 +203,7 @@ jobs:
               printf '%s\n' "$failing"
               echo '~~~'
               echo ""
-              echo "If the tool refused a row outright, it stopped there, and the rows after that one in name order were not checked on this run."
+              echo "The tool checks every row and does not stop at a failing one, so each failing row has its own line above, unless the verify job ended before the tool finished."
               echo "This issue is closed by the first green run on \`main\`."
               echo ""
               echo "<sub>Filed by \`.github/workflows/adoption-pin-verify.yml\`.</sub>"
