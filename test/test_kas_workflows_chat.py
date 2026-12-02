@@ -110,6 +110,7 @@ def test_the_active_agent_gets_the_workflow_tools_and_no_other_does():
     assert out[0]["tools"] == ["fs_read", "run_workflow"] + [
         t for t in chat.WORKFLOW_CHAT_TOOLS if t != "run_workflow"
     ]
+    assert "send_message" in out[0]["tools"], "KAS's own send_message reaches the chat's steps"
     assert out[1] == agents[1] and out[2] == agents[2]
     assert agents[0]["tools"] == ["fs_read", "run_workflow"], "the batch is copied"
     assert chat.with_workflow_tools(None, "crew") is None
