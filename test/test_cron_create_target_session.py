@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from body_stream_helpers import attach_body
@@ -198,66 +198,124 @@ def _job(target: str, *, job_id: str = "abcd1234", member_id: str = "") -> Simpl
     )
 
 
-@pytest.mark.asyncio
-async def test_result_is_posted_into_the_target_chat_once(monkeypatch, session_member):
-    posted: list[tuple] = []
-    monkeypatch.setattr(
-        cron_inject,
-        "append_and_surface",
-        lambda state, slot, role, content, cls: (
-            posted.append((slot, role, content)),
-            slot.messages.append({"content": content}),
-        ),
-    )
-    chat = _chat()
+@pytest.fixture()
+def notes(monkeypatch):
+    """Each note handed to the slot-note door: (slot, kwargs). The fake shows it at once."""
+    from kiro_crew.dashboard import chat_handlers
+
+    sent: list[tuple] = []
+
+    async def _deliver(_state, slot, **kwargs):
+        sent.append((slot, kwargs))
+        slot.messages.append({"content": kwargs["content"]})
+        return chat_handlers.NoteDelivery(deferred=False, context_skipped=False)
+
+    monkeypatch.setattr(chat_handlers, "deliver_note", _deliver)
+    return sent
+
+
+def _state_with(slots: dict) -> MagicMock:
     state = MagicMock()
-    state.get_slot = lambda name: {"chat-1": chat}.get(name)
+    state.get_slot = lambda name: slots.get(name)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_result_is_posted_into_the_target_chat_once(notes, session_member):
+    chat = _chat()
+    state = _state_with({"chat-1": chat})
     job = _job("dashboard:chat-1")
 
     assert await cron_inject.post_result_to_target_session(state, job, "hello") is True
-    assert [(s, r) for s, r, _ in posted] == [(chat, "assistant")]
-    assert posted[0][2].endswith("\n\nhello")
+    assert [slot for slot, _kw in notes] == [chat]
+    assert notes[0][1]["content"].endswith("\n\nhello")
     # The same result again does not stack a second copy.
     assert await cron_inject.post_result_to_target_session(state, job, "hello") is False
-    assert len(posted) == 1
+    assert len(notes) == 1
 
 
 @pytest.mark.asyncio
-async def test_target_chat_member_change_posts_nothing(monkeypatch, session_member):
-    monkeypatch.setattr(cron_inject, "append_and_surface", lambda *a, **k: pytest.fail("posted"))
-    session_member["dashboard:chat-1"] = "other-bot"
+async def test_result_goes_through_the_durable_note_door(notes, session_member):
+    """A note held durably waits out a running turn instead of replacing its answer."""
     chat = _chat()
-    state = MagicMock()
-    state.get_slot = lambda name: {"chat-1": chat}.get(name)
+    state = _state_with({"chat-1": chat})
 
+    assert await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hi")
+    ((_slot, kwargs),) = notes
+    assert kwargs["durable"] is True
+    assert kwargs["source"] == cron_inject.CRON_TARGET_NOTE_SOURCE
+
+
+@pytest.mark.asyncio
+async def test_result_already_held_for_the_chat_is_not_held_twice(notes, session_member):
+    chat = _chat()
+    state = _state_with({"chat-1": chat})
+    job = _job("dashboard:chat-1")
+    assert await cron_inject.post_result_to_target_session(state, job, "hi")
+    # Move the note from the window into the turn-end hold.
+    chat._deferred_notes = [{"content": chat.messages.pop()["content"]}]
+
+    assert await cron_inject.post_result_to_target_session(state, job, "hi") is False
+    assert len(notes) == 1
+
+
+@pytest.mark.asyncio
+async def test_long_result_is_clipped_to_fit_a_held_note(notes, session_member):
+    from kiro_crew.dashboard.slot_buffers import MAX_DEFERRED_NOTE_CHARS
+
+    state = _state_with({"chat-1": _chat()})
+    assert await cron_inject.post_result_to_target_session(
+        state, _job("dashboard:chat-1"), "x" * (MAX_DEFERRED_NOTE_CHARS * 2)
+    )
+    content = notes[0][1]["content"]
+    assert len(content) == MAX_DEFERRED_NOTE_CHARS
+    assert content.endswith(cron_inject._TARGET_NOTE_CLIPPED)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_note_reports_no_post(monkeypatch, session_member):
+    from aiohttp import web
+
+    from kiro_crew.dashboard import chat_handlers
+
+    async def _refuse(*_a, **_k):
+        return web.json_response({"code": "deferred_notes_full"}, status=429)
+
+    monkeypatch.setattr(chat_handlers, "deliver_note", _refuse)
+    state = _state_with({"chat-1": _chat()})
     assert (
-        await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hello")
+        await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hi")
         is False
     )
 
 
 @pytest.mark.asyncio
-async def test_result_posts_when_target_chat_member_matches(monkeypatch, session_member):
-    posted = []
-    monkeypatch.setattr(
-        cron_inject,
-        "append_and_surface",
-        lambda _state, slot, _role, content, _cls: posted.append((slot, content)),
+async def test_target_chat_member_change_posts_nothing(notes, session_member):
+    session_member["dashboard:chat-1"] = "other-bot"
+    state = _state_with({"chat-1": _chat()})
+
+    assert (
+        await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hello")
+        is False
     )
+    assert notes == []
+
+
+@pytest.mark.asyncio
+async def test_result_posts_when_target_chat_member_matches(notes, session_member):
     session_member["dashboard:chat-1"] = "atlas"
     chat = _chat()
-    state = MagicMock()
-    state.get_slot = lambda name: {"chat-1": chat}.get(name)
+    state = _state_with({"chat-1": chat})
 
     assert await cron_inject.post_result_to_target_session(
         state, _job("dashboard:chat-1", member_id="atlas"), "hello"
     )
-    assert [slot for slot, _content in posted] == [chat]
+    assert [slot for slot, _kw in notes] == [chat]
 
 
 @pytest.mark.asyncio
 async def test_existing_pending_target_loads_window_before_reading_messages(
-    monkeypatch, session_member
+    monkeypatch, notes, session_member
 ):
     class PendingChat:
         linked_session_key = ""
@@ -279,32 +337,22 @@ async def test_existing_pending_target_loads_window_before_reading_messages(
         slot.window_pending = False
 
     monkeypatch.setattr("kiro_crew.dashboard.state.load_window_off_loop", _load_window)
-    monkeypatch.setattr(cron_inject, "append_and_surface", lambda *args: None)
-    state = MagicMock()
-    state.get_slot = lambda name: {"chat-1": chat}.get(name)
+    state = _state_with({"chat-1": chat})
 
     assert await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hello")
     assert loaded == [chat]
 
 
 @pytest.mark.asyncio
-async def test_same_named_jobs_post_identical_results_to_one_chat(monkeypatch, session_member):
-    posted = []
-
-    def _append(_state, slot, _role, content, _cls):
-        posted.append(content)
-        slot.messages.append({"content": content})
-
-    monkeypatch.setattr(cron_inject, "append_and_surface", _append)
-    chat = _chat()
-    state = MagicMock()
-    state.get_slot = lambda name: {"chat-1": chat}.get(name)
+async def test_same_named_jobs_post_identical_results_to_one_chat(notes, session_member):
+    state = _state_with({"chat-1": _chat()})
 
     first = _job("dashboard:chat-1", job_id="job-one")
     second = _job("dashboard:chat-1", job_id="job-two")
     assert await cron_inject.post_result_to_target_session(state, first, "same result")
     assert await cron_inject.post_result_to_target_session(state, second, "same result")
 
+    posted = [kw["content"] for _slot, kw in notes]
     assert len(posted) == 2
     assert "<!-- cron-run:job-one:1795651200.123456 -->" in posted[0]
     assert "<!-- cron-run:job-two:1795651200.123456 -->" in posted[1]
@@ -318,73 +366,41 @@ async def test_same_named_jobs_post_identical_results_to_one_chat(monkeypatch, s
         ("dashboard:chat-1", {"chat-1": _chat("slack:C1:1.2")}),
     ],
 )
-async def test_no_target_or_relinked_chat_posts_nothing(monkeypatch, session_member, target, slots):
-    monkeypatch.setattr(cron_inject, "append_and_surface", lambda *a, **k: pytest.fail("posted"))
-    state = MagicMock()
-    state.get_slot = lambda name: slots.get(name)
+async def test_no_target_or_relinked_chat_posts_nothing(notes, session_member, target, slots):
+    state = _state_with(slots)
     assert await cron_inject.post_result_to_target_session(state, _job(target), "hi") is False
+    assert notes == []
 
 
-class _BusyChat(SimpleNamespace):
-    """A target chat whose turn runs until the test ends it; counts busy reads."""
+def _orchestrator():
+    from kiro_crew.slack import gateway
 
-    def __init__(self):
-        super().__init__(linked_session_key="", messages=[], _app="", busy=True, reads=0)
-
-    @property
-    def running(self):
-        self.reads += 1
-        return self.busy
-
-
-def _busy_state(chat) -> MagicMock:
-    state = MagicMock()
-    state.get_slot = lambda name: {"chat-1": chat}.get(name)
-    state._background_tasks = set()
-    return state
+    gw = gateway.GatewayOrchestrator.__new__(gateway.GatewayOrchestrator)
+    gw.dashboard_state = MagicMock()
+    gw.slack = None
+    gw._deliver_cron_to_channel = AsyncMock(return_value=False)
+    return gw
 
 
 @pytest.mark.asyncio
-async def test_busy_target_chat_gets_the_result_after_its_turn(monkeypatch, session_member):
-    """A result never lands mid-turn: it would replace the chat's streaming answer."""
-    import asyncio
+@pytest.mark.parametrize("posted", [True, False])
+async def test_a_target_post_advances_duplicate_suppression(monkeypatch, posted):
+    """Only a post the chat accepted counts as delivered, so a repeat is suppressed."""
+    from kiro_crew.cron import CronJob
+    from kiro_crew.slack import gateway
 
-    from kiro_crew.testing.wait import async_wait_until, finished
+    async def _post(_state, _job, _text):
+        return posted
 
-    posted = []
-    monkeypatch.setattr(
-        cron_inject,
-        "append_and_surface",
-        lambda _state, slot, _role, content, _cls: posted.append((slot, content)),
+    monkeypatch.setattr(cron_inject, "post_result_to_target_session", _post)
+    job = CronJob(
+        id="abcd1234",
+        name="later",
+        message="check",
+        persistent_session=False,
+        target_session_key="dashboard:chat-1",
     )
-    monkeypatch.setattr(cron_inject, "_TARGET_IDLE_POLL_SECS", 0)
-    chat = _BusyChat()
-    state = _busy_state(chat)
-
-    assert (
-        await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hello")
-        is False
+    await gateway.GatewayOrchestrator._deliver_cron_agent_result(
+        _orchestrator(), job, "cron:abcd1234", MagicMock(), "same", "hash-same", None, None
     )
-    # The deferred post has polled the busy chat more than once and posted nothing.
-    await async_wait_until(lambda: chat.reads >= 3, describe=lambda: chat.reads)
-    assert posted == []
-    chat.busy = False
-    await finished(asyncio.gather(*state._background_tasks), "deferred target post")
-    assert [slot for slot, _content in posted] == [chat]
-    assert posted[0][1].endswith("\n\nhello")
-
-
-@pytest.mark.asyncio
-async def test_busy_target_chat_past_the_wait_posts_nothing(monkeypatch, session_member):
-    import asyncio
-
-    from kiro_crew.testing.wait import finished
-
-    monkeypatch.setattr(cron_inject, "append_and_surface", lambda *a, **k: pytest.fail("posted"))
-    monkeypatch.setattr(cron_inject, "_TARGET_IDLE_WAIT_SECS", 0)
-    chat = _BusyChat()
-    state = _busy_state(chat)
-
-    await cron_inject.post_result_to_target_session(state, _job("dashboard:chat-1"), "hello")
-    assert len(state._background_tasks) == 1
-    await finished(asyncio.gather(*state._background_tasks), "deferred target post")
+    assert job.last_posted_hash == ("hash-same" if posted else "")

@@ -7,7 +7,6 @@ gateway.py and dashboard.handlers.
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 import logging
 import math
@@ -31,7 +30,6 @@ from kiro_crew.dashboard.slot_persistence.metadata_values import (
 from kiro_crew.dashboard.state import (
     DashboardState,
     SlotOrigin,
-    append_and_surface,
     durable_row_count,
     note_crew_log_class,
     row_mid,
@@ -1036,30 +1034,33 @@ def inject_cron_result_to_dashboard(
     state.push_slots_update()
 
 
+#: The pending-context source a target-chat result's note is queued under.
+CRON_TARGET_NOTE_SOURCE = "cron"
+
+#: Ends a result clipped to fit a held note.
+_TARGET_NOTE_CLIPPED = "\n\n[Result shortened; the job's own tab has all of it.]"
+
+
 async def post_result_to_target_session(
-    state: DashboardState,
-    job: "CronJob",
-    result_text: str,
-    *,
-    _deadline: float | None = None,
+    state: DashboardState, job: "CronJob", result_text: str
 ) -> bool:
     """Post a run's result into the chat the job was created to target.
 
     ``job.target_session_key`` is a ``dashboard:<slot>`` key that
     ``POST /api/crons`` accepted. This is a copy, not a move: the job keeps its
     own tab, its ``cron:{id}`` session and its identity, and the chat gets only
-    the result row, never the prompt row, so it reads as the job's answer and
-    not as a turn the person typed. The row is appended to the live slot,
-    whose save persists it with the rest of that chat. Delivery rechecks that
-    the chat still belongs to the job's captured member.
+    the result, never the prompt row. The result goes through the slot-note
+    door (:func:`~kiro_crew.dashboard.chat_handlers.deliver_note`) with
+    ``durable=True``: it renders as a note bubble, its context half reaches the
+    chat's next turn, and a chat mid-turn gets it when that turn ends, from a
+    hold that survives a restart. Delivery rechecks that the chat still belongs
+    to the job's captured member.
 
     A chat that is not loaded is loaded from its transcript first. One the
     person closed stays closed (``adopt_closed`` is left off): a delivery does
-    not reopen a chat. Returns whether a row was posted; a chat that is gone,
-    closed, or now shows another conversation costs the copy, never the run.
-
-    A chat with a turn running or queued gets the row only after that turn
-    ends (:func:`_post_after_turn`), and this returns False meanwhile.
+    not reopen a chat. Returns whether the note was accepted (written, or held
+    durably); a chat that is gone, closed, or now shows another conversation,
+    or a note the hold refuses, costs the copy, never the run.
     """
     key = job.target_session_key
     if not isinstance(key, str) or not key.startswith("dashboard:"):
@@ -1079,7 +1080,9 @@ async def post_result_to_target_session(
         from kiro_crew.dashboard.state import load_window_off_loop
 
         await load_window_off_loop(slot)
-    # Body-scope: keeps session-record I/O off this module's import path.
+    # Body-scope: keeps session-record I/O and the note door off this module's import path.
+    from kiro_crew.dashboard.chat_handlers import NoteDelivery, deliver_note
+    from kiro_crew.dashboard.slot_buffers import MAX_DEFERRED_NOTE_CHARS
     from kiro_crew.execution_context import read_session_execution
 
     execution = await asyncio.to_thread(read_session_execution, key)
@@ -1097,62 +1100,28 @@ async def post_result_to_target_session(
         f"# Cron Job Result: {_safe_job_name(job)}{run_stamp(job)}{run_marker(job)}\n\n"
         f"{safe_result}"
     )
-    if any(msg.get("content") == content for msg in slot.messages):
+    if len(content) > MAX_DEFERRED_NOTE_CHARS:
+        # shortcut: a held note is capped, so a long result is cut; the job's tab
+        # keeps it whole. Raise the cap for cron notes if people miss the tail.
+        keep = MAX_DEFERRED_NOTE_CHARS - len(_TARGET_NOTE_CLIPPED)
+        content = content[:keep] + _TARGET_NOTE_CLIPPED
+    held = getattr(slot, "_deferred_notes", None) or ()
+    if any(msg.get("content") == content for msg in slot.messages) or any(
+        isinstance(note, dict) and note.get("content") == content for note in held
+    ):
         return False
-    if _turn_busy(slot):
-        # A row added mid-turn replaces the chat's streaming answer on screen.
-        _post_after_turn(state, job, result_text, slot_name, slot, _deadline)
+    # Nothing suspends between the checks above and deliver_note's first write.
+    delivery = await deliver_note(
+        state, slot, content=content, source=CRON_TARGET_NOTE_SOURCE, durable=True
+    )
+    if not isinstance(delivery, NoteDelivery):
+        logger.info(
+            "Cron '%s': target chat refused the note (%s)",
+            _safe_job_name(job),
+            getattr(delivery, "status", "?"),
+        )
         return False
-    append_and_surface(state, slot, "assistant", content, "msg msg-a")
     return True
-
-
-#: How long a result for a busy target chat waits for that chat's turn to end.
-_TARGET_IDLE_WAIT_SECS = 30 * 60.0
-_TARGET_IDLE_POLL_SECS = 1.0
-
-
-def _turn_busy(slot: Any) -> bool:
-    """A turn runs, is admitted, or waits in the queue on *slot*."""
-    return getattr(slot, "running", False) is True or bool(getattr(slot, "_queue", None))
-
-
-def _post_after_turn(
-    state: DashboardState,
-    job: "CronJob",
-    result_text: str,
-    slot_name: str,
-    slot: Any,
-    deadline: float | None,
-) -> None:
-    """Retry the post on a tracked task once *slot*'s turn ends.
-
-    The retry runs every check again, so a chat closed, relinked or handed to
-    another member while it waited gets nothing. A turn that outlasts the wait
-    costs the copy; the job's own tab still has the result.
-    """
-    now = time.monotonic()
-    if deadline is None:
-        deadline = now + _TARGET_IDLE_WAIT_SECS
-    elif now >= deadline:
-        logger.info("Cron '%s': target chat stayed busy; result not posted", _safe_job_name(job))
-        return
-    # The run's stamp and marker are read at post time: keep this run's.
-    snapshot = copy.copy(job)
-
-    async def _wait_then_post() -> None:
-        while _turn_busy(slot) and time.monotonic() < deadline:
-            if state.get_slot(slot_name) is not slot:
-                return
-            await asyncio.sleep(_TARGET_IDLE_POLL_SECS)
-        try:
-            await post_result_to_target_session(state, snapshot, result_text, _deadline=deadline)
-        except Exception:
-            logger.warning("Cron '%s': deferred target post failed", job.name, exc_info=True)
-
-    task = asyncio.create_task(_wait_then_post())
-    state._background_tasks.add(task)
-    task.add_done_callback(state._background_tasks.discard)
 
 
 def _app_owned(slot: Any) -> bool:

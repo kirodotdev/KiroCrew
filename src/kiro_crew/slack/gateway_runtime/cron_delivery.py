@@ -198,7 +198,10 @@ async def _deliver_cron_agent_result(
 
             # Best-effort: the job's own tab and the bell still carry the result.
             try:
-                await post_result_to_target_session(self.dashboard_state, job, result_text)
+                if await post_result_to_target_session(self.dashboard_state, job, result_text):
+                    # A note written or held durably reached the chat: a repeat
+                    # result is then suppressed like any delivered one.
+                    self._record_cron_delivery(job, rh)
             except Exception:
                 logger.warning(
                     "Cron '%s': posting into the target chat failed", job.name, exc_info=True
