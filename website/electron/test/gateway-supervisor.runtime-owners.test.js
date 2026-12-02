@@ -979,7 +979,8 @@ function adoptedGatewayHarness({
     dialog: {
       async showMessageBox(options) {
         state.dialogs.push(options);
-        return { response: 0 };
+        // This home's older gateway is offered a stop first; these tests adopt it.
+        return { response: Math.max(0, options.buttons.indexOf("Continue with existing gateway")) };
       },
     },
   });

@@ -913,9 +913,17 @@ does not have; the CLI still signals only a Kiro Crew listener on that port
 and refuses a gateway the desktop app runs. The shell then waits for the port
 to clear and for the old process to exit, and starts the bundled backend. A
 stop that leaves the orphan on the port surfaces the start-failure dialog,
-naming its pid. Unknown owners, remote tunnels, separate CLI installs, same or
-newer versions, Windows, and moved AppImages keep the existing reuse
-behavior. The shell does not restart or force-stop a stale gateway without
+naming its pid. An older gateway that runs from any other path (another
+install tree, a runtime copy, `kirocrew gateway` from a terminal) gets the
+same warning when it is a plain local Kiro Crew listener proven to hold this
+data folder's `gateway.lock` (the lock names its pid and it has the file
+open), and the warning always offers Stop and restart for it: the stop proves
+the same pid holds the lock again, then runs the same `kirocrew stop --port
+<port>`. Without that stop, quitting and reopening the app would find the
+same gateway every time, because the app stops only a gateway it spawned.
+Unknown owners, remote tunnels, a service-managed gateway of a separate
+install (on Linux, also one whose cgroup names a systemd unit), a gateway that holds no lock for this home, same or newer versions,
+Windows, and moved AppImages keep the existing reuse behavior. The shell does not restart or force-stop a stale gateway without
 the user's choice.
 
 On Windows a gateway left running from another install folder (an older
