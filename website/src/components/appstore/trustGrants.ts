@@ -26,11 +26,12 @@ export interface DisclosedPermissions {
   awsCli?: string[]
   workflows?: string[]
   members?: boolean
+  hostData?: string[]
 }
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows' | 'members'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows' | 'members' | 'hostData'
 >
 
 /**
@@ -63,5 +64,6 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     githubCli: permissions?.githubCli,
     awsCli: permissions?.awsCli,
     workflows: permissions?.workflows,
+    hostData: permissions?.hostData,
   }
 }

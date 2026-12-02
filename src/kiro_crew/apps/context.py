@@ -21,9 +21,11 @@ from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
 from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 from kiro_crew.apps.app_storage import AppStorage
 from kiro_crew.apps.appearance_packs_sdk import AppearancePacks
+from kiro_crew.apps.artifact_library_sdk import ArtifactLibrarySDK
 from kiro_crew.apps.audit_sdk import AuditSDK
 from kiro_crew.apps.aws_cli_operations import declared_aws_operations
 from kiro_crew.apps.aws_cli_sdk import AwsCliSDK
+from kiro_crew.apps.aws_profiles_sdk import AwsProfilesSDK
 from kiro_crew.apps.browser_sdk import BrowserSDK, browser_sdk_for
 from kiro_crew.apps.browser_sdk import preview_on as browser_preview_on
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
@@ -33,6 +35,12 @@ from kiro_crew.apps.embed_sdk import EmbedSDK
 from kiro_crew.apps.entry_point_admission_sdk import EntryPointAdmission
 from kiro_crew.apps.event_bus import EventBus
 from kiro_crew.apps.gateway_origin import loopback_gateway_origin
+from kiro_crew.apps.host_data_grants import (
+    ARTIFACTS_READ,
+    AWS_PROFILES_EDIT,
+    AWS_PROFILES_READ,
+    declared_host_data,
+)
 from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
@@ -192,6 +200,12 @@ class AppContext:
     # and the gateway's Application was wired in; every call re-reads that declaration,
     # the owner's approval and the owner's enable.
     members: AppMembersSDK | None = None
+    # The deploy profile registry, read and edited under its own lock (``aws_profiles_sdk``),
+    # and the person's artifact library, read-only (``artifact_library_sdk``). Each is
+    # None unless the manifest declares its ``permissions.hostData`` entry; every call
+    # re-reads that declaration, the approved set and the owner's enable.
+    aws_profiles: AwsProfilesSDK | None = None
+    artifact_library: ArtifactLibrarySDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -643,6 +657,10 @@ def build_app_context(
         from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
         workflows = AppWorkflowsSDK(app_name, turn_host)
+    host_data = set(declared_host_data(perms.get("hostData")))
+    profile_entries = {AWS_PROFILES_READ, AWS_PROFILES_EDIT}
+    aws_profiles = AwsProfilesSDK(app_name) if host_data & profile_entries else None
+    artifact_library = ArtifactLibrarySDK(app_name) if ARTIFACTS_READ in host_data else None
 
     members = None
     if perms.get("members") is True and turn_host is not None:
@@ -677,4 +695,6 @@ def build_app_context(
         aws_cli=aws_cli,
         workflows=workflows,
         members=members,
+        aws_profiles=aws_profiles,
+        artifact_library=artifact_library,
     )

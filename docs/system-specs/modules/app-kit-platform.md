@@ -8648,7 +8648,10 @@ level 37 adds `update` on `ctx.chat_slots.nudges()`, the pause and the narrowed 
 an app's own AutoNudge loop (§41), and `ctx.auto_approve.holds`, the read of whether the
 app's worker grant is still live on its slot (§36).
 level 38 adds `ctx.turns.pool()`, the bounded one-session-per-task turn pool with a work
-dir, model, effort and tool feed (§32a).
+dir, model, effort and tool feed (§32a);
+level 39 adds `permissions.hostData` with `ctx.aws_profiles`, the deploy profile registry
+read and edited under its own lock, and `ctx.artifact_library`, the person's artifact
+library read-only (§55).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -12115,14 +12118,16 @@ create, run and delete its Bots) and `config_dir` beyond
 the data home itself (`ctx.data_home` in-process, `KIROCREW_HOME` in a spawned backend,
 level 26), `platform.boot_platform`,
 and the domain modules
-(`knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron` beyond
+(`knowledge`, `deploy` beyond its AWS CLI chokepoint (§51, `ctx.aws_cli`) and its profile
+registry (§55, `ctx.aws_profiles`), `transcribe`, `vector_memory`, `cron` beyond
 `CronStoreUnreadable`, level 27, since an app reaches its own jobs through `ctx.cron`,
 `notifications.bus`), and `github_runner`'s `resolve_gh`, `gh_env` and `run_gh`: an app's
 `gh` runs through `ctx.github_cli` (§50, level 32), so the app never holds the credential.
 An app's own entries in its chat slots' crew log are §41's
 level-30 crew log methods, not a `crew_log` name here. Three such reaches are closed outside this package, with no name
 in it: a Knowledge Library upload is the declared `=/api/knowledge/ingest` route, an
-artifact is made through `=/api/artifacts`, and a one-shot model call is
+artifact is made through `=/api/artifacts` (and the library is listed and read, read-only,
+through §55's `ctx.artifact_library`), and a one-shot model call is
 `ctx.turns.run_oneshot` (§ 32a) in place of `knowledge.llm_pool.LLMPool`, as Research
 Lab's wheel copy declares them (§ 33, "Permission parity of the wheel copies"). The
 workflow service is not offered by name: an app runs the workflows it ships through
@@ -14170,6 +14175,108 @@ Writers: `apps/app_members_sdk.py`, `apps/agent_turn_sdk.py` (`run_member_turn`)
 `test/test_app_members_sdk.py`, `website/src/test/TrustAppModalMembers.test.tsx`. App authors:
 `docs/app-kit/api-reference.md` § Bots of your own, `docs/app-kit/manifest-reference.md`
 (`permissions.members`).
+
+## 55. The gateway's own records an app reads or edits: the profile registry and the artifact library (seam level 37)
+
+Two of the AWS Control app's reaches are the person's records the gateway keeps, not the
+app's: the deploy profile registry (`deploy/profiles.py`), which its accounts pane lists
+and edits by private name (`load_registry`, `locked_registry`, `make_entry`,
+`discover_aws_profiles`, `deploy.iam.policy_json`), and the artifact library
+(`artifacts.get_default_store`, `_validate_slug`), which its Library pane lists and
+pushes from. The owner's ruling on both (D8, option A, "align everything with the
+built-in version and go through the gateway"): the registry is read, and edited only
+through the host's own registry lock; the library is a read-only listing and read; each
+a declared permission shown at install. `permissions.hostData` is that shape.
+
+**Declared, shown at install, checked on every call.** `permissions.hostData` is a list of
+entries from the frozen table in `apps/host_data_grants.py`: `awsProfiles.read`,
+`awsProfiles.edit` and `artifacts.read`. An entry off the table, a repeat, or anything but a
+list of strings fails validation (`host_data_errors`). `ctx.aws_profiles` is `None` unless
+the manifest declares an `awsProfiles.*` entry, and `ctx.artifact_library` unless it
+declares `artifacts.read`. The trust prompt lists each declared entry in plain words in its
+own box (`trust-host-data`), a store entry discloses the list before install, and the CLI
+install summary prints each under a `Your data:` line. Each entry is an entry of the
+`hostData` grant family (`point_grants`, explicit-only), staged like `kiroOperations`: an
+install approves what the trust prompt listed, and an update that adds an entry holds it
+until the owner approves it on the app's page, where the row's `hostDataGrant`
+(`approved`, `staged`) lists it (`staged-host-data`) and approving sends it as
+`grantsConsent.hostData` to the enable route. Every call re-reads the live declaration,
+which must name that call's entry (`not_declared`), the owner's approved set, which must
+hold it (`not_approved`), and the owner's enable from the sandbox-sealed marker
+`host_exec_grants.host_exec_granted` (`not_enabled`); an unreadable grant is `not_enabled`.
+A refusal raises `HostDataRefused` having read or written nothing. Every call writes
+exactly one Security Event Log row however it leaves, caller `app:<name>`, source
+`app_context`, naming the operation and a count, never a profile name: the row is written
+by `host_data_grants.admitted` and nowhere else, as `allowed`, a denial with its reason, a
+mapped outcome (`not_found` for a missing artifact) or `error` with the exception's class. An adopted former built-in may declare only
+the entries its wheel copy declares (E9), so the AWS Control wheel copy declares all three.
+
+**The profile registry (`ctx.aws_profiles`, `apps/aws_profiles_sdk.py`).** `awsProfiles.read`
+gives `registry()` (a copy of the registry the registry's own reader returns, which reads an
+unreadable file as empty for display), `resolve(name)`, `discover()` (the names
+`aws configure list-profiles` reports through the deploy engine's chokepoint, `None` when the
+gateway cannot ask: an AWS CLI v1 or Windows), `aws_cli_is_v1()` and `drive_policy()` (the
+drive-tier IAM policy text). `awsProfiles.edit` gives `add(names, regions)` and
+`remove(names)`, each run inside `deploy.profiles.locked_registry`, so the read, the change
+and the save hold the registry's exclusive lock, and an unreadable registry is moved aside
+or refused (`registry_unreadable`), never saved over. The gateway holds the registry's
+rules, not the app: a name is in the stored form the registry's loader keeps
+(`invalid_names`), a region in the region form (`invalid_region`); a name added must be one
+the AWS CLI reports on this machine (`unknown_profile`; `profiles_unavailable` when the
+gateway cannot ask, so Windows registers none, as the built-in did); the registry keeps at
+most 50 entries; no account is recorded; and the default always names a registered profile.
+A removal first withdraws every paid-service consent grant naming a registered target
+(`aws_consent.revoke_for_profile`), so a later registration under the name starts
+unconsented, and refuses, removing nothing, when that withdrawal cannot be written
+(`consent_unwritable`). Nothing here reads or writes `~/.aws`.
+
+**The artifact library (`ctx.artifact_library`, `apps/artifact_library_sdk.py`).** `list()`
+answers every artifact's record (slug, name, kind, version, description, tags, timestamps)
+newest first, and `read(slug)` one record with its current `content` and `sourceMissing`.
+Read-only by construction: it never calls a store method that writes (the store's `get`
+may backfill a record's history or assign a content token), and reads the store's files
+itself, each through a pin. The store's root is pinned by its resolved path, an artifact's
+directory is opened through it (`PinnedDirectory.child`, which refuses a link or junction
+at the name in the open), and `meta.json` and `current.html` through the directory's pin,
+which refuses a link at the name, a hard link and anything but a regular file, under a size
+bound; a link at the slug is `link_refused`, and a record whose slug is not its directory's
+name is left out of the list and refused by `read`. A file-backed artifact's current content
+is its live source file, read the way the store reads it for every viewer
+(`artifacts_source_link._try_read_source_path`: confined to the roots the store allows,
+sensitive paths refused, an `O_NOFOLLOW` descriptor checked against that root), and when
+that read is refused the stored snapshot is answered with `sourceMissing`. Only the current
+version is read, and an image's binary asset is not read. A missing artifact raises the
+store's `ArtifactNotFoundError` (a `not_found` row, so a probe for slugs is recorded) and a
+malformed slug its `ArtifactValidationError` (a denial, `invalid_slug`)
+(`ctx.artifact_library.NotFound`, `.Invalid`); `is_slug` answers the slug shape and reads
+nothing. The content is the person's, handed over as the store holds it: the app's own
+credential scan before an upload stays the app's. The grant reaches every artifact in the
+person's library, not only ones the app made, and the trust prompt, the store disclosure and
+the CLI summary each say so in those words.
+
+**Level 37.** `permissions.hostData`, `ctx.aws_profiles` and `ctx.artifact_library` are the
+level's; `scripts/adoption_pin.py` counts the key and both context names at 37. Neither seam
+has a backend SDK spelling: the app that needs them runs its routes in the gateway.
+
+`test/test_app_host_data.py` pins the declaration (validation, the context attributes, the
+staged family and the app row, an entry an update added held for the owner), the grant on
+every call (no declaration, no approval, no enable and an unreadable grant each refuse with
+one denial row and touch nothing; an admitted call writes exactly one row whether it
+returns, is refused, finds nothing or raises), the registry (each read; an add of a name the CLI does
+not report, a malformed name or region, and an add when the CLI cannot be asked refused;
+the cap, the skip of a registered name and the default; an add on an unreadable registry
+refused with the file kept; a removal that withdraws consent first, refuses and keeps the
+profile when it cannot, and re-points the default), the library (the list and a read; a
+link at the slug, a hard-linked or linked `meta.json`, a linked `current.html`, a record
+under another slug; no store write on any read; a file-backed artifact's live content and
+its snapshot fallback), and the install surfaces (the CLI summary, the store disclosure, E9
+and the pin tool at 37). `website/src/test/TrustAppModalHostData.test.tsx` pins the trust
+prompt box and the app page's held entry.
+
+Writers: `apps/host_data_grants.py`, `apps/aws_profiles_sdk.py`,
+`apps/artifact_library_sdk.py`, `apps/context.py`, `apps/point_grants.py`,
+`apps/manifest_sections.py`, `apps/permissions.py`, `apps/official_catalog.py`,
+`apps/manager_lookup.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`.
 
 ## Windows stale-backend cleanup capacity
 

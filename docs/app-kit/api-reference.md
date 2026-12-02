@@ -2662,6 +2662,51 @@ its roster record names your app as its source, so keep the `member_id`s you get
 uninstall leaves your Bots in the crew under your app's name, and a reinstall of your app
 finds them again.
 
+### Profile registry (`ctx.aws_profiles`)
+
+Level 37. The person's deploy profile registry, the list of AWS profiles they work with
+(names, regions, the account each last resolved to, and the default; never a key), read and
+edited by the Gateway. Declare `"awsProfiles.read"` and, to edit, `"awsProfiles.edit"` in
+[`permissions.hostData`](manifest-reference.md); `ctx.aws_profiles` is `None` without either.
+Every member is blocking: call it through `asyncio.to_thread`.
+
+| Member | Description |
+|---|---|
+| `registry()` | A copy of the registry: `{"version", "profiles": [{"name", "region", "account", "verified_at", "note"}], "default"}`; an unreadable file reads as empty. Needs `awsProfiles.read` |
+| `resolve(name="")` | `(name, region)` of a registered profile, the default's for `""`, or `None`. Needs `awsProfiles.read` |
+| `discover()` | The profile names `aws configure list-profiles` reports (never a file read), or `None` when the Gateway cannot ask (AWS CLI v1, Windows). Needs `awsProfiles.read` |
+| `aws_cli_is_v1()`, `drive_policy()` | Whether the Gateway's `aws` is AWS CLI v1; the drive-tier IAM policy JSON the person pastes into their account. Need `awsProfiles.read` |
+| `add(names, regions=None)` | Registers each name, with its region from *regions* (`""` for the default region), inside the registry's lock, and answers `{"added", "skipped"}`. Each name must be one the AWS CLI reports on this machine; a registered name, or one past 50 entries, is skipped. Needs `awsProfiles.edit` |
+| `remove(names)` | Drops each name, inside the registry's lock, after withdrawing every paid-service confirmation that names it, and answers `{"removed", "skipped", "consentWithdrawn"}`. `~/.aws` is never touched. Needs `awsProfiles.edit` |
+
+A refusal raises `HostDataRefused` (`reason`) having read or written nothing:
+`not_declared`, `not_approved` (an update added the entry and the owner has not approved
+it yet), `not_enabled`, `invalid_names`, `invalid_region`, `unknown_profile`,
+`profiles_unavailable`, `registry_unreadable`, `registry_unwritable` or
+`consent_unwritable`. Every call writes one Security Event Log row under your app, naming a
+count and never a profile name.
+
+### Artifact library (`ctx.artifact_library`)
+
+Level 37. The person's whole artifact library, every artifact in it and not only ones your
+app made, listed and read, never written; the trust prompt tells the person so. Declare
+`"artifacts.read"` in [`permissions.hostData`](manifest-reference.md); `ctx.artifact_library`
+is `None` without it. Every read goes through a pinned, no-follow open of the store's own
+files, and only the current version is read. Blocking: call it through `asyncio.to_thread`.
+
+| Member | Description |
+|---|---|
+| `list()` | Every artifact's record (`slug`, `name`, `kind`, `version`, `description`, `tags`, `createdAt`, `updatedAt`), newest first, without content |
+| `read(slug)` | One record with its current `content` (for a file-backed artifact, its live source file when that read is allowed, else the stored snapshot with `sourceMissing: true`); an image's binary asset is not read |
+| `is_slug(slug)` | Whether *slug* has a shape the store could have produced; reads nothing |
+| `NotFound`, `Invalid` | The store's `ArtifactNotFoundError` and `ArtifactValidationError`, which `read` raises for a missing artifact and a malformed slug |
+
+A refusal raises `HostDataRefused`: `not_declared`, `not_approved`, `not_enabled`,
+`link_refused` (a link or junction at the slug) or `unreadable`. Every call writes one
+Security Event Log row under your app, a read of a missing artifact included. The content
+is the person's own, handed over as the store holds it, so scan it yourself before it
+leaves the machine.
+
 ### Data home (`ctx.data_home`)
 
 Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
@@ -3538,7 +3583,10 @@ level 35 adds `permissions.workflows` with your app's own
 [Bots of your own](#bots-of-your-own-ctxmembers) (`ctx.members`), and level 37 adds the pause and revival of your own
 loops (`update` on the [chat slots'](#chat-slots-ctxchat_slots) `nudges()` view) and
 [`ctx.auto_approve.holds`](#worker-auto-approve-ctxauto_approve), and level 38 adds
-[`ctx.turns.pool`](#a-bounded-pool-of-tasks-ctxturnspool-level-38); each level
+[`ctx.turns.pool`](#a-bounded-pool-of-tasks-ctxturnspool-level-38), and level 39 adds the
+[profile registry](#profile-registry-ctxaws_profiles) and the
+[artifact library](#artifact-library-ctxartifact_library) behind `permissions.hostData`;
+each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one
