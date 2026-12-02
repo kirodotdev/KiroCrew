@@ -376,10 +376,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       const rgb = topic.get(l.cluster) ?? colors.unclustered
       let alpha: number
       if (at !== null) alpha = linkAlpha(zoom, l.sim, l.a === at || l.b === at ? 'lit' : 'dim')
-      else if (l.hub) alpha = hubLinkAlpha(zoom, l.sim)
       else {
-        // A lit set strengthens the links between its hits; one memory's own links outrank it.
-        const base = linkAlpha(zoom, l.sim, 'none'), a = (shown.items[l.a] as GraphNodeRow).id, b = (shown.items[l.b] as GraphNodeRow).id
+        // A lit set strengthens the links between its hits, topic links too, from each
+        // link's own baseline; one memory's own links outrank it.
+        const base = l.hub ? hubLinkAlpha(zoom, l.sim) : linkAlpha(zoom, l.sim, 'none')
+        const a = (shown.items[l.a] as GraphNodeRow).id, b = (shown.items[l.b] as GraphNodeRow).id
         const next = litLinkAlpha(base, to, a, b)
         alpha = e >= 1 ? next : lerp(litLinkAlpha(base, from, a, b), next, e)
       }

@@ -407,6 +407,33 @@ describe('the memory graph over every memory', () => {
     expect(g.config.linkVisibilityMinTransparency).toBeGreaterThan(0)
   })
 
+  it('dims a topic link between two misses while a search is lit, as it dims the other links', async () => {
+    const two = [
+      { ...node('a1', 'fact', -40, 0), cluster: 0, links: [['b1', 0.9], ['a2', 0.95]] }, { ...node('a2', 'fact', -36, 4), cluster: 0, links: [['a1', 0.95]] },
+      { ...node('b1', 'fact', 40, 0), cluster: 1, links: [['a1', 0.9], ['b2', 0.95]] }, { ...node('b2', 'fact', 36, 4), cluster: 1, links: [['b1', 0.95]] },
+    ]
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), totals: { fact: 4 },
+      clusters: [{ id: 0, x: -38, y: 2, r: 30, count: 2, label: 'left' }, { id: 1, x: 38, y: 2, r: 30, count: 2, label: 'right' }],
+      bounds: [-60, -60, 60, 60] } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: two, cursor: null } as never)
+    // Two far hits not drawn here keep the camera on the whole store, so only the light changes.
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', total: 3,
+      matches: [{ id: 'a2', x: -36, y: 4 }, { id: 'far1', x: -60, y: -60 }, { id: 'far2', x: 60, y: 60 }] } as never)
+    motion.reduced = true
+    renderTab()
+    const g = await drawn(4)
+    const indexOf = (id: string) => two.findIndex(n => n.id === id)
+    const pairs = () => Array.from({ length: g.links.length / 2 }, (_, i) => [g.links[i * 2], g.links[i * 2 + 1]].sort().join('-'))
+    const hub = [indexOf('a1'), indexOf('b1')].sort().join('-')
+    expect(pairs()).toContain(hub)
+    const alphaOf = (key: string) => g.linkColors[pairs().indexOf(key) * 4 + 3]
+    const before = alphaOf(hub)
+    expect(before).toBeGreaterThan(0)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
+    // Neither end of the topic link is a hit, so it fades with the rest.
+    await waitFor(() => expect(alphaOf(hub)).toBeLessThan(before))
+  })
+
   it('opens a tapped memory on the Graph tab in the Memories detail view, and closing keeps the view', async () => {
     motion.reduced = true
     const jump = renderTab()
