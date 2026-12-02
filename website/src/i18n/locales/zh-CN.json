@@ -10341,7 +10341,10 @@
         "conductor_confirm": "全部关闭",
         "conductor_title_unknown": "关闭此会话及其未关闭的 Worker？",
         "reason_workers_unknown": "它有未关闭的 Worker，会随之关闭。",
-        "reason_workers_other": "它有 {{count}} 个未关闭的 Worker，会随之关闭。"
+        "reason_workers_other": "它有 {{count}} 个未关闭的 Worker，会随之关闭。",
+        "job_name": "“{{name}}”",
+        "jobs_more_other": "另外 {{count}} 个",
+        "reason_jobs_other": "定时任务 {{jobs}} 会把结果发到这个聊天。聊天关闭期间，结果改为以通知送达，直到你重新打开它。"
       },
       "reload_failed": "会话重新加载失败。代理可能正在处理消息或网关不可达；请等会话空闲后重试。",
       "duplicate_unreachable": "无法复制此会话。无法连接到 {{productName}}。请检查网络连接后重试。",
@@ -13875,7 +13878,8 @@
       "reclick_toggles_side_panel_shortcut": "再次点击可显示或隐藏侧边面板（{{shortcut}}）",
       "show_linked_items_other": "显示 {{count}} 个关联项",
       "hide_linked_items": "隐藏关联项",
-      "show_linked_items_failed_other": "显示 {{count}} 个关联项，有检查失败"
+      "show_linked_items_failed_other": "显示 {{count}} 个关联项，有检查失败",
+      "delete_history_session_jobs_other": "定时任务 {{jobs}} 会把结果发到这个聊天。删除聊天后，这些任务会移到“日程”页面，没有聊天也会继续运行。"
     },
     "connectionsPage": {
       "action_failed": "操作失败：{{error}}",

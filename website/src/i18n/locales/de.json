@@ -10586,7 +10586,12 @@
         "conductor_title_unknown": "Diese Sitzung und ihre offenen Worker schließen?",
         "reason_workers_unknown": "Sie hat offene Worker, die mit ihr geschlossen werden.",
         "reason_workers_one": "Sie hat {{count}} offenen Worker, der mit ihr geschlossen wird.",
-        "reason_workers_other": "Sie hat {{count}} offene Worker, die mit ihr geschlossen werden."
+        "reason_workers_other": "Sie hat {{count}} offene Worker, die mit ihr geschlossen werden.",
+        "job_name": "„{{name}}“",
+        "jobs_more_one": "{{count}} weiterer",
+        "jobs_more_other": "{{count}} weitere",
+        "reason_jobs_one": "Der geplante Job {{jobs}} liefert seine Ergebnisse in diesen Chat. Solange der Chat geschlossen ist, kommen sie als Benachrichtigungen, bis du ihn wieder öffnest.",
+        "reason_jobs_other": "Die geplanten Jobs {{jobs}} liefern ihre Ergebnisse in diesen Chat. Solange der Chat geschlossen ist, kommen sie als Benachrichtigungen, bis du ihn wieder öffnest."
       },
       "reload_failed": "Sitzung konnte nicht neu geladen werden. Der Agent ist möglicherweise mitten in einem Durchlauf oder das Gateway ist nicht erreichbar; versuche es erneut, wenn die Sitzung inaktiv ist.",
       "duplicate_unreachable": "Diese Sitzung konnte nicht dupliziert werden. {{productName}} ist nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.",
@@ -14269,7 +14274,9 @@
       "show_linked_items_other": "{{count}} verknüpfte Elemente anzeigen",
       "hide_linked_items": "Verknüpfte Elemente ausblenden",
       "show_linked_items_failed_one": "{{count}} verknüpftes Element anzeigen, eine Prüfung ist fehlgeschlagen",
-      "show_linked_items_failed_other": "{{count}} verknüpfte Elemente anzeigen, eine Prüfung ist fehlgeschlagen"
+      "show_linked_items_failed_other": "{{count}} verknüpfte Elemente anzeigen, eine Prüfung ist fehlgeschlagen",
+      "delete_history_session_jobs_one": "Der geplante Job {{jobs}} liefert seine Ergebnisse in diesen Chat. Wird der Chat gelöscht, wandert der Job auf die Seite „Zeitplan“ und läuft dort ohne Chat weiter.",
+      "delete_history_session_jobs_other": "Die geplanten Jobs {{jobs}} liefern ihre Ergebnisse in diesen Chat. Wird der Chat gelöscht, wandern die Jobs auf die Seite „Zeitplan“ und laufen dort ohne Chat weiter."
     },
     "connectionsPage": {
       "action_failed": "Aktion fehlgeschlagen: {{error}}",

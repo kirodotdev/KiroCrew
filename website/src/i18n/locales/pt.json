@@ -10831,7 +10831,14 @@
         "reason_workers_unknown": "Ela tem workers abertos, que fecham junto.",
         "reason_workers_one": "Ela tem {{count}} worker aberto, que fecha junto.",
         "reason_workers_many": "Ela tem {{count}} workers abertos, que fecham junto.",
-        "reason_workers_other": "Ela tem {{count}} workers abertos, que fecham junto."
+        "reason_workers_other": "Ela tem {{count}} workers abertos, que fecham junto.",
+        "job_name": "“{{name}}”",
+        "jobs_more_one": "mais {{count}}",
+        "jobs_more_many": "mais {{count}}",
+        "jobs_more_other": "mais {{count}}",
+        "reason_jobs_one": "A tarefa agendada {{jobs}} envia os resultados para este chat. Enquanto o chat estiver fechado, os resultados chegam como notificações, até você reabri-lo.",
+        "reason_jobs_many": "As tarefas agendadas {{jobs}} enviam os resultados para este chat. Enquanto o chat estiver fechado, os resultados chegam como notificações, até você reabri-lo.",
+        "reason_jobs_other": "As tarefas agendadas {{jobs}} enviam os resultados para este chat. Enquanto o chat estiver fechado, os resultados chegam como notificações, até você reabri-lo."
       },
       "reload_failed": "Falha ao recarregar a sessão. O agente pode estar no meio de um turno ou o gateway inacessível; tente novamente quando a sessão estiver ociosa.",
       "duplicate_unreachable": "Não foi possível duplicar esta sessão. Não foi possível acessar o {{productName}}. Verifique sua conexão e tente novamente.",
@@ -14663,7 +14670,10 @@
       "hide_linked_items": "Ocultar itens vinculados",
       "show_linked_items_failed_one": "Mostrar {{count}} item vinculado, uma verificação falhou",
       "show_linked_items_failed_many": "Mostrar {{count}} itens vinculados, uma verificação falhou",
-      "show_linked_items_failed_other": "Mostrar {{count}} itens vinculados, uma verificação falhou"
+      "show_linked_items_failed_other": "Mostrar {{count}} itens vinculados, uma verificação falhou",
+      "delete_history_session_jobs_one": "A tarefa agendada {{jobs}} envia os resultados para este chat. Ao excluir o chat, a tarefa vai para a página Agendamentos, onde continua rodando sem chat.",
+      "delete_history_session_jobs_many": "As tarefas agendadas {{jobs}} enviam os resultados para este chat. Ao excluir o chat, as tarefas vão para a página Agendamentos, onde continuam rodando sem chat.",
+      "delete_history_session_jobs_other": "As tarefas agendadas {{jobs}} enviam os resultados para este chat. Ao excluir o chat, as tarefas vão para a página Agendamentos, onde continuam rodando sem chat."
     },
     "connectionsPage": {
       "action_failed": "Falha na ação: {{error}}",
