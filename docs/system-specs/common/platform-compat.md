@@ -914,10 +914,11 @@ way ([app-kit-platform](../modules/app-kit-platform.md)). Regressions:
 
 An exit `AcpRuntime` observes rather than causes (the reader's EOF branch or
 `_exit_watch_loop`) runs the same drain on Windows once
-`_retire_tracking_after_exit` has confirmed it, because a Windows descendant has no
-`kiro_pids.txt` line the sweep could reap it by. The drain retires the root's
-tracking under its pin; `WindowsTreeDrainPending` is one WARNING line, and a drain
-that cannot confirm keeps its pins for the sweep. Regression:
+`_retire_tracking_after_exit` has confirmed it, because the drain ends the whole tree at
+once, its Job included, while a sweep ends by exact handle only the descendants the
+runtime's `kiro_pids.txt` lines name, and only once their root is gone. The drain
+retires the root's tracking under its pin; `WindowsTreeDrainPending` is one WARNING
+line, and a drain that cannot confirm keeps its pins for the sweep. Regression:
 `test/test_runtime_cleanup_windows.py::test_observed_root_exit_ends_the_tree_it_left_behind`.
 
 ## Pod lifetime Job primitives

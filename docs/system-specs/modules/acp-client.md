@@ -6064,8 +6064,10 @@ leaves one more look to a task of its own when it sees no descendant
 (`_rescan_descendants_later`, `_DESCENDANT_RESCAN_DELAY` later): an ordinary
 pass, serialized and identity-bracketed like the rest, which the kill cancels.
 Where the walk cannot
-see a descendant (`walk_observes_descendants()` is false: Windows) the scan is
-a no-op: nothing is read, and no retry is scheduled. That in-memory snapshot is the half the
+see a descendant (`walk_observes_descendants()` is false: Windows) the runtime's
+pass walks `platform_compat.attributed_descendants` from the root's spawn
+identity instead, and no retry is scheduled; the client's scans record nothing
+there. That in-memory snapshot is the half the
 teardown sweep falls back on when the root cannot be walked: a walk enumerates
 descendants FROM the root, so a root that exits first leaves its subtree
 reparented to init and unreachable. Teardown prunes by descendant liveness and
@@ -6078,10 +6080,10 @@ kiro-cli launches every stdio MCP server as the leader of a group of its own. Th
 descendant scan above runs only after a successful start, so a runtime that failed
 before it had recorded nothing and its MCP servers outlived it untracked. The
 failed-start arm of `AcpRuntime._spawn_admitted` therefore scans the tree first
-(`_record_tree_before_failed_start_kill`, while the root still links it; POSIX
-only), kills
+(`_record_tree_before_failed_start_kill`, while the root still links it), kills
 the group, then `_kill_failed_start_escapees` SIGKILLs each recorded descendant
-whose identity still matches the scan and prunes the confirmed-dead entries; a
+whose identity still matches the scan (on Windows the drain has already ended the
+tree, so only the prune runs) and prunes the confirmed-dead entries; a
 survivor keeps its entry for the orphan sweep. The whole cleanup (stderr settle,
 scan, kill, reap) runs as one task, `_failed_start_cleanup`, that the guard only
 waits on behind `asyncio.shield`. A cancel of the spawning task, which ordinary
@@ -7065,9 +7067,9 @@ with the measured code (logged as `reaped after an observed exit`, a literal tem
 distinct from the kill path's `reaped after kill`, because a log line that says
 "killed" must name who killed), re-probes `pid_exists`, and retires the ROOT's
 lines off the loop (`asyncio.to_thread`, since the untrack takes the file locks
-the sweep contends for). On Windows a descendant has no line of its own for the
-sweep to reap it by, so the confirmed exit drains the root's exact-handle tree and
-its Job instead, which retires the root's lines under its pin
+the sweep contends for). On Windows a sweep ends only the descendants a line names,
+so the confirmed exit drains the root's exact-handle tree and its Job instead, which
+retires the root's lines under its pin
 ([platform-compat](../common/platform-compat.md#windows-session-tree-teardown)).
 EOF is not the only confirmed-exit observer: the
 `_exit_watch_loop` task — started beside the reader at spawn and cancelled beside

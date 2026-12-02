@@ -1302,8 +1302,8 @@ async def _record_tree_before_failed_start_kill(self: AcpRuntime) -> dict[int, C
     runs it inside a shielded cleanup task, so the spawning task's
     cancellation never reaches it; a cancellation of the cleanup task itself
     (loop shutdown) is absorbed so the kill that follows still runs, leaving
-    the tree to the group kill alone. Where the walk cannot see a descendant
-    the scan is a no-op and this returns nothing.
+    the tree to the group kill alone. A scan that recorded nothing returns
+    nothing.
     """
     try:
         await self._snapshot_descendants()
