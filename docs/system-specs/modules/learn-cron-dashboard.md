@@ -2289,10 +2289,19 @@ A job carrying `member_id` is a Bot's own schedule. The Schedule page resolves i
 against the members roster (`membersRosterQuery`, `GET /api/members`): creation stores
 the Bot's durable id in `member_id` (`bind_cron_memory`), which is the roster
 row's `slug`, so `crewmateForJob` matches on the slug alone, as `wakesCrew` does; a
-slug two rows share names nobody. The list's Type cell shows
-such a job as **Bot**, with the Bot's face and name linking to
-`/members?member=<name>`; with no roster row (still loading, or the Bot is gone)
-it shows the raw id, unlinked; a failed roster read is reported by an inline
+slug two rows share names nobody. The list puts the user's own jobs (their
+folders and ungrouped jobs, as before) above the Bot jobs, which are grouped one
+group per Bot (`ScheduleBotSections`, groups ordered by the name their header
+shows). A Bot job sits in its Bot's group even when it has a `folder_id`. Each
+group header shows the Bot's face, name and job count, collapses its group (not
+persisted; bypassed while a filter is active, as for folders; the page holds the
+collapsed set, so **Select all** takes exactly the rows shown: a collapsed Bot
+group's jobs are left out, and folder collapse never hides a Bot job) and links **Open
+bot** to `/members?member=<name>`; with no roster row (still loading, or the Bot
+is gone) the header shows the raw id, unlinked. **Your schedules** and **Bot
+schedules** section headers show only when both kinds of job are listed, so a
+user with no Bot jobs sees the plain folder list. A Bot job's Type cell reads
+**Bot** alone. A failed roster read is reported by an inline
 `ErrorNotice` with Retry above the list (hidden while the job dialog is open). A
 **by Bot** dropdown beside the search box, shown
 only when a listed job resolves to a Bot, narrows the list to one Bot's
