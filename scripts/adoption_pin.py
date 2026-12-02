@@ -127,7 +127,7 @@ _HOST_ROUTE_LEVELS = {
 #: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a). They
 #: count where the method is read off that seam of a context (``ctx.turns.pool(...)``).
 _CONTEXT_SEAM_METHODS = {
-    "turns.pool": 36,
+    "turns.pool": 38,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,

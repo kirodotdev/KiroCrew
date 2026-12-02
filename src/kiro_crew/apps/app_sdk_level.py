@@ -224,4 +224,4 @@ effort, with a redacted tool-event callback, under one per-app bound the app may
 but never raise past the host's ceiling; it runs only one of the app's own agents.
 """
 
-APP_SDK_LEVEL = 37
+APP_SDK_LEVEL = 38

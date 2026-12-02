@@ -134,4 +134,4 @@
  * task, in a work dir inside the app's data, at its own model and effort, with a
  * redacted tool feed. The dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 37
+export const APP_SDK_LEVEL = 38

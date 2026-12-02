@@ -4,7 +4,7 @@ An app that fans work out to agents (one review per pull request, say) needs mor
 :meth:`AgentTurnSDK.run` gives it: each task on a session of its own, in a work
 directory of its own, at a model and reasoning effort the person chose, with a feed of
 the tools the agent calls, and a bound on how many run at once. Before this seam
-(App Kit level 36) the only way was to start an ACP runtime by private name, choose its
+(App Kit level 38) the only way was to start an ACP runtime by private name, choose its
 approvals and write its effort overlay by hand. This module is the public door, and it
 fixes what the app must not choose:
 
@@ -211,15 +211,15 @@ def _parts_below(base: Path, target: Path) -> list[Path]:
 
 
 def _title_for_app(title: object) -> str:
-    """A tool title as the app may read it: redacted in full, then cut."""
-    from kiro_crew.platform import redact_via_context
-    from kiro_crew.security.redaction_switch import always_scan
+    """A tool title as the app may read it: redacted in full, then cut.
+
+    ``apps.app_redaction.redacted_for_app``, the one pass for text an app seam hands the
+    app (``redact_via_context`` under ``always_scan``), the one a turn's reply takes.
+    """
+    from kiro_crew.apps.app_redaction import redacted_for_app
 
     text = title if isinstance(title, str) else ""
-    # An app is never the owner alone, so no owner view may stand the pass down.
-    with always_scan():
-        redacted = redact_via_context(text)
-    return redacted[:MAX_EVENT_TITLE_CHARS]
+    return redacted_for_app(text)[:MAX_EVENT_TITLE_CHARS]
 
 
 def _tool_observer(
@@ -360,12 +360,18 @@ class AgentTurnPool:
             )
             return PooledTurn(reply=reply)
         finally:
-            # The key is never used again, so its own-agent verdict goes with it.
+            from kiro_crew.apps.agent_launch import unbind_session_app_agent
+            from kiro_crew.skill_scope_pin import pin_session_skill_spec
+
+            # The key is never used again, so its own-agent verdict, its binding to
+            # the registered spec and its skill pin go with it.
             _own_agent_by_session.pop(key, None)
             try:
                 await sessions.destroy(key)
             except Exception:
                 logger.debug("%s: pooled session destroy failed", sdk.app_name, exc_info=True)
+            unbind_session_app_agent(key)
+            pin_session_skill_spec(key, None)
 
 
 __all__ = [

@@ -17,6 +17,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -112,6 +113,10 @@ def denials(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(agent_turn_sdk, "_own_agent_by_session", {})
     # A new conversation: no session-map entry names an owner for the key.
     monkeypatch.setattr(agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None)
+    # The launch of the registered spec has its own file, test_app_agent_turn_launch.py.
+    monkeypatch.setattr(agent_turn_sdk, "_launch_plan", lambda _app, _agent, _backend: (None, ""))
+    monkeypatch.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_turn_sdk, "_claim_refusal", lambda _app, _provider, _copy: None)
 
     async def _admit(work: Any, **_kwargs: Any) -> Any:
         return await work

@@ -1,4 +1,4 @@
-"""``ctx.turns.pool()``: an app's bounded, one-session-per-task agent turns (seam level 36).
+"""``ctx.turns.pool()``: an app's bounded, one-session-per-task agent turns (seam level 38).
 
 A pooled task takes the level-2 turn's whole path (the spawn ceiling, the hook gate,
 admission), and adds only what these tests pin: a work dir inside the app's own data
@@ -12,9 +12,11 @@ Every manager here is a recorder; no real session, provider or gate runs.
 from __future__ import annotations
 
 import asyncio
+import gc
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -91,6 +93,18 @@ def _every_agent_is_the_apps_own(_floor_monkeypatch: pytest.MonkeyPatch) -> None
     against a real agents folder; these tests are about the pool.
     """
     _floor_monkeypatch.setattr(agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None)
+    # The launch of the registered spec (the launch copy, the claimed-session check)
+    # has its own file, ``test_app_agent_turn_launch.py``.
+    _floor_monkeypatch.setattr(
+        agent_turn_sdk, "_launch_plan", lambda _app, _agent, _backend: (None, "")
+    )
+    _floor_monkeypatch.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=None))
+    _floor_monkeypatch.setattr(
+        agent_turn_sdk, "_claim_refusal", lambda _app, _provider, _copy: None
+    )
+    # A pooled key is new: no session-map entry names an owner for it
+    # (``test_app_agent_turn_key_owner.py`` pins the pool's refusal of another app's).
+    _floor_monkeypatch.setattr(agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None)
 
 
 def test_every_test_starts_with_no_app_bound():
@@ -329,6 +343,73 @@ def test_no_more_tasks_run_at_once_than_the_bound(tmp_path, monkeypatch, admitte
     assert peak == width
 
 
+def test_no_claim_lock_outlives_the_turns_that_took_it(tmp_path, admitted, streamed):
+    """A pooled key is random per task, so its claim lock must not stay behind: an entry
+    goes once no turn holds or waits on it (``agent_turn_sdk._CLAIM_LOCKS``)."""
+    manager = _Manager()
+    sdk = _sdk(manager, tmp_path)
+    pool = sdk.pool(max_concurrent=3)
+
+    async def _batch() -> list[Any]:
+        tasks = [pool.run(f"t{i}", agent="a1") for i in range(6)]
+        return [*await asyncio.gather(*tasks), await sdk.run(f"{APP}-k-1", "kept", agent="a1")]
+
+    answers = _run(_batch())
+
+    assert [answer.reply for answer in answers[:-1]] == ["reply"] * 6 and answers[-1] == "reply"
+    assert len(manager.opened) == 7
+    gc.collect()
+    assert len(agent_turn_sdk._CLAIM_LOCKS) == 0
+
+
+def test_a_turn_cancelled_while_it_waits_for_its_keys_claim_gives_up_nothing(
+    tmp_path, admitted, streamed, monkeypatch
+):
+    """The wait for a key's claim lock ends when the caller cancels, like the claim's own
+    wait for a busy session: the turn ahead still runs, and no entry stays behind."""
+    manager = _Manager()
+    sdk = _sdk(manager, tmp_path)
+    key = f"{APP}-k-1"
+    real_open = manager.get_or_create
+    real_lock = agent_turn_sdk._claim_lock
+
+    async def _scene() -> str:
+        starting = asyncio.Event()
+        start = asyncio.Event()
+        queued = asyncio.Event()
+        asked: list[str] = []
+
+        async def _open(open_key: str, agent: str | None = None, **kwargs: Any) -> Any:
+            starting.set()
+            await start.wait()
+            return await real_open(open_key, agent=agent, **kwargs)
+
+        def _lock(lock_key: str) -> asyncio.Lock:
+            asked.append(lock_key)
+            if len(asked) == 2:
+                # The second turn waits on the lock next, with no await before it.
+                queued.set()
+            return real_lock(lock_key)
+
+        monkeypatch.setattr(manager, "get_or_create", _open)
+        monkeypatch.setattr(agent_turn_sdk, "_claim_lock", _lock)
+        first = asyncio.create_task(sdk.run(key, "first", agent="a1"))
+        await starting.wait()
+        second = asyncio.create_task(sdk.run(key, "second", agent="a1"))
+        await queued.wait()
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        start.set()
+        return await first
+
+    assert _run(_scene()) == "reply"
+    assert [opened["key"] for opened in manager.opened] == [key]
+    assert [call["message"] for call in streamed] == ["first"]
+    gc.collect()
+    assert len(agent_turn_sdk._CLAIM_LOCKS) == 0
+
+
 def test_a_waiting_task_that_is_cancelled_gives_up_nothing(tmp_path, monkeypatch, admitted):
     started = asyncio.Event()
     gate = asyncio.Event()
@@ -379,6 +460,49 @@ def test_the_event_callback_sees_each_tool_once_redacted_and_cut(tmp_path, monke
     assert [(e.kind, e.step) for e in seen] == [("tool", 1), ("tool", 2)]
     assert secret not in seen[0].title and seen[0].title.startswith("gh api -H")
     assert len(seen[1].title) == MAX_EVENT_TITLE_CHARS
+
+
+def test_a_title_is_redacted_in_full_before_it_is_cut():
+    """A credential the 200-character cut would split is still masked whole."""
+    secret = github_classic()
+    title = "x" * (MAX_EVENT_TITLE_CHARS - 10) + secret
+    shown = agent_turn_pool._title_for_app(title)
+    assert len(shown) <= MAX_EVENT_TITLE_CHARS
+    # Cut first, the title would end in the token's first ten characters.
+    assert secret[:10] not in shown
+    assert agent_turn_pool._title_for_app(None) == ""
+
+
+def test_the_context_hands_the_turns_its_own_data_dir(tmp_path):
+    """``ctx.turns`` checks a pooled work dir against the app's own data directory."""
+    from kiro_crew.apps.context import build_app_context
+
+    data = tmp_path / "data"
+    data.mkdir()
+    ctx = build_app_context(APP, data, permissions={"agentTurns": True}, turn_host={})
+    assert ctx.turns is not None and ctx.turns._data_dir == data
+
+
+def test_a_pooled_tasks_reply_and_tool_title_reach_the_app_masked(tmp_path, monkeypatch, admitted):
+    """A pooled task's reply takes the turn's own reply pass and its tool titles the same
+    ``apps.app_redaction.redacted_for_app``, so a credential the model repeats or a tool
+    names never reaches the app's code as written."""
+    secret = github_classic()
+
+    async def _stream(provider: Any, message: str, *, on_event: Any = None, **_kw: Any) -> str:
+        await on_event(
+            AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="c1", title=f"curl -H 'token {secret}'")
+        )
+        return f"the token is {secret}"
+
+    monkeypatch.setattr(llm_helpers, "stream_and_collect", _stream)
+    seen: list[TurnEvent] = []
+    done = _run(_sdk(_Manager(), tmp_path).pool().run("x", agent="a1", on_event=seen.append))
+
+    assert secret not in done.reply and done.reply.startswith("the token is ")
+    assert [(secret in event.title, event.title.startswith("curl -H")) for event in seen] == [
+        (False, True)
+    ]
 
 
 def test_a_failing_callback_never_fails_the_task(tmp_path, monkeypatch, admitted):

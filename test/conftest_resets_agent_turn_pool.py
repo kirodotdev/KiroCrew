@@ -1,4 +1,4 @@
-"""Per-test reset of process-global ``agent_turn_pool`` state.
+"""Per-test resets of the process-global state an app turn leaves: pool bounds, bindings, pins.
 
 Part of ``test/conftest.py``, which imports and re-binds this name so pytest registers
 the fixture as the suite conftest's own; see the import block there. Plain module,
@@ -26,6 +26,33 @@ def _fresh_agent_turn_pool_bounds():
         module = sys.modules.get("kiro_crew.apps.agent_turn_pool")
         if module is not None:
             module._BOUNDS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fresh_app_agent_bindings():
+    """Start and end each test with no session bound to an app's spec and no skill pin.
+
+    An app turn binds its session key to the app's registered spec
+    (``agent_launch._KAS_BINDINGS``) and pins its skill scope to that file
+    (``skill_scope_pin._PINNED``), both process-global, so a key one test turned on
+    would keep another test's projection or skill scope on that file.
+    """
+
+    def clear():
+        launch = sys.modules.get("kiro_crew.apps.agent_launch")
+        if launch is not None:
+            with launch._KAS_BINDING_LOCK:
+                launch._KAS_BINDINGS.clear()
+        pins = sys.modules.get("kiro_crew.skill_scope_pin")
+        if pins is not None:
+            with pins._PINNED_LOCK:
+                pins._PINNED.clear()
 
     clear()
     try:

@@ -2867,8 +2867,8 @@ line = await ctx.turns.run_oneshot(prompt, label="translate")
 
 A key is `<app>-<id>`, where *id* is 1 to 400 of `A-Z a-z 0-9 . _ -`; any other key
 raises `ValueError` before anything runs. A key's conversation belongs to the app that
-opened it: `run` on a key whose saved conversation another app opened raises
-`AgentTurnRefused` (an app named `review` can spell `review-followup-x`, a key of an app
+opened it: `run`, and every pooled task, on a key whose saved conversation another app
+opened raises `AgentTurnRefused` (an app named `review` can spell `review-followup-x`, a key of an app
 named `review-followup`, but cannot resume it). A conversation saved before the host
 recorded this is yours only when your app is the longest installed app name the key
 starts with. You choose neither the identity nor the
@@ -2892,28 +2892,32 @@ which you do not name. The operator's `capabilities.spawn` row for your app boun
 which agents you may run, as it does for `ctx.spawn`: when spawning is off for your
 app, or the agent (for `run_oneshot`, `kirocrew-lite`) is outside its `agents` scope,
 the call raises `AgentTurnRefused` the same way. A session starts as the agent that
-was checked, by name, and never as a Bot that shares that name. A
-`run` that reuses a live session is asked again about the agent that session started
-as, not the one you pass now or today's default, and raises `AgentTurnRefused` when
-the scope no longer allows it or it is not one of your app's own. The tool gate judges each tool call by that same
-running agent, so its profile, not the one a later `agent` argument names, governs a
-reused session.
+was checked, by name, and never as a Bot that shares that name. A session keeps the
+agent it started as: a `run` on a key whose session runs another agent than the one you
+pass now (for `agent=""`, today's default) raises `AgentTurnRefused` and leaves that
+session as it is, so call each agent on keys of its own. The tool gate judges each tool
+call by the agent the session runs.
+`run` and every pooled task run your agent's registered spec, read by its path, on
+the KAS or Kiro backend only: on Kiro the turn runs your agent's launch copy from an
+empty directory, on KAS it runs the spec as you wrote it, `skill://` resources
+included, so an agent file in the session's directory (its `.kiro/agents`) never
+stands in for yours; any other backend raises `AgentTurnRefused`.
 Every turn is admitted as Crew
 automation; a refused one raises `TurnRefused` and never runs. No session manager (a bare test host) raises
 `RuntimeError`.
-The reply `run` and `run_oneshot` return has every credential the host recognises,
+The reply `run`, `run_oneshot` and a pooled task return has every credential the host recognises,
 inside a link too, replaced by a `[REDACTED: ...]` placeholder, whatever the owner's
 redaction setting, so an agent that repeats a secret it read hands your app the
 placeholder, never the value. Other text comes back as the model wrote it. A host that
 cannot run its redactor raises instead of returning the reply.
 
-#### A bounded pool of tasks (`ctx.turns.pool`, level 36)
+#### A bounded pool of tasks (`ctx.turns.pool`, level 38)
 
 `ctx.turns.pool(max_concurrent=0)` returns your app's pool of one-session-per-task
 turns; read it with `getattr(ctx.turns, "pool", None)`, since an older host has none.
 Each task runs on a session of its own, `<app>-<label>-<hex>`, ended when the task
 ends, and passes the same spawn ceiling, own-agent rule, tool gate and admission as
-`run`:
+`run`, and runs your agent's registered spec as `run` does:
 
 ```python
 pool = ctx.turns.pool(max_concurrent=4)
@@ -2931,7 +2935,7 @@ print(done.reply)
 
 | Argument | What it does |
 |----------|--------------|
-| `max_concurrent` | How many of your app's tasks may run at once, across every pool and context of your app: at most 30, whatever you ask; `0` keeps what you last set (5 at first). A task waits for a place before it does anything else |
+| `max_concurrent` | How many of your app's tasks may run at once, across every pool and context of your app: at most 30, whatever you ask; `0` keeps what you last set (5 at first). A task's arguments are checked first; it then waits for a place before it asks the spawn ceiling or opens a session |
 | `agent`, `timeout_secs`, `cancel_ack_secs` | As for `run`: `agent` is one of your app's own agents, and a person's Bot, another app's agent or the host's default raises `AgentTurnRefused` before the task's session opens |
 | `label` | 1-32 of `a-z 0-9 _ -`, the middle of the session key |
 | `work_dir` | The session's directory: your `ctx.data_dir` or a directory under it (a relative path is taken under it), existing, and reached through no link or junction from `ctx.data_dir` down. Anything else raises `AgentTurnRefused`. `None` keeps the session's default |

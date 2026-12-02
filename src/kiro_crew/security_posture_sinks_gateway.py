@@ -1201,7 +1201,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "A pooled agent turn's tool titles",
         "apps/agent_turn_pool.py",
         "The title of each tool an app's pooled agent turn calls, on its way to the app's "
-        "event callback (App Kit seam level 36). The whole title passes `redacted_for_app`, the "
+        "event callback (App Kit seam level 38). The whole title passes `redacted_for_app`, the "
         "app pass the replies take (`redact_via_context`, both scanners, under `always_scan`), and "
         "only then is it cut to 200 characters, so a credential the cut would split is "
         "still masked. The tool's input and output never reach the callback.",
