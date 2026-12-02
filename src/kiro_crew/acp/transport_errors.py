@@ -197,6 +197,8 @@ class AcpError(Exception):
         # fact with ``getattr`` and both halves must spell it the same way. Only
         # the raise sites that know the method set it True.
         self.session_start_failed: bool = False
+        # _start_exit_error confirmed that the child exited without a client kill.
+        self.startup_process_exit: bool = False
         # Whether the kiro-cli binary was not found, so no process was spawned.
         # The twin of ``AcpKiroCliMissing.kiro_cli_missing`` on the runtime
         # path, read with ``getattr`` for the same reason as the tag above. Only

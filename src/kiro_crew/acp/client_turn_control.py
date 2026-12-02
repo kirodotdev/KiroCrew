@@ -268,27 +268,87 @@ def backend_tested_range_label(backend: str) -> str:
     return _tested_range_label(*range_and_fix[0]) if range_and_fix else ""
 
 
-def untested_version_issue(backend: str, agent_version: str) -> str:
-    """The notice for an *agent_version* outside *backend*'s tested range, else ``""``.
+def _outside_tested_range(backend: str, agent_version: str) -> tuple[str, str, bool] | None:
+    """``(range label, install command, newer)`` for an *agent_version* outside
+    *backend*'s tested range, else ``None``.
 
-    A warning only: the session still runs. A backend with no tested range, and an
-    absent or unreadable version, gets none. Parsed by :func:`_adapter_version_at_least`,
-    the reader the goose steer floor uses, so the two notices read one version alike.
+    A backend with no tested range, and an absent or unreadable version, is not
+    outside one. Parsed by :func:`_adapter_version_at_least`, the reader the goose
+    steer floor uses, so the notices read one version alike.
     """
     range_and_fix = _TESTED_VERSION_RANGES.get(backend)
     if range_and_fix is None or not _adapter_version_at_least(agent_version, (0, 0, 0)):
-        return ""
+        return None
     (low, high), fix = range_and_fix
     newer = _adapter_version_at_least(agent_version, high)
     if _adapter_version_at_least(agent_version, low) and not newer:
+        return None
+    return _tested_range_label(low, high), fix, newer
+
+
+def untested_version_issue(backend: str, agent_version: str) -> str:
+    """The notice for an *agent_version* outside *backend*'s tested range, else ``""``.
+
+    A warning only: the session still runs.
+    """
+    outside = _outside_tested_range(backend, agent_version)
+    if outside is None:
         return ""
-    tested = _tested_range_label(low, high)
+    tested, fix, newer = outside
     advice = (newer and _NEWER_THAN_TESTED_ADVICE.get(backend)) or (
         f"To install the tested release, run '{fix}', then start a new chat."
     )
     return (
         f"{_NOTICE_NAMES.get(backend, backend)} {agent_version} is outside the tested "
         f"range {tested}, so parts of it may behave in ways Crew has not checked. {advice}"
+    )
+
+
+def _client_harness_release(client: object) -> tuple[str, str] | None:
+    """``(backend, release)`` of the harness *client* runs. ``None`` for a client with
+    no backend, which is not kiro-cli, whose id is ``""``."""
+    backend = getattr(client, "backend", None)
+    if not isinstance(backend, str):
+        return None
+    # A handshake that names no release is not read: its spawn's disk read is.
+    read_at_spawn = backend in TESTED_VERSION_READ_AT_SPAWN
+    version = getattr(client, "harness_installed_version" if read_at_spawn else "agent_version", "")
+    return backend, str(version or "")
+
+
+def client_untested_version_issue(client: object) -> str:
+    """:func:`untested_version_issue` for the release *client*'s harness runs, else ``""``."""
+    release = _client_harness_release(client)
+    return untested_version_issue(*release) if release else ""
+
+
+#: What the hint of a failed start calls a backend's harness. Opt-in by membership: a
+#: backend with no name here gets no hint, and its failed start keeps its own text.
+#: shortcut: only the per-session client's start adds the hint, so a claude chat on the
+#: shared runtime (the chat runtime sharing preview, off by default) keeps the harness's
+#: text; add it to that start path if the preview turns on by default.
+_STARTUP_HINT_NAMES: dict[str, str] = {ACP_BACKEND_CLAUDE: "Claude adapter"}
+
+
+def untested_startup_hint(client: object, *, scheduled: bool) -> str:
+    """What a person reads first when *client*'s session could not start on a harness
+    release outside its tested range, else ``""``.
+
+    A session that never starts gets no notice row, so this says which side of the
+    range the release is on and the command that installs the tested one. *scheduled*
+    is a scheduled job's session, which has no chat to start again.
+    """
+    release = _client_harness_release(client)
+    name = _STARTUP_HINT_NAMES.get(release[0]) if release else None
+    outside = _outside_tested_range(*release) if release and name else None
+    if release is None or outside is None:
+        return ""
+    tested, fix, newer = outside
+    return (
+        f"This {'job' if scheduled else 'chat'} couldn't start. {name} {release[1]} is "
+        f"{'newer' if newer else 'older'} than the versions Crew works with ({tested}). "
+        f"{'To go back' if newer else 'To update'}, run '{fix}' and "
+        f"{'run the job again' if scheduled else 'start a new chat'}."
     )
 
 

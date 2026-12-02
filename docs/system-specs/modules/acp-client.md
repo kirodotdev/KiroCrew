@@ -2442,6 +2442,28 @@ with a fresh spawn — this handles slow kiro-cli first launches where MCP serve
 still initializing. A scope admission timeout is not retried.  `_wait_for_response()` checks `shutdown_event` each iteration
 so init aborts promptly on Ctrl+C instead of blocking for the full timeout.
 
+When the second attempt fails too and the harness handshook as a release outside its
+tested range, the `AcpError` that `ensure_ready()` raises opens with a hint
+(`client_turn_control.untested_startup_hint`) and keeps the harness's own error after
+a blank line, behind the word `Details:`, so a surface that joins lines still shows
+two parts. A session that never starts gets no tested-range notice row. The hint says
+whether the release is newer or older than the range and names the command that
+installs the tested release; the session of a scheduled job (a `cron:` key) reads as a
+job and is told to run the job again, any other as a chat that starts a new chat.
+
+- It is opt-in per backend (`_STARTUP_HINT_NAMES`, the Claude adapter today): a backend
+  with no name there keeps its own text.
+- It is added after a handshake for a coded error frame, a timeout or a process death,
+  including a child exit that `_start_exit_error` reports as non-transient. A Claude
+  spawn clears the handshake flag, so a retry that dies before `initialize` answers
+  names no release. A refusal Crew raised itself, a sign-in
+  failure (`AcpAuthRequired`), a registration throttle, a release inside the range and
+  one the handshake did not name keep their own text.
+- The dashboard's error card and a scheduled job's last error show it. A channel
+  transport shows its generic line for an error that carries a harness frame, and a
+  claude chat on the shared runtime starts through another path; neither gets the hint.
+- The notice row of a session that started is a separate text and does not change.
+
 **Activity-based deadline.** `_wait_for_response()`'s deadline is *not* a fixed
 wall-clock. Every received frame (notification, deferred server request, or
 foreign response) resets the deadline to `now + timeout`, bounded by an absolute
