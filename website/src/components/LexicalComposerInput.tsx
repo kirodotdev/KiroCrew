@@ -44,6 +44,7 @@ import {
 } from 'lexical'
 import { INPUT_TYPO } from './PasteHighlightLayer'
 import { MacLineEdgePlugin } from './composerLineEdge'
+import { useChatSetting } from '../hooks/useChatSetting'
 import { createImeLatch } from '../hooks/useImeGuard'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import type { ComposerEscapeKey } from './chat-input/optimizeEscape'
@@ -91,6 +92,9 @@ interface LexicalComposerInputProps {
    *  paste-token chip. Defaults false; Cmd/Ctrl+Shift+V is the per-paste
    *  equivalent when it is off. */
   showFullPastes?: boolean
+  /** Fence a code paste as a code block. Defaults to the stored Settings >
+   *  Chat > Paste Code as a Code Block choice. */
+  fencePastedCode?: boolean
   /** Fire a send. `alternate` is true for Cmd/Ctrl+Enter in the `enter` send
    *  mode, which the host reads as "perform the OTHER busy action" (steer vs
    *  queue) for this one send, exactly as the textarea's key handler does. */
@@ -481,10 +485,11 @@ function InteractionPlugin({
   readOnly,
   sendOnEnter,
   showFullPastes,
+  fencePastedCode,
   onEndUndoBurst,
   onMentionKey,
   onEscapeKey,
-}: Pick<LexicalComposerInputProps, 'blocks' | 'onBlocksChange' | 'onChange' | 'onSend' | 'onOptimizeChord' | 'onUploadFiles' | 'sentMessages' | 'historyScope' | 'onEditLastRequest' | 'disabled' | 'readOnly' | 'sendOnEnter' | 'showFullPastes' | 'onEndUndoBurst' | 'onMentionKey' | 'onEscapeKey'>) {
+}: Pick<LexicalComposerInputProps, 'blocks' | 'onBlocksChange' | 'onChange' | 'onSend' | 'onOptimizeChord' | 'onUploadFiles' | 'sentMessages' | 'historyScope' | 'onEditLastRequest' | 'disabled' | 'readOnly' | 'sendOnEnter' | 'showFullPastes' | 'onEndUndoBurst' | 'onMentionKey' | 'onEscapeKey'> & { fencePastedCode: boolean }) {
   const [editor] = useLexicalComposerContext()
   const endUndoBurstRef = useRef(onEndUndoBurst)
   endUndoBurstRef.current = onEndUndoBurst
@@ -582,6 +587,7 @@ function InteractionPlugin({
           before,
           blocksRef.current,
           data.getData('vscode-editor-data'),
+          fencePastedCode,
         )
         const content = fenced ?? cleaned
         if (onBlocksChange && !forceRaw && !showFullPastes && shouldCollapse(cleaned)) {
@@ -863,7 +869,7 @@ function InteractionPlugin({
       // timer cannot write to the latch after teardown (useImeGuard contract).
       latch.reset()
     }
-  }, [disabled, editor, onBlocksChange, onChange, onEditLastRequest, onOptimizeChord, onSend, onUploadFiles, readOnly, sendOnEnter, sentMessages, showFullPastes])
+  }, [disabled, editor, onBlocksChange, onChange, onEditLastRequest, onOptimizeChord, onSend, onUploadFiles, readOnly, sendOnEnter, sentMessages, showFullPastes, fencePastedCode])
 
   return null
 }
@@ -874,6 +880,7 @@ export default function LexicalComposerInput({
   onChange,
   onBlocksChange,
   showFullPastes = false,
+  fencePastedCode: fencePastedCodeProp,
   onSend,
   onOptimizeChord,
   ariaLabel,
@@ -898,6 +905,8 @@ export default function LexicalComposerInput({
   onMentionKey,
   onEscapeKey,
 }: LexicalComposerInputProps) {
+  const storedFencePastedCode = useChatSetting('fencePastedCode')
+  const fencePastedCode = fencePastedCodeProp ?? storedFencePastedCode
   const initialValueRef = useRef({ value, blocks })
   const lastEmittedRef = useRef({ value, blocks })
   const initialConfig = useMemo(() => ({
@@ -969,6 +978,7 @@ export default function LexicalComposerInput({
           blocks={blocks}
           onBlocksChange={onBlocksChange}
           showFullPastes={showFullPastes}
+          fencePastedCode={fencePastedCode}
           onChange={onChange}
           onSend={onSend}
           onOptimizeChord={onOptimizeChord}

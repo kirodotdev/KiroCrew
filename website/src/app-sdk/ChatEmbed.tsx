@@ -482,15 +482,18 @@ function ChatEmbed({
   // An embed is as long-lived as a ChatPane, so a one-shot read would leave it
   // on the old size after the user changes the setting elsewhere (ChatPane.tsx
   // follows the same `mc-config-changed`/`focus` reload).
-  // "Show pasted text in full" follows the same reload, so a changed setting
-  // applies to the next paste without a remount.
+  // "Show pasted text in full" and "Paste code as a code block" follow the
+  // same reload, so a changed setting applies to the next paste without a
+  // remount.
   const [messageFontSize, setMessageFontSize] = useState(() => loadChatConfig().messageFontSize)
   const [showFullPastes, setShowFullPastes] = useState(() => loadChatConfig().showFullPastes)
+  const [fencePastedCode, setFencePastedCode] = useState(() => loadChatConfig().fencePastedCode)
   useEffect(() => {
     const reload = () => {
       const cfg = loadChatConfig()
       setMessageFontSize(cfg.messageFontSize)
       setShowFullPastes(cfg.showFullPastes)
+      setFencePastedCode(cfg.fencePastedCode)
     }
     window.addEventListener('focus', reload)
     window.addEventListener('mc-config-changed', reload)
@@ -851,7 +854,7 @@ function ChatEmbed({
   const noteCaret = useCallback(() => {}, [])
   const ime = useMemo(() => ({ isComposing }), [isComposing])
   const pasteEditor = usePasteTokens({
-    value: draft, onChange: setDraftFromUser, pasteBlocks: pastes.blocks, onPasteBlocksChange: pastes.set, showFullPastes,
+    value: draft, onChange: setDraftFromUser, pasteBlocks: pastes.blocks, onPasteBlocksChange: pastes.set, showFullPastes, fencePastedCode,
     inputRef: textareaRef as React.RefObject<HTMLTextAreaElement>, valueRef: draftRef, valueFromUserRef: draftFromUserRef,
     recordCaret: noteCaret, ime,
   })
