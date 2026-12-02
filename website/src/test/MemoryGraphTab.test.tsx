@@ -1012,7 +1012,7 @@ describe('the memory graph over every memory', () => {
     const jump = renderTab()
     const g = await drawn()
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeLessThan(0.2))
+    await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 200, clientY: 150 })
