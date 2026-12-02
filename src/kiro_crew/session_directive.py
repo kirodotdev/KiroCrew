@@ -705,7 +705,7 @@ def directive_tool_from_call(
     if resolved:
         return resolved
     if claude_mcp_tool_name:
-        from kiro_crew.acp.harness_tool_names import claude_fused_mcp_tool
+        from kiro_crew.agent_sdk import claude_fused_mcp_tool
 
         candidate = claude_fused_mcp_tool(claude_mcp_tool_name, CORE_MCP_SERVER, (CORE_MCP_SERVER,))
         return candidate if candidate in DIRECTIVE_TOOLS else ""
