@@ -271,16 +271,21 @@ at the record's `node_bin` path, probing each slice through `arch -arm64` /
 `arch -x86_64`. A slice probe that times out is rerun once: the slice that is
 not the host's runs under Rosetta, whose first translation of the new binary
 can outlast the 30-second probe on a loaded runner, and the rerun starts from
-Rosetta's cache. The universal build then runs `kas_bundle.trim_for_shipping`:
+Rosetta's cache. The universal build and every Windows build then run
+`kas_bundle.trim_for_shipping`:
 the Node distribution keeps only its binary and `LICENSE` (the engine never
 spawns the distribution's npm, npx or corepack), and the engine loses its C/C++
 sources, headers, source maps and web-tree-sitter's debug build. No reader
-re-hashes the extracted tree, so the record stays valid. A single-arch build
-stages the tree untrimmed, exactly as `kirocrew kas install` lays it down. The
+re-hashes the extracted tree, so the record stays valid. On Windows the trim
+keeps npm's deepest files out of the install, where an update could not move
+them (#41296), and the staged tree is then measured with
+`packaging/check_windows_path_budget.py --prefix 'resources\backend-dist\kas'`.
+Any other single-arch build stages the tree untrimmed, exactly as
+`kirocrew kas install` lays it down. The
 universal staged tree holds only regular files and directories; the universal
 macOS build fails on any symlink or hardlink in it, because the signing service
 refuses a universal bundle with shared trees.
-After the staging (and a universal build's trim), `packaging/kas_notices.py`
+After the staging and any trim, `packaging/kas_notices.py`
 writes that `THIRD-PARTY-NOTICES.txt`: Node's `LICENSE` and every npm package in
 the engine's `node_modules` with the license and notice files at its package
 root (paths relative to the version directory). A package with no license file
