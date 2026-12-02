@@ -69,9 +69,11 @@ def token_claims(token: str) -> dict:
     """The host token's payload, read but not verified: the relay verifies it.
 
     The client reads only ``kind`` and ``sub``, which say whose Crew this is, to
-    tell the dashboard's relay ingress who the owner is, and the lease client reads
-    ``iat`` and ``exp`` for the token's lifetime. Nothing here trusts the token for
-    access; the relay checks its signature on every dial.
+    tell the dashboard's relay ingress who the owner is; ``iss``, ``rgn`` and ``ep``,
+    which say what a person's access token for this Crew must name
+    (``access_token.access_scope``); and the lease client reads ``iat`` and ``exp``
+    for the token's lifetime. Nothing here trusts the token for access; the relay
+    checks its signature on every dial.
     """
     parts = token.split(".")
     if len(parts) != 3:
@@ -163,6 +165,10 @@ class HostTokenSource(Protocol):
         """
         ...
 
+    def relay_ready(self) -> None:
+        """A host connection reached ``ready``; a source that reports it says so soon."""
+        ...
+
     async def aclose(self) -> None:
         """Stop any renewals in the background and release what the source holds."""
         ...
@@ -173,7 +179,7 @@ class UnavailableHostTokenSource:
 
     MESSAGE = (
         "Remote Control has no host token source: set tunnel.relay_lease_credential "
-        "(and tunnel.relay_lease_url for a lease service other than the built-in one) "
+        "(and tunnel.relay_lease_url only for a local test lease service) "
         "so the Crew can hold a lease"
     )
 
@@ -191,6 +197,9 @@ class UnavailableHostTokenSource:
         connected: Optional[RelayConnected],
         people: Optional[ConnectedPeople] = None,
     ) -> None:
+        return None
+
+    def relay_ready(self) -> None:
         return None
 
     async def aclose(self) -> None:

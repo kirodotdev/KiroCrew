@@ -6,7 +6,6 @@ disclose where pods cannot run, the CLI entry point the pods use, and pod-down.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 import uuid
@@ -28,6 +27,7 @@ from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 from kiro_crew.pod import windows as pod_windows
+from kiro_crew.testing.module_table import load_private_copy
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 # Per-worktree context: issue/ticket links + purpose one-liner
@@ -434,12 +434,9 @@ def test_pod_gate_admits_windows_when_task_scheduler_resolves(monkeypatch, schta
     import, so the test loads a private copy of the module."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(pod_windows, "schtasks_bin", lambda: schtasks)
-    name = f"_dev_fleet_runtime_gate_{uuid.uuid4().hex}"
-    spec = importlib.util.spec_from_file_location(name, runtime_mod.__file__)
-    assert spec is not None and spec.loader is not None
-    probe = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, name, probe)
-    spec.loader.exec_module(probe)
+    probe = load_private_copy(
+        runtime_mod.__name__, f"_dev_fleet_runtime_gate_{uuid.uuid4().hex}", monkeypatch
+    )
 
     if schtasks:
         assert (probe._POD_AVAILABLE, probe._POD_ERROR) == (True, "")

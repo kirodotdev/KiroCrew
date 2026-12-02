@@ -1,0 +1,314 @@
+"""When the gateway makes its own browser tab calls, and what a chat reads.
+
+The owner's verified announce turns tab tenancy on only when its ceiling has
+no companion-bundled tier; a respawned daemon that lost the answer is told
+again. The gateway reads its own tab listing whole, reads the failure a
+backend-gone broadcast sets on its own call while that call's write drains, and
+a chat's long browser reply is limited to its own tabs before it is spilled and
+cut.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_mcp_folder_scope import PW_TABS, _caller, _frames, _make_backend, _two_chats
+from unread_future_helpers import unread_failures
+
+from kiro_crew.mcp_gateway import backend_caller_scope
+from kiro_crew.mcp_gateway import backend_caller_scope as caller_scope
+from kiro_crew.mcp_gateway import folder_scope
+from kiro_crew.mcp_gateway import gatewayd as gw
+from kiro_crew.mcp_gateway import manager as mgr
+from kiro_crew.mcp_gateway import tab_tenancy
+from kiro_crew.mcp_gateway.daemon import control
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
+
+OWNER_PORT = 47211
+
+
+@pytest.fixture(autouse=True)
+def _shared_crew_off(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owning gateway said Shared Crew is off and its ceiling has no bundled tier."""
+    _floor_monkeypatch.setattr(caller_scope, "_SHARED_ROOTS", [True])
+    _floor_monkeypatch.setattr(caller_scope, "_TAB_TENANCY", [True])
+
+
+@pytest.fixture(autouse=True)
+def _fresh_folders() -> Any:
+    folder_scope.forget_session_folders()
+    yield
+    folder_scope.forget_session_folders()
+
+
+def _manager(tmp_path: Path) -> mgr.GatewayManager:
+    return mgr.GatewayManager(mgr.GatewaySpec(socket_path=tmp_path / "gw.sock"))
+
+
+def _acks(sent: list[dict[str, Any]]):
+    async def roundtrip(frame: dict[str, Any]) -> dict[str, Any]:
+        sent.append(frame)
+        return {"type": "owner-port-set", "port": frame["port"]}
+
+    return roundtrip
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bundled", "daemon_tabs", "resent"),
+    [(False, False, True), (False, True, False), (True, False, False), (True, True, True)],
+    ids=["lost", "kept", "bundled-off", "bundled-on"],
+)
+async def test_a_respawned_daemon_that_lost_the_tab_tenancy_state_is_told_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bundled: bool, daemon_tabs: bool, resent: bool
+) -> None:
+    """Same port and Shared Crew state, but the replacement starts with no tab calls."""
+    monkeypatch.setattr(mgr, "shared_crew_off", lambda: True)
+    monkeypatch.setattr(mgr, "ceiling_bundled", lambda: bundled)
+    m = _manager(tmp_path)
+    m.set_owner_port(OWNER_PORT)
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(m, "_control_roundtrip", _acks(sent))
+    pong = {
+        "type": "pong",
+        "owner_port": OWNER_PORT,
+        "shared_roots": True,
+        "tab_tenancy": daemon_tabs,
+    }
+    await m._reconcile_owner_port(pong)
+    assert bool(sent) is resent
+
+
+def test_the_pong_reports_the_daemons_tab_tenancy_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(backend_caller_scope, "_TAB_TENANCY", [True])
+    assert gw._pong_payload()["tab_tenancy"] is True
+
+
+@pytest.mark.parametrize(
+    ("said", "tenancy"),
+    [(True, False), (None, False), ("no", False), (False, True)],
+    ids=["bundle-only", "missing", "unknown", "standalone"],
+)
+@pytest.mark.asyncio
+async def test_only_an_owner_ceiling_without_a_bundled_tier_turns_tab_calls_on(
+    monkeypatch: pytest.MonkeyPatch, said: Any, tenancy: bool
+) -> None:
+    """gatewayd cannot read a bundled ceiling, so it makes no tab calls unless told."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew import platform_compat
+    from kiro_crew.mcp_gateway import gatewayd as gw
+    from kiro_crew.mcp_gateway import socketsec
+
+    monkeypatch.setattr(caller_scope, "_TAB_TENANCY", [not tenancy])
+    monkeypatch.setattr(gw, "_OWNER_PID", 4100)
+    monkeypatch.setattr(gw, "_OWNER_PORT", 0)
+    monkeypatch.setattr(socketsec, "get_peer_pid", lambda _w: 4100)
+    monkeypatch.setattr(platform_compat, "is_exec_supervisor_of", lambda _o, _p: False)
+    pool = MagicMock()
+    pool.drain_matching_to_bluegreen = AsyncMock(return_value=0)
+    frame: dict[str, Any] = {"type": "owner-port", "port": 4555}
+    if said is not None:
+        frame["ceiling_bundled"] = said
+    await control._apply_owner_port(frame, MagicMock(), pool)
+    assert caller_scope._TAB_TENANCY[0] is tenancy
+
+
+@pytest.mark.asyncio
+async def test_without_tab_tenancy_a_browser_call_goes_as_sent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Bundle-only host: no gateway ``browser_tabs`` call, as on main."""
+    monkeypatch.setattr(caller_scope, "_TAB_TENANCY", [False])
+    backend, *_ = await _two_chats(tmp_path, [PW_TABS, {"name": "browser_navigate"}])
+    frame = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "browser_navigate", "arguments": {"url": "https://example.com"}},
+    }
+    await backend.forward_from_stub("stub-a", frame, caller=_caller("dashboard:chat-a"))
+    await async_wait_until(lambda: any(f.get("method") == "tools/call" for f in _frames(backend)))
+    calls = [f["params"]["name"] for f in _frames(backend) if f.get("method") == "tools/call"]
+    assert calls == ["browser_navigate"], "no tab call of the gateway's own"
+
+
+@pytest.mark.parametrize(
+    ("loaded", "bundled"), [(True, True), (False, False), (RuntimeError("x"), True)]
+)
+def test_the_owner_reports_a_bundled_ceiling_and_reads_unknown_as_bundled(
+    monkeypatch: pytest.MonkeyPatch, loaded: Any, bundled: bool
+) -> None:
+    from kiro_crew.platform.governance_parts import tiers
+
+    def _loaded() -> bool:
+        if isinstance(loaded, Exception):
+            raise loaded
+        return loaded
+
+    monkeypatch.setattr(tiers, "bundled_tier_loaded", _loaded)
+    assert tab_tenancy.ceiling_bundled() is bundled
+
+
+def test_the_bundled_tier_is_reported_once_a_load_resolved_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.platform.governance_parts import tiers
+
+    monkeypatch.setattr(tiers, "_process_state", tiers._TierProcessState())
+    assert tiers.bundled_tier_loaded() is False
+    tiers._process_state.last_bundled = {"version": 1}
+    assert tiers.bundled_tier_loaded() is True
+
+
+@pytest.mark.asyncio
+async def test_the_gateways_own_tab_listing_is_read_whole_past_the_spill_size(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A long listing is the inventory of every chat's tabs: it is not truncated."""
+    import json
+
+    from kiro_crew.mcp_gateway import backend as backend_facade
+
+    # The size an operator may configure (``response_spill_threshold_bytes``).
+    monkeypatch.setattr(backend_facade, "RESPONSE_SPILL_THRESHOLD_BYTES", 16 * 1024)
+    monkeypatch.setattr("kiro_crew.mcp_gateway.spill.config_dir", lambda: tmp_path)
+    backend = _make_backend()
+    params = {"name": "browser_tabs", "arguments": {"action": "list"}}
+    call = asyncio.create_task(caller_scope._internal_send(backend, params, handshake_first=False))
+    await async_wait_until(lambda: any(f.get("method") == "tools/call" for f in _frames(backend)))
+    (sent,) = [f for f in _frames(backend) if f.get("method") == "tools/call"]
+    text = "\n".join(f"- {i}: [t{i}](https://example.com/{i})" for i in range(800))
+    assert len(text.encode()) > 16 * 1024
+    reply = {
+        "jsonrpc": "2.0",
+        "id": sent["id"],
+        "result": {"content": [{"type": "text", "text": text}]},
+    }
+    assert caller_scope.answers_internal_call(backend, json.dumps(reply).encode())
+    await backend._handle_stdout_line(json.dumps(reply).encode() + b"\n")
+    got = await finished(call, "the gateway's own tab call")
+    assert got["result"]["content"][0]["text"] == text
+    assert not caller_scope.state(backend).internal_fids
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_exits_while_the_own_call_drains_leaves_no_unread_failure() -> None:
+    """The backend stopped reading, so the gateway's own ``tools/call`` parks in ``drain()``.
+
+    It then exits: the backend-gone broadcast fails the call's future, and the broken
+    pipe reaches the drain next. The call raises the pipe error, and the failure the
+    broadcast set must have been read, or asyncio reports it as never retrieved once
+    the future is collected.
+    """
+    backend = _make_backend()
+    parked, broken = asyncio.Event(), asyncio.Event()
+
+    async def _drain_until_the_pipe_breaks() -> None:
+        parked.set()
+        await broken.wait()
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    backend.stdin.drain = _drain_until_the_pipe_breaks
+    params = {"name": "browser_tabs", "arguments": {"action": "list"}}
+    with unread_failures() as unread:
+        call = asyncio.ensure_future(
+            caller_scope._internal_send(backend, params, handshake_first=False)
+        )
+        await await_until(parked, what="the call's write to park in drain")
+        (pending,) = backend._pending_requests.values()
+        assert pending.apps_future is not None
+        unread.watch(pending.apps_future)
+        del pending
+        await backend._broadcast_backend_gone("exited")
+        assert not call.done(), "the call left its drain before the pipe broke"
+        broken.set()
+        with pytest.raises(BrokenPipeError):
+            await await_until(call, what="the call the backend hung up on")
+        del call
+        assert unread.collect() == []
+    assert not caller_scope.state(backend).internal_fids
+
+
+@pytest.mark.asyncio
+async def test_a_long_browser_reply_is_limited_to_the_callers_tabs_before_it_is_cut(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The cut text and the spill file are what the chat reads: only its own tabs."""
+    import json
+
+    from kiro_crew.mcp_gateway import backend as backend_facade
+    from kiro_crew.mcp_gateway.backend import _PendingRequest
+
+    # The size an operator may configure (``response_spill_threshold_bytes``).
+    monkeypatch.setattr(backend_facade, "RESPONSE_SPILL_THRESHOLD_BYTES", 16 * 1024)
+    monkeypatch.setattr("kiro_crew.mcp_gateway.spill.config_dir", lambda: tmp_path)
+    backend, _ia, inbox_b, *_ = await _two_chats(tmp_path, [PW_TABS, {"name": "browser_snapshot"}])
+    caller_scope.state(backend).default_tab_owner = "dashboard:chat-a"
+    b_ctx = tab_tenancy.context_name("dashboard:chat-b")
+    backend._pending_requests["gw-9"] = _PendingRequest(
+        stub_uuid="stub-b",
+        original_id=5,
+        method="tools/call",
+        session_key="dashboard:chat-b",
+        tool_name="browser_snapshot",
+    )
+    text = (
+        "### Open tabs\n"
+        f"- 0: [{'A' * 20000}](http://x/a)\n"
+        f"- 1: (current) [B](http://x/b) [isolatedContext: {b_ctx}]\n"
+        "### Page\n" + "p" * 20000
+    )
+    reply = {
+        "jsonrpc": "2.0",
+        "id": "gw-9",
+        "result": {"content": [{"type": "text", "text": text}]},
+    }
+    await backend._handle_stdout_line(json.dumps(reply).encode() + b"\n")
+    got = json.loads(inbox_b.get_nowait().decode("utf-8"))
+    inline = got["result"]["content"][0]["text"]
+    assert "AAAA" not in inline, "chat A's tab is not in chat B's reply"
+    assert f"- 0: (current) [B](http://x/b) [isolatedContext: {b_ctx}]" in inline
+
+
+@pytest.mark.asyncio
+async def test_a_long_browser_reply_holding_a_lone_surrogate_is_still_answered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Page text cut mid-emoji leaves a lone surrogate escape; the reply still arrives."""
+    import json
+
+    from kiro_crew.mcp_gateway import backend as backend_facade
+    from kiro_crew.mcp_gateway.backend import _PendingRequest
+
+    monkeypatch.setattr(backend_facade, "RESPONSE_SPILL_THRESHOLD_BYTES", 16 * 1024)
+    monkeypatch.setattr("kiro_crew.mcp_gateway.spill.config_dir", lambda: tmp_path)
+    backend, _ia, inbox_b, *_ = await _two_chats(tmp_path, [PW_TABS, {"name": "browser_snapshot"}])
+    caller_scope.state(backend).default_tab_owner = "dashboard:chat-a"
+    b_ctx = tab_tenancy.context_name("dashboard:chat-b")
+    backend._pending_requests["gw-9"] = _PendingRequest(
+        stub_uuid="stub-b",
+        original_id=5,
+        method="tools/call",
+        session_key="dashboard:chat-b",
+        tool_name="browser_snapshot",
+    )
+    text = (
+        "### Open tabs\n"
+        "- 0: [A](http://x/a)\n"
+        f"- 1: (current) [B](http://x/b) [isolatedContext: {b_ctx}]\n"
+        "### Page\n\ud83d" + "p" * 20000
+    )
+    reply = {
+        "jsonrpc": "2.0",
+        "id": "gw-9",
+        "result": {"content": [{"type": "text", "text": text}]},
+    }
+    await backend._handle_stdout_line(json.dumps(reply).encode() + b"\n")
+    got = json.loads(inbox_b.get_nowait().decode("utf-8"))
+    assert got["id"] == 5
+    assert "[A](http://x/a)" not in got["result"]["content"][0]["text"]

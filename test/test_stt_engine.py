@@ -156,6 +156,24 @@ def test_probe_reports_a_missing_extra_with_its_own_code(monkeypatch):
     assert "kirocrew[" not in result.detail
 
 
+def test_probe_names_this_interpreter_in_the_install_command(monkeypatch):
+    """Doctor prints this detail as the fix, so a bare `pip` would install elsewhere."""
+    _pretend_absent(monkeypatch)
+    monkeypatch.setattr(engine_mod, "_has_prebuilt_wheel", lambda: True)
+    monkeypatch.setattr(engine_mod.extras, "pip_install_channel_available", lambda: True)
+    result = engine_mod.probe()
+    assert engine_mod.extras.pip_install_command("voice") in result.detail
+    assert ": pip install" not in result.detail
+
+
+def test_probe_keeps_the_bare_hint_where_this_interpreter_cannot_pip(monkeypatch):
+    _pretend_absent(monkeypatch)
+    monkeypatch.setattr(engine_mod, "_has_prebuilt_wheel", lambda: False)
+    monkeypatch.setattr(engine_mod.extras, "pip_install_channel_available", lambda: False)
+    result = engine_mod.probe()
+    assert result.detail.endswith(engine_mod.extras.install_hint("voice"))
+
+
 def test_probe_distinguishes_a_platform_with_no_wheel(monkeypatch):
     """A platform with no wheel needs a toolchain, not a pip install."""
     _pretend_absent(monkeypatch)
@@ -165,6 +183,10 @@ def test_probe_distinguishes_a_platform_with_no_wheel(monkeypatch):
     # The platform is NAMED, because "reinstall the extra" is unactionable advice
     # for someone whose install is the thing that found no wheel.
     assert engine_mod.platform.system() in result.detail
+    # What works comes first: a desktop app cannot build a package into itself,
+    # so the detail names another provider and turning voice off.
+    assert "Amazon Transcribe" in result.detail
+    assert "turn speech-to-text off" in result.detail
 
 
 def test_probe_reports_an_installed_but_unloadable_recogniser_separately(monkeypatch):

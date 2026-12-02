@@ -381,11 +381,11 @@ def _size(obj: dict[str, Any]) -> int:
 
 
 #: The packaged built-in apps, whose display names a question may carry
-#: ("uninstall Papyrus"): the name is the item to act on, not words to
+#: ("uninstall Dev Fleet"): the name is the item to act on, not words to
 #: search the dashboard for.
 _BUILTIN_APPS_DIR = Path(__file__).resolve().parent / "apps" / "builtins"
 #: What a person does to one app; only beside one of these is an app's name
-#: taken out of the search, so "open Papyrus" still searches for it.
+#: taken out of the search, so "open Dev Fleet" still searches for it.
 _APP_ACTION_RE = re.compile(
     r"\b(?:uninstall|remove|delete|disable|enable|install|update|reinstall)\b"
     r"|卸载|删除|移除|停用|禁用|启用|安装|更新|删掉",
@@ -425,7 +425,7 @@ def _named_app(query: str) -> tuple[str, str] | None:
             continue
         rest = " ".join((query[: m.start()] + " " + query[m.end() :]).split())
         rest = re.sub(r"\b(?:the|app|application)\b|应用", " ", rest, flags=re.IGNORECASE)
-        # A Chinese question points at the app it names ("Papyrus 这个应用"):
+        # A Chinese question points at the app it names ("Dev Fleet 这个应用"):
         # the demonstrative and the sentence punctuation are not search words.
         rest = re.sub(r"这个|那个|这款|那款|[？?！!。，,]", " ", rest)
         rest = " ".join(rest.split())
@@ -740,9 +740,11 @@ AREAS: dict[str, _Area] = {
         anchors=("page.artifacts",),
     ),
     "apps": _Area(
-        "apps: Discover (the app store) and Library (installed apps and their details)",
+        "apps: Discover (the app store), Library (installed apps and their details) "
+        "and the pages of the apps that ship with Kiro Crew",
         title="page.apps",
         anchors=("page.apps", "page.apps-library"),
+        id_prefixes=("apppage.",),
     ),
     "connections": _Area(
         "connections: the Connections cards and their OAuth apps, MCP servers, messaging channels (Slack, Telegram, ...)",
@@ -875,6 +877,8 @@ def _entry(idx: _Index, loc: dict[str, Any], locale: str) -> dict[str, Any]:
         "path": " > ".join(path_labels + ([] if loc.get("label_kind") == _DESCRIPTION else [text])),
         "tier": loc.get("tier", _CURATED),
     }
+    if loc.get("app"):
+        out["app"] = loc["app"]
     if p.get("surface_id") == SHELL_SURFACE:
         out["on_every_page"] = True
     states = loc.get("state_labels") or []

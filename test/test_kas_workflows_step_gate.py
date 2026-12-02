@@ -751,7 +751,7 @@ async def test_the_sweep_leaves_a_step_a_person_is_answering():
     def _audit(**kw):
         audits.append(kw.get("outcome"))
         if kw.get("outcome") == "rejected":
-            gate.wait(30)  # the reject's log write waits on the test's signal
+            assert gate.wait(30)  # the reject's log write waits on the test's signal
 
     router, rt, sink, mode, _ = await _router("normal", audit=_audit)
     sink.on_step_request(1, "s0", PERM, _shell())
@@ -808,7 +808,7 @@ async def test_a_sweep_already_judging_a_step_leaves_it_to_a_persons_reject():
     def _input_screen(_event, _params):
         if blocking[0]:
             in_sweep.set()
-            hold.wait(30)
+            assert hold.wait(30)
         return None
 
     logging_reject = threading.Event()
@@ -817,7 +817,7 @@ async def test_a_sweep_already_judging_a_step_leaves_it_to_a_persons_reject():
     def _audit(**kw):
         if kw.get("outcome") == "rejected":
             logging_reject.set()
-            release_reject.wait(30)
+            assert release_reject.wait(30)
 
     router, rt, sink, mode, _ = await _router("normal", input_screen=_input_screen, audit=_audit)
     sink.on_step_request(1, "s0", PERM, _shell())
@@ -982,7 +982,7 @@ async def test_the_sweep_never_restores_a_card_its_session_withdrew():
     def _audit(**kw):
         if kw.get("outcome") == "auto_approved":
             logging.set()
-            release.wait(30)
+            assert release.wait(30)
             raise OSError("log down")  # the auto-approve then fails
 
     router, rt, sink, mode, _ = await _router("normal", audit=_audit)
@@ -1188,7 +1188,7 @@ async def test_a_stop_during_admission_answers_cancelled_once_and_holds_no_card(
 
     def _input_screen(_event, _params):
         judging.set()
-        release.wait(30)
+        assert release.wait(30)
         return None
 
     router, rt, sink, _, audits = await _router(mode, input_screen=_input_screen)
@@ -1212,7 +1212,7 @@ async def test_a_stop_during_the_sweeps_audit_answers_once():
     def _audit(**kw):
         if kw.get("outcome") == "auto_approved":
             logging.set()
-            release.wait(30)
+            assert release.wait(30)
 
     router, rt, sink, mode, _ = await _router("normal", audit=_audit)
     sink.on_step_request(1, "s0", PERM, _shell())
@@ -1386,7 +1386,7 @@ async def test_a_stopped_admission_racing_the_withdrawal_logs_one_row():
 
     def slow_audit(**kw) -> None:
         if kw["outcome"] == "rejected_on_cancel" and kw["metadata"]["reason"] == "step_stopped":
-            done.wait(30)  # the admission task runs while this row is written
+            assert done.wait(30)  # the admission task runs while this row is written
         audits.append(kw)
 
     router._audit = slow_audit
@@ -1506,7 +1506,7 @@ def _held_audit(audits: list[dict[str, Any]], outcome: str):
     def audit(**kw) -> None:
         if kw["outcome"] == outcome and not reached.is_set():
             reached.set()
-            release.wait(30)
+            assert release.wait(30)
         audits.append(kw)
 
     return audit, release, reached

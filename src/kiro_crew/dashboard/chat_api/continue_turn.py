@@ -150,6 +150,9 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                     },
                     status=409,
                 )
+            # Until this Continue is decided no other write spends the room the
+            # release frees on a memory-only owed turn: a refusal puts it back.
+            root_locks.enter_context(crew_pause.continuing(slot.key))
             released = await asyncio.to_thread(crew_pause.release, slot.key)
             queue = list(slot._queue or [])
             owed = any("stopped" in taken.get("fields", []) for taken in released.values())
@@ -433,17 +436,22 @@ async def continue_slot_turn(
                 if card_send.latest_user_row_is_card(slot.messages)
                 else {}
             )
+            _resume_meta = {
+                **containment_meta(state, slot),
+                **(extra_meta or {}),
+                **resend_meta,
+                **_card_meta,
+            }
+            from kiro_crew.dashboard import stop_report_hold
+
+            # A Continue ends a Stop's hold: the reports it kept follow this turn.
+            stop_report_hold.release(state, slot)
             slot.queue_insert(
                 0,
                 resume,
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=resume_payload,
-                meta={
-                    **containment_meta(state, slot),
-                    **(extra_meta or {}),
-                    **resend_meta,
-                    **_card_meta,
-                },
+                meta=_resume_meta,
                 directive_user_origin=directive_user_origin and not _card_meta,
                 directive_channel_origin=directive_channel_origin,
             )

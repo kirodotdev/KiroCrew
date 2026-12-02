@@ -17,7 +17,11 @@ import { MemoryRouter } from 'react-router-dom'
 import SessionControlHost from '../components/SessionControlHost'
 import type { SessionControlContext } from '../components/SessionControlHost'
 import type { ResolvedSessionControl } from '../hooks/useSessionControls'
+import { pressMouse } from './mousePress'
 
+// The registry the loader imports before an app bundle (appBundleImport.ts).
+// These tests are about the host's own UI; the real one costs seconds to load.
+vi.mock('../app-sdk/shared-modules', () => ({}))
 vi.mock('../app-sdk', () => ({
   // The provider's own behaviour is covered by its own tests; here it must only
   // pass children through so the host's tree is what we assert on.
@@ -102,14 +106,14 @@ describe('SessionControlHost', () => {
 
   it('closes on a click outside', () => {
     const { onClose } = renderHost()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('stays open on a click inside', () => {
     // Otherwise every interaction with the control would dismiss it.
     const { onClose } = renderHost()
-    fireEvent.mouseDown(screen.getByRole('dialog'))
+    pressMouse(screen.getByRole('dialog'))
     expect(onClose).not.toHaveBeenCalled()
   })
 
@@ -121,7 +125,7 @@ describe('SessionControlHost', () => {
     const chip = document.createElement('button')
     chip.setAttribute('data-session-control-chip', '')
     document.body.appendChild(chip)
-    fireEvent.mouseDown(chip)
+    pressMouse(chip)
     expect(onClose).not.toHaveBeenCalled()
     chip.remove()
   })
@@ -130,7 +134,7 @@ describe('SessionControlHost', () => {
     const { onClose } = renderHost()
     const other = document.createElement('div')
     document.body.appendChild(other)
-    fireEvent.mouseDown(other)
+    pressMouse(other)
     expect(onClose).toHaveBeenCalledTimes(1)
     other.remove()
   })

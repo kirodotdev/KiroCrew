@@ -391,11 +391,23 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
 
         task.add_done_callback(forget_owner)
     session_key = info.conversation_key or f"subagent:{info.id}"
+    # Read when this run's KAS session starts: it is held to its parent agent's denies,
+    # anchored where a parent that is itself a run has its session bound.
+    # Imported here because this body runs on the facade's globals.
+    from kiro_crew.agent_sdk.kas_subagent_runs import note_parent
+    from kiro_crew.subagent_manager.turn_session import _run_on
+
+    parent_key = info.parent_session_key or ""
     # Set by the reap-echo arm below: the run ended because a reap in
     # flight tore its runtime down, and that reap publishes the terminal
     # report once its kill has decided (see the ``finally``).
     reap_owns_report = False
     try:
+        # Inside the ``try``, so a failed read ends this run as any start error does.
+        # A parent past the key's cap is not recorded; a KAS session refuses it.
+        above = _run_on(self._manager, parent_key) if parent_key.startswith("subagent:") else None
+        bound = getattr(above, "_session_cwd", "")
+        note_parent(session_key, parent_key, bound if isinstance(bound, str) else "")
         # Capture the deadline once, when execution starts. A record that
         # unexpected-cancel recovery respawns keeps its nonzero value, so a
         # config reload between the two attempts cannot move it.
@@ -533,6 +545,8 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             # The finally below reports nothing while ``_recovering`` is set.
             raise
     except Exception as exc:
+        from kiro_crew.acp_failover_chain import RUNTIME_FAILOVER_REASON, runtime_hop_verdict
+
         if getattr(exc, "context_overflow", False):
             # Replaying on the same native session reproduces the rejection.
             # A zero-activity first turn on a SHARED runtime retries once on a
@@ -636,6 +650,26 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 Stats().inc_subagent_failed()
                 self._manager._write_tombstone(info, "error")
                 logger.warning("Subagent %s lost its session: %s", info.id, exc)
+        elif (
+            hop_verdict := runtime_hop_verdict(
+                info, exc, shutting_down=self._manager._shutting_down
+            )
+        ) is not None:
+            # A spent allowance or a rejected login on the first request, before
+            # any output: the operator's agent.acp_failover chain names a later
+            # backend, so the run is torn down and respawned there (the respawn
+            # picks the member and records the hop). The gate is in
+            # ``runtime_hop_verdict``; without an enabled block nothing changes.
+            info._failover_verdict = hop_verdict
+            info._failover_detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
+            info._force_dedicated = True
+            info._recovering = True
+            logger.warning(
+                "Subagent %s: %s on its first request; trying the next agent.acp_failover member",
+                info.id,
+                hop_verdict,
+            )
+            self._manager._schedule_cancel_recovery(info, reason=RUNTIME_FAILOVER_REASON)
         elif info._reap_started and is_runtime_death(exc):
             # The ECHO of our own teardown, not a fault of the run:
             # ``_force_reap`` resets the session BEFORE cancelling this task,
@@ -689,6 +723,21 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         # report exists, so the parent reads a bounded file. Bounded, and it
         # never raises, so it cannot keep the report below from spawning.
         await self._cap_unclaimed_result_impl(info)
+        if info.worktree is not None and not info._recovering:
+            # The completion event names an isolated run's worktree and its
+            # commits, read off the loop now. Bounded, and it never raises, so
+            # the report below is still spawned.
+            from kiro_crew.subagent_worktree import completion_note
+
+            try:
+                info.worktree_note = await asyncio.wait_for(
+                    asyncio.to_thread(completion_note, info.id, info.worktree), 30
+                )
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                logger.debug("worktree note for %s not read", info.id, exc_info=True)
+                info.worktree_note = (
+                    f"Note: Agent `{info.id}` worked in its own git worktree {info.worktree.path}."
+                )
         # Guard 3 of 3 — the terminal REPORT, owned by the finalize claim.
         # Taken (and the report task SPAWNED) before the teardown awaits
         # below, so a cancellation landing anywhere in teardown cannot

@@ -789,8 +789,12 @@ class TestAnImportThatWritesNothingLeavesNoDatabase:
         dump = tmp_path / "rows.json"
         dump.write_text(json.dumps({"semantic": [None]}), encoding="utf-8")
 
-        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_ACME))
-        out = capsys.readouterr().out
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_ACME))
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        out = captured.out
+        assert "no row in" in captured.err
         assert "still has no" not in out
         assert db_path.exists()
         assert _semantic_keys(_ACME) == [_ACME_KEY]
@@ -863,6 +867,20 @@ class TestCreationIsExclusivelyOwned:
             return real_version(*a, **kw)
 
         monkeypatch.setattr(cc, "memory_store_version", spy_version)
+        real_open = cc.declared_store
+
+        def spy_open(*a, **kw):
+            store = real_open(*a, **kw)
+            real_init = store.init
+
+            def init() -> None:
+                real_init()
+                events.append("open")
+
+            store.init = init
+            return store
+
+        monkeypatch.setattr(cc, "declared_store", spy_open)
         return events
 
     def test_the_empty_import_unlinks_inside_the_lock(
@@ -889,16 +907,120 @@ class TestCreationIsExclusivelyOwned:
         assert events.index("lock-enter") < events.index("admit") < events.index("lock-exit")
         assert events.index("lock-enter") < events.index("version") < events.index("lock-exit")
 
-    def test_a_read_verb_takes_no_namespace_lock(
+    def test_a_read_of_the_default_store_takes_no_namespace_lock(
         self, seeded, monkeypatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Scoped deliberately: serializing every memory verb is not the fix."""
+        """Scoped deliberately: only a named store's database is ever removed."""
         events = self._spy(monkeypatch)
 
-        cc._memory_cmd(_ns(mem_action="export", output=None, store=_ACME))
+        cc._memory_cmd(_ns(mem_action="export", output=None, store=None))
         capsys.readouterr()
 
         assert "lock-enter" not in events, events
+
+    @pytest.mark.parametrize("verb", ["export", "carve"])
+    def test_a_named_store_read_ends_its_hold_before_it_writes_its_output(
+        self, verb: str, seeded, monkeypatch
+    ) -> None:
+        """The check and the open are one hold; writing the output is outside it.
+
+        A reader that stops reading the output (a paused pager) must not keep another
+        named-store operation waiting, so one started at the first write takes the lock.
+        """
+        import io
+        import threading
+
+        from kiro_crew.memory_stores import memory_store_namespace_lock
+
+        events = self._spy(monkeypatch)
+        taken, others = threading.Event(), []
+
+        def other_operation() -> None:
+            with memory_store_namespace_lock():
+                taken.set()
+
+        class PausedPager(io.StringIO):
+            def write(self, text: str) -> int:
+                if text.strip() and not others:
+                    events.append("output")
+                    others.append(threading.Thread(target=other_operation, daemon=True))
+                    others[0].start()
+                    events.append("free" if taken.wait(10) else "held")
+                return super().write(text)
+
+        out = PausedPager()
+        read = (
+            _carve_ns(_ACME) if verb == "carve" else _ns(mem_action=verb, output=None, store=_ACME)
+        )
+        try:
+            with contextlib.redirect_stdout(out):
+                cc._memory_cmd(read)
+        finally:
+            for other in others:
+                other.join(30)
+        assert out.getvalue().strip()
+        assert events.index("lock-enter") < events.index("admit") < events.index("open")
+        assert events.index("open") < events.index("lock-exit") < events.index("output")
+        assert "free" in events, events
+
+
+@pytest.mark.parametrize("verb", ["export", "carve"])
+def test_a_read_racing_an_import_that_removes_its_empty_database_leaves_none(
+    verb: str, seeded, stores, tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The read's existence check, open and close are one hold with the import's removal.
+
+    Forced order: the import has created the database and holds the lock; the read
+    starts, and is let past its check only once the import has removed that file.
+    """
+    import threading
+
+    db_path = resolve_store_path(_ACME)
+    stores.close_all()
+    db_path.unlink()
+    dump = tmp_path / "rows.json"
+    dump.write_text(json.dumps({"semantic": [None]}), encoding="utf-8")
+    reached, removed, exits = threading.Event(), threading.Event(), []
+    read = _carve_ns(_ACME) if verb == "carve" else _ns(mem_action=verb, output=None, store=_ACME)
+
+    def run_read() -> None:
+        try:
+            cc._memory_cmd(read)
+        except SystemExit as exc:
+            exits.append(exc.code)
+
+    racer = threading.Thread(target=run_read)
+    real_lock, real_open = cc.memory_store_namespace_lock, cc.declared_store
+    real_import = VectorMemoryStore.import_memory
+
+    def watched_lock(*a: object, **kw: object) -> object:
+        if threading.current_thread() is racer:
+            reached.set()
+        return real_lock(*a, **kw)
+
+    def watched_open(*a: object, **kw: object) -> object:
+        if threading.current_thread() is racer:
+            # Past the existence check: wait for the import to remove the file.
+            reached.set()
+            assert removed.wait(30)
+        return real_open(*a, **kw)
+
+    def import_then_race(self: VectorMemoryStore, data: dict) -> dict:
+        racer.start()
+        assert reached.wait(30)
+        return real_import(self, data)
+
+    monkeypatch.setattr(cc, "memory_store_namespace_lock", watched_lock)
+    monkeypatch.setattr(cc, "declared_store", watched_open)
+    monkeypatch.setattr(VectorMemoryStore, "import_memory", import_then_race)
+    with pytest.raises(SystemExit):
+        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_ACME))
+    removed.set()
+    racer.join(30)
+    assert not racer.is_alive()
+    capsys.readouterr()
+    assert not db_path.exists()
+    assert exits == [1]
 
 
 class TestAFailedRemovalIsReportedAsOne:
@@ -985,8 +1107,8 @@ class TestFacetsDroppedOnImportAreReported:
             json.dumps(
                 {
                     "semantic": [
-                        {"key": "k1", "value": "v1", "scope": "repo:x", "crew": "acme"},
-                        {"key": "k2", "value": "v2"},
+                        {"key": "pref.k1", "value": "v1", "scope": "repo:x", "crew": "acme"},
+                        {"key": "pref.k2", "value": "v2"},
                     ]
                 }
             ),
@@ -1006,7 +1128,7 @@ class TestFacetsDroppedOnImportAreReported:
     ) -> None:
         """Control: the note must not fire on an ordinary V1-to-V1 copy."""
         dump = tmp_path / "rows.json"
-        dump.write_text(json.dumps({"semantic": [{"key": "k1", "value": "v1"}]}), "utf-8")
+        dump.write_text(json.dumps({"semantic": [{"key": "pref.k1", "value": "v1"}]}), "utf-8")
 
         cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
         out = capsys.readouterr().out
@@ -1024,6 +1146,76 @@ class TestFacetsDroppedOnImportAreReported:
         from kiro_crew import memory_schema
 
         assert cc._IMPORT_FACET_KEYS == tuple(memory_schema.FACET_NAMES)
+
+
+class TestASkippedRowIsExplained:
+    """A skip names the rule it broke, and an import that landed nothing exits 1."""
+
+    def test_a_file_that_is_not_an_export_is_refused(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        dump.write_text(json.dumps({"hello": 1}), encoding="utf-8")
+        err = _refused(capsys, mem_action="import", file=str(dump), store=_BETA)
+        assert "is not a Kiro Crew memory export" in err
+        assert _semantic_keys(_BETA) == []
+
+    def test_every_row_skipped_names_the_prefixes_and_exits_one(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        dump.write_text(json.dumps({"semantic": [{"key": "k1", "value": "v1"}]}), "utf-8")
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert exc.value.code == 1
+        out, err = capsys.readouterr()
+        assert "Skipped:  1" in out
+        assert "Skipped 1 row(s)" in err
+        assert "pref.*" in err and "confidence" in err and "kirocrew -v memory import" in err
+        assert "Error: no row in" in err
+        assert _semantic_keys(_BETA) == []
+
+    def test_a_partial_import_explains_the_skip_and_exits_zero(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        rows = [{"key": _BETA_KEY, "value": "x"}, {"key": "k1", "value": "v1"}]
+        dump.write_text(json.dumps({"semantic": rows}), "utf-8")
+        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        out, err = capsys.readouterr()
+        assert "Semantic: 1" in out
+        assert "Skipped 1 row(s)" in err
+        assert "Error:" not in err
+        assert _semantic_keys(_BETA) == [_BETA_KEY]
+
+    def test_re_importing_stored_episodes_lands_none_and_exits_one(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        episodes = [{"text": "the deploy runs every friday afternoon"}]
+        dump.write_text(json.dumps({"episodic": episodes * 2}), "utf-8")
+        cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        out, err = capsys.readouterr()
+        assert "Episodic: 1" in out and "Skipped:  1" in out
+        assert "Error:" not in err
+        dump.write_text(json.dumps({"episodic": episodes}), "utf-8")
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "the store already holds it" in err and "Error: no row in" in err
+
+    def test_every_episode_rejected_exits_one(
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "rows.json"
+        dump.write_text(json.dumps({"episodic": [{"text": "tiny"}, None]}), "utf-8")
+        with pytest.raises(SystemExit) as exc:
+            cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "Skipped 2 row(s)" in err and "Error: no row in" in err
+        assert '"text" of 10 to 2000 characters' in err
 
 
 class TestAnInterruptedImportIsReportedNotDeleted:

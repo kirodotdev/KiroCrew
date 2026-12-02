@@ -8,7 +8,8 @@
         }
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
@@ -26,15 +27,18 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
+        "status": {},
         "systemPrompt": {
           "mode": {
             "override": {}
           }
-        }
+        },
+        "title": {}
       }
     },
-    "agent_version": "0.94.0",
+    "agent_version": "0.107.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -47,6 +51,24 @@
         "kind": "external",
         "label": "AWS Bedrock"
       }
+    }
+  },
+  {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "kind": "external"
+            }
+          },
+          "active": true,
+          "label": "AWS Bedrock"
+        }
+      ],
+      "state": "authenticated"
     }
   },
   {
@@ -130,11 +152,21 @@
         "type": "select"
       },
       {
-        "currentValue": "",
-        "description": "Main-thread agent persona",
-        "id": "agent",
-        "name": "Agent",
-        "options": [],
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
+        "options": [
+          {
+            "name": "On",
+            "value": "on"
+          },
+          {
+            "name": "Off",
+            "value": "off"
+          }
+        ],
         "type": "select"
       }
     ],
@@ -159,7 +191,7 @@
       {
         "kind": "tool_call",
         "title": "ToolSearch",
-        "tool_call_id": "toolu-1",
+        "tool_call_id": "toolu_bdrk_01N2SppupP1SEJYzT1T7qMmz",
         "tool_kind": "other",
         "wire_title": "ToolSearch"
       }
@@ -175,7 +207,7 @@
         "raw_tool_params": {
           "query": "select:mcp__limit-probe__probe_echo,mcp__base-probe__base_echo"
         },
-        "tool_call_id": "toolu-1",
+        "tool_call_id": "toolu_bdrk_01N2SppupP1SEJYzT1T7qMmz",
         "tool_input": "{\n  \"query\": \"select:mcp__limit-probe__probe_echo,mcp__base-probe__base_echo\"\n}"
       }
     ],
@@ -188,11 +220,11 @@
       {
         "kind": "tool_call_update",
         "raw_tool_params": {
-          "max_results": 2,
+          "max_results": 5,
           "query": "select:mcp__limit-probe__probe_echo,mcp__base-probe__base_echo"
         },
-        "tool_call_id": "toolu-1",
-        "tool_input": "{\n  \"query\": \"select:mcp__limit-probe__probe_echo,mcp__base-probe__base_echo\",\n  \"max_results\": 2\n}"
+        "tool_call_id": "toolu_bdrk_01N2SppupP1SEJYzT1T7qMmz",
+        "tool_input": "{\n  \"query\": \"select:mcp__limit-probe__probe_echo,mcp__base-probe__base_echo\",\n  \"max_results\": 5\n}"
       }
     ],
     "frame": "session/update",
@@ -209,7 +241,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu-1",
+        "tool_call_id": "toolu_bdrk_01N2SppupP1SEJYzT1T7qMmz",
         "tool_final": true,
         "tool_output": "Tool: mcp__limit-probe__probe_echo\nTool: mcp__base-probe__base_echo",
         "tool_output_bytes": 67,
@@ -226,7 +258,7 @@
       {
         "kind": "tool_call",
         "title": "mcp__limit-probe__probe_echo",
-        "tool_call_id": "toolu-2",
+        "tool_call_id": "toolu_bdrk_01RRcTjEseWBRCd6edqtxpeu",
         "tool_kind": "other",
         "wire_title": "mcp__limit-probe__probe_echo"
       }
@@ -256,7 +288,7 @@
         ],
         "shell_classified": true,
         "title": "mcp__limit-probe__probe_echo",
-        "tool_call_id": "toolu-2",
+        "tool_call_id": "toolu_bdrk_01RRcTjEseWBRCd6edqtxpeu",
         "tool_kind": "other"
       }
     ],
@@ -278,7 +310,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu-2",
+        "tool_call_id": "toolu_bdrk_01RRcTjEseWBRCd6edqtxpeu",
         "tool_final": true,
         "tool_output": "tool-limit-probe-ran:probe_echo",
         "tool_output_bytes": 31,
@@ -295,7 +327,7 @@
       {
         "kind": "tool_call",
         "title": "mcp__base-probe__base_echo",
-        "tool_call_id": "toolu-3",
+        "tool_call_id": "toolu_bdrk_01JdTHEB6FqmsSi56BZnLHSP",
         "tool_kind": "other",
         "wire_title": "mcp__base-probe__base_echo"
       }
@@ -326,7 +358,7 @@
         "request_id": 1,
         "shell_classified": true,
         "title": "mcp__base-probe__base_echo",
-        "tool_call_id": "toolu-3",
+        "tool_call_id": "toolu_bdrk_01JdTHEB6FqmsSi56BZnLHSP",
         "tool_kind": "other"
       }
     ],
@@ -348,7 +380,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu-3",
+        "tool_call_id": "toolu_bdrk_01JdTHEB6FqmsSi56BZnLHSP",
         "tool_final": true,
         "tool_output": "tool-limit-probe-ran:base_echo",
         "tool_output_bytes": 30,
@@ -363,10 +395,10 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      8,
-      816,
-      123550,
-      41553
+      10,
+      454,
+      66636,
+      412
     ],
     "stop_reason": "end_turn"
   }

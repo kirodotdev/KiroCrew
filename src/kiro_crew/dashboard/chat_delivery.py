@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.config import live
+from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.dashboard.chat_utils import (
     COMPOSER_SEND_META,
     STEER_POSSIBLY_DELIVERED_META,
@@ -45,7 +46,9 @@ from kiro_crew.dashboard.slot_queue_repository import (
 from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_superseded_by_steer
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.shared_crew.attribution import message_author
 from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
+from kiro_crew.slack.turn_requester import forget_turn_requester
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -743,6 +746,9 @@ async def steer_into_running_turn(
     # Same lockstep again: the requeue reads this for the entry's
     # ``directive_owner_origin`` and a definite False is what fails it closed.
     slot._steer_owner_origin[message] = bool(owner_origin)
+    # Any text steered in, from anyone, ends "one shared user asked for this
+    # turn": its tool prompts go back to the owner alone. Before the RPC, as below.
+    forget_turn_requester(slot)
     if channel_origin:
         # NARROW the running turn's directive provenance, at admission. The turn's
         # ``_directive_channel_origin`` is its opener's -- False for a
@@ -1318,6 +1324,12 @@ TURN_ACTOR_META_KEY = "turnActor"
 #: provenance flags, which grant authority and are therefore never persisted.
 COMMANDS_OFF_META_KEY = "commands_off"
 
+#: Entry meta key keeping a queued payload's ``@prompt`` and ``$skill`` mentions as
+#: text: stamped beside ``COMMANDS_OFF_META_KEY`` on a chat option tap, whose
+#: label the model wrote. A separate key because a channel's typed text carries
+#: commands-off too and still expands. Like that key, it only REMOVES something.
+EXPANSIONS_OFF_META_KEY = "expansions_off"
+
 #: Entry meta key asking for a BACKGROUND cold start for the turn the entry runs as,
 #: whoever's provenance it carries. The bulk Resume stamps it on every entry it
 #: queues: its request answers at once, so no person waits on any one of those
@@ -1333,6 +1345,11 @@ START_BACKGROUND_META_KEY = "start_background"
 #: while a turn of its own hands over to such a retry; a turn started from a
 #: person's message is never in it. Weak, so a finished task leaves on its own.
 BACKGROUND_START_TASKS: "weakref.WeakSet[asyncio.Task[Any]]" = weakref.WeakSet()
+
+#: Entry meta key marking a retry of a Bot's Heartbeat wake (``_queue_recovery``): it mirrors
+#: only its reply, as the wake did. Honoured only when every consumed entry carries it, so a
+#: person's message drained beside it keeps the normal mirror.
+MIRROR_REPLY_ONLY_META_KEY = "mirror_reply_only"
 
 
 def queue_for_next_turn(
@@ -1356,8 +1373,13 @@ def queue_for_next_turn(
     banner: str = "",
     queued_work: Any = None,
     knowledge: dict[str, Any] | None = None,
+    pastes: list[dict[str, Any]] | None = None,
+    source_channels: tuple[str, ...] = (),
 ) -> str:
     """Append *message* to the slot's queue and announce it; return the queue id.
+
+    *source_channels* are the channels admission judges the entry by. The entry
+    carries them from the moment it joins the queue.
 
     *queued_work* is the fair-admission result for a parked send; its work id is
     stamped on the entry before the durable verdict, because the write weighs it.
@@ -1434,6 +1456,10 @@ def queue_for_next_turn(
 
     *knowledge* is the send's :func:`knowledge_meta`, stamped on the entry and its
     ``queue_push`` frame so the queue card finds the knowledge envelope exactly.
+
+    *pastes* is the send's :func:`~kiro_crew.dashboard.chat_paste_meta.paste_meta`:
+    the drained row keeps them, so it draws the paste chips a dispatched send's
+    row draws.
     """
     # circular import: session_control imports this module at module level.
     from kiro_crew.dashboard.session_control import CHANNEL_RECIPIENT_META_KEY, containment_meta
@@ -1478,12 +1504,16 @@ def queue_for_next_turn(
         meta[CHAT_BANNER_META_KEY] = banner
     if knowledge:
         meta.update(knowledge)
+    if pastes:
+        meta[PASTES_META_KEY] = pastes
+    channels: dict[str, Any] = {"source_channels": source_channels} if source_channels else {}
     qid = slot.queue_append(
         message,
         meta=meta,
         directive_user_origin=directive_user_origin,
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
+        **channels,
     )
     if queued_work is not None:
         from kiro_crew.shared_crew import admission_entry as _sc_entry
@@ -1530,6 +1560,10 @@ def queue_for_next_turn(
         push.setdefault("meta", {})[CHAT_BANNER_META_KEY] = banner
     if knowledge:
         push.setdefault("meta", {}).update(knowledge)
+    if author:
+        # Another open tab draws this send from the frame: without its author a
+        # teammate's waiting message reads as the reader's own until it drains.
+        push.setdefault("meta", {}).update(queue_author_meta(meta))
     # Accepted, and possibly not persisted: the write ceilings refuse an entry
     # past the count cap or the byte budget and the send is still accepted, so
     # that case is logged at WARNING and drawn on the card this frame makes.
@@ -1773,6 +1807,21 @@ def attachment_meta(user_meta: dict | None) -> dict[str, list[str]]:
     return {k: v for k, v in redacted.items() if isinstance(v, list)}
 
 
+def queue_author_meta(meta: Any) -> dict[str, Any]:
+    """A queue entry's server-derived author (``attribution.author_meta``), for its
+    ``queue_push`` frame and its slot-detail listing; ``{}`` when it carries none.
+
+    A surface that draws a waiting send as a message bubble (a crewmate's chat)
+    reads it to tell a teammate's send from the reader's own. Never a client
+    claim: the entry's author is stamped by the server when the send is accepted.
+    Read through ``message_author`` as the drain's ``queue_pop`` reads it, so the
+    waiting card and the drained row name the same public, bounded principal.
+    """
+    if not isinstance(meta, dict) or not isinstance(meta.get(MESSAGE_AUTHOR_META_KEY), dict):
+        return {}
+    return {MESSAGE_AUTHOR_META_KEY: message_author(meta).to_public_dict()}
+
+
 def queue_entry_view(item: dict[str, Any]) -> dict[str, Any]:
     """The wire form of one queue entry: ``id``, ``content``, and ``meta``
     holding its attachment lists when it carries any.
@@ -1817,6 +1866,8 @@ def queue_entry_view(item: dict[str, Any]) -> dict[str, Any]:
         view.setdefault("meta", {}).update(banner)
     if knowledge := knowledge_meta(item.get("meta")):
         view.setdefault("meta", {}).update(knowledge)
+    if author := queue_author_meta(item.get("meta")):
+        view.setdefault("meta", {}).update(author)
     # The structural kind tag rides in ``meta`` so the queue card can classify
     # a system entry (an MCP-App message, for one) without parsing its text —
     # the same enqueue-time source the server's own drain reads, and the same

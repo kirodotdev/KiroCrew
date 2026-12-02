@@ -87,8 +87,6 @@ const BARE_FETCH_WRITE_SELECTORS = [
 // a new raw fetch.
 export const RAW_API_FETCH_INVENTORY = {
   'src/apps/crew-companion/petBridge.ts': 1,
-  'src/apps/design-critique/api.ts': 1,
-  'src/apps/md-notebook/api.ts': 3,
   'src/apps/mochi/api.ts': 2,
   'src/apps/mochi/panel/panelBridge.ts': 30,
   'src/apps/mochi/pet/main.tsx': 1,
@@ -237,9 +235,6 @@ export default [
     // dialog is gone, never add one. Keep it sorted.
     files: [
       'src/apps/auto-improvement/AutoImprovementPage.tsx',
-      'src/apps/design-tweak/DesignTweakPage.tsx',
-      'src/apps/meetings/MeetingsPage.tsx',
-      'src/apps/papyrus/ProjectList.tsx',
       'src/components/themeEditor.tsx',
       'src/hooks/useSessionActions.ts',
       'src/pages/members/MembersPage.tsx',
@@ -430,10 +425,8 @@ export default [
         allow: [
           // Apps whose stylesheet is a TS template string injected as <style>,
           // so no .css file exists for the linter to follow.
-          'cc-*', 'is-remove',   // apps/crew-companion/styles.ts + panel.css
+          'cc-*',                // apps/crew-companion/panel.css
           'mc-fe-*',             // apps/file-explorer/styles.ts
-          'mdnb-*',              // apps/md-notebook/styles.ts
-          'sb-*',                // apps/spec-builder/inlineStyles.ts
           'wc-*',                // apps/issue-radar/WelcomeCarousel.tsx <style>
           'spin',                // components/PullRequestPanel.tsx <style>
           // Selector hooks with no CSS by design: Playwright specs, tests and

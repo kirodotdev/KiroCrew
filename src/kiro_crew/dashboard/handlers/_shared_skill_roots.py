@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 from typing import Iterable
 
+from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared_workspace import active_project_dir
 from kiro_crew.dashboard.state import DashboardState
@@ -130,17 +131,17 @@ def _dedupe_resolved(paths: list[Path]) -> list[Path]:
     both a directory and a symlink into it — and that is NOT an ambiguity. Only
     distinct FILES are.
 
-    ``Path.resolve()`` raises ``RuntimeError`` (not ``OSError``) on a symlink
-    loop, and a looping ``SKILL.md`` is yielded by ``glob`` because a literal
-    pattern matches the dirent without following it. Catching only ``OSError``
-    would turn that into a 500 on a browser-triggered request, so an
-    unresolvable path is skipped instead: it cannot be read anyway.
+    ``platform_compat.resolve_refusing_loops`` raises ``RuntimeError`` (not
+    ``OSError``) on a symlink loop, and a looping ``SKILL.md`` is yielded by
+    ``glob`` because a literal pattern matches the dirent without following it.
+    Catching only ``OSError`` would turn that into a 500 on a browser-triggered
+    request, so an unresolvable path is skipped instead: it cannot be read anyway.
     """
     out: list[Path] = []
     seen: set[Path] = set()
     for p in paths:
         try:
-            key = p.resolve()
+            key = platform_compat.resolve_refusing_loops(p)
         except (OSError, RuntimeError):
             continue
         if key in seen:
@@ -377,6 +378,8 @@ def _resolve_skill_root(name: str, state: DashboardState, session_key: str = "")
     - ``utils/tiny-url`` → ``~/.kiro/crew/skills/utils/tiny-url``
     - ``package/<skill>`` → resolved via _resolve_package_skill_path() lookup
     - ``kiro-user/<skill>`` → ``~/.kiro/skills/<skill>``
+    - ``kiro-org/<skill>``, ``kiro-cloud/<skill>`` → Kiro cloud's replica
+      (:func:`kiro_crew.kiro_cloud_skills.replica_skill_roots`)
     - ``kiro-workspace/<skill>`` → ``<project>/.kiro/skills/<skill>``
 
     *session_key* scopes ``kiro-workspace/`` to the requesting chat slot's
@@ -389,6 +392,8 @@ def _resolve_skill_root(name: str, state: DashboardState, session_key: str = "")
     exception is a ``kiro-user/`` leaf symlink; see
     :data:`LEAF_SYMLINK_PREFIX`.
     """
+    from kiro_crew.kiro_cloud_skills import REPLICA_KEY_PREFIXES, replica_skill_roots
+
     if not name or ".." in name or name.startswith("/"):
         return None
     # Only the edition-install prefix may resolve to a leaf outside its root.
@@ -396,6 +401,21 @@ def _resolve_skill_root(name: str, state: DashboardState, session_key: str = "")
     if name.startswith("kiro-user/"):
         rel = name[len("kiro-user/") :]
         root = Path.home() / ".kiro" / "skills"
+    elif name.startswith(REPLICA_KEY_PREFIXES):
+        # Kiro cloud's skills, read-only (``kiro_cloud_skills``). No tree while KAS
+        # syncs the replica or its state is unreadable: then the key resolves to
+        # nothing, as an uninstalled skill's does.
+        cloud = next(
+            (
+                (name[len(source) + 1 :], tree)
+                for source, tree in replica_skill_roots()
+                if name.startswith(f"{source}/")
+            ),
+            None,
+        )
+        if cloud is None:
+            return None
+        rel, root = cloud
     elif name.startswith("kiro-workspace/"):
         rel = name[len("kiro-workspace/") :]
         # NOT trust-gated, deliberately: reading a SKILL.md is how the operator

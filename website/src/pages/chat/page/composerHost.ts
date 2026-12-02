@@ -250,7 +250,7 @@ export function useComposerVoiceHost({
   // splices a picked file token at it, and dictation splices the transcript at
   // it — so ChatPage owns the refs and hands them to the atom.
   const voiceCaretRef = useRef<{ start: number; end: number } | null>(null)
-  const voicePendingCaretRef = useRef<number | null>(null)
+  const voicePendingCaretRef = useRef<number | { start: number; end: number } | null>(null)
   // Splice into the LIVE composer only when the target slot is both the active
   // slot AND the slot the composer's `input` currently belongs to. On a slot
   // switch, activeSlotRef updates synchronously in render, but the composer's

@@ -8,7 +8,7 @@ import { isMac } from '../../utils/platform'
  *  hook itself and where its rows mount. ChatInput is the only caller. */
 export function useComposerPromptStash({
   enabled, slotId, value, blocks, onChange, onBlocksChange, reseedUndoHistory, inert, attachmentCount,
-  rowsInOverflow, menuGlyph, trackSendRef,
+  pendingFiles, onPendingFilesChange, rowsInOverflow, menuGlyph, trackSendRef,
 }: {
   enabled: boolean
   slotId: string | null | undefined
@@ -23,13 +23,16 @@ export function useComposerPromptStash({
    *  Both actions wait until dictation settles, and while the composer is
    *  disabled or optimizing. */
   inert: boolean
-  /** Attachments are not stashed (follow-up under #14766); any pending makes
-   *  both actions refuse rather than restore text over files or leave them
-   *  behind. Folder references are `@dir/` tokens in the text, so they travel
-   *  with it. A staged quote, an upload still in flight and a selected
-   *  knowledge chip count too: the stash keeps none of them, so stashing would
-   *  leave them for the next send and restoring would not bring them back. */
+  /** The attachments the stash does not keep: staged session references, a
+   *  staged quote, an upload still in flight and a selected knowledge chip.
+   *  Any makes both actions refuse, since stashing would leave them for the
+   *  next send and restoring would not bring them back. Folder references are
+   *  `@dir/` tokens in the text, so they travel with it. */
   attachmentCount: number
+  /** The staged files. They travel with the draft when the host can replace
+   *  them (`onPendingFilesChange`); without it they refuse like the rest. */
+  pendingFiles: string[]
+  onPendingFilesChange?: (files: string[]) => void
   /** The rows live in the ⋯ overflow instead of "+" (a bare file picker on the
    *  collapsible touch host, or no "+" at all). */
   rowsInOverflow: boolean
@@ -54,7 +57,9 @@ export function useComposerPromptStash({
   }, [reseedUndoHistory])
   const promptStash = usePromptStash({
     slotKey: enabled ? slotId : null, value, blocks, onChange, onBlocksChange, onReseed,
-    inert, chordLabel: promptStashChord, attachmentCount,
+    inert, chordLabel: promptStashChord,
+    attachmentCount: attachmentCount + (onPendingFilesChange ? 0 : pendingFiles.length),
+    files: onPendingFilesChange ? pendingFiles : undefined, onFilesChange: onPendingFilesChange,
     // Copy follows the input method: a keyboard user in a narrow window
     // still has the chord, even though the rows mount in the overflow.
     touch: isTouchDevice(),

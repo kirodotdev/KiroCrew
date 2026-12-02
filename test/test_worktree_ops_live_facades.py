@@ -1,7 +1,9 @@
 """Dev Fleet's split ``worktree_ops`` and ``live`` keep the patch seams each had as one module.
 
 Both modules under ``kiro_crew.apps.builtins.dev_fleet`` are mirror facades
-(:mod:`kiro_crew._facade_mirror`) over the ``<stem>_<role>`` owners beside them. Callers,
+(:mod:`kiro_crew._facade_mirror`): ``worktree_ops`` over the ``worktree_ops_<role>``
+owners beside it, ``live`` over the core cutover modules (``kiro_crew.gateway_cutover``)
+its code moved into, whose old ``live_<role>`` paths are aliases of them. Callers,
 ``server.py``'s re-export of their ``__all__`` and the tests still reach every name as
 ``<stem>.<name>``, and the moved code reads its names as plain module globals, so a patch
 through a facade reaches that code only because the mirror writes it into every module
@@ -12,7 +14,8 @@ state it shares -- and reads the owners' names it needs by importing them.
 object per name, the manifest, owners never importing their facade, ``create=True``
 patches, and the reach of every name the test trees patch through it. These tests pin what
 is particular to these two: the patch scan sees the seams each is known to have, its owners
-are exactly its ``<stem>_*.py`` siblings loaded lowest layer first, every name it serves
+are exactly its ``<stem>_*.py`` siblings (for ``live``, the core cutover modules) loaded
+lowest layer first, every name it serves
 from outside its family stays visible to type checkers, ``__all__`` -- the table
 ``server.py`` builds its re-exports from -- still resolves on the facade, and a global an
 owner rebinds is read through the facade at its current value.
@@ -54,6 +57,8 @@ class Facade:
     known_seams: frozenset[str]
     #: (owner leaf, name): a module global the owner's own code rebinds with ``global``.
     rebound: tuple[str, str]
+    #: The owners, lowest layer first, when they are not the ``<stem>_*.py`` siblings.
+    owners: tuple[str, ...] = ()
 
     @property
     def stem(self) -> str:
@@ -64,6 +69,11 @@ class Facade:
         return vars(self.module)[_facade_mirror.INDEX_ATTRIBUTE]
 
     def owner_paths(self) -> dict[str, Path]:
+        if self.owners:
+            return {
+                name: Path(importlib.import_module(name).__file__ or "").resolve()
+                for name in self.owners
+            }
         directory = Path(self.module.__file__ or "").resolve().parent
         return {f"{PKG}.{path.stem}": path for path in sorted(directory.glob(f"{self.stem}_*.py"))}
 
@@ -107,6 +117,10 @@ FACADES = (
             }
         ),
         ("live_service", "_GATEWAY_SERVICE_ACTIVE"),
+        tuple(
+            f"kiro_crew.gateway_cutover.{leaf}"
+            for leaf in ("host_tools", "leases", "service", "plan", "target", "cutover")
+        ),
     ),
 )
 each_facade = pytest.mark.parametrize("facade", FACADES, ids=[f.stem for f in FACADES])

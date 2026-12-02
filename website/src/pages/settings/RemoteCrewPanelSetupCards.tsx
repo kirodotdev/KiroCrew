@@ -2,14 +2,17 @@
  * Settings -> Remote Crew -> Add Crew -> Set up a new Crew: the two cards of the
  * built-in EC2 launcher, the AWS prerequisites checklist (with the account inputs
  * it probes) and the launch form. Presentational only: `RemoteCrewPanel.tsx`
- * owns every value and callback, so the form keeps its state while the Add Crew
- * modal closes and reopens.
+ * owns every form value and callback (the launch form reads only the connection
+ * flag itself), so the form keeps its state while the Add Crew modal closes and
+ * reopens.
  */
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
 import { AlertTriangle, Check, CheckCircle, ChevronDown, Copy, ExternalLink, RefreshCw, Rocket } from 'lucide-react'
 import { ApiError, type CloudIdentity, type CloudPreflight } from '../../api/client'
 import { Card, Btn } from '../../components/ui'
+import { useConnected } from '../../hooks/useConnected'
+import { offlineProps } from '../../utils/offline'
 import ErrorNotice from '../../components/ErrorNotice'
 import { parseErrorCode, parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
@@ -52,6 +55,11 @@ export function PrereqCard({
   // retry, and `foreign_sandbox` is an outer sandbox around a host that has one.
   const preflightSandboxKind = preflightNoSandbox && preflightQuery.error instanceof ApiError
     ? parseErrorField(preflightQuery.error.body, 'kind')
+    : undefined
+  // A cap the probe read as 0 is named for any kind: the ENOSPC verdict is
+  // `transient`, but no moment clears a disabled cap.
+  const preflightSandboxRemedy = preflightNoSandbox && preflightQuery.error instanceof ApiError
+    ? parseErrorField(preflightQuery.error.body, 'remedy')
     : undefined
   // Found but refused is not "not installed": the install command would put the
   // same refused file back, so the plugin row says why it was refused instead.
@@ -146,20 +154,30 @@ export function PrereqCard({
         <ErrorNotice
           className="mb-2"
           message={preflightNoSandbox
-            ? preflightSandboxKind === 'transient'
-              ? i18nT('pages.settings.remoteCrewPanel.aws_check_sandbox_busy')
-              : preflightSandboxKind === 'foreign_sandbox'
-                ? i18nT('pages.settings.remoteCrewPanel.aws_check_outer_sandbox')
-                : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
+            ? preflightSandboxRemedy === 'userns_cap_zero'
+              ? i18nT('pages.settings.remoteCrewPanel.aws_check_userns_cap_zero')
+              : preflightSandboxKind === 'transient'
+                ? i18nT('pages.settings.remoteCrewPanel.aws_check_sandbox_busy')
+                : preflightSandboxKind === 'foreign_sandbox'
+                  ? i18nT('pages.settings.remoteCrewPanel.aws_check_outer_sandbox')
+                  : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
             : errMsg(preflightQuery.error, i18nT('pages.settings.remoteCrewPanel.credentials_bad'))}
           report={preflightNoSandbox ? reportForError(preflightQuery.error) : undefined}
           askAgent
         />
       )}
       {preflightQuery.isLoading ? (
-        <div className="flex items-center gap-2 text-muted text-sm py-2">
-          <RefreshCw className="lucide-inline animate-spin" /> {i18nT('pages.settings.remoteCrewPanel.checking')}
-        </div>
+        <ul className="m-0 p-0 list-none" aria-busy="true">
+          {[
+            i18nT('pages.settings.remoteCrewPanel.prereq_credentials'),
+            i18nT('pages.settings.remoteCrewPanel.prereq_ec2'),
+            i18nT('pages.settings.remoteCrewPanel.prereq_cloudformation'),
+            i18nT('pages.settings.remoteCrewPanel.prereq_ssm'),
+            i18nT('pages.settings.remoteCrewPanel.plugin'),
+          ].map(title => (
+            <PrereqRow key={title} pending ok={null} title={title} detail={i18nT('pages.settings.remoteCrewPanel.checking')} />
+          ))}
+        </ul>
       ) : preflight ? (
         <ul className="m-0 p-0 list-none">
           <PrereqRow
@@ -247,7 +265,7 @@ export function LaunchFormCard({
   identityQuery, identityChosen, identityUnknownCause, identityRadioShown, identityMode,
   identityStartUrl, identityStartUrlOk, identityRegion, identityRegionOk, onIdentity,
   launchBuiltin, launchReady, alreadyLaunched, launching, setupRunning, launchFailed,
-  launchFailedBeforeProvision, launchFailedCrewListed, identityResolving, identityUnknown,
+  launchFailedNothingCreated, launchFailedCrewListed, identityResolving, identityUnknown,
   identityOk, regionOk, blockingOk, blockingCheck, signinOnLaunch, setSigninOnLaunch,
 }: {
   profile: string
@@ -282,7 +300,7 @@ export function LaunchFormCard({
   launching: boolean
   setupRunning: boolean
   launchFailed: boolean
-  launchFailedBeforeProvision: boolean
+  launchFailedNothingCreated: boolean
   launchFailedCrewListed: boolean
   identityResolving: boolean
   identityUnknown: boolean
@@ -298,12 +316,16 @@ export function LaunchFormCard({
   // which is the same account this launches into.
   // A tier and a custom type are one choice: picking either clears the other.
   const pickTier = (k: SizeTier['key']) => { setCustomType(''); setSizeKey(k) }
+  // Launching writes to the gateway, so both launch buttons are refused while
+  // the dashboard is offline. The form's own choices stay live.
+  const online = useConnected()
   return (
     <Card>
       <div className="text-text font-medium mb-3">{i18nT('pages.settings.remoteCrewPanel.new_cloud_crew')}</div>
 
       <div>
         <div className="text-[13px] text-muted mb-2">{i18nT('pages.settings.remoteCrewPanel.size')}</div>
+        <p className="text-[12px] text-muted mb-2">{i18nT('pages.settings.remoteCrewPanel.stopped_billing_note')}</p>
         {region.trim() !== PRICE_REGION && (
           <p className="text-[12px] text-muted mb-2">{i18nT('pages.settings.remoteCrewPanel.price_region_note', { priceRegion: PRICE_REGION })}</p>
         )}
@@ -509,14 +531,18 @@ export function LaunchFormCard({
       </div>
 
       <div className="mt-4 flex items-center gap-3 flex-wrap">
-        <Btn primary onClick={launchBuiltin} disabled={!launchReady || alreadyLaunched}>
+        <Btn primary onClick={launchBuiltin} disabled={!launchReady || alreadyLaunched || !online}
+          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.remoteCrewPanel.launch'))}>
           <Rocket className="lucide-inline" /> {launching ? i18nT('pages.settings.remoteCrewPanel.launching') : i18nT('pages.settings.remoteCrewPanel.launch')}
         </Btn>
         {/* After a launch, Launch stays off for the same settings; this is
             the explicit way to start a second crew with them. It sends the
             launch itself, as its label says. */}
         {alreadyLaunched && !launching && !setupRunning && (
-          <Btn onClick={launchBuiltin} disabled={!launchReady}>{i18nT('pages.settings.remoteCrewPanel.launch_another')}</Btn>
+          <Btn onClick={launchBuiltin} disabled={!launchReady || !online}
+            {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.remoteCrewPanel.launch_another'))}>
+            {i18nT('pages.settings.remoteCrewPanel.launch_another')}
+          </Btn>
         )}
         {launchFailed && !launching ? (
           /* No hand-off: the subnet and sign-in choice this retry will send
@@ -524,7 +550,7 @@ export function LaunchFormCard({
              the gateway accepted the launch), so navigating away loses them. */
           <ErrorNotice
             variant="inline"
-            message={launchFailedBeforeProvision
+            message={launchFailedNothingCreated
               ? i18nT('pages.settings.remoteCrewPanel.launch_failed_retry')
               : launchFailedCrewListed
                 ? i18nT('pages.settings.remoteCrewPanel.launch_failed_crew_listed')

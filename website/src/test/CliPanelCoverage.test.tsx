@@ -116,6 +116,22 @@ const xt = vi.hoisted(() => {
       this.scrollListeners.push(cb)
       return { dispose: () => { this.scrollListeners = this.scrollListeners.filter(c => c !== cb) } }
     }
+    /** The active buffer's rows: the printed text, how many cells after it
+     *  nothing was printed in, and whether the row continues the one above. */
+    rows: { text: string; empty?: number; wrapped?: boolean }[] = []
+    get buffer() {
+      const rows = this.rows
+      return {
+        active: {
+          length: rows.length,
+          getLine: (i: number) => rows[i] && {
+            isWrapped: rows[i].wrapped === true,
+            // Like xterm: trimming drops the never-printed cells, never a printed space.
+            translateToString: (trimRight?: boolean) => rows[i].text + (trimRight ? '' : ' '.repeat(rows[i].empty ?? 0)),
+          },
+        },
+      }
+    }
   }
   class FakeFitAddon {
     static instances: FakeFitAddon[] = []
@@ -156,18 +172,29 @@ const registry = vi.hoisted(() => ({
   displaced: { value: false },
   invalidCwd: { value: false },
   wrongMachine: { value: false },
+  atLimit: { value: false },
   useTerminalConnStatus: vi.fn<() => 'connected' | 'reconnecting' | 'disconnected' | undefined>(),
   useTerminalManualRetry: vi.fn<() => boolean>(),
   useTerminalDisplaced: vi.fn<() => boolean>(),
   useTerminalInvalidCwd: vi.fn<() => boolean>(),
   useTerminalWrongMachine: vi.fn<() => boolean>(),
+  useTerminalAtLimit: vi.fn<() => boolean>(),
   retryTerminalConnection: vi.fn<(id: string, manual?: boolean, cwd?: string) => void>(),
+  // What the stand-ins typed into the shell, in order (the real buffer is
+  // terminalKeysDuringLoad.test.tsx's subject).
+  typeIntoTerminal: vi.fn<(id: string, data: string) => void>(),
+  pasteIntoTerminal: vi.fn<(id: string, text: string) => void>(),
+  takesEarlyInput: vi.fn(() => false),
+  useTerminalInputCapped: vi.fn(() => false),
+  dismissTerminalInputCapped: vi.fn(),
+  EARLY_INPUT_CAP: 64 * 1024,
 }))
 registry.useTerminalConnStatus.mockImplementation(() => registry.connStatus.value)
 registry.useTerminalManualRetry.mockImplementation(() => registry.manualRetry.value)
 registry.useTerminalDisplaced.mockImplementation(() => registry.displaced.value)
 registry.useTerminalInvalidCwd.mockImplementation(() => registry.invalidCwd.value)
 registry.useTerminalWrongMachine.mockImplementation(() => registry.wrongMachine.value)
+registry.useTerminalAtLimit.mockImplementation(() => registry.atLimit.value)
 vi.mock('../utils/terminalRegistry', () => registry)
 
 // Both children own their own xterm hooks and are covered by their own suites;
@@ -180,6 +207,9 @@ vi.mock('../components/TerminalKeyBar', () => ({ default: () => <div data-testid
 const touch = vi.hoisted(() => ({ value: false }))
 vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => touch.value }))
 
+import { skipFocusOnNextShow } from '../utils/terminalQuietShow'
+import LazyCliPanel from '../components/LazyCliPanel'
+import { __forgetTerminalModuleForTests, copyTerminalOutput } from '../components/terminalSessions'
 import CliPanel, {
   prewarmTerminal,
   __resetTerminalThemeSyncForTests,
@@ -190,6 +220,7 @@ import CliPanel, {
 import { setTerminalFontSize, setTerminalCursorStyle, setTerminalCopyOnSelect, __resetTerminalFontStore } from '../hooks/useTerminalFont'
 import { setTerminalCloseFailed, useTerminalCloseFailed } from '../hooks/useBottomTerminal'
 import { ansiPaletteFromVars } from '../utils/terminalPalette'
+import { pressMouse } from './mousePress'
 
 /* ── MutationObserver delivery pin ─────────────────────────────────────────
  * CliPanel's theme observer is MODULE-level: the first mount in this file
@@ -334,6 +365,7 @@ beforeEach(() => {
   registry.displaced.value = false
   registry.invalidCwd.value = false
   registry.wrongMachine.value = false
+  registry.atLimit.value = false
   xt.FakeTerminal.instances = []
   xt.FakeFitAddon.instances = []
   xt.FakeSearchAddon.instances = []
@@ -454,7 +486,7 @@ describe('CliPanel mount', () => {
     expect(second.term.focusedAt.at(-1)).toEqual({ left: '18px', top: '36px' })
   })
 
-  it('holds a first-open terminal behind a focused stand-in, then opens xterm and hands focus and typed text over', () => {
+  it('holds a first-open terminal behind a focused stand-in that types each key into the shell, then opens xterm and hands focus over', () => {
     const sessionId = nextId()
     const view = mount({ sessionId, deferOpen: true })
     const { term } = view
@@ -463,15 +495,48 @@ describe('CliPanel mount', () => {
     expect(document.activeElement).toBe(proxy)
     expect(term.openCalls).toBe(0)
     expect(term.focusCalls).toBe(0)
-    // A paste with a newline must not run a command: it is handed over as a paste.
-    fireEvent.change(proxy, { target: { value: 'ls\nrm' } })
+    registry.typeIntoTerminal.mockClear()
+    registry.pasteIntoTerminal.mockClear()
+    fireEvent.input(proxy, { target: { value: 'ls' } })
+    fireEvent.keyDown(proxy, { key: 'Enter' })
+    fireEvent.keyDown(proxy, { key: 'ArrowLeft' })
+    // A paste with a newline must not run a command: it goes as a paste, which
+    // the shell's bracketed paste guards (terminalKeysDuringLoad.test.tsx).
+    fireEvent.input(proxy, { target: { value: 'ls\nrm' }, inputType: 'insertFromPaste' })
+    expect(registry.typeIntoTerminal.mock.calls).toEqual([[sessionId, 'ls'], [sessionId, '\r'], [sessionId, '\x1b[D']])
+    expect(registry.pasteIntoTerminal.mock.calls).toEqual([[sessionId, 'ls\nrm']])
+    expect(proxy.value).toBe(' ') // only the sentinel a soft keyboard's Backspace deletes
 
     view.rerender(<CliPanel sessionId={sessionId} visible deferOpen={false} />)
     expect(term.openCalls).toBe(1)
     expect(term.focusCalls).toBe(1)
     expect(document.activeElement).toBe(term.textarea)
-    expect(term.pastes).toEqual(['ls\nrm'])
+    expect(term.pastes).toEqual([])
     expect(screen.queryByTestId('terminal-focus-proxy')).toBeNull()
+  })
+
+  it('shows a terminal a Run-in-terminal action asked to open quietly without focusing it, then focuses it on the next show', () => {
+    const sessionId = nextId()
+    skipFocusOnNextShow(sessionId)
+    const view = mount({ sessionId })
+    const { term } = view
+    expect(term.openCalls).toBe(1)
+    expect(term.focusCalls).toBe(0)
+    // Hidden and shown again (a tab switch): an ordinary show takes focus.
+    view.rerender(<CliPanel sessionId={sessionId} visible={false} />)
+    view.rerender(<CliPanel sessionId={sessionId} visible />)
+    expect(term.focusCalls).toBe(1)
+  })
+
+  it('keeps a quietly shown first-open terminal unfocused through the stand-in and the hand-off', () => {
+    const sessionId = nextId()
+    skipFocusOnNextShow(sessionId)
+    const view = mount({ sessionId, deferOpen: true })
+    const proxy = screen.getByTestId('terminal-focus-proxy') as HTMLTextAreaElement
+    expect(document.activeElement).not.toBe(proxy)
+    view.rerender(<CliPanel sessionId={sessionId} visible deferOpen={false} />)
+    expect(view.term.openCalls).toBe(1)
+    expect(view.term.focusCalls).toBe(0)
   })
 
   it('does not take the focus back when the user moved to another field during the hold', () => {
@@ -486,6 +551,66 @@ describe('CliPanel mount', () => {
       expect(view.term.focusCalls).toBe(0)
       expect(document.activeElement).toBe(composer)
     } finally { composer.remove() }
+  })
+
+  // The real lazy boundary, not a mock: keys typed while the chunk loads must
+  // reach the shell, and must not land on the control that opened the pane
+  // (a Space there toggled the dock shut again).
+  it('keeps what is typed while the terminal chunk loads and hands it to the shell', async () => {
+    __forgetTerminalModuleForTests()
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    try {
+      opener.focus()
+      const sessionId = nextId()
+      live.add(sessionId)
+      renderWithProviders(<LazyCliPanel sessionId={sessionId} visible />)
+      const standIn = screen.getByTestId('terminal-loading-focus-proxy')
+      expect(document.activeElement).toBe(standIn)
+      registry.typeIntoTerminal.mockClear()
+      fireEvent.input(standIn, { target: { value: 'echo hi' } })
+      expect(registry.typeIntoTerminal.mock.calls).toEqual([[sessionId, 'echo hi']])
+      // Waits on LazyCliPanel's `import('./CliPanel')`; 1000 ms races a loaded shard.
+      await waitFor(() => expect(screen.queryByTestId('terminal-loading-focus-proxy')).toBeNull(), { timeout: 5000 })
+      const term = xt.FakeTerminal.instances[xt.FakeTerminal.instances.length - 1]
+      await waitFor(() => expect(document.activeElement).toBe(term.textarea), { timeout: 5000 })
+      expect(term.pastes).toEqual([])
+    } finally { opener.remove() }
+  })
+
+  // LazyCliPanel passes `focusBeforeLoad` when the pane waited for this chunk.
+  it('does not take the focus from a field the user moved to while the chunk loaded', () => {
+    const row = document.createElement('button')
+    const composer = document.createElement('textarea')
+    document.body.append(row, composer)
+    try {
+      row.focus()
+      const before = document.activeElement
+      composer.focus()
+      const sessionId = nextId()
+      live.add(sessionId)
+      const view = renderWithProviders(<CliPanel sessionId={sessionId} visible focusBeforeLoad={before} />)
+      const term = xt.FakeTerminal.instances[xt.FakeTerminal.instances.length - 1]
+      expect(term.focusCalls).toBe(0)
+      expect(document.activeElement).toBe(composer)
+      // The next show is an ordinary one and takes the focus.
+      view.rerender(<CliPanel sessionId={sessionId} visible={false} focusBeforeLoad={before} />)
+      view.rerender(<CliPanel sessionId={sessionId} visible focusBeforeLoad={before} />)
+      expect(term.focusCalls).toBe(1)
+    } finally { row.remove(); composer.remove() }
+  })
+
+  it('takes the focus after the chunk loaded when the user stayed where they asked for it', () => {
+    const row = document.createElement('button')
+    document.body.append(row)
+    try {
+      row.focus()
+      const sessionId = nextId()
+      live.add(sessionId)
+      renderWithProviders(<CliPanel sessionId={sessionId} visible focusBeforeLoad={row} />)
+      const term = xt.FakeTerminal.instances[xt.FakeTerminal.instances.length - 1]
+      expect(term.focusCalls).toBe(1)
+    } finally { row.remove() }
   })
 
   it('focuses a tab that was held while hidden when the user switches to it', () => {
@@ -695,6 +820,18 @@ describe('CliPanel disconnected banner', () => {
     // Every redial meets the same refusal, so no Reconnect; the hand-off stays.
     expect(screen.queryByRole('button', { name: RECONNECT_LABEL })).toBeNull()
     expect(within(banner).getByRole('button', { name: /Ask the agent/ })).toBeInTheDocument()
+  })
+
+  it('names the gateway terminal limit and offers Reconnect for after one closes', () => {
+    registry.connStatus.value = 'disconnected'
+    registry.atLimit.value = true
+    const { sessionId } = mount({ cwd: '/w' })
+    const banner = screen.getByTestId('cli-panel-disconnected')
+    expect(banner).toHaveTextContent(i18nT('components.cliPanel.at_limit_message'))
+    expect(screen.queryByText(DISCONNECTED_LABEL)).toBeNull()
+    // Close another terminal, then Reconnect.
+    fireEvent.click(screen.getByRole('button', { name: RECONNECT_LABEL }))
+    expect(registry.retryTerminalConnection).toHaveBeenCalledWith(sessionId)
   })
 
   it('shows the localized invalid-cwd error immediately and allows explicit recovery', () => {
@@ -954,7 +1091,7 @@ describe('CliPanel selection toolbar', () => {
     term.selection = 'kept'
     endDrag(container, { x: 200, y: 100 })
     const bar = screen.getByRole('button', { name: COPY_LABEL }).parentElement as HTMLElement
-    expect(fireEvent.mouseDown(bar, { clientX: 10, clientY: 10 })).toBe(false)
+    expect(pressMouse(bar, { clientX: 10, clientY: 10 })).toBe(false)
     expect(screen.getByRole('button', { name: COPY_LABEL })).toBeInTheDocument()
   })
 
@@ -965,6 +1102,66 @@ describe('CliPanel selection toolbar', () => {
     const bar = screen.getByRole('button', { name: COPY_LABEL }).parentElement as HTMLElement
     act(() => { fireEvent.mouseUp(bar, { clientX: 200, clientY: 100 }) })
     expect(screen.getByRole('button', { name: COPY_LABEL })).toBeInTheDocument()
+  })
+
+  it('stays put and shows Copied when its own Copy is clicked', async () => {
+    // Only the timer is faked: the deferred selection read needs the
+    // synchronous requestAnimationFrame stub.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const { term, container } = mount()
+    term.selection = 'kept'
+    endDrag(container, { x: 200, y: 100 })
+    const copy = screen.getByRole('button', { name: COPY_LABEL })
+    await act(async () => {
+      fireEvent.mouseDown(copy, { clientX: 20, clientY: 250 })
+      fireEvent.mouseUp(copy, { clientX: 20, clientY: 250 })
+      fireEvent.click(copy)
+    })
+    const bar = screen.getByRole('button', { name: COPIED_LABEL }).parentElement as HTMLElement
+    expect(bar.style.left).toBe('140px')
+    expect(bar.style.top).toBe('60px')
+  })
+
+  it('takes the new selection of a drag that ends over it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const writeText = vi.fn(() => Promise.resolve())
+    setClipboard({ writeText })
+    const { term, container } = mount()
+    term.selection = 'first'
+    endDrag(container, { x: 200, y: 100 })
+    const copy = screen.getByRole('button', { name: COPY_LABEL })
+    term.selection = 'second'
+    act(() => {
+      fireEvent.mouseDown(term.element!, { button: 0 })
+      fireEvent.mouseUp(copy, { clientX: 60, clientY: 200 })
+    })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: COPY_LABEL })) })
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('second')
+  })
+
+  it('does not move for a right or middle release', () => {
+    const { term, container } = mount()
+    term.selection = 'kept'
+    const wrap = endDrag(container, { x: 200, y: 100 })
+    for (const button of [2, 1]) {
+      act(() => {
+        fireEvent.mouseDown(term.element!, { button })
+        fireEvent.mouseUp(wrap, { button, clientX: 20, clientY: 250 })
+      })
+    }
+    const bar = screen.getByRole('button', { name: COPY_LABEL }).parentElement as HTMLElement
+    expect(bar.style.left).toBe('140px')
+    expect(bar.style.top).toBe('60px')
+  })
+
+  it('steps aside when the browser menu opens, so it is the only one up', () => {
+    const { term, container } = mount()
+    term.selection = 'kept'
+    endDrag(container, { x: 200, y: 100 })
+    act(() => { fireEvent.contextMenu(term.element!) })
+    expect(screen.queryByRole('button', { name: COPY_LABEL })).toBeNull()
   })
 
   it('re-measures the toolbar position for a second selection', () => {
@@ -1262,6 +1459,28 @@ describe('CliPanel copy on select', () => {
       if (origExecCommand) Object.defineProperty(document, 'execCommand', origExecCommand)
       else delete (document as unknown as Record<string, unknown>).execCommand
     }
+  })
+})
+
+describe('CliPanel Copy all output', () => {
+  it('copies the whole scrollback with wrapped rows rejoined, and confirms in the pane', async () => {
+    const writeText = vi.fn(() => Promise.resolve())
+    setClipboard({ writeText })
+    const { term, sessionId } = mount()
+    term.rows = [
+      { text: '$ ls', empty: 3 },
+      { text: 'a long line that wraps on a ' },
+      { text: 'space', wrapped: true, empty: 2 },
+      // A wide character that did not fit the last column left it empty.
+      { text: 'a中中', empty: 1 },
+      { text: '中', wrapped: true },
+      { text: '$ ' },
+      { text: '', empty: 8 },
+    ]
+    term.selection = 'not this'
+    await act(async () => { copyTerminalOutput(sessionId) })
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('$ ls\na long line that wraps on a space\na中中中\n$')
+    expect(screen.getByTestId('cli-panel-osc52-copied')).toBeInTheDocument()
   })
 })
 

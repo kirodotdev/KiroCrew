@@ -353,10 +353,9 @@ export function SettingsSubNav<K extends string>({
         )}
         <span className="flex-1 min-w-0">
           {/* Wraps to two lines rather than truncating: verbose locales inflate
-              the longest labels past any fixed rail width. `title` covers the
-              pathological case. */}
+              the longest labels past any fixed rail width. */}
           <span
-            className="block text-[13px] font-medium line-clamp-2"
+            className="text-[13px] font-medium line-clamp-2"
             data-i18n-opaque={item.labelOpaque ? '' : undefined}
           >
             {item.label}

@@ -10,6 +10,11 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.chat_utils import _broadcast_expired_oauth_banners
+from kiro_crew.dashboard.slack_reconnect_wait import (
+    TURN_END_NOTICE,
+    slack_reply_client,
+    wait_for_slack_reconnect,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -28,6 +33,10 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.directives import _report_unclaimed_directives
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
+    from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import (
+        _cancel_mirror_stream_renewal,
+        _stop_mirror_stream_renewal,
+    )
     from kiro_crew.dashboard.chat_turn.queue_cycle import _arm_synthesis_recheck
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _REPLAYS_COMPLETION_KEY,
@@ -125,6 +134,9 @@ def _arm_pending_reset_retry(state: "DashboardState", slot: "_ChatSlot") -> None
                     started = await _start_next_queued_turn(state, slot)
                 finally:
                     slot._turn_admission_reserved = False
+                    # The slot list read the reservation as running; a drain
+                    # that started nothing has no task to publish the idle slot.
+                    state.push_slots_update()
                 if started:
                     return
             # The drain can start nothing on a non-empty queue, and the hold also
@@ -302,7 +314,8 @@ async def _consume_pending_reset(
     """Apply a deferred session reset queued on *slot*, if any.
 
     Returns whether a teardown actually ran, so a caller can decide whether a
-    respawn is owed. A deferral left armed returns False.
+    respawn is owed. A deferral that tore nothing down returns False; a teardown
+    that leaves the project reset owed (below) returns True.
 
     Two independent deferrals share this consumer, and both are queued rather
     than applied inline because their producer runs INSIDE the turn they would
@@ -356,9 +369,12 @@ async def _consume_pending_reset(
 
     Each flag is cleared only after its own effect succeeds, and compare-and-
     cleared so a key queued by a concurrent producer during the await is not
-    clobbered. The one exception spends the reset with no teardown: only
-    project changes armed it (``_pending_reset_project_only``) and the session
-    under its key already runs in ``slot.project``.
+    clobbered. A rebind during the children probe moves the project reset to the
+    slot's new key without tearing the old one down, and a rebind or another
+    project change during the teardown keeps it owed on the key the slot runs on.
+    The one exception spends the reset with no teardown: only project changes
+    armed it (``_pending_reset_project_only``) and the session under its key
+    already runs in ``slot.project``.
     """
     torn_down = False
     if slot._pending_reset_history_key:
@@ -395,88 +411,111 @@ async def _consume_pending_reset(
             slot._pending_reset_history_key = None
             slot._pending_reset_clears_cwd = False
             slot._pending_reset_project_only = False
-        elif await subagents_attached_async(state, slot, pending_key, "consume_pending_reset"):
-            # Left armed on purpose, same as the discard branch below: the
-            # reset releases the shared runtime attached children run on, so
-            # applying it now would discard their work. The retry task owns
-            # the follow-up — children can outlive every turn boundary.
-            logger.debug(
-                "Deferring queued project-change reset for slot %s: sub-agents attached",
-                slot.key,
-            )
-            _arm_pending_reset_retry(state, slot)
         else:
-            try:
-                # skip_if_busy, for the same reason the discard branch below
-                # gives: the pending key can name a LIVE channel session (a
-                # linked slot's project change arms `slack:<ts>`), and a force
-                # reset here would tear the provider down under a streaming
-                # channel reply. The check and the teardown must be one atomic
-                # step under the session lock.
-                #
-                # The flag is spent ONLY on a real teardown (reset returned
-                # True). A False return cannot distinguish "nothing registered
-                # under the key" from a busy decline or a session that is
-                # COLD-STARTING and not yet registered — clearing on a probe
-                # that answered None would let a concurrent cold start carrying
-                # the old CWD register afterwards and serve the stale project
-                # with the flag already gone. Leaving it armed is always safe:
-                # the next consume lands it, at worst costing one redundant
-                # cold start after the reset tears down an already-correct
-                # idle session (a reset only project changes armed is spent
-                # above instead).
-                if not slot.project and slot._pending_reset_clears_cwd:
-                    # Again here: a cold start already in flight when the project was
-                    # cleared stores the old directory as it registers.
-                    state.sessions.retract_cwd(pending_key)
-                # Shielded: the eager-spawn task awaiting this is cancelled by the
-                # next slot signal, and a cancel after the pop would leak the
-                # process holding the session lock. Cancelled, the flag stays armed.
-                reset_ok = await asyncio.shield(
-                    state.sessions.reset(pending_key, skip_if_busy=True)
-                )
-            except Exception:
-                # A teardown that raised leaves the session in a state this
-                # slot cannot vouch for — neither is its withhold verdict, so
-                # drop it ("unknown" fails open), mirroring
-                # `_reset_slot_session`'s BaseException path. This reset does
-                # not go through that helper, so it owns the drop itself.
-                slot.forget_session_model_state()
-                logger.warning(
-                    "Failed to consume pending project-change reset for slot %s",
+            children_attached = await subagents_attached_async(
+                state, slot, pending_key, "consume_pending_reset"
+            )
+            if effective_session_key(slot) != pending_key:
+                # The slot rebound during the probe: the reset follows it, as above,
+                # rather than tearing down the session it just left.
+                if slot._pending_reset_history_key == pending_key:
+                    slot._pending_reset_history_key = effective_session_key(slot)
+                _arm_pending_reset_retry(state, slot)
+                return torn_down
+            if children_attached:
+                # Left armed on purpose, same as the discard branch below: the
+                # reset releases the shared runtime attached children run on, so
+                # applying it now would discard their work. The retry task owns
+                # the follow-up — children can outlive every turn boundary.
+                logger.debug(
+                    "Deferring queued project-change reset for slot %s: sub-agents attached",
                     slot.key,
-                    exc_info=True,
                 )
+                _arm_pending_reset_retry(state, slot)
             else:
-                if reset_ok:
-                    # The verdict describes the session that advertised the
-                    # model list, and that session is gone. Dropped only on a
-                    # REAL teardown (or the raise above): a busy decline
-                    # leaves the session — and therefore its verdict — live
-                    # and accurate, and erasing it would let the dashboard
-                    # show a withheld model as available.
-                    slot.forget_session_model_state()
-                    torn_down = True
-                    if slot._pending_reset_history_key == pending_key:
-                        slot._pending_reset_history_key = None
-                        slot._pending_reset_clears_cwd = False
-                        slot._pending_reset_project_only = False
-                    # Freshness push for open tabs; verdict-driven (see
-                    # _broadcast_expired_oauth_banners).
-                    _broadcast_expired_oauth_banners(state, slot)
-                else:
-                    logger.debug(
-                        "Deferring queued project-change reset for slot %s: "
-                        "no teardown landed (busy, cold-starting, or no session)",
-                        slot.key,
+                try:
+                    # skip_if_busy, for the same reason the discard branch below
+                    # gives: the pending key can name a LIVE channel session (a
+                    # linked slot's project change arms `slack:<ts>`), and a force
+                    # reset here would tear the provider down under a streaming
+                    # channel reply. The check and the teardown must be one atomic
+                    # step under the session lock.
+                    #
+                    # The flag is spent ONLY on a real teardown (reset returned
+                    # True). A False return cannot distinguish "nothing registered
+                    # under the key" from a busy decline or a session that is
+                    # COLD-STARTING and not yet registered — clearing on a probe
+                    # that answered None would let a concurrent cold start carrying
+                    # the old CWD register afterwards and serve the stale project
+                    # with the flag already gone. Leaving it armed is always safe:
+                    # the next consume lands it, at worst costing one redundant
+                    # cold start after the reset tears down an already-correct
+                    # idle session (a reset only project changes armed is spent
+                    # above instead).
+                    if not slot.project and slot._pending_reset_clears_cwd:
+                        # Again here: a cold start already in flight when the project was
+                        # cleared stores the old directory as it registers.
+                        state.sessions.retract_cwd(pending_key)
+                    settled_project = slot.project
+                    # Shielded: the eager-spawn task awaiting this is cancelled by the
+                    # next slot signal, and a cancel after the pop would leak the
+                    # process holding the session lock. Cancelled, the flag stays armed.
+                    # ``forget_unused_start``: a start no turn prompted is not resumed.
+                    reset_ok = await asyncio.shield(
+                        state.sessions.reset(
+                            pending_key, skip_if_busy=True, forget_unused_start=True
+                        )
                     )
-                    # A channel-linked slot's turns never pass a dashboard
-                    # turn boundary, so a decline here would otherwise never
-                    # be retried and the live channel session would keep the
-                    # old CWD indefinitely. The bounded retry task owns the
-                    # follow-up (deduped; a decline observed by the task
-                    # itself does not stack a second one).
-                    _arm_pending_reset_retry(state, slot)
+                except Exception:
+                    # A teardown that raised leaves the session in a state this
+                    # slot cannot vouch for — neither is its withhold verdict, so
+                    # drop it ("unknown" fails open), mirroring
+                    # `_reset_slot_session`'s BaseException path. This reset does
+                    # not go through that helper, so it owns the drop itself.
+                    slot.forget_session_model_state()
+                    logger.warning(
+                        "Failed to consume pending project-change reset for slot %s",
+                        slot.key,
+                        exc_info=True,
+                    )
+                else:
+                    if reset_ok:
+                        # The verdict describes the session that advertised the
+                        # model list, and that session is gone. Dropped only on a
+                        # REAL teardown (or the raise above): a busy decline
+                        # leaves the session — and therefore its verdict — live
+                        # and accurate, and erasing it would let the dashboard
+                        # show a withheld model as available.
+                        slot.forget_session_model_state()
+                        torn_down = True
+                        rebound = effective_session_key(slot) != pending_key
+                        if rebound or slot.project != settled_project:
+                            # A rebind or another project change landed during the
+                            # teardown, which did not cover it: the reset stays owed
+                            # on the key the slot runs on now.
+                            if slot._pending_reset_history_key == pending_key:
+                                slot._pending_reset_history_key = effective_session_key(slot)
+                            _arm_pending_reset_retry(state, slot)
+                        elif slot._pending_reset_history_key == pending_key:
+                            slot._pending_reset_history_key = None
+                            slot._pending_reset_clears_cwd = False
+                            slot._pending_reset_project_only = False
+                        # Freshness push for open tabs; verdict-driven (see
+                        # _broadcast_expired_oauth_banners).
+                        _broadcast_expired_oauth_banners(state, slot)
+                    else:
+                        logger.debug(
+                            "Deferring queued project-change reset for slot %s: "
+                            "no teardown landed (busy, cold-starting, or no session)",
+                            slot.key,
+                        )
+                        # A channel-linked slot's turns never pass a dashboard
+                        # turn boundary, so a decline here would otherwise never
+                        # be retried and the live channel session would keep the
+                        # old CWD indefinitely. The bounded retry task owns the
+                        # follow-up (deduped; a decline observed by the task
+                        # itself does not stack a second one).
+                        _arm_pending_reset_retry(state, slot)
     if allow_discard and slot._pending_discard_conversation_key:
         discard_key = slot._pending_discard_conversation_key
         if await subagents_attached_async(state, slot, discard_key, "consume_pending_discard"):
@@ -561,6 +600,10 @@ async def _consume_pending_reset(
             slot._pending_subagent_failures.clear()
             if notices:
                 settle_drained_subagent_notices(state, slot, notices)
+            from kiro_crew.dashboard import stop_report_hold
+
+            # So are the sub-agent reports a Stop held for it.
+            stop_report_hold.drop(state, slot)
             if slot._pending_discard_drops_plan:
                 # A /clear's discard: the completion turn it waited on may have re-sent
                 # the old conversation's plan, which goes with it as at a landed /clear.
@@ -643,6 +686,21 @@ async def _turn_release_session(turn: _ChatTurn) -> None:
             _deferred_options_expiry = False
             turn._deferred_options_expiry = _deferred_options_expiry
             await expire_slack_options(state, session_key)
+        # The renewal timer may have moved the stream: stop it, then read what it left.
+        await _stop_mirror_stream_renewal(turn)
+        _mirror_stream_ts = turn._mirror_stream_ts
+        _mirror_active_task = turn._mirror_active_task
+        _mirror_active_task_title = turn._mirror_active_task_title
+        if (
+            (_mirror_stream_ts or turn._mirror_thinking_ts)
+            and _mirror_chan
+            and not state.slack_client
+        ):
+            # A reconnect took the client: close the stream and remove the
+            # placeholder through the one it publishes. None published leaves
+            # them in the thread, which the owner is told once.
+            await wait_for_slack_reconnect(state)
+            slack_reply_client(state, session_key, _mirror_chan, turn=turn, notice=TURN_END_NOTICE)
         if _mirror_stream_ts and state.slack_client and _mirror_chan:
             try:
                 # Fenced for the same reason _on_tool_call's in-progress append is:
@@ -705,6 +763,8 @@ async def _turn_release_session(turn: _ChatTurn) -> None:
             # _broadcast_expired_oauth_banners).
             _broadcast_expired_oauth_banners(state, slot)
     finally:
+        # A cancel landing before the renewal timer's stop above skipped it.
+        _cancel_mirror_stream_renewal(turn)
         if _acquired:
             # A successful reset() above already popped the key under its
             # own lock, so this is a no-op on that path (the popped

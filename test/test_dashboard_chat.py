@@ -729,12 +729,14 @@ class TestRunChatModelFallback:
         during_backoff=None,
         live_inner=False,
         user_rate_limit=False,
+        waits=None,
     ):
         """A turn that streams, then hits a capacity error on every model in *failing*.
 
         *during_backoff(slot, n)* runs inside the n-th post-token continue's backoff;
         *live_inner* gives the client a live inner handle, which the usage seam bills from;
-        *user_rate_limit* makes the error Kiro's per-user rate limit instead."""
+        *user_rate_limit* makes the error Kiro's per-user rate limit instead; *waits*
+        collects each continue's backoff."""
         from kiro_crew.dashboard.chat import _run_chat
         from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 
@@ -764,6 +766,8 @@ class TestRunChatModelFallback:
 
         async def _backoff(_delay):
             backoffs.append(None)
+            if waits is not None:
+                waits.append(_delay)
             if during_backoff is not None:
                 during_backoff(slot, len(backoffs))
 
@@ -802,6 +806,22 @@ class TestRunChatModelFallback:
         # Re-armed for the candidate, then spent by its continue.
         assert slot._posttoken_retry_used is True
         assert slot._active_fallback_model == "fallback-model"
+
+    @pytest.mark.asyncio
+    async def test_a_continue_moved_to_the_fallback_keeps_the_short_wait(
+        self, tmp_path, monkeypatch
+    ):
+        """The primary's continue waits out the throttle; the candidate's does not."""
+        from kiro_crew.llm_helpers import THROTTLE_RETRY_BASE_DELAY
+
+        waits: list[float] = []
+        await self._run_streamed_then_throttled(
+            tmp_path, monkeypatch, ("fallback-model",), {"claude-test-model"}, waits=waits
+        )
+
+        assert len(waits) == 2, waits
+        assert THROTTLE_RETRY_BASE_DELAY <= waits[0] <= 1.25 * THROTTLE_RETRY_BASE_DELAY
+        assert 2.0 <= waits[1] <= 2.5
 
     @pytest.mark.asyncio
     async def test_the_primary_partial_is_billed_to_the_primary_before_the_swap(

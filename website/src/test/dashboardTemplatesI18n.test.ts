@@ -11,7 +11,7 @@
  *
  * zh-CN strings are written as `\u` escapes so this file stays ASCII.
  */
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -93,6 +93,13 @@ function halves(id: string) {
   return { scripts, body: doc.body }
 }
 
+// Each mount runs a page's scripts again in the same window; an earlier mount's
+// listeners must not redraw into this one's body.
+const added: [string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined][] = []
+afterEach(() => {
+  for (const [type, listener, options] of added.splice(0)) window.removeEventListener(type, listener, options)
+})
+
 function mount(id: string, locale: string | undefined) {
   const { scripts, body } = halves(id)
   ;(window as unknown as { kirocrew: unknown }).kirocrew = {
@@ -105,7 +112,13 @@ function mount(id: string, locale: string | undefined) {
     ...(locale === undefined ? {} : { locale }),
   }
   document.body.replaceChildren(...Array.from(body.childNodes))
-  for (const s of scripts) new Function(s)()
+  const spy = vi.spyOn(window, 'addEventListener')
+  try {
+    for (const s of scripts) new Function(s)()
+  } finally {
+    for (const [type, listener, options] of spy.mock.calls) if (listener) added.push([type, listener, options])
+    spy.mockRestore()
+  }
   return document.body.textContent ?? ''
 }
 

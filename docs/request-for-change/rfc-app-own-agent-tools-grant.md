@@ -3,8 +3,8 @@ title: "A first-party app's own agent calls the app's own declared tools without
 status: implemented
 author: rayrayxu, with kirocrew
 created: 2026-11-19
-last-audited: 2026-11-20
-audited-at: c0d672b7805
+last-audited: 2026-11-23
+audited-at: d597493a9b5
 doc-pr: 39570
 implementation-prs: [39500]
 tracking-issues: [26967]
@@ -51,7 +51,7 @@ Measured on a real gateway at base `8301e686635` (see Evidence): the app's cron 
 
 ## Non-goals
 
-- Third-party apps. Their `agentTools` block is not read on main, and their grant is [rfc-app-agent-tools-third-party-grant.md](rfc-app-agent-tools-third-party-grant.md).
+- Third-party apps. This grant does not cover their tools, so their agents keep their card. Their tools reach `kirocrew-core` only one by one, as the owner approved them, under [rfc-app-agent-tools-third-party-grant.md](rfc-app-agent-tools-third-party-grant.md).
 - Any tool the app does not declare: a core tool, another app's tool, a built-in, a shell call, a file write.
 - A manifest `approval_mode`, a cron auto-approval field, or a consent screen.
 - Which agent an app's cron may run on. That is #38867.

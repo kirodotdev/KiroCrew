@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
+from kiro_crew.agent_discovery import is_internal_agent_spec
 from kiro_crew.constants import LEAKED_TOOL_CALL_NOTE, NO_TOOL_CALLS_NOTE, UNVERIFIED_MODEL_NOTE
 from kiro_crew.mcp_tools.spawn_parts.schemas import (
     _parent_allowlist_filter,
@@ -24,9 +25,8 @@ from kiro_crew.mcp_tools.spawn_parts.schemas import (
 )
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.subagent import (  # noqa: F401 -- visible_agent_names: the facade serves it
+from kiro_crew.subagent_standalone import (  # noqa: F401 -- visible_agent_names: the facade serves it
     format_subagent_usage,
-    is_internal_agent_spec,
     visible_agent_names,
 )
 from kiro_crew.subagent_wait_reasons import queued_wait_text
@@ -73,7 +73,11 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             "(the queued list is partial: more spawns may be queued than listed here; "
             "they are accepted and start on their own -- do not spawn them again)"
         )
-    if not agents and not lines:
+    if d.get("error"):
+        # A failed read (a timeout, a refused connection, an HTTP error) has no
+        # run list; calling it empty would tell the caller its runs do not exist.
+        lines.append(f"Error: {d['error']}")
+    elif not agents and not lines:
         lines.append("No subagents running.")
     else:
         for a in agents:
@@ -130,7 +134,7 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             lines.append(f"\nAvailable agents: {', '.join(names)}")
         if restricted:
             lines.append(
-                "(restricted to this agent's toolsSettings.subagent.availableAgents; "
+                "(restricted to this agent's availableAgents; "
                 + ("other installed agents are" if names else "every installed agent is")
                 + " refused at spawn)"
             )
@@ -225,6 +229,13 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             f"(ran on {d.get('backend', '?')!r}: {d['failover_from']!r} could not start,"
             " agent.acp_failover)\n" + result
         )
+    worktree = d.get("worktree")
+    if isinstance(worktree, dict) and worktree.get("path"):
+        # spawn_run isolate: where this run works, while its record lives.
+        result = (
+            f"(worktree: {worktree['path']} detached at {str(worktree.get('base', ''))[:12]})\n"
+            + result
+        )
     if not running:
         # The same notes spawn_sub_agents and the completion event attach, so a
         # later read of the result is not mistaken for verified work. Exactly
@@ -238,6 +249,9 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             )
             if d.get(flag) is True
         ]
+        withheld = d.get("crew_tools_withheld")
+        if isinstance(withheld, str) and withheld:
+            notes.append(f"This agent {withheld}")
         if notes:
             result = "\n".join([*notes, result])
 

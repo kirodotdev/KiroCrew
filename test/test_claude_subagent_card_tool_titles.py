@@ -73,9 +73,9 @@ AGENT_CAPTURE = (
 )
 
 READ_CALL = "toolu_read_image_1"
-BASH_CALL = "toolu_bdrk_01MLg8fA8HbYbHwwzr1mTn7D"
-EDIT_CALL = "toolu_bdrk_012AnrKZiua3A22gg5QLVYmr"
-FETCH_CALL = "toolu_bdrk_01Nzp8UtsQ3GtMAeBC18ciLg"
+BASH_CALL = "toolu_bdrk_01Mw9MiRV5WXgq8QTBVVeos4"
+EDIT_CALL = "toolu_bdrk_01HWYpmjz4g6Ue1RzvLu75ux"
+FETCH_CALL = "toolu_bdrk_01FdGjtLYMJkBRQbNujG9vCv"
 AGENT_CALL = "toolu_0001"
 CHILD_CALL = "toolu_0002"
 

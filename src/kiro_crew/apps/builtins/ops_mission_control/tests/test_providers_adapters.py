@@ -923,7 +923,8 @@ class TestRunGhTimeoutReapsChild(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out, "")
         self.assertIn("timed out", err)
         self.assertEqual(killed, [(HangProc.pid, platform_compat.SIGKILL)])
-        self.assertEqual(HangProc.kill_calls, 1)
+        # The group kill reached the leader, so no pid-scoped kill follows it.
+        self.assertEqual(HangProc.kill_calls, 0)
         self.assertEqual(HangProc.communicate_calls, 2)
         self.assertEqual(HangProc.wait_calls, 0)
 

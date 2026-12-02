@@ -50,6 +50,12 @@ export const isTerminal = (j: LaunchJob) => TERMINAL.includes(j.status)
  *  rollback step active until AWS confirms the delete (or it fails). */
 export const isRemoving = (j: LaunchJob) => j.status === 'cancelled' && j.steps.some(st => st.state === 'active')
 
+/** A cancelled launch keeps its My Crews row while its instance is deleted, and
+ *  for LAUNCH_CARD_SHOWN_MS after the job's last write, so the row ends on how
+ *  the removal went instead of vanishing while AWS is still deleting. */
+export const cancelledRowShown = (j: LaunchJob, nowMs: number) =>
+  j.status === 'cancelled' && (isRemoving(j) || j.updated_at * 1000 + LAUNCH_CARD_SHOWN_MS > nowMs)
+
 /** The connect (register) step ran — the crew exists under My Crews, so a
  *  sign-in can be re-run against it rather than provisioning anything. */
 export const isRegistered = (j: LaunchJob) => j.steps.some(st => st.key === 'connect' && st.state === 'done')
@@ -64,6 +70,40 @@ export const needsSignin = (j: LaunchJob) =>
  *  harness works without one, so this is not "Needs sign-in": the crew can sign
  *  in later from its own Settings. */
 export const signinSkipped = (j: LaunchJob) => j.signin_skipped === true && j.signin_detected !== true
+
+/** A finished launch's card closes by itself this long after its last write. */
+export const LAUNCH_CARD_SHOWN_MS = 120_000
+
+/** Ids of the finished launch cards closed in this browser, so a reload does not
+ *  bring one back. Newest last; only the last 50 are kept. */
+export const LAUNCH_DISMISSED_KEY = 'mc-cloud-launch-dismissed'
+const LAUNCH_DISMISSED_MAX = 50
+
+/** A card the reader may close: the launch finished, its crew is registered with no
+ *  error, and its sign-in is confirmed with no code left, so it needs nothing more.
+ *  A failed, cancelled or running launch, or one still waiting on sign-in, keeps it. */
+export const launchCardDismissable = (j: LaunchJob) =>
+  j.status === 'done' && isRegistered(j) && !j.error &&
+  j.signin_detected === true && !j.signin && !needsSignin(j)
+
+export function readDismissedLaunches(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(LAUNCH_DISMISSED_KEY) ?? '[]')
+    return Array.isArray(v)
+      ? v.filter((x): x is string => typeof x === 'string').slice(-LAUNCH_DISMISSED_MAX)
+      : []
+  } catch {
+    return []
+  }
+}
+
+export function writeDismissedLaunches(ids: string[]): void {
+  try {
+    localStorage.setItem(LAUNCH_DISMISSED_KEY, JSON.stringify(ids.slice(-LAUNCH_DISMISSED_MAX)))
+  } catch {
+    // Storage full or off: the card still closes for this page.
+  }
+}
 
 /** Whether the Connect step's icon should read as waiting rather than done.
  *  What it answers is "is this crew signed in", NOT "is this job over" — a

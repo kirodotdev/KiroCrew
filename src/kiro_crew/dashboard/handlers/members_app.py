@@ -61,14 +61,20 @@ def is_wake_ref(ref: object) -> TypeGuard[str]:
     )
 
 
-def _bot_row(slug: str, name: str, agent_cfg: Any, has_goal: bool) -> dict:
-    """One ``Bot``: an explicit allowlist, every free-text value masked like the roster's."""
+def _bot_row(
+    slug: str, name: str, agent_cfg: Any, has_goal: bool, *, bot_id: str | None = None
+) -> dict:
+    """One ``Bot``: an explicit allowlist, every free-text value masked like the roster's.
+
+    ``id`` is *slug*, what an installed app is given, unless *bot_id* names another:
+    ``GET /v1/crew/bots`` gives the Bot's name.
+    """
     # The roster's redaction chokepoint, through the agents handlers' facade.
     from kiro_crew.dashboard.handlers.agents import _roster_mask
 
     display = _roster_mask(getattr(agent_cfg, "display_name", ""))
     return {
-        "id": slug,
+        "id": slug if bot_id is None else bot_id,
         "object": "bot",
         "name": display or name,
         "description": _roster_mask(getattr(agent_cfg, "description", "")),
@@ -153,9 +159,17 @@ def _goals(slug: str) -> dict | None:
     if name is None:
         return None
     rec = member_goals.read_goals(slug, name)
-    view = member_goals.public_view(rec)
+    return bot_goals_body(slug, member_goals.public_view(rec))
+
+
+def bot_goals_body(bot: str, view: dict) -> dict:
+    """The contract's ``BotGoals`` for *bot*, from a goal record's ``public_view``.
+
+    One copy for an installed app, which is given the slug as *bot*, and for
+    ``GET /v1/crew/bots/{bot_id}/goals``, which gives the Bot's name.
+    """
     return {
-        "bot": slug,
+        "bot": bot,
         "goals": [{"id": g["id"], "number": g["number"], "text": g["text"]} for g in view["goals"]],
         "key_results": [
             {

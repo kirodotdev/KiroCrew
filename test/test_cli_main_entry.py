@@ -245,6 +245,24 @@ class TestSeedDispatch:
         line_buffer.assert_called_once_with()
         assert order == ["line-buffer", "gateway"]
 
+    def test_doctor_dispatch_line_buffers_stdout_before_the_first_row(self, monkeypatch):
+        """Captured doctor output is written line by line, so a stderr log
+        record can fall only between its rows."""
+        monkeypatch.setattr(sys, "argv", ["kirocrew", "doctor"])
+        order: list[str] = []
+        with (
+            patch(
+                "kiro_crew.platform_compat.ensure_line_buffered_stdout",
+                side_effect=lambda: order.append("line-buffer"),
+            ) as line_buffer,
+            patch("kiro_crew.cli._doctor", side_effect=lambda **_kw: order.append("doctor")),
+        ):
+            from kiro_crew.cli import main
+
+            main()
+        line_buffer.assert_called_once_with()
+        assert order == ["line-buffer", "doctor"]
+
     @pytest.mark.parametrize(
         "extra_argv, expect_replace",
         [
@@ -372,6 +390,13 @@ class TestGatewayLockRefusalExit:
         monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: None)
         monkeypatch.setattr(platform_compat, "pids_holding_file", lambda _p: None)
         monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid == 4242)
+        # On Windows the acquire reads the stamp through pid_liveness before it locks, to
+        # reclaim a dead holder's file, so both probes must call 4242 alive.
+        monkeypatch.setattr(
+            platform_compat,
+            "pid_liveness",
+            lambda pid: platform_compat.PID_ALIVE if pid == 4242 else platform_compat.PID_DEAD,
+        )
         monkeypatch.setattr(
             platform_compat,
             "find_port_listeners",
@@ -399,6 +424,7 @@ class TestGatewayLockRefusalExit:
         monkeypatch.setattr(platform_compat, "try_acquire_lock", lambda *a, **k: False)
         monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: 16968)
         monkeypatch.setattr(platform_compat, "pid_exists", lambda _p: True)
+        monkeypatch.setattr(platform_compat, "pid_liveness", lambda _p: platform_compat.PID_ALIVE)
         monkeypatch.setattr(platform_compat, "pids_holding_file", lambda _p: [16968])
         monkeypatch.setattr(platform_compat, "process_thread_count", lambda _p: 118)
         monkeypatch.setattr(

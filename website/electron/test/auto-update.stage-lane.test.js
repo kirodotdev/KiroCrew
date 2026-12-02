@@ -22,6 +22,8 @@ async function flush(times = 8) {
 
 function laneHarness({ channel = "insider" } = {}) {
   const { deps, calls, handlers, states } = makeDeps({ osPlatform: "linux" });
+  // These cases are about the stage, not its signature (linux-manifest.test.js).
+  deps.verifyLinuxUpdate = async () => ({ ok: true });
   const lane = { channel };
   const notices = [];
   const quitHandlers = [];
@@ -64,7 +66,12 @@ function laneHarness({ channel = "insider" } = {}) {
     emit,
     fireQuit,
     feedServes: (version) => { onCheck = () => emit("update-available", { version }); },
-    feedFails: () => { onCheck = () => { throw new Error("net::ERR_INTERNET_DISCONNECTED"); }; },
+    feedFails: () => {
+      onCheck = () => { throw new Error("net::ERR_INTERNET_DISCONNECTED"); };
+      // The pre-install gate reads the feed instead of checking it (see readOffer).
+      deps.autoUpdater.isUpdaterActive = () => true;
+      deps.autoUpdater.getUpdateInfoAndProvider = async () => { throw new Error("net::ERR_INTERNET_DISCONNECTED"); };
+    },
     /** The next check hangs until `upToDate()` lands it; later checks answer at once. */
     feedHangs: () => {
       let settle = null;
@@ -91,6 +98,7 @@ test("a quit does not install a stage from the channel the user left, and says w
   const h = laneHarness({ channel: "insider" });
   initAutoUpdate(h.deps);
   h.emit("update-downloaded", { version: "1.1.0-insider.1" });
+  await flush();
   h.lane.channel = "";
   h.feedFails();
   assert.strictEqual(h.fireQuit(), true, "the quit-time install did not run");
@@ -127,6 +135,7 @@ test("a Download click on an offer from the channel the user left asks the selec
 
 async function failedInstall(h, u) {
   h.emit("update-downloaded", { version: "1.1.0" });
+  await flush();
   h.feedServes("1.1.0");
   await u.install();
   assert.strictEqual(h.calls.quitAndInstall.length, 1);

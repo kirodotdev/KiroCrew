@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Check, Monitor, Sun, Moon } from 'lucide-react'
 import { useTheme, type ModePreference, type ColorTheme } from '../hooks/useTheme'
+import { useThemeSheetsPrewarm } from '../hooks/themeSheetsPrewarm'
 import { GhostWithArm } from '../assets/onboarding/GhostIcons'
 import { Btn, SendBtn } from './ui'
 import { SettingsToggle } from './settings'
@@ -12,7 +13,7 @@ import { LIQUID_GLASS_STORAGE_KEY, liquidGlassSeeded, markLiquidGlassSeeded } fr
 import { LookPreview } from './LookPreview'
 import ErrorNotice from './ErrorNotice'
 import OnboardingChapterShell, { OnboardingShellContext } from './OnboardingChapterShell'
-import { api } from '../api/client'
+import { api, type KasBundleStatus } from '../api/client'
 import { capRoleOther, clampRoleOther } from '../lib/userProfile'
 import { ROLE_SLUGS, TECH_SLUGS } from '../lib/profileOptions'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
@@ -20,6 +21,7 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { i18nT } from '../i18n/t'
 import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
+import { builtInEngineOn } from './FirstRunSignInHold'
 /**
  * First-run onboarding flow (5 steps) — the Customize chapter plus the feature
  * tour. It is the LAST of the two first-run chapters: Import setup runs first,
@@ -238,9 +240,24 @@ export default function OnboardingFlow({
     preference: modePref,
     setTheme: setModePref,
     onboarded,
+    prewarmThemeSheets,
   } = useTheme()
   const [open, setOpen] = useState(initialOpen)
   const [step, setStep] = useState(() => (initialOpen ? resumedStep() : 1))
+  // Step 1 is the look picker: ready the installed packs once it is idle.
+  useThemeSheetsPrewarm(open && step === 1 ? prewarmThemeSheets : undefined)
+  // The gateway's word, the one the chat's sign-in prompt reads, read only for the
+  // tour's last card: "your agent is ready" is untrue while it says a new chat
+  // would fail for lack of a Kiro sign-in.
+  const kasBundle = useQuery<KasBundleStatus>({
+    queryKey: ['kas-bundle'],
+    queryFn: () => api.kasBundleStatus(),
+    enabled: POPS[step]?.navId === 'chat',
+    retry: false,
+    // Stale at once, so reaching the card refetches past an answer cached earlier.
+    staleTime: 0,
+  })
+  const kiroSignInNeeded = kasBundle.data?.chat_needs_sign_in === true
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
   // The focus trap queries the dialog element. Inside a persistent shell host
   // the dialog is host-owned, so use its ref; standalone we own it locally.
@@ -836,7 +853,7 @@ export default function OnboardingFlow({
         {profileSaveError && (
           <ErrorNotice
             className="mt-3 text-[12.5px]"
-            message={i18nT('components.onboardingFlow.couldn_t_save_your_answers_press_next_to_retry_o')}
+            message={i18nT('components.onboardingFlow.couldn_t_save_your_answers_press_next_to_retry_o').replace(/\s+/g, ' ')}
             testId="onboarding-profile-save-error"
           />
         )}
@@ -860,7 +877,15 @@ export default function OnboardingFlow({
           <GhostWithArm />
         </div>
         <h3 className="text-[18px] font-semibold text-text-strong leading-tight">{i18nT(POP_TITLE_KEY[pop.navId])}</h3>
-        <p className="text-[13px] text-muted mt-2.5 leading-relaxed">{i18nT(POP_BODY_KEY[pop.navId])}</p>
+        <p className="text-[13px] text-muted mt-2.5 leading-relaxed">
+          {pop.navId === 'chat' && kiroSignInNeeded
+            // With the built-in engine on, the chat shows one sign-in strip above
+            // the message box; with it off, the sign-in lives in Settings.
+            ? (kasBundle.data && builtInEngineOn(kasBundle.data)
+              ? i18nT('components.onboardingFlow.pop_chat_body_almost_ready')
+              : i18nT('components.onboardingFlow.pop_chat_body_sign_in_first'))
+            : i18nT(POP_BODY_KEY[pop.navId])}
+        </p>
         <div className="flex items-center mt-[18px]">
           <div className="flex items-center gap-1.5">
             {[0, 1, 2].map(i => (

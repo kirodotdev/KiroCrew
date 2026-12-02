@@ -81,7 +81,7 @@ def record_session_agents(monkeypatch):
         seen[run.task_id].append(("review", agent))
         return True
 
-    async def decompose(spec, sessions, ctx, *, work_dir, task_id, agent, start_priority):
+    async def decompose(spec, sessions, ctx, *, work_dir, task_id, agent, start_priority, **_scope):
         seen[task_id].append(("decompose", agent))
         return [Task(1, "step", "step")]
 
@@ -287,13 +287,14 @@ async def test_plan_captures_member_before_admission_and_survives_parent_change(
     bind_session_execution("source-chat", alpha)
     runner._decompose = AsyncMock(return_value=[Task(1, "test", "test")])
     captured = asyncio.Event()
-    refresh = runner._refresh_from_config
+    live_config_with_cap = runner._live_config_with_cap
 
-    def refreshed():
-        refresh()
+    async def refreshed():
+        sized = await live_config_with_cap()
         captured.set()
+        return sized
 
-    monkeypatch.setattr(runner, "_refresh_from_config", refreshed)
+    monkeypatch.setattr(runner, "_live_config_with_cap", refreshed)
     await runner._start_lock.acquire()
     pending = asyncio.create_task(runner.plan("a plan", session_key="source-chat"))
     try:

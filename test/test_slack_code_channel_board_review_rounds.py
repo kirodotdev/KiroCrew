@@ -10,12 +10,12 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import test_slack_code_channel_board as suite
 import test_slack_code_channel_board_live as live
+from code_channel_tree_helpers import channel_tree
 
 from kiro_crew.slack.code_channels import binding as cc_binding
 from kiro_crew.slack.code_channels import board as board_pkg
@@ -382,7 +382,7 @@ def test_worker_activity_refreshes_nothing_in_an_off_channel(tmp_path, repo, mon
     h = _Harness(tmp_path, snapshot=model.BoardSnapshot(rows=(_row(title="Fix login"),)))
     binding = suite._FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("a worker edited this\n")  # a new diff
+    (channel_tree(rec) / "README.md").write_text("a worker edited this\n")  # a new diff
     before = len(h.client.calls)
     monkeypatch.setattr(
         cc_binding,
@@ -708,7 +708,7 @@ def test_a_question_after_a_same_second_decide_waits_on_the_owner_and_pages_them
     snap = source.project(SimpleNamespace(goal="", round=1), [asked], lambda k: model.LIVE_IDLE)
     [row] = snap.rows
     assert row.state == model.WAITING_ON_YOU and row.needs_owner
-    assert "1 waiting on you" in snap.aggregate
+    assert "1 needs you" in snap.aggregate
     agg = model.work_aggregate(snap)
     assert agg["state"] == "waiting" and agg["counts"]["waiting"] == 1
     assert _publish(snap) == "posted"
@@ -1442,7 +1442,7 @@ def test_a_stop_mid_pass_on_the_last_helper_event_still_ends_with_a_published_bo
         await h.svc.drain()
 
     try:
-        asyncio.run(go())
+        suite.run_holding_rearms(go())
     finally:
         _unstop("C1")
         board_pkg._unsent.pop("C1", None)

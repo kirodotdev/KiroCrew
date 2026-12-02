@@ -1,4 +1,4 @@
-"""``git_command_env`` keeps the user's global and system git files out of host git.
+"""``git_command_env`` keeps global git files, and system ones outside Windows, out of host git.
 
 A sandboxed agent runs as the gateway's user, so it can write ``~/.gitconfig``,
 ``$XDG_CONFIG_HOME/git/config``, ``~/.config/git/attributes`` and whatever an
@@ -517,3 +517,60 @@ class TestPlatformArms:
         assert "GIT_CONFIG_NOSYSTEM" not in env
         assert "GIT_ATTR_NOSYSTEM" not in env
         assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+
+
+def _longpaths(repo: Path, env: dict[str, str]) -> tuple[int, str]:
+    got = subprocess.run(
+        ["git", "config", "--get", "core.longpaths"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    return got.returncode, got.stdout.strip()
+
+
+class TestWindowsLongPaths:
+    """Global config is dropped, so ``core.longpaths`` reaches the update only as a pin."""
+
+    @pytest.fixture()
+    def windows(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(update_governance.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.delenv("GIT_CONFIG_NOSYSTEM", raising=False)
+        # An empty system file, so the host's own system config cannot supply the key.
+        empty = tmp_path / "system.gitconfig"
+        empty.write_text("", encoding="utf-8")
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(empty))
+
+    def test_windows_pins_the_long_paths_global_config_would_have_set(
+        self, home: Path, repo: Path, windows: None
+    ):
+        (home / ".gitconfig").write_text("[core]\n\tlongpaths = true\n", encoding="utf-8")
+        assert _longpaths(repo, _plain_env()) == (0, "true")
+        assert _longpaths(repo, git_command_env()) == (0, "true")
+
+    def test_windows_pin_overrides_a_deliberate_false(self, home: Path, repo: Path, windows: None):
+        (home / ".gitconfig").write_text("[core]\n\tlongpaths = false\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "config", "core.longpaths", "false"],
+            cwd=repo,
+            env=_plain_env(),
+            check=True,
+            capture_output=True,
+        )
+        assert _longpaths(repo, _plain_env()) == (0, "false")
+        assert _longpaths(repo, git_command_env()) == (0, "true")
+
+    def test_the_human_fetch_env_reads_global_config_unpinned(
+        self, home: Path, repo: Path, windows: None
+    ):
+        (home / ".gitconfig").write_text("[core]\n\tlongpaths = false\n", encoding="utf-8")
+        assert _longpaths(repo, git_command_env(human_transport=True)) == (0, "false")
+
+    def test_posix_pins_no_long_paths(
+        self, home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(update_governance.platform_compat, "IS_WINDOWS", False)
+        (home / ".gitconfig").write_text("[core]\n\tlongpaths = true\n", encoding="utf-8")
+        assert _longpaths(repo, git_command_env()) == (1, "")

@@ -44,6 +44,7 @@ ENFORCE_LAUNCH_APPROVAL = True
 _GATEWAY_LAUNCH_FIXTURE_EXEMPTIONS = frozenset(
     {
         "test_adaptive_controller.py",
+        "test_mcp_folder_scope.py",
         "test_mcp_gateway_cluster_fixes.py",
         "test_mcp_gateway_control_plane_repair.py",
         "test_mcp_gateway_shutdown_and_env.py",

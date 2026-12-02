@@ -183,6 +183,13 @@ function ImportingLabel() {
   )
 }
 
+export type AgentImportExit = 'done' | 'skip' | 'empty'
+
+/** The one rule for how the chapter ended: an import that ran wins over how it closed. */
+function importExit(imported: boolean, byItself: boolean): AgentImportExit {
+  return imported ? 'done' : byItself ? 'empty' : 'skip'
+}
+
 export default function AgentImportFlow({
   initialOpen,
   keepOpenWhenEmpty = false,
@@ -195,11 +202,16 @@ export default function AgentImportFlow({
   // import. A replay the user asked for keeps the empty result on screen, or the
   // click is answered by a dialog that closes before it shows anything.
   keepOpenWhenEmpty?: boolean
-  onComplete: () => void
+  // How the chapter ended: `done` once the person ran an import (whatever it
+  // brought in), `skip` when they left without running one, `empty` when it
+  // finished by itself with nothing to import. No value when the person left
+  // without the completed flag being saved.
+  onComplete: (exit?: AgentImportExit) => void
   // "Skip all" abandons the whole first-run flow (import + onboarding tour) and
   // drops the user straight into the product. Falls back to onComplete when the
-  // host does not provide a distinct skip-all path.
-  onSkipAll?: () => void
+  // host does not provide a distinct skip-all path. The value is how this
+  // chapter itself ended, as `onComplete` gives it.
+  onSkipAll?: (exit?: AgentImportExit) => void
   // The flow closed itself without finishing: an "Ask the agent" hand-off took the
   // user to chat. The host drops its open signal so the flow can open again, and
   // does NOT mark the chapter done, because nothing was imported or skipped.
@@ -212,6 +224,11 @@ export default function AgentImportFlow({
   // none after a failure; the results screen reads this so its counts and its
   // resolution buttons stay put across a re-apply, whatever that one does.
   const [lastApplied, setLastApplied] = useState<AgentImportApplyResponse | null>(null)
+  // Whether the person ran an import while this flow was open. Every exit reads
+  // it through `exitOf`, so a later "Skip import" or an empty rescan (after
+  // "Import another") still ends the chapter as done.
+  const importedOnce = useRef(false)
+  const exitOf = (byItself: boolean) => importExit(importedOnce.current, byItself)
   const [scanGeneration, setScanGeneration] = useState(0)
   const [selectedSources, setSelectedSources] = useState<Set<string>>(new Set())
   const [strategy, setStrategy] = useState<AgentImportConflictStrategy>('skip')
@@ -296,15 +313,16 @@ export default function AgentImportFlow({
         override ? { ...applyPayload, conflict_strategy: override } : applyPayload,
       ),
     onSuccess: (data) => {
+      importedOnce.current = true
       setLastApplied(data)
       setStage(4)
     },
   })
   const completionMutation = useMutation({
-    mutationFn: () => api.onboardingImportState({ completed: true }),
-    onSuccess: () => {
+    mutationFn: (_exit: AgentImportExit) => api.onboardingImportState({ completed: true }),
+    onSuccess: (_saved, exit) => {
       setOpen(false)
-      onComplete()
+      onComplete(exit)
     },
     onError: () => setFailedExit('complete'),
   })
@@ -312,8 +330,9 @@ export default function AgentImportFlow({
     mutationFn: () => api.onboardingImportState({ completed: true }),
     onSuccess: () => {
       setOpen(false)
-      if (onSkipAll) onSkipAll()
-      else onComplete()
+      const exit = exitOf(false)
+      if (onSkipAll) onSkipAll(exit)
+      else onComplete(exit)
     },
     onError: () => setFailedExit('skipAll'),
   })
@@ -330,7 +349,7 @@ export default function AgentImportFlow({
       || completionMutation.isSuccess
       || completionMutation.isError
     ) return
-    completionMutation.mutate()
+    completionMutation.mutate(importExit(importedOnce.current, true))
   }, [
     completionMutation,
     keepOpenWhenEmpty,
@@ -344,6 +363,8 @@ export default function AgentImportFlow({
   useEffect(() => {
     if (initialOpen && !previousInitialOpenRef.current) {
       resetFlow(true)
+      // A new opening starts with no import run; "Import another" keeps it.
+      importedOnce.current = false
       setOpen(true)
     } else if (!initialOpen && previousInitialOpenRef.current) {
       setOpen(false)
@@ -388,7 +409,7 @@ export default function AgentImportFlow({
 
   const skip = () => {
     if (!completionMutation.isPending && !applyMutation.isPending && !skipAllMutation.isPending) {
-      completionMutation.mutate()
+      completionMutation.mutate(exitOf(false))
     }
   }
   const skipAll = () => {
@@ -565,7 +586,7 @@ export default function AgentImportFlow({
         <SendBtn
           type="button"
           disabled={isBusy}
-          onClick={() => completionMutation.mutate()}
+          onClick={() => completionMutation.mutate(exitOf(false))}
         >
           {completionMutation.isPending && <Loader2 className="lucide-inline animate-spin" />}
           {/* After a failed write this button re-sends the same write, so it says

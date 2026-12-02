@@ -343,9 +343,15 @@ def _malloc_trim() -> bool:
 # ~90 such heaps holding ~2.2 GB. A/B on paired seeded pods:
 # a cap of 4 cut peak RSS ~4.0 -> ~3.1 GB and heap RSS ~2.2 -> ~1.1 GB with no
 # throughput or p95 regression; a cap of 2 saved slightly more but cost ~3%
-# throughput and +5-7% p95 on /api/sessions under saturation, so 4 is the default.
+# throughput and +5-7% p95 on /api/sessions under pod saturation.
+# Later paired runs (6 + 6, interleaved, real data copy) measured 2 against 4:
+# on 8 cores with 8 concurrent dashboard clients, steady PSS 1330 -> 1160 MiB and
+# peak 1390 -> 1230 MiB; on 32 cores with 16 and 64 closed-loop clients
+# saturating the gateway, PSS after load fell 90-110 MiB and throughput and p95
+# stayed inside cap 4's own run-to-run spread. So 2 is the default;
+# KIROCREW_MALLOC_ARENA_MAX=4 restores the old cap.
 _M_ARENA_MAX = -8
-GATEWAY_MALLOC_ARENA_MAX = 4
+GATEWAY_MALLOC_ARENA_MAX = 2
 #: Operator override for the gateway's arena cap: a positive integer replaces the
 #: default, ``0`` (or any non-positive value) leaves glibc's own default alone.
 MALLOC_ARENA_MAX_ENV = "KIROCREW_MALLOC_ARENA_MAX"
@@ -731,8 +737,8 @@ def proc_cpu_nanos_for_pid(pid: int) -> int | None:
 
     Root pid ONLY — deliberately no subtree walk here: this probe runs on a read
     loop's cadence and Windows has no child enumeration cheap enough for that. A
-    caller that needs the subtree total uses :func:`proc_subtree_sample` on Linux,
-    or walks :func:`darwin_child_pids` and sums this per pid on macOS (the
+    caller that needs the subtree total uses :func:`proc_subtree_sample` on Linux
+    and Windows, or walks :func:`darwin_child_pids` and sums this per pid on macOS (the
     liveness oracle's darwin backend does exactly that).
     """
     if type(pid) is not int or pid <= 0:
@@ -863,6 +869,11 @@ def proc_subtree_sample(
     tables, so it costs far more than a ``status`` read: for an occasional
     one-off reading, never a periodic sweep.
 
+    Windows has no ``/proc``: there the tree is the lineage-validated one
+    :func:`descendant_termination_handles` returns (two Toolhelp snapshots), RSS
+    is the members' summed working sets and CPU their summed ``GetProcessTimes``
+    in 100 Hz ticks. :func:`proc_rss_tree_mb_for_pid` reads this same walk.
+
     Coverage caveat for a new caller: the walk reads
     ``/proc/<pid>/task/<tid>/children``, which needs ``CONFIG_PROC_CHILDREN`` and
     is documented as reliable only for frozen tasks, so a live tree can come back
@@ -876,6 +887,40 @@ def proc_subtree_sample(
     """
     if not pid:
         return SubtreeSample(-1, 0, None, None)
+    if IS_WINDOWS:
+        if type(pid) is not int or pid <= 1 or not (rss or jiffies):
+            return SubtreeSample(-1, 0, None, None)
+        root_handle = _open_process_termination_handle(pid)
+        descendants: dict[int, int] = {}
+        rss_bytes: int | None = None
+        cpu_nanos = 0
+        try:
+            identity = (
+                None if root_handle is None else _windows_process_handle_identity(root_handle)
+            )
+            # An unanchored root, or one whose identity shows a recycled PID, is
+            # measured alone rather than as an unvalidated tree.
+            if identity is not None and identity[0] == pid:
+                try:
+                    descendants = descendant_termination_handles(pid, root_handle=root_handle)
+                except Exception:
+                    # Enumeration failed (transient snapshot race): the root alone.
+                    descendants = {}
+            for member in (pid, *descendants):
+                member_rss = proc_rss_bytes_for_pid(member) if rss else None
+                if member_rss is not None:
+                    rss_bytes = (rss_bytes or 0) + member_rss
+                if jiffies:
+                    cpu_nanos += proc_cpu_nanos_for_pid(member) or 0
+        finally:
+            for handle in descendants.values():
+                close_process_handle(handle)
+            if root_handle is not None:
+                close_process_handle(root_handle)
+        # CPU in ticks of 100 Hz, the clock rate callers assume where
+        # ``SC_CLK_TCK`` does not exist, so their CPU math holds.
+        rss_kb = -1 if rss_bytes is None else rss_bytes // 1024
+        return SubtreeSample(rss_kb, cpu_nanos // 10_000_000, None, None)
     # The counts share RSS's liveness probe: a root pid whose own status cannot
     # be read has nothing to attribute, so there is nothing to count either.
     own_rss = _proc_status_rss_kb(pid) if (rss or counts) else -1
@@ -941,36 +986,8 @@ def proc_rss_tree_mb_for_pid(pid: int) -> float | None:
         return None
     if type(pid) is not int or pid <= 1:
         return None
-    root_handle = _open_process_termination_handle(pid)
-    if root_handle is None:
-        # Cannot even anchor the root — fall back to the single-process read so a
-        # readable self still yields a number rather than a spurious None.
-        rss = proc_rss_bytes_for_pid(pid)
-        return None if rss is None else rss / (1024 * 1024)
-    descendants: dict[int, int] = {}
-    try:
-        identity = _windows_process_handle_identity(root_handle)
-        if identity is None or identity[0] != pid:
-            rss = proc_rss_bytes_for_pid(pid)
-            return None if rss is None else rss / (1024 * 1024)
-        try:
-            descendants = descendant_termination_handles(pid, root_handle=root_handle)
-        except Exception:
-            # Enumeration failed (transient snapshot race): measure the root
-            # alone rather than an unvalidated tree.
-            descendants = {}
-        total_bytes = 0
-        found = False
-        for member in (pid, *descendants):
-            member_rss = proc_rss_bytes_for_pid(member)
-            if member_rss is not None:
-                total_bytes += member_rss
-                found = True
-        return total_bytes / (1024 * 1024) if found else None
-    finally:
-        for handle in descendants.values():
-            close_process_handle(handle)
-        close_process_handle(root_handle)
+    rss_kb = proc_subtree_sample(pid, jiffies=False).rss_kb
+    return None if rss_kb < 0 else rss_kb / 1024
 
 
 def proc_cpu_seconds() -> float:
@@ -1033,6 +1050,19 @@ def proc_cpu_seconds() -> float:
 _prev_win_sys_cpu: dict[str, float] = {"idle": 0.0, "total": 0.0}
 
 
+def _memory_status() -> "_MemoryStatusEx | None":
+    """One ``GlobalMemoryStatusEx`` reading; ``None`` off Windows or on any failure."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        stat = _MemoryStatusEx()
+        stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        return stat if kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)) else None
+    except Exception:
+        return None
+
+
 def system_memory() -> "tuple[int, int] | None":
     """Return (total_bytes, available_bytes) of physical RAM on Windows.
 
@@ -1040,18 +1070,19 @@ def system_memory() -> "tuple[int, int] | None":
     callers read ``/proc/meminfo`` or ``sysctl hw.memsize`` themselves) or on
     any failure, so the caller can fall back.
     """
-    if not IS_WINDOWS:
-        return None
-    try:
+    stat = _memory_status()
+    return None if stat is None else (int(stat.ullTotalPhys), int(stat.ullAvailPhys))
 
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        stat = _MemoryStatusEx()
-        stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
-        if kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-            return int(stat.ullTotalPhys), int(stat.ullAvailPhys)
-        return None
-    except Exception:
-        return None
+
+def system_commit() -> "tuple[int, int] | None":
+    """Return (commit_limit_bytes, commit_available_bytes) on Windows, ``None`` as above.
+
+    ``ullTotalPageFile`` and ``ullAvailPageFile``: the commit limit and what is left
+    before the commit charge reaches it. Windows bounds both by this process's own
+    limit when a Job object sets a lower one.
+    """
+    stat = _memory_status()
+    return None if stat is None else (int(stat.ullTotalPageFile), int(stat.ullAvailPageFile))
 
 
 def system_cpu_percent() -> "float | None":

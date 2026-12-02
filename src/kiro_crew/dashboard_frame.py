@@ -1067,7 +1067,8 @@ _BOOTSTRAP_JS: Final[str] = f"""
 #: ``window.kirocrew.subscribe`` (the bootstrap sets the flag itself, because a
 #: subscriber never registers a listener on ``window``). Every builtin template does.
 #: A page that does neither is re-minted on a new read, which is what every page got before, so
-#: a wrong NO costs a reload and never a stale value.
+#: a wrong NO costs a reload and never a stale value. A page with no script of its own
+#: is marked as one that refills right after the probe (:data:`_SCRIPTLESS_REFILL_JS`).
 #:
 #: Installed AFTER the bootstrap, so the bootstrap's own refill listener is not
 #: counted, and BEFORE the page. Not a security boundary: a page that
@@ -1085,6 +1086,17 @@ _REFILL_PROBE_JS: Final[str] = f"""
   }};
 }})();
 """
+
+#: What makes a page one that runs script of its own: a ``<script`` tag, or an inline
+#: event handler (``onload=``, ``onerror=``), which can draw from ``window.kirocrew`` once
+#: as the page loads. Searched over the WHOLE page, text and comments included, so a
+#: doubtful page counts as one with script and keeps the probe and its reload.
+_OWN_SCRIPT = re.compile(rf"<script|[{_WS}/\"']on[a-z]++[{_WS}]*+=", _ASCII_FOLD)
+
+#: Added after the probe for a page with no script of its own (:data:`_OWN_SCRIPT`). Every
+#: value such a page shows is in a bound cell, which the refill fills, so it takes refills:
+#: a field write keeps the open document, and the reader's scroll position with it.
+_SCRIPTLESS_REFILL_JS: Final[str] = f"window[{_REFILL_FLAG!r}] = true;"
 
 #: The wire type of the host's refill message.
 DATA_MESSAGE_TYPE: Final[str] = "kirocrew-dashboard:data"
@@ -1278,6 +1290,9 @@ def compose(html: str, read: Mapping[str, Any], title: str = "") -> str:
         f'<script type="application/json" id="{_DATA_ELEMENT_ID}">'
         f"{escape_json_for_html(blob)}</script>"
     )
+    # On the probe's last line, so the host lines above the page are the same for every
+    # page: the living-ui preview maps a page's error lines by that count.
+    probe = _REFILL_PROBE_JS + ("" if _OWN_SCRIPT.search(html) else _SCRIPTLESS_REFILL_JS)
     return (
         "<!doctype html>\n"
         f'<html lang="{lang}">\n'
@@ -1294,7 +1309,7 @@ def compose(html: str, read: Mapping[str, Any], title: str = "") -> str:
         # BEFORE the page, so an error in the page's first script is counted.
         f"<script>{_INIT_GUARD_JS}</script>\n"
         f"<script>{_BOOTSTRAP_JS}</script>\n"
-        f"<script>{_REFILL_PROBE_JS}</script>\n"
+        f"<script>{probe}</script>\n"
         f"{html}\n"
         f"<script>{_BEACON_JS}</script>\n"
         "</body>\n"

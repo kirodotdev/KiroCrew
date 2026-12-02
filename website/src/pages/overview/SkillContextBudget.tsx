@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Gauge, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, Btn, Toggle, EmptyState } from '../../components/ui'
+import ErrorNotice from '../../components/ErrorNotice'
 import {
   Select,
   SelectTrigger,
@@ -47,7 +48,7 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
   const [pendingKeys, setPendingKeys] = useState<Set<string>>(new Set())
   const [failedKey, setFailedKey] = useState<string | null>(null)
 
-  const { data, isLoading } = useQuery<SkillBudgetResponse>({
+  const { data, isLoading, error } = useQuery<SkillBudgetResponse>({
     queryKey: ['skills-budget'],
     queryFn: () => api.skillsBudget(),
     staleTime: 0,
@@ -122,6 +123,20 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
     )
   }
 
+  // A failed read with nothing held is an error, not an empty budget. A failed
+  // refetch keeps the answer it holds, rows or the empty budget.
+  if (!data && error) {
+    return (
+      <div className="mt-4">
+        <Btn onClick={onBack} className="mb-3">
+          <ArrowLeft size={14} /> {i18nT('pages.overview.skillsTab.budget_back')}
+        </Btn>
+        {/* Read-only view: no draft sits beside this notice, so the agent hand-off is safe. */}
+        <ErrorNotice askAgent message={error.message} testId="skill-budget-read-failure" />
+      </div>
+    )
+  }
+
   if (rows.length === 0) {
     return (
       <div className="mt-4">
@@ -148,6 +163,19 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
       </Btn>
       <h4 className="text-lg font-semibold text-text-strong mb-1">{i18nT('pages.overview.skillsTab.budget_title')}</h4>
       <p className="text-[12.5px] text-muted mb-1">{i18nT('pages.overview.skillsTab.budget_subtitle')}</p>
+      {/* How many skills the model can see by name at session start. The
+       *  count comes from the same render that builds the block, so it is
+       *  the figure the model gets, not an estimate; the sentence says which
+       *  session it describes, because a mapped agent or an open project
+       *  sees its own index. */}
+      {data?.index_listed != null && data.index_total != null && data.index_total > 0 && (
+        <p className="text-[12.5px] text-muted mb-1" data-testid="startup-index-count">
+          {i18nT('pages.overview.skillsTab.budget_startup_index', { listed: data.index_listed, count: data.index_total })}
+          {data.index_listed < data.index_total && (
+            <> {i18nT('pages.overview.skillsTab.budget_startup_index_hidden')}</>
+          )}
+        </p>
+      )}
       <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.overview.skillsTab.budget_why')}</p>
       <Card>
         {/* Header row */}
