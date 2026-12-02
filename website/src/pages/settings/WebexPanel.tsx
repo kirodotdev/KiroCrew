@@ -122,6 +122,11 @@ export function WebexPanel() {
   const secretRef = useRef({ botToken, botClear })
   useEffect(() => { secretRef.current = { botToken, botClear } }, [botToken, botClear])
   const [saved, setSaved] = useState(false)
+  // The timer that hides the Saved line. One handle, so a later save restarts the
+  // six seconds instead of the first save's timer cutting the second one short,
+  // and so leaving the panel cancels it.
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(savedTimer.current), [])
   const [restartHint, setRestartHint] = useState(false)
   const [verifyWarning, setVerifyWarning] = useState('')
   const [tokenVerified, setTokenVerified] = useState(false)
@@ -184,7 +189,8 @@ export function WebexPanel() {
       setDraft(d => (d && d.session_folder_on && !d.session_folder.trim() && vars.session_folder === CHANNEL_NAME
         ? { ...d, session_folder: vars.session_folder }
         : d))
-      setTimeout(() => setSaved(false), 6000)
+      clearTimeout(savedTimer.current)
+      savedTimer.current = setTimeout(() => setSaved(false), 6000)
       qc.invalidateQueries({ queryKey: ['webex-config'] })
     },
   })
@@ -193,6 +199,10 @@ export function WebexPanel() {
     if (!draft) return
     setSaveError('')
     setThresholdError('')
+    // The last save's line is about that save. This one has not answered yet, and
+    // may be refused or rejected, so the old "Saved." must not stand beside its error.
+    clearTimeout(savedTimer.current)
+    setSaved(false)
     // Validate the thresholds BEFORE sending. `Number(x) || 80` silently
     // substitutes the default for a typo, and the pair is silently reordered
     // server-side when soft exceeds hard — so a user who typed "8 5", or who
