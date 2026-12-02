@@ -6133,7 +6133,12 @@ below); the third field is the
 child's process-start identity (`_pid_start_token`, colon-free, in-process
 and non-blocking on every platform) as the snapshot captured it, never read
 again at write time (`_recorded_start_token`), and omitted when the snapshot
-could not read it.  `AcpClient` snapshots in `ensure_ready()`.  `AcpRuntime` snapshots in
+could not read it.  On Windows only `AcpRuntime` records: its pass walks
+`platform_compat.attributed_descendants(<root>, <the root's spawn start id>)`,
+which attributes every parent-child edge by creation order, so a row there is
+`child:root:<creation FILETIME>` for each attributable descendant, however deep;
+`AcpClient`'s record paths are POSIX-only.  `AcpClient` snapshots in
+`ensure_ready()`.  `AcpRuntime` snapshots in
 `_snapshot_descendants()`, called repeatedly for a reason the one-shot client
 scan does not face: the runtime's registered PID is the sandbox launcher, and
 the tree under it is `launcher -> agent -> agent chat process -> MCP servers`,
@@ -6286,6 +6291,36 @@ every manager-started user service holds the manager's PID as its PPid for
 its whole life and the marker is tree-wide, inherited even by intentional
 survivors.  Any other PPid means recycled: pruned without killing.
 
+**Windows arm** (`session_pid_orphan_kill._end_windows_orphan_children`).  A
+Windows child keeps its exited parent's pid and there is no reparenting, so
+every Windows `child:parent` row is judged in one pass of its own, under the
+same lock and after the same unretired-pin skip.  A dead child is pruned.  A live
+child is ended only when all of these hold:
+
+- the row carries a token, the child's live identity reads, and it equals the
+  token (once the parent is gone, a different one prunes the row without a
+  signal; a token-less row or an unreadable identity keeps the row and signals
+  nothing, where the POSIX arm would fall through to a pid-addressed kill);
+- its parent is gone: the parent pid is dead, or its live holder was created
+  after the child (`created_after`), so it cannot be the child's ancestor;
+- its live parent pid, from ONE `_windows_process_parent_map()` read taken only
+  once such a row exists, is the row's parent, a process this pass ended, or a
+  pid gone by the same test.  A live parent the pass does not end vetoes the
+  kill, and an unreadable table keeps every row the pass would end.  That parent
+  needs no row of its own: a Windows pid's parent never changes and the recorder
+  writes only processes it reached through the tree, so an intermediate that
+  exited, whose row is gone (the recorder drops an exited process, the sweep
+  prunes a dead child), still links its descendants.  Rows are re-checked until
+  a pass acts on none, so a parent is judged before the rows that depend on it.
+
+The kill is `open_process_termination_handle(child, token)` (the creation
+FILETIME compared on the handle), `terminate_process_handle`, then a bounded
+wait on that same handle (`_WINDOWS_ORPHAN_EXIT_WAIT_SECS`) and a close; an
+ended child's row is pruned.  A handle that does not open keeps the row unless
+the child has meanwhile exited.  A root that is still alive is ended by the
+session-row pass with `taskkill /T`; a recorded grandchild under an intermediate
+that already exited is then ended at the first periodic tick, not at boot.
+
 **Why not ancestor walk?** MCP servers are spawned in separate process groups
 and immediately reparented to init (ppid=1) even while the session is alive.
 Walking the process tree would always conclude they are orphaned.  Storing the
@@ -6298,7 +6333,9 @@ parent PID explicitly avoids this.
 - Bare PID lines (kiro-cli parents) are ignored by MCP cleanup
 
 **Invocation**:
-- **At startup**: `cleanup_orphaned_sessions()` calls it after PID-file cleanup
+- **At startup**: `cleanup_orphaned_sessions()` calls it after PID-file cleanup; on
+  Windows it runs first, before the session-row pass, so a tree it ended is gone
+  when that pass judges the root's row (same order at force exit and shutdown)
 - **Periodic**: every cleanup tick, alongside idle session expiry; the tick is
   `min(max(timeout_secs // 6, 60), MAX_TICK_INTERVAL_SECS)` seconds, or
   `MAX_TICK_INTERVAL_SECS` (300) when idle expiry is off
@@ -6941,7 +6978,9 @@ caught there rather than by a sweep failing to recognise the process the adapter
 The recorded start token is SUBTRACTIVE EVIDENCE ONLY, the same rule `kiro_pids.txt`
 follows. A live value that differs from the recorded one proves the PID was recycled
 and prunes the entry without a signal; an unreadable live value is "unknown" and
-retains the entry for the next pass; a value that MATCHES authorizes nothing, because
+retains the entry for the next pass; a value that MATCHES authorizes nothing alone (the
+Windows arm of `kiro_pids.txt` holds it only as the exact identity of a process its
+own conditions end, see "Orphaned MCP Server Cleanup"), because
 the tracking file is same-uid-writable and the token is readable from `/proc` for any
 introspectable PID, so the file's contents may not confer a capability. A settled
 token does remove the weaker PPid recycle test in the session-root arm, which predates this
@@ -6953,17 +6992,24 @@ rather than a wrong kill. `platform_compat._own_identity_token` is the reboot-un
 form should a future change need one.
 
 A row whose root reads DEAD is pruned, with one INFO line, except on Windows, where a
-tree is reached only through its root's `taskkill /T` and an exited root cannot be handed
-to it, so the row is the only record naming its children. There
+tree is reached through its root's `taskkill /T`, which an exited root cannot be handed,
+or through the `kiro_pids.txt` lines that name its recorded descendants. There
 `_DeadRootPruneLog.kept`, called by the startup sweep and `cleanup_orphaned_session_roots`
 (not by the periodic sweep's dry-run arm, which reads only this gateway's own rows), keeps
 a token-bearing row while a live process lists the root as its parent and is not provably
 older than the recorded token, or while the process table cannot be read. It reads the
 one snapshot that sweep already takes for the INFO line, signals nothing, and logs one
-line: a WARNING in the startup sweep, a DEBUG line on the periodic tick. The token still
-authorizes nothing; it only rules a process out, and a child is never ended on it: once
-the root's pid can be reused, a parent link plus a creation time cannot prove a process
-belongs to the tree. Residuals: the kept processes are not ended, so a person ends them;
+line: a WARNING in the startup sweep, a DEBUG line on the periodic tick. `kept` itself
+ends nothing. What it meets is only what the record does not name: on Windows the
+`AcpRuntime` recorder writes the tree's attributable descendants to `kiro_pids.txt`, and
+`cleanup_orphaned_sessions` runs the Windows arm of `_cleanup_orphaned_mcp_servers` (see
+"Orphaned MCP Server Cleanup") BEFORE this pass, so a recorded tree it ended is gone and
+the row is pruned with its INFO line. The token still authorizes nothing alone: the
+Windows kill needs a gone parent, the live parent link and the exact identity held on the
+handle that terminates. Residuals: kept processes (an `AcpClient` tree, a descendant
+created after the last recorded pass, a token-less row, a process the recorder's walk never
+reached) are not
+ended, so a person ends them;
 a grandchild under an exited intermediate names that intermediate as its parent, so with
 no live child left the row is pruned; an unrelated process whose own dead parent held the
 root's pid can keep the row, which is why the line names only possible children; and a
