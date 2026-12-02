@@ -2840,6 +2840,11 @@ reused session.
 Every turn is admitted as Crew
 automation; a refused one raises `TurnRefused` and never runs. No session manager (a bare test host) raises
 `RuntimeError`.
+The reply `run` and `run_oneshot` return has every credential the host recognises,
+inside a link too, replaced by a `[REDACTED: ...]` placeholder, whatever the owner's
+redaction setting, so an agent that repeats a secret it read hands your app the
+placeholder, never the value. Other text comes back as the model wrote it. A host that
+cannot run its redactor raises instead of returning the reply.
 
 ### Chat slots (`ctx.chat_slots`)
 

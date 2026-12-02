@@ -8895,6 +8895,21 @@ row on the turn's key), and the refusals lead the reply. Nothing is applied. The
 reply loses each line that only quotes a directive marker
 (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
+**The reply is redacted for the app.** The model can repeat a secret it read (a file,
+a tool result) in its reply, and the reply goes to the app's own code, which is never
+the owner alone. So `run` (once the refusals are joined and the markers stripped) and
+`run_oneshot` pass the whole reply through `agent_turn_sdk.redacted_for_app` before
+returning it: `platform.redact_via_context` (exfiltration URLs and credentials, a
+loaded companion's patterns too) under `redaction_switch.always_scan`, off the event
+loop, whatever the owner's redaction setting (`redaction_seams.ALWAYS_REDACTED_SITES`;
+Settings -> Security lists it as "An app's agent turn replies"). Text the redactor
+recognises comes back as its `[REDACTED: ...]` placeholder and everything else as the
+model wrote it. A host that cannot compose its credential policy raises
+`PlatformCompositionError`, so the turn fails rather than hand the reply over
+unredacted, and the lease is released as on every failure. This is the app-facing
+boundary only: the dashboard, CLI and channel replies have their own redaction and are
+unchanged.
+
 **Untrusted text** (`apps/untrusted_text_sdk.UntrustedTextSDK`, `ctx.untrusted`).
 Always present, built in `AppContext.__post_init__` from `name`, because it adds no
 reach and an app refused it would ship its own patterns. `flagged` is
@@ -8931,7 +8946,7 @@ Writers: `apps/agent_turn_sdk.py`, `session_map_selection.py` (the `owning_app` 
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
 `test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
 `test/test_app_agent_turn_own_agents.py`, `test/test_app_agent_turn_key_owner.py`,
-`test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_reply_redaction.py`, `test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 

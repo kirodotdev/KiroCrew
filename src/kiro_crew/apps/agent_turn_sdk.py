@@ -21,6 +21,10 @@ it fixes the parts an app must not choose:
   verdict, and one the SDK did not start in this process is not own. On a
   backend where Crew fires the agent spec's own ``hooks``, its PreToolUse hooks
   are asked before all of that (:class:`kiro_crew.channel_spec_hooks.SessionSpecGate`).
+* **Reply.** What :meth:`AgentTurnSDK.run` and :meth:`AgentTurnSDK.run_oneshot`
+  return is model output the app's own code reads, and the model can repeat a
+  secret it read, so the whole reply runs through the credential redactor first
+  (:func:`redacted_for_app`), whatever the owner's redaction setting.
 * **Admission.** Every turn is admitted as Crew automation
   (``OperationKind.BACKGROUND``); a refusal raises ``TurnRefused`` and the work
   never runs. A one-shot made ``on_behalf_of`` a request is charged to the person
@@ -253,6 +257,26 @@ def _legacy_owner_denial(app: str, key: str) -> str | None:
     return None
 
 
+def redacted_for_app(text: str) -> str:
+    """*text*, model output on its way to an app's own code, with credentials masked. Blocking.
+
+    The model can repeat a secret it read (a file, a tool result) in what it writes,
+    and an app is never the owner alone, so the whole text runs through the active
+    credential policy (``platform.redact_via_context``: exfiltration URLs and
+    credentials, a loaded companion's patterns too) under ``always_scan``, whatever
+    the owner's redaction setting. A host that cannot compose its policy raises, so
+    the caller fails rather than hand the text over unredacted.
+    """
+    if not text:
+        return text
+    from kiro_crew.platform import redact_via_context
+    from kiro_crew.security.redaction_switch import always_scan
+
+    # An app is never the owner alone, so no owner view may stand the pass down.
+    with always_scan():
+        return redact_via_context(text)
+
+
 async def _refuse_unsettled(_event: Any) -> bool:
     """The approver of a turn with no gateway prompt: a call nobody can ask about is refused."""
     return False
@@ -471,7 +495,7 @@ class AgentTurnSDK:
         timeout_secs: float | None = None,
         cancel_ack_secs: float = DEFAULT_CANCEL_ACK_SECS,
     ) -> str:
-        """Send *text* to the session *key* and return the reply.
+        """Send *text* to the session *key* and return the reply, credentials masked.
 
         The session is created on first use and kept: each call adds to the same
         conversation, and the turn lease is released, never the session. *agent*
@@ -554,7 +578,9 @@ class AgentTurnSDK:
                 spec_hooks=SessionSpecGate(provider, key),
             )
             # A directive tool result the reply quotes is protocol, not reply text.
-            return "\n\n".join([*refusals, strip_quoted_markers(reply)])
+            reply = "\n\n".join([*refusals, strip_quoted_markers(reply)])
+            # Off the loop: a reply can be long, and the pass reads all of it.
+            return await asyncio.to_thread(redacted_for_app, reply)
 
         from kiro_crew.shared_crew.admission import OperationKind
         from kiro_crew.shared_crew.turn_gate import run_admitted_or_raise
@@ -623,7 +649,7 @@ class AgentTurnSDK:
     async def run_oneshot(
         self, prompt: str, *, label: str = "oneshot", on_behalf_of: Any = None
     ) -> str:
-        """One tool-less model call in a throwaway session; the raw reply.
+        """One tool-less model call in a throwaway session; the reply, credentials masked.
 
         The session ``<app>-<label>-<random hex>`` runs the ``kirocrew-lite``
         agent, which has no tools and a cheaper model than the interactive
@@ -661,9 +687,10 @@ class AgentTurnSDK:
                 key, agent=_ONESHOT_AGENT, crew_agent="", **open_kwargs
             )
             await self._require_recorded_agent(sessions, key, _ONESHOT_AGENT, own_only=False)
-            return await stream_and_collect(
+            reply = await stream_and_collect(
                 provider, prompt, approval_policy=ToolApprovalPolicy.REJECT_ALL
             )
+            return await asyncio.to_thread(redacted_for_app, reply)
 
         from kiro_crew.shared_crew.admission import OperationKind
         from kiro_crew.shared_crew.turn_gate import run_admitted_or_raise
