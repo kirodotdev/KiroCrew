@@ -28,6 +28,7 @@ from kiro_crew.apps.aws_cli_sdk import AwsCliSDK
 from kiro_crew.apps.aws_profiles_sdk import AwsProfilesSDK
 from kiro_crew.apps.browser_sdk import BrowserSDK, browser_sdk_for
 from kiro_crew.apps.browser_sdk import preview_on as browser_preview_on
+from kiro_crew.apps.chat_launch_sdk import ChatLaunchSDK
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
 from kiro_crew.apps.crewmate_sdk import CrewmateSDK
 from kiro_crew.apps.cron_sdk import CronSDK
@@ -206,6 +207,11 @@ class AppContext:
     # re-reads that declaration, the approved set and the owner's enable.
     aws_profiles: AwsProfilesSDK | None = None
     artifact_library: ArtifactLibrarySDK | None = None
+    # The person's chat this app's page is about to open, made ready on the backend: the
+    # declared folder, and the check of a transcript the gateway recorded as this app's
+    # own pooled turn (seam level 40, ``chat_launch_sdk``). None unless the manifest
+    # declares a well-formed ``permissions.chatLaunch``.
+    chat_launch: ChatLaunchSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -664,6 +670,15 @@ def build_app_context(
     profile_entries = {AWS_PROFILES_READ, AWS_PROFILES_EDIT}
     aws_profiles = AwsProfilesSDK(app_name) if host_data & profile_entries else None
     artifact_library = ArtifactLibrarySDK(app_name) if ARTIFACTS_READ in host_data else None
+    # Deferred like the manifest's own reader: the parser stays off an MCP server's
+    # pre-list import budget. The gateway's Application is the one ``ctx.turns`` reads.
+    from kiro_crew.apps.chat_launch import parse_chat_launch
+
+    chat_launch = (
+        ChatLaunchSDK(app_name, http_app=turn_host or http_app)
+        if parse_chat_launch(perms.get("chatLaunch")) is not None
+        else None
+    )
 
     members = None
     if perms.get("members") is True and turn_host is not None:
@@ -700,4 +715,5 @@ def build_app_context(
         members=members,
         aws_profiles=aws_profiles,
         artifact_library=artifact_library,
+        chat_launch=chat_launch,
     )

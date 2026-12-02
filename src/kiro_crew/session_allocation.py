@@ -224,6 +224,10 @@ class SessionRegistryState:
     #: request held at the door waits on. Created by ``begin_ending``, removed
     #: with the fence (waiters hold their own reference to it).
     ending_lifted: dict[str, asyncio.Event] = field(default_factory=dict)
+    #: Per fenced key whose holder also refuses a person's send while it holds it, the
+    #: refusal code a send is answered with (``begin_ending(refuse_sends=)``). Removed
+    #: with the fence.
+    send_refusals: dict[str, str] = field(default_factory=dict)
     #: Reservation tokens past the cold start's SPAWN DOOR (the pre-spawn fence
     #: check in ``get_or_create``) -- or holding a warm-pool claim, a live process
     #: from the claim on -- and not yet through registration: the span in
@@ -617,7 +621,7 @@ class SessionAllocationService:
             )
         return "; ".join(reasons) if reasons else None
 
-    def begin_ending(self, key: str) -> None:
+    def begin_ending(self, key: str, *, refuse_sends: str = "") -> None:
         """Raise the per-key ending fence: nothing lands under *key* until ``end_ending``.
 
         The run that owned the key is being ended by a caller that holds its
@@ -642,9 +646,12 @@ class SessionAllocationService:
         consistent, and the caller must be able to raise the fence before its
         first await. One fence per key, owned by the run claim's taker; a
         second ``begin_ending`` on a fenced key adds the reservations it now
-        sees.
+        sees. With *refuse_sends* the fence also turns a person's send to the key
+        away, answered with that code (:meth:`send_refusal`), until it lifts.
         """
         folded = self._owner._fold_key(key)
+        if refuse_sends:
+            self.state.send_refusals[folded] = refuse_sends
         pending = set(self._allocation_reservations.get(folded, ()))
         self.state.ending_keys.setdefault(folded, set()).update(pending)
         self.state.invalidated_reservations.update(pending)
@@ -663,10 +670,15 @@ class SessionAllocationService:
         """
         folded = self._owner._fold_key(key)
         self.state.ending_keys.pop(folded, None)
+        self.state.send_refusals.pop(folded, None)
         self.state.refused_spawns.pop(folded, None)
         lifted = self.state.ending_lifted.pop(folded, None)
         if lifted is not None:
             lifted.set()
+
+    def send_refusal(self, key: str) -> str:
+        """The code a person's send to *key* is refused with while its fence holds it, or ``""``."""
+        return self.state.send_refusals.get(self._owner._fold_key(key), "")
 
     async def wait_for_ending_fence(self, key: str, deadline: float | None) -> float | None:
         """Hold the caller until *key*'s ending fence lifts, bounded; return the wait's deadline.

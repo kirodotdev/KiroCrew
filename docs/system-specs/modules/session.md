@@ -6037,7 +6037,16 @@ deadline, a startup stall, a dashboard Stop -- through
 run's terminal record and audit are written: a caller held at the door wakes to a
 key whose run is RECORDED, never to one that is neither being ended nor recorded
 (runtime and durable state agreeing; a registration after the passes is a new life
-under the key, not the run's process, and it follows the record). It raises
+under the key, not the run's process, and it follows the record). `ending_key(key,
+refuse_sends=<code>)` is the same fence, and while it holds it also answers
+`SessionManager.send_refusal(key)` with that code (`SessionRegistryState.send_refusals`,
+dropped by `end_ending`), which the dashboard send route reads to refuse a person's send
+before it reserves the slot. The chat-launch resume (`dashboard/app_chat_launch_resume`,
+app-kit-platform §44) holds it so, with `resume_in_progress`, on a newborn chat's key,
+which has no run whose ending could hold it, from the chat's mint until the create that
+made it stands or has withdrawn it: a send in between is a named 409, and a first message
+or an eager or focus start held at the door wakes to a key whose seed is on disk and
+kept, or gone, never to one only memory holds. It raises
 synchronously on entry (`SessionAllocationService.begin_ending`, before the
 holder's first await) and lifts however the block ends (`end_ending`). While it
 is up, a claim or a cold start under the key is HELD at the front door of

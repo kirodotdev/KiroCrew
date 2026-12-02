@@ -8652,7 +8652,11 @@ level 38 adds `ctx.turns.pool()`, the bounded one-session-per-task turn pool wit
 dir, model, effort and tool feed (§32a);
 level 39 adds `permissions.hostData` with `ctx.aws_profiles`, the deploy profile registry
 read and edited under its own lock, and `ctx.artifact_library`, the person's artifact
-library read-only (§55).
+library read-only (§55);
+level 40 adds `ctx.chat_launch`, whose `prepare` makes the declared folder and checks a
+resume of a transcript the gateway recorded as the app's own pooled turn
+(`keep_transcript`), and the `resume` the page's create carries, which the create alone
+applies to the new chat it makes (§44).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -9005,7 +9009,17 @@ a place, and a waiter cancelled after its wake hands the place on. `on_event` re
 frozen `TurnEvent(kind="tool", title, step)` per new tool call id of `CONTEXT_EVENT_TOOL`,
 the title through `apps/app_redaction.redacted_for_app`, the reply's pass, and only then cut to 200
 characters (registered in `security_posture_sinks_gateway`); an awaitable result is
-awaited for at most five seconds, and any failure is logged and ignored.
+awaited for at most five seconds, and any failure is logged and ignored. With
+`keep_transcript` (level 40), a task whose turn returned reads the live session id the
+session's own provider reports (`provider.session_id`, never `mapped_sid`, whose
+`discarded_sid` fallback names a conversation the map emptied), the provider's `cwd`, and
+the session manager's `conversation_provider` and `get_agent` for its key; only for a
+provider in the `persistent` memory mode with an id and an agent, on a session the map
+labels `PROVIDER_LABEL_DEFAULT` (Kiro CLI's, the harness whose ended session leaves a
+transcript a resume loads; the built-in offered a follow-up on it alone), it sets
+`set_keep_transcript(True)` on the provider's ACP session provider (`client`) before the
+destroy and writes the record (`app_turn_transcripts.record`, §44) whose id
+`PooledTurn.resume` answers; a failed write loses the resume, never the task.
 
 **Untrusted text** (`apps/untrusted_text_sdk.UntrustedTextSDK`, `ctx.untrusted`).
 Always present, built in `AppContext.__post_init__` from `name`, because it adds no
@@ -9037,7 +9051,7 @@ seam and the adopted Meetings does not declare one. Its `notes/` and Spec Builde
 decision record under `trust/` are `agentReadOnlyDirs` declarations (§ 39).
 
 Writers: `apps/agent_turn_sdk.py`, `apps/agent_turn_pool.py`, `apps/app_redaction.py` (the reply's
-credential pass), `session_map_selection.py` (the `owning_app` field),
+credential pass), `apps/app_turn_transcripts.py`, `session_map_selection.py` (the `owning_app` field),
 `apps/untrusted_text_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
@@ -12861,7 +12875,8 @@ malformed, so no declaration names a core slot. `to_dict` and `signing_payload` 
 only when declared, so an older signature still verifies.
 
 **The create.** `useChatLauncher().createChat({slotKey, agent, title?, folderId?,
-memoryMode?})` (`app-sdk/scopedApi.ts`, `createChatLauncher`) posts the ordinary create
+memoryMode?, resume?})` (`app-sdk/scopedApi.ts`, `createChatLauncher`; `resume` from level
+40, below) posts the ordinary create
 through the host, not the scoped client, with `app_launch: <app>` and `embed_app: <app>`
 (the scoped client's own rule for a page's create, so the conversation it begins records
 the app for uninstall), the host's `X-Session-Key` binding, and nothing else; it
@@ -12885,7 +12900,8 @@ before anything else is read, which admits it only when:
   the built-in page opened, whose record names no app (below), and one opened before
   this seam. Uninstalling an app frees its prefix;
 - the body holds only `name`, `agent`, `memory_mode`, `title`, `folder_id`, `app_launch`
-  and `embed_app`, so no project, mode, model, artifact, work item, agent namespace or
+  and `embed_app`, and beside an `embed_app` that names the launching app `resume`
+  (below), so no project, mode, model, artifact, work item, agent namespace or
   app-agent owner rides along;
 - `name` is unchanged by `_normalize_slot_key`, is the declared prefix followed by 1 to
   128 of `[A-Za-z0-9._-]` within 193 characters (the length the slot registry keeps
@@ -12940,6 +12956,119 @@ uninstall drop the chat's resume pointer, which the follow-up has never done. Th
 prefix rule above is what keeps another app off those chats. Its own test pins the declaration to the
 follow-up's key derivation, both review agents, the folder name and the memory mode.
 
+**Preparing the chat, and a resume only of the app's own turn (level 40).** Ruling D6
+(option A): an app resumes only a session the gateway recorded as its own run. A session id
+an app or its agent supplies proves only the form of an id (the agent can read where
+transcripts live), so the gateway keeps the proof itself. `apps/app_turn_transcripts.py`
+writes `member-records/app-turn-transcripts/<app>.json` (a `member_records.RECORD_KINDS`
+kind, so the leaf the OS sandbox masks in every mode): `record(app, *, sid, provider, cwd,
+agent)` under a per-app `protected_app_state._exclusive_lock`, keyed by a minted 32-hex
+id, at most `MAX_RECORDS` (512) records, each dropped `MAX_AGE_SECS` (14 days) after its
+turn and naming the install record's `installedAt` it was written under; every text field
+is bounded (`_FIELD_MAX_CHARS`: provider 64, cwd 4096, agent 256, `installedAt` the
+`execution.INSTALLED_AT_MAX_CHARS` every reader keeps, since the install record is
+app-writable), a longer value refused at the write and read as corrupt, never cut; an
+unparsable file is replaced at the next write. Its one writer is the turn pool's
+`keep_transcript` (§32a); an uninstall drops the file (`manager_uninstall`, `forget_app`).
+`lookup(app, id)` fails closed with `OwnershipUnknown`: `not_recorded` for a malformed id,
+a missing file, a missing or expired record, or one of another install (an uninstall
+cleanup that did not land resumes nothing for a later app of the name);
+`ownership_unreadable` for a file, or the install record, that cannot be read or parsed;
+`ownership_corrupt` for a record without every field.
+
+`ctx.chat_launch` (`apps/chat_launch_sdk.ChatLaunchSDK`, built in `build_app_context` only
+for a manifest whose `chatLaunch` parses, with the gateway Application `ctx.turns` reads)
+offers one call, `prepare(key, *, resume="")`, in order: the live declaration and the
+overlapping declarers (`app_chat_launch._declaration`); the key in slot-key form under the
+declared prefix (`covers_key`) and not `slot_ownership.app_reserved_key_reason`; the
+dashboard state; `app_chat_launch._live_slot_reason` and the saved transcript's
+`_transcript_reason`, the create's own checks. With `resume`: a session manager that can
+seed (`app_chat_launch_resume.sessions_reason`, which asks for `ending_key`), the record
+(`app_chat_launch_resume.resolve_resume`: this app's own, of an agent the declaration
+names, its transcript still on disk by `session_map.session_files_resumable`, read off the
+loop), and a key that holds nothing (`fresh_key_reason`: no slot under it, the person's
+own included, no session map entry for `dashboard:<key>`, no live or starting session in
+`sessions.session_keys()`, and no saved transcript, a lone record line included), else
+`key_taken`. `prepare` writes nothing to the session map: it answers the record's id for
+the create. Each refusal writes one `_audit_app_denial` row under `chat_launch` before
+`ChatLaunchRefused` (a `PermissionError` with a `code`). Last, a declared `folder` is found
+or created in one `state.mutate_folders` transaction: a hidden folder of that name is shown
+again, one in a Bot's home (`mate_folders.home_owner_of`) is never taken, and a write
+failure answers no folder id. The answer is `PreparedLaunch(key, folder_id, agent, resume)`,
+`agent` and `resume` the checked record's (empty without a resume).
+
+**The resume is one owned step of the create** (`dashboard/app_chat_launch_resume.py`).
+The page's `createChat({..., resume})` sends `resume` with `app_launch` and `embed_app`.
+`_shape_reason` admits the field only beside an `embed_app` that names the launching app,
+so the built-in's `createAppChatSlot` shape (no `embed_app`) and every other launch still
+refuse it as an undeclared create option. Then, in the create's order:
+
+- **The gate** (`resume_refusal`, the last check of `app_launch_refusal`) asks for a
+  persistent memory mode, a key that holds nothing as above (the saved transcript read off
+  the loop), and the same record through `resolve_resume`, whose agent must be the body's
+  `agent`; it leaves the checked record on the request.
+- **The mint** (`live_slot_refusal`, which runs with no await before the mint, calls
+  `resume_live_refusal`) asks the in-memory half of a key that holds nothing again, so a
+  resume never merges into a chat that exists. In the same step it raises the session
+  allocator's per-key fence on the key (`SessionManager.ending_key(key,
+  refuse_sends="resume_in_progress")`, session.md) and pushes the resume's rollback on the
+  create's exit stack, before the mint registers the newborn's own retraction, so the
+  rollback unwinds after it and then lifts the fence. From the mint to the create's end,
+  then, every claim and cold start under the key (a first message's, an eager or focus
+  start) is held at `get_or_create`'s door, and a person's send to the new chat is
+  refused before it reserves the slot: `POST /api/chat` asks
+  `app_chat_launch_resume.send_refusal` right after its app-ownership checks and answers a
+  `409 resume_in_progress` with one SEL denial row (`chat_send`, source
+  `chat_launch_resume`). No send can admit a turn the create would then have to keep, so
+  a failed or refused create always withdraws its chat.
+- **The record line** (`record_launched_slot`, in place of the create's own
+  `ensure_slot_recorded` call) writes the new chat's first line naming the launching app, as
+  for every page's chat. For a resume the line must be this create's
+  (`_is_this_creates_line`: the newborn's own `tab_id`, minted fresh for each slot, the
+  launching app's `embed_app` and no owning `app`, never the key); a line another writer
+  put there refuses the resume with a denial row and the create's retryable 503.
+- **The seed** (`seed_launched_resume`) is the last step of the create that can refuse it,
+  after the owner's member assignment and before the folder's un-hide and claim, which are
+  written only for a create that stands; when it refuses, the newborn's retraction undoes
+  the owner's agent pick as every other late retraction does. It first takes the record
+  out of the app's records (`app_turn_transcripts.claim`, under the per-app lock), so a
+  record resumes one chat: once a chat has resumed a session, its transcript also holds
+  that chat's own conversation, which no other chat may load. A record another create took
+  refuses with a denial row. With no await from its next check (the newborn is still the
+  live slot under the key, the person's, with no turn or message, and the key still has no
+  map entry and no live or starting session) the newborn's session is seeded with the
+  record's id, provider and directory (`seed_conversation`) and the seed is awaited to disk
+  (`sessions.aflush()`), under the fence the mint raised: nothing reads a seed the file does
+  not hold or the create then withdraws, and the seed runs only once that fence and its
+  rollback are armed. A newborn key has no run whose ending could hold that fence. A seed
+  that is not saved, or is cancelled, is
+  withdrawn (`forget_conversation_if_sid`) at once; the create answers its retryable 503
+  `history_unavailable` (a cancellation re-raises), with a denial row. A record taken for a
+  seed the second check then refuses is put back at once, whatever becomes of the chat. A
+  saved seed writes one `_audit_app_allow` row.
+- **The rollback** (`_roll_back`) runs when the create leaves without its newborn as the
+  live slot under the key: any retraction after the record line (the owner's assignment,
+  the seed's own refusal or failure, an exception or a cancellation at any await). Despite
+  cancellation (`run_to_completion`), and holding the key's `delete_in_flight_window` so a
+  create of the key meanwhile is refused with its retryable 409 `delete_in_flight`, it
+  withdraws newest first: the seed, then a saved map without it, then the record line,
+  deleted only while the transcript is still that one line
+  (`ConversationLog.delete_if_metadata_only` with `_is_this_creates_line`), so a file that
+  gained a message, or a line another writer changed, is kept, and tried again up to three
+  times while a refused unlink (a Windows sharing violation) left it so; and last the
+  record, put back (`app_turn_transcripts.restore`, only for the install it was written
+  under and while it has not expired), so the page's retry on the same key works. A map
+  that cannot be saved keeps the record line and the record taken, so the key stays
+  refused rather than readable: a seed the disk may hold is never left under a key no
+  chat's line owns.
+
+So a mapping that resumes a recorded turn exists only while the person's new chat and its
+record line own the key, and is on disk before any turn can read it. Who may open that chat
+is the slot's stamp, never the key prefix: `ChatSlotSDK.open` requires a live slot stamped
+with the app and refuses a saved line that names another owner, so neither the launching
+app nor an app whose `<name>-` key space covers the key (its name a hyphen prefix of it)
+can take the chat, live or closed. No tool-gate call is added, and nothing names an app.
+
 **Adopted onto its own repository.** The wheel pins Code Review Sage
 (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-code-review-sage`
 with `minAppSdkLevel` 10, the level of the `chatLaunch` declaration above, so a host
@@ -12961,9 +13090,11 @@ wheel copy needs its `App repo:` line. The pin names release 0.9.6, which keeps 
 GitHub Enterprise host on a pinned repository (#38781) and declares the same
 `permissions` and `minAppSdkLevel` as 0.9.5.
 
-Writers: `apps/chat_launch.py`, `apps/manifest_sections.py`,
+Writers: `apps/chat_launch.py`, `apps/chat_launch_sdk.py`, `apps/app_turn_transcripts.py`,
+`apps/manager_uninstall.py`, `member_records.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/app_sdk_level.py`, `dashboard/app_chat_launch.py`,
+`dashboard/app_chat_launch_resume.py`, `history.py`,
 `dashboard/chat_api/slot_create.py`, `scripts/adoption_pin.py`,
 `apps/builtins/code_review_sage/app.json`, `website/src/app-sdk/scopedApi.ts`,
 `website/src/app-sdk/index.ts`, `website/src/app-sdk/sdkLevel.ts`,
@@ -12975,7 +13106,7 @@ Writers: `apps/chat_launch.py`, `apps/manifest_sections.py`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_launch.py`,
 `test/test_code_review_sage_permission_parity.py`, `test/test_builtin_adoption_pins.py`,
 `apps/builtins/code_review_sage/tests/test_manifest_chat_launch.py`,
-`website/src/test/appChatLaunch.test.tsx`,
+`test/test_app_turn_transcripts.py`, `website/src/test/appChatLaunch.test.tsx`,
 `website/src/apps/code-review-sage/CodeReviewSageReviewChat.test.tsx`.
 
 ## 45. An app's own agent browses the pages the owner approved (seam level 10)

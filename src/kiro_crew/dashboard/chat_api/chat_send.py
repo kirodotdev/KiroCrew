@@ -656,12 +656,13 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # agent cron's child. Never re-stamped on an existing slot a cron names.
         slot._created_by = cron_creator
 
-    # App ownership check (App Kit §5.2): deny-by-default for app tokens.
-    # Apps keep access to their own slots. The sessionApproval grant lets an
-    # enabled app send a turn into an existing user-owned slot. A response
-    # option click is one such turn. The grant never crosses into another
-    # app's slot. The grant verdict is the one this request already read.
+    # App ownership (App Kit §5.2): deny-by-default for app tokens, which keep their own slots; the
+    # sessionApproval grant (verdict already read) sends one turn, a response option click too, into
+    # a user-owned slot, never another app's. A chat a resumed create still owns takes no send.
+    from kiro_crew.dashboard import app_chat_launch_resume
+
     denied = await deny_app_session_control(request, request_app, slot, slot.key, "chat_send")
+    denied = denied if denied is not None else app_chat_launch_resume.send_refusal(state, slot)
     if denied is not None:
         return denied
     # The dashboard user and the slot's owning app may change the slot's settings
