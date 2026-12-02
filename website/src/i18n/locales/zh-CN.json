@@ -17948,7 +17948,7 @@
         "credentials_error": "无法让 Kiro 的 Chromium 登录。",
         "credentials_error_reason": "无法让 Kiro 的 Chromium 登录（{{reason}}）。",
         "cred_domains_label": "登录网站",
-        "cred_domains_hint": "{{provider}} 的登录可以用在哪些网站。example.com 包括它的子域名。只有 {{provider}} 也服务的网站才会使用。",
+        "cred_domains_hint": "限制 {{provider}} 在浏览器启动时设置的登录。example.com 包括它的子域名。浏览器中的页面跳转到或调用的网站，仍可单独为它登录。",
         "cred_domains_empty": "沿用 {{provider}} 的默认设置",
         "cred_domain_invalid": "请输入像 example.com 这样的域名，不带端口、通配符或 IP 地址。",
         "cred_domains_full": "最多 {{count}} 个网站。删掉一个才能再添加。",

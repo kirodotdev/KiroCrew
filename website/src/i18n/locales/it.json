@@ -18988,7 +18988,7 @@
         "credentials_error": "Impossibile far accedere il Chromium di Kiro.",
         "credentials_error_reason": "Impossibile far accedere il Chromium di Kiro ({{reason}}).",
         "cred_domains_label": "Siti di accesso",
-        "cred_domains_hint": "Dove si può usare l’accesso di {{provider}}. example.com comprende i suoi sottodomini. Si usano solo i siti serviti anche da {{provider}}.",
+        "cred_domains_hint": "Limita l’accesso che {{provider}} imposta all’avvio del browser. example.com include i suoi sottodomini. Un sito verso cui una pagina del browser si sposta, o che chiama, può comunque ottenere un accesso tutto suo.",
         "cred_domains_empty": "Segue le impostazioni predefinite di {{provider}}",
         "cred_domain_invalid": "Usa un dominio come example.com, senza porta, carattere jolly o indirizzo IP.",
         "cred_domains_full": "Al massimo {{count}} siti. Rimuovine uno per aggiungerne un altro.",

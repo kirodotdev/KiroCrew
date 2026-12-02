@@ -11019,7 +11019,7 @@
         "credentials_error": "Kiro’s Chromium could not be signed in.",
         "credentials_error_reason": "Kiro’s Chromium could not be signed in ({{reason}}).",
         "cred_domains_label": "Sign-in sites",
-        "cred_domains_hint": "Where the sign-in from {{provider}} may be used. example.com covers its subdomains. Only sites {{provider}} also serves are used.",
+        "cred_domains_hint": "Limits the sign-in {{provider}} sets when the browser starts. example.com covers its subdomains. A site a page in the browser moves to or calls can still be signed in for itself.",
         "cred_domains_empty": "Following {{provider}}’s defaults",
         "cred_domain_invalid": "Use a domain such as example.com, with no port, wildcard or IP address.",
         "cred_domains_full": "At most {{count}} sites. Remove one to add another.",

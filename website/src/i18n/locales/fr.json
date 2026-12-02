@@ -18988,7 +18988,7 @@
         "credentials_error": "Impossible de connecter le Chromium de Kiro.",
         "credentials_error_reason": "Impossible de connecter le Chromium de Kiro ({{reason}}).",
         "cred_domains_label": "Sites de connexion",
-        "cred_domains_hint": "Où la connexion de {{provider}} peut servir. example.com couvre ses sous-domaines. Seuls les sites que {{provider}} dessert aussi sont utilisés.",
+        "cred_domains_hint": "Limite la connexion que {{provider}} définit au démarrage du navigateur. example.com couvre ses sous-domaines. Un site vers lequel une page du navigateur se déplace, ou qu’elle appelle, peut tout de même être connecté pour lui-même.",
         "cred_domains_empty": "Suit les réglages par défaut de {{provider}}",
         "cred_domain_invalid": "Utilise un domaine comme example.com, sans port, joker ni adresse IP.",
         "cred_domains_full": "{{count}} sites au maximum. Retires-en un pour en ajouter un autre.",

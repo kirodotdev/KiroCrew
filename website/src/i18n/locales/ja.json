@@ -17948,7 +17948,7 @@
         "credentials_error": "Kiro の Chromium にサインインできませんでした。",
         "credentials_error_reason": "Kiro の Chromium にサインインできませんでした（{{reason}}）。",
         "cred_domains_label": "サインインするサイト",
-        "cred_domains_hint": "{{provider}} のサインインを使ってよい場所です。example.com はそのサブドメインも含みます。{{provider}} も扱うサイトだけが使われます。",
+        "cred_domains_hint": "ブラウザーの起動時に {{provider}} が設定するサインインを制限します。example.com はそのサブドメインも含みます。ブラウザー内のページが移動したり呼び出したりするサイトは、そのサイトだけで引き続きサインインできます。",
         "cred_domains_empty": "{{provider}} の既定に従います",
         "cred_domain_invalid": "example.com のようなドメインを入力してください。ポート、ワイルドカード、IP アドレスは使えません。",
         "cred_domains_full": "最大 {{count}} サイトです。追加するには 1 つ削除してください。",

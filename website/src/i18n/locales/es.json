@@ -18988,7 +18988,7 @@
         "credentials_error": "No se pudo iniciar sesión en el Chromium de Kiro.",
         "credentials_error_reason": "No se pudo iniciar sesión en el Chromium de Kiro ({{reason}}).",
         "cred_domains_label": "Sitios de inicio de sesión",
-        "cred_domains_hint": "Dónde se puede usar el inicio de sesión de {{provider}}. example.com incluye sus subdominios. Solo se usan los sitios que {{provider}} también sirve.",
+        "cred_domains_hint": "Limita el inicio de sesión que {{provider}} configura al abrirse el navegador. example.com incluye sus subdominios. Un sitio al que una página del navegador se mueve o al que llama puede seguir iniciando sesión por sí solo.",
         "cred_domains_empty": "Sigue los valores predeterminados de {{provider}}",
         "cred_domain_invalid": "Usa un dominio como example.com, sin puerto, comodín ni dirección IP.",
         "cred_domains_full": "Como máximo {{count}} sitios. Quita uno para añadir otro.",

@@ -18468,7 +18468,7 @@
         "credentials_error": "Das Chromium von Kiro konnte nicht angemeldet werden.",
         "credentials_error_reason": "Das Chromium von Kiro konnte nicht angemeldet werden ({{reason}}).",
         "cred_domains_label": "Websites für die Anmeldung",
-        "cred_domains_hint": "Wo die Anmeldung von {{provider}} verwendet werden darf. example.com umfasst seine Subdomains. Verwendet werden nur Websites, die {{provider}} auch bedient.",
+        "cred_domains_hint": "Begrenzt die Anmeldung, die {{provider}} beim Start des Browsers setzt. example.com umfasst seine Subdomains. Eine Website, zu der eine Seite im Browser wechselt oder die sie aufruft, kann trotzdem für sich angemeldet werden.",
         "cred_domains_empty": "Folgt den Standardwerten von {{provider}}",
         "cred_domain_invalid": "Verwende eine Domain wie example.com, ohne Port, Platzhalter oder IP-Adresse.",
         "cred_domains_full": "Höchstens {{count}} Websites. Entferne eine, um eine weitere hinzuzufügen.",

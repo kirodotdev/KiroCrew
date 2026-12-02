@@ -27,7 +27,7 @@ from test_browser_sign_in_guard import (
 
 from kiro_crew.browser_harness import credentials
 from kiro_crew.browser_harness import ops as harness_ops
-from kiro_crew.browser_harness import sign_in, sign_in_guard
+from kiro_crew.browser_harness import sign_in
 
 
 def _loaded(url: str, *, frame: str = TAB) -> dict[str, Any]:
@@ -97,9 +97,9 @@ async def test_a_listed_redirect_chain_signs_the_host_it_ends_on_for_itself() ->
 @pytest.mark.parametrize(
     ("opened", "chain"),
     [
-        # The agent opened a site off the lists, which redirects to a listed one.
+        # The agent opened a site off the domain lists, which redirects to another.
         ("https://example.org/", [_hop("https://example.org/", PAGE)]),
-        # A listed site redirects off the lists, and that site redirects to a listed one.
+        # A site redirects to one off the lists, and that one redirects again.
         (
             "https://example.com/",
             [
@@ -107,32 +107,41 @@ async def test_a_listed_redirect_chain_signs_the_host_it_ends_on_for_itself() ->
                 _hop("https://example.org/", PAGE),
             ],
         ),
-        # The listed site the agent opened answered over plain http.
-        ("http://example.com/", [_hop("http://example.com/", PAGE)]),
     ],
-    ids=["off-list-start", "off-list-hop", "plain-http-start"],
+    ids=["off-list-start", "off-list-hop"],
 )
-async def test_a_redirect_from_a_host_off_the_lists_gets_no_cookies(
+async def test_a_redirect_through_a_host_off_the_domain_lists_still_signs(
     opened: str, chain: list[dict[str, Any]]
 ) -> None:
+    # No domain list narrows signing: the chain's hosts are judged as any host is.
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.begin(TAB, opened)
     for event in chain:
         await guard.on_event(TAB, SID, event)
     await guard.on_event(TAB, SID, _redirect())
-    assert guard._requested[TAB] == {sign_in_guard.host_of(opened)}
+    assert {"app.example.com"} <= guard._requested[TAB]  # a set of exact host names
+    assert [asked[1] for asked in provider.asked] == ["https://app.example.com"]
+    assert guard.take(TAB)[-1]["outcome"] == "signed_in"
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_from_a_plain_http_start_gets_no_cookies() -> None:
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, "http://example.com/")
+    await guard.on_event(TAB, SID, _hop("http://example.com/", PAGE))
+    await guard.on_event(TAB, SID, _redirect())
+    assert guard._requested[TAB] == {"example.com"}
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
     assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_from_a_host_dropped_from_the_settings_gets_no_cookies() -> None:
-    # browser.credentials.domains as they read at the redirect lack example.com, so its
-    # redirect is judged as one from a host off the lists.
+async def test_a_redirect_with_the_switch_turned_off_since_gets_no_cookies() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
-    guard.settings_of = lambda _p: credentials.CredentialSettings(True, ("app.example.com",))
+    guard.settings_of = lambda _p: credentials.CredentialSettings(False, ("example.com",))
     guard.begin(TAB, "https://example.com/")
     await guard.on_event(TAB, SID, _hop("https://example.com/", PAGE))
     await guard.on_event(TAB, SID, _redirect())

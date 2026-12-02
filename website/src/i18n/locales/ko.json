@@ -17948,7 +17948,7 @@
         "credentials_error": "Kiro의 Chromium에 로그인하지 못했습니다.",
         "credentials_error_reason": "Kiro의 Chromium에 로그인하지 못했습니다({{reason}}).",
         "cred_domains_label": "로그인 사이트",
-        "cred_domains_hint": "{{provider}}의 로그인을 사용할 수 있는 곳입니다. example.com은 하위 도메인을 포함합니다. {{provider}}도 제공하는 사이트만 사용됩니다.",
+        "cred_domains_hint": "브라우저가 시작될 때 {{provider}}이(가) 설정하는 로그인을 제한합니다. example.com은 하위 도메인도 포함합니다. 브라우저의 페이지가 이동하거나 호출하는 사이트는 여전히 그 사이트만 따로 로그인될 수 있습니다.",
         "cred_domains_empty": "{{provider}} 기본값을 따릅니다",
         "cred_domain_invalid": "example.com 같은 도메인을 입력하세요. 포트, 와일드카드, IP 주소는 사용할 수 없습니다.",
         "cred_domains_full": "최대 {{count}}개 사이트입니다. 추가하려면 하나를 삭제하세요.",

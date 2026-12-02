@@ -18988,7 +18988,7 @@
         "credentials_error": "Não foi possível conectar o Chromium do Kiro.",
         "credentials_error_reason": "Não foi possível conectar o Chromium do Kiro ({{reason}}).",
         "cred_domains_label": "Sites de login",
-        "cred_domains_hint": "Onde o login de {{provider}} pode ser usado. example.com cobre seus subdomínios. Só são usados os sites que {{provider}} também atende.",
+        "cred_domains_hint": "Limita o login que {{provider}} define quando o navegador inicia. example.com abrange seus subdomínios. Um site para o qual uma página do navegador vai, ou que ela chama, ainda pode ter seu próprio login.",
         "cred_domains_empty": "Segue os padrões de {{provider}}",
         "cred_domain_invalid": "Use um domínio como example.com, sem porta, curinga ou endereço IP.",
         "cred_domains_full": "No máximo {{count}} sites. Remova um para adicionar outro.",

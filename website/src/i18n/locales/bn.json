@@ -18468,7 +18468,7 @@
         "credentials_error": "Kiro-র Chromium-এ সাইন ইন করা গেল না।",
         "credentials_error_reason": "Kiro-র Chromium-এ সাইন ইন করা গেল না ({{reason}})।",
         "cred_domains_label": "সাইন-ইনের সাইট",
-        "cred_domains_hint": "{{provider}}-এর সাইন-ইন কোথায় ব্যবহার করা যাবে। example.com তার সাবডোমেনও ধরে। শুধু সেই সাইটগুলো ব্যবহার হয় যেগুলো {{provider}}-ও দেয়।",
+        "cred_domains_hint": "ব্রাউজার চালু হলে {{provider}} যে সাইন-ইন সেট করে, তা সীমিত করে। example.com তার সাবডোমেনগুলোও অন্তর্ভুক্ত করে। ব্রাউজারের কোনো পেজ যে সাইটে যায় বা যাকে কল করে, সেটিতে তবুও আলাদাভাবে সাইন-ইন হতে পারে।",
         "cred_domains_empty": "{{provider}}-এর ডিফল্ট অনুসরণ করে",
         "cred_domain_invalid": "example.com-এর মতো একটি ডোমেইন দাও, পোর্ট, ওয়াইল্ডকার্ড বা IP ঠিকানা ছাড়া।",
         "cred_domains_full": "সর্বোচ্চ {{count}}টি সাইট। আরেকটি যোগ করতে একটি সরাও।",
