@@ -66,6 +66,10 @@ ROLES: dict[str, tuple[str, int | None, bool, str]] = {
     "pill": ("rect", TEXT_SIZES["medium"], True, "red"),
     "callout": ("rect", TEXT_SIZES["large"], True, ""),
     "stamp": ("text", TEXT_SIZES["xlarge"], False, "black"),
+    # A stat is three texts stacked: an eyebrow naming it, the number, a caption.
+    "eyebrow": ("text", TEXT_SIZES["small"], True, "dark"),
+    "number": ("text", TEXT_SIZES["xlarge"], True, "black"),
+    "caption": ("text", TEXT_SIZES["small"], False, "dark"),
 }
 
 #: How far a header row sits above its group's cards, and a stamp's size.
@@ -138,9 +142,18 @@ def role_size(role: str, text: str) -> tuple[int, int]:
         return max(HEADER_H, snap(n * glyph + 24)), HEADER_H
     if role == "pill":
         return max(144, snap(n * glyph + 48)), HEADER_H
-    widest = {"title": 1440, "subtitle": 1200, "heading": 960, "note": 720}.get(role)
+    widest = {
+        "title": 1440,
+        "subtitle": 1200,
+        "heading": 960,
+        "note": 720,
+        "eyebrow": 360,
+        "number": 480,
+        "caption": 360,
+    }.get(role)
     if widest is not None:
-        w = snap(min(widest, max(144, n * glyph + 24)))
+        # Bold glyphs run wider than regular ones.
+        w = snap(min(widest, max(144, n * glyph * (1.12 if _bold else 1.0) + 48)))
         pad = 6
     else:
         w, pad = 456, 24

@@ -3806,6 +3806,8 @@
       "conductor_working": "Working…",
       "error_title": "The surface could not be updated",
       "open_thread": "Open thread",
+      "mode_to_diagram": "Use Diagram mode",
+      "mode_to_whiteboard": "Use Whiteboard mode",
       "pattern_cancel": "Cancel",
       "pattern_description": "What it is for",
       "pattern_description_hint": "Agents read this to decide when to follow it.",

@@ -93,6 +93,12 @@ export interface Shape {
   alt?: string
   /** A section only: marks what is inside it as an example the board's agents follow. */
   pattern?: SectionPattern
+  /** `md`: a page, whose text is a short markdown document drawn top-left (PageBody.tsx). */
+  format?: 'md'
+  /** A section only: a line under its title. */
+  subtitle?: string
+  /** A section only: its title and subtitle drawn inside its top-left at the board's scale, as a diagram's frame. */
+  titleInside?: boolean
 }
 
 /** A section marked as a pattern: a name agents ask for it by, and what it is for. */
@@ -107,6 +113,16 @@ export const PATTERN_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/
 export const patternName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
 
 /** A stored pattern, kept only on a section and only when its name is well formed. */
+/** A shape's page and frame-heading fields: a page is a rect, the heading fields a section's. */
+export function headingOf(kind: ShapeKind, o: Record<string, unknown>): Pick<Shape, 'format' | 'subtitle' | 'titleInside'> {
+  if (kind === 'rect' && o.format === 'md') return { format: 'md' }
+  if (kind !== 'section') return {}
+  return {
+    ...(typeof o.subtitle === 'string' && o.subtitle ? { subtitle: o.subtitle } : {}),
+    ...(o.titleInside === true ? { titleInside: true } : {}),
+  }
+}
+
 export function patternOf(kind: ShapeKind, v: unknown): { pattern?: SectionPattern } {
   if (kind !== 'section' || !v || typeof v !== 'object') return {}
   const o = v as Record<string, unknown>
@@ -199,6 +215,11 @@ export interface Connector {
 
 export type Obj = Readonly<Record<string, unknown>>
 
+/** A board's mode: which rules its agents draw by. The person picks it; agents follow it. */
+export type BoardMode = 'whiteboard' | 'diagram'
+export const BOARD_MODE_FIELD = 'mode'
+export const boardModeOf = (v: unknown): { mode?: BoardMode } => (v === 'diagram' ? { mode: 'diagram' } : {})
+
 export interface Canvas {
   kind: typeof CANVAS_KIND
   schema: typeof CANVAS_SCHEMA
@@ -206,6 +227,8 @@ export interface Canvas {
   connectors: Connector[]
   /** The look new objects start with, per group of kinds; unset, the built-in look. */
   defaults?: CanvasDefaults
+  /** How the board's agents draw: the default whiteboard, or diagrams and docs. Unset is whiteboard. */
+  mode?: BoardMode
   /** Frozen file values and stacking order, shared by every edit and undo snapshot. */
   source?: Readonly<{
     nodes: Readonly<Record<string, Obj>>
@@ -365,6 +388,12 @@ export const SECTION_TITLE_H = 30
  * on-screen size as you zoom out (as FigJam's do) and stays easy to grab. At 100%
  * and above it is the canvas's own size and zooms with it.
  */
+/**
+ * Where a diagram frame draws its title and subtitle inside its top-left, in canvas
+ * units, and the band they take; canvas_diagram.py pads a frame's contents below it.
+ */
+export const FRAME_HEAD = { x: 24, title: 12, titleSize: 14, subtitle: 32, subtitleSize: 11, band: 40, bandWithSubtitle: 56 } as const
+
 export const labelScale = (zoom: number, nested = false) => (nested ? 1 : Math.max(1, 1 / zoom))
 
 /**
@@ -404,6 +433,12 @@ export function shapeAt(shapes: Shape[], p: Pt, opts: { locked?: boolean; zoom?:
     const s = shapes[i]
     if (s.locked && !opts.locked) continue
     if (s.kind !== 'section') continue
+    if (s.titleInside) {
+      // A diagram frame is grabbed by the band its title is drawn in, inside its top.
+      const band = s.subtitle ? FRAME_HEAD.bandWithSubtitle : FRAME_HEAD.band
+      if (p.x >= s.x && p.x <= s.x + s.w && p.y >= s.y && p.y <= s.y + band) return s
+      continue
+    }
     const k = labelScale(opts.zoom ?? 1, nested.has(s.id))
     if (p.x >= s.x && p.x <= s.x + Math.min(s.w, 260 * k) && p.y >= s.y - SECTION_TITLE_H * k && p.y <= s.y) return s
   }

@@ -102,7 +102,7 @@ def schemas() -> list[dict[str, Any]]:
                 "properties": {
                     "steps": {
                         "type": "array",
-                        "maxItems": 60,
+                        "maxItems": 200,
                         "description": (
                             'A board: {"op":"container","id":"page","arrange":"sequence",'
                             '"direction":"down","arrows":false,"children":['
@@ -137,7 +137,17 @@ def schemas() -> list[dict[str, Any]]:
                             "(like: a line id whose look it copies); "
                             '{"op":"unlink","id":"l1"}; {"op":"pattern","name":"standup",'
                             '"x":0,"y":600,"text":{"<shape id in the pattern>":"New"}} '
-                            "places a copy of a drawn pattern at x, y (or at place). Colours: black, dark, red, orange, yellow, "
+                            "places a copy of a drawn pattern at x, y (or at place). Diagram mode: "
+                            '{"op":"add","type":"service","text":"API","id":"api"} (no position); '
+                            '{"op":"add","type":"page","text":"## Facts\\n- one","id":"facts"} '
+                            "(a markdown page, sized to its text; optional w); "
+                            '{"op":"frame","id":"core","label":"Core","subtitle":"What it holds",'
+                            '"rows":[["api"],["db"]]} (members can be frames; align left, row_gap); '
+                            "roles eyebrow, number, caption for a stat; "
+                            '{"op":"arrange","rows":[["web","core"]],"above":["title"]} '
+                            "(beside and below also take ids); connect takes dash true; "
+                            '{"op":"mode","mode":"diagram"} or "whiteboard". '
+                            "Colours: black, dark, red, orange, yellow, "
                             "green, teal, blue, violet, magenta, white, silver, smoke, rose, peach, "
                             "cream, mint, ice, sky, lavender, blush."
                         ),

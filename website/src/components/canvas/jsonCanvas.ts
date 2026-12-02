@@ -32,7 +32,7 @@
 import { readDefaults } from './canvasDefaults'
 import { toHex } from './colorMath'
 import {
-  CANVAS_KIND, CANVAS_SCHEMA, DEFAULT_SIZE, SWATCH_STYLE, SWATCHES, alignOf, fontSizeOf, lookOf, emphasisOf, newId, patternOf, textStyleOf, toSwatch,
+  BOARD_MODE_FIELD, CANVAS_KIND, CANVAS_SCHEMA, DEFAULT_SIZE, SWATCH_STYLE, SWATCHES, alignOf, boardModeOf, fontSizeOf, headingOf, lookOf, emphasisOf, newId, patternOf, textStyleOf, toSwatch,
   type Canvas, type Connector, type ConnectorArrows, type ConnectorLine, type ConnectorSide, type Pt, type Shape, type ShapeKind, type Swatch,
 } from './canvasModel'
 
@@ -135,6 +135,7 @@ function readShape(o: Obj, id: string): Shape {
     ...alignOf(kind, o.align),
     ...fontSizeOf(kind, o.fontSize),
     ...patternOf(kind, o.pattern),
+    ...headingOf(kind, o),
   }
 }
 
@@ -251,6 +252,7 @@ export function fromJsonCanvas(data: unknown): Canvas | null {
   return {
     kind: CANVAS_KIND, schema: CANVAS_SCHEMA, shapes, connectors,
     ...(defaults ? { defaults } : {}),
+    ...boardModeOf(data[BOARD_MODE_FIELD]),
     source: freeze({ nodes, edges, freeLines, nodeOrder, edgeOrder, freeOrder, top }),
   }
 }
@@ -306,6 +308,9 @@ function writeShape(s: Shape): Obj {
     ...(s.strike ? { strike: true } : {}),
     ...(s.align ? { align: s.align } : {}),
     ...(s.locked ? { locked: true } : {}),
+    ...(s.format ? { format: s.format } : {}),
+    ...(s.subtitle ? { subtitle: s.subtitle } : {}),
+    ...(s.titleInside ? { titleInside: true } : {}),
     ...(s.pattern ? { pattern: { name: s.pattern.name, description: s.pattern.description, ...(s.pattern.mode === 'copy' ? { mode: 'copy' } : {}) } } : {}),
   }
 }
@@ -388,7 +393,7 @@ export function toJsonCanvas(c: Canvas): Obj {
   const loose = c.connectors.filter(e => e.from === undefined || e.to === undefined)
   if (!source) {
     return {
-      [FORMAT_MARK]: FORMAT_VERSION, ...(c.defaults ? { [DEFAULTS_FIELD]: c.defaults } : {}),
+      [FORMAT_MARK]: FORMAT_VERSION, ...(c.defaults ? { [DEFAULTS_FIELD]: c.defaults } : {}), ...(c.mode ? { [BOARD_MODE_FIELD]: c.mode } : {}),
       nodes: c.shapes.map(writeShape), edges: joined.map(writeConnector),
       ...(loose.length ? { [FREE_LINES]: loose.map(writeConnector) } : {}),
     }
@@ -409,7 +414,15 @@ export function toJsonCanvas(c: Canvas): Obj {
     e => lineOk(e, wasOurs), write, e => lineOk(e, kept))
   const free = ordered(source.freeLines, source.freeOrder, loose.filter(e => onKept(e.from, e.fromPt) && onKept(e.to, e.toPt)),
     e => lineOk(e, wasOurs, true), write, e => lineOk(e, kept, true))
-  return { ...withDefaults(source.top, c.defaults), nodes, edges, ...(free.length ? { [FREE_LINES]: free } : {}) }
+  return { ...withMode(withDefaults(source.top, c.defaults), c.mode), nodes, edges, ...(free.length ? { [FREE_LINES]: free } : {}) }
+}
+
+/** The file's top-level fields with the board's mode, untouched when it did not change. */
+function withMode(top: Obj, mode: Canvas['mode']): Obj {
+  if (boardModeOf(top[BOARD_MODE_FIELD]).mode === mode) return top
+  const { [BOARD_MODE_FIELD]: _old, ...rest } = top
+  void _old
+  return mode ? { ...rest, [BOARD_MODE_FIELD]: mode } : rest
 }
 
 /** The file's top-level fields, with its defaults replaced only when they changed. */

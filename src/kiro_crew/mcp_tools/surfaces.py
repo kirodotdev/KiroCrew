@@ -90,10 +90,16 @@ def canvas_apply(name: str, args: dict[str, Any]) -> str:
             return f"Error: {d['error']}"
         return _refusal(d) + "\nNothing on the canvas changed; do not say it did."
     made = d.get("created") or []
+    review = [str(w) for w in d.get("review") or []]
     return (
         f"Applied {d.get('steps')} step(s); the canvas is now version {d.get('version')}."
         + (f" New ids, in order: {', '.join(made)}." if made else "")
         + " The person sees them play on the board."
+        + (
+            "\nReview, to fix in your next call:\n" + "\n".join(f"- {w}" for w in review)
+            if review
+            else ""
+        )
     )
 
 

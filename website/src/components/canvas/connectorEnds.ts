@@ -7,7 +7,7 @@
  */
 
 import type { Connector, ConnectorSide, Pt, Shape } from './canvasModel'
-import { connectorRoute, pointBox, type Box } from './connectorGeometry'
+import { connectorRoute, pointBox, type Box, type LineLook } from './connectorGeometry'
 
 export type End = 'from' | 'to'
 
@@ -31,10 +31,10 @@ export function endBox(c: Connector, end: End, byId: ReadonlyMap<string, Shape>)
 }
 
 /** The route between a connector's two ends, or null when one of its shapes is gone. */
-export function routeBetween(c: Connector, byId: ReadonlyMap<string, Shape>) {
+export function routeBetween(c: Connector, byId: ReadonlyMap<string, Shape>, look?: LineLook) {
   const from = endBox(c, 'from', byId)
   const to = endBox(c, 'to', byId)
-  return from && to ? connectorRoute(from, to, c) : null
+  return from && to ? connectorRoute(from, to, c, look) : null
 }
 
 /**

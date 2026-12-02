@@ -35,6 +35,15 @@ MAX_NEARBY = 12
 MAX_TEXT_CHARS = 160
 
 
+def _mode(content: str) -> str:
+    """A canvas document's mode, or "" when it has none or cannot be read."""
+    try:
+        doc = json.loads(content or "{}")
+    except ValueError:
+        return ""
+    return doc.get("mode", "") if isinstance(doc, dict) and isinstance(doc.get("mode"), str) else ""
+
+
 def _nodes(content: str) -> list[dict[str, Any]]:
     try:
         doc = json.loads(content or "{}")
@@ -181,6 +190,6 @@ def surface_turn_context(slot_key: str, tag: Any) -> str:
         if thread is not None and thread.anchor:
             lines.extend(_thread_lines(thread.anchor, nodes))
     lines.append("")
-    lines.append(brief_for(adapter, slug))
+    lines.append(brief_for(adapter, slug, _mode(content) if adapter == "canvas" else ""))
     lines.append("[END SURFACE]")
     return "\n".join(lines) + "\n\n"

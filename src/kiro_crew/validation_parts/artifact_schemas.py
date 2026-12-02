@@ -706,5 +706,5 @@ CANVAS_SUMMARY_SCHEMA = ToolSchema(
 # bounds the batch that reaches it.
 CANVAS_APPLY_SCHEMA = ToolSchema(
     tool_name="canvas_apply",
-    fields=[FieldSpec("steps", list, required=True, item_type=dict, max_items=60)],
+    fields=[FieldSpec("steps", list, required=True, item_type=dict, max_items=200)],
 )

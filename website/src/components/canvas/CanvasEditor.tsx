@@ -24,7 +24,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { InstantTip, useInstantTip } from '../InstantTip'
 import {
-  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, labelScale, nestedSections, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
+  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, FRAME_HEAD, labelScale, nestedSections, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
   type Canvas, type Connector, type Pt, type Shape, type ShapeKind, type Swatch, type TextAlign,
   type EmphasisStyle, emphasisChord, isPlaceholder,
 } from './canvasModel'
@@ -49,8 +49,9 @@ import { IMAGE_TYPES, lockAspect } from './canvasImages'
 import { useCanvasImages, type UploadImage } from './useCanvasImages'
 import ShapeToolbar from './ShapeToolbar'
 import { textBoxType, useFittedCanvas } from './textFit'
+import PageBody, { PAGE_TYPE } from './PageBody'
 import {
-  SIDES, connectorRoute, movedSegment, pointBox, segmentDrag, sideAnchor, sideNear, type SegmentDrag, type Side,
+  SIDES, connectorRoute, lineLookOf, movedSegment, pointBox, segmentDrag, sideAnchor, sideNear, type SegmentDrag, type Side,
 } from './connectorGeometry'
 import { attach, collapsed, detach, endBox, freePoints, isFree, routeBetween, sameLine, shifted, touches, type End } from './connectorEnds'
 
@@ -153,8 +154,6 @@ function dropOn(shapes: Shape[], p: Pt, zoom: number, not?: string): { shape: Sh
 const releasedOn = (shapes: Shape[], p: Pt, zoom: number, id: string) => shapeAt(shapes, p, { zoom, locked: true })?.id === id
 
 const connColor = (c: Pick<Connector, 'color'>) => (c.color ? SWATCH_STYLE[c.color].stroke : CONN_INK)
-/** Connector width in canvas units, so it scales with zoom like FigJam's. */
-const CONNECTOR_STROKE = 3
 /** Corner radii of a sticky and a rectangle: round enough to read as cut stickers. */
 const STICKY_RADIUS = 4
 /** A sticky's folded corner and its tape, in canvas units. */
@@ -572,6 +571,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   }
 
   /** A connector's route; the end being dragged follows the pointer and snaps to sides. */
+  const lines = lineLookOf(canvas.mode)
   const routeOf = (c: Connector) => {
     if (drag?.kind === 'reattach' && drag.id === c.id) {
       const from = endBox(c, 'from', byId)
@@ -580,10 +580,10 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       const drop = dropOn(canvas.shapes, drag.at, view.zoom, drag.end === 'from' ? c.to : c.from)
       const box = drop?.shape ?? pointBox(snapPt(drag.at, !drag.free))
       return drag.end === 'from'
-        ? connectorRoute(box, to, { ...c, fromSide: drop?.side, route: undefined })
-        : connectorRoute(from, box, { ...c, toSide: drop?.side, route: undefined })
+        ? connectorRoute(box, to, { ...c, fromSide: drop?.side, route: undefined }, lines)
+        : connectorRoute(from, box, { ...c, toSide: drop?.side, route: undefined }, lines)
     }
-    return routeBetween(c, byId)
+    return routeBetween(c, byId, lines)
   }
 
   const updateConn = (id: string, patch: Partial<Connector>) => {
@@ -1369,9 +1369,9 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
             return (
               <g key={c.id} data-conn-id={c.id} data-testid="canvas-connector" data-line={c.line ?? 'elbow'}>
                 <path d={route.d} fill="none" stroke="transparent" strokeWidth={14 / view.zoom} style={{ pointerEvents: readOnly ? 'none' : 'stroke', cursor: 'pointer' }} />
-                {on && <path d={route.d} fill="none" stroke="var(--accent)" strokeOpacity={0.25} strokeWidth={CONNECTOR_STROKE + 6} strokeLinecap="round" strokeLinejoin="round" style={{ pointerEvents: 'none' }} />}
-                <path d={route.d} fill="none" stroke={connColor(c)} strokeWidth={CONNECTOR_STROKE} strokeLinecap="round" strokeLinejoin="round"
-                  strokeDasharray={c.dashed ? `${CONNECTOR_STROKE * 3} ${CONNECTOR_STROKE * 2.5}` : undefined}
+                {on && <path d={route.d} fill="none" stroke="var(--accent)" strokeOpacity={0.25} strokeWidth={lines.stroke + 6} strokeLinecap="round" strokeLinejoin="round" style={{ pointerEvents: 'none' }} />}
+                <path d={route.d} fill="none" stroke={connColor(c)} strokeWidth={lines.stroke} strokeLinecap="round" strokeLinejoin="round"
+                  strokeDasharray={c.dashed ? `${lines.stroke * 3} ${lines.stroke * 2.5}` : undefined}
                   markerEnd={arrows !== 'none' ? 'url(#canvas-arrow)' : undefined} markerStart={arrows === 'both' ? 'url(#canvas-arrow)' : undefined}
                   style={{ pointerEvents: 'none' }} />
                 {c.label && labeling !== c.id && <ConnectorLabel text={c.label} points={route.points} curve={c.line === 'curve'} interactive={!readOnly} />}
@@ -1382,8 +1382,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
             const drop = dropOn(canvas.shapes, drag.at, view.zoom, drag.from)
             const start = drag.from !== undefined ? byId.get(drag.from)! : pointBox(snapPt(drag.start, !drag.free))
             const line = !drop && drag.from === undefined ? 'straight' : undefined
-            const route = connectorRoute(start, drop?.shape ?? pointBox(snapPt(drag.at, !drag.free)), { fromSide: drag.fromSide, toSide: drop?.side, line })
-            return <path d={route.d} fill="none" stroke="var(--accent)" strokeWidth={CONNECTOR_STROKE} strokeDasharray="8 6" strokeLinecap="round" strokeLinejoin="round" markerEnd="url(#canvas-arrow)" />
+            const route = connectorRoute(start, drop?.shape ?? pointBox(snapPt(drag.at, !drag.free)), { fromSide: drag.fromSide, toSide: drop?.side, line }, lines)
+            return <path d={route.d} fill="none" stroke="var(--accent)" strokeWidth={lines.stroke} strokeDasharray="8 6" strokeLinecap="round" strokeLinejoin="round" markerEnd="url(#canvas-arrow)" />
           })()}
         </svg>
       </div>
@@ -1756,6 +1756,13 @@ function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { s
     // The title is a white tag stuck above the section, as the shapes are stickers.
     background: STICKER_EDGE, color: SWATCH_STYLE.white.ink, padding: '0 10px', borderRadius: 8, boxShadow: TAG_SHADOW,
   }
+  // A diagram's frame names itself inside its top-left corner, at the board's scale,
+  // so a zoomed-out board's titles never grow over the frame above.
+  const inside: CSSProperties | null = s.titleInside ? {
+    position: 'absolute', left: FRAME_HEAD.x, top: FRAME_HEAD.title, maxWidth: s.w - FRAME_HEAD.x * 2, fontSize: FRAME_HEAD.titleSize, fontWeight: 700,
+    lineHeight: 1.25, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: SWATCH_STYLE.white.ink,
+  } : null
+  const shown = inside ?? title
   // A section keeps its white rim until it is given an outline of its own.
   const custom = s.fill === 'none' || !!s.border || !!s.borderColor || !!s.borderHex
   return (
@@ -1784,10 +1791,13 @@ function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { s
             if (e.key === 'Escape' || (e.key === 'Enter' && ime.claimEnter(e))) e.currentTarget.blur()
           }}
           onPointerDown={e => e.stopPropagation()}
-          style={{ ...title, width: labelW, border: 'none', outline: 'none', font: 'inherit', fontSize: 14, fontWeight: 600 }}
+          style={{
+            ...shown, width: inside ? s.w - FRAME_HEAD.x * 2 : labelW, border: 'none', outline: 'none', font: 'inherit',
+            fontSize: inside ? FRAME_HEAD.titleSize : 14, fontWeight: inside ? 700 : 600, ...(inside ? { background: 'transparent' } : {}),
+          }}
         />
       ) : (
-        <div style={{ ...title, textOverflow: 'ellipsis' }}>
+        <div style={{ ...shown, textOverflow: 'ellipsis' }}>
           {/* A pattern is the person's example for the board's agents to follow. */}
           {s.pattern && (
             <span data-testid="section-pattern-tag" title={s.pattern.description || s.pattern.name}
@@ -1796,6 +1806,14 @@ function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { s
             </span>
           )}
           {s.text || <span style={{ opacity: 0.45 }}>{t('components.canvas.section_placeholder')}</span>}
+        </div>
+      )}
+      {inside && s.subtitle && !editing && (
+        <div data-testid="section-subtitle" style={{
+          position: 'absolute', left: FRAME_HEAD.x, top: FRAME_HEAD.subtitle, maxWidth: s.w - FRAME_HEAD.x * 2, fontSize: FRAME_HEAD.subtitleSize,
+          lineHeight: 1.3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: SWATCH_STYLE.dark.fill,
+        }}>
+          {s.subtitle}
         </div>
       )}
     </div>
@@ -1808,7 +1826,9 @@ function ShapeView({ shape: s, editing, zoom, nested, onText, onEndEdit, onEmpha
   // A shape's text is centred both ways while it is typed, as in FigJam: the field
   // is as tall as its lines and the box centres it, rather than filling the box
   // from the top.
-  const centred = s.kind === 'rect' || s.kind === 'ellipse' || s.kind === 'diamond'
+  // A page is a rect whose text is a document: written and read from the top left.
+  const page = s.format === 'md'
+  const centred = !page && (s.kind === 'rect' || s.kind === 'ellipse' || s.kind === 'diamond')
   const field = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     const el = field.current
@@ -1841,7 +1861,8 @@ function ShapeView({ shape: s, editing, zoom, nested, onText, onEndEdit, onEmpha
       : s.kind === 'rect' ? paint(RECT_RADIUS)
         : s.kind === 'ellipse' ? paint('50%')
           : {}
-  const align: CSSProperties = s.kind === 'sticky' || s.kind === 'text'
+  if (page) Object.assign(text, { textAlign: 'left', padding: PAGE_TYPE.pad, fontSize: PAGE_TYPE.body, lineHeight: 1.4 })
+  const align: CSSProperties = s.kind === 'sticky' || s.kind === 'text' || page
     ? { alignItems: 'flex-start', justifyContent: 'flex-start' }
     : { alignItems: 'center', justifyContent: 'center' }
   return (
@@ -1896,6 +1917,8 @@ function ShapeView({ shape: s, editing, zoom, nested, onText, onEndEdit, onEmpha
           onPointerDown={e => e.stopPropagation()}
           style={{ ...text, position: 'relative', zIndex: 1, width: '100%', height: centred ? undefined : '100%', maxHeight: '100%', resize: 'none', border: 'none', outline: 'none', background: 'transparent', fontFamily: 'inherit', fontSize: text.fontSize, fontWeight: text.fontWeight, fontStyle: text.fontStyle, textDecoration: text.textDecoration, overflow: 'hidden' }}
         />
+      ) : page ? (
+        <PageBody text={s.text} ink={look.ink} />
       ) : (
         // A text box's text spans the box, so its alignment has room to act; in the
         // flex box it would otherwise shrink to the width of its own words.

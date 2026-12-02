@@ -190,7 +190,7 @@ async def api_surface_agent_status_clear(request: web.Request) -> web.Response:
 def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
     """Apply *steps* to the surface's canvas and save it. Runs off the event loop."""
     from kiro_crew.artifacts import ArtifactConflictError, ArtifactNotFoundError, get_default_store
-    from kiro_crew.surfaces import canvas_ops
+    from kiro_crew.surfaces import canvas_ops, canvas_review
 
     record = surfaces.read(surface_id)
     target = record.target or {}
@@ -233,7 +233,15 @@ def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
             "the canvas changed while these steps were applied; nothing was applied, "
             "read it again and resend",
         ) from exc
-    return {"slug": slug, "version": saved.version, "created": made, "steps": len(steps)}
+    # A diagram board's write carries back what a person would see is wrong with it.
+    review = canvas_review.review(out) if out.get("mode") == "diagram" else []
+    return {
+        "slug": slug,
+        "version": saved.version,
+        "created": made,
+        "steps": len(steps),
+        **({"review": review} if review else {}),
+    }
 
 
 async def api_surface_agent_canvas(request: web.Request) -> web.Response:

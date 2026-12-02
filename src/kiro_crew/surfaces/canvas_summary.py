@@ -311,7 +311,8 @@ def summarize(
 
     def card_line(n: dict[str, Any]) -> str:
         kind = _kind(n)
-        label = "" if kind == "sticky" else f"{kind} "
+        typed = n.get("nodeType")
+        label = f"{typed} " if isinstance(typed, str) else "" if kind == "sticky" else f"{kind} "
         marks = stamps.get(str(n.get("id")))
         stamp = f" stamped {' '.join(marks)}" if marks else ""
         return f"{n.get('id')} {label}\"{_cut(_text(n))}\" ({shown_color(n)}){stamp}"
@@ -392,9 +393,14 @@ def summarize(
     total = len(board.nodes)
     every = _union([_box(n) for n in board.nodes])
     if every is None:
-        return "board is empty\n"
+        return (
+            "board is empty (diagram mode)\n"
+            if doc.get("mode") == "diagram"
+            else "board is empty\n"
+        )
     patterns = canvas_patterns.listing(doc)
-    lines.append(f"board {int(every[2])} x {int(every[3])}, {total} shapes")
+    mode = " (diagram mode)" if doc.get("mode") == "diagram" else ""
+    lines.append(f"board {int(every[2])} x {int(every[3])}, {total} shapes{mode}")
     for i, (b, name, item) in enumerate(tops):
         where = ""
         if i > 0:

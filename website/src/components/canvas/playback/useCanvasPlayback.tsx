@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FLOAT_SHADOW } from '../canvasPaint'
-import { connectorRoute } from '../connectorGeometry'
+import { connectorRoute, lineLookOf } from '../connectorGeometry'
 import type { Canvas, Pt } from '../canvasModel'
 import {
   MAX_STEPS, MS, applyStep, cameraMove, easeInOut, groupSteps, openingView, planSteps, stepBox, sweepMs, sweepWindow,
@@ -247,7 +247,7 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
       const routes = items.map(s => {
         if (s.op !== 'connect') return null
         const a = base.shapes.find(x => x.id === s.connector.from), b = base.shapes.find(x => x.id === s.connector.to)
-        return a && b ? connectorRoute(a, b, s.connector).d : null
+        return a && b ? connectorRoute(a, b, s.connector, lineLookOf(base.mode)).d : null
       })
       const frame = (t: number): Canvas => {
         let c = base

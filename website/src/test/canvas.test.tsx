@@ -1146,6 +1146,16 @@ describe('the canvas', () => {
     expect([copy.from, copy.to]).toEqual([latest().shapes[3].id, latest().shapes[5].id])
   })
 
+  it('a board keeps its diagram mode through a save, and back in whiteboard mode the field goes', () => {
+    const diagram = parseCanvas(serializeCanvas({ ...emptyCanvas(), mode: 'diagram' }))
+    expect(diagram.ok && diagram.canvas.mode).toBe('diagram')
+    if (!diagram.ok) return
+    const { mode: _m, ...plain } = diagram.canvas
+    void _m
+    expect(JSON.parse(serializeCanvas(plain)).mode).toBeUndefined()
+    expect(JSON.parse(serializeCanvas(diagram.canvas)).mode).toBe('diagram')
+  })
+
   it('a section marked as a pattern keeps it through a save, shows a tag, and a pasted copy is plain', () => {
     const sec: Shape = { id: 'p', kind: 'section', x: 0, y: 0, w: 300, h: 200, text: 'Standup', color: 'smoke', pattern: { name: 'standup', description: 'Yesterday, today, blocked' } }
     const back = parseCanvas(serializeCanvas({ ...emptyCanvas(), shapes: [sec] }))

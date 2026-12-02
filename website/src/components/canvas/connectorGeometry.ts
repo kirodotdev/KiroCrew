@@ -69,6 +69,17 @@ const STUB = 24
 /** Corner radius of an elbow, as on FigJam's connectors. */
 const RADIUS = 16
 
+/**
+ * How a board draws its lines: the space between a line's ends and its shapes, the
+ * further space an arrowhead's tip leaves, the elbow's corner radius and the stroke.
+ */
+export interface LineLook { edgeGap: number; arrowGap: number; radius: number; stroke: number }
+/** A whiteboard's lines stand clear of a sticker's white edge. */
+export const WHITEBOARD_LINES: LineLook = { edgeGap: 12, arrowGap: 9, radius: 16, stroke: 3 }
+/** A diagram's lines are thin and run right up to its flat boxes, so short ones still read as lines. */
+export const DIAGRAM_LINES: LineLook = { edgeGap: 2, arrowGap: 2, radius: 6, stroke: 1.5 }
+export const lineLookOf = (mode?: string): LineLook => (mode === 'diagram' ? DIAGRAM_LINES : WHITEBOARD_LINES)
+
 const add = (p: Pt, n: Pt, k: number): Pt => ({ x: p.x + n.x * k, y: p.y + n.y * k })
 const horizontal = (side: Side) => side === 'left' || side === 'right'
 
@@ -176,7 +187,7 @@ const onBend = (s: Pt, p: Pt, e: Pt, t: number): Pt => {
  * already inside a box (shapes that overlap) keeps its rounding: easing it
  * would not take the line out of the shape.
  */
-function roundedPath(pts: Pt[], avoid: Box[]): string {
+function roundedPath(pts: Pt[], avoid: Box[], radius = RADIUS): string {
   let d = `M${pts[0].x},${pts[0].y}`
   for (let i = 1; i < pts.length - 1; i++) {
     const p = pts[i]
@@ -196,7 +207,7 @@ function roundedPath(pts: Pt[], avoid: Box[]): string {
         return outside.some(box => crosses(box, m, m))
       })
     }
-    let r = Math.min(RADIUS, lin / 2, lout / 2)
+    let r = Math.min(radius, lin / 2, lout / 2)
     while (r > 0 && cuts(r)) r = r > 1 ? r / 2 : 0
     const [s, e] = bend(r)
     d += ` L${s.x},${s.y} Q${p.x},${p.y} ${e.x},${e.y}`
@@ -254,10 +265,10 @@ export function movedSegment(d: SegmentDrag, value: number): Pt[] {
 }
 
 /** The route of a connector between two boxes, on its sides, in its line type. */
-export function connectorRoute(from: Box, to: Box, c: Pick<Connector, 'fromSide' | 'toSide' | 'line' | 'route' | 'arrows' | 'aim'>): Route & { sides: [Side, Side] } {
+export function connectorRoute(from: Box, to: Box, c: Pick<Connector, 'fromSide' | 'toSide' | 'line' | 'route' | 'arrows' | 'aim'>, look: LineLook = WHITEBOARD_LINES): Route & { sides: [Side, Side] } {
   const [sa, sb] = connectorSides(from, to, c.fromSide, c.toSide)
-  if (c.aim === 'center') return { ...aimedRoute(from, to, c), sides: [sa, sb] }
-  return { ...routeOn(from, to, sa, sb, c), sides: [sa, sb] }
+  if (c.aim === 'center') return { ...aimedRoute(from, to, c, look), sides: [sa, sb] }
+  return { ...routeOn(from, to, sa, sb, c, look), sides: [sa, sb] }
 }
 
 const centreOf = (s: Box): Pt => ({ x: s.x + s.w / 2, y: s.y + s.h / 2 })
@@ -277,26 +288,13 @@ function outlineToward(s: Box & { kind?: string }, p: Pt): Pt {
 }
 
 /** A straight line along the two centres, from one outline to the other (a mind map's spoke). */
-function aimedRoute(from: Box, to: Box, c: Pick<Connector, 'arrows'>): Route {
+function aimedRoute(from: Box, to: Box, c: Pick<Connector, 'arrows'>, look: LineLook): Route {
   const a = outlineToward(from, centreOf(to))
   const b = outlineToward(to, centreOf(from))
   const arrows = c.arrows ?? 'end'
-  const [s, e] = trimmed([a, b], EDGE_GAP + (arrows === 'both' ? ARROW_GAP : 0), EDGE_GAP + (arrows === 'none' ? 0 : ARROW_GAP))
+  const [s, e] = trimmed([a, b], look.edgeGap + (arrows === 'both' ? look.arrowGap : 0), look.edgeGap + (arrows === 'none' ? 0 : look.arrowGap))
   return { d: `M${s.x},${s.y} L${e.x},${e.y}`, a, b, points: [a, b] }
 }
-
-/**
- * Space left between an arrowhead's tip and the shape it points at, in canvas
- * units. The drawn line stops this short; the route's ends (`a`, `b`) stay on the
- * shapes' sides, where the handles sit.
- */
-const ARROW_GAP = 9
-
-/**
- * Space between a line's ends and the shapes it joins, so a line starts and
- * stops just clear of a sticker's white edge instead of running over it.
- */
-const EDGE_GAP = 12
 
 /** *p* moved *by* toward *toward*, never past the halfway point. */
 function pulled(p: Pt, toward: Pt, by: number): Pt {
@@ -321,14 +319,16 @@ function trimmed(pts: Pt[], startGap: number, endGap: number): Pt[] {
 /** A box with no size: a free end's point, or an end following the pointer. */
 const bare = (b: Box) => b.w === 0 && b.h === 0
 
-function routeOn(from: Box, to: Box, sa: Side, sb: Side, c: Pick<Connector, 'line' | 'route' | 'arrows'>): Route {
+function routeOn(from: Box, to: Box, sa: Side, sb: Side, c: Pick<Connector, 'line' | 'route' | 'arrows'>, look: LineLook): Route {
   const a = sideAnchor(from, sa)
   const b = sideAnchor(to, sb)
   const line = c.line ?? 'elbow'
   const arrows = c.arrows ?? 'end'
-  // A free end has no edge to stand clear of: the line, or its arrow's tip, ends on the point.
-  const endGap = bare(to) ? 0 : EDGE_GAP + (arrows === 'none' ? 0 : ARROW_GAP)
-  const startGap = bare(from) ? 0 : EDGE_GAP + (arrows === 'both' ? ARROW_GAP : 0)
+  // The drawn line stops short of its shapes, further where an arrowhead's tip sits;
+  // the route's ends (`a`, `b`) stay on the sides, where the handles are. A free end
+  // has no edge to stand clear of: the line, or its arrow's tip, ends on the point.
+  const endGap = bare(to) ? 0 : look.edgeGap + (arrows === 'none' ? 0 : look.arrowGap)
+  const startGap = bare(from) ? 0 : look.edgeGap + (arrows === 'both' ? look.arrowGap : 0)
   if (line === 'straight') {
     const [s, e] = trimmed([a, b], startGap, endGap)
     return { d: `M${s.x},${s.y} L${e.x},${e.y}`, a, b, points: [a, b] }
@@ -343,7 +343,7 @@ function routeOn(from: Box, to: Box, sa: Side, sb: Side, c: Pick<Connector, 'lin
     return { d: `M${s.x},${s.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${e.x},${e.y}`, a, b, points: [a, c1, c2, b] }
   }
   const points = c.route?.length ? shapedPoints(a, sa, b, sb, c.route) : elbowPoints(a, sa, b, sb, from, to)
-  return { d: roundedPath(trimmed(points, startGap, endGap), [from, to]), a, b, points }
+  return { d: roundedPath(trimmed(points, startGap, endGap), [from, to], look.radius), a, b, points }
 }
 
 /** A bare point as a box, for a connector end that follows the pointer. */

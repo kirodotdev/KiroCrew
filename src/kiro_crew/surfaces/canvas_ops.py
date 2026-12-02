@@ -44,7 +44,7 @@ import re
 import secrets
 from typing import Any
 
-from kiro_crew.surfaces import canvas_layout, canvas_patterns
+from kiro_crew.surfaces import canvas_diagram, canvas_layout, canvas_patterns
 
 FORMAT_MARK = "kirocanvas"
 
@@ -117,7 +117,7 @@ def _facing(a: Any, b: Any) -> dict[str, str]:
 
 
 #: The most steps one call applies; a bigger change goes in several calls.
-MAX_STEPS = 60
+MAX_STEPS = 200
 
 #: The most shapes one call may add, counting what its containers expand into.
 MAX_NEW_SHAPES = 400
@@ -459,15 +459,37 @@ STEP_FIELDS: dict[str, frozenset[str]] = {
             "role",
             "on",
             "like",
+            "type",
         }
     ),
     "move": frozenset({"op", "id", "x", "y", "w", "h"}),
     "text": frozenset({"op", "id", "text"}),
     "style": frozenset({"op", "id", "color", "kind", "size", "bold"}),
     "delete": frozenset({"op", "id"}),
-    "connect": frozenset({"op", "id", "from", "to", "line", "from_side", "to_side", "aim", "like"}),
+    "connect": frozenset(
+        {"op", "id", "from", "to", "line", "from_side", "to_side", "aim", "like", "dash"}
+    ),
     "unlink": frozenset({"op", "id"}),
     "pattern": frozenset({"op", "name", "place", "text", "id", "x", "y"}),
+    "frame": frozenset(
+        {
+            "op",
+            "id",
+            "label",
+            "subtitle",
+            "rows",
+            "children",
+            "color",
+            "gap",
+            "row_gap",
+            "place",
+            "align",
+        }
+    ),
+    "arrange": frozenset(
+        {"op", "rows", "gap", "row_gap", "above", "beside", "below", "place", "align"}
+    ),
+    "mode": frozenset({"op", "mode"}),
 }
 
 
@@ -539,10 +561,45 @@ def apply(
 
     def do(index: int, step: dict[str, Any]) -> None:
         op = step.get("op")
+        if (
+            op == "add"
+            and out.get("mode") == "diagram"
+            and step.get("role") in canvas_diagram.ROLE_PX
+        ):
+            # A diagram sets its text roles on its own, denser scale.
+            rw, rh, px = canvas_diagram.role_box(str(step["role"]), str(step.get("text") or ""))
+            step = {
+                "w": rw,
+                "h": rh,
+                "bold": canvas_diagram.ROLE_PX[str(step["role"])][1],
+                **({} if "size" in step else {"_px": px}),
+                **step,
+            }
         if op == "add":
             step = _role(index, step)
         if op == "add" and "like" in step:
             step = liked(index, step)
+        if op == "add" and "type" in step:
+            # A diagram node: its type gives its kind, tint and size; the step's own
+            # colour wins, and its size only when it asks for more room.
+            try:
+                if step["type"] == "page":
+                    typed = canvas_diagram.page(_text(index, step) or "", step.get("w"))
+                    step = {k: v for k, v in step.items() if k != "w"}
+                else:
+                    typed = canvas_diagram.node(str(step["type"]), _text(index, step) or "")
+            except canvas_diagram.DiagramError as exc:
+                raise CanvasOpError(index, str(exc)) from exc
+            if "size" in step:
+                typed.pop("_px", None)
+            step = {
+                **typed,
+                **{k: v for k, v in step.items() if k != "type"},
+                "_node_type": step["type"],
+            }
+        if op == "add" and not ({"x", "y", "place", "on"} & set(step)):
+            # A shape with no position goes clear of the board until an arrange places it.
+            step = {**step, "place": "free"}
         if op == "add" and "on" in step:
             # On a card's lower right corner, as a stamp sits on a sticky.
             tx, ty, tw, th = _box(node(index, {"id": step["on"]}))
@@ -599,6 +656,10 @@ def apply(
                     if section
                     else {k: v for k, v in _text_look(index, step).items() if v is not False}
                 ),
+                **({"fontSize": step["_px"]} if "_px" in step and not section else {}),
+                **({"nodeType": step["_node_type"]} if "_node_type" in step else {}),
+                **({"format": "md"} if step.get("_page") else {}),
+                **(step.get("_heading") or {}),
                 **({"layout": step["_layout"]} if "_layout" in step else {}),
             }
             if section:
@@ -704,6 +765,7 @@ def apply(
                     **({"aim": "center"} if aim else {}),
                     "toEnd": "arrow",
                     **({"line": line} if line else {}),
+                    **({"dashed": True} if step.get("dash") is True else {}),
                     **({"layout": step["_layout"]} if "_layout" in step else {}),
                 }
             )
@@ -725,11 +787,23 @@ def apply(
             edges.remove(found)
         elif op == "pattern":
             place_pattern(index, step)
+        elif op == "frame":
+            frame(index, step)
+        elif op == "arrange":
+            arrange(index, step)
+        elif op == "mode":
+            mode = step.get("mode")
+            if mode not in canvas_diagram.MODES:
+                raise CanvasOpError(index, f"mode must be one of {', '.join(canvas_diagram.MODES)}")
+            if mode == "diagram":
+                out["mode"] = "diagram"
+            else:
+                out.pop("mode", None)
         else:
             raise CanvasOpError(
                 index,
                 "op must be one of container, pattern, add, move, text, style, delete, "
-                "connect, unlink",
+                "connect, unlink, frame, arrange, mode",
             )
 
     def liked(index: int, step: dict[str, Any]) -> dict[str, Any]:
@@ -752,6 +826,186 @@ def apply(
             "_look": look,
         }
         return out
+
+    def shift(index: int, ids: list[str], dx: float, dy: float) -> None:
+        """Move the shapes *ids* by (dx, dy), each one writable where it is and lands."""
+        for sid in ids:
+            n = node(index, {"id": sid})
+            guard(index, n)
+            n["x"] = _round(_num(n.get("x")) + dx)
+            n["y"] = _round(_num(n.get("y")) + dy)
+            guard(index, n)
+
+    def clear_spot(
+        index: int, step: dict[str, Any], w: float, h: float, moving: set[str], here: Any
+    ) -> tuple[float, float]:
+        """Where a block of *w* x *h* goes: at ``place``, else where it is (*here*) when
+        that spot is clear of everything not *moving*, else clear of the board."""
+        others = [_box(n) for n in nodes if _drawable(n) and n.get("id") not in moving]
+        try:
+            if "place" in step:
+                side, anchor = canvas_layout.parse_place(step.get("place"))
+                box = _anchor_box(nodes, anchor, registry()) if anchor else None
+                if anchor and box is None:
+                    raise canvas_layout.LayoutError(
+                        f"place names {anchor!r}, which is not on the canvas"
+                    )
+                return canvas_layout.find_place(others, w, h, side, box)
+            if here is not None:
+                spot = (canvas_layout.snap(here[0]), canvas_layout.snap(here[1]), w, h)
+                if not any(canvas_layout._overlap(spot, o, canvas_diagram.GAP / 2) for o in others):
+                    return spot[0], spot[1]
+            return canvas_layout.find_place(others, w, h, "free", None)
+        except canvas_layout.LayoutError as exc:
+            raise CanvasOpError(index, str(exc)) from exc
+
+    def stretch_columns(index: int, rows: list[Any], held: dict[str, list[str]]) -> None:
+        """Widen the frames and pages in each column of a section to the column's widest.
+
+        A section of figures reads as one column of a document when every figure and
+        page in it shares both edges; a figure keeps its contents centred as it widens,
+        and a page grows down less as it grows across.
+        """
+        columns: dict[int, list[dict[str, Any]]] = {}
+        for r in rows:
+            if not isinstance(r, list):
+                continue
+            for c, i in enumerate(r):
+                if not isinstance(i, str):
+                    continue
+                n = node(index, {"id": i})
+                if i in held or n.get("format") == "md":
+                    columns.setdefault(c, []).append(n)
+        for col in columns.values():
+            widest = max(_num(n.get("width")) for n in col)
+            for n in col:
+                extra = widest - _num(n.get("width"))
+                if extra < 1:
+                    continue
+                guard(index, n)
+                n["width"] = _round(widest)
+                nid = str(n.get("id"))
+                if nid in held:
+                    shift(index, held[nid], extra / 2, 0)
+                else:
+                    _, ph = canvas_diagram.page_size(str(n.get("text") or ""), widest)
+                    n["height"] = _round(ph)
+
+    def frame(index: int, step: dict[str, Any]) -> None:
+        """A section round its children, laid out in their grid, placed clear of the board."""
+        label = step.get("label", "")
+        if not isinstance(label, str) or len(label) > 200:
+            raise CanvasOpError(index, "a frame's label is a string of at most 200 characters")
+        rows = step.get("rows") or [step.get("children") or []]
+        ids = [i for r in rows if isinstance(r, list) for i in r if isinstance(i, str)]
+        if not ids:
+            raise CanvasOpError(index, "a frame needs rows or children holding shape ids")
+        subtitle = step.get("subtitle")
+        if subtitle is not None and (not isinstance(subtitle, str) or len(subtitle) > 200):
+            raise CanvasOpError(index, "a frame's subtitle is a string of at most 200 characters")
+        # A frame inside this one moves with everything it holds.
+        held: dict[str, list[str]] = {}
+        for i in ids:
+            child = node(index, {"id": i})
+            if _is_section(child):
+                held[i] = [
+                    str(m.get("id"))
+                    for m in nodes
+                    if _drawable(m) and m is not child and _centre_in(_box(m), child)
+                ]
+        # Boxes in one frame share a width, so its columns read as one block.
+        boxy = [
+            n
+            for n in (node(index, {"id": i}) for i in ids)
+            if n.get("shape") == "rect" and n.get("format") != "md"
+        ]
+        if len(boxy) > 1:
+            widest = max(_num(n.get("width")) for n in boxy)
+            for n in boxy:
+                guard(index, n)
+                n["width"] = _round(widest)
+        if held:
+            stretch_columns(index, rows, held)
+        boxes = {i: _box(node(index, {"id": i})) for i in ids}
+        try:
+            docs = set(held) | {i for i in ids if node(index, {"id": i}).get("format") == "md"}
+            rel, w, h = canvas_diagram.plan_frame(boxes, step, set(held), docs if held else None)
+        except canvas_diagram.DiagramError as exc:
+            raise CanvasOpError(index, str(exc)) from exc
+        here = min(b[0] for b in boxes.values()), min(b[1] for b in boxes.values())
+        moving = set(ids) | {m for ms in held.values() for m in ms}
+        fx, fy = clear_spot(index, step, w, h, moving, here)
+        for i, (ox, oy) in rel.items():
+            b = boxes[i]
+            shift(index, [i, *held.get(i, [])], fx + ox - b[0], fy + oy - b[1])
+        do(
+            index,
+            {
+                "op": "add",
+                "kind": "section",
+                "x": fx,
+                "y": fy,
+                "w": w,
+                "h": h,
+                "text": label,
+                # A section of figures is grey, so the white figures in it stand out.
+                "color": step.get("color", "smoke" if held else "white"),
+                **({"id": step["id"]} if "id" in step else {}),
+                "_heading": {"titleInside": True, **({"subtitle": subtitle} if subtitle else {})},
+            },
+        )
+        if held:
+            # Back to front: a frame goes under the frames it holds, not over them.
+            new = nodes.pop(next(k for k, m in enumerate(nodes) if m.get("id") == made[-1]))
+            first = min(k for k, m in enumerate(nodes) if m.get("id") in held)
+            nodes.insert(first, new)
+
+    def arrange(index: int, step: dict[str, Any]) -> None:
+        """Lay the named shapes and frames out in their grid, a frame with all it holds."""
+        named = [
+            i
+            for i in [
+                *(c for r in (step.get("rows") or []) if isinstance(r, list) for c in r),
+                *(
+                    i
+                    for a in (step.get("above") or [])
+                    for i in (a if isinstance(a, list) else [a])
+                ),
+                *(step.get("beside") or []),
+                *(step.get("below") or []),
+            ]
+            if isinstance(i, str)
+        ]
+        items = {i: node(index, {"id": i}) for i in named}
+        members: dict[str, list[str]] = {}
+        for i, n in items.items():
+            if _is_section(n):
+                members[i] = [
+                    str(m.get("id"))
+                    for m in nodes
+                    if _drawable(m) and m is not n and _centre_in(_box(m), n)
+                ]
+        for f, inside in members.items():
+            both = sorted(set(inside) & set(items))
+            if both:
+                raise CanvasOpError(
+                    index,
+                    f"{both[0]!r} is inside frame {f!r}: give the frame a cell or its "
+                    "contents, not both",
+                )
+        boxes = {i: _box(n) for i, n in items.items()}
+        try:
+            # Only a section whose title is drawn above it needs room for that tab.
+            tabbed = {f for f in members if not items[f].get("titleInside")}
+            rel, w, h = canvas_diagram.plan_arrange(boxes, tabbed, step, set(members))
+        except canvas_diagram.DiagramError as exc:
+            raise CanvasOpError(index, str(exc)) from exc
+        moving = set(items) | {m for ms in members.values() for m in ms}
+        now = canvas_diagram._union(list(boxes.values()))
+        ox, oy = clear_spot(index, step, w, h, moving, now)
+        for i, (rx, ry) in rel.items():
+            b = boxes[i]
+            shift(index, [i, *members.get(i, [])], ox + rx - b[0], oy + ry - b[1])
 
     def place_pattern(index: int, step: dict[str, Any]) -> None:
         """A copy of a pattern's shapes and lines, placed clear of the board, with new text."""
@@ -970,5 +1224,26 @@ def apply(
             do(index, step)
         if len(nodes) - len(doc["nodes"]) > MAX_NEW_SHAPES:
             raise CanvasOpError(index, f"one call may add at most {MAX_NEW_SHAPES} shapes")
+    if out.get("mode") == "diagram":
+        _face_new_lines(nodes, edges, set(made))
     _prune_layouts(out)
     return out, made
+
+
+def _face_new_lines(
+    nodes: list[dict[str, Any]], edges: list[dict[str, Any]], made: set[str]
+) -> None:
+    """Give the lines this call drew without sides the sides their shapes face.
+
+    A diagram's shapes are placed by ``arrange`` at the end of the call, after its
+    lines were drawn, so a line's sides are chosen from where its shapes ended up.
+    """
+    boxes = {n.get("id"): _box(n) for n in nodes if _drawable(n)}
+    for e in edges:
+        if not isinstance(e, dict) or e.get("id") not in made or e.get("aim"):
+            continue
+        if "fromSide" in e or "toSide" in e:
+            continue
+        facing = _facing(boxes.get(e.get("fromNode")), boxes.get(e.get("toNode")))
+        if facing:
+            e["fromSide"], e["toSide"] = facing["from_side"], facing["to_side"]
