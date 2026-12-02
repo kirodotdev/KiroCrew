@@ -45,6 +45,7 @@ export const CARD_KINDS = [
   'workflow.save',
   'workflow.update',
   'hook.create',
+  'theme.install',
 ] as const
 export type CardKind = typeof CARD_KINDS[number]
 

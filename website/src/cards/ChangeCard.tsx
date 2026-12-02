@@ -32,6 +32,7 @@ import { MEMBER_GOALS_QUERY_PREFIX, MEMBERS_ROSTER_QUERY_KEY } from '../api/memb
 import { useMeasuredHeight } from '../hooks/useMeasuredHeight'
 import { useAppDispatch } from '../store'
 import { stageToMainComposer } from '../store/chatSlice'
+import { useOptionalTheme, type ColorTheme } from '../hooks/useTheme'
 
 // The card can mount inside a dialog's zoom-in; a layout height ignores that scale.
 const layoutHeight = (node: HTMLElement) => node.offsetHeight
@@ -222,6 +223,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     return list.find(c => c.id === card.id) ?? null
   }, [card.slot_key, card.id, store])
 
+  const themeApi = useOptionalTheme()
   const run = useCallback(async (op: 'apply' | 'undo') => {
     if (running) return
     // The clock is re-read at the press itself: a reminder whose time has just
@@ -250,7 +252,26 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
         },
       })
       if (!outcome.ok) report(problemFrom(outcome.error))
-      else if (outcome.card) store(outcome.card)
+      else {
+        if (outcome.card) store(outcome.card)
+        // `theme.install` leaves the selected theme alone unless the person
+        // ticked "select it after install". The gateway cannot change a
+        // browser's theme, so the press does it here, after the install route
+        // returned the slug.
+        if (
+          op === 'apply' &&
+          card.kind === 'theme.install' &&
+          card.params.select === true &&
+          themeApi
+        ) {
+          const slug = (outcome.response as { slug?: unknown } | undefined)?.slug
+          if (typeof slug === 'string' && slug) {
+            void themeApi.loadCustomThemes().then(ok => {
+              if (ok) themeApi.setColorTheme(`custom-${slug}` as ColorTheme)
+            })
+          }
+        }
+      }
     } catch (error) {
       // A step's own refusal comes back as a PlanOutcome; anything else the plan
       // throws (a failed re-read of the card between polls) lands here, so the
@@ -272,7 +293,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
       // A hook card creates or deletes a hook an open Hooks tab is listing.
       if (card.kind === 'hook.create') void queryClient.invalidateQueries({ queryKey: HOOKS_QUERY_KEY })
     }
-  }, [running, runAt, stranded, card, inputs, reload, store, refresh, queryClient, report])
+  }, [running, runAt, stranded, card, inputs, reload, store, refresh, queryClient, report, themeApi])
 
   const cancel = useCallback(() => {
     acted.current = true
