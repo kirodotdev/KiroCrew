@@ -149,7 +149,8 @@ def hoist_servers_for_session(
     * every user server of an agent whose block declares one that sets
       ``waitForReady`` -- KAS queues the block behind this array when the session
       starts in the start agent, so each moved server would connect ahead of the
-      one every prompt waits for;
+      one every prompt waits for. The block is sent with its waited servers
+      first, so they also lead it when the session starts in the agent itself;
     * an inactive agent's block -- it must not widen the active session's tool
       surface or carry another identity's key. The session-level array reaches
       every agent of the batch, so each other agent's ``excludedTools`` gets
@@ -269,8 +270,17 @@ def hoist_servers_for_session(
             out_agents.append(descriptor)
             continue
         remaining: dict[str, Any] = {}
-        relaunched = False
-        for name, entry in declared.items():
+        # KAS queues a block in the order it is sent, and the session may start in
+        # this agent, so the servers every prompt waits for go first. A block sent
+        # in another order is sent as a copy.
+        first = [
+            name
+            for name, entry in declared.items()
+            if isinstance(entry, dict) and entry.get("waitForReady") is True
+        ]
+        relaunched = list(declared)[: len(first)] != first
+        for name in [*first, *(n for n in declared if n not in first)]:
+            entry = declared[name]
             keep = True
             managed = name in MANAGED_MCP_SERVER_NAMES or name in apps
             if name in apps:
