@@ -137,6 +137,8 @@ async function open(whole = false) {
   // integer. Microtasks, nextTick and setImmediate stay real: the mocked reads resolve
   // as promises and React's act yields through setImmediate, so neither runs a timer.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] })
+  // The date starts at a fixed day, so no test reads the day it runs on.
+  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
   // The tab's last swap and last move start at 0: begin a second later, so no throttle reads them as just now.
   vi.advanceTimersByTime(1000)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
