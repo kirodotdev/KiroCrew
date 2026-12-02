@@ -455,7 +455,14 @@ def crew_sign_in_moves_to_bundle(
     """
     environ = os.environ if environ is None else environ
     try:
-        if not _build_default_open("", environ) or _crew_signed_in():
+        from kiro_crew.auth.bridge import api_key_sign_in_applies
+
+        # An API key already signs the engine in: no Kiro Crew sign-in to ask for (#45478).
+        if (
+            api_key_sign_in_applies(environ, warn=False)
+            or not _build_default_open("", environ)
+            or _crew_signed_in()
+        ):
             return False
         return not resolve_kas_route(environ=environ, home=home).bundle
     except Exception:  # noqa: BLE001 - unknown answers False, never a prompt
