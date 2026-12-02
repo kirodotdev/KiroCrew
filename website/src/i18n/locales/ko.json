@@ -18208,6 +18208,9 @@
         "new_chat_crew_mode": "새 채팅을 Conductor mode로 시작",
         "new_chat_crew_mode_description": "Conductor mode에서는 각 작업이 별도의 채팅에서 실행되고 새 채팅의 보드에 결과를 알려 줍니다. 첫 메시지를 보내기 전에는 어떤 새 채팅에서도 끌 수 있습니다.",
         "new_chat_crew_mode_hint": "시크릿 채팅, 임시 채팅, 다른 에이전트의 채팅에는 적용되지 않습니다.",
+        "new_chat_previous_project": "새 채팅에 이전 채팅의 작업 디렉터리 사용",
+        "new_chat_previous_project_description": "새 채팅은 마지막으로 열어 둔 채팅의 작업 디렉터리에서 열립니다.",
+        "new_chat_previous_project_hint": "선택한 폴더가 프로젝트에 연결되어 있으면 그 프로젝트를 유지하고, 다른 프로젝트에 연결된 기본 사이드바 폴더에는 새 채팅이 들어가지 않습니다. 새 세션 폴더가 켜져 있으면 새 폴더 대신 그 디렉터리를 사용합니다. Bot과의 채팅이나 에이전트, 앱, 일정, 메시징 채널이 시작한 채팅은 아무것도 넘겨주지 않습니다.",
         "rail_label": "채팅 설정",
         "side_panel": "사이드 패널",
         "side_panel_always_open": "사이드 패널 항상 열기",
@@ -22445,7 +22448,8 @@
       "session_gone_open_failed_named": "‘{{name}}’은(는) 삭제되어 열 수 없습니다.",
       "truncated_chars": "…({{count}}자 생략됨 — 세션을 다시 열면 전체 출력을 볼 수 있습니다)",
       "truncated": "…(생략됨)",
-      "session_folder_unavailable": "이 채팅은 전용 폴더를 받지 못해 기본 프로젝트 폴더에서 열렸습니다. 설정에서 새 세션 폴더를 확인하세요."
+      "session_folder_unavailable": "이 채팅은 전용 폴더를 받지 못해 기본 프로젝트 폴더에서 열렸습니다. 설정에서 새 세션 폴더를 확인하세요.",
+      "previous_project_unavailable": "이 채팅은 이전 채팅의 작업 디렉터리를 사용할 수 없어(이동되었거나 삭제되었을 수 있음) 새 채팅이 시작되는 위치에서 열렸습니다."
     }
   },
   "utils": {

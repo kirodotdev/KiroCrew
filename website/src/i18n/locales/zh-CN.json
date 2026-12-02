@@ -18208,6 +18208,9 @@
         "new_chat_crew_mode": "新聊天默认开启 Conductor mode",
         "new_chat_crew_mode_description": "Conductor mode 让每个任务在单独的聊天中运行，并在新聊天的看板上汇报结果。发送第一条消息前，你可以在任何新聊天里把它关掉。",
         "new_chat_crew_mode_hint": "不适用于隐身聊天、临时聊天，或使用其他代理的聊天。",
+        "new_chat_previous_project": "新聊天使用上一个聊天的工作目录",
+        "new_chat_previous_project_description": "新聊天会在你上次打开的聊天的工作目录中打开。",
+        "new_chat_previous_project_hint": "你选择的文件夹若已关联项目，则保留该项目；若默认侧边栏文件夹关联的是其他项目，新聊天不会归入该文件夹。开启“新会话文件夹”时，新聊天会沿用该目录，而不是创建新文件夹。与 Bot 的聊天，或由代理、应用、计划任务或消息渠道发起的聊天，不会提供目录。",
         "rail_label": "聊天设置",
         "side_panel": "侧边面板",
         "side_panel_always_open": "保持侧边栏打开",
@@ -22445,7 +22448,8 @@
       "session_gone_open_failed_named": "“{{name}}”已被删除，无法打开。",
       "truncated_chars": "…（已截断 {{count}} 个字符 —— 重新打开会话可查看完整输出）",
       "truncated": "…（已截断）",
-      "session_folder_unavailable": "此聊天无法获得专属文件夹，因此已在默认项目文件夹中打开。请检查设置中的“新会话文件夹”。"
+      "session_folder_unavailable": "此聊天无法获得专属文件夹，因此已在默认项目文件夹中打开。请检查设置中的“新会话文件夹”。",
+      "previous_project_unavailable": "此聊天无法使用上一个聊天的工作目录（它可能已被移动或删除），因此已在新聊天默认开始的位置打开。"
     }
   },
   "utils": {

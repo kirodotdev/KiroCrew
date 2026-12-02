@@ -19260,6 +19260,9 @@
         "new_chat_crew_mode": "Iniciar novos chats no Conductor mode",
         "new_chat_crew_mode_description": "No Conductor mode, cada tarefa roda em um chat próprio e informa no Quadro do chat novo. Você pode desativá-lo em qualquer chat novo antes da primeira mensagem.",
         "new_chat_crew_mode_hint": "Não vale para chats Anônimo ou Temporário, nem para chats em outro agente.",
+        "new_chat_previous_project": "Usar o diretório de trabalho do chat anterior nos novos chats",
+        "new_chat_previous_project_description": "Um novo chat abre no diretório de trabalho do último chat que você tinha aberto.",
+        "new_chat_previous_project_hint": "Uma pasta que você escolher e que esteja vinculada a um projeto mantém o projeto dela, e uma pasta padrão da barra lateral vinculada a outro projeto deixa o novo chat de fora. Com Novas pastas de sessão ativado, o novo chat reutiliza esse diretório em vez de uma pasta nova. Um chat com um Bot, ou iniciado por um agente, um app, um agendamento ou um canal de mensagens, não passa nada.",
         "rail_label": "Configurações do chat",
         "side_panel": "Painel lateral",
         "side_panel_always_open": "Manter o painel lateral aberto",
@@ -23603,7 +23606,8 @@
       "session_gone_open_failed_named": "“{{name}}” foi excluída e não pode ser aberta.",
       "truncated_chars": "…({{count}} caracteres truncados — reabra a sessão para ver a saída completa)",
       "truncated": "…(truncado)",
-      "session_folder_unavailable": "Este chat não conseguiu obter sua própria pasta, então foi aberto na sua pasta de projeto padrão. Verifique Novas pastas de sessão nas configurações."
+      "session_folder_unavailable": "Este chat não conseguiu obter sua própria pasta, então foi aberto na sua pasta de projeto padrão. Verifique Novas pastas de sessão nas configurações.",
+      "previous_project_unavailable": "Este chat não conseguiu usar o diretório de trabalho do chat anterior, que pode ter sido movido ou excluído, então foi aberto onde os novos chats começam."
     }
   },
   "utils": {

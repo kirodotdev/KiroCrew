@@ -18734,6 +18734,9 @@
         "new_chat_crew_mode": "Neue Chats im Conductor mode starten",
         "new_chat_crew_mode_description": "Im Conductor mode läuft jede Aufgabe in einem eigenen Chat und meldet sich auf dem Board des neuen Chats zurück. Vor der ersten Nachricht kannst du ihn in jedem neuen Chat ausschalten.",
         "new_chat_crew_mode_hint": "Gilt nicht für Inkognito- oder temporäre Chats und nicht für Chats mit einem anderen Agenten.",
+        "new_chat_previous_project": "Arbeitsverzeichnis des vorherigen Chats für neue Chats verwenden",
+        "new_chat_previous_project_description": "Ein neuer Chat öffnet sich im Arbeitsverzeichnis des Chats, den du zuletzt offen hattest.",
+        "new_chat_previous_project_hint": "Ein ausgewählter Ordner, der mit einem Projekt verknüpft ist, behält sein Projekt, und ein Standard-Seitenleistenordner, der mit einem anderen Projekt verknüpft ist, nimmt den neuen Chat nicht auf. Mit „Neue Sitzungsordner“ nutzt der neue Chat dieses Verzeichnis statt eines frischen Ordners. Ein Chat mit einem Bot oder einer, den ein Agent, eine App, ein Zeitplan oder ein Messaging-Kanal gestartet hat, gibt nichts weiter.",
         "rail_label": "Chat-Einstellungen",
         "side_panel": "Seitenleiste",
         "side_panel_always_open": "Seitenpanel offen halten",
@@ -23024,7 +23027,8 @@
       "session_gone_open_failed_named": "„{{name}}“ wurde gelöscht und kann nicht geöffnet werden.",
       "truncated_chars": "…({{count}} Zeichen gekürzt — öffne die Sitzung erneut, um die vollständige Ausgabe zu sehen)",
       "truncated": "…(gekürzt)",
-      "session_folder_unavailable": "Dieser Chat konnte keinen eigenen Ordner erhalten und wurde daher in deinem Standard-Projektordner geöffnet. Prüfe „Neue Sitzungsordner“ in den Einstellungen."
+      "session_folder_unavailable": "Dieser Chat konnte keinen eigenen Ordner erhalten und wurde daher in deinem Standard-Projektordner geöffnet. Prüfe „Neue Sitzungsordner“ in den Einstellungen.",
+      "previous_project_unavailable": "Dieser Chat konnte das Arbeitsverzeichnis des vorherigen Chats nicht verwenden, das vielleicht verschoben oder gelöscht wurde, und hat sich daher dort geöffnet, wo neue Chats starten."
     }
   },
   "utils": {
