@@ -326,7 +326,7 @@ _SHIPPED_PINS = [
         "minAppSdkLevel": 22,
         "legacyNav": {"route": "/design-tweak", "icon": "Paintbrush"},
         # ``adoption_pin.py freeze design-tweak``: the copy at the parent of the
-        # commit that deleted it.
+        # commit that deleted it, its ``agentTools`` grant entry included.
         "deletedCopy": {
             "permissions": {
                 "api": [
@@ -344,6 +344,7 @@ _SHIPPED_PINS = [
                     "=/api/chat",
                     "/api/chat/slots",
                 ],
+                "agentTools": ["design_tweak_update_thread@5a64bf635d64"],
             },
             "agentTools": {
                 "route": "agent-tools",
@@ -750,10 +751,13 @@ def test_a_shipped_row_carries_a_deleted_copy_exactly_when_its_wheel_copy_is_gon
     frozen copy beside it would be a second, unread record. Once it is gone, a row
     without one vouches for nothing and every never-adopted host is held back. What
     the frozen copy must equal is ``adoption_pin.py verify``'s, which reads the git
-    history this suite does not have.
+    history this suite does not have. The part of it the row's own ``permissions``
+    and ``agentTools`` decide is checked here: their families as ``grant_source``
+    reads them now, so a family registered after a row was frozen fails this suite
+    until the row is frozen again.
     """
     from kiro_crew.apps.execution import _shipped_builtin_apps
-    from kiro_crew.apps.point_grants import point_grant_families
+    from kiro_crew.apps.point_grants import grant_source, point_grant_families
 
     shipped = {name for _root, name in _shipped_builtin_apps()}
     families = {"api", "events", *point_grant_families()}
@@ -767,6 +771,12 @@ def test_a_shipped_row_carries_a_deleted_copy_exactly_when_its_wheel_copy_is_gon
             set(frozen["grants"]) <= families and all(frozen["grants"].values())
         ):
             wrong[row["name"]] = "names an unknown or empty grant family"
+        elif frozen is not None:
+            parts = {key: frozen[key] for key in ("permissions", "agentTools") if key in frozen}
+            derived = {f: e for f, e in (grant_source(parts) or {}).items() if e}
+            stale = sorted(f for f, e in derived.items() if frozen["grants"].get(f) != e)
+            if stale:
+                wrong[row["name"]] = f"froze {stale} before its grant readers changed"
     assert wrong == {}
 
 
