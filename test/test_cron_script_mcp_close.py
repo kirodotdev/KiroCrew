@@ -3,7 +3,7 @@
 Windows is driven by mocks only: ``platform_compat`` is swapped through the facade,
 so no real ``taskkill`` runs and no real ``.cmd`` server is started. The POSIX stop
 is ``platform_compat.terminate_popen_tree_pinned`` (its own order, grace and
-fallback are pinned in ``test_platform_compat_terminate_popen_tree.py``); on Linux
+fallback are pinned in ``test_platform_compat_terminate_popen_tree.py``); on POSIX
 a real ``/bin/sh`` launcher that starts the server as its child proves the server
 does not outlive ``close()``.
 """
@@ -88,7 +88,7 @@ time.sleep(30)
 """
 
 
-@pytest.mark.skipif(not platform_compat.IS_LINUX, reason="a real launcher tree, read from /proc")
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="a real /bin/sh launcher tree")
 def test_a_server_behind_a_launcher_script_does_not_outlive_close(tmp_path, monkeypatch):
     """The launcher runs the server as its child, without ``exec``, so SIGTERM to the
     launcher alone would leave the server running under init."""

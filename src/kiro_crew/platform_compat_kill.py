@@ -576,9 +576,9 @@ def _signal_pinned_pid(pid: int, start_id: str, sig: int) -> None:
     """Send *sig* to *pid* only while it is still the process *start_id* names.
 
     shortcut: the start id is read, then the pid is signalled, the probe-to-signal
-    window :func:`kill_pid_pinned` carries on POSIX too; a signal sent through a
-    held pidfd (as :func:`terminate_pids_pinned` does on Linux) closes it once
-    macOS has an equivalent, so one path serves both.
+    window :func:`kill_pid_pinned` carries on POSIX too. It is the route for macOS,
+    which has no pidfd, and for a Linux host where :func:`terminate_pids_pinned`
+    could deliver nothing; a macOS equivalent of the held pidfd would retire it.
     """
     if get_process_start_id(pid) != start_id:
         return
@@ -596,21 +596,35 @@ def terminate_popen_tree_pinned(proc: subprocess.Popen[Any], *, grace_secs: floa
     start id still matches, never a group. The child gets ``terminate()`` and the
     descendants SIGTERM; *grace_secs* bounds the wait for all of them together, then
     an unexited child gets ``kill()`` and a descendant whose start id still matches
-    gets SIGKILL. A descendant read that fails or raises stops the direct child
-    alone, as a plain ``terminate()``/``kill()`` would. Raises what ``Popen.wait``
-    raises. POSIX only; a Windows caller uses :func:`kill_popen_tree`.
+    gets SIGKILL. On Linux the descendants go through :func:`terminate_pids_pinned`,
+    which holds a pidfd across each identity check and signal, so a pid recycled in
+    between is never hit; a descendant that still matches its start id after that
+    route (it could not be pinned: no pidfd), and every one on macOS, is signalled
+    by pid right after its start id is re-read. A child already reaped is not inspected because
+    its pid may now name an unrelated process. A descendant read that fails or
+    raises stops the direct child alone, as a plain ``terminate()``/``kill()``
+    would. Raises what ``Popen.wait`` raises. POSIX only; a Windows caller uses
+    :func:`kill_popen_tree`.
     """
     poll_secs = 0.05  # how often the grace re-reads the descendants' start ids
     try:
-        descendants = pinned_descendants(proc.pid)
+        descendants = None if proc.returncode is not None else pinned_descendants(proc.pid)
     except Exception:  # noqa: BLE001 - introspection must never break a kill path
         descendants = None
     deadline = time.monotonic() + grace_secs
+    wait_secs = grace_secs
     proc.terminate()
+    if descendants and IS_LINUX:
+        # Leaf first, as that helper takes them; it waits only while one survives,
+        # and what it waited is taken off the child's own grace.
+        terminate_pids_pinned(list(reversed(descendants)), grace_secs=grace_secs)
+        wait_secs = max(0.0, deadline - time.monotonic())
+        # Whatever it could not pin (no pidfd, or one it could not open) still matches.
+        descendants = [(p, s) for p, s in descendants if get_process_start_id(p) == s]
     for pid, start_id in descendants or ():
         _signal_pinned_pid(pid, start_id, SIGTERM)
     try:
-        proc.wait(timeout=grace_secs)
+        proc.wait(timeout=wait_secs)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
