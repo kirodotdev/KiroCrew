@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
 from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_CWD_BOUND_SESSIONS,
     ACP_BACKENDS_MODEL_AT_LAUNCH,
 )
@@ -86,7 +87,13 @@ from kiro_crew.session_allocation_parts.errors import (
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
 from kiro_crew.session_allocation_parts.pool_claim import _revalidated_pin
+from kiro_crew.session_allocation_parts.scratch_cwd import (  # noqa: F401 (re-exported)
+    HIDDEN_SCRATCH_CWD_NOTICE,
+    _note_skipped_hidden_cwd,
+    _stored_cwd_is_hidden_scratch,
+)
 from kiro_crew.session_lifecycle import adopt_parked_queue, allocation_identity
+from kiro_crew.session_map_selection import require_app_conversation
 from kiro_crew.start_priority import (
     START_QUEUE_COLD_START,
     START_QUEUE_LOG_MIN_MS,
@@ -105,7 +112,7 @@ _scratch_record_tickets = itertools.count()
 async def _end_started_provider(owner: Any, provider: Any) -> None:
     """End a provider whose start returned but which will not be registered.
 
-    An unshared provider is hard-killed, as before. A provider on a SHARED chat
+    An unshared provider is hard-killed. A provider on a SHARED chat
     runtime (``chat_runtime_sharing`` preview) is ended through its own shutdown:
     co-tenants may be mid-turn on that process, so it evicts this session and
     kills only when it held the last lease. A Bot chat whose start already
@@ -188,82 +195,6 @@ def _resume_would_move_the_session(provider: Any, stored_cwd: str) -> bool:
     if not stored_cwd or not isinstance(cwd, str) or not cwd:
         return True
     return os.path.normpath(stored_cwd) != os.path.normpath(cwd)
-
-
-def _stored_cwd_is_hidden_scratch(
-    stored_cwd: str, shared_scratch: object, session_key: str, backend_override: str | None
-) -> bool:
-    """Whether a resumed session's recorded cwd is a scratch tree its new process cannot read.
-
-    Each process gets its own directory under the scratch root, and the sandbox hides
-    every other one. A conversation that worked in its ``$KIROCREW_SCRATCH`` records
-    that directory as its cwd, but its next process gets a fresh tree, so the old one
-    is hidden from it and the child cannot read its own working directory (kiro-cli
-    exits at start-up with ``EPERM ... uv_cwd`` on macOS). The tree the spawn shares
-    (``shared_scratch``) is re-exposed to it, so a cwd inside that one is kept. A session
-    that starts unsandboxed hides nothing, so its cwd is kept too: its tier is
-    ``agent.sandbox`` after the governance floor, raised to the ``agent.harness_sandbox``
-    floor of the backend the provider factory selects for *session_key* and
-    *backend_override*.
-    Native Windows applies no scratch-root mask at all: a Kiro spawn is delegated to
-    Kiro's own sandbox and Crew has no Windows sandbox backend, so the cwd is kept there.
-    On every platform a cwd that is not a directory (the scratch sweep removed or
-    quarantined its tree) is unreadable too, so it is never kept.
-    """
-    from kiro_crew import platform_compat
-    from kiro_crew.agent_scratch import scratch_root
-    from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.crewmate_harness import crewmate_backend_pin
-    from kiro_crew.members import select_provider_backend
-    from kiro_crew.sandbox_tiers import _clamp_sandbox_mode, configured_sandbox_mode
-
-    path = Path(os.path.realpath(stored_cwd))
-    if not path.is_relative_to(os.path.realpath(scratch_root())):
-        return False
-    if not os.path.isdir(path):
-        return True
-    if platform_compat.IS_WINDOWS:
-        return False
-    try:
-        mode = _clamp_sandbox_mode(configured_sandbox_mode())
-        # A floor only raises a tier, so only an "off" tier needs the session's backend.
-        if mode == "off":
-            cfg = KiroCrewConfig.load()
-            backend = select_provider_backend(
-                session_key,
-                cfg.agent.member_acp_backend,
-                cfg.agent.acp_backend,
-                backend_override=backend_override,
-                crew_backend=(
-                    crewmate_backend_pin(cfg, session_key) if backend_override is None else None
-                ),
-            )
-            if harness_sandbox_mode(backend, mode, cfg.agent.harness_sandbox) == "off":
-                return False
-    except Exception:
-        # An unreadable config or backend counts as masked: the session then starts
-        # in its default directory, which it can always read.
-        pass
-    if shared_scratch is not None and path.is_relative_to(os.path.realpath(str(shared_scratch))):
-        return False
-    return True
-
-
-#: ``startup_notice`` token for a start that left a hidden scratch cwd behind.
-HIDDEN_SCRATCH_CWD_NOTICE = "hidden_scratch_cwd_skipped"
-
-
-def _note_skipped_hidden_cwd(provider: Any, skipped_cwd: str) -> None:
-    """Tell the chat its folder could not be reopened, once, on the provider's start."""
-    if not skipped_cwd or getattr(provider, "startup_notice", None) is not None:
-        # A notice the start itself left (a cloud reopen) is not overwritten.
-        return
-    provider.startup_notice = (
-        HIDDEN_SCRATCH_CWD_NOTICE,
-        f"This chat's folder {skipped_cwd} was a temporary folder from an earlier "
-        "run and can't be opened anymore. The chat now works in the default folder.",
-    )
 
 
 async def _session_runs_remotely(session_key: str) -> bool:
@@ -375,9 +306,10 @@ async def _crew_pins_effort(
     rather than once per turn, and never on a session that was already
     skipping the pool for a cheaper reason.
 
-    Failure answers False -- the pre-field behaviour. An unreadable config
-    must not stop a session from starting, and pooling it is only wrong for a
-    crew that pins an effort, which is exactly what could not be read.
+    Failure answers False: the session may still take a pooled process. An
+    unreadable config must not stop a session from starting, and pooling it is
+    only wrong for a crew that pins an effort, which is exactly what could not
+    be read.
     """
     try:
         config = await asyncio.to_thread(self._deps.load_config)
@@ -911,6 +843,10 @@ async def _get_or_create_impl(
         or key in constants.stateless_keys
         or any(key.startswith(prefix) for prefix in constants.stateless_prefixes)
     ) and not owner._is_continuable_key(key)
+    # An app's own ``<app>-<id>`` key: asked here and at registration whose it is.
+    app_keyed = bool(owning_app) and not is_stateless and key.startswith(f"{owning_app}-")
+    if app_keyed:
+        require_app_conversation(owner._session_map, key, owning_app)
     if not is_stateless:
         resume_sid = owner._session_map.get(key)
         if not resume_sid:
@@ -1145,6 +1081,10 @@ async def _get_or_create_impl(
         # Crew-owned Connection on it kept the vendor's own element instead of
         # the gateway bridge. Cold-starting projects the bridge for this key.
         pool_decision = "bypass_crew_oauth_bridge"
+    elif key.startswith("subagent:") and owner._cfg.agent.acp_backend == ACP_BACKEND_OPENCODE:
+        # A pooled opencode child's inline config was built with no session key, so it
+        # switches none of opencode's own servers off. Cold-starting builds it for this run.
+        pool_decision = "bypass_subagent_mcp"
     elif key.startswith("subagent:") and await asyncio.to_thread(
         _held_to_parent_denies, owner, key, agent
     ):
@@ -1441,7 +1381,6 @@ async def _get_or_create_impl(
 
         if memory_mode != "persistent":
             resume_sid = None
-        provider_switched = False
         if resume_sid:
             is_claude_now = self._deps.is_claude_provider(provider) or self._deps.is_claude_backend(
                 provider
@@ -1732,6 +1671,8 @@ async def _get_or_create_impl(
             # and ``get_or_create`` allocates again once the fence has
             # lifted, so the request lands under the recorded key.
             self._refuse_if_ending(key, _reservation)
+            if app_keyed:
+                require_app_conversation(owner._session_map, key, owning_app)
             # Through the spawn door's far side: from here to the end of
             # this lock hold there is no await, and the process is either
             # published below (visible to any map read) or a won race's
@@ -1809,6 +1750,7 @@ async def _get_or_create_impl(
                 if replay_needed and provider_label != constants.provider_label_default:
                     owner._session_map.clear_sid(key)
                 self._install_work_dir_claim_probe(key, provider)
+                session.registering_task = asyncio.current_task()
                 self._sessions[key] = session
                 if _reservation is not None:
                     self.forget_starting_agent(key, _reservation)
@@ -1910,14 +1852,18 @@ async def _get_or_create_impl(
                             cwd=provider_cwd,
                             kas_memory="",
                         )
+                if app_keyed:
+                    # Beside the id just recorded: the app this conversation is (``ctx.turns``).
+                    owner._session_map.stamp_app_owner(key, owning_app)
 
                 # Cleanup owns its task slot; allocation only asks the
-                # facade to ensure it at the original registration point.
+                # facade to ensure it once the new session is registered.
                 owner._ensure_cleanup_task()
                 # Fresh semaphore acquisition is synchronous and cannot
                 # wait, so doing it under _lock does not invert lock order.
                 await session.semaphore.acquire()
                 session.turn_owner = asyncio.current_task()
+                session.registering_task = None
                 self._deps.inc_session_created()
                 result = (provider, True, resumed)
     except BaseException:

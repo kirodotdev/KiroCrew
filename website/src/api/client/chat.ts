@@ -19,6 +19,7 @@ import { clearCrewSteerNotice, noteCrewSteerReceipt } from '../../lib/crewSteerN
 import { activeLocale } from '../../i18n/format'
 import { ApiError } from '../apiError'
 import { isEmbedCursor, mergeEmbedRead } from '../../app-sdk/embedIncrementalRead'
+import { nextPromptAboveRead, notePromptAbove } from '../promptAbove'
 import type { ClientTransport } from './transport'
 
 /** `GET /api/chat/slots/{slot}/history/search`: `files` keeps messages with an
@@ -196,6 +197,19 @@ async function readNewestPage(slot: string, limit: number, read: SlotDetailRead)
 }
 
 export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetch: fetch, sessionKeyHeader: _sk, sendResponseAuthRecovery }: ClientTransport) {
+  // A bounded page also asks for the newest prompt above it (`prompt_above=1`)
+  // and records the answer for the pinned-prompt banner (api/promptAbove). The
+  // whole-history read has nothing above it, so it does not ask.
+  const plainSlotDetail = async (slot: string, limit?: number, before?: number, signal?: AbortSignal): Promise<ChatSlotDetailResponse> => {
+    const p = new URLSearchParams()
+    if (limit) p.set('limit', String(limit))
+    if (before !== undefined) p.set('before', String(before))
+    if (limit) p.set('prompt_above', '1')
+    const seq = nextPromptAboveRead()
+    const page: ChatSlotDetailResponse = await fetch(chatSlotDetailPath(slot) + '?' + p, { signal }).then(j)
+    notePromptAbove(slot, page, seq)
+    return page
+  }
   const summaries = {
     /** Intent summary for the chat summary panel.
      *
@@ -361,18 +375,19 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       if (isLookPreviewFrame()) return { key: slot, ...lookPreviewSlotDetail() }
       // Only the newest bounded page is incremental: an older page (`before`) or
       // the whole-history read has no cursor to echo.
-      if (before !== undefined || !limit) {
-        const p = new URLSearchParams()
-        if (limit) p.set('limit', String(limit))
-        if (before !== undefined) p.set('before', String(before))
-        return fetch(chatSlotDetailPath(slot) + '?' + p, { signal }).then(j)
-      }
-      return readNewestPage(slot, limit, async (query, etag) => {
+      if (before !== undefined || !limit) return plainSlotDetail(slot, limit, before, signal)
+      const seq = nextPromptAboveRead()
+      const page = await readNewestPage(slot, limit, async (query, etag) => {
         // `page_bytes=1`: a cursor page is cut by the server's byte budget like a
         // plain one. Safe here because this store pages older with
         // `before=next_before`; the app-sdk embed does not, so it never sends it.
         const q = new URLSearchParams(query)
-        if (q.has('cursor') || q.has('digest')) q.set('page_bytes', '1')
+        // The page reads also ask for the prompt above them; a narrower probe
+        // (a hover preview, a one-row check) is not a page the banner reads.
+        if (q.has('cursor') || q.has('digest')) {
+          q.set('page_bytes', '1')
+          q.set('prompt_above', '1')
+        }
         const r = await fetch(chatSlotDetailPath(slot) + '?' + q, {
           signal, ...(etag ? { headers: { 'If-None-Match': etag } } : {}),
         })
@@ -380,10 +395,15 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         const page: ChatSlotDetailResponse = await j(r)
         return { page, etag: r.headers?.get('etag') ?? null }
       })
+      notePromptAbove(slot, page, seq)
+      return page
     },
+    /** A slot-detail page read past the held newest page, so a one-off scan cannot
+     *  change how the transcript's own refreshes read. */
+    chatSlotPage: (slot: string, limit: number, before?: number): Promise<ChatSlotDetailResponse> => plainSlotDetail(slot, limit, before),
     /** Create a chat slot on this machine. A session on a connected crew is
      *  created on that crew and opened through its window, never here. */
-    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string) => {
+    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string) => {
       const resolvedMemoryMode = memory_mode ?? await resolveDefaultMemoryMode(
         () => fetch('/api/dashboard/config').then(j),
       )
@@ -418,6 +438,9 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         // The new chat's project, judged and applied by the server before the chat
         // is first published; a refused directory makes no chat at all.
         ...(project ? { project } : {}),
+        // The chat the person had open: with `dashboard.new_chat_previous_project` on,
+        // the server opens this one in that chat's working directory.
+        ...(previous_slot ? { previous_slot } : {}),
       }).then(j).then(takeSessionFolderNotice) as Promise<ChatSlot>
     },
     /** Create, or reopen, the person's chat a built-in app's page launches inside
@@ -436,6 +459,10 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
      * message. Used by the artifact companion chat to name the bound artifact so
      * the user's first message needs no slug boilerplate. */
     chatSlotContext: (slot: string, content: string, opts?: { source?: string; ephemeral?: boolean; maxAge?: number }) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/context', { content, ...(opts?.source ? { source: opts.source } : {}), ...(opts?.ephemeral !== undefined ? { ephemeral: opts.ephemeral } : {}), ...(opts?.maxAge !== undefined ? { maxAge: opts.maxAge } : {}) }).then(j),
+    /** How many open sessions closing `slot` would close with it now: the server's
+     *  own selection, read before the close prompt asks. */
+    chatSlotClosePreview: (slot: string) =>
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/close-preview').then(j) as Promise<{ workers: number }>,
     /** Close a slot. `incarnation` NAMES the instance the caller meant: a key is
      * reusable, so a key-only close cannot tell the row the user dismissed from a
      * replacement that took the key before the request arrived. Optional on the

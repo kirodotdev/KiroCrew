@@ -12,11 +12,15 @@ builtin is declared by `kiro_crew.apps.builtins` and mounted by
 The whole app is meant to leave this repository intact: `backend/`, `hooks.py`,
 `crew/packaging/` (the bundle builder), `crew/runtime/` (the container runtime) and
 `crew/scripts/` (the image producers and planner). Kiro Crew core does not import any
-of it. The three core features that need the app's code ask the seams in
+of it. The core features that need the app's code ask the seams in
 `kiro_crew.apps.seams` (`app-kit-platform.md`, "A core feature that needs an app's
-code asks a seam"), and `seams.py` at the package root fills all three: `crew_runtime` from `crew/runtime/` and `crew/packaging/build.py`,
-`aws_account_policy` from `backend/accounts.py`, and `transfer_staging` from
-`backend/storage.py`. Each provider method looks its target up on the owning module at
+code asks a seam"), and `seams.py` at the package root fills them: `crew_runtime` from `crew/runtime/` and `crew/packaging/build.py`,
+and `aws_account_policy` from `backend/accounts.py`. It also registers
+`transfer_staging` from `backend/storage.py`, which no core caller asks any more: the
+MicroVM lane cuts its staging directory under core's own root
+(`deploy/transfer_staging.py`), the generic `transfer-staging` leaf. Once the copy is
+deleted, the adopted tree's `backend.seams:register` hook registers the same providers in every
+process, under pin trust (`app-kit-platform.md` § 33, row 5). Each provider method looks its target up on the owning module at
 call time, so a patch of that module reaches core's callers. The package `__init__`
 serves `register_routes` lazily, so importing `seams.py` does not load the backend.
 
@@ -35,8 +39,18 @@ posture tables are core's audit of the app's code.
 builtin-owned swaps it in place onto that tree at a restart, keeping `data/` (the drive, the library and the
 backup state), `.app_secret`, the approved grants and `enabled`; the rail keeps
 `/aws-control` and the `Cloud` glyph. The repository's `app.json` declares the same
-`permissions` as the wheel copy (its own namespace, `storage`, `network` and `jobs`), so
-E9 holds nothing back. The adopted tree's own seams module fills the three seams above while
+`permissions` as the wheel copy (its own namespace, `storage`, `network`, `jobs`, `awsCli`
+and `hostData`), so E9 holds nothing back. `hostData` lists `awsProfiles.read`,
+`awsProfiles.edit`, `artifacts.read`, `export.snapshot`, `export.sessions` and
+`export.conversations`: the accounts pane's deploy profile registry, read and edited only
+inside the registry's own lock, the Library pane's read-only artifact listing and read, and
+the backups' redacted snapshot, sessions and conversation exports the gateway writes into
+the app's own folder, through `ctx.aws_profiles`, `ctx.artifact_library` and
+`ctx.host_exports`
+([app-kit-platform.md § 55](app-kit-platform.md#55-the-gateways-own-records-an-app-reads-or-edits-the-profile-registry-and-the-artifact-library-seam-level-39)),
+in place of `deploy.profiles`, `deploy.iam`, `artifacts`, `snapshot`, the session paths and the
+conversation store reader by private name. The exports always redact, so a backup made through
+them no longer carries the unredacted bundle the operator's upload switch allowed. The adopted tree's own seams module fills the three seams above while
 it is loaded, and an unload (disable, update, uninstall) hands each back to the provider
 the wheel copy registered (`seams.release_app`). A fix to the app lands in that
 repository first; a change to the wheel copy needs its `App repo:` line.
@@ -55,7 +69,11 @@ These stay in core because they protect a path on disk, not app code. They are k
 the app's name and are correct only while the app is installed as `aws-control`: the
 `apps/aws-control/data` and `aws-control-staging` sandbox leaves (`sandbox_leaves.py`,
 `security/paths_lists.py`, `sandbox_precreate.py`, `sandbox_aliases.py`), and the `s3` and
-`ce` services in `aws_consent.GATED_SERVICES`.
+`ce` services in `aws_consent.GATED_SERVICES`. Core's own staging is the generic
+`transfer-staging` leaf; `aws-control-staging`, which the app's copies stage under, keeps
+exactly the same disposition beside it (masked, fenced from the file tools, made before
+every spawn) until a later change confirms no host still holds data there, so the rename
+unmasks nothing (`test_sandbox_absent_ceiling_seal.py::TestMaskableDirsAreMaterializedBeforeTheSpawn::test_files_already_under_the_legacy_staging_leaf_stay_masked`).
 
 Two core test files still load the app's planner for its Dockerfile reader
 (`logical_instructions`): `test_docker_wheel_layer_contract.py` and

@@ -20,6 +20,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.apps.registry_pipeline import _FACADE, _facade
 from kiro_crew.apps.registry_pipeline.gh_credential import _github_https_repo
 from kiro_crew.apps.registry_pipeline.git_targets import (
@@ -882,14 +883,10 @@ def _read_external_registry_failure_cause(name: str) -> str | None:
     A cause outside ``_REGISTRY_FETCH_CAUSES``, including one that is not a
     string, an oversized marker and an empty one read as ``other``.
     """
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_BINARY", 0)
-    )
     try:
-        fd = os.open(_external_registry_failure_path(name), flags)
+        fd = platform_compat.open_file_no_reparse(
+            _external_registry_failure_path(name), nonblocking=True, links_only=True
+        )
     except OSError:
         return None
     try:

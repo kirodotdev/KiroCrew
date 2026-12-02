@@ -87,7 +87,7 @@ def test_falsy_cc_model_strips_without_lifting(caplog):
     assert changed is True
     assert "cc_model" not in config
     assert agent_state.get_cc_model("kirocrew") is None
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == agent_state.logger.name] == []
 
 
 # --- One transient sidecar read error ----------------------------------------

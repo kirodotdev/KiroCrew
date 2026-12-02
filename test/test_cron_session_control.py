@@ -260,6 +260,35 @@ class TestAppOwnedCron:
         ]
         sc._refuse_ineligible_creator(state, caller)
 
+    def test_a_released_child_of_an_apps_job_is_refused(self, tmp_path):
+        """The third spelling: a release cleared the maker and recorded the app."""
+        state = _make_state(tmp_path)
+        caller = _cron_tab(state, created_by="")
+        worker = state.get_or_create_slot("chat-7", workspace=caller.workspace)
+        worker._created_by = CRON_SLOT
+        state.crons.list_jobs.return_value = [
+            SimpleNamespace(
+                id=JOB_ID, created_by="", session_key="", released_app_origin="issue-radar"
+            )
+        ]
+
+        with pytest.raises(sc.SessionControlError) as exc:
+            sc._refuse_ineligible_creator(state, caller)
+        assert exc.value.code == "app_owned_cron_caller"
+        with pytest.raises(sc.SessionControlError) as exc:
+            sc.authorize_target(
+                state, caller_session_key=CRON_KEY, target="chat-7", operation="send"
+            )
+        assert exc.value.code == "app_owned_cron_caller"
+
+    def test_a_released_child_of_a_persons_job_is_unaffected(self, tmp_path):
+        state = _make_state(tmp_path)
+        caller = _cron_tab(state, created_by="")
+        state.crons.list_jobs.return_value = [
+            SimpleNamespace(id=JOB_ID, created_by="", session_key="", released_app_origin="")
+        ]
+        sc._refuse_ineligible_creator(state, caller)
+
     def test_a_job_whose_authoring_session_has_closed_fails_closed(self, tmp_path):
         """An app's cron whose owning session is closed must fail closed.
 

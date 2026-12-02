@@ -145,8 +145,8 @@ logger = logging.getLogger(__name__)
 # server the admin's catalog governs.
 #
 # PUBLIC on this module because the codex projection carries this session's
-# identity onto these entries; an opt-in dashboard mount is rebuilt separately
-# by the Codex mirror before receiving identity. The safety of that
+# identity onto these entries; an opt-in dashboard or work-ledger mount is
+# rebuilt separately by the Codex mirror before receiving identity. The safety of that
 # carriage rests on this being the set the loop below REPLACES from the managed
 # source: the element's command, args and env are Crew's own by construction, not
 # the spec's. The definition sits in the leaf so a consumer the agent-SDK import
@@ -435,7 +435,7 @@ def _global_settings(*, strict: bool = False) -> dict[str, Any]:
     must remain authoritative when their settings cannot be inspected safely.
     """
     try:
-        return _read_mcp_settings(_agent_mod._KIRO_MCP_JSON)
+        return _read_mcp_settings(_agent_mod._kiro_mcp_json())
     except (OSError, ValueError):
         if strict:
             raise
@@ -1450,8 +1450,9 @@ def native_settings_sources(work_dir: str | Path | None) -> list[NativeSettingsS
     during every bracketed pass; the caller then withholds EVERY element, because a restriction
     it cannot read must stay authoritative. An absent file contributes nothing.
     """
+    global_json = _agent_mod._kiro_mcp_json()
     reads: list[tuple[str, Path, Any]] = [
-        (NATIVE_SOURCE_GLOBAL, _agent_mod._KIRO_MCP_JSON, lambda _p: _global_settings(strict=True))
+        (NATIVE_SOURCE_GLOBAL, global_json, lambda _p: _global_settings(strict=True))
     ]
     if work_dir:
         project_path = Path(work_dir) / ".kiro" / "settings" / "mcp.json"

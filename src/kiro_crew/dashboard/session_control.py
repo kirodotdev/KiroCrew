@@ -145,6 +145,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         caller_slot_key,
         code_channel_binding_of,
         code_channel_root,
+        helper_bot_thread_key,
         is_code_channel_slot,
         is_person_tab,
         load_code_channel_lineage,
@@ -155,6 +156,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         member_owns_slot,
         prewarm_enabled_check,
         refresh_manager_chain,
+        runs_as_bot_of,
         session_control_enabled,
     )
     from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (  # noqa: F401
@@ -275,6 +277,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _pending_pick_view,
         _pick_audit_fields,
         _pick_fields,
+        _picker_in_flight,
         _target_busy_error,
         apply_deferred_model_switch,
         apply_pending_model_pick,
@@ -311,6 +314,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _check_bind_move,
         _manages_up_the_line,
         _move_tree_edge,
+        hand_back_changes,
         hand_back_on_close,
         handoff_target,
     )

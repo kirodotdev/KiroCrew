@@ -366,6 +366,21 @@ applies within the existing conductor mode lock. The `PUT` accepts only a boolea
 or null; when `config.local.json` sets the key or cannot be read, the switch is
 disabled and a `PUT` that names it is refused (409).
 
+Amended 2026-11-29 (issue 44327): the switch is a basic Slack setting. It is
+stored as `slack.conductor_mode` and drawn under **Behavior** on the Slack
+settings page, with Code channels on or off. It still decides a new code
+channel's agent as above, and with it on the first message of a new Slack thread
+starts a Conductor thread where `!conductor` works for its sender
+([Slack thread conductor](rfc-slack-thread-conductor.md), section 1). The earlier
+`slack.code_channel_defaults.conductor_mode` is read only while the new key is
+unset, and only for new code channels, so an install that turned it on keeps its
+code-channel choice and opens no Conductor thread it did not choose. On such an
+install the page draws the switch on, says only new code channels follow it so
+far, and offers one action that covers new threads too; turning the switch off
+stores `false`. The `PUT`
+takes `conductor_mode` at the top level as a boolean and stores an off as
+`false`; `code_channel_defaults.conductor_mode` in a `PUT` is refused as unknown.
+
 **Resolution order** for a new code-channel session, implemented once in that
 resolver:
 

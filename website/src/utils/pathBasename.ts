@@ -31,6 +31,32 @@ export function pathBasename(p: string): string {
   return p.slice(cut + 1)
 }
 
+// How `dashboard/file_api/uploads.py` stores a dashboard upload: `uuid4().hex`
+// (32 hex characters), `_`, then the name it was attached as.
+const STORED_UPLOAD_NAME_RE = /^[0-9a-f]{32}_(.+)$/
+
+/** The name a dashboard upload was attached as, for DISPLAY only:
+ *  `…/uploads/<32 hex>_notes.txt` → `notes.txt`. Null for every other path,
+ *  a `<32 hex>_name` outside an `uploads` folder included. */
+export function uploadDisplayName(p: string): string | null {
+  const parts = p.split(backslashIsSeparator(p) ? /[\\/]/ : '/')
+  if (parts.length < 2 || parts[parts.length - 2] !== 'uploads') return null
+  return STORED_UPLOAD_NAME_RE.exec(parts[parts.length - 1])?.[1] ?? null
+}
+
+/** `pathBasename(p)`, except that a dashboard upload reads as the name it was
+ *  attached as (`uploadDisplayName`). DISPLAY only. */
+export function displayBasename(p: string): string {
+  return uploadDisplayName(p) ?? pathBasename(p)
+}
+
+/** What a tooltip or accessible name calls the file at `p`, whose chip reads
+ *  `label`: the whole path, except for a dashboard upload, which is called by
+ *  its label since its stored path on the host means nothing to the reader. */
+export function shownPath(p: string, label: string): string {
+  return uploadDisplayName(p) === null ? p : label
+}
+
 /** `p` without its trailing separators. For a POSIX path this is exactly
  *  `p.replace(/\/+$/, '')`; a Windows-shaped path also drops trailing `\`. */
 export function stripTrailingSeparators(p: string): string {

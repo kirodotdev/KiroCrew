@@ -408,10 +408,6 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         "dist/acp-agent.js",
         # playwright-core's own browser registry, inside the npm dependency.
         "playwright-core/browsers.json",
-        # Relative to ENGINE_ROOT -- `engine_root()` is
-        # ~/.kiro/crew/apps/pptx-maker/data/vendor/sdpm, a checkout `provision.py`
-        # installs at runtime. Two backend comments cite it the same way.
-        "skill/sdpm/api.py",
         #
         # -- ANOTHER REPOSITORY.
         #

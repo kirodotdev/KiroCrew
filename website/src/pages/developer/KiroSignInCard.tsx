@@ -17,7 +17,7 @@ import {
 import { KiroSignInDialog, KiroSignInFlow } from '../../components/KiroSignInDialog'
 import { useKasLoginStatus } from '../../hooks/useKasLogin'
 import { providerLabelFromWire } from '../../components/kasProviderLabel'
-import { KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/KiroAccountModal'
+import { CrewAccountNote, KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/KiroAccountModal'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useSignedInAccount } from './kiroSignedInAccount'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -31,6 +31,7 @@ import { signInLapsed } from './kiroSignInState'
 import { KiroAccountUnlocksList } from './KiroAccountUnlocks'
 import {
   ApiKeyIgnoredText,
+  ApiKeyStopText,
   SignInStoreUnreadableErrors,
   KiroSignInSourcesNotice,
   noticeLeadsCard,
@@ -142,6 +143,8 @@ function KiroCliSignedInHeader({ name, isEmail }: { name: string; isEmail: boole
           ? <AccountName name={name} hidden={isEmail && emailHidden} isEmail={isEmail} />
           : i18nT('pages.developer.kiroSignInCard.using_kiro_cli_title')}
       </h2>
+      {/* No hand-off: the sign-in choices under this header hold the Company SSO form's unsaved portal URL and region. */}
+      {name ? <CrewAccountNote /> : null}
     </div>
   )
 }
@@ -220,6 +223,8 @@ function SignedInSummary({ status, onReauth, secondary = false }: { status: KasL
           })}
         </p>
       ) : null}
+      {/* askAgent on: the signed-in view holds no draft. */}
+      {!secondary && !lapsed && (account.name || pending) ? <CrewAccountNote handoff /> : null}
       {/* A live sign-in with nothing to renew it: the only signal that it will
           lapse on its own, so it is the one expiry note this header keeps. */}
       {!lapsed && status.has_refresh_token === false ? (
@@ -420,6 +425,9 @@ export function KiroSignInCard() {
           </h2>
           <p className="mt-1 max-w-sm text-sm text-muted">
             {i18nT('pages.developer.kiroSignInCard.api_key_in_use_body')}
+          </p>
+          <p className="mt-2 max-w-sm text-[13px] leading-relaxed text-muted" data-testid="kiro-sign-in-api-key-stop">
+            <ApiKeyStopText />
           </p>
         </div>
       ) : cliHeader ? (

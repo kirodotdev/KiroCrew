@@ -128,6 +128,7 @@ from kiro_crew.config.paths import data_home, kiro_sessions_dir
 from kiro_crew.constants import KIROCREW_SPAWN_HOME_ENV, KIROCREW_SPAWN_INSTANCE_ENV
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.platform.interfaces import SpawnIdentity
 from kiro_crew.sandbox import (
@@ -520,12 +521,14 @@ async def _spawn(self: AcpClient) -> None:
             agent_env=self._agent_env_snapshot,
             extra_hidden_dirs=plan.extra_hidden_dirs,
             extra_expose_files=plan.extra_expose_files,
+            wrap_child=plan.wrap_child,
             internal_sandbox=self.backend in ACP_BACKENDS_INTERNAL_SANDBOX,
             pod_home_remap=self.backend in ACP_BACKENDS_POD_HOME_REMAP,
             identity=SpawnIdentity(session_key=self._session_key or ""),
         ),
         _launch_tools(),
     )
+    self._start_time = None
     self._process = launched.process
     self._spawned = True
     self._pid = self._process.pid
@@ -1519,11 +1522,19 @@ async def ensure_ready(self: AcpClient) -> None:
             # provider is never loaded during config.loader's import chain.
             from kiro_crew.metrics.provider import get_recorder
 
+            # ``channel`` and ``backend`` as the kiro path labels them, so a
+            # slow start here names the surface that paid it and the harness.
             get_recorder().histogram(
                 "kirocrew.session.startup.duration",
                 (time.monotonic() - _startup_t0) * 1000.0,
                 unit="ms",
-                attrs={"outcome": _startup_outcome, "spawned": _startup_spawned},
+                attrs={
+                    "outcome": _startup_outcome,
+                    "spawned": _startup_spawned,
+                    "channel": telemetry_channel_of(self._session_key),
+                    # Kiro CLI's id is the empty string, so it files as "kiro".
+                    "backend": self.backend or "kiro",
+                },
             )
         except Exception:  # never let telemetry break session startup
             logger.debug("session startup metric emit failed", exc_info=True)

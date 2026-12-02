@@ -730,7 +730,9 @@ def load_tags(self: DashboardState) -> None:
     transient I/O error never silently overwrites saved data). A present
     file that fails to load sets ``_tags_load_failed`` (``tags.json``) or
     ``_tag_boards_load_failed`` (``tag_boards.json``), and that store's
-    writers refuse until a later load succeeds. A leading UTF-8 BOM loads.
+    writers refuse until a later load succeeds. A column write re-reads
+    ``tag_boards.json`` first (:func:`_reload_tag_boards_if_load_failed`). A
+    leading UTF-8 BOM loads.
     """
     # Claim this process's tag-revision epoch here: load_tags runs off the
     # event loop at startup (asyncio.to_thread) and before any slot is
@@ -834,6 +836,15 @@ def load_tags(self: DashboardState) -> None:
     except Exception:
         logger.warning("status-identity row seed failed", exc_info=True)
 
+    _load_tag_boards(self)
+
+
+def _load_tag_boards(self: DashboardState) -> None:
+    """Read the sidebar columns from ``tag_boards.json`` and set ``_tag_boards_load_failed``.
+
+    The boot load and :func:`_reload_tag_boards_if_load_failed` share this read, so
+    both partition and prune the rows the same way.
+    """
     # Column layout: flat list of {id, name, tag_ids, mode, order}.
     # Empty list = single implicit "all sessions" column (legacy UX).
     columns_path = config_dir() / self._TAG_BOARDS_FILE
@@ -884,6 +895,22 @@ def load_tags(self: DashboardState) -> None:
     except Exception:
         logger.warning("Failed to load sidebar columns", exc_info=True)
         self._tag_boards_load_failed = True
+
+
+def _reload_tag_boards_if_load_failed(self: DashboardState) -> None:
+    """Re-read ``tag_boards.json`` before a column write when the last load failed.
+
+    A read that succeeds replaces the columns and lifts the refusal, so a file held
+    for a moment at boot works again once the hold ends instead of staying refused
+    until a restart. A read that fails again, or finds a file that still cannot be
+    parsed, leaves the refusal in place and the file untouched. Blocking; callers on
+    the loop run it in a thread.
+    """
+    if getattr(self, "_tag_boards_load_failed", False) is not True:
+        return
+    _load_tag_boards(self)
+    if not self._tag_boards_load_failed:
+        self.bump_tags_generation()
 
 
 def save_tags(self: DashboardState) -> None:

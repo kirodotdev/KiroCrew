@@ -6,9 +6,9 @@
  *
  * 1. **appId agrees with the app.json on disk.** The appId is a storage key and a
  *    query-key prefix, so a wrong one is not cosmetic — it is a namespace nothing
- *    else on the platform addresses, holding state no other reader can find. The
- *    `/worlds` → `agent-worlds` case is called out separately because it is the
- *    reason appId is explicit data instead of `route.slice(1)`.
+ *    else on the platform addresses, holding state no other reader can find, and
+ *    a manifest's route need not equal its name, so appId is explicit data
+ *    instead of `route.slice(1)`.
  * 2. **The registration seam refuses an id it cannot use as a key.**
  * 3. **The registry has no data-ingestion path.** This is what makes the literal
  *    safe: membership in the registry means the component is compiled into the
@@ -93,16 +93,6 @@ describe('builtin registry appIds', () => {
         expect(hasBuiltinComponent(route), `app '${m.name}' declares ${route} with no registered page`).toBe(true)
       }
     }
-  })
-
-  it('takes /worlds from the manifest, not from the route', () => {
-    // The single strongest reason appId is explicit data: `route.slice(1)` here
-    // would mint 'worlds', which is not an app on this platform. Since the appId
-    // becomes a storage-key and query-key prefix, that namespace would be
-    // permanent and agreed with by nothing else.
-    expect(getBuiltinApp('/worlds')?.appId).toBe('agent-worlds')
-    expect(getBuiltinApp('/worlds')?.appId).not.toBe('worlds')
-    expect(manifests.some((m) => m.name === 'worlds')).toBe(false)
   })
 })
 

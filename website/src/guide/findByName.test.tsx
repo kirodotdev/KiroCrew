@@ -382,7 +382,7 @@ describe('caution', () => {
   it('marks a destructive control whose name is built at run time, in any language', async () => {
     await i18next.changeLanguage('zh-CN')
     try {
-      const name = i18next.t('apps.papyrus.page.delete_paper', { name: 'thesis' })
+      const name = i18next.t('pages.membersPage.team_delete_named', { name: 'thesis' })
       expect(name).toBe('删除 thesis')
       // The explicit, language-independent marker, on a name no catalog value renders.
       render(<><button aria-label="thesis" {...guideCaution}>×</button><button aria-label="thesis">×</button></>)

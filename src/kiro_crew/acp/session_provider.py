@@ -76,7 +76,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk import host_auth
-from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.agent_sdk.capabilities import SessionCapabilities, capabilities_for
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.agent_sdk.tool_gate import ADAPTER_EXPOSED_CREDENTIAL_LEAVES
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS
@@ -618,6 +618,10 @@ class AcpSessionProvider(LLMProvider):
         return self._runtime.reattempts_mcp_servers and not self._runtime.mcp_sign_in_holds(
             self._handle.session_id, server_name
         )
+
+    def starts_mcp_sign_in_when_named(self) -> bool:
+        """See LLMProvider. The same live-host test ``begin_mcp_sign_in`` makes."""
+        return self._runtime.reattempts_mcp_servers is True
 
     async def release_runtime_lease(self) -> None:
         """Give up this provider's lease on the runtime, if it holds one.
@@ -1425,6 +1429,12 @@ class AcpSessionProvider(LLMProvider):
         """
         return self._runtime.acp_backend
 
+    @property
+    def capabilities(self) -> SessionCapabilities:
+        """Same answer as ``AcpProvider.capabilities``, for the bare shared-runtime
+        shape (a task run's session, a sub-agent sharing its parent's runtime)."""
+        return capabilities_for(self.backend)
+
     def settings_withheld_cause(self) -> str:
         """Why Crew's MCP tools are withheld from this session, or ``""``.
 
@@ -1898,6 +1908,16 @@ class AcpSessionProvider(LLMProvider):
         """
         err = getattr(self._handle, "last_infra_error", None)
         return err if isinstance(err, InfraError) else None
+
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """The live handle's refusals of this turn that no steer delivered, read THROUGH.
+
+        A copy, so no consumer can add to or clear the handle's record. Anything but
+        the handle's list (a stand-in that auto-creates attributes) reads as none.
+        """
+        refusals = getattr(self._handle, "undelivered_host_refusals", None)
+        return tuple(refusals) if isinstance(refusals, list) else ()
 
     # ── Streaming (AcpClient-compatible method name) ──
 

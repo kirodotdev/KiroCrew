@@ -33,10 +33,10 @@ The batch endpoint's response contract: a decode that heard nothing
 (`transcribe_audio` returns `""`) is `200 {"text": ""}`; a failed decode
 (`transcribe_audio` returns `None`) or an unexpected error is `500` with
 `code: "stt_transcription_failed"` (`handlers/core_stt_access.py:_CODE_STT_FAILED`). The
-meetings audio import folds both into one failure: any falsy transcript, including
-`""` and a segmented over-cap import where a segment failed or was silent, is a
-`502` with `code: "transcription_failed"`
-(`apps/builtins/meetings/backend/routes/audio_import.py`).
+Meetings app's audio import, which calls `transcribe_audio` from its own repository,
+folds both into one failure: any falsy transcript, including `""` and a segmented over-cap
+import where a segment failed or was silent, is a `502` with
+`code: "transcription_failed"`.
 
 Compressed files are decoded by a minimal audio-only FFmpeg executable
 (`scripts/build-ffmpeg.sh`, published once per bump by
@@ -134,6 +134,12 @@ New work goes to the owner of its responsibility:
 | `transcribe_ffmpeg` | the decoder's execution path: resolving the executable to run (bundled image, fixed system directories, store), the authenticated private snapshot it runs from, the spawn, the exit description, the reap and the temporary-output cleanup |
 | `transcribe_aws` | the `transcribe` provider: its client-library availability, the profile credential resolver, the streaming transcription and the custom-vocabulary listing |
 | `transcribe_local` | the on-device providers: the `local` recogniser's WAV read, transcode and language, and the `apple` lane |
+
+The `local` recogniser's WAV read (`transcribe_local._pcm_from_wav`) folds a
+multichannel 16 kHz int16 file to mono in slices of `_WAV_SLICE_BYTES` (8 MiB) of
+raw int16. The frames per slice shrink as the channel count grows, so one slice's
+memory stays bounded whatever the channel count. Tests patch that constant down to
+kilobytes to cross a slice boundary without holding tens of MiB on an xdist worker.
 
 Legacy provider values and the loader behavior for persisted values are in
 [Legacy provider values](#legacy-provider-values).
@@ -390,7 +396,14 @@ that editor, so the panel renders an `aria-hidden` copy of the current composer 
 in a bounded region that follows the newest words. Scrolling that copy upward pauses
 following until it returns to the bottom. After capture, the cancellable drain notice
 stays unmounted for 0.8 seconds so ordinary short drains do not flash; a longer drain
-mounts the notice and its Discard action together.
+mounts the notice and its Discard action together. The notice names the stage from
+the dictation's own transcript: "Getting ready to transcribe" until a partial with
+words has arrived for it (during capture or after Stop), then "Transcribing". That
+latch is `useComposerVoice`'s `transcriptStarted`, set in `onPartial` and reset when
+the next capture starts, so typing in the composer never changes the stage. Beside
+it a `RecordingElapsed` clock counts up from the moment the notice appears; the
+drain has no progress figure to report, so elapsed time is what shows the wait is
+moving.
 
 ### Comment-box dictation
 
@@ -543,12 +556,22 @@ After the three gates, each provider has its own precondition and failure frame:
 - **local**: the recogniser must import (`stt.engine.probe`) and the configured
   model must be on disk. Supported desktop releases bundle the recogniser and
   fail their build if it is missing; macOS Intel is the unsupported exception.
+  On a platform with no prebuilt recogniser (the macOS Intel desktop release
+  included), the `stt_no_wheel_for_platform` sentence names another provider
+  (Transcribe) or turning voice off first, and the source build only for a pip
+  install.
   The model remains an explicit one-click download, and first dictation can join
   the same transfer. Source/PyPI installs can still add the `voice` extra without
   a gateway restart. What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
   `stt_native_probe_crashed` ([Native preflight and the load fuse](#native-preflight-and-the-load-fuse)).
+  The detail of `stt_extra_missing` and `stt_no_wheel_for_platform`, which
+  `kirocrew doctor` prints as its fix, names the gateway's own interpreter
+  (`extras.pip_install_command`, `<python> -m pip install ...`), so it installs
+  where the gateway imports the recogniser. Where that command cannot run
+  (`extras.pip_install_channel_available` is false), it keeps the bare
+  `pip install ...` of `extras.install_hint`.
 - **apple**: `apple_speech.availability()` decides, and separates "this macOS
   cannot run it" from "the Swift toolchain is missing", because only the second
   has a fix. Past that, `StreamTranscribe.swift` checks the locale against the
@@ -589,6 +612,20 @@ request is a grant an automated caller can take.
 
 Moving that check later, adding a CLI verb that records a grant, or reporting the
 refusal over some other channel each break one of those three properties.
+
+### The forward proxy (`transcribe` only)
+
+The SDK's awscrt connection reads no proxy variable, so both Transcribe paths,
+the live socket and `transcribe._transcribe_aws`, call
+`transcribe._use_configured_proxy` right after building the client. It asks
+`http_proxy.resolve_proxy` (off the loop) for the streaming endpoint of the
+configured region, and opens that client's connections as a CONNECT tunnel through
+the answer: a bare `host:port` reads as `http://`, userinfo becomes Basic proxy
+auth, and an `https://` proxy also gets TLS, verified with the client's own trust.
+A host in `NO_PROXY`, a SOCKS proxy value and no proxy at all leave the client
+dialing directly, as before. `.netrc` is never read, and the credential lookups the
+SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
+pins each value and both paths.
 
 ### Custom vocabulary (`transcribe` only)
 

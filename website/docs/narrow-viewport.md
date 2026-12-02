@@ -379,8 +379,10 @@ still reaches it. The capsule's credits segment is also the desktop's door to th
 account modal (balance, sign-in state, `KiroAccountModal`). The phone has no such
 door and no account row: its Settings row, captioned **Account & Settings** and
 drawn as the account's initials (`AccountAvatar`; an empty person circle with no
-reading), leads to **Settings -> Kiro account**, whose **Credits** section
-(`KiroCreditsCard`) renders the modal's body. On a Kiro harness (kiro-cli or KAS)
+reading; a Shared Crew teammate's own initials, see
+[shared-crew](../../docs/system-specs/modules/shared-crew.md)), leads to
+**Settings -> Kiro account**, whose **Credits** section (`KiroCreditsCard`) renders
+the modal's body. On a Kiro harness (kiro-cli or KAS)
 that section is always there (its Refresh fills an empty reading); on any other
 harness only for a reading the desktop segment would show --
 `kiroAccountEntry = kiroCreditSurface || (kiroUsageState !== null && !pillHidden)`, the
@@ -485,8 +487,8 @@ missing attribute kill the gesture dashboard-wide with nothing to see.
 **Which is why the claim must track what is actually BOUND, not the page.** A claim
 that outlives its ownership defeats that default from the one place that declares.
 The chat page binds nothing when `embedded` — and an embedded chat renders *inside*
-the shell at full width on mobile (the artifact companion, the Papyrus co-author
-panel, an app SDK panel), so an unconditional claim there suppressed the nav swipe
+the shell at full width on mobile (the artifact companion, an app SDK panel), so
+an unconditional claim there suppressed the nav swipe
 while serving nothing: a dead gesture across the whole screen, on the chat-shaped
 surface where a user is most likely to try it. Gate the attribute on the same
 condition as the bindings:
@@ -603,7 +605,7 @@ sets `pan-x pan-y` under a coarse pointer to switch page zoom off, and treating 
 ownership would kill the gesture everywhere.
 
 Reading the property is what keeps this from being a list that goes stale. There are
-around a dozen such widget families in `src/` today (`ResizeHandle`, `ColumnSplitter`,
+around a dozen such widget families in `src/` today (`ResizeHandle`,
 `BottomTerminalPanel`, `SessionGridLayout`, `DiagramLightbox`, the `Slider` in
 `components/ui.tsx`, …); asking each to remember an attribute means the next one
 silently fights the nav drawer instead.

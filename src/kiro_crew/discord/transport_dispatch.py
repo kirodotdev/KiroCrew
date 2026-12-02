@@ -871,10 +871,13 @@ class DiscordDispatcher:
                 # press-specific remedy instead of the typed-message one.
                 await self.client.send_message(channel_id, _BUSY_OPTIONS_REFUSAL)
                 return monitor_result
-            if monitor_completion is not None:
+            from kiro_crew.messaging.turn_ceiling import refuse_generated_turn
+
+            if monitor_completion is not None or refuse_generated_turn():
                 # This is the dispatcher's concurrency boundary. A synthetic
-                # monitor wake must retry its durable claim, never steer or
-                # queue itself into an unrelated in-flight turn.
+                # monitor wake must retry its durable claim, and a plain nudge
+                # skips its cycle: neither steers or queues itself into an
+                # unrelated in-flight turn.
                 return MonitorDispatchResult.BUSY
             if resumed_key is not None:
                 # NOT `_handle_busy`: that queues into THIS dispatcher's queue,
@@ -1027,6 +1030,14 @@ class DiscordDispatcher:
                     # generated work whose own loop re-fires after a restart.
                     route=inbound_route,
                     start_priority=person_priority(msg.person_origin),
+                    # The token ``!stop`` names this sender by, built as it builds it.
+                    owner=_entry_owner(
+                        _QueuedOrigin(
+                            user_id=str(user_id),
+                            channel_id=str(channel_id),
+                            thread_id=str(thread_id or ""),
+                        )
+                    ),
                     audit_caller=f"discord:{user_id}",
                     reply_to=(channel_id, scope_id),
                     resumed=resumed_key is not None,
@@ -1056,6 +1067,8 @@ class DiscordDispatcher:
                     else None
                 ),
                 skill_trigger_text=skill_trigger_text,
+                # Only an option press carries a tag; its label goes as written.
+                quick_prompts=not origin_tag,
             )
             if resumed_key is None and outcome.stop_reason is not None:
                 # The pick is what `!model` shows and a cold start re-applies, so

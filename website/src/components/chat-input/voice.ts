@@ -9,7 +9,7 @@ import { isTouchDevice } from '../../utils/isTouchDevice'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { i18nT } from '../../i18n/t'
 import type { ComposerVoiceInputProps } from '../../chat-core/composer/Composer'
-import type { ComposerControl, ComposerSelection } from '../composerControl'
+import type { ComposerControl, ComposerSelection, PlaceCaret } from '../composerControl'
 import { anotherEscapeOwnerIsOpen } from './escapeOwners'
 import { slotRowByKey } from '../../store/slotIndex'
 
@@ -38,8 +38,9 @@ const noopVoiceControl = () => {}
 /** The dictation bridge: the caret a transcript splices in at, the panel above
  *  the persistent desktop editor, focus while a transcript lands, and Escape
  *  to discard. */
-export function useDictationControls({ composerControl, value, autoFocusKey, anyPickerOpenRef, voiceCaretRef, voicePendingCaretRef, voiceDictationPanel, voiceRecording, voiceDrainCancellable, voiceError, voiceSampleRef, voiceTranscribing, streamingReadOnly, onVoiceCancel, onVoiceToggle }: {
+export function useDictationControls({ composerControl, placeCaret, value, autoFocusKey, anyPickerOpenRef, voiceCaretRef, voicePendingCaretRef, voiceDictationPanel, voiceRecording, voiceDrainCancellable, voiceError, voiceSampleRef, voiceTranscribing, streamingReadOnly, onVoiceCancel, onVoiceToggle }: {
   composerControl: () => ComposerControl | null
+  placeCaret: PlaceCaret
   value: string
   autoFocusKey?: string | null
   /** Any of the composer's trigger pickers is open: they own Escape. */
@@ -100,6 +101,12 @@ export function useDictationControls({ composerControl, value, autoFocusKey, any
   // parent can't set the DOM selection itself. rAF mirrors applyPickedToken:
   // wait for the controlled value to commit before moving the caret. Cheap on
   // ordinary edits — it no-ops unless a dictation splice armed a pending caret.
+  // `placeCaret` holds it while the lazy rich editor has not mounted yet. The
+  // control is read through a ref so an engine switch (the rich editor's chunk
+  // failing over to the textarea) does not re-run this effect and cancel a held
+  // caret; the engine lands it on whichever editor mounts.
+  const composerControlRef = useRef(composerControl)
+  composerControlRef.current = composerControl
   useLayoutEffect(() => {
     const pendingRef = voicePendingCaretRef
     const pos = pendingRef?.current
@@ -110,22 +117,16 @@ export function useDictationControls({ composerControl, value, autoFocusKey, any
       // existing draft doesn't publish offset 0 here (which would make the next
       // batch transcript prepend at 0 instead of using the append fallback that
       // a null ref provides).
-      if (voiceCaretRef?.current) takeLiveCaret(composerControl()?.getSelection())
+      if (voiceCaretRef?.current) takeLiveCaret(composerControlRef.current()?.getSelection())
       return
     }
     pendingRef.current = null
-    const raf = requestAnimationFrame(() => {
-      const control = composerControl()
-      if (!control) return
-      const p = Math.min(pos, value.length)
-      control.setSelection(p, p)
-      if (voiceCaretRef) voiceCaretRef.current = { start: p, end: p }
-    })
-    // Cancel the frame if the slot switches (autoFocusKey) or value changes
-    // again before it fires — otherwise the callback would stamp this slot's
-    // caret onto whatever composer is mounted next.
-    return () => cancelAnimationFrame(raf)
-  }, [value, voicePendingCaretRef, voiceCaretRef, autoFocusKey, composerControl, takeLiveCaret])
+    const p = Math.min(pos, value.length)
+    // Cancelled if the slot switches (autoFocusKey) or value changes again
+    // before it lands — otherwise it would stamp this slot's caret onto
+    // whatever composer is mounted next.
+    return placeCaret(p, p, { onPlaced: () => { if (voiceCaretRef) voiceCaretRef.current = { start: p, end: p } } })
+  }, [value, voicePendingCaretRef, voiceCaretRef, autoFocusKey, placeCaret, takeLiveCaret])
   // Dictation-panel gate. Two independent conditions must hold: the setting
   // is on and the OS is not asking for reduced motion (the hook covers
   // both). A mic error always falls through to

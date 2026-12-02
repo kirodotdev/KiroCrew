@@ -198,7 +198,11 @@ def summarize_rows(
             cycle_after_reply = True
         if not last_activity_ts and role not in transient_roles and not notice:
             last_activity_ts = message.get("ts") or ""
-        if not last_agent_ts and role in ("tool_call", "tool_result", "assistant") and not notice:
+        if (
+            not last_agent_ts
+            and role in ("tool", "tool_call", "tool_result", "assistant")
+            and not notice
+        ):
             last_agent_ts = message.get("ts") or ""
         # Only speech (``is_speech_row``, what the crewmate's chat draws) moves the
         # reply time: a quiet turn's file-chip row, the say-nothing reply, a bare

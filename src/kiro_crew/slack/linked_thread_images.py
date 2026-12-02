@@ -62,6 +62,22 @@ def set_inbound_files(paths: Sequence[str]) -> None:
     _INBOUND_FILES.set(tuple(paths))
 
 
+def _is_picture(path: str) -> bool:
+    # Only files the ingest proved are pictures: it renames any other download
+    # that carries a raster suffix, so a raster suffix here means a sniffed
+    # picture. Other files (an SVG among them) are not pictures.
+    return os.path.splitext(path)[1].lower() in INLINEABLE_IMAGE_SUFFIXES
+
+
+def carries_other_files() -> bool:
+    """Whether the current message's recorded downloads hold a file that is not a picture.
+
+    Reads the recorded files without taking them. :func:`store_for_slot` copies only
+    pictures, so such a file is deleted when the handler task ends.
+    """
+    return any(not _is_picture(f) for f in _INBOUND_FILES.get())
+
+
 async def store_for_slot(
     state: object, slot: _ChatSlot, text: str, *, still_current: Callable[[], bool]
 ) -> str | None:
@@ -78,12 +94,8 @@ async def store_for_slot(
     conv_log = getattr(state, "conversation_log", None)
     if conv_log is None:
         return text
-    # Only files the ingest proved are pictures: it renames any other download
-    # that carries a raster suffix, so a raster suffix here means a sniffed
-    # picture. Other files (an SVG among them) keep their lines.
-    pictures = tuple(
-        f for f in files if os.path.splitext(f)[1].lower() in INLINEABLE_IMAGE_SUFFIXES
-    )
+    # Files that are not pictures keep their lines.
+    pictures = tuple(f for f in files if _is_picture(f))
     if not pictures:
         return text
     try:

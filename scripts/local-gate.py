@@ -29,11 +29,15 @@ Contract
   facade re-offers from a changed module, and -- when the OTHER surface
   changed -- the cross-surface set ``ci-surface-tests.py`` computes for CI.
   A surface with nothing related is skipped and says so.
-- ``--tree-scans`` adds a pre-push tier: when the diff touches ``src/``, every
-  backend test that scans the whole source tree (``run_scoped_tests.tree_scan_targets``:
-  a ``tree_scan_*`` xdist group, a source_corpus tree reader, or a walk of ``src``),
-  since a ratchet or boundary guard fails on files it never names. It costs a few
-  minutes, so the inner loop leaves it off and runs it before a push.
+- ``--tree-scans`` adds a pre-push tier: when the diff touches anything outside
+  ``website/``, every backend test that scans a whole tree
+  (``run_scoped_tests.tree_scan_targets``: a ``tree_scan_*`` xdist group, a
+  source_corpus tree reader, or a walk of ``src``), and for a ``test/`` change the
+  gates CI's leaf-test lane runs beside it (``leaf_test_scope.gates_for``), since a
+  ratchet or boundary guard fails on files it never names. It costs minutes, so the
+  inner loop leaves it off and runs it before a push. The kirocrew-prepare-pr
+  profile's backend gate runs the same tier
+  (``run_scoped_tests.py --surface backend --tree-scans``).
 - The frontend runner starts the lockfile's own vitest
   (``node ./node_modules/vitest/vitest.mjs`` from ``website/``), so it never fetches a
   package or runs a global one. With that vitest not installed, a diff that touched no frontend file skips
@@ -65,7 +69,7 @@ Usage
     scripts/local-gate.py --dry-run        # print the plan, run nothing
     scripts/local-gate.py --full           # both surfaces' FULL suites (human-requested)
     scripts/local-gate.py --no-reuse       # run every command, even one that passed on this tree
-    scripts/local-gate.py --tree-scans     # add the whole-src-tree guards (before a push)
+    scripts/local-gate.py --tree-scans     # add the whole-tree guards (before a push)
     scripts/local-gate.py --fail-fast      # stop at the first failing command
 
 Every selected command runs even after one fails, so one run lists every failing
@@ -116,7 +120,7 @@ from run_scoped_tests import (  # noqa: E402  (path set immediately above)
     VITEST_ENTRY,
     pytest_worker_env,
     related_targets,
-    tree_scan_targets,
+    tree_scan_tier,
 )
 
 
@@ -256,18 +260,15 @@ def _resolve_command(cmd: list[str]) -> list[str]:
     return [launcher, *cmd[1:]]
 
 
-def _add_tree_scans(plan: Plan, paths: list[str], already: set[str]) -> None:
-    """Append the whole-tree guards when the diff touches ``src/``.
+def _add_tree_scans(plan: Plan, paths: list[str], related: list[str]) -> None:
+    """Append the whole-tree guards the diff needs (``run_scoped_tests.tree_scan_tier``).
 
-    A guard over the whole tree fails on a file it never names, so the related set
+    A guard over a whole tree fails on a file it never names, so the related set
     cannot reach it. This is the ``--tree-scans`` tier: costlier than the related
     set, so it is opt-in rather than part of every inner-loop run.
     """
-    if not any(p.startswith("src/") for p in paths):
-        plan.notes.append("tree scans: no src/ change, none needed")
-        return
-    targets = [t for t in tree_scan_targets() if t not in already]
-    plan.notes.append(f"tree scans: {len(targets)} whole-tree guard file(s) not already related")
+    targets, note = tree_scan_tier(paths, related)
+    plan.notes.append(note)
     if targets:
         _add_batches(plan, "backend (tree scans)", argv_batches(backend_argv, targets), _REPO_ROOT)
 
@@ -547,7 +548,7 @@ def build_plan(args: argparse.Namespace) -> Plan:
         related = _add_related(plan, "backend", paths, backend)
         _add_related(plan, "frontend", paths, frontend)
         if args.tree_scans:
-            _add_tree_scans(plan, paths, set(related))
+            _add_tree_scans(plan, paths, related)
     except SelectionUntrustworthy as exc:
         raise GateCannotSee(f"cannot select related tests -- running nothing (exit 2): {exc}") from exc
     return plan
@@ -567,8 +568,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="run every selected command even when it already passed on "
                              "this exact tree")
     parser.add_argument("--tree-scans", action="store_true",
-                        help="also run every backend test that scans the whole src/ "
-                             "tree when the diff touches src/ (a pre-push tier)")
+                        help="also run every backend test that scans a whole tree when "
+                             "the diff touches anything outside website/, plus CI's "
+                             "leaf-lane gates for a test/ change (a pre-push tier)")
     parser.add_argument("--fail-fast", action="store_true",
                         help="stop at the first failing command instead of running the rest")
     args = parser.parse_args(argv)

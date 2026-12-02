@@ -3,8 +3,9 @@
 Two routes, both thin over :mod:`kiro_crew.agent_sdk.kas_bundle`:
 
 * ``GET /api/kas-bundle`` -- the pinned version, whether it is installed, whether
-  ``agent.kas_bundle`` is on, the state of an install this gateway is running, and
-  why this host cannot run the engine when it cannot.
+  ``agent.kas_bundle`` is on and whether the last KAS spawn ran on that choice, the
+  state of an install this gateway is running, and why this host cannot run the
+  engine when it cannot.
 * ``POST /api/kas-bundle/install`` -- install this release's pinned engine in the
   background. Owner-only and SEL-audited: it writes the gateway-owned ``engines``
   leaf and fetches ~55 MB, so a non-owner allowed user gets a coded 403.
@@ -25,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from typing import Any
 
 from aiohttp import web
@@ -65,6 +65,22 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
     # (``kas_route``: the build's preference, the sign-in, cooldowns and pins all
     # decided), so the card never shows the engine chosen while chats run on kiro-cli.
     on_engine = bool(cfg.kas_bundle) if saved else bool(kas_bundle.kas_route().bundle)
+    # A running KAS process keeps its engine until Kiro Crew restarts. Saved on,
+    # every spawn takes the engine, so a restart is pending while the last spawn
+    # ran on kiro-cli. Saved off, a restart is pending only while the last spawn
+    # ran on the engine and a spawn started now would not: where kiro-cli cannot
+    # run, a restart keeps the engine. False before the first spawn.
+    # shortcut: judges the last spawn only, so a chat still running on the other
+    # engine is not reported once a newer one has started; walk the live sessions
+    # if that has to be told.
+    last_route = kas_bundle.last_kas_route()
+    last_on_engine = last_route is not None and last_route["route"] == "bundle"
+    if not saved or last_route is None:
+        restart_pending = False
+    elif on_engine:
+        restart_pending = not last_on_engine
+    else:
+        restart_pending = last_on_engine and not kas_bundle.kas_route().bundle
     installed = kas_bundle.installed_bundle()
     state = _install_state(app)
     # The gateway's one installer also runs installs a KAS spawn started; this
@@ -87,6 +103,9 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
         # next KAS spawn takes. ``choice_saved`` says which.
         "engine_choice": "engine" if on_engine else "kiro_cli",
         "choice_saved": saved,
+        # Whether the saved choice is not yet the engine Kiro Crew runs: the last
+        # KAS spawn took the other one. False before the first spawn.
+        "restart_pending": restart_pending,
         "pinned_version": host_pin_version(),
         "runs_version": pinned_version(),
         "installed": (
@@ -112,7 +131,7 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
         # The route the last KAS spawn took (``acp/kas_route.py``), so the panel
         # can say when Crew's own engine was chosen because kiro-cli cannot run.
         # ``None`` before the first KAS spawn in this gateway.
-        "route": kas_bundle.last_kas_route(),
+        "route": last_route,
     }
 
 
@@ -153,52 +172,24 @@ def _sign_in_moves_to_engine() -> bool:
     return kas and kas_bundle.crew_sign_in_moves_to_bundle()
 
 
-def _api_key_state() -> tuple[bool, bool]:
-    """``(in_use, ignored)``: what a set ``KIRO_API_KEY`` does for a new chat on Crew's own engine.
-
-    *in_use*: the engine signs in with the key (``agent.kas_api_key_sign_in``, see
-    :func:`kiro_crew.auth.bridge.api_key_sign_in_applies`), so the chat starts with no
-    Kiro Crew sign-in. *ignored*: the key is set and the engine is started without it.
-    Both False with no key, off KAS or the bundle route, in KAS machine mode (the
-    engine reads its own credential file), and when it cannot be worked out. Only
-    whether a key is set is read here, never its value. Blocking.
-    """
-    from kiro_crew.agent_sdk import kas_bundle, kas_machine
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-    from kiro_crew.auth.bridge import api_key_sign_in_applies
-    from kiro_crew.config.loader import KiroCrewConfig
-
-    try:
-        on_engine = (
-            kas_bundle.kiro_cli_api_key_set()
-            and KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
-            and kas_machine.configured_machine_auth() is None
-            and kas_bundle.kas_route().bundle
-        )
-        if not on_engine:
-            return False, False
-        # warn=False: the dashboard polls this.
-        in_use = api_key_sign_in_applies(os.environ, warn=False)
-        return in_use, not in_use
-    except Exception:  # noqa: BLE001 - unknown says nothing about a key
-        return False, False
-
-
 async def _reply_payload(request: web.Request) -> dict[str, Any]:
     """The status both routes answer with, so every reply carries every field.
 
     The dashboard stores either reply in one cache entry: an install reply that
     left ``chat_needs_sign_in`` out would hide the chat's sign-in mid-flow.
     """
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+
     payload = await asyncio.to_thread(_status_payload, request.app)
     # Owner only: signing in is an owner action (``kas_login._require_owner``),
     # so a prompt to sign in is no use to anyone else.
     owner = is_owner_dashboard_request(request)
     payload["chat_needs_sign_in"] = owner and (await asyncio.to_thread(_chat_needs_sign_in))
     # Owner only as well: which sign-in this host's chats run on is the owner's to see.
-    payload["api_key_in_use"], payload["api_key_ignored"] = (
-        await asyncio.to_thread(_api_key_state) if owner else (False, False)
-    )
+    # warn=False: the dashboard polls this.
+    signin = await asyncio.to_thread(engine_sign_in, warn=False) if owner else None
+    payload["api_key_in_use"] = signin is not None and signin.kind == API_KEY
+    payload["api_key_ignored"] = signin is not None and signin.key_ignored
     payload["sign_in_moves_to_engine"] = (
         owner
         and not payload["chat_needs_sign_in"]

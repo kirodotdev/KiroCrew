@@ -150,6 +150,7 @@ from kiro_crew.dashboard.messaging_api.discord_settings import (  # noqa: F401
     _validate_discord_token,
     api_discord_config_get,
     api_discord_config_save,
+    api_discord_intents_get,
 )
 from kiro_crew.dashboard.messaging_api.feishu_settings import (  # noqa: F401
     _channel_sdk_status,

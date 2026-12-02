@@ -20,7 +20,7 @@ from kiro_crew.crew_log.entry_types import (
     SESSION_ENTRY_TYPES,
     WAITING_FOLD_NAME,
 )
-from kiro_crew.crew_log.schema import Entry
+from kiro_crew.crew_log.schema import Entry, GuestAwareTypes
 
 #: The crew-log folds' one logger, still named for the facade module so a log filter
 #: or capture keyed on that name keeps matching; a module that logs imports this one.
@@ -209,8 +209,14 @@ _FOLD_STATE_VERSION_BASE: Final[int] = 4
 #: DECLARED session vocabulary rather than the types these folds branch on: a
 #: declared type these folds ignore is a fact they chose not to use, while an
 #: undeclared one is a fact they do not know exists, and only the second can
-#: change what the entries after it mean.
-KNOWN_TYPES: Final[frozenset[str]] = frozenset(SESSION_ENTRY_TYPES)
+#: change what the entries after it mean. It also holds every app guest type
+#: (:class:`~kiro_crew.crew_log.schema.GuestAwareTypes`): an app's own entry in the
+#: session of its own chat slot is a fact no fold here interprets and none after it
+#: depends on, so it is passed by as known rather than skipped as unknown, which would
+#: leave the seq gap the ``class`` fold reads as damage. Hand this object on as it is:
+#: a set rebuilt from it (``frozenset(KNOWN_TYPES)``, a union) holds the declared types
+#: alone, and a reader given that one skips the guest entries again.
+KNOWN_TYPES: Final[frozenset[str]] = GuestAwareTypes(SESSION_ENTRY_TYPES)
 
 
 # --------------------------------------------------------------------------- #

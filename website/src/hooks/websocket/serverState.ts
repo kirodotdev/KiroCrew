@@ -130,6 +130,10 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // The Security panel's safety switches live in config.json; a save from
   // another tab reaches this one only through the config refresh frame.
   { queryKey: ['safety-switches'] },
+  // The Security panel's Process Sandbox row is the posture answer's `sandbox`
+  // field, which follows `agent.sandbox`: without this a saved change leaves the
+  // row on the previous state until its five-minute stale window ends.
+  { queryKey: ['security-posture'] },
   { queryKey: ['mcp-tool-grants'] },
   // These answers derive from the config AND, for an `auto` default, the
   // installed agent spec rebuilt by the server's config applier. A refresh
@@ -378,6 +382,7 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
   queryClient.invalidateQueries({ queryKey: ['cloud', 'provisioners'] })
   queryClient.invalidateQueries({ queryKey: ['safety-switches'] })
+  queryClient.invalidateQueries({ queryKey: ['security-posture'] })
   queryClient.invalidateQueries({ queryKey: ['mcp-tool-grants'] })
   // And an `mcp_servers` frame from a probe that finished while the socket was
   // down, such as the one a gateway restart runs.

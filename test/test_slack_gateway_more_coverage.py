@@ -488,7 +488,9 @@ class TestDeliverResultRouting:
             ds.notify.assert_not_called()
         else:
             new_client.open_dm.assert_not_awaited()
-            ds.notify.assert_called_once_with("heartbeat", "Title", "task\n\nresult")
+            ds.notify.assert_called_once_with(
+                "heartbeat", "Title", "task\n\nresult", i18n={"id": "heartbeat_result"}
+            )
 
     @pytest.mark.asyncio
     async def test_slack_channel_arm_without_ts_posts_to_the_channel(self, monkeypatch):
@@ -507,6 +509,7 @@ class TestDeliverResultRouting:
         assert orch.slack.post_message.await_args.args[2] is None
         ds.notify.assert_called_once()
         assert ds.notify.call_args.args[0] == "heartbeat"
+        assert ds.notify.call_args.kwargs == {"i18n": {"id": "heartbeat_result"}}
 
     @pytest.mark.asyncio
     async def test_slack_channel_arm_with_empty_channel_falls_back_to_dm(self, tmp_path):
@@ -532,7 +535,9 @@ class TestDeliverResultRouting:
             await orch._deliver_result("Title", "task", "result", "")
         orch.slack.open_dm.assert_awaited_once_with("U_OWNER")
         orch.slack.post_message.assert_not_awaited()
-        ds.notify.assert_called_once_with("heartbeat", "Title", "task\n\nresult")
+        ds.notify.assert_called_once_with(
+            "heartbeat", "Title", "task\n\nresult", i18n={"id": "heartbeat_result"}
+        )
 
     @pytest.mark.asyncio
     async def test_default_arm_notifies_after_post_failure(self):
@@ -546,7 +551,9 @@ class TestDeliverResultRouting:
         # The Slack failure is swallowed; the bell still fires.
         orch.slack.post_message.assert_awaited_once()
         assert orch.slack.post_message.await_args.args[0] == "D1"
-        ds.notify.assert_called_once_with("heartbeat", "Title", "task\n\nresult")
+        ds.notify.assert_called_once_with(
+            "heartbeat", "Title", "task\n\nresult", i18n={"id": "heartbeat_result"}
+        )
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1091,10 +1098,10 @@ class TestNotifyNudgeExpired:
             created_ts=time.time() - 600,
         )
         orch._notify_nudge_expired(loop)
-        ds.notify.assert_called_once()
-        title = ds.notify.call_args.args[1]
-        body = ds.notify.call_args.args[2]
+        title, body, _meta, _priority = _monitor_notice(ds)
         assert title == "Monitoring loop spent its time budget"
+        # Its goal may be unmet, so it keeps the channel's priority and sound.
+        ds.notify.assert_called_once()
         assert (
             "60s runtime budget (awake time while the gateway runs; a restart counts "
             "the time since created_ts on the wall clock)"
@@ -1499,9 +1506,13 @@ class TestNotifyNudgeExpired:
             stopped_reason=MONITOR_TERMINAL_REASON,
         )
         orch._notify_nudge_expired(loop)
-        title = ds.notify.call_args.args[1]
+        title, _body, _meta, priority = _monitor_notice(ds)
         assert "time budget" not in title, "a finished subject is not a spent budget"
         assert title == "Monitoring loop finished — it reported done"
+        # A goal that reported done needs nothing from the user now: it keeps the
+        # channel's priority (badge, banner) but plays no sound.
+        assert priority is None
+        assert ds.notification_bus.push.call_args.args[0].no_sound is True
 
     def test_a_terminal_subject_outranks_the_cycle_cap(self):
         """A merge that lands ON the capping delivery must not read as an unmet goal.
@@ -1527,9 +1538,11 @@ class TestNotifyNudgeExpired:
             stopped_reason=MONITOR_TERMINAL_REASON,
         )
         orch._notify_nudge_expired(loop)
-        title = ds.notify.call_args.args[1]
+        title, _body, _meta, priority = _monitor_notice(ds)
         assert "cycle cap" not in title, "a finished subject is terminal, cap or no cap"
         assert title == "Monitoring loop finished — it reported done"
+        assert priority is None
+        assert ds.notification_bus.push.call_args.args[0].no_sound is True
 
     @pytest.mark.parametrize(
         ("pending", "delivered", "expected_title", "expected_body"),
@@ -1666,9 +1679,10 @@ class TestNotifyNudgeExpired:
             stopped_reason=APPROVAL_STALL_REASON,
         )
         orch._notify_nudge_expired(loop)
-        title = ds.notify.call_args.args[1]
-        body = ds.notify.call_args.args[2]
+        title, body, _meta, _priority = _monitor_notice(ds)
         assert title == "Monitoring loop stopped — it could not get tool approval"
+        # A loop that stopped short of its goal keeps the channel's priority and sound.
+        ds.notify.assert_called_once()
         assert "cycle cap" not in body
         assert "auto-approve" in body
         # Both causes get their own remedy. The evidence is slot-level, so this

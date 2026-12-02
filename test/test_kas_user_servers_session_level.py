@@ -202,6 +202,24 @@ async def test_the_payload_seam_sets_the_flag_from_the_spawned_engine(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("served", [True, False], ids=["site-served", "site-not-served"])
+async def test_the_payload_seam_moves_crews_registry_pointers_only_where_the_site_is_served(
+    monkeypatch, served
+):
+    """Under an MCP registry the hoist is told to move Crew's own marked servers."""
+    from kiro_crew import kas_registry_loopback
+
+    rt, _, _ = _make_runtime()
+    rt._harness_resolved = SimpleNamespace(
+        session_extras=AsyncMock(return_value=SessionExtras(custom_agents=[{"id": "probe"}])),
+        bundle_engine_version="0.66.117",
+    )
+    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda agent, agents: None)
+    kas_registry_loopback.set_listening(served)
+    assert (await rt._kas_custom_agents("probe")).hoist_registry_pointers is served
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("resume", [False, True], ids=["new", "load"])
 @pytest.mark.parametrize("moves", [True, False], ids=["engine-reads", "older-engine"])
 async def test_the_request_sends_the_user_server_session_level_on_new_and_load(

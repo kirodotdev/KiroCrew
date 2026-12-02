@@ -61,6 +61,16 @@ def strip_standing_grants(term: str, card_meta: dict[str, Any]) -> None:
             card_meta.pop(name, None)
 
 
+def aws_card_mark(term: str) -> dict[str, str]:
+    """The card field marking a first-use AWS card; ``{}`` for any other *term*.
+
+    Such a card's text is the gateway's own (the account and role the request
+    resolved to), which the tool call's row does not show, so every form of the
+    card shows that text beside its choices.
+    """
+    return {"aws_first_use": "1"} if term == aws_hold.TERM else {}
+
+
 def audit_reason(term: str) -> str:
     """The audit reason for an auto-approve withheld for *term*."""
     return aws_hold.TERM if term == aws_hold.TERM else "web_ask_rule"

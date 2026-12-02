@@ -69,6 +69,12 @@ class TestLegacyMemoryPresent:
         (md / "preferences.md").write_bytes(codecs.BOM_UTF8 + b"- zzqqx mode\r\n")
         assert legacy_memory_present() is True
 
+    def test_true_for_a_lone_utf16_file_so_the_migration_names_it(self, fake_config_dir):
+        md = fake_config_dir / "workspace" / "memory"
+        md.mkdir(parents=True)
+        (md / "preferences.md").write_bytes("- zzqqx mode\r\n".encode("utf-16"))
+        assert legacy_memory_present() is True
+
     def test_true_for_any_history_file(self, fake_config_dir):
         history = fake_config_dir / "workspace" / "memory" / "history"
         history.mkdir(parents=True)

@@ -28,6 +28,7 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import kas_registry_loopback
 from kiro_crew.acp import kas_agent_config_error
 from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
 from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker
@@ -712,6 +713,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 # reads it off the session's queue later and whether or not a
                 # turn is running.
                 self._fold_mcp_frame(session_id, msg)
+                if msg.id is None:
+                    # Kept here: these arrive before the session they name is
+                    # registered, and its start reads them if its servers fail.
+                    kas_registry_loopback.note_sandbox_frame(msg.method, msg.params)
             if msg.id is None and msg.method == METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR:
                 # An agent file kiro-cli skipped. It arrives before the
                 # session/new response, while the session it names is not
@@ -1010,9 +1015,7 @@ async def _follow_shared_model_picker(self: AcpRuntime, params: object) -> None:
     # Stamped before the vault read yields, so two views whose reads finish out of
     # order still land in the order the engine sent them.
     seq = kas_model_catalog.next_hidden_models_seq()
-    identity = await asyncio.to_thread(
-        kas_model_catalog.vault_identity, getattr(self._harness, "spawn_machine_auth", None)
-    )
+    identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, self._harness)
     kas_model_catalog.record_hidden_models(hidden, identity=identity, seq=seq)
 
 

@@ -11,6 +11,7 @@ here; see :mod:`kiro_crew.agent_parts`.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
         iter_agent_spec_files,
         kiro_agents_dir_path,
         logger,
+        platform_compat,
         project_agent_files,
         project_agent_name,
         project_agents_dir,
@@ -120,10 +122,23 @@ def _spec_path_shape_refusal(path: Path, agents_dir: Path) -> str | None:
     off the event loop it answers inline, so a resolver child that misses its
     deadline cannot refuse a plain spec as a sensitive target.
     """
-    if path.is_symlink():
+    # Not ``path.is_symlink()``: from Python 3.14 it reads a failed probe as "no link".
+    probe = platform_compat.stat_unless_absent(path, follow_symlinks=False)
+    if probe is not None and stat.S_ISLNK(probe.st_mode):
         return "a link stands at the spec's name"
     resolved = path.resolve()
-    if resolved.parent != agents_dir.resolve():
+    agents_resolved = agents_dir.resolve()
+    if resolved.parent != agents_resolved:
+        # Booleans, never a path: Windows can resolve one side alone to its
+        # extended-length spelling, which this comparison reads as an escape.
+        strip = platform_compat.strip_extended_length_prefix
+        logger.debug(
+            "spec path refused: outside agents dir; resolved_ext_prefix=%s "
+            "agents_ext_prefix=%s equal_after_prefix_strip=%s",
+            str(resolved.parent).startswith("\\\\?\\"),
+            str(agents_resolved).startswith("\\\\?\\"),
+            strip(resolved.parent) == strip(agents_resolved),
+        )
         return "the path resolves outside the agents directory"
     if is_sensitive_canonical_path(str(resolved)):
         return "the path resolves to a sensitive target"

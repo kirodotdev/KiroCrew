@@ -474,6 +474,30 @@ def routed_slug(name: str, entry: Any, provider_for_server: Any, backend: str | 
     return slug if _chat_backend_bridged() or holds_grant(slug) is True else ""
 
 
+def bridge_serves_entry(name: str, entry: Any, provider_for_server: Any) -> bool:
+    """Whether Crew's sign-in could serve this entry once it holds the grant. Blocking.
+
+    :func:`routed_slug`'s per-entry checks, without custody, a backend or a held
+    grant, so a dashboard row offers the preview only where the bridge would serve
+    the entry. The owner record is left to the row's own ``ownerSignIn``.
+    """
+    from kiro_crew.connections.owner_servers import is_signable_name, remote_url
+
+    if not isinstance(entry, dict) or has_credential_header(entry.get("headers")):
+        return False
+    if name in SUPPORTED_SLUGS and not _left_to_owner(name, entry):
+        provider = (
+            _dcr_provider(name, entry) if name in DCR_SLUGS else provider_for_server(name, entry)
+        )
+        return provider is not None
+    return (
+        remote_url(entry) is not None
+        and entry.get("type") != "sse"
+        and is_signable_name(name, entry)
+        and not _card_claims(name, entry)
+    )
+
+
 def bridges_chat_sessions() -> bool:
     """Whether an ordinary chat session may be bridged. Blocking.
 
@@ -504,6 +528,19 @@ def configured_entry_routed(slug: str) -> bool | None:
             entry = {"url": server.url, "headers": headers}
             return bool(routed_slug(slug, entry, provider_for_server))
     return None
+
+
+def routed_custom_key(name: str, url: str, headers: Any, declared_type: str) -> str:
+    """The :func:`custom_key` a chat reaches this owner-added row through, else ``""``. Blocking.
+
+    :func:`routed_slug` for the chat backend over the row's url, headers and
+    type (a legacy SSE server keeps its own path), so the row agrees with the bridge.
+    """
+    from kiro_crew.connections.oauth_clients import provider_for_server
+
+    entry = {"url": url, "headers": headers, "type": declared_type}
+    key = routed_slug(name, entry, provider_for_server)
+    return key if is_custom_key(key) else ""
 
 
 def owns(slug: str) -> bool:
@@ -682,14 +719,19 @@ async def _post_token(slug: str, form: dict[str, str]) -> dict[str, Any]:
     """POST the token endpoint; the decoded JSON answer. Never logs a value."""
     import aiohttp
 
+    from kiro_crew.http_proxy import resolve_proxy
+
     timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECS)
+    url = _ENDPOINTS[slug]["token"]
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
-                _ENDPOINTS[slug]["token"],
+                url,
                 data=form,
                 headers={"Accept": "application/json"},
                 allow_redirects=False,
+                proxy=proxy,
             ) as resp:
                 if resp.status >= 400:
                     # Google and Asana answer a dead refresh token with a 400 whose
@@ -1132,6 +1174,8 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
     """Upstream revoke of *tokens* in the vendor's shape; best effort, never raises."""
     import aiohttp
 
+    from kiro_crew.http_proxy import resolve_proxy
+
     if slug in DCR_SLUGS or is_custom_key(slug):
         from kiro_crew.connections.crew_oauth_dcr import revoke
 
@@ -1152,11 +1196,13 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
             values = {"token": token or tokens.refresh or tokens.access}
             if client is not None:
                 values.update(client_id=client.client_id, client_secret=client.client_secret)
+            proxy = await asyncio.to_thread(resolve_proxy, endpoint["revoke"])
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     endpoint["revoke"],
                     data={k: values[k] for k in form_fields},
                     allow_redirects=False,
+                    proxy=proxy,
                 ) as resp:
                     ok_field = endpoint.get("revoke_ok_field")
                     if resp.status != 200 or not ok_field:
@@ -1168,15 +1214,18 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
                         return False
                     return isinstance(body, dict) and body.get(ok_field) is True
         auth = aiohttp.BasicAuth(client.client_id, client.client_secret)
+        url = _ENDPOINTS[slug]["revoke"].format(
+            client_id=urllib.parse.quote(client.client_id, safe="")
+        )
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.delete(
-                _ENDPOINTS[slug]["revoke"].format(
-                    client_id=urllib.parse.quote(client.client_id, safe="")
-                ),
+                url,
                 json={"access_token": tokens.access},
                 auth=auth,
                 headers={"Accept": "application/vnd.github+json"},
                 allow_redirects=False,
+                proxy=proxy,
             ) as resp:
                 return resp.status in (204, 404)
     except (CrewOAuthError, aiohttp.ClientError, asyncio.TimeoutError, OSError):

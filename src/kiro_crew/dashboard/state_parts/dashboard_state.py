@@ -430,6 +430,7 @@ class DashboardState:
         self.cloud_launch_sync: bool = False  # tests set True to run launches inline
         self.cloud_launch_reaped: bool = False  # orphan reap is once per process
         self.cloud_launch_lock: Any = None  # asyncio.Lock serializing launch creation
+        self.cloud_launch_reap_lock: Any = None  # held across the once-per-process reap
         # MCP gateway control plane — wired by GatewayOrchestrator AFTER
         # dashboard init (the broker starts before dashboard_state exists).
         # Read by the /api/mcp-gateway/* handlers off request.app['state'].
@@ -1200,8 +1201,15 @@ class DashboardState:
             )
             # The log alone is not enough: an empty library with no word on
             # screen reads as data loss. The bell feed is where the user looks.
+            kept_as = self._knowledge_store.kept_as
             for warning in self._knowledge_store.warnings:
-                self.notify("agent", "Knowledge library was reset", warning, url="/knowledge")
+                self.notify(
+                    "agent",
+                    "Knowledge library was reset",
+                    warning,
+                    url="/knowledge",
+                    i18n={"id": "knowledge_reset", "params": {"file": kept_as}},
+                )
         return self._knowledge_store
 
     @property
@@ -1427,6 +1435,7 @@ class DashboardState:
     folder_breadcrumb = _sidebar_stores.folder_breadcrumb
     read_durable_tags_snapshot = _sidebar_stores.read_durable_tags_snapshot
     load_tags = _sidebar_stores.load_tags
+    _reload_tag_boards_if_load_failed = _sidebar_stores._reload_tag_boards_if_load_failed
     save_tags = _sidebar_stores.save_tags
     save_tags_snapshot = _sidebar_stores.save_tags_snapshot
     save_tag_boards = _sidebar_stores.save_tag_boards

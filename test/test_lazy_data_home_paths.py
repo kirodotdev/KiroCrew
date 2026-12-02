@@ -234,7 +234,7 @@ def _frozen_path_constants_for(src: Path, paths_module: Path) -> tuple[str, ...]
     offenders: list[str] = []
     for py, text in _iter_source(src):
         # App-internal test harnesses legitimately capture the real data-home
-        # path before monkeypatching (e.g. spec_builder's _REAL_STATE_DIR).
+        # path before monkeypatching.
         if "tests" in py.parts:
             continue
         try:
@@ -444,8 +444,6 @@ _CONFIG_DIR_ACCESSORS = [
     ("kiro_crew.dashboard.handlers.hooks", "_HOOK_STORE_PATH", "_hook_store_path"),
     ("kiro_crew.dashboard.handlers.mcp", "_KIROCREW_MCP_JSON", "_kirocrew_mcp_json"),
     ("kiro_crew.slack.sessions_view", "_SESSIONS_DIR", "_sessions_dir"),
-    ("kiro_crew.apps.builtins.auto_research.handlers", "RESEARCH_DIR", "research_dir"),
-    ("kiro_crew.apps.builtins.auto_research.handlers", "DB_PATH", "db_path"),
 ]
 
 

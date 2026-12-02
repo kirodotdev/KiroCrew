@@ -185,14 +185,20 @@ def queued_message_holders(orchestrator: Any) -> list[Holder]:
         except Exception:
             logger.warning("quiescence: channel queue count failed", exc_info=True)
             held = [Holder(work_holders.UNREADABLE, "channel queue")]
+    from kiro_crew.dashboard import stop_report_hold
+
     for key, slot in _slot_items(state):
         try:
             queue = list(getattr(slot, "_queue", None) or ())
-            if not queue:
+            # What a person's Stop holds, its reports and the synthesis they armed,
+            # waits for a person, as a paused crew's send does, and a restart would
+            # lose it before its delivery is settled.
+            lost = stop_report_hold.kept(slot)
+            if queue and not _carried_across_restart(slot):
+                lost += len(queue)
+            if not lost:
                 continue
-            if _carried_across_restart(slot):
-                continue
-            held.append(Holder(work_holders.QUEUED, str(key), count=len(queue)))
+            held.append(Holder(work_holders.QUEUED, str(key), count=lost))
         except Exception:
             logger.warning("quiescence: slot queue count failed", exc_info=True)
             held.append(Holder(work_holders.UNREADABLE, "slot queue"))

@@ -23,7 +23,7 @@ from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.slack.step_labels import slack_step_label
 from kiro_crew.slack.stream_window import message_landed_since, messages_noted
-from kiro_crew.tool_call_title import derive_tool_call_title
+from kiro_crew.tool_call_title import derive_tool_call_title, format_raw_command
 from kiro_crew.tool_row_prefix import tool_row, tool_row_kind
 from kiro_crew.wakatime.heartbeats import is_coding_event
 
@@ -49,6 +49,11 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _failed_write_entries,
         _record_turn_snapshot,
+    )
+    from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import (
+        _arm_mirror_stream_renewal,
+        _move_mirror_stream,
+        _note_mirror_stream_opened,
     )
     from kiro_crew.dashboard.chat_turn.native_cards import (
         _append_native_output,
@@ -346,7 +351,11 @@ def _mirror_step_title(event: Any, call: Any = None, cwd: str = "") -> str:
     with redaction_seams.output_seam(redaction_seams.CHANNELS):
         title, _ = redact_exfiltration_urls(title)
         title, _ = redact_credentials(title)
-    return title[:75]
+    # Slack shows a collapsed step's title on one line: the same cut the channel
+    # renderer gives its card titles (first line, word boundary, ``…``), taken
+    # after redaction so the cut never leaves a partial key the redactor
+    # cannot match.
+    return format_raw_command(title)
 
 
 async def _refine_mirror_step(turn: _ChatTurn, event: Any) -> None:
@@ -385,16 +394,20 @@ async def _refine_mirror_step(turn: _ChatTurn, event: Any) -> None:
     turn._mirror_active_task_title = _mirror_active_task_title
     if event.tool_purpose:
         turn._mirror_refinable_call = None
-    try:
-        await state.slack_client.append_task(
-            turn._mirror_chan,
-            turn._mirror_stream_ts,
-            turn._mirror_active_task,
-            _mirror_active_task_title,
-            "in_progress",
-        )
-    except Exception:
-        logger.debug("Mirror tool task rename failed", exc_info=True)
+    async with turn._mirror_stream_lock:
+        # A renewal under way moves the step: the rename follows it to the stream it opens.
+        if not turn._mirror_stream_ts:
+            return
+        try:
+            await state.slack_client.append_task(
+                turn._mirror_chan,
+                turn._mirror_stream_ts,
+                turn._mirror_active_task,
+                _mirror_active_task_title,
+                "in_progress",
+            )
+        except Exception:
+            logger.debug("Mirror tool task rename failed", exc_info=True)
 
 
 async def _on_tool_call(turn: _ChatTurn, event) -> None:
@@ -604,18 +617,18 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
             turn._pending_tool_ids.pop(event.tool_call_id, None)
         else:
             turn._pending_tool_ids[event.tool_call_id] = _post_identity
-        # The claim key binds the TOOL to its arguments, so only a call
-        # that resolves to a directive tool records one: trusted
-        # _meta.kiro identity first, else kiro-agent's own
-        # ``@kirocrew-core/<tool>`` WIRE title -- never event.title,
-        # which select_tool_title fills from a shell call's
-        # model-authored rawInput.description. A shell call, or any
-        # other tool, records nothing and can claim nothing.
+        # The claim key binds the tool to the arguments of the call that
+        # parked the record. Use identities from the wire, before rendering.
+        _claude_stamp = event.claude_mcp_tool_name
         _dir_for_digest = session_directive.directive_tool_from_call(
-            event.mcp_server_name or "", event.tool_name or "", event.wire_title or ""
+            event.mcp_server_name or "",
+            event.tool_name or "",
+            event.wire_title or "",
+            claude_mcp_tool_name=_claude_stamp,
         )
-        if _dir_for_digest:
+        if _dir_for_digest or _claude_stamp:
             _pending_dir_for_digest[event.tool_call_id] = _dir_for_digest
+        if _dir_for_digest:
             if event.raw_tool_params is not None:
                 _pending_input_digest[event.tool_call_id] = session_directive.event_input_digest(
                     _dir_for_digest,
@@ -702,110 +715,85 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
         and not cross_surface_withheld(state, slot)
         and not slack_publication_withheld(state, slot, _mirror_chan, _mirror_thread)
     ):
-        try:
-            if not turn._mirror_stream_tried:
-                # First mirrored tool: the task stream takes over from
-                # the "Thinking…" placeholder, whose line would
-                # otherwise sit above the plan's own header for good.
-                turn._mirror_stream_tried = True
-                # Top-level (``None``) for a code channel's own session. The
-                # owner is the recipient: the only person the gateway answers
-                # on Slack, and an org-wide install refuses a stream naming nobody.
-                # The count is read before the request: a message that lands
-                # while Slack opens the stream is below it.
-                _noted = messages_noted()
-                _mirror_stream_ts = (
-                    await state.slack_client.start_stream(
-                        _mirror_chan,
-                        turn._mirror_post_ts or "",
-                        user_id=state.owner_id or None,
+        async with turn._mirror_stream_lock:
+            # The renewal timer may have replaced the stream since the turn read it.
+            _mirror_stream_ts = turn._mirror_stream_ts
+            _mirror_active_task = turn._mirror_active_task
+            try:
+                if not turn._mirror_stream_tried:
+                    # First mirrored tool: the task stream takes over from
+                    # the "Thinking…" placeholder, whose line would
+                    # otherwise sit above the plan's own header for good.
+                    turn._mirror_stream_tried = True
+                    # Top-level (``None``) for a code channel's own session. The
+                    # owner is the recipient: the only person the gateway answers
+                    # on Slack, and an org-wide install refuses a stream naming nobody.
+                    # The count is read before the request: a message that lands
+                    # while Slack opens the stream is below it.
+                    _noted = messages_noted()
+                    _mirror_stream_ts = (
+                        await state.slack_client.start_stream(
+                            _mirror_chan,
+                            turn._mirror_post_ts or "",
+                            user_id=state.owner_id or None,
+                        )
+                        or ""
                     )
-                    or ""
+                    turn._mirror_stream_ts = _mirror_stream_ts
+                    _note_mirror_stream_opened(turn, _noted)
+                    if _mirror_stream_ts:
+                        # Slack ends it 10 minutes on, whether or not a tool call comes.
+                        _arm_mirror_stream_renewal(turn)
+                        turn._mirror_thinking_ts = await _retire_mirror_thinking(
+                            state.slack_client, _mirror_chan, turn._mirror_thinking_ts
+                        )
+            except Exception:
+                logger.debug("Mirror task stream start failed", exc_info=True)
+            if _mirror_stream_ts and message_landed_since(
+                _mirror_chan, turn._mirror_post_ts, turn._mirror_stream_messages_noted
+            ):
+                # A person wrote in the thread below the step list, so this step and
+                # the ones after it are drawn under their message.
+                _mirror_stream_ts, _moved_noted = await _move_mirror_stream(
+                    state.slack_client,
+                    _mirror_chan,
+                    turn._mirror_post_ts or "",
+                    state.owner_id or None,
+                    _mirror_stream_ts,
+                    (_mirror_active_task, _mirror_active_task_title),
                 )
                 turn._mirror_stream_ts = _mirror_stream_ts
-                if _mirror_stream_ts:
-                    turn._mirror_stream_messages_noted = _noted
-                    turn._mirror_thinking_ts = await _retire_mirror_thinking(
-                        state.slack_client, _mirror_chan, turn._mirror_thinking_ts
-                    )
-        except Exception:
-            logger.debug("Mirror task stream start failed", exc_info=True)
-        if _mirror_stream_ts and message_landed_since(
-            _mirror_chan, turn._mirror_post_ts, turn._mirror_stream_messages_noted
-        ):
-            # A person wrote in the thread below the step list, so this step and
-            # the ones after it are drawn under their message.
-            _mirror_stream_ts, turn._mirror_stream_messages_noted = await _move_mirror_stream(
-                state.slack_client,
-                _mirror_chan,
-                turn._mirror_post_ts or "",
-                state.owner_id or None,
-                _mirror_stream_ts,
-                (_mirror_active_task, _mirror_active_task_title),
-            )
-            turn._mirror_stream_ts = _mirror_stream_ts
-            _mirror_active_task = ""
-            turn._mirror_active_task = _mirror_active_task
-            turn._mirror_refinable_call = None
-        if _mirror_stream_ts:
-            try:
-                if _mirror_active_task:
+                _note_mirror_stream_opened(turn, _moved_noted)
+                _mirror_active_task = ""
+                turn._mirror_active_task = _mirror_active_task
+                turn._mirror_refinable_call = None
+            if _mirror_stream_ts:
+                try:
+                    if _mirror_active_task:
+                        await state.slack_client.append_task(
+                            _mirror_chan,
+                            _mirror_stream_ts,
+                            _mirror_active_task,
+                            _mirror_active_task_title,
+                            "complete",
+                        )
+                    _mirror_task_counter += 1
+                    turn._mirror_task_counter = _mirror_task_counter
+                    _mirror_active_task = f"tool_{_mirror_task_counter}"
+                    turn._mirror_active_task = _mirror_active_task
+                    _task_title = _mirror_step_title(event, cwd=_client_cwd(client))
+                    _mirror_active_task_title = _task_title
+                    turn._mirror_active_task_title = _mirror_active_task_title
+                    turn._mirror_refinable_call = None if event.tool_purpose else event
                     await state.slack_client.append_task(
                         _mirror_chan,
                         _mirror_stream_ts,
                         _mirror_active_task,
-                        _mirror_active_task_title,
-                        "complete",
+                        _task_title,
+                        "in_progress",
                     )
-                _mirror_task_counter += 1
-                turn._mirror_task_counter = _mirror_task_counter
-                _mirror_active_task = f"tool_{_mirror_task_counter}"
-                turn._mirror_active_task = _mirror_active_task
-                _task_title = _mirror_step_title(event, cwd=_client_cwd(client))
-                _mirror_active_task_title = _task_title
-                turn._mirror_active_task_title = _mirror_active_task_title
-                turn._mirror_refinable_call = None if event.tool_purpose else event
-                await state.slack_client.append_task(
-                    _mirror_chan,
-                    _mirror_stream_ts,
-                    _mirror_active_task,
-                    _task_title,
-                    "in_progress",
-                )
-            except Exception:
-                logger.debug("Mirror tool task failed", exc_info=True)
-
-
-async def _move_mirror_stream(
-    slack_client: Any,
-    channel: str,
-    thread_ts: str,
-    owner_id: str | None,
-    stream_ts: str,
-    running: tuple[str, str],
-) -> tuple[str, int | None]:
-    """Close the mirror's step list *stream_ts* and open a fresh one at the thread's end.
-
-    *running* is the id and title of the step still open on it, closed where it
-    was drawn so the old message ends complete. Returns the new stream's ts and
-    the ``messages_noted()`` count it opened at, or ``("", None)`` when Slack
-    gave none: the turn then mirrors no more steps, as when its first stream is
-    refused. Best-effort and never raises: the step list is decoration.
-    """
-    task_id, title = running
-    try:
-        if task_id:
-            await slack_client.append_task(channel, stream_ts, task_id, title, "complete")
-        await slack_client.stop_stream(channel, stream_ts)
-    except Exception:
-        logger.debug("Mirror task stream close failed before a move", exc_info=True)
-    noted = messages_noted()  # before the request, as for the turn's first stream
-    try:
-        new_ts = await slack_client.start_stream(channel, thread_ts, user_id=owner_id) or ""
-    except Exception:
-        logger.debug("Mirror task stream start failed after a move", exc_info=True)
-        new_ts = ""
-    return new_ts, (noted if new_ts else None)
+                except Exception:
+                    logger.debug("Mirror tool task failed", exc_info=True)
 
 
 async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
@@ -840,14 +828,22 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
             wire_title=event.wire_title or "",
         )
     _dir_refresh = _pending_dir_for_digest.get(event.tool_call_id, "")
-    if not _dir_refresh:
-        # claude-agent-acp's initial tool_call carries a generic title
-        # and the refinement carries the real one, so the tool may only
-        # resolve here. The gate is the same resolver either way.
-        _dir_refresh = session_directive.directive_tool_from_call(
-            event.mcp_server_name or "", event.tool_name or "", event.wire_title or ""
+    _claude_stamp = event.claude_mcp_tool_name
+    if event.tool_call_id not in _pending_dir_for_digest or (
+        _claude_stamp and event.tool_call_id not in turn._pending_dir_tool
+    ):
+        # A Claude stamp can first arrive on a refinement and supersede the
+        # initial wire title. Cache even an empty verdict for a stamped frame.
+        _resolved = session_directive.directive_tool_from_call(
+            event.mcp_server_name or "",
+            event.tool_name or "",
+            event.wire_title or "",
+            claude_mcp_tool_name=_claude_stamp,
         )
-        if _dir_refresh:
+        if _resolved != _dir_refresh:
+            _pending_input_digest.pop(event.tool_call_id, None)
+        _dir_refresh = _resolved
+        if _dir_refresh or _claude_stamp:
             _pending_dir_for_digest[event.tool_call_id] = _dir_refresh
     from kiro_crew.dashboard import session_send_receipts
 

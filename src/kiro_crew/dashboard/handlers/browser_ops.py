@@ -90,6 +90,7 @@ from aiohttp import web
 from kiro_crew import browser_host_trust
 from kiro_crew.apps import browser_sites
 from kiro_crew.apps.browser_sites import app_browser_sites, browser_call_url, url_matches
+from kiro_crew.browser_harness import host_vet
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.browser_harness import run_budget, session_contexts
 from kiro_crew.browser_harness import sign_in as browser_sign_in
@@ -429,6 +430,16 @@ def build_context(
             raise HelperError("the browser is not running")
         await _GatedRelay(relay, caller_key or session_key).emulate(target_id, method, params)
 
+    async def _document_remote(host: str) -> Any:
+        # The tab the daemon is on now: the one whose landing is being judged.
+        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
+        read = getattr(relay, "document_remote", None)
+        if not callable(read):
+            return None
+        tab = await helper("current_tab")
+        target = (tab.get("targetId") or tab.get("target_id")) if isinstance(tab, dict) else None
+        return read(target, host) if isinstance(target, str) and target else None
+
     return harness_ops.OpContext(
         helper=helper,
         step=_step,
@@ -444,6 +455,8 @@ def build_context(
             if sites
             else lambda url: committed_url_allowed(url, own_origins)
         ),
+        check_host=host_vet.check_url,
+        landing_inward=lambda url: host_vet.landing_inward(url, _document_remote),
         loop=_loop,
         mark=_mark,
         record=_record,
@@ -1246,8 +1259,9 @@ async def run_browser_op(
     _readable, wanted = browser_call_url({"op": op, "args": args})
     own = _own_origins(request)
     # Off the loop: the gate reads the operator's local-origins setting from disk.
-    if isinstance(wanted, str) and not await asyncio.to_thread(
-        committed_url_allowed, wanted.strip(), own
+    if isinstance(wanted, str) and (
+        not await asyncio.to_thread(committed_url_allowed, wanted.strip(), own)
+        or getattr(await host_vet.check_url(wanted.strip()), "inward", False)
     ):
         _audit(request, "denied", "url_blocked")
         return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT), 200

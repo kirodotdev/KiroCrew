@@ -1409,7 +1409,7 @@ def test_placeholder_source_env_mirrors_the_forwarder_filters(monkeypatch) -> No
 # kiro-cli spawns MCP entries on Windows through ``cmd.exe /C``, which strips the outer
 # quotes once a line holds more than two, so a quoted ``Program Files`` interpreter
 # becomes ``C:\Program``. Stub flags ride in the base64url envelope, so only ``command``
-# needs a metacharacter-free spelling (the 8.3 short form).
+# needs a metacharacter-free spelling (the 8.3 short form, when it has none).
 
 
 @pytest.fixture(autouse=True)

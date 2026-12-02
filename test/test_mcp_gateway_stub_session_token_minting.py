@@ -365,7 +365,7 @@ async def test_the_runtime_names_the_session_before_its_stubs_can_register(
 
     sent: list[tuple[Any, ...]] = []
 
-    async def _record(socket_path, pid, session_key, channel_id, token, work_dir=""):
+    async def _record(socket_path, pid, session_key, channel_id, token, work_dir="", *_a, **_kw):
         sent.append((socket_path, pid, session_key, token))
         return True
 
@@ -458,7 +458,9 @@ def test_the_shared_runtime_rekey_claims_its_own_session_not_the_runtime(
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token, work_dir="": pushed.append((pid, key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (pid, key, token)
+        ),
     )
 
     class _Handle:
@@ -612,7 +614,9 @@ async def test_warm_reuse_claims_the_fresh_sessions_stubs(
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token, work_dir="": pushed.append((key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (key, token)
+        ),
     )
     provider = sp_mod.AcpSessionProvider.__new__(sp_mod.AcpSessionProvider)
     provider._handle = _Handle(TOKEN_A)
@@ -654,7 +658,9 @@ async def test_a_cold_started_session_can_re_bind_after_a_respawn(
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token, work_dir="": pushed.append((pid, key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (pid, key, token)
+        ),
     )
 
     # What a provider that never learned its key would have pushed — and what
@@ -736,7 +742,9 @@ async def test_a_subagents_own_turn_re_establishes_its_claim(
     monkeypatch.setattr(
         sp_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token, work_dir="": pushed.append((pid, key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (pid, key, token)
+        ),
     )
     provider = sp_mod.AcpSessionProvider(_Handle(), _Runtime(), session_key=SUB_KEY)
     async for _event in provider.stream("go"):
@@ -751,7 +759,9 @@ def test_the_client_reclaim_names_its_own_token(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(
         client_mod,
         "schedule_claim",
-        lambda socket_path, pid, key, channel, token, work_dir="": pushed.append((key, token)),
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (key, token)
+        ),
     )
     client = client_mod.AcpClient.__new__(client_mod.AcpClient)
     client._stub_session_token = TOKEN_A

@@ -62,9 +62,10 @@ export function relayPaneBridge(): RelayPaneBridge | null {
 
 /** Where the pane goes, in CSS px with this page's viewport: <main>'s rect, widened
  *  over the local nav rail's column when one sits to its left, because the remote
- *  Crew draws its own rail (one rail on screen, as with an SSH Crew). Null while
- *  <main> has no size. */
-export function relayPaneRect(): [Rect, Viewport] | null {
+ *  Crew draws its own rail (one rail on screen, as with an SSH Crew). With `below`
+ *  (a banner that must stay on screen), the pane's top drops under it, with the same
+ *  gap under the banner as above it. Null while <main> has no size. */
+export function relayPaneRect(below?: HTMLElement | null): [Rect, Viewport] | null {
   const r = document.getElementById('main-content')?.getBoundingClientRect()
   if (!r?.width || !r.height) return null
   const rail = document.querySelector<HTMLElement>('nav.focus-chrome-rail')
@@ -72,7 +73,9 @@ export function relayPaneRect(): [Rect, Viewport] | null {
   const x = rail && rr && rr.width > 0 && rr.right <= r.x
     ? Math.max(0, rr.x - (parseFloat(getComputedStyle(rail).marginLeft) || 0))
     : r.x
-  return [{ x, y: r.y, width: r.x + r.width - x, height: r.height }, { width: window.innerWidth, height: window.innerHeight }]
+  // Layout offsets, not its rect, so the banner's entrance animation does not move the pane.
+  const y = below ? Math.max(r.y, below.offsetTop + below.offsetHeight + (below.offsetTop - r.y)) : r.y
+  return [{ x, y, width: r.x + r.width - x, height: r.y + r.height - y }, { width: window.innerWidth, height: window.innerHeight }]
 }
 
 /** Open (or bring forward) a relay Crew's pane and make its tab the active one, unless a newer

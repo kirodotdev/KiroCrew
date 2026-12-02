@@ -24,6 +24,15 @@ Rules (each is pinned by `test/test_ci_shard_retry.py`):
    xdist worker (a report with no setup/call/teardown phase), a collection
    error, a session `-x` / `--maxfail` stopped early, or a failure a plugin
    counted beside the tests (a `--cov-fail-under` miss) retries nothing.
+   Nor does a session in which a failed test is the pull request's own: its
+   file is among the paths the pull request changed, or a ``conftest.py`` in
+   its folder or a folder above it is, or any Python file under ``test/`` that
+   is not a test module is (a shared helper or fixture; imports are not
+   traced). A pull request's own test must pass without a retry.
+   $CI_SHARD_RETRY_CHANGED_FILES names a file with ``CHANGED_MARKER`` on its
+   first line and one changed path per line after it. When the variable is
+   unset, or the file cannot be read or does not start with the marker,
+   nothing is retried.
 3. The retry is one fresh pytest pass with the session's own arguments and
    ``-n 0``: it collects what the session collected, wherever the selection
    came from (command line, ini ``addopts`` or $PYTEST_ADDOPTS), and
@@ -67,6 +76,11 @@ ENV_EVENT = "CI_SHARD_RETRY_EVENT"
 ENV_RECORD = "CI_SHARD_RETRY_RECORD"
 ENV_SHARD = "CI_SHARD_RETRY_SHARD"
 ENV_HEAD_SHA = "CI_SHARD_RETRY_HEAD_SHA"
+# A file naming the paths this pull request changed, one per line.
+ENV_CHANGED = "CI_SHARD_RETRY_CHANGED_FILES"
+# The first line of that file: what tells a written list, an empty one
+# included, from a file that was never written or was cut short at its start.
+CHANGED_MARKER = "# files this pull request changed"
 # Set only on the retry pass: where it writes each node id's outcome.
 ENV_RESULTS = "CI_SHARD_RETRY_RESULTS"
 # Set only on the retry pass: the JSON list of failed node ids it runs.
@@ -119,6 +133,64 @@ def printable(text: str, limit: int = SUMMARY_CHARS) -> str:
 
 def enabled(env: dict[str, str]) -> bool:
     return env.get(ENV_ON) == "1" and env.get(ENV_EVENT) == "pull_request"
+
+
+def repo_path(text: str) -> str:
+    """A path as git and pytest both spell it: forward slashes, no leading ``./``."""
+    path = text.strip().replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def file_of(nodeid: str) -> str:
+    """The file a node id belongs to: what precedes its first ``::``."""
+    return repo_path(nodeid.split("::", 1)[0])
+
+
+def changed_files(env: dict[str, str]) -> frozenset[str] | None:
+    """The paths this pull request changed, or ``None`` when they are not known.
+
+    Read from the file $CI_SHARD_RETRY_CHANGED_FILES names: ``CHANGED_MARKER``
+    on its first line, then one path per line. The marker alone is a pull
+    request that changed no file. ``None`` (the variable unset or empty, a file
+    that cannot be read, or one that does not start with the marker) means the
+    caller cannot tell a changed test from any other, and retries nothing.
+    """
+    name = env.get(ENV_CHANGED)
+    if not name:
+        return None
+    try:
+        lines = Path(name).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not lines or lines[0].strip() != CHANGED_MARKER:
+        return None
+    return frozenset(path for path in map(repo_path, lines[1:]) if path)
+
+
+def _is_test_module(name: str) -> bool:
+    return name.startswith("test_") or name.endswith("_test.py")
+
+
+def changed_for(test_path: str, changed: frozenset[str]) -> str | None:
+    """The changed path that makes the test file ``test_path`` the pull request's own.
+
+    Its own file; a ``conftest.py`` in its folder or in a folder above it; or
+    any other Python file under ``test/`` that is not a test module, which is a
+    shared helper or fixture module any test may import (imports are not
+    traced). ``None`` when the pull request changed none of these.
+    """
+    if test_path in changed:
+        return test_path
+    for path in sorted(changed):
+        folder, _, name = path.rpartition("/")
+        if name == "conftest.py":
+            if not folder or test_path.startswith(folder + "/"):
+                return path
+        elif path.startswith("test/") and name.endswith(".py") and not _is_test_module(name):
+            return path
+    return None
 
 
 def record_path(env: dict[str, str]) -> Path:
@@ -278,6 +350,25 @@ class _Retry:
             # A plugin failed the run beside the tests (a `--cov-fail-under` miss):
             # a green retry would clear that failure too.
             self._say(session, "shard-retry: a failure beside the tests; no retry.")
+            return
+        changed = changed_files(dict(os.environ))
+        if changed is None:
+            # Without the list a changed test cannot be told from any other.
+            self._say(
+                session,
+                "shard-retry: the files this pull request changed are not known; no retry.",
+            )
+            return
+        failed_files = sorted({file_of(nodeid) for nodeid in self.failures})
+        own = sorted({hit for hit in (changed_for(path, changed) for path in failed_files) if hit})
+        if own:
+            # A pull request's own test must pass without help: a retry would
+            # let a flaky new test, fixture or flake fix that does not work go green.
+            self._say(
+                session,
+                "shard-retry: a failed test is in, or is set up by, a file this pull "
+                f"request changed ({printable(', '.join(own))}); no retry.",
+            )
             return
         if len(self.failures) > MAX_RETRY:
             self._say(

@@ -18,6 +18,7 @@ import threading
 import time
 import unicodedata
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from kiro_crew import memory_decay, memory_record_facets, memory_record_meaning, memory_schema
@@ -83,6 +84,9 @@ _FILTER_KEYS = {
     "since",
     "until",
     "date_field",
+    "box",
+    "box_layout",
+    "box_kinds",
 }
 
 
@@ -113,6 +117,29 @@ def _query(raw: Any) -> dict:
     if filters:
         result["filters"] = filters
     return result
+
+
+def _with_box(store: Any, filters: dict) -> dict:
+    """*filters* with a memory graph ``box`` resolved against *store*'s layout."""
+    if "box" not in filters:
+        return filters
+    from kiro_crew.memory_graph_service import graph_for
+
+    graph = graph_for(Path(store._db_path))
+    # Adoption and box resolution must use the same build.
+    with graph._lock:
+        if filters.get("box_layout") != graph.sidecar.revision():
+            raise MemoryEditError(
+                "The graph changed since this box was drawn. Draw it again.",
+                "stale_memory_box",
+                409,
+            )
+        return memory_record_facets.resolve_box(
+            filters,
+            lambda box, kinds: graph.sidecar.ids_in_box(
+                (box[0], box[1], box[2], box[3]), kinds or None
+            ),
+        )
 
 
 def _identity(item: Any, *, revision: bool = False) -> tuple[str, str]:
@@ -279,7 +306,7 @@ def _rows(
     else:
         sql = f"SELECT b.*, '' AS derived_from{search_meta} FROM ({sql}) b{search_join} ORDER BY b.kind,b.id"
     cursor = _scan(store, sql, sem_ids + epi_ids, packable=identities is None)
-    filters: dict = query.get("filters") or {}
+    filters: dict = _with_box(store, query.get("filters") or {})
     matched = -1
     try:
         for row in cursor:
@@ -538,9 +565,15 @@ _FACET_CACHE_SIZE = 32
 
 
 def _cached_facets(everything: list[dict], filters: dict, kind: str, bands: int = 0) -> dict:
-    """Facet counts over *everything*, reused while the list and its strength
-    *bands* (``memory_decay.refresh``'s digest) are unchanged."""
-    key = (id(everything), kind, json.dumps(filters, sort_keys=True), bands)
+    """Facet counts over *everything*, reused while the list, its strength *bands*
+    (``memory_decay.refresh``'s digest) and the ids a box resolved to are unchanged."""
+    shown = {k: v for k, v in filters.items() if k != memory_record_facets.BOX_IDS}
+    # A rebuilt layout can move rows across the same box with no store write.
+    boxed = filters.get(memory_record_facets.BOX_IDS)
+    box_digest = (
+        hashlib.sha256("\0".join(sorted(boxed)).encode()).hexdigest() if boxed is not None else ""
+    )
+    key = (id(everything), kind, json.dumps(shown, sort_keys=True), bands, box_digest)
     with _CACHE_LOCK:
         hit = _FACET_CACHE.get(key)
         if hit is not None and hit[0] is everything:
@@ -609,6 +642,33 @@ def _cached_summaries(store: Any, base: dict) -> list[dict]:
     return everything
 
 
+def matching_scores(store: Any, query: dict) -> tuple[dict[str, float], bool]:
+    """The list's word-search matches, each fully lit on the memory graph.
+
+    Use the same query, row matcher and filters as :func:`list_records` across
+    all pages. The graph has no meaning-mode control, so it must not add the
+    matches from the list's separate meaning search. Scores describe brightness
+    only; every word match scores 1 and the bool reports that meaning did not run.
+    Reads the cached light summaries, so no full record is built under the lock.
+    """
+    query = _query(query)
+    if not query["q"]:
+        raise MemoryEditError("Search needs search words.")
+    filters = _with_box(store, query.get("filters", {}))
+    with store._db_lock, _read_snapshot(store):
+        everything = _cached_summaries(store, {"q": query["q"], "kind": "all"})
+        # The strength filter reads today's band, as the list does.
+        memory_decay.refresh(everything, datetime.now(timezone.utc))
+        return {
+            summary["id"]: 1.0
+            for summary in everything
+            if (query["kind"] == "all" or summary["kind"] == query["kind"])
+            and memory_record_facets.matches(summary, filters)
+            and isinstance(summary["id"], str)
+            and summary["id"]
+        }, False
+
+
 def list_records(
     store: Any,
     query: dict,
@@ -664,7 +724,7 @@ def list_records(
                     entries.append(row)
                 total += 1
         return {"entries": entries, "total": total, "has_more": total > offset + limit}
-    filters = query.get("filters", {})
+    filters = _with_box(store, query.get("filters", {}))
     with store._db_lock, _read_snapshot(store):
         # One light pass over every search match, then only the page is assembled.
         # Both passes read one snapshot, so a position names the same row in each.

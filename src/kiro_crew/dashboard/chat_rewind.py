@@ -400,6 +400,9 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # reservation below) are not part of it and must survive the commit.
         discarded_queue = list(slot._queue)
         discarded_queue_ids = {item["id"] for item in discarded_queue}
+        # So are the sub-agent reports a Stop held for that suffix, wherever they are
+        # by the commit: a Stop during the awaits moves queued ones aside.
+        discarded_queue_ids |= {item["id"] for item in slot._held_reports}
 
         # Build the user row through the slot's normal append path without
         # publishing it to the live slot before persistence succeeds. This row
@@ -786,6 +789,9 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 slot._queue[:] = [
                     entry for entry in slot._queue if entry["id"] not in discarded_queue_ids
                 ]
+                from kiro_crew.dashboard import stop_report_hold
+
+                stop_report_hold.drop(state, slot, discarded_queue_ids)
                 # ``_pending`` is edited in place for the same reason the question
                 # set is: ``drain()`` does ``slot._pending.clear()``, so a client
                 # that drains mid-boundary has already DELIVERED those rows.

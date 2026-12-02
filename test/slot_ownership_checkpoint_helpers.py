@@ -17,6 +17,7 @@ name.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -137,7 +138,7 @@ async def _persist_and_close(state, slot: _ChatSlot) -> None:
     await close_slot(state, slot, slot.key)
     assert slot.key not in state._slots
     # Closed BEFORE any resume the test then runs, whatever the clock's resolution.
-    close_before_resume(state.conversation_log, f"dashboard:{slot.key}")
+    await asyncio.to_thread(close_before_resume, state.conversation_log, f"dashboard:{slot.key}")
 
 
 @pytest.fixture(name="chat_run")

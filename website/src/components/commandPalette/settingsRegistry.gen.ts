@@ -296,14 +296,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Always use conductor mode (Slack)",
     "labelKey": "pages.settings.slackPanel.slackCode.conductor_mode",
     "labelSuffix": "Slack",
-    "hint": "Channels already running keep their agent. A conductor hands work to helper agents, so turn on “Let code channels start helper agents” too.",
+    "hint": "A thread starts as a Conductor thread only where `!conductor` works for its sender: Conductor threads must be on (slack.thread_conductor), and a public channel also needs slack.thread_conductor_public_channels. Otherwise it starts as a normal chat. A new code channel also needs “Let code channels start helper agents”, and this overrides its default agent and its folder's agent. Threads and channels already running keep what they have.",
     "tab": "channels",
     "type": "toggle",
     "occurrence": 1,
     "params": {
       "channel": "slack"
     },
-    "configKey": "slack.code_channel_defaults.conductor_mode"
+    "configKey": "slack.conductor_mode"
   },
   {
     "id": "channels.answer-in-group-spaces-webex",
@@ -2227,6 +2227,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.title-only-session-cards",
+    "label": "Title-Only Session Cards",
+    "labelKey": "pages.settings.chatPanel.compact_session_cards",
+    "description": "Show only each session title in the sidebar. This hides metadata, activity previews, and linked source chips.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    }
+  },
+  {
     "id": "chat.tool-calls-start-expanded",
     "label": "Tool calls start expanded",
     "labelKey": "pages.settings.chatPanel.tool_calls_start_expanded",
@@ -2264,6 +2276,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "advanced"
     },
     "configKey": "agent.chat_turn_timeout_secs"
+  },
+  {
+    "id": "chat.use-the-previous-chat-s-working-directory-for-new-chats",
+    "label": "Use the Previous Chat's Working Directory for New Chats",
+    "labelKey": "pages.settings.chatPanel.new_chat_previous_project",
+    "description": "New opens in the working directory of the chat you last had open.",
+    "hint": "A folder you pick that is linked to a project keeps its project, and a default sidebar folder linked to a different project leaves the new chat out. With New Session Folders on, the new chat reuses that directory instead of a fresh folder. A chat with a Bot, or one an agent, an app, a schedule or a messaging channel started, lends nothing.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.new_chat_previous_project"
   },
   {
     "id": "chat.what-enter-does-while-the-agent-is-working",
@@ -3493,7 +3519,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Approvals and questions",
-    "description": "When the agent needs a tool approval or an answer"
+    "description": "When the agent needs a tool approval or an answer, or a turn stops on an error"
   },
   {
     "id": "notifications.sound-category-turn",
@@ -3505,7 +3531,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Conversation handoffs",
-    "description": "When a conversation finishes and hands control back to you. Agent questions use the “Approvals and questions” sound instead."
+    "description": "When a conversation finishes and hands control back to you. A turn that stops on a question or an error uses the “Approvals and questions” sound instead."
   },
   {
     "id": "notifications.sound-category-cron",

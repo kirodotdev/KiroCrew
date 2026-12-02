@@ -28,6 +28,7 @@ import os
 import sys
 
 import pytest
+from adopted_notes_helpers import adopted_notes_lift
 from sandbox_governance_mask_helpers import _no_host_ssh_probe  # noqa: F401
 from sandbox_governance_mask_helpers import _POSIX_ONLY
 from test_sandbox_launcher_program import RecordingLibc, launch, refusal
@@ -214,6 +215,10 @@ class TestKeystonesAreSealedInEveryMode:
         # OUTSIDE the sandbox, so a writable (or renamable-around) grant would let an
         # agent authorize its own break-out. Only the gateway writes it.
         "host-exec-grants",
+        # The worktree leftover receipts: a receipt authorizes deleting the folder at
+        # a derived worktree path, so a writable one would let an agent have the
+        # gateway delete the user's own folder. Only the gateway writes it.
+        "worktree-leftovers",
         # The cloud launcher's config. Its `fargate.image` names the container a launch
         # runs and the task's execution role delivers the model credential into that
         # container, so a write here selects WHO RECEIVES the credential -- which is as
@@ -414,6 +419,8 @@ class TestSecretsAreMaskedInEveryMode:
         "ops_mission_control_secrets.json",
         "whatsapp",
         "apps/aws-control/data",
+        "transfer-staging",
+        # Kept beside it until no host still holds data under it.
         "aws-control-staging",
         "workspace/md-notebook/pat",
         "data.sqlite3",
@@ -744,8 +751,8 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
 
 
 def _notes_backend_targets(mode: str = "standard") -> tuple[str, ...]:
-    """What the shipped Notes backend's spawn gets back: its own manifest's declaration."""
-    return sandbox.app_declared_mask_targets("md-notebook", builtin=True, mode=mode)
+    """What the adopted Notes backend's spawn gets back: its installed manifest's declaration."""
+    return adopted_notes_lift(mode)
 
 
 class TestAppBackendOwnedLeaves:

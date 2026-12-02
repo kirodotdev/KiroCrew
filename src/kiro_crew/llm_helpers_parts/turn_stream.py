@@ -44,9 +44,11 @@ from kiro_crew.llm_helpers_parts.backend_errors import (
     _TRANSIENT_RETRIES,
     TOOL_ACTIVITY_ATTR,
     PromptBusyExhaustedError,
+    acp_error_is_throttle,
     acp_error_is_transient,
     is_context_overflow_error,
     is_prompt_busy,
+    throttle_retry_delay,
     transient_retry_delay,
 )
 from kiro_crew.llm_helpers_parts.model_fallback import (
@@ -188,6 +190,7 @@ async def stream_and_collect(
     undelivered_watch_key: str = "",
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
     spec_hooks: Any = None,
+    also_agent: str = "",
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -310,6 +313,9 @@ async def stream_and_collect(
             first on each permission request and refuse it on a block. The
             Hooks page's informational tool-call fire is unchanged. The caller
             fires the prompt and Stop events itself.
+        also_agent: A second name the hook gate judges each call under, beside
+            *agent*, the stricter verdict holding (``_resolve_permission``). Empty
+            (default) judges under *agent* alone.
 
     Returns:
         The complete response text.
@@ -465,6 +471,7 @@ async def stream_and_collect(
                             agent=agent,
                             app=app,
                             app_run=app_run,
+                            also_agent=also_agent,
                             on_decision=lambda outcome, mech, why: _decision.append(
                                 (outcome, mech, why)
                             ),
@@ -639,8 +646,12 @@ async def stream_and_collect(
                 transient_attempts += 1
                 # Exponential backoff with per-process jitter (see _JITTER_RNG):
                 # deterministic within a process for tests, uniform across the
-                # fleet so co-located peers don't retry in lockstep.
-                delay = transient_retry_delay(transient_attempts)
+                # fleet so co-located peers don't retry in lockstep. A throttle
+                # waits on the throttle curve, as the interactive ladder does.
+                if acp_error_is_throttle(exc):
+                    delay = throttle_retry_delay(transient_attempts)
+                else:
+                    delay = transient_retry_delay(transient_attempts)
                 logger.warning(
                     "Transient backend error (attempt %d/%d), retrying in %.1fs: %s",
                     transient_attempts,
@@ -827,12 +838,13 @@ async def stream_and_collect_json(
     model_fallback: bool = False,
     allow_image: bool = True,
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
+    spec_hooks: Any = None,
 ) -> dict | None:
     """Stream a message and parse the response as JSON.
 
     Combines ``stream_and_collect`` with ``parse_llm_json``.
-    Returns parsed dict or None on failure. *on_event* is handed to
-    ``stream_and_collect`` unchanged.
+    Returns parsed dict or None on failure. *on_event* and *spec_hooks* are
+    handed to ``stream_and_collect`` unchanged.
     """
     text = await stream_and_collect(
         provider,
@@ -843,5 +855,6 @@ async def stream_and_collect_json(
         model_fallback=model_fallback,
         allow_image=allow_image,
         on_event=on_event,
+        spec_hooks=spec_hooks,
     )
     return parse_llm_json(text)

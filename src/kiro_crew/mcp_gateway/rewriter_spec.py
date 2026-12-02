@@ -267,7 +267,12 @@ def _build_stub_entry(
                     # is spawned from this sidecar, not by kiro-cli.
                     fh.write(
                         json.dumps(
-                            _expand_env_map(env_pairs, notes=notes, server=server_name),
+                            _expand_env_map(
+                                env_pairs,
+                                notes=notes,
+                                server=server_name,
+                                logged=None if notes is None else notes.placeholder_misses_logged,
+                            ),
                             sort_keys=True,
                         )
                     )
@@ -512,6 +517,11 @@ def _note_declared(approvals: LaunchApprovals | None, servers: Any) -> None:
         approvals.note_declared(name)
 
 
+def _kept_per_chat(name: str, roots_excluded: frozenset[str], decided: frozenset[str]) -> bool:
+    """A name the folder rule decided keeps its own answer; any other spelling reads its alias's."""
+    return name in roots_excluded if name in decided else roots_observed(name, roots_excluded)
+
+
 def _rewrite_single_spec(
     spec: dict[str, Any],
     *,
@@ -709,7 +719,7 @@ def _rewrite_single_spec(
         # stub nothing pointed at, and a dashboard row that read "stub" for a
         # server that had none. One source of truth instead.
         # The name-wide decision already includes every declaration's vault facts.
-        if roots_observed(name, roots_excluded):
+        if _kept_per_chat(name, roots_excluded, stub_servers):
             new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}
             continue
         if name not in stub_servers and not (
@@ -821,6 +831,7 @@ def _rewrite_single_spec(
             entry=entry,
             resolved_cmd=resolved_cmd,
             entry_env=entry_env,
+            notes=notes,
         ):
             if not stay_wrapped:
                 new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}
@@ -954,6 +965,7 @@ def _rewrite_single_spec(
             entry=entry,
             resolved_cmd=resolved_cmd,
             entry_env=entry_env,
+            notes=notes,
         ):
             if not inject_stay_wrapped:
                 # Not injected at all: kiro-cli's own merge of the real settings
@@ -1075,7 +1087,11 @@ def _injectable_settings_servers(
             # HTTP/SSE — no stub needed; kiro-cli merges it from the real
             # settings file. A placeholder ``command`` does not make it stdio.
             continue
-        if roots_observed(name, roots_excluded):
+        # Injected under its alias key, it would take the name of a twin kept per chat.
+        if (
+            _kept_per_chat(name, roots_excluded, stub_servers)
+            or mcp_server_alias(name) in roots_excluded
+        ):
             continue
         if not (name in stub_servers or mcp_server_alias(name) in stub_servers):
             # Not stubbed: leave it to kiro-cli's own merge of the real
@@ -1140,6 +1156,7 @@ def _admit_launch(
     entry: Mapping[str, Any],
     resolved_cmd: str,
     entry_env: dict[str, Any],
+    notes: _RewritePassNotes | None = None,
 ) -> bool:
     """Whether a stubbed entry may be wrapped, i.e. launched by gatewayd outside the sandbox.
 
@@ -1152,7 +1169,11 @@ def _admit_launch(
         return True
     target_args = _spec_args(entry)
     fingerprint = launch_fingerprint(resolved_cmd, target_args, entry_env)
-    expanded_env = _expand_env_map(entry_env, server=name)
+    # Only the pass's logged misses, not ``notes=``: a refused launch left unwrapped
+    # writes no sidecar, so its placeholder must not make the pass uncacheable.
+    expanded_env = _expand_env_map(
+        entry_env, server=name, logged=None if notes is None else notes.placeholder_misses_logged
+    )
     derived_env_hash = env_fingerprint(expanded_env)
     if not approvals.admit(
         name,

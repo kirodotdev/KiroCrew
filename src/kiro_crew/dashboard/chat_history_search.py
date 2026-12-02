@@ -33,7 +33,7 @@ from aiohttp import web
 from kiro_crew import history_search
 from kiro_crew.dashboard.chat_pins import slot_pins
 from kiro_crew.dashboard.chat_utils import slot_history_key
-from kiro_crew.dashboard.chat_utils_display import _prepare_messages
+from kiro_crew.dashboard.chat_utils_display import _prepare_messages, _redact_meta_for_role
 from kiro_crew.dashboard.display_floor import _hidden_row_count, clip_to_floor, read_display_floor
 from kiro_crew.dashboard.handlers.files import _ALLOWED_VIDEO_EXT
 from kiro_crew.dashboard.handlers.sessions import message_hits, message_query
@@ -47,6 +47,7 @@ from kiro_crew.dashboard.system_notices import is_speech_row
 from kiro_crew.dashboard.transcript_snapshot import SNAPSHOT_ATTEMPTS
 from kiro_crew.history import SEARCH_MIN_CHARS
 from kiro_crew.history_projection import TranscriptRevisionChanged
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.messaging.outbound_files import (
     is_remote_destination,
     iter_local_refs,
@@ -54,6 +55,7 @@ from kiro_crew.messaging.outbound_files import (
 )
 from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact
+from kiro_crew.span_rewrite import rewrite_spans
 from kiro_crew.validation import sanitize_string
 from kiro_crew.widget_parse import is_markdown_widget_body, parse_widgets
 
@@ -281,9 +283,7 @@ def readable_text(content: str) -> str:
     except Exception:
         logger.debug("history search: image scan failed", exc_info=True)
         return text
-    for ref in reversed(refs):
-        text = text[: ref.start] + text[ref.end :]
-    return text
+    return rewrite_spans(text, [(ref.start, ref.end, "") for ref in refs])
 
 
 def row_links(text: str) -> list[str]:
@@ -339,7 +339,10 @@ def snippet_text(text: str) -> str:
 
 def _plain_snippet(text: str) -> str:
     flat = " ".join(text.split())
-    return flat if len(flat) <= PLAIN_SNIPPET_MAX else flat[:PLAIN_SNIPPET_MAX] + "…"
+    if len(flat) <= PLAIN_SNIPPET_MAX:
+        return flat
+    cut = _grapheme_boundary(flat, PLAIN_SNIPPET_MAX) or PLAIN_SNIPPET_MAX
+    return flat[:cut] + "…"
 
 
 def _without_widgets(content: str, widgets: list) -> str:
@@ -486,7 +489,10 @@ def _row_matches(row: _Row, query: Any) -> bool:
 def _label(text: str) -> str:
     """*text* redacted, then cut to ``MAX_LABEL_CHARS``, as a hit lists it."""
     shown = shown_text(text)
-    return shown if len(shown) <= MAX_LABEL_CHARS else shown[: MAX_LABEL_CHARS - 1] + "\u2026"
+    if len(shown) <= MAX_LABEL_CHARS:
+        return shown
+    cut = _grapheme_boundary(shown, MAX_LABEL_CHARS - 1) or MAX_LABEL_CHARS - 1
+    return shown[:cut] + "\u2026"
 
 
 def _names(paths: list[str]) -> list[str]:
@@ -528,7 +534,7 @@ def static_hit(msg: dict, index: int, row: _Row) -> dict:
         else {}
     )
     if sender:
-        hit["meta"] = sender
+        hit["meta"] = _redact_meta_for_role("user", sender)
     other_files = [f for f in row.files if not _IMAGE_EXT_RE.search(f)]
     if other_files:
         hit["file_count"] = len(other_files)

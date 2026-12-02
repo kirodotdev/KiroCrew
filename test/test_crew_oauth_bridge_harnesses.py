@@ -42,6 +42,9 @@ from kiro_crew.mediated_request_capability import ApprovalMint
 FRAMES = Path(__file__).parent / "fixtures" / "acp_frames"
 GITHUB_URL = "https://api.githubcopilot.com/mcp/"
 SESSION = "dashboard_chat-bridge-1"
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools, ahead of any bridged ask.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
 
 
 @pytest.fixture(autouse=True)
@@ -657,10 +660,12 @@ def test_a_claude_session_asks_for_every_bridged_tool_despite_an_allow_rule(tmp_
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
     client._session_key = SESSION
     client._session_mcp_cache = [{"name": "github", "type": "stdio"}, {"name": "other"}]
-    assert "settings" not in client._claude_session_meta()["claudeCode"]["options"]
+    assert client._claude_session_meta()["claudeCode"]["options"]["settings"] == {
+        "permissions": {"ask": _SCHEDULER_ASKS}
+    }
     _register("github")
     meta = client._claude_session_meta()["claudeCode"]["options"]
-    assert meta["settings"]["permissions"]["ask"] == ["mcp__github"]
+    assert meta["settings"]["permissions"]["ask"] == [*_SCHEDULER_ASKS, "mcp__github"]
     assert meta["allowDangerouslySkipPermissions"] is False
 
 

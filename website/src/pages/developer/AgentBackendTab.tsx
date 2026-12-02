@@ -17,7 +17,7 @@ import {
 import { SettingsCard } from '../../components/settings'
 import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
-import { clearCachedModels } from '../../providers/adapters/acp'
+import { rereadModelsAfterSwitch } from '../../providers/adapters/acp'
 import { KiroAccountStatusLine } from './KiroAccountStatusLine'
 import { CrewmateHarnessLine } from './CrewmateHarnessLine'
 import { KasBundleCard, KasEngineDeepLink } from './KasBundleCard'
@@ -395,7 +395,6 @@ export function AgentBackendTab() {
    * must degrade to auto-only, not to the old backend's ids.
    */
   const applyBackendSwitchSideEffects = () => {
-    qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
     qc.invalidateQueries({ queryKey: ['kas-login-sources'] })
     // The model list is the NEW backend's now. `/api/models` re-reads
     // `agent.acp_backend` on every call, so the server side needs no restart;
@@ -405,8 +404,7 @@ export function AgentBackendTab() {
     // self-heal poll stopping after one live success mean nothing else ever
     // re-asks. That is why the picker looked like it needed a gateway restart:
     // the restart was just the next session spawn.
-    clearCachedModels()
-    qc.resetQueries({ queryKey: ['available-models'] })
+    void rereadModelsAfterSwitch(qc)
     // The usage reading names whichever login the OLD harness ran on (kiro-cli's
     // or the Kiro sign-in's), and the Kiro sign-in card shows that name: drop it.
     qc.resetQueries({ queryKey: ['kiro-usage'] })

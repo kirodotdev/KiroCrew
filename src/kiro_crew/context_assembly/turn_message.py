@@ -31,7 +31,9 @@ from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import tool_names as _tool_names
 from kiro_crew.context_assembly import turn as _turn
+from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -113,6 +115,8 @@ def build_message(
     tab_notices: list[Callable[[bool], None]] | None = None,
     include_channel_history: bool = True,
     quick_prompts: bool = True,
+    shared_crew: bool = False,
+    sender_tags: bool = False,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -130,6 +134,17 @@ def build_message(
     Pass *request_prefix_context* for generated procedure/persona context
     that must appear before the current-request boundary while the actual
     user slice remains the final prompt bytes.
+
+    Set *shared_crew* on a turn of a Crew several people use: the message then
+    says, before the request (after the ``[CURRENT USER]`` line when
+    *user_display_name* is passed), that a stored fact about a person may be
+    about someone else (``shared_crew.speaker.TURN_NOTE``).
+
+    Set *sender_tags* on any turn of a Crew others can write in: a line of the
+    ``[from: ...]`` sender tag's shape in the text a person supplied (from the
+    start of *user_text_range* to the end of *text*, or all of *text* with no
+    range) is neutralized, so only the tag the caller stamps before that range
+    reads as one (``markers.neutralize_sender_tag``).
 
     Pass *user_text_range* — the ``(start, end)`` bounds of the user's own
     typed text within *text* — to have the EXACT bounds of that text in the
@@ -212,6 +227,14 @@ def build_message(
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
         execution_context, session_key, member, memory_store, blocks_reads
     )
+    if sender_tags:
+        # Earlier messages and a linked thread's opening post are people's words too.
+        compressed_history = compressed_history and _markers.neutralize_replay_sender_tag(
+            compressed_history
+        )
+        thread_parent_text = thread_parent_text and _markers.neutralize_sender_tag(
+            thread_parent_text
+        )
     report_user_span = user_text_range is not None
     if user_text_range is None:
         user_text_range = (0, len(text))
@@ -520,12 +543,17 @@ def build_message(
                 (rb for rb in ctx._CRITICAL_RULES_VARIANTS if session_ctx.startswith(rb)),
                 None,
             )
+            # The genuine [TOOL NAMES] block sits in this tail too, and its
+            # markers are in the scrub set, so it is kept by its exact text.
+            _tool_names_block = _tool_names.tool_names_block(provider_type)
             if _rules_prefix is not None:
                 session_ctx = _rules_prefix + _markers._neutralize_context_payload(
-                    session_ctx[len(_rules_prefix) :]
+                    session_ctx[len(_rules_prefix) :], keep=_tool_names_block
                 )
             else:
-                session_ctx = _markers._neutralize_context_payload(session_ctx)
+                session_ctx = _markers._neutralize_context_payload(
+                    session_ctx, keep=_tool_names_block
+                )
             if slim_resume:
                 # Re-anchor the critical rules (UI output contracts): they sit
                 # deep in, and may be compacted out of, the restored transcript,
@@ -909,6 +937,14 @@ def build_message(
         )
     ):
         parts.append(_aws_block)
+    # A conductor's worker's MCP servers, so it dispatches instead of saying it
+    # lacks one. Once per window and again when the names change.
+    if not minimal_context and (
+        _worker_block := _worker_mcp.turn_block(
+            self, session_key, agent, member, rebuilt=is_new_session or needs_reinjection
+        )
+    ):
+        parts.append(_worker_block)
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match
@@ -1212,6 +1248,13 @@ def build_message(
             parts.append(
                 f"[CURRENT USER] {ctx._neutralize_structural_markers(user_display_name)}\n"
             )
+        if shared_crew:
+            # One memory serves everyone on a Shared Crew, so a stored name, email
+            # or role may be another person's. Said on every turn: the person
+            # typing can change inside one session.
+            from kiro_crew.shared_crew.speaker import TURN_NOTE
+
+            parts.append(TURN_NOTE)
         # This is the sole minting point for reply-format authority. Scrub
         # the JOINED already-assembled prefix unconditionally, so
         # non-interactive automation and markers split across adjacent
@@ -1226,7 +1269,11 @@ def build_message(
     # prompts expanded and forged boundaries scrubbed. Where the user's own text
     # lands is resolved there too, because only that step sees every transform.
     _turn_neutralized, _user_bounds = _turn.user_turn(
-        text, hook_result, user_text_range, quick_prompts=quick_prompts
+        text,
+        hook_result,
+        user_text_range,
+        quick_prompts=quick_prompts,
+        sender_tags=sender_tags,
     )
     _turn_part_index = len(parts)
     if _user_bounds is not None:
@@ -1237,14 +1284,17 @@ def build_message(
 
     # Widget instructions live in the bundled `widgets` skill.
 
-    final = "".join(parts).translate(ctx._MULTIBYTE_TABLE)
+    # str.translate is per-character, so it distributes over concatenation: the
+    # prefix (everything before the turn) is folded once, `final` is that fold
+    # plus the fold of the rest, and the folded prefix's length IS the turn's
+    # offset in `final`. That makes the reported span exact even though the
+    # fold changes lengths (em dash -> "--", "..." etc.).
+    _folded_prefix = "".join(parts[:_turn_part_index]).translate(ctx._MULTIBYTE_TABLE)
+    final = _folded_prefix + "".join(parts[_turn_part_index:]).translate(ctx._MULTIBYTE_TABLE)
     measured_span = (0, 0)
     if _user_bounds is not None and _user_part_index is not None:
-        # str.translate is per-character, so it distributes over
-        # concatenation: the translated length of everything before the turn
-        # IS the turn's offset in `final`. That makes the reported span exact
-        # even though the fold changes lengths (em dash -> "--", "..." etc.).
-        head = len("".join(parts[:_user_part_index]).translate(ctx._MULTIBYTE_TABLE))
+        # The user's part is the turn part (both are `len(parts)` at the same step).
+        head = len(_folded_prefix)
         seg = parts[_user_part_index]
         start = head + len(seg[: _user_bounds[0]].translate(ctx._MULTIBYTE_TABLE))
         end = head + len(seg[: _user_bounds[1]].translate(ctx._MULTIBYTE_TABLE))
@@ -1254,7 +1304,7 @@ def build_message(
     # Provenance for the prompt builder: only the user's own text may be upgraded
     # into extra content blocks (kiro_crew.prompt_segments). Without measured
     # bounds the whole turn part is the user's, as a channel's turn is.
-    _turn_start = len("".join(parts[:_turn_part_index]).translate(ctx._MULTIBYTE_TABLE))
+    _turn_start = len(_folded_prefix)
     _turn_end = _turn_start + len(parts[_turn_part_index].translate(ctx._MULTIBYTE_TABLE))
     if _user_bounds is not None and _user_part_index is not None:
         _seg_start, _seg_end = measured_span

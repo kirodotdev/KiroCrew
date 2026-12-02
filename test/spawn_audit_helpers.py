@@ -23,6 +23,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # Embedding child: this interpreter, -P, a fixed module; requests travel
         # on its pipes as data, never as argv. No agent input reaches the spawn.
         "embeddings_child.py::spawn",
+        # Memory graph layout build: this interpreter, -P, the fixed module
+        # `kiro_crew.memory_graph_layout build`, and two paths the gateway derives
+        # itself -- the resolved store database (`StoreGraph.db_path`) and a
+        # pid-named file beside its layout (`memory_graph_service._start_build`).
+        # stdin/stdout/stderr are DEVNULL; no agent or model text reaches argv,
+        # env or cwd.
+        "memory_graph_layout.py::spawn_rebuild",
         # `kirocrew eval run --suite tasks` (rfc-builtin-eval.md §3-§5). Every argv
         # below is built by the runner from fixed strings, the suite's case files
         # and paths the runner created; none comes from the agent or the model.
@@ -37,6 +44,12 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # the repo decides where the branch goes; the agent's commits are only read
         # as data, the same objects the hidden check (`_run_check`) then imports.
         "eval/tasks.py::sync_task_branch",
+        # Read-only git on the runner's own bare origin after a run (`rev-parse`,
+        # `log -1 --format=%ct`, `show --stat`, `read-tree` into a throwaway index,
+        # `status --short` with the repo only as `--work-tree`): fixed verbs, refs and
+        # paths the runner created, hooks and fsmonitor off, stdin DEVNULL, a time
+        # limit. The agent's `.git` config is never read, so no command it names runs.
+        "eval/tasks.py::_origin_git",
         # This package's own gateway (`python -P -m kiro_crew gateway --port auto
         # --no-open --no-tunnel`) in the run's fresh data home; it sandboxes the
         # agents it spawns itself.
@@ -433,6 +446,15 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # agent can write to names the executable; a resource ceiling / sandbox
         # adds nothing to a `--version` call.
         "diagnostics.py::_kiro_cli_version",
+        # The Windows agent launcher's proof run: fixed argv ``[<staged
+        # kirocrew.exe>, "--version"]`` with a 60s timeout, no shell, stdin
+        # DEVNULL, output to a temporary file, not a pipe. The gateway wrote the
+        # staged launcher itself a moment before, under a random name in the crew
+        # home's ``kirocrew-bin`` (write-protected at the file-edit tool; Windows
+        # has no OS sandbox), from pip's stub in this interpreter's prefix;
+        # nothing an agent sets names the executable or an argument, and stdout
+        # is only compared with this install's version line.
+        "env_own_kirocrew.py::_prints_this_version",
         # Tailnet origin derivation + forwarded-peer whois (RFC:
         # rfc-tailnet-dashboard-access): one fixed argv — ``["<tailscale>",
         # "status", "--json"]`` or ``["<tailscale>", "whois", "--json",
@@ -669,6 +691,15 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "acp/kas_bundle.py::_open_tar",
         "acp/kas_bundle.py::_probe_node",
         "acp/kas_bundle.py::_run_tool",
+        # The registry loopback site (Crew's own MCP servers on a KAS session under
+        # an MCP registry). `_Bridge.start` runs one session's recorded launch of
+        # a Crew control-plane server: only a `KIROCREW_BIN_MCP_SERVERS` name is
+        # recorded, only when it carries the session token Crew stamps on the stub
+        # entries it wrote for that session (`attach_stub_session_token`), and only
+        # for the engine process the kernel names as the caller. The command is the
+        # gateway rewriter's stub launch, which the engine would otherwise start
+        # itself; the stub then asks gatewayd for the backend, as it does there.
+        "dashboard/registry_loopback_site.py::start",
         # The offline run of an authored dashboard page (``dashboard_verify``). The argv
         # is fixed: a system Python and a browser path, each from a fixed list of system
         # locations and each past the strict provider-executable check (root-owned, not a
@@ -841,6 +872,15 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "doctor_checks/resources.py::_tmpfiles_ages",
         "cli_server.py::_logs_cmd",
         "cli_server_restart.py::_spawn_detached_gateway",
+        # Foreground last-resort restart (a cutover on a host with no drivable
+        # service manager): a detached `kirocrew restart --port <marker port>`,
+        # fixed argv whose binary is validated (basenamed kirocrew, absolute,
+        # executable) from the gateway's own keystone-fenced run-marker — never
+        # agent input. Deliberately NOT sandboxed for the same reason as
+        # cli_server_restart.py::_spawn_detached_gateway above: the child must
+        # outlive and REPLACE the gateway (kill + respawn + own session), which a
+        # scoped/sandboxed child cannot do.
+        "service/gateway_backends.py::default_detached_spawn",
         "cli_server_update.py::_update",
         # `git ls-remote` for a checkout on no branch, split out of _update: the
         # same `git` the fetch runs, under the same env, after the same source-pin
@@ -926,6 +966,16 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # computer-use.md § Known limitations) — not a new plane.
         "computer_use/launch_windows.py::spawn_detached",
         "computer_use/launch_macos.py::spawn_detached",
+        # The upstream desktop driver child: argv is the installed, hash-verified
+        # pinned binary plus the fixed ``mcp`` verb; env is the allowlist fence in
+        # ``driver_runtime/env.py``; cwd its private home. Tool calls travel on its
+        # pipes as data, never as argv, and only a closed allowlist of tool names.
+        "computer_use/driver_runtime/supervisor.py::_default_spawn",
+        # Linux app launch: the argv is the Exec line of a root-owned desktop entry
+        # in a root-owned system directory, resolved to a root-owned program, with
+        # every field code removed; the caller supplies only the NAME that selects
+        # the entry (pinned by test_computer_use_linux_apps.py).
+        "computer_use/driver_runtime/linux_apps.py::spawn_detached",
         # NOT subprocess spawns: the AST heuristic matches ``asyncio.run``
         # (attribute ``run`` on base ``asyncio``). Both sites drive an in-process
         # coroutine from the loop-less CLI entry point; the network I/O is
@@ -1071,9 +1121,7 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # after the ``origin/`` prefix so it cannot become an option. Nothing
         # agent-supplied, nothing written; same trust profile as the update
         # surfaces it serves (``_check_git_checkout`` / ``api_update_apply`` /
-        # ``_update`` above). The papyrus status caller does NOT spawn through
-        # these: it reuses only the argv/parse primitives and keeps its own
-        # sandbox-routed runner.
+        # ``_update`` above).
         "git_divergence.py::count_divergence",
         "git_divergence.py::count_divergence_sync",
         # The shared isolated update fetch: a `git fetch <url> <branch>` into a
@@ -1113,7 +1161,11 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # the lane from its closed list (managed_env/install.py, machine.py). No agent
         # input reaches it, and it must reach the operator's ssh config and plugin.
         "managed_env/remote.py::_default_runner",
-        "mcp_gateway/backend.py::spawn_backend",
+        # A shared MCP backend: inside the global sandbox through
+        # ``_sandboxed_backend_argv`` (the limited spawn below). The unlimited
+        # branch is only Kiro Crew's own managed servers, and a host with no
+        # confinement (Windows), as before this spawn moved here.
+        "mcp_gateway/backend.py::_spawn_backend_process",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
         # ``run`` on base ``asyncio``), used here only to drive the one-shot
         # ``_ping_async`` coroutine from a synchronous CLI path -- ``kirocrew
@@ -1228,6 +1280,12 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # fixed flags and a validated numeric port, no shell/user command.
         "platform_compat_ports.py::_macos_tcp_peer_pid",
         "platform_compat_runtime.py::find_python_interpreter",
+        # Windows opener child for os.startfile / webbrowser.open. Fixed argv:
+        # `sys.executable -I -c` plus a module constant (and an int for `new`); the
+        # target travels over stdin, no shell, and the env is the user's own
+        # os.environ. Not agent-influenced: the target is Kiro Crew's own dashboard,
+        # sign-in or cloud link, or a `kirocrew://` link for the desktop app.
+        "platform_compat_runtime.py::_run_opener_child",
         "platform_compat_kill.py::kill_pid",
         "platform_compat_kill.py::kill_process_tree",
         # ``subprocess.run`` with a timeout that also ends the child's tree on

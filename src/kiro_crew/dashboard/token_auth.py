@@ -99,6 +99,7 @@ from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401  # re-export t
     APP_IAT_CLAIM,
     FAMILY_CLAIM,
     FAMILY_STATE_UNAVAILABLE,
+    INVALID_SIGNATURE_REASON,
     LINK_NOT_A_SESSION,
     MAX_SESSION_TTL_SECS,
     OWNER_MINT_CLAIM,
@@ -1179,7 +1180,17 @@ def token_auth_middleware(
                 )
                 return await spa_shell_handler(request)  # type: ignore[operator]
             _log_auth(request, "", "denied", reason)
-            return _deny(request, reason)
+            # A sign-in link whose signature this gateway's key cannot verify may
+            # come from another install reached through this address (a forwarded
+            # port) or be cut short, and minting another link here cannot fix
+            # either, so its code tells the banner it is not an expired link. A
+            # cookie or bearer (``from_cookie``) and an app token keep their codes.
+            unverified_link = (
+                not from_cookie
+                and reason == INVALID_SIGNATURE_REASON
+                and not claims_an_app_unverified(token)
+            )
+            return _deny(request, reason, "invalid_signature" if unverified_link else "")
 
         # The session pin key (RFC §3): the daemon-verified peer identity when
         # one resolved, else the immediate address — byte-for-byte today's pin.
@@ -1680,6 +1691,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _subagent_caller_record,
         _subagent_owner,
         _subagent_record_exists,
+        _workflow_runs,
+        _workflow_step_owner,
         _would_refuse_log_last,
         app_owner_of_session_key,
         app_owns_transcript,
@@ -1719,15 +1732,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         register_app_window_paths,
     )
     from kiro_crew.dashboard.token_auth_sessionless import (  # noqa: F401
+        _MAX_LOG_LOOKUPS_IN_FLIGHT,
         _MAX_TRACKED,
         _NO_SESSION_KEYS,
         _SESSIONLESS_COUNTS,
+        _SESSIONLESS_UNCHECKED,
         LOG_WINDOW_SECS,
         SESSIONLESS_INTERNAL_CALL_MODES,
+        _audit,
         _caller_on_host,
+        _log_lookups_in_flight,
         _names_no_session,
         _platform_has_sandbox,
+        _row_due,
         _sessionless_log_last,
+        _sessionless_unchecked_last,
         sessionless_internal_call_mode,
     )
     from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401
@@ -1795,7 +1814,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         persist_next_revocation_gen,
         publish_revocation_gen,
     )
-    from kiro_crew.executors import local_auth_executor, subprocess_executor  # noqa: F401
+    from kiro_crew.executors import subprocess_executor  # noqa: F401
+    from kiro_crew.internal_caller_pool import (  # noqa: F401
+        MAX_INTERNAL_CALLER_WORKERS,
+        internal_caller_executor,
+    )
     from kiro_crew.mcp_gateway.socketsec import (  # noqa: F401
         PeerCredResult,
         check_peer_is_self,

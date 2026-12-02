@@ -99,6 +99,10 @@ An approval prompt in a dashboard chat that expires unanswered also posts one `s
 
 A chat whose Trust or Read a restart kept gets one `system.agent` note at boot (title `chat_trust_restart.kept_note_title`, body `kept_note_body`, `meta.slot` and `meta.approval_mode`). A chat that held one and came back without it gets one `system.agent` note at boot (`kind` `agent`, title `chat_trust_restart.note_title`, body `note_body`, `meta.slot` and `meta.approval_mode`), so the owner learns why its tools ask again. A YOLO grant a restart kept posts one `safety` note ("Auto-approve was kept after a restart", `kept_yolo.describe`). See [session](session.md), "A chat's Trust or Read mode is kept across an exit the user did not choose". `test_chat_trust_restart_notice.py` and `test_kept_grants.py` pin them.
 
+## No-sound notes
+
+A sound means the user is needed now, so a gateway producer marks a routine note `NotificationPayload.no_sound`: the bus writes `no_sound: true` onto the note (and only then), and `no_sound` is a reserved key, so meta cannot set it and the app push route does not accept it. A `no_sound` note keeps its priority, so its bell row, unread count, in-app banner, OS toast and Web Push banner are unchanged. Only the sound goes: `useWebSocket` fires no `MC_NOTIFICATION_EVENT` for it (no WebAudio tone and no theme sound), and `_web_push_payload` adds the browser's own `silent: true` option, so the service worker and a Declarative Web Push device show the banner without the platform's sound. The tab's own OS toast is always posted `silent`. It differs from `silenced`, which is a mute and hides the note from every attention surface. A producer sets it on the payload and pushes it on `state.notification_bus`, the way every legacy producer sets a schema field. The `no_sound` notes are: a staged skill candidate, new or update (`dashboard/server_runtime/skill_learning.py`), a cron failure held below `alert_after_failures`, a repeat of a cron failure already told (`slack/gateway_runtime/cron_failure.py::_no_sound_bell`), and a prompt loop whose goal reported done (`system.monitor`, below). The first alert of a cron failure, a run that waits for the host sign-in, and the other notes on those channels keep their sound. A notification bridge route still forwards a `no_sound` note. `test_pending_skill_notification_content.py`, `test_cron_alert_after_failures.py`, `test_slack_gateway_more_coverage.py::TestNotifyNudgeExpired`, `test_notification_bus.py` and `test_web_push.py` pin it.
+
 ## Per-channel settings
 
 `notifications.settings.ChannelSettings` is state-owned, writes atomically, and loads an invalid settings file as empty defaults. The file is parsed with `user_json.loads_user_json`, so a UTF-8 BOM reads. After a failed load the first `update` reads the file again; if it still fails, the file is renamed to `notification_settings.json.corrupt-<UTC stamp>` with a WARNING before the write, so no write replaces mutes it never read. `test_notification_settings_unreadable.py` pins it. `ChannelSettings.apply` runs in `DashboardState._deliver_note` before append and broadcast, so disk and clients receive the same user view while `NotificationBus` remains policy-free. A hand-written non-boolean `muted` is read as the boolean it means, with a warning naming it (`_with_bool_mute`): the config's own hand-edit reader `config.fields._coerce_bool` maps `true`/`false`/`1`/`0`/`yes`/`no`/`on`/`off` (case and spacing aside), and any other value keeps its truthiness, so a stored `"muted": "false"` no longer mutes the channel and nothing that read before is refused.
@@ -110,7 +114,7 @@ A chat whose Trust or Read a restart kept gets one `system.agent` note at boot (
 
 Settings import writes the file through two more paths. `parse_imported_settings` validates an archive's `notification_settings.json` and re-applies the field and protected-channel rules `update` enforces, dropping and counting what fails them. The dashboard Merge installs the result with `ChannelSettings.install_imported`, only where no settings file exists; a Replace swaps the file inside `ChannelSettings.replacing_file`. See [config](config.md) under "Settings import (dashboard Merge)".
 
-`system.monitor` is a system channel for the gateway's monitoring-loop stop and finish notices. `GatewayOrchestrator._notify_nudge_expired` emits them through `DashboardState.notify(..., channel=MONITOR_CHANNEL)`, and the note keeps the legacy `kind` `agent`. The channel shares the `system.agent` default priority and is not protected. One notice is the exception: a watch that ended because its pull request merged (a structured monitor with `stopped_reason` `pull_request_merged`, or a gated prompt loop whose watch settled `success`) needs nothing from the user, so it is built with `payload_from_legacy(..., channel=MONITOR_CHANNEL)` and pushed on `state.notification_bus` with `priority` `passive`, the way the turn-died note sets its own schema fields. It lands in the feed with no banner, sound, OS toast or unread count; a closed-unmerged pull request, a failing, refused or approval-stalled loop, a spent budget and a cycle cap keep the channel's priority. A channel priority override in Settings -> Notifications still replaces it, as it does for any producer priority. `ChannelSettings._seed_monitor_from_agent` runs at construction: a settings mapping with no `system.monitor` key receives an in-memory copy of its `system.agent` entry, so a boot never writes the file and a fresh install with no stored `system.agent` entry seeds nothing. `system.update` gets the same one-time seed, decided by its own key (see below). The next `update()` persists the copy. Every `update()` write keeps a `system.monitor` key, `{}` when the channel has no settings, as the record that the seed ran; a build without this key handling rewrites every dict-valued `channel_settings` entry as-is, so the record survives a downgrade, and removing it re-runs the seed and can re-mute a channel the user unmuted. `all_settings()` omits empty entries, so the channels listing never shows `{}`. `test_notification_settings.py::TestSeedMonitorFromAgent` pins the seed, with `test_unmuted_monitor_survives_downgrade_rewrite` and `test_fresh_install_agent_mute_does_not_seed_monitor` covering the downgrade and fresh-install boundaries; `test_monitor_notice_channel.py` pins channel registration, the legacy `kind` override, notice routing, the passive merged notice against the closed and capped ones, and the settings listing.
+`system.monitor` is a system channel for the gateway's monitoring-loop stop and finish notices. `GatewayOrchestrator._notify_nudge_expired` emits them through `DashboardState.notify(..., channel=MONITOR_CHANNEL)`, and the note keeps the legacy `kind` `agent`. The channel shares the `system.agent` default priority and is not protected. One notice is the exception: a watch that ended because its pull request merged (a structured monitor with `stopped_reason` `pull_request_merged`, or a gated prompt loop whose watch settled `success`) needs nothing from the user, so it is built with `payload_from_legacy(..., channel=MONITOR_CHANNEL)` and pushed on `state.notification_bus` with `priority` `passive`, the way the turn-died note sets its own schema fields. It lands in the feed with no banner, sound, OS toast or unread count; a closed-unmerged pull request, a failing, refused or approval-stalled loop, a spent budget and a cycle cap keep the channel's priority. A prompt loop whose goal reported done ("Monitoring loop finished — it reported done") keeps the channel's priority too but is pushed `no_sound` (see "No-sound notes"): it needs nothing from the user now, so it plays no sound. A channel priority override in Settings -> Notifications still replaces it, as it does for any producer priority. `ChannelSettings._seed_monitor_from_agent` runs at construction: a settings mapping with no `system.monitor` key receives an in-memory copy of its `system.agent` entry, so a boot never writes the file and a fresh install with no stored `system.agent` entry seeds nothing. `system.update` gets the same one-time seed, decided by its own key (see below). The next `update()` persists the copy. Every `update()` write keeps a `system.monitor` key, `{}` when the channel has no settings, as the record that the seed ran; a build without this key handling rewrites every dict-valued `channel_settings` entry as-is, so the record survives a downgrade, and removing it re-runs the seed and can re-mute a channel the user unmuted. `all_settings()` omits empty entries, so the channels listing never shows `{}`. `test_notification_settings.py::TestSeedMonitorFromAgent` pins the seed, with `test_unmuted_monitor_survives_downgrade_rewrite` and `test_fresh_install_agent_mute_does_not_seed_monitor` covering the downgrade and fresh-install boundaries; `test_monitor_notice_channel.py` pins channel registration, the legacy `kind` override, notice routing, the passive merged notice against the closed and capped ones, and the settings listing.
 
 `system.apps` is a system channel for "an installed app has a newer version published". `apps.update_notify` emits the notes through `DashboardState.notify(..., channel="system.apps")`, keeping the legacy `kind` `update` — the spelling the gateway's own update notice uses, so a frontend filter on `note.kind` sees one name for "something can be updated". It has its own channel rather than falling back to `system.agent` so muting app-update notices does not also mute the notes agents write for a human decision; Settings → Notifications labels it "App updates" (`CHANNEL_LABELS`), because the bare id "apps" reads as every app's notifications. Default priority, not protected. One other producer shares it with the same `kind`: an update of an enabled app whose re-run `setup.onEnable` failed (`apps.routes_lifecycle._note_on_enable_failed_after_update`, titled `<name> updated, but its setup script failed`, linking the app's detail page); the app stays enabled, and the rule is in [app-kit-platform](app-kit-platform.md).
 
@@ -203,6 +207,8 @@ The detail panel's hand-off buttons ("Continue in Chat", and "View last result" 
 
 Settings › Notifications › "Mark sessions unread only when they need you" (`localStorage` key `mc-unread-on-attention`, default off, `hooks/unreadOnAttention.ts`) limits which `chat_message` rows mark a background session unread: with it on, only a `permission` row does, while a finished turn and a question card badge on their own paths. A row carrying the watchdog's `session_recycled` notice (`meta.notice`, written by `wire_session_recycle_callback` in `dashboard/state_parts/session_events.py` when an idle session is recycled) never marks the session unread, regardless of this opt-in: `chatMessageMarksUnread` (and `noteMemberThreadRow`) short-circuit it because the notice lands in a session that is not running and has nothing new to read. A slot's `last_ts` is its newest durable row (`slot_projection.py` skips transient roles). The unread watermark is never taken from a transient-role row, because a restarted gateway never again reports a `last_ts` that high and the badge could never clear. The client's role set (`UNSAVED_ROLES`) mirrors `dashboard/state_parts/transcript_rows.py` `_TRANSIENT_ROLES`; `test_to_dict_board_fields.py` pins the mirror.
 
+A row in the active chat is not unread while that chat is on screen (`isSlotOnScreen`, `hooks/websocket/attention.ts`): on a chat route, or on another route while a `ChatPage` (an app's `ChatPanel`, the artifact companion) renders it. Each mounted `ChatPage` registers its pane element in `lib/mountedChatTranscript.ts`, and it counts only while `checkVisibility()` (with `visibilityProperty` and `opacityProperty`) says that element can be seen, read each time the gate asks: on a row's arrival and on each slot-list frame (`badgeMissed`). So while an app keeps its `ChatPanel` hidden (`display: none`), its session is badged for every reply the gateway has not recorded as read, as when the panel is unmounted (a panel off the chat routes relays no read while shown); showing the pane again reads nothing by itself. A pane whose element is not attached yet, or a browser without `checkVisibility`, counts as shown. `ChatPage.transcriptMount.test.tsx` pins it.
+
 A member DM thread (`slot.mode === 'member'`, key prefix `member-`, which `slot_registry.py` reserves for that mode) is narrower in both modes: `memberThreadRowMarksUnread` badges it only on a row the Bot wrote to the user, `assistant` or `permission`, with the opt-in still applied on top. Its `tool_call`, `tool_result`, `inject` and streaming rows never badge it: the Bots rail dot means "a Bot said something to you", not "a Bot ran a tool". `isMemberThreadSlot` reads the mode from `dashboard.slots` and falls back to the reserved prefix for a thread the list has not caught up to. Its `chat_done` is narrowed the same way (`turnCompletion.ts`): `chatStream` records every such row on the thread's running turn (`noteMemberThreadRow`, on or off screen), and the finished turn badges only when the turn delivered one (`takeMemberThreadSpoke`, which also clears the record) or paused for input (`needs_input` / a live question card). A patrol turn that only ran tools and ended quietly badges nothing. The question-card path is unchanged.
 
 `GET /api/notifications` returns `{"notifications": [...], "unread": N}`, and `unread` is counted from the notes it returns on every read (`notification_coordinator.unread_count`): a note counts while it is not `acked`, not `passive` and not `silenced`, the bell badge's rule (`shell/topbar/shellHeader.tsx`). So an ack, Mark all read and a delete each lower it, and a restarted gateway reports the persisted feed's true count rather than zero. `test_notification_unread_count.py` pins the ack, ack-all and restart cases.
@@ -261,7 +267,8 @@ names an entry of `SYSTEM_NOTE_TITLE_KEY` and `SYSTEM_NOTE_BODY_KEY` in
 `notifMeta.tsx`, two `as const` maps of literal catalog keys under
 `components.notifications.systemNote` (`en.manual.json`), and the string and
 number values of `params` fill their placeholders through `i18nT`, which shows
-each value literally. A producer passes it as `state.notify(..., i18n=...)`. It
+each value literally. A `heartbeat_result` note has a title entry only: its
+body is the user's task and the agent's result, shown as stored. A producer passes it as `state.notify(..., i18n=...)`. It
 is a schema field in `_RESERVED_NOTE_KEYS`, so neither an app push nor an agent's
 `meta` can name a gateway copy. It is not validated: a malformed one reads as no
 copy, and dropping the note over it would lose the alert. The note keeps its
@@ -286,6 +293,15 @@ and the note that a Bot's carried-over limits now ask a person
 Bot's `name` param and a link to its profile);
 the paused MCP share note (`mcp_share_paused`, `notifications/mcp_share_paused_note.py`);
 and the two Team Crew notes on `system.relay` (`relay_crew_added`, `relay_crews_available`);
+and the conductor mode migration notes, chats that stayed on their own agent
+(`crew_mode_chats_not_moved`) and an `agent.crew_mode_agent` that names no agent
+template (`crew_mode_agent_unusable`), in `dashboard/crew_mode_migration.py::NOTE_COPY`;
+and a heartbeat result on `heartbeat` (`heartbeat_result`,
+`slack/gateway_runtime/result_egress.py::_deliver_result`), whose title is the copy
+and whose body, the task and its result, stays as written;
+and the note that a damaged knowledge library was moved aside and an empty one
+started (`knowledge_reset`, `dashboard/state_parts/dashboard_state.py::knowledge_store`,
+with the `file` param, the name the damaged file was kept as);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -294,6 +310,9 @@ producer, its English against the catalog and the meta refusal;
 `test_turn_died_notify.py` pins each `chat_stopped_*` id and its English;
 `test_folder_agent_member_key.py` pins the folder Default agent notes (`folder_agent_label`, `folder_agent_key`) and their English;
 `test_slot_retention.py` pins both History ids, their params and their English;
+`test_crew_mode_migration_edges.py` pins both conductor mode ids, their params and their English;
+`test_notification_dashboard_copy.py` also pins the knowledge reset id, its param and its English;
+`test_heartbeat_deliver_default.py` pins the heartbeat id and its English title;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 
@@ -340,8 +359,12 @@ buffer filling up. It is sound-only for the same reason as `'turn'`: the hook
 already shows the error, and the sound is for someone dictating without watching
 the screen. A stop the user makes, a cancel and an unmount stay silent.
 `APPROVAL_KIND` (`'approval'`) is synthesized at
-three sites:
+four sites:
 
+- a `chat_done` that stops for the user, in place of `TURN_DONE_KIND`: a
+  `needs_input` end with no live question card in this window, or a turn that
+  ended in a terminal error row
+  ([turn-complete-chime](turn-complete-chime.md));
 - an `approval` frame (a coordinator-registry approval: a Slack, cron, or
   sub-agent spawn gate). The same frame *separately* adds an approval
   notification to the feed — so a coordinator approval both chimes and shows a
@@ -380,11 +403,12 @@ three sites:
   snapshot and the transcript rehydration, not through this frame, and stays
   silent.
 
-Every synthesized chime (`TURN_DONE_KIND` and all three `APPROVAL_KIND`
+Every synthesized chime (`TURN_DONE_KIND` and all four `APPROVAL_KIND`
 sites) is suppressed during reconnect catch-up replay, and
 `shouldChimeOnTurnDone` also suppresses slot-less turn completions. A real feed
 `notification` frame fires `MC_NOTIFICATION_EVENT` with its own `kind`, except
-when the note is muted-channel (`silenced`) or `passive`; that sound is not
+when the note is muted-channel (`silenced`), `passive`, a quiet replacement or
+`no_sound` (a producer's mark, see "No-sound notes"); that sound is not
 gated on catch-up, only the frame's live banner is (see Trigger below).
 
 ### Settings and resolution
@@ -635,7 +659,8 @@ else the approval, job or task id, else the note timestamp, hashed when its
 JSON-serialized form is over 128 bytes), runs local delivery, then calls the
 `web_push_fanout` hook (`DashboardState._fan_out_web_push`) for every note that
 is not silenced, passive, a quiet replacement or owner-only (`owner_only_note`, a `system.relay` note); a keyed note reaches it only
-after its write commits (see "Keyed notes"). The fan-out queues the note on
+after its write commits (see "Keyed notes"). A `no_sound` note is pushed with
+the browser's `silent: true` option, so its banner shows without a sound. The fan-out queues the note on
 the serving loop, and a drain (`_send_web_push_all`, at most one at a time)
 sends the queue in arrival order, one note at a time, through one HTTP session
 with one read of the VAPID keys (a note queued while that session closes gets a
@@ -852,8 +877,9 @@ live one), so a click during the overlap reaches the card sliding in, never
 the one flying out. Under `prefers-reduced-motion`
 (`useReducedMotion`) enter and exit are plain fades (the exit still drops
 pointer events) and neither the slot fill nor the deck/list switch does any
-layout animation. Escape dismisses the topmost card; arrival never moves
-focus.
+layout animation. Escape dismisses the whole stack, so one press clears every
+card off the page controls under it (each note stays unread in the bell);
+arrival never moves focus.
 
 ### Setting
 

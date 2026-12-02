@@ -48,16 +48,33 @@ behind that facade is split by state and lifecycle ownership:
   subprocesses, and shutdown admission.
 - `repository.py` owns `MAIN_REPO`, repository discovery and validation, git/worktree
   access, and dirty-state inspection.
-- `live.py` owns the pointer-provider seam, live-target discovery (`_live_worktree_path`)
-  and its cache, the Make Live lock and committed-cutover latch, removal-lease acquisition
-  and the backend's lease client, the gateway restart, the cutover and its rollback. Its
-  owners hold the rest:
-  - `live_leases.py`: the gateway-held removal-lease and pod-start registries;
-  - `live_service.py`: the checkout probes discovery uses (own package, launchd program,
-    running checkout, staged target) and the live gateway as a service (unit and label,
-    systemd/launchd/foreground restart backend, service probes, the drop-in);
-  - `live_plan.py`: a cutover's dry-run plan, operator-facing text, and the Switch-back
-    undo-binding check (`_undo_binding_holds`).
+- `live.py` is Dev Fleet's facade over the gateway's cutover, which is core's
+  (`kiro_crew/gateway_cutover/`, app-kit-platform.md §52): the pointer-provider seam,
+  live-target discovery (`_live_worktree_path`) and its cache, the Make Live lock and
+  committed-cutover latch, removal-lease acquisition, the gateway restart, the cutover
+  and its rollback all live there and are reached as `live.<name>`. `live.py` keeps what
+  is Dev Fleet's own: the backend's lease client and `removal_lease`, the pod-start
+  reservation, the fleet view's `_gateway_service_reason`, and `_make_live`, the cutover
+  with Dev Fleet's target check (a worktree the fleet discovered, through
+  `repository._find_worktree_by_path`). Its owners are the core modules:
+  - `gateway_cutover/host_tools.py`: the one spawn path every service-manager call takes;
+  - `gateway_cutover/leases.py`: the gateway-held removal-lease and checkout-start
+    (pod-start) registries;
+  - `gateway_cutover/service.py`: the checkout probes discovery uses (own package,
+    launchd program, running checkout, staged target) and the live gateway as a service
+    (unit and label, systemd/launchd/foreground restart backend, service probes, the
+    drop-in);
+  - `gateway_cutover/plan.py`: a cutover's dry-run plan, operator-facing text, and the
+    Switch-back undo-binding check (`_undo_binding_holds`);
+  - `gateway_cutover/target.py`: the gateway's own check of a cutover target;
+  - `gateway_cutover/cutover.py`: the pointer state, the cutover and the restart.
+
+  `live_leases.py`, `live_service.py` and `live_plan.py` are aliases of `leases`,
+  `service` and `plan`, and `gateway_service.py` of `service/gateway_backends.py` (the
+  systemd, launchd and foreground restart backends): each path names the core module
+  object itself, so an import or a patch there reaches the code the gateway runs. The
+  cutover's service-manager calls spawn through `gateway_cutover.host_tools.run_tool`,
+  not `runtime._run_cmd`.
 - `fleet_state.py` owns PR/context/resource caches, fleet projections and tombstones, and
   provision reattachment state. PR status is cached for `_PR_TTL` (300 s); the context
   `git log` is reused while the row's git facts key holds (`_CTX_LOG_CACHE`), and a log
@@ -85,7 +102,7 @@ deletes to that owner, but tests patch the actual owner rather than treating the
 a dependency-injection namespace.
 
 `live.py` and `worktree_ops.py` are in turn `kiro_crew._facade_mirror` facades over their
-`live_*` and `worktree_ops_*` owners: a name is still reached as `live.<name>` or
+owners (the core cutover modules, and the `worktree_ops_*` siblings): a name is still reached as `live.<name>` or
 `worktree_ops.<name>`, a patch through the facade reaches every owner holding the name,
 and each facade keeps the code that rebinds the state it shares. Owners never import
 their facade; new work goes to the owner of its responsibility.
@@ -539,7 +556,7 @@ internal-secret caller there would expose the app's whole backend surface.
 | POST | `/api/apps/dev-fleet/pod/up` | `{worktree, memory?, cpu?, env?}` | Boot a pod, passing `memory` / `cpu` to the CLI as `--memory` / `--cpu` and each `env` `KEY=VALUE` (only `KIROCREW_KIRO_BIN`, `pod.env_overrides.ALLOWED_KEYS`) as `--env`; answers the CLI's `--json` handle (`base_url`, `token`, `port`, `ttl`, and `checkout`, the pod's own clone path, which the pod-e2e harness compares with its own checkout). The token is minted **in the gateway process** when pod config is available (see *Token mint runs in the gateway*); otherwise the CLI mints it. Provisioning is NOT reachable here: a cold venv + SPA build is minutes of work, and one blocking request for that dies to any timeout with no way to learn the outcome. An unbuilt worktree is refused with the CLI's own remedy; the dashboard's Provision button streams the same work under a run id |
 | POST | `/api/apps/dev-fleet/pod/restart` | `{worktree, memory?, cpu?}` | Restart the pod in place through `kirocrew pod restart`, keeping its isolated HOME, and answer the same handle as `pod/up`. `memory` / `cpu` record new ceilings first |
 | POST | `/api/apps/dev-fleet/pod/down` | `{worktree}` | Stop the pod and reclaim its isolated HOME |
-| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu}`, as `pod status --json` reports it |
+| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home}`, as `pod status --json` reports it |
 | GET | `/api/apps/dev-fleet/pod/list` | — | `{pods: [{name, port, health, memory, cpu}]}` for every pod active on the host, unfiltered by repo |
 
 Contract:
@@ -602,7 +619,8 @@ Contract:
   the gateway on Linux because of
   who the pod's `/api/token/local` will certify: that route gates on
   `local_owner_bootstrap_allowed`, which on Linux requires the CALLER to share the
-  pod gateway's user + mount namespaces. The `pod up` child is spawned through
+  pod gateway's user + mount namespaces (or, on a kernel without user namespaces,
+  its mount namespace). The `pod up` child is spawned through
   `sandboxed_spawn_argv`, so on Linux it runs in its OWN user namespace, and the
   pod refuses it with `member_owner_token_refused` — most visibly from a
   crew-member session, whose runtime is itself a dedicated sandbox. The gateway is
@@ -1077,7 +1095,7 @@ step needs before using them, so provisioning a **fresh** worktree (no
   whose entry conditions are that RFC accepted with a non-draft status and
   Phase 1 exercised beyond the author's host) and `_find_uv` locates `uv`
   (`kiro_crew.env.resolve_uv`: `uv.find_uv_bin()` from the declared `uv` wheel
-  first, then `PATH` — the one ladder pptx-maker's `resolve_uv` also consumes),
+  first, then `PATH` — the one ladder the backend SDK's `uv_executable` answers),
   it runs
   `uv venv --seed --allow-existing --link-mode clone --python <py3.12> .venv` then `uv pip install --link-mode clone
   --python .venv/bin/python --project <checkout> --editable <checkout> --group
@@ -1907,10 +1925,12 @@ md-notebook's Notes state uses) therefore hands a routine Pull+Build the power t
 choose the gateway's next image. Instead:
 
 - **The cutover runs in the gateway** (`gateway_routes.handle_make_live` →
-  `live._make_live`). `_make_live` refuses with `wrong_process` if it is ever
-  invoked in a process that has a pointer provider installed (i.e. the backend).
-  `_MAKE_LIVE_LOCK` / `_MAKE_LIVE_COMMITTED` live in the gateway with it, so
-  `restart-gateway` runs there too.
+  `live._make_live` → core's `gateway_cutover.cutover.make_live`, with Dev Fleet's own
+  target check). It refuses with `wrong_process` if it is ever invoked in a process
+  that has a pointer provider installed (i.e. the backend). `_MAKE_LIVE_LOCK` /
+  `_MAKE_LIVE_COMMITTED` live in the gateway with it, so `restart-gateway` runs there
+  too, and the generic `POST /api/gateway/live-target/cutover` (app-kit-platform.md
+  §52) shares the same lock, latch and lease registry, so the two can never race.
 - **The backend reads pointer state through the gateway.** `server.main` installs
   a `GatewayPointerBroker` (`pointer_broker.py`) as `live`'s pointer provider: it
   exchanges the app secret at `POST /api/apps/dev-fleet/token` and reads

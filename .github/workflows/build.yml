@@ -62,6 +62,12 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
+      # The npm section of THIRD-PARTY-NOTICES is generated from the packages
+      # npm ci just installed: a dependency change that did not regenerate it
+      # fails here.
+      - name: Verify the npm notices match the installed packages
+        run: python scripts/npm_notices.py --check
+
       - name: Stage frontend into package
         run: |
           rm -rf src/kiro_crew/static/dist
@@ -121,8 +127,9 @@ jobs:
   #
   # This is the SAME assembly packaging/build-desktop.sh's build_backend_windows
   # performs, minus the voice extras: PBS runtime, pip install, the relocatable
-  # bin/kirocrew.cmd shim, the same prune, then packaging/precompile_windows.py
-  # for the measured gateway import closure. The extras are deliberately omitted -- they add a
+  # bin/kirocrew.cmd shim, the same prune, the Python notices, then
+  # packaging/precompile_windows.py for the measured gateway import closure.
+  # The extras are deliberately omitted -- they add a
   # pywhispercpp + numpy download for a code path the gateway boot never reaches
   # -- which is why the pyc floor below is passed explicitly rather than left at
   # the script's full-bundle default.
@@ -276,6 +283,11 @@ jobs:
             $path = Join-Path $out $relative
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
           }
+          # The notices build_backend_windows writes, after the prune for the same
+          # reason: a bundled package with no license text fails here.
+          & $python -B -I packaging/python_notices.py --extra-licenses packaging/python-licenses `
+            --output (Join-Path $out "THIRD-PARTY-NOTICES.txt")
+          if ($LASTEXITCODE -ne 0) { throw "a bundled Python package has no license text." }
           # Ship checked-hash bytecode for the measured gateway import closure,
           # which is what the script's pyc floor then verifies survived into the
           # installed artifact.
@@ -422,6 +434,10 @@ jobs:
               - 'packaging/desktop-bytecode.sh'
               - 'packaging/relocate_posix_scripts.py'
               - 'packaging/precompile_windows.py'
+              - 'packaging/python_notices.py'
+              - 'packaging/python-licenses/**'
+              - 'packaging/kas_notices.py'
+              - 'packaging/kas-licenses/**'
               - 'Makefile'
               - 'pyproject.toml'
               - 'setup.cfg'

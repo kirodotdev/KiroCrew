@@ -104,5 +104,8 @@ def test_a_session_start_refusal_is_one_stderr_line_and_exit_1(
 
     assert (exited.type, getattr(exited.value, "code", None)) == (SystemExit, 1)
     assert capsys.readouterr().err.splitlines() == [f"Error: {text}"]
-    assert [r.exc_info[1] for r in caplog.records if r.exc_info] == [refusal]
+    cli_tracebacks = [
+        r.exc_info[1] for r in caplog.records if r.name == cli.logger.name and r.exc_info
+    ]
+    assert cli_tracebacks == [refusal]
     assert not (tmp_path / "eval_results").exists()

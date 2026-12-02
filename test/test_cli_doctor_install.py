@@ -89,6 +89,48 @@ class TestPathLauncherOwnership:
         # Quoting does not stop %NAME% expansion, so the note must not imply it does.
         assert "%NAME% expands even inside quotes" in " ".join(out.split())
 
+    def test_the_crew_home_exe_counts_as_the_interpreter_it_runs(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        """``kirocrew-bin\\kirocrew.exe`` runs an interpreter, not a launcher file."""
+        from kiro_crew.env_own_kirocrew import windows_exe, windows_forwarder
+
+        launcher = tmp_path / "install" / "Scripts" / "kirocrew.cmd"
+        entry = tmp_path / "crew" / "kirocrew-bin" / "kirocrew.exe"
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(windows_exe(b"STUB", sys.executable, [sys.executable, "-m", "kiro_crew"]))
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: str(entry))
+        monkeypatch.setattr("kiro_crew.agent._resolve_kirocrew_bin", lambda: str(launcher))
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert f"kirocrew CLI: ✅ {os.path.realpath(sys.executable)}" in out
+        assert "different install" not in out
+        assert "launcher kind" not in out
+
+        other = tmp_path / "other" / "python.exe"
+        entry.write_bytes(windows_exe(b"STUB", str(other), [str(other), "-m", "kiro_crew"]))
+
+        cli_doctor._doctor_path_launcher()
+
+        assert "different install" in capsys.readouterr().out
+
+        # A ``kirocrew.cmd`` beside the launcher is what it runs, so the row reads
+        # that forwarder's target even when the launcher names this interpreter.
+        entry.write_bytes(windows_exe(b"STUB", sys.executable, [sys.executable, "-m", "kiro_crew"]))
+        elsewhere = tmp_path / "elsewhere" / "Scripts" / "kirocrew.cmd"
+        body = windows_forwarder(str(elsewhere))
+        assert body is not None
+        (entry.parent / "kirocrew.cmd").write_bytes(body)
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert "different install" in out
+        assert f"on PATH:      {os.path.realpath(elsewhere)}" in out
+        assert "launcher kind: batch file (kirocrew.cmd)" in out
+
     def test_a_divergent_batch_launcher_still_names_its_kind(
         self, monkeypatch, tmp_path, capsys
     ) -> None:

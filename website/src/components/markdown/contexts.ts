@@ -44,7 +44,10 @@ export const CompactImagesCtx = createContext<boolean>(false)
  * When true, every fenced code block in the subtree renders copy-only (the
  * plain CodeBlock), as the `readOnlyCode` prop does for one renderer. For a
  * transcript whose code is another machine's (a crew window): Edit and Run in
- * terminal would act on THIS machine. Default false.
+ * terminal would act on THIS machine. And for a user's own message
+ * (`renderUserContent`): the scratch editor never writes back to the sent
+ * message, so its pencil would promise an edit that does not happen.
+ * Default false.
  */
 export const ReadOnlyCodeCtx = createContext<boolean>(false)
 
@@ -224,8 +227,9 @@ export const SessionActionCtx = createContext<SessionActions>({})
 export type ClosedSessionActions = {
   lookup?: (key: string) => Promise<{ key: string; title: string } | null>
   /** Resumes the session after checking again that it still exists, and says
-   *  so itself when it cannot. `gone` tells the chip to drop. */
-  open?: (session: { key: string; title: string }) => Promise<'opened' | 'gone' | 'failed'>
+   *  so itself when it cannot. `gone` tells the chip to drop; `superseded`
+   *  (a later pick owns the pane) ends the click quietly. */
+  open?: (session: { key: string; title: string }) => Promise<'opened' | 'gone' | 'failed' | 'superseded'>
 }
 export const ClosedSessionCtx = createContext<ClosedSessionActions>({})
 

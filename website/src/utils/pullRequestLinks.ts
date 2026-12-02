@@ -1158,7 +1158,6 @@ export function commitRevealedSource(
   url: string,
 ): boolean {
   if (!slot || slot.length > MAX_PERSISTED_SLOT_LENGTH) return false
-  if (typeof localStorage === 'undefined') return false
   if (url.length > MAX_PERSISTED_SOURCE_URL_LENGTH || !isCanonicalStoredUrl(url)) return false
   // Never stamp below what is already stored: a clock stepping BACKWARD (an NTP
   // correction, a resumed VM) would otherwise sort a brand-new reveal below the
@@ -1475,7 +1474,6 @@ export function commitSourceSelection(
   url: string,
 ): CommitOutcome {
   if (!slot || slot.length > MAX_PERSISTED_SLOT_LENGTH) return 'unchanged'
-  if (typeof localStorage === 'undefined') return 'unchanged'
   const key = selectionStorageKey(slot, kind)
   const stored = readStoredSelections()
   const current = stored.find(entry => entry.slot === slot && entry.kind === kind)?.url ?? ''

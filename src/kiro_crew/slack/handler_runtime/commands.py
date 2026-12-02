@@ -370,7 +370,13 @@ async def _bang_stop(
             return ""
         if (sessions.get_session_for_thread(reply_ts) or session_key) != _stop_target:
             return ""
-    note_user_stop(sessions, _stop_target)
+    from kiro_crew.messaging.queue_drain import entries_queued_by
+    from kiro_crew.slack.events import _entry_owner
+
+    # The caller's, not the thread's: every member of a thread queues and waits
+    # under its one session key, the way events.py's ``!stop`` scopes it.
+    _owner = _entry_owner(user_id, channel)
+    await note_user_stop(sessions, _stop_target, _owner)
     has_session = sessions.has_session(session_key)
     if not has_session:
         sel().log_tool_invocation(
@@ -405,17 +411,12 @@ async def _bang_stop(
     # its queue, which in a shared thread holds co-tenants' messages;
     # ``stop_turn`` parks them for the successor instead.
     _kw = {"force": True, "preserve_queue": True} if force_stop else {}
-    from kiro_crew.messaging.queue_drain import entries_queued_by
-    from kiro_crew.slack.events import _entry_owner
-
-    # The caller's queued messages, not the thread's: every member of a thread
-    # queues under its one session key, the way events.py's ``!stop`` scopes it.
     # No stop hold here, unlike the buttons: this ``!stop`` itself runs as the
     # turn ``_route_message`` registered on the thread's bare key, and every
     # Slack drain reads that key as busy until this turn ends.
     outcome = await sessions.stop_turn(
         session_key,
-        owned_by=entries_queued_by(_entry_owner(user_id, channel)),
+        owned_by=entries_queued_by(_owner),
         on_soft=_on_soft,
         on_hard=_on_hard,
         **_kw,
@@ -515,9 +516,11 @@ async def _bang_voice(
             await run_config_write(update_config_locked, config_path(), mutate=_apply)
         except (ConfigReadError, ConfigWriteRefused, OSError) as exc:
             logger.warning("Refusing to change global voice: %s", exc)
+            # A refusal tells the owner what to fix; a read or write error can name a host path.
+            why = str(exc) if isinstance(exc, ConfigWriteRefused) else "see the gateway log"
             await slack.post_message(
                 channel,
-                f"\u274c Voice global unchanged: the config was not saved ({exc}).",
+                f"\u274c Voice global unchanged: the config was not saved ({why}).",
                 reply_ts,
             )
             return ""

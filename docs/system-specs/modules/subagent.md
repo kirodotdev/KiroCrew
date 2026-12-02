@@ -1,5 +1,7 @@
 # Subagent Module
 
+<!-- docs-lint: wrong-on-purpose auto_approve_spawn -->
+
 ## Overview
 
 The subagent module (`kiro_crew/subagent.py`) spawns isolated background agents for parallel task execution. Each subagent gets its own LLM session via `SessionManager`, runs a focused task, and announces the result via callback.
@@ -2321,7 +2323,11 @@ ladder decides it in strict priority order and answers it on the wire:
    trust a stored `"auto"` was read from reaches a run already going: see
    *Revoked parent trust* below.
 4. **Interactive callback** — the per-subagent `on_tool_approval_factory` when
-   one is set, else `on_tool_approval` (races dashboard + Slack, 2h timeout)
+   one is set, else `on_tool_approval` (races dashboard + Slack, 2h timeout).
+   The gateway's `on_tool_approval` returns a `HostSpawnDecision` for an answer
+   it gave with nobody asked ([slack-gateway](slack-gateway.md), background
+   approvals item 7), and `CallbackResponder` records that prompt's crew-log
+   decision as `by: host` with its `cause`
 5. **Deny by default** — none of the above matched → reject
 
 `parent_policy` is resolved once when `_run_inner` starts, using this chain:
@@ -2592,6 +2598,61 @@ processes.
 | Caller | Marks subagent cards? | Kills processes? |
 |--------|-----------------------|------------------|
 | Any Stop through `stop_slot_turn` (it opens the card) | yes, once its card settles as stopped | no |
+
+**After a person's Stop, the tab's sub-agent reports wait for its next turn.** A Stop
+on the stop route (`POST /api/chat/slots/{slot}/stop`) without an app token holds the
+tab (`dashboard/stop_report_hold.py`), on a running or an idle slot, the same press that
+holds a Bot thread (`mate_thread_wakes.hold_after_stop`). A Stop a compaction declined,
+or one that raised before it moved the slot's stop state, holds nothing and leaves the
+queue in its order. The Stop sets aside every report already queued, and tells open
+dashboards the queue changed; the tab route
+(`_route_subagent_to_tab`) sets aside each report that arrives while the tab is held,
+and takes a turn its drain starts as the report's only when the drain started that
+entry (`_STARTED_QUEUE_IDS`); the queue drain
+(`_start_next_queued_turn`) sets aside again at its top. A report is a
+`subagent_completion` entry or a recovery that replays one (`_replays_completion`),
+except a recovery the replay ledger tracks: a Stop that moves the stop count revokes
+that one at the drain. An armed fan-out synthesis stays armed but does not fire: the fire site, its
+outage re-check and a synthesis task already launched refuse while the tab is held (that
+task still drains a message queued meanwhile), and the activity list, the wake check and
+the idle-compaction check do not count it. The wake check (`background_wake_pending`)
+does not count the tab's running children either, so the stopped turn's `chat_done` does
+not read as `continuing`. So a finishing child starts no
+parent turn and cannot start the next wave. A message queued behind a held report runs,
+and the queue's readers (queue depth, session status, Resume, Fresh start) do not see a
+held report. A child the blocking spawn tool already returned inline is settled where it
+waits (`_settle_collected_on_slot`). The next turn that is not a re-run ends the hold at
+the dispatch gate, beside the Bot thread's own hold, and so does a Continue, whoever
+sends it. A turn the Stop landed on before its dispatch ends at the stop gate first, so
+it does not end the hold. The held reports go back to the head of the queue, and that
+turn's end delivers them, and fires the synthesis, as any turn end does. After that, a
+child still running reports as it would without a Stop, as a Bot thread's worker does
+once its hold ends. A `/clear` turn is not handed them. A conversation discard drops
+them and the synthesis they armed, and settles their delivery as a drained queue's
+(`settle_drained_subagent_notices`); the hold stays for the next turn, so a child of
+the dropped conversation that reports later starts no turn either: it is held, and the
+next turn's end delivers it into the fresh conversation. That holds whichever
+way the discard lands (the deferred discard of `/clear`, Fresh start and
+`reset_conversation`; a native clear the session confirms; the `reset-conversation`
+route without replay). A rewind takes the reports of the suffix it cuts, queued or held
+when it began, wherever they are by its commit. An app's `discard_queued` drops them
+with its queue. A tab bound to another session since the Stop (a channel, cron or
+workflow binding) ends its hold at the next drain, report or turn there
+(`end_if_rebound`): what was held is dropped, settled, since it was the dashboard
+session's, and the bound session's own reports run as they would without a Stop. A
+report ends it before it arms its batch's synthesis. Until then nothing the hold kept
+fires in either session. A hard kill's queue
+discard does not take them: they stay held for the next turn. They live in memory, so
+`quiescence` counts them, and a synthesis the hold keeps armed, as queued messages, as
+it counts a paused crew's send, until their delivery is settled (on a tab bound since
+the Stop too), and the idle sweep does not archive a tab that holds them. Past
+`MAX_LIVE_QUEUE_ENTRIES` held reports, or `MAX_DURABLE_QUEUE_BYTES` of them (each whole
+entry, measured as the saved queue measures one), the hold ends and they queue as
+before. The
+children keep running. A tab bound to another session (`linked_session_key`: a channel
+thread, a cron or workflow run) is not held, because that session's turns can start on
+its own path. An app token's Stop, `session_stop`, the Crew board's Stop, a code
+channel's Stop and a parent with no tab are not held either.
 
 **After the snapshot's ids, the store rows accepted before the snapshot.** A row held
 only by the store — a memory-deferred spawn, or one waiting past the window — is in
@@ -3146,17 +3207,20 @@ those concerns goes to its owner.
 5. Streams through ACP with context injection, tool approval cascade, and turn counting
 6. On completion (in `_run` finally block): spawn a shielded report that fires `subagent_done` with terminal `elapsed` and cumulative `credits`, then calls `on_done`. Session release/reset and concurrency-slot release proceed independently of the report; successful delivery waits for teardown before marking the result delivered and stores both usage values in that delivery tombstone.
 7. On timeout: `error = "Timed out after {N} minutes"`, where N is the run's captured deadline, unless the run already claimed its completed ending (the ending claim below), which the deadline only cuts short
-8. On turn limit: `error = "turn_limit:{turn_limit}"` (default 1000)
+8. On turn limit: `error = "turn_limit:{turn_limit}"` (default 1000). The run answers the request that crossed the limit and records this ending, then awaits the provider's `cancel(wait_ack_timeout=0)` once. When it answers `acked`, the run reads the same stream to its end (`subagent_manager/limit_bail.py`) and bails every permission request on the way with the limit's bail reason, before any count or grant; the run loop dispatches no other event then (a structured-status event still reaches the lane wait inside the stream, as on any prompt). It keeps the first terminal after the cancel, also when a later read fails. When that terminal is not the session handle's `cancel_unacked` and its usage carries billing (`usage_has_billing`), it is settled into the run's credits and written as the prompt's usage row. A cancel that is not `acked`, a read that raises (such as the per-session client's cancel-grace `AcpError`) or ends before the first terminal, `cancel_unacked`, and a terminal with no billing write no row, and the attempt settles from the provider's current prompt stats. The ending is final: whatever the attempt held back, no refusal resume, stop recovery or retry follows, even for an `end_turn` answer. When the provider stream ends, with or without a terminal, Stop hooks fire once for the prompt with that terminal, as for a stopped prompt, and cannot continue it; a cancel that is not `acked`, a read that raises and a cancellation of the run before the stream ends fire none. The run is `done` during the read: a user Stop then is answered as for any finished run (`cancel()` returns False) and the run ends when the read ends, while a deadline or another cancellation of the run task cuts the read and keeps the recorded ending. The read holds the run's tombstone and `subagent_done` until the backend answers the cancel: the transport bounds that read by its cancel grace from the cancel (`_CANCEL_GRACE_SECS`, 10 s) plus its poll or read interval, and the run then also waits for its refusals and the prompt's Stop hooks. The child-escalation limit (`error = "child_escalation_limit:{limit}"`, the limit being `max(turn_limit * 3, 60)`) ends the same way
 9. On `CancelledError`: by cancellation source (see **Terminal-State Contract** below) — user stop → neutral `user_stopped` record (NO error); shutdown / spent one-shot → `error = "cancelled"`; anything after the run claimed its completed ending (the ending claim below) → completed; any other unexpected cancel → one-shot auto-continue via `_schedule_cancel_recovery`
 
-**Early WS event firing**: `subagent_done` WS event is fired in the `_run` finally block BEFORE the slow `reset()` + `on_done()` path. This ensures the dashboard receives completion status within seconds, not 30-90s later when `stream_and_collect` finishes processing.
+**Early WS event firing**: `subagent_done` WS event is fired in the `_run` finally block BEFORE the slow `reset()` + `on_done()` path. This ensures the dashboard receives completion status within seconds of the run's end, not 30-90s later when `stream_and_collect` finishes processing. A run that stops at a limit ends after its read (step 8).
 
 Credit accounting is per attempted provider turn, not only per successful run.
 It uses the shared provider-billing snapshot, attempt-usage, and `TurnUsage`
 accumulation path from `llm_helpers`, preserving every billing dimension while
 exposing cumulative credits on `SubagentInfo`. Each `EVENT_COMPLETE` contributes
-its event usage; an attempt that exits through an exception, cancellation, or a
-run limit reads the provider's current prompt stats instead. This includes billed
+its event usage, except at a run limit, where only the terminal that step 8 records
+contributes;
+an attempt that exits through an exception or a cancellation, and a limit's prompt
+that records no terminal, read the provider's current prompt stats instead, unless a
+limit's prompt already holds its billed terminal. This includes billed
 transient retries without double-counting the final completion. A completion
 withheld for infrastructure retry or stop recovery settles before re-admission,
 so refusal or cancellation during that wait cannot discard its event usage.
@@ -3226,7 +3290,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 
 ## Stop reason → state (`classify_stop_reason`)
 
-`EVENT_COMPLETE` only says the stream ENDED. The ACP layer sets `stop_reason` on it (`acp/types.py`: `end_turn`, `cancelled`, `stale_recover`, `refusal`, `error: tool stall`, `error: compaction failed`, `error: …`), and every completion consumer — the main chat (`_on_complete` in `dashboard/chat_turn/turn_stats.py`), the sub-agent run (`subagent_manager/run_turn.py` and `run_yields.py`), nested children (same path) and the task runner (`task_executor.py`) — maps it through ONE function, `acp.types.classify_stop_reason(stop_reason, *, compaction_transient=False) -> StopClass`. No entry spells its own `startswith("error:")` or a private retry budget; `test_subagent_stop_reason_consistency.py` pins both the table and each entry's use of it.
+`EVENT_COMPLETE` only says the stream ENDED. The ACP layer sets `stop_reason` on it (`acp/types.py`: `end_turn`, `cancelled`, `stale_recover`, `refusal`, `max_turn_requests`, `max_tokens`, `error: tool stall`, `error: compaction failed`, `error: …`), and every completion consumer — the main chat (`_on_complete` in `dashboard/chat_turn/turn_stats.py`), the sub-agent run (`subagent_manager/run_turn.py` and `run_yields.py`), nested children (same path) and the task runner (`task_executor.py`) — maps it through ONE function, `acp.types.classify_stop_reason(stop_reason, *, compaction_transient=False) -> StopClass`. No entry spells its own `startswith("error:")` or a private retry budget; `test_subagent_stop_reason_consistency.py` pins both the table and each entry's use of it.
 
 | `stop_reason` | `StopClass.name` | recoverable | Sub-agent run | Main chat | Task runner |
 |---|---|---|---|---|---|
@@ -3236,6 +3300,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 | `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder |
 | `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + nothing emitted → re-queue | attempt fails |
 | `refusal` | `failed` (`retryable=False`) | no | `failed` | actionable refusal notice, no retry | attempt fails |
+| `max_turn_requests`, `max_tokens` | `failed` (`retryable=False`) | no | `failed` | `max_turn_requests`: the step-limit card (`turn_step_limit`, an error row offering Continue), no retry and no empty-turn continue; a channel turn ends on the same sentence | attempt fails |
 | other `error:*` | `failed` (`retryable=True`) | no | `failed` | pipe-death re-queue (`_acp_pipe_death_retries`) | attempt fails |
 | anything else | `failed` (`known=False`) | no | `failed`, error names the unexpected reason | logged as unexpected, handled as `failed` | attempt fails |
 
@@ -3512,8 +3577,10 @@ session actually served, read via the provider's public `served_model` accessor
 = unknown). `resolved_model` is captured at spawn (ACP reports it immediately),
 refreshed on a text chunk while it is still `""` (covers the CC path), and rewritten
 when Crew's own fallback ladder swaps the session's model (`_record_fallback_model`).
-Only that swap sets a known value back to `""`: one onto a model the session cannot
-name (`auto`).
+Only two writers set a known value back to `""`. One is that swap, when it lands on a
+model the session cannot name (`auto`). The other is a run-time `agent.acp_failover` hop
+(`take_runtime_hop`). The model the refused backend served is not the successor's, so the
+successor's spawn read or first text chunk fills in its own.
 
 A per-spawn `model` the session will not serve never runs under that name. A
 session that withholds its startup pin, and a warm-pool claim that cannot switch
@@ -3529,7 +3596,8 @@ rides alongside it as a `requested_model` field on those same payloads (both are
 `_redact()`-ed, since the pin is caller-supplied). The single-completion
 meta (`subagent_completion_meta.single_completion_meta`, mirrored by
 `website/src/lib/subagentCompletion.ts`) additionally carries `requestedModel`
-and `resolvedModel`. The frontend renders the resolved model as a chip beside the
+and `resolvedModel`, plus the usage keys `credits` and `elapsed` (**Usage keys**
+below). The frontend renders the resolved model as a chip beside the
 agent pill and flags a **downgrade** — an amber chip plus a persistent
 `role="status"` "Requested X, served Y" banner — when the two name different models,
 on BOTH the completion card AND the **live** Subagents-panel row (`ActivityViewer`),
@@ -3552,6 +3620,28 @@ fold and would false-amber every member of a normal `auto`-pinned wave, so the
 amber-downgrade signal stays a single-completion concern until this shares the
 card's fold (or the registry fold). The value is redacted through the
 display context before it enters the broadcast digest text.
+
+**Usage keys.** The single-completion meta carries the run's cumulative `credits`
+(unrounded, as accounted, so retries and failed attempts are included) and
+`elapsed` (seconds, unrounded): the values `format_subagent_usage` reads for the
+prose line. A key is present only when its value is known: `credits` only when it
+is a finite number above zero (zero also means the provider does not report
+credits), `elapsed` only when it is a finite number of zero or more. A reader
+treats an absent key as "not reported", not as zero. Every wave-digest chunk
+(`wave_chunk_meta`/`wave_final_meta`), mid-wave and final alike, carries `credits`
+under the same rule: the sum for the members that chunk delivers, so a reader adds
+up a wave's completion messages without counting a member twice. A member whose
+line the 60KB body cut drops is still delivered by that chunk and stays in its
+sum; the synthetic record of a forced flush is not a member and adds nothing. A
+digest chunk carries no `elapsed` (parallel runs have no single elapsed total);
+each member's time stays in its digest line. The keys cover completion messages,
+not every billed run. The "result delivery failed" card and the restart-orphan
+notice carry neither key. A completion that is skipped because the parent already
+holds the result (returned inline by the blocking `spawn_sub_agents` tool, or read
+in full through `spawn_status`) carries no figure. A wave chunk is skipped only
+when every member it delivers was collected that way; a chunk that is delivered
+includes its collected members in the sum.
+
 ## Completion Injection
 
 Subagent results are routed back to the **originating session** via
@@ -3698,6 +3788,9 @@ per-sub-agent completion note. Dashboard chat only.
   When synthesis does not fire, a user message queued while the gate read the
   store is drained as at a normal turn end (`_start_next_queued_turn`, which
   keeps its own `hold_users` rule). `_synthesis_inflight` prevents duplicates.
+  After a person's Stop the fire site, its re-check and a synthesis task already
+  launched leave the arm in place until the tab's next turn (*Dashboard Stop and
+  subagent UI*).
   There is **no readiness wait**:
   readiness is latched at gateway boot and refreshed only on explicit user action,
   so parking the arm on it would strand the synthesis indefinitely. The task
@@ -4489,7 +4582,7 @@ Large waves must not flood the WS socket, the parent LLM's context, or the UI. T
 
 - **Batch identity**: `spawn(batch_id=..., batch_total=...)` (threaded from `spawn_run tasks=[...]` — one 12-hex id per multi-task call — via `POST /api/spawn` transport params; survives the stagger queue). `spawn_batch_started {batch_id, count}` fires once per batch on its first started member; the id rides every WS frame (`base["batch_id"]`).
 - **Event coalescing** (`subagent_scale.SubagentEventCoalescer`, wired in the gateway's `_subagent_event`): above 8 active agents, `subagent_tool`/`subagent_stalled`/`subagent_retrying` buffer per-agent (latest state wins, merged; retrying and stalled are one health state, so the later of `attempt` and `stalled: true` drops the other from the entry) and flush every ~1s as ONE `subagent_batch_update {updates:[...]}` frame to all clients; `subagent_chunk` text buffers append-concatenated (16KB/agent cap) and flushes as `subagent_batch_chunks {chunks:[...]}` to subagent subscribers only, with `subagent_thinking` buffered beside it under the same cap and sent in the same item as `thinking` (present only when the agent thought). Lifecycle events (`spawn`/`done`/`recovering`/`injection_failed`/`batch_*`) are NEVER coalesced, and a `done`/`spawn` flushes buffered state first so ordering is preserved; a `subagent_retrying` for an agent with buffered text or thinking also flushes first, so the older chunk item cannot clear its retrying flag. Non-int active-count fails open to pass-through.
-- **Chunked wave-digest completion injection** (gateway `_subagent_done`): every batch member is accounted per `batch_id` (this is the single completion consumer for all terminal paths). Every multi-task wave (`batch_total > 1`) delivers results to the parent queue-style: completed members are HELD, and every `SUBAGENT_DIGEST_CHUNK_SIZE` completions (default 10, env `KIROCREW_SUBAGENT_DIGEST_CHUNK_SIZE`, clamped 1..1000) flush ONE `[Subagent batch completion event]` chunk digest — failures first with detail, successes as one-line `result_path` pointers (60KB cap per chunk); the final member flushes the remaining partial chunk. A 60-agent wave = 6 digest turns spread across the wave's runtime — bounded chunk size, incremental signal, and no straggler-gated mega-digest. Chunk buffers (`fail_lines`/`ok_lines`/`held_ok_deliveries`) reset per flush; cumulative `ok`/`err`/`stopped` counts ride the final chunk's summary. **Spawn discipline**: non-final chunks instruct the parent NOT to spawn new sub-agents while batches are still arriving; the final chunk releases the gate ("finish processing all results before spawning follow-ups") — mirrored by a line in the `spawn_run` tool description. **Chunk order is FIFO**: the injection busy-check (`_injection_slot_busy`) treats a live `slot.task` — the claim assigned synchronously at dispatch — as busy in addition to `slot.running`, so a later chunk waits behind an injection that is dispatched but still inside `bounded_chat_turn`'s off-loop timeout resolution, instead of racing ahead of it or assigning `slot.task` over the earlier chunk's still-pending task. Single-task spawns have no batch identity and keep the plain per-agent injection. A batch member rejected at spawn (empty task, low memory, cwd, governance, bad agent) is counted as submitted AND announced through the done callback with its batch identity (`_announce_rejection`) — so a rejection that closes the wave still reaches the consumer and releases held sibling results (non-batch rejections do not announce; the caller gets the error synchronously). `batch_finished {batch_id, total, ok, err, stopped}` broadcasts for every batch regardless of size. **Wave liveness (lost-submission backstop)**: a member rejected before reaching `spawn()` or lost during transport is counted in every sibling's `batch_total` but never in `submitted` — un-reconciled, the count-driven `batch_members_pending()` wedges the wave forever. Three layers close it: (1) `api_spawn` marks in-process rejections/capacity with `counted: true` (preserved through the MCP client's error flattening); (2) `spawn_run` best-effort POSTs `/api/spawn/lost` for each explicit UNcounted rejection, which calls `record_lost_submission` — counts the member as submitted and announces a synthetic terminal failure through the completion consumer so the wave closes; uncertain transport failures are not immediately reconciled because the gateway may have accepted them; (3) the reaper's `_sweep_stuck_waves` (every sweep) force-reconciles uncertain or lost submissions when `submitted < expected`, all registered members are terminal, nothing is queued, and no submission progress (a `time.monotonic()` stamp aged against the reaper's monotonic reading, so a wall-clock step cannot move it) occurred for `_WAVE_STUCK_SECS` (1800s / 30 minutes — deliberately generous; it is a lost-submission backstop, not an execution deadline, and it only fires once every registered member is already terminal, so it never cuts a live member) — one lost member per sweep, converging across sweeps; this also bounds the `_batch_submitted`/`_batch_progress_ts` leak. Straggler-held partial chunks are bounded by the **hold deadline** (below), not by the member's hard ceiling.
+- **Chunked wave-digest completion injection** (gateway `_subagent_done`): every batch member is accounted per `batch_id` (this is the single completion consumer for all terminal paths). Every multi-task wave (`batch_total > 1`) delivers results to the parent queue-style: completed members are HELD, and every `SUBAGENT_DIGEST_CHUNK_SIZE` completions (default 10, env `KIROCREW_SUBAGENT_DIGEST_CHUNK_SIZE`, clamped 1..1000) flush ONE `[Subagent batch completion event]` chunk digest — failures first with detail, successes as one-line `result_path` pointers (60KB cap per chunk); the final member flushes the remaining partial chunk. A 60-agent wave = 6 digest turns spread across the wave's runtime — bounded chunk size, incremental signal, and no straggler-gated mega-digest. Chunk buffers (`fail_lines`/`ok_lines`/`held_ok_deliveries`/`chunk_credits`) reset per flush; cumulative `ok`/`err`/`stopped` counts ride the final chunk's summary. **Spawn discipline**: non-final chunks instruct the parent NOT to spawn new sub-agents while batches are still arriving; the final chunk releases the gate ("finish processing all results before spawning follow-ups") — mirrored by a line in the `spawn_run` tool description. **Chunk order is FIFO**: the injection busy-check (`_injection_slot_busy`) treats a live `slot.task` — the claim assigned synchronously at dispatch — as busy in addition to `slot.running`, so a later chunk waits behind an injection that is dispatched but still inside `bounded_chat_turn`'s off-loop timeout resolution, instead of racing ahead of it or assigning `slot.task` over the earlier chunk's still-pending task. Single-task spawns have no batch identity and keep the plain per-agent injection. A batch member rejected at spawn (empty task, low memory, cwd, governance, bad agent) is counted as submitted AND announced through the done callback with its batch identity (`_announce_rejection`) — so a rejection that closes the wave still reaches the consumer and releases held sibling results (non-batch rejections do not announce; the caller gets the error synchronously). `batch_finished {batch_id, total, ok, err, stopped}` broadcasts for every batch regardless of size. **Wave liveness (lost-submission backstop)**: a member rejected before reaching `spawn()` or lost during transport is counted in every sibling's `batch_total` but never in `submitted` — un-reconciled, the count-driven `batch_members_pending()` wedges the wave forever. Three layers close it: (1) `api_spawn` marks in-process rejections/capacity with `counted: true` (preserved through the MCP client's error flattening); (2) `spawn_run` best-effort POSTs `/api/spawn/lost` for each explicit UNcounted rejection, which calls `record_lost_submission` — counts the member as submitted and announces a synthetic terminal failure through the completion consumer so the wave closes; uncertain transport failures are not immediately reconciled because the gateway may have accepted them; (3) the reaper's `_sweep_stuck_waves` (every sweep) force-reconciles uncertain or lost submissions when `submitted < expected`, all registered members are terminal, nothing is queued, and no submission progress (a `time.monotonic()` stamp aged against the reaper's monotonic reading, so a wall-clock step cannot move it) occurred for `_WAVE_STUCK_SECS` (1800s / 30 minutes — deliberately generous; it is a lost-submission backstop, not an execution deadline, and it only fires once every registered member is already terminal, so it never cuts a live member) — one lost member per sweep, converging across sweeps; this also bounds the `_batch_submitted`/`_batch_progress_ts` leak. Straggler-held partial chunks are bounded by the **hold deadline** (below), not by the member's hard ceiling.
 
 - **Digest hold deadline (straggler escape hatch)**: both chunk triggers are event-driven — a COUNT trigger (`SUBAGENT_DIGEST_CHUNK_SIZE` pending completions) and wave close — so neither can fire while a straggler is simply *not finishing*. With the default count (10) above any wave size the concurrency cap realistically produces (2–5), the count trigger is unreachable and wave close becomes the ONLY flush: every sibling's finished result is withheld for the slowest member's entire remaining runtime, and a member that HANGS rather than fails withholds them for the full `_TIMEOUT_SECS` reap — up to 3 hours of total silence, indistinguishable from a dead session. The reaper's `_sweep_digest_holds` supplies the LATENCY trigger the count lacks: when the OLDEST outstanding hold in a live wave ages past `DIGEST_HOLD_SECS` (default 120s, env `KIROCREW_SUBAGENT_DIGEST_HOLD_SECS`, clamped to `_TIMEOUT_SECS`; `0` opts back out to count-trigger-only), `force_digest_flush` announces a synthetic **flush-only** record through the single completion consumer — the same re-entry mechanism `record_lost_submission` uses, so digest composition, routing, and the held-tombstone settle contract stay in one place. The record carries the wave's `batch_id` but is NOT a member: `_digest_flush_only` makes the gateway skip every per-member side effect (terminal WS event, orchestration tracker accounting, `done`/`ok`/`err` counters, digest lines) and only force the pending chunk out. **Two knobs, two jobs**: the count keeps bounding digest SIZE for large waves; the deadline caps worst-case delivery LATENCY at every wave size. A wave whose members all finish within the deadline of each other still delivers ONE consolidated digest. The forced chunk is labelled honestly as a PARTIAL release (`k/k+1`, "N of M delivered, R still running.") and tells the parent to synthesize what it has rather than keep waiting. Every mid-wave chunk dates those counts in the sentence after that header ("These counts were taken when this digest was composed; a running agent may have finished since."), because a chunk can wait in a busy parent's queue while the remaining members finish. The header line itself is unchanged: a channel parent's replay row carries no meta and is classified by it. The card meta's `running` keeps the same composition-time number. Hold bookkeeping: the gateway stamps `_digest_held_at` (a `time.monotonic()` reading, aged against the reaper's monotonic `now`) when it holds a member and clears it when that member's chunk fires — deliberately separate from `_digest_held`, which is the restart-safety flag the run loop reads and which the sweep must never mutate. The sweep is skipped entirely when `batch_members_pending()` is False, so it can never race the real wave-close digest into a duplicate delivery.
 - **Reconnect replay batching** (`ws.py`): more than `SUBAGENT_REPLAY_BATCH_THRESHOLD` (8) replay frames collapse into ONE `subagent_snapshot_batch {items:[{type, data}]}` frame; the client fans items into the per-frame reducers. A dashboard socket (never an app socket) then receives `subagent_replay_done {}`, which closes the in-memory part of the replay; the durable CREW LOG fold runs afterwards on the socket's replay queue, and its `subagent_done` frames add cards of their own. Before it subscribes, the client marks every card that is not a pending approval as unconfirmed (`clearSubagentsForSnapshot`) instead of dropping it; each replayed snapshot or done item reconciles into its existing card, keeping the card object when nothing changed and its tool-call timeline either way (a snapshot's `last_tool_call_id` reconciles the newest timeline row by id, so an approval that moves `tool_count` with no frame adds no row), and `subagent_replay_done` drops the cards the replay did not name. The durable fold may then send `subagent_replay_truncated` (see the persisted replay above), which the client SETS per slot it names (`subagentReplayTruncated`), resets on the next `clearSubagentsForSnapshot`, and clears for a slot on "Dismiss done" (`clearTerminalSubagents`).
@@ -4720,7 +4813,7 @@ Parameters:
 
   Run-time failover (RFC Phase 2) moves a run whose FIRST request the vendor refused. `run_lifecycle._run_impl`'s exception arm asks `acp_failover_chain.runtime_hop_verdict`, which reads the refusal's raw-frame tags (`usage_limit` for a spent allowance; any refusal `llm_helpers.acp_error_needs_sign_in` reads as a sign-in, the harness signed out at session start included, for `auth`) and answers with the trigger only when ALL hold: the run named its backend (`SubagentInfo.backend` is not `None`, as at spawn time; a run on the gateway default never moves), the attempt produced nothing (no turn, text, tool call or result, so a replay cannot repeat or duplicate work), it is not a continuation (`conversation_key`), it pins no model, neither per call (`model`) nor through `agent.role_models.subagent` (the effective `requested_model`), and was not routed to one (a model id belongs to one backend's catalogue; `auto` is fine), no stop, reap or shutdown is in flight, and an enabled block lists the trigger with a chain member after this backend. Otherwise the run ends exactly as before. On a yes the run is handed to `_schedule_cancel_recovery(reason="backend_failover")`, which, like the first-turn `context_overflow` respawn, waits for the refused attempt's teardown and forgets that attempt's session id (the next backend must never `session/load` it). A sign-in refusal at session start leaves no id; the hop then goes on only when the run's key has no mapping at all, and any mapped id fails closed. It then calls `acp_failover_chain.take_runtime_hop`: a fresh off-loop probe of the selectable backends, the same chain walk as at spawn time (`failover_successor`, LTS rules included), `SubagentInfo.backend` set to the member that can start, `failover_from` kept at the backend the caller first asked for, with `state.json` `backend` rewritten FIRST through the run's own off-loop writer, so a continuation after a restart resumes on the harness that holds the conversation; a write that does not land ends the recovery with the failure below instead of starting an unrecorded hop. Availability is `acp_failover_chain.can_start`, the same rule `/api/spawn` applies to its probe. The respawn then waits for a slot and starts on that backend. Each hop moves forward along the chain, so a run moves at most `len(chain) - 1` times. When no later member can start, the run fails with the refused attempt's own error plus `(agent.acp_failover could not start the run on another backend)` (`subagent_manager/recovery_reasons.recovery_failed`). The hop is logged at warning level and shown by `spawn_status` and `spawn_list` through `failover_from`, as a spawn-time hop is.
 - `label` (str, optional): a short display name for the task, shown in place of the task text in the dashboard's task box (the subagent progress bar) and on the task's line in the tool's own result. Display only: the subagent receives the task text unchanged and nothing routes on the value. `spawn_label.normalize_spawn_label` holds it to one line of at most 80 characters (control characters become spaces, whitespace runs collapse, a longer value is cut), and `SubagentInfo` applies the same rule on construction, so a value reaching `/api/spawn` from another caller is bounded too. Batch-wide; a `tasks[]` object entry may set its own. A labelled row in the task box shows the start of the task text, muted, after the label, and keeps the whole task as its hover title. Label every member of a wave or none, so its rows read alike. Carried on `SubagentInfo.label` through the stagger queue and task-store recovery, and on the `subagent_spawn`, `subagent_done` and reconnect-snapshot frames (redacted like `task`). Absent means the task text names the row, as before.
-- `include_memory` / `include_lessons` / `include_project` (bool, optional, default `true`): which switchable context groups the subagent inherits, applied to every task in a batch spawn. All-on is byte-identical to the injection a normal session gets, so a caller that omits them changes nothing. `include_memory=false` drops preferences, projects, daily history, semantic and episodic memory, and prior-session provenance — the normal choice for fan-out whose task text is self-contained. On the claude backend it also turns Claude Code's own auto-memory off for the run's session ([claude-code-provider](claude-code-provider.md), *An incognito or temporary chat*). `include_lessons=false` additionally drops the user's learned corrections and profile, so keep it on for any subagent that writes code, edits files, or runs git. `include_project=false` drops the docs pointer and the project-directory line. It also drops the injected steering block, but ONLY on the Claude Code backend: on the ACP/kiro backend `kiro-cli --agent` loads the agent's `resources` (including steering globs) itself, which Kiro Crew cannot suppress from here, so steering still reaches an ACP sub-agent regardless of this flag. The conduct group — critical output-format rules, date, agent identity, runtime, workspace identity, and the skills index — is never switchable, because a subagent without it cannot discover its own capabilities or format what it reports back. A subagent is told by name which groups were withheld (`[CONTEXT SCOPE]`) so it reports the gap rather than guessing. Resolved once at spawn, carried through the capacity-queue round-trip and `POST /api/spawn/{id}/retry` like `approval_mode`/`silent`/`keep`. `spawn_continue` does not take the flags but does **inherit** them from the run it continues: a continuation rebuilds session context (`get_or_create` reports `is_new=True` even when it restores the session via `session/load`), so without inheritance a scoped-down run would regain a group on its follow-up turn. See `memory-skills-hooks.md` § Switchable context groups for the section-by-section mapping.
+- `include_memory` / `include_lessons` / `include_project` (bool, optional, default `true`): which switchable context groups the subagent inherits, applied to every task in a batch spawn. All-on is byte-identical to the injection a normal session gets, so a caller that omits them changes nothing. An unset `include_memory` from the `spawn_run` / `spawn_sub_agents` tools follows `agent.subagent_memory` (`full` default, `shadow`, `withhold`): the tool sends `memory_default: true`, and `/api/spawn` sets `include_memory` false under `withhold` or `memory_shadow` on the run under `shadow`, whose first turn logs each memory block's size (`inclusion.log_memory_shadow`). A person's spawn and a `crew` / `target_member` delegation never carry the marker. `include_memory=false` drops preferences, projects, daily history, semantic and episodic memory, and prior-session provenance — the normal choice for fan-out whose task text is self-contained. On the claude backend it also turns Claude Code's own auto-memory off for the run's session ([claude-code-provider](claude-code-provider.md), *An incognito or temporary chat*). `include_lessons=false` additionally drops the user's learned corrections and profile, so keep it on for any subagent that writes code, edits files, or runs git. `include_project=false` drops the docs pointer and the project-directory line. It also drops the injected steering block, but ONLY on the Claude Code backend: on the ACP/kiro backend `kiro-cli --agent` loads the agent's `resources` (including steering globs) itself, which Kiro Crew cannot suppress from here, so steering still reaches an ACP sub-agent regardless of this flag. The conduct group — critical output-format rules, date, agent identity, runtime, workspace identity, and the skills index — is never switchable, because a subagent without it cannot discover its own capabilities or format what it reports back. A subagent is told by name which groups were withheld (`[CONTEXT SCOPE]`) so it reports the gap rather than guessing. Resolved once at spawn, carried through the capacity-queue round-trip and `POST /api/spawn/{id}/retry` like `approval_mode`/`silent`/`keep`. `spawn_continue` does not take the flags but does **inherit** them from the run it continues: a continuation rebuilds session context (`get_or_create` reports `is_new=True` even when it restores the session via `session/load`), so without inheritance a scoped-down run would regain a group on its follow-up turn. See `memory-skills-hooks.md` § Switchable context groups for the section-by-section mapping.
 
 Effort receipts retain the runner's selection namespace. An explicit `agent`,
 including a template already resolved from `crew`, uses an empty crew claim;
@@ -5685,10 +5778,10 @@ for a run (`spawn_sub_agents`, a blocking `kirocrew spawn run`) uses this read
 instead of an interval of its own, and keeps its interval only for a read that
 came back early.
 
-The view-only Agent Worlds hook polls the global `GET /api/spawn` list and reads
-its `{"agents": [...]}` envelope; it does not call the parent-scoped
+A caller of the global `GET /api/spawn` list reads its `{"agents": [...]}`
+envelope; the list does not go through the parent-scoped
 `running_agents_for(parent_key)`, so both dedicated and shared-process children
-are eligible for sprites.
+are listed.
 
 Crew binding resolution and inherited memory lookup for persisted parent runs
 execute off the gateway event loop. Unavailable member memory remains a typed

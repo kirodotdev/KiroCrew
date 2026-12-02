@@ -13,6 +13,7 @@ import re
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
+from pin_table_helpers import pin_nothing
 
 from kiro_crew.apps.manager import (
     InstalledApp,
@@ -61,6 +62,7 @@ def _ship_builtin(monkeypatch, root, name, **manifest_extra):
         _json.dumps(manifest), encoding="utf-8"
     )
     monkeypatch.setattr(execution, "_BUILTINS_DIR", shipped)
+    pin_nothing(monkeypatch, Path(root) / "pins")
     return app_root
 
 
@@ -96,6 +98,7 @@ async def test_shipped_builtin_cron_registers_with_default_off(
             "name": "refresh",
             "every": 3600,
             "message": "refresh builtin state",
+            "agent": "builtin-cron-app-agent",
         }],
     )
     manifest = json.loads((shipped_root / "app.json").read_text(encoding="utf-8"))

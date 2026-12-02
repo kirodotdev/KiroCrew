@@ -1307,6 +1307,28 @@ def gateway(env, monkeypatch):
     return live
 
 
+@pytest.mark.parametrize(
+    ("template", "server", "settings_switch"),
+    [
+        ("kirocrew-conductor", "kirocrew-dashboard", False),
+        ("kirocrew-conductor", "kirocrew-work", False),
+        ("kirocrew", "kirocrew-dashboard", True),
+        ("kirocrew", "kirocrew-work", False),
+    ],
+)
+def test_a_request_for_one_of_crews_own_servers_says_so(
+    gateway, env, tmp_path, template, server, settings_switch
+):
+    env["template"] = template
+    status, body = _run(
+        CardStore(tmp_path / "c.json"),
+        lambda c: _request(c, {"server": server, "source": "gateway"}),
+    )
+    assert (status, body["code"]) == (400, "crew_server")
+    assert body["error"].startswith(f"{server} is one of Kiro Crew's own servers")
+    assert ("Settings > Developer > Agent MCP servers" in body["error"]) is settings_switch
+
+
 def test_a_gateway_server_s_settings_are_masked_on_the_card_and_filled_in_at_apply(
     gateway, tmp_path
 ):

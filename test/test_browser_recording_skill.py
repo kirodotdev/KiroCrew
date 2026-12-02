@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 from loopback_servers import LoopbackHTTPServer
+from spawn_test_helpers import LONG_CHILD_WITH_GRANDCHILD, await_gone, await_pids, kill_leftovers
 
 from kiro_crew.testing.links import make_dir_link
 
@@ -28,6 +29,8 @@ SKILL_DIR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "browser-recording"
 SKILL = SKILL_DIR / "SKILL.md"
 RUNNER = SKILL_DIR / "scripts" / "record_browser.py"
 DRIVER = SKILL_DIR / "scripts" / "driver.mjs"
+#: How long the forced driver timeout gives the call once the pids are on disk.
+_FORCED_TIMEOUT_SECS = 0.01
 
 
 def _load_runner():
@@ -161,8 +164,9 @@ class TestRecordedLineContainment:
         mod = _load_runner()
         monkeypatch.setattr(mod, "_probe_node", lambda: "node")
         monkeypatch.setattr(mod, "_probe_playwright", lambda project: None)
+        monkeypatch.setattr(mod, "_ffmpeg", lambda: None)
         fake = subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
-        monkeypatch.setattr(mod.subprocess, "run", lambda *a, **kw: fake)
+        monkeypatch.setattr(mod, "_run_driver", lambda *a, **kw: fake)
         mod.main(["--url", "http://127.0.0.1:1/", "--out", str(out_dir), "--name", "x"])
 
     def test_forged_outside_path_rejected(self, tmp_path: Path, monkeypatch) -> None:
@@ -218,7 +222,7 @@ class TestRecordedLineContainment:
                     argv, 0, stdout=f"RECORDED {marker(out_dir)}\n", stderr=""
                 )
 
-            monkeypatch.setattr(mod.subprocess, "run", driver)
+            monkeypatch.setattr(mod, "_run_driver", driver)
             try:
                 return mod.main(["--url", "http://127.0.0.1:1/", "--name", "x"])
             except SystemExit as exc:
@@ -230,6 +234,54 @@ class TestRecordedLineContainment:
         assert run_with_marker(lambda out_dir: victim) == 2
         assert "outside the output dir" in capsys.readouterr().err
         assert victim.read_bytes() == b"do not move me"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the launcher shape is Windows-only")
+def test_a_timed_out_driver_behind_a_launcher_is_killed_with_what_it_started(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A ``.cmd`` launcher runs a driver whose own child keeps the pipes open: the call
+    still raises at its timeout and ends both. The timeout is forced only once
+    both pids are on disk, so the runner's speed never decides the outcome."""
+    mod = _load_runner()
+    pidfile = tmp_path / "pids"
+    finished = tmp_path / "pids.done"
+    driver = tmp_path / "driver.py"
+    # The driver marks the end of its sleep: a call that waited on the pipes sees the mark.
+    driver.write_text(
+        LONG_CHILD_WITH_GRANDCHILD + "open(sys.argv[1] + '.done', 'w').close()\n",
+        encoding="utf-8",
+    )
+    launcher = tmp_path / "node.cmd"
+    launcher.write_text(f'@"{sys.executable}" "{driver}" %*\r\n', encoding="utf-8")
+    forced = []
+
+    class _Popen(subprocess.Popen):
+        def communicate(self, input=None, timeout=None):
+            # Only the driver's call is forced; the tree kill's own taskkill runs as is.
+            if timeout is not None and not forced:
+                forced.append(await_pids(pidfile))
+                timeout = _FORCED_TIMEOUT_SECS
+            return super().communicate(input, timeout)
+
+    monkeypatch.setattr(subprocess, "Popen", _Popen)
+    # The runner's own main() spawns `<node> <DRIVER> <cfg>`: the driver reads argv[1].
+    monkeypatch.setattr(mod, "_probe_node", lambda: str(launcher))
+    monkeypatch.setattr(mod, "_probe_playwright", lambda project: None)
+    monkeypatch.setattr(mod, "DRIVER", pidfile)
+    pids: tuple[int, ...] = ()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            mod.main(
+                ["--url", "http://127.0.0.1:1/", "--project", str(tmp_path)]
+                + ["--out", str(tmp_path / "out")]
+            )
+        assert not finished.exists(), "the call waited until the driver ended on its own"
+        pids = await_pids(pidfile)
+        alive = [pid for pid in pids if not await_gone(pid)]
+        assert alive == [], f"the driver's timeout left {alive} of {pids} running"
+    finally:
+        kill_leftovers(pids or (await_pids(pidfile) if pidfile.exists() else ()))
 
 
 class TestConversionRecipe:

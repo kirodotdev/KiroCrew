@@ -28,6 +28,7 @@ Resolution principles (from the design + the grounding analysis):
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import threading
 from dataclasses import dataclass, field, replace
@@ -407,7 +408,7 @@ def _publish_snapshot(store: "ProfileStore", snap: "_Snapshot") -> None:
     with _PROFILE_GENERATION_LOCK:
         moved = snap != store._snap
         store._snap = snap
-        if moved:
+        if moved and store._publishes_generation:
             _PROFILE_GENERATION += 1
 
 
@@ -432,7 +433,7 @@ def poll_profiles_fresh() -> None:
     on a status tick.
     """
     try:
-        _STORE._ensure_fresh()
+        _store()._ensure_fresh()
     except Exception:  # pragma: no cover - defensive; freshness is best-effort here
         logger.debug("profile freshness poll failed; serving last token", exc_info=True)
 
@@ -444,7 +445,7 @@ def profile_store_loaded() -> bool:
     still holds its never-loaded snapshot: no caller has consulted the profiles yet, so
     nothing derived so far depends on their content.
     """
-    return _STORE.snapshot().loaded
+    return _store().snapshot().loaded
 
 
 def governance_answer_generation() -> int:
@@ -525,7 +526,15 @@ class ProfileStore:
     back to deny-all.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self, *, publishes_generation: bool = True, seed: "Optional[_Snapshot]" = None
+    ) -> None:
+        # A scope's own store (``_store``) publishes nothing the rest of the process
+        # compares against, so its reloads leave the profile generation alone. It
+        # starts from the process store's snapshot (*seed*), so a directory that cannot
+        # be enumerated keeps the same last-known-good profiles in the scope as outside
+        # it instead of loading cold to an empty index.
+        self._publishes_generation = publishes_generation
         # Gives the reload transaction (re-stat → reload → publish → commit) a
         # single owner. The inbound channels gate resolves profiles OFF the event
         # loop — all five transport dispatchers can call into the store from mc-gov
@@ -543,7 +552,7 @@ class ProfileStore:
         # whose bind could not be recovered — a GOVERNED fleet turns a non-empty set
         # into a boot-abort via ``assert_profiles_within_ceiling``; a standalone host
         # tolerates it (lenient).
-        self._snap: _Snapshot = _Snapshot()
+        self._snap: _Snapshot = _Snapshot() if seed is None else seed
 
     def _ensure_fresh(self) -> bool:
         """Reload the profiles if the directory fingerprint changed.
@@ -981,6 +990,28 @@ class ProfileStore:
 # Process-global store (cheap; hot-reloads itself on access).
 _STORE = ProfileStore()
 
+# The store a ``context.scoped_context`` block reads, paired with the scope it
+# belongs to. A scope reads under a ceiling the rest of the process does not, so it
+# gets a store of its own: the process-wide one is never reloaded under that ceiling
+# and so can never serve a snapshot composed against it outside the block.
+_SCOPED_STORE: "contextvars.ContextVar[Optional[Tuple[object, ProfileStore]]]" = (
+    contextvars.ContextVar("kiro_crew_scoped_profile_store", default=None)
+)
+
+
+def _store() -> ProfileStore:
+    """The profile store the caller reads: its scope's own, or the process-wide one."""
+    from kiro_crew.platform.context import active_scope
+
+    scope = active_scope()
+    if scope is None:
+        return _STORE
+    held = _SCOPED_STORE.get()
+    if held is None or held[0] is not scope:
+        held = (scope, ProfileStore(publishes_generation=False, seed=_STORE.snapshot()))
+        _SCOPED_STORE.set(held)
+    return held[1]
+
 
 def bound_surfaces() -> Tuple[str, ...]:
     """Surface ids that have a profile bound to them, sorted.
@@ -995,9 +1026,9 @@ def bound_surfaces() -> Tuple[str, ...]:
     first-load), matching the fail-quiet contract a display caller needs: an
     empty list renders as "no other bound surfaces", never as a wrong name.
     """
-    if not _STORE.resolved():
+    if not _store().resolved():
         return ()
-    snap = _STORE.snapshot()
+    snap = _store().snapshot()
     return tuple(
         sorted({bind_id for (bind_type, bind_id) in snap.by_bind if bind_type == "surface"})
     )
@@ -1019,9 +1050,9 @@ def fallback_profile_names() -> "frozenset[str]":
     Returns ``frozenset()`` when the store cannot be trusted yet (never-loaded,
     mid first-load), matching the fail-quiet contract a display caller needs.
     """
-    if not _STORE.resolved():
+    if not _store().resolved():
         return frozenset()
-    return _STORE.snapshot().fallback_profiles
+    return _store().snapshot().fallback_profiles
 
 
 def unknown_profile_scopes() -> "Dict[str, Tuple[str, ...]]":
@@ -1043,10 +1074,10 @@ def unknown_profile_scopes() -> "Dict[str, Tuple[str, ...]]":
     Returns ``{}`` when the store cannot be trusted yet (never-loaded, mid
     first-load).
     """
-    if not _STORE.resolved():
+    if not _store().resolved():
         return {}
     out: Dict[str, Tuple[str, ...]] = {}
-    for stem, profile in _STORE.snapshot().by_name.items():
+    for stem, profile in _store().snapshot().by_name.items():
         if profile.unknown_scopes:
             out[stem] = tuple(profile.unknown_scopes)
     return out
@@ -1071,14 +1102,14 @@ def any_configured_profile_governs(ref: str) -> bool:
     """
     from kiro_crew.platform.governance import may_skip_gate
 
-    if not _STORE.resolved():
+    if not _store().resolved():
         return True
     # may_skip_gate is typed for a ceiling, but it only reads `.get(scope)`, which
     # Profile and GovernanceCeiling share — passing a profile answers "does THIS
     # profile govern the ref" (see resolve, which is scope-map-agnostic).
     return any(
         not may_skip_gate(ref, profile)  # type: ignore[arg-type]
-        for profile in _STORE.all_profiles()
+        for profile in _store().all_profiles()
     )
 
 
@@ -1104,16 +1135,16 @@ def session_profiles_govern(ref: str, session_key: str, *, app: Optional[str]) -
     """
     from kiro_crew.platform.governance import may_skip_gate
 
-    if not session_key or not _STORE.resolved():
+    if not session_key or not _store().resolved():
         return any_configured_profile_governs(ref)
-    snap = _STORE.snapshot()
+    snap = _store().snapshot()
     candidates = [
         snap.by_name.get(name)
         for (bind_type, bind_id), name in snap.by_bind.items()
         if bind_type == "task" or (bind_type == "app" and (app is None or bind_id == app))
     ]
     candidates.append(resolve_active_scope(session_key))
-    if _STORE.snapshot() is not snap:
+    if _store().snapshot() is not snap:
         return any_configured_profile_governs(ref)
     return any(
         profile is not None and not may_skip_gate(ref, profile)  # type: ignore[arg-type]
@@ -1132,11 +1163,11 @@ def any_configured_profile_constrains(scope: str) -> bool:
     from kiro_crew.platform.governance import _ruleset_has_an_opinion
     from kiro_crew.platform.governance_parts.evaluator import policy_level_control
 
-    if not _STORE.resolved():
+    if not _store().resolved():
         return True
     return any(
         _ruleset_has_an_opinion(policy_level_control(profile, scope))  # type: ignore[arg-type]
-        for profile in _STORE.all_profiles()
+        for profile in _store().all_profiles()
     )
 
 
@@ -1151,11 +1182,11 @@ def any_configured_profile_has_say(ref: str) -> bool:
     """
     from kiro_crew.platform.governance import _ceiling_has_no_say
 
-    if not _STORE.resolved():
+    if not _store().resolved():
         return True
     return any(
         not _ceiling_has_no_say(ref, profile)  # type: ignore[arg-type]
-        for profile in _STORE.all_profiles()
+        for profile in _store().all_profiles()
     )
 
 
@@ -1171,7 +1202,7 @@ def reset_store() -> None:
 
 def get_store_profile(name: str) -> Optional[Profile]:
     """Return a profile by file stem (read-only; used by ``policy``/``profile`` CLI)."""
-    return _STORE.get(name)
+    return _store().get(name)
 
 
 def all_profile_pinned_commands() -> "tuple[str, ...]":
@@ -1186,7 +1217,7 @@ def all_profile_pinned_commands() -> "tuple[str, ...]":
     rather than under-locks). Empty on an ungoverned standalone host.
     """
     pins: list[str] = []
-    for profile in _STORE.all_profiles():
+    for profile in _store().all_profiles():
         pins.extend(profile.pinned_command_patterns())
     # Order-preserving de-dup.
     return tuple(dict.fromkeys(pins))
@@ -1220,7 +1251,7 @@ def assert_profile_floor(ceiling: "object") -> None:
 
     if not isinstance(ceiling, GovernanceCeiling):
         return
-    for profile in _STORE.all_profiles():
+    for profile in _store().all_profiles():
         assert_governance_floor(ceiling, profile)  # raises PlatformCompositionError on weakening
 
 
@@ -1249,7 +1280,7 @@ def assert_profiles_within_ceiling(ceiling: "object") -> None:
     # reload too (the fail-closed deny-all IS the safe cached state), so a file
     # that is unreadable at boot aborts boot. Recovery is an operator fix +
     # restart, which is the correct response to a broken bundle.
-    unrecoverable = _STORE.unrecoverable_files()
+    unrecoverable = _store().unrecoverable_files()
     if unrecoverable:
         raise PlatformCompositionError(
             "governed fleet: profile file(s) present but unrecoverable "
@@ -1459,10 +1490,10 @@ def resolve_task_bound_profile(agent: str) -> Optional[Profile]:
     """
     if not agent:
         return None
-    if not _STORE.resolved():
+    if not _store().resolved():
         logger.warning("profile store not yet loaded; denying task bind %r this call", agent)
         return deny_all_profile(f"_deny_all_unloaded:task:{agent}")
-    snap = _STORE.snapshot()
+    snap = _store().snapshot()
     name = snap.by_bind.get(("task", agent))
     return snap.by_name.get(name) if name else None
 
@@ -1501,7 +1532,7 @@ def resolve_active_scope(
       chain could mix bindings from two different states.
     """
     surface = _infer_surface(session_key)
-    if not _STORE.resolved():
+    if not _store().resolved():
         # The store has never loaded and another thread owns that first load. An
         # empty snapshot is indistinguishable from a genuine no-profiles host, so
         # reporting "no profile bound" here would let governance_permits answer
@@ -1513,7 +1544,7 @@ def resolve_active_scope(
             surface,
         )
         return deny_all_profile(f"_deny_all_unloaded:{surface}")
-    snap = _STORE.snapshot()
+    snap = _store().snapshot()
 
     def _for_bind(bind: Bind) -> Optional[Profile]:
         name = snap.by_bind.get((bind.type, bind.id))

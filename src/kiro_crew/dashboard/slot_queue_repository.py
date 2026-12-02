@@ -94,6 +94,8 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 #: :data:`DURABLE_SOURCE_CHANNELS_KEY`) and a restored entry is still judged by
 #: the channel its words came from. A hand edit that adds one only narrows.
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
+#: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
+RECOVERY_SENDER_KEY = "_recovery_sender"
 
 #: The durable spelling of :data:`SOURCE_CHANNELS_KEY` on a persisted entry.
 DURABLE_SOURCE_CHANNELS_KEY = "source_channels"
@@ -1078,6 +1080,7 @@ class SlotQueueRepository:
                 AUTOMATION_STEER_META,
                 GATEWAY_PROMPT_INJECT_KINDS,
                 RESOURCE_WAKE_KIND,
+                TEXT_INJECTED_META_KEY,
             )
 
             kind = item.get("kind")
@@ -1116,6 +1119,10 @@ class SlotQueueRepository:
                 # The label summarized the old text; an edited row shows its own.
                 if previous != item["content"]:
                     meta.pop("banner", None)
+            if item["content"] != previous:
+                # The sender line a retry's first attempt stamped names whose words
+                # those were; replacement text is the editor's, so the line goes.
+                item.pop(RECOVERY_SENDER_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.
@@ -1126,6 +1133,8 @@ class SlotQueueRepository:
                 item["meta"].pop(PROMPT_HOOKS_RAN_META, None)
                 # They are typed, too, so their mentions expand.
                 item["meta"].pop(EXPANSIONS_OFF_META_KEY, None)
+                # And they are the editor's own, so a picture they name attaches.
+                item["meta"].pop(TEXT_INJECTED_META_KEY, None)
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

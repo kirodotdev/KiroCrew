@@ -11,7 +11,7 @@ import { useKeyboardLift } from '../hooks/useKeyboardLift'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { beginPanelSlide } from '../utils/panelSlide'
 import { isTerminalFullscreenAllowed, findKeycap, fullscreenKeycap, fullscreenAriaKeyshortcuts, terminalChord } from '../utils/terminalFullscreen'
-import { TerminalSquare, Plus, X, XSquare, ChevronDown, ChevronRight, PictureInPicture2, MoreHorizontal, PanelRight, PanelBottom, Loader2, Maximize2, Minimize2, Search } from 'lucide-react'
+import { TerminalSquare, Plus, X, XSquare, ChevronDown, ChevronRight, PictureInPicture2, MoreHorizontal, PanelRight, PanelBottom, Loader2, Maximize2, Minimize2, Search, Copy } from 'lucide-react'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from './ui/context-menu'
 import { Input } from './ui'
@@ -19,7 +19,7 @@ import { AllTabsMenu } from './AllTabsMenu'
 import { useTranslation } from 'react-i18next'
 import { TabCloseMenuItems, batchCloseConfirm, openTabCloseMenu, type TabCloseActions } from './TabCloseMenu'
 import { useConfirm } from './ConfirmDialog'
-import { disposeTerminalSession, useDeleteTerminalSession, prewarmTerminal, preloadTerminal, openTerminalSearch } from './terminalSessions'
+import { disposeTerminalSession, useDeleteTerminalSession, prewarmTerminal, preloadTerminal, openTerminalSearch, copyTerminalOutput } from './terminalSessions'
 import CliPanel from './LazyCliPanel'
 import ErrorNotice from './ErrorNotice'
 import { getTerminalTitle, useTerminalTitle, disposeTerminalConnection } from '../utils/terminalRegistry'
@@ -674,6 +674,14 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
                   <span aria-hidden="true" data-i18n-opaque="" data-testid="terminal-find-shortcut" className="ml-auto pl-4 text-[11px] leading-none text-muted">
                     {findKeycap(isMac)}
                   </span>
+                </DropdownMenuItem>
+                )}
+                {/* The active terminal's whole scrollback; its pane says
+                    whether the copy landed. */}
+                {activeId && (
+                <DropdownMenuItem onSelect={() => copyTerminalOutput(activeId)} data-testid="terminal-menu-copy-all">
+                  <Copy size={13} className="shrink-0" />
+                  {i18nT('components.bottomTerminalPanel.copy_all_output')}
                 </DropdownMenuItem>
                 )}
                 <DropdownMenuItem onSelect={toggleTerminalPosition} {...uiLocation('shell.terminal-more.position')}>

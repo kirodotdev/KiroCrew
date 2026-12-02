@@ -22,6 +22,7 @@ import {
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, KIRO_HARNESS_BACKENDS, acpBackendName, acpProbeConfirmsUse, agentChoiceSaved, configuredAcpBackend, setupMarkerErrorBody, setupMarkerErrorMessage } from '../api/acpBackend'
 import { clearCachedModels } from '../providers/adapters/acp'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
 import { Btn, Card, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
 import KasLoginGate from './KasLoginGate'
@@ -200,9 +201,7 @@ function SetupStatusError({
 // Docs section that explains every user-namespace denial mechanism and the
 // AppArmor profile `service install` writes. Linked from the gate so the screen
 // is a starting point rather than a dead end (issue #1660).
-const SANDBOX_DOCS_URL =
-  'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md' +
-  '#linux-the-agent-sandbox-and-unprivileged-user-namespaces'
+const SANDBOX_DOCS_URL = LINUX_SANDBOX_GUIDE_URL
 
 /**
  * The remedy for one `sandbox_remedy` token.
@@ -237,6 +236,7 @@ function remedySteps(remedy: string): React.ReactNode {
         <ul className="mt-2 list-none space-y-3">
           <li className="text-sm leading-relaxed text-muted">
             {i18nT('components.kiroPrerequisiteGate.remedy_apparmor_service_install')}
+            <p className="mt-2">{i18nT('components.kiroPrerequisiteGate.sandbox_fix_needs_administrator')}</p>
             <CopyCommand>
               <code>kirocrew service install</code>
             </CopyCommand>
@@ -922,6 +922,7 @@ function OtherCodingAgents({
                     reason={configuredReason}
                     name={acpBackendName(configuredProbe)}
                     probe={configuredProbe}
+                    sandboxRemedy={status.sandbox_remedy}
                   />
                   {configuredRecheckable && (
                     <>
@@ -1030,7 +1031,7 @@ function OtherCodingAgents({
                       {selected && shown && (
                         <>
                           {shownReason ? (
-                            <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} />
+                            <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} sandboxRemedy={status.sandbox_remedy} />
                           ) : (
                             <p className="text-[13px] leading-relaxed text-text">
                               {i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}

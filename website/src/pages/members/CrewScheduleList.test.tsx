@@ -97,6 +97,37 @@ describe('CrewScheduleList rows', () => {
     expect(list.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  it('marks a job whose cron matches no calendar date as never running, off the row field', () => {
+    setup([
+      // The gateway's `never_runs`: the expression saves but has no next run.
+      job({ id: 'feb31', name: 'Feb 31 job', schedule: 'At 12:00 AM, on day 31 of the month, only in February', never_runs: true, next_run_ts: null }),
+      job({ id: 'daily', name: 'daily', never_runs: false, next_run_ts: NOW + 600 }),
+      // An older gateway sends no field, which reads as a job that runs.
+      job({ id: 'old', name: 'old gateway', next_run_ts: NOW + 900 }),
+    ])
+    const row = rowByName('Feb 31 job')
+    expect(row).toHaveAttribute('data-state', 'never-runs')
+    const pill = within(row).getByTestId('crew-schedule-state')
+    expect(pill).toHaveTextContent('Never runs')
+    expect(pill).toHaveAttribute('title', expect.stringMatching(/matches no calendar date/))
+    expect(row).not.toHaveTextContent('Next run')
+    // The reason sits in the row text too, where the next run would read.
+    expect(within(row).getByTestId('crew-schedule-never-runs-note')).toHaveTextContent('No date matches · edit the schedule')
+    expect(screen.getAllByTestId('crew-schedule-never-runs-note')).toHaveLength(1)
+    // Up next skips it: a job with no next run is not the next thing to happen.
+    expect(screen.getByTestId('crew-schedule-next')).toHaveTextContent('daily')
+    for (const name of ['daily', 'old gateway']) {
+      expect(rowByName(name)).toHaveAttribute('data-state', 'on')
+      expect(within(rowByName(name)).getByTestId('crew-schedule-state')).toHaveTextContent(/^Active$/)
+    }
+  })
+
+  it('keeps a paused job paused even when its cron matches no date', () => {
+    setup([job({ id: 'p', name: 'paused feb31', enabled: false, never_runs: true, next_run_ts: null })])
+    expect(rowByName('paused feb31')).toHaveAttribute('data-state', 'paused')
+    expect(within(rowByName('paused feb31')).getByTestId('crew-schedule-state')).toHaveTextContent(/^Paused$/)
+  })
+
   it('names a single failed job and opens its run log from the notice', () => {
     const { onOpenJob } = setup([
       job({ id: 'ok', name: 'ok', last_run_ts: NOW - 3600, last_status: 'ok' }),

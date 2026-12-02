@@ -17,8 +17,14 @@
    the accent colour, sized to the surrounding text. */
 .streaming-caret{display:inline-block;width:2px;height:1.05em;margin-left:1px;vertical-align:text-bottom;border-radius:1px;background:var(--accent);animation:caret-blink 1.1s step-end infinite}
 @keyframes caret-blink{0%,50%{opacity:1}50.01%,100%{opacity:0}}
+/* Reduced motion hides the sweep layer rather than stopping it: the gradient
+   peaks at 50% and the mask is opaque from 40% on, so an untransformed layer
+   (what `animation:none`, or index.css's 0.01ms cut, leaves) is the band's
+   brightest frame parked mid-span. The static `.streaming-glow` highlight
+   stays as the streaming cue. */
 @media (prefers-reduced-motion:reduce){
   .streaming-caret{animation:none;opacity:.9}
+  .streaming-glow::before{animation:none;opacity:0}
 }
 
 /* ── Tool-pill entrance fade ──

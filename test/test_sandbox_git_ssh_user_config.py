@@ -148,7 +148,9 @@ def test_an_include_outside_the_ssh_dir_keeps_dev_null(tmp_path: Path, include: 
     [
         "Include config.d/*",
         "  include ~/.ssh/work.conf  # per-host keys",
-        "Include={ssh_dir}/hosts",
+        # Quoted: ssh_config ends an unquoted value at the first space, and the
+        # directory sits under tmp_path, which may hold one.
+        'Include="{ssh_dir}/hosts"',
     ],
 )
 def test_an_include_under_the_ssh_dir_keeps_the_config(tmp_path: Path, include: str) -> None:

@@ -134,6 +134,7 @@ class TaskRunner:
     # header names (``kiro_crew.taskrunner_parts``), bound here by name.
     # ── Run inputs: the live taskrunner.* config (run_inputs) ──
     _clamp_parallel_steps = staticmethod(_run_inputs._clamp_parallel_steps)
+    _live_config_with_cap = _run_inputs._live_config_with_cap
     _refresh_from_config = _run_inputs._refresh_from_config
     # ── Run scope: sessions, identity, trust, teardown (run_scope) ──
     _capture_execution = _run_scope._capture_execution
@@ -392,6 +393,9 @@ class TaskRunner:
         await self._reserve_start(task_id)
 
         try:
+            # Sized here, ahead of the checks below, so the hop adds no yield
+            # between one of them and the refresh.
+            sized = await self._live_config_with_cap()
             # An automatic adoption resumes only a run that is still waiting: one
             # cancelled while the sweep ran an earlier run stays cancelled. The
             # reservation above already refuses a cancel from here on.
@@ -402,7 +406,8 @@ class TaskRunner:
             # its original work_dir, so re-targeting the folder can't orphan work already
             # produced there (files/commits, git worktree state). The path is still
             # resolved+validated below regardless of status (audit/sensitive-path guard).
-            self._refresh_from_config()
+            if sized is not None:
+                self._refresh_from_config(*sized)
             _override = _resolve_workspace_dir(workspace_dir)
             if _override and run.status == "planned":
                 run.work_dir = _override

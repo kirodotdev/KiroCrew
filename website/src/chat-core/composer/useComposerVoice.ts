@@ -296,6 +296,10 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   // for a moment so the composer can say "dictation added" — otherwise a user
   // who assumed the utterance was lost re-dictates and finds it doubled.
   const [heldLanded, setHeldLanded] = useState(false)
+  // The current dictation has produced words, during capture or after Stop, so
+  // its wait is transcription under way rather than the model getting ready.
+  // Latched until the next capture starts; typing in the composer never sets it.
+  const [transcriptStarted, setTranscriptStarted] = useState(false)
   // The session the redelivery effect below last ran for, so it redelivers on a
   // session change and not on mount.
   const redeliveredForRef = useRef(sessionId)
@@ -616,6 +620,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     // than appending, so letting it keep firing cannot duplicate anything —
     // it is what turns the last unstable hypothesis into the real transcript.
     if (sttDisarmedRef.current) return
+    if (text.trim()) setTranscriptStarted(true)
     // Snapshot the pre-dictation text AND caret on the first partial
     // (before setInput, so the updater stays pure — no ref mutation inside a
     // function React may invoke twice) so every later partial and the final
@@ -862,6 +867,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     // already in the composer, and this capture is about to add to them.
     releaseSubmitRef.current = null
     lastPartialTextRef.current = ''
+    setTranscriptStarted(false)
     // Reset stale snapshot from a prior session that ended without
     // finals — otherwise onPartial sees a non-null ref, skips
     // re-snapshotting, and text typed between sessions is dropped.
@@ -1312,6 +1318,8 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     micBusyElsewhereSession,
     /** True for a moment after a HELD transcript landed in this composer. */
     heldLanded,
+    /** The current dictation has produced words (see `transcriptStarted`). */
+    transcriptStarted,
     /** The push-to-talk key the mic may name, or null (see `pttBinding`). */
     pttBinding,
     /** STT is loaded, on and able to run, so a press of the mic would record. */
@@ -1378,6 +1386,8 @@ export function composerVoiceInputProps(cv: ComposerVoice) {
     voiceBusyElsewhereSession: cv.micBusyElsewhereSession,
     /* A held dictation just landed here: the composer shows a brief cue. */
     voiceHeldLanded: cv.heldLanded,
+    /* This composer's dictation has produced words: its drain is transcribing. */
+    voiceTranscriptStarted: voiceOwned && cv.transcriptStarted,
     /* The push-to-talk key the mic may name; null where pressing it would not
        record here. */
     voicePttBinding: cv.pttBinding,

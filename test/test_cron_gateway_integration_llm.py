@@ -11,6 +11,7 @@ import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from cron_gateway_integration_helpers import (
     _make_command_job,
     _make_gw,
@@ -457,6 +458,7 @@ class TestThrottleFallbackCronWiring:
             patch("kiro_crew.slack.gateway.run_in_embed_pool", _embed_mock),
             patch("kiro_crew.slack.gateway.stream_and_collect", _stream_mock),
             patch("kiro_crew.slack.gateway.sel"),
+            inline_cron_gate_pool(),
             patch("kiro_crew.slack.gateway.build_cron_session_context") as mock_ctx,
         ):
             mock_ctx.return_value = (f"cron:{job.id}", job.message)
@@ -487,8 +489,11 @@ class TestThrottleFallbackCronWiring:
             with pytest.raises(AcpError):
                 await captured_cb(job)
 
-        bodies = [
-            str(c.args[2]) for c in gw.dashboard_state.notify.call_args_list if len(c.args) >= 3
+        # The first alert sounds through notify(); the suppressed repeat is
+        # pushed on the bus with no_sound set.
+        ds = gw.dashboard_state
+        bodies = [str(c.args[2]) for c in ds.notify.call_args_list if len(c.args) >= 3] + [
+            c.args[0].body for c in ds.notification_bus.push.call_args_list if c.args[0].no_sound
         ]
         assert any(
             "primary-m throttled" in b and "fb-1, fb-2 also unavailable" in b for b in bodies

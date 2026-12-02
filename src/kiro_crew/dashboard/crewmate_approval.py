@@ -53,6 +53,11 @@ def seed_for_turn(state: Any, slot: Any, config: Any, execution: Any) -> bool:
     """
     if getattr(slot, "_member_approval_seeded", True):
         return False
+    from kiro_crew.dashboard.crew_api_app_turn import grant_of
+
+    # A local grant's session takes no mode from the Bot it runs: an app wrote its prompts.
+    if grant_of(slot):
+        return False
     name = crewmate_name_for(config, execution)
     if not name:
         return False

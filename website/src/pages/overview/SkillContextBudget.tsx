@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Gauge, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, Btn, Toggle, EmptyState } from '../../components/ui'
+import ErrorNotice from '../../components/ErrorNotice'
 import {
   Select,
   SelectTrigger,
@@ -47,7 +48,7 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
   const [pendingKeys, setPendingKeys] = useState<Set<string>>(new Set())
   const [failedKey, setFailedKey] = useState<string | null>(null)
 
-  const { data, isLoading } = useQuery<SkillBudgetResponse>({
+  const { data, isLoading, error } = useQuery<SkillBudgetResponse>({
     queryKey: ['skills-budget'],
     queryFn: () => api.skillsBudget(),
     staleTime: 0,
@@ -118,6 +119,20 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
             <Loader2 size={20} className="animate-spin" />
           </div>
         </Card>
+      </div>
+    )
+  }
+
+  // A failed read with nothing held is an error, not an empty budget. A failed
+  // refetch keeps the answer it holds, rows or the empty budget.
+  if (!data && error) {
+    return (
+      <div className="mt-4">
+        <Btn onClick={onBack} className="mb-3">
+          <ArrowLeft size={14} /> {i18nT('pages.overview.skillsTab.budget_back')}
+        </Btn>
+        {/* Read-only view: no draft sits beside this notice, so the agent hand-off is safe. */}
+        <ErrorNotice askAgent message={error.message} testId="skill-budget-read-failure" />
       </div>
     )
   }

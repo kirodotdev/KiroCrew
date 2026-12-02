@@ -124,7 +124,9 @@ async def plan(
         decompose_input = original_input = input_text
         spec_content = ""
 
-    self._refresh_from_config()
+    sized = await self._live_config_with_cap()
+    if sized is not None:
+        self._refresh_from_config(*sized)
     _override = _resolve_workspace_dir(workspace_dir)
     async with self._start_lock:
         self._require_workflow_ready()
@@ -335,9 +337,10 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         t = updates["title"]
         if not isinstance(t, str) or not t.strip():
             raise ValueError("title must be a non-empty string")
+        t = t.strip()
         if len(t) > 500:
             raise ValueError("title too long")
-        changes["title"] = t.strip()
+        changes["title"] = t
     if "description" in updates:
         d = updates["description"]
         if not isinstance(d, str):
@@ -395,11 +398,14 @@ async def _decompose(
     *,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     agent: str = "",
+    context_groups: frozenset[str] | None = None,
+    memory_shadow: bool = False,
 ) -> list[Task]:
     """Decompose *spec* on a session of *agent*, the run's own (``""`` = the default).
 
     A run with no agent of its own decomposes as the agent its caller's carrier
-    names (``inherited_step_agent``), like its steps and reviews.
+    names (``inherited_step_agent``), like its steps and reviews. *context_groups*
+    and *memory_shadow* are the run's memory scope (``inclusion.run_scope``).
     """
     if not agent and task_id:
         # The decompose session opens on the run's runtime key, and every caller
@@ -417,4 +423,6 @@ async def _decompose(
         task_id=task_id,
         agent=agent,
         start_priority=start_priority,
+        context_groups=context_groups,
+        memory_shadow=memory_shadow,
     )

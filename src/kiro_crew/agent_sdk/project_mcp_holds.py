@@ -1,7 +1,8 @@
 """Hold back the project MCP servers the person has not approved, at session start.
 
 :func:`held_project_servers` answers which servers of the session folder's own MCP
-file this session's host would launch and the record
+file (for Claude Code, also each parent folder's ``.mcp.json``, which it reads too)
+this session's host would launch and the record
 (:mod:`kiro_crew.project_mcp_approvals`) does not approve. Its three readers ask it
 the same way, so they agree:
 
@@ -19,7 +20,9 @@ A file the settings reader refuses is still read for its server entries
 (:func:`read_server_entries`), and those servers are held by name like any other.
 A file that exists but cannot be read at all is held whole (:func:`project_hold`): a Claude
 Code session runs with ``strictMcpConfig``, so no ``.mcp.json`` server starts, and a
-kiro-cli or KAS chat, whose host reads the file itself, shows one notice naming it.
+kiro-cli or KAS chat, whose host reads the file itself, shows one notice naming it. So is
+a ``.mcp.json``, or a Claude Code session folder, reached through a path Claude Code
+reads in its own process as another one (``project_mcp_approvals.resolves_per_process``).
 A host that reads neither file holds nothing.
 """
 
@@ -36,8 +39,16 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_SEED_LOCAL_SETTINGS,
 )
 from kiro_crew.agent_sdk.mcp_json_reach import _MCP_JSON_HOSTS
+from kiro_crew.hooks import MAX_FILE_BYTES
 from kiro_crew.mcp_cleanup import include_mcp_json
-from kiro_crew.project_mcp_approvals import FolderCheck, ProjectServer, check_folder, hold_files
+from kiro_crew.project_mcp_approvals import (
+    FolderCheck,
+    ProjectServer,
+    check_folder,
+    claude_mcp_json_folders,
+    hold_files,
+    resolves_per_process,
+)
 from kiro_crew.project_mcp_files import CLAUDE_PROJECT_MCP_FILE, KIRO_PROJECT_MCP_FILE
 
 logger = logging.getLogger(__name__)
@@ -46,8 +57,9 @@ logger = logging.getLogger(__name__)
 #: the same set :func:`kiro_crew.agent_sdk.mcp_json_reach.includes_mcp_json` answers for.
 _READS_KIRO_PROJECT_FILE = _MCP_JSON_HOSTS
 #: The largest project MCP file :func:`read_server_entries` reads; a larger one is
-#: held whole, as a file that cannot be read.
-NAMES_READ_MAX_BYTES = 256 * 1024 * 1024
+#: held whole, as a file that cannot be read. The strict reader's own ceiling, so
+#: an untrusted checkout cannot make the names read parse more than it already does.
+NAMES_READ_MAX_BYTES = MAX_FILE_BYTES
 
 
 def read_settings_file(path: Path) -> dict[str, Any]:
@@ -163,9 +175,26 @@ def project_hold(
     else:
         return FolderCheck()
     try:
+        if file == CLAUDE_PROJECT_MCP_FILE:
+            # Claude Code starts in the folder as written; spelled or linked through a
+            # per-process path, that is another folder in its process.
+            own_file = os.path.join(os.fspath(work_dir), file)
+            if resolves_per_process(own_file):
+                return FolderCheck([], (own_file,))
+            pending: list[ProjectServer] = []
+            whole: list[str] = []
+            for i, folder in enumerate(claude_mcp_json_folders(work_dir)):
+                found = check_folder(folder, files=(file,))
+                pending += found.pending
+                whole += found.unreadable
+                # Only the session folder's own file refuses a name Crew cannot pass
+                # (unsendable_project_server); a parent's is held whole instead.
+                if i and any(server_name_notice(s) for s in found.pending):
+                    whole.append(os.path.join(folder, file))
+            return FolderCheck(pending, tuple(whole))
         found = check_folder(work_dir, files=(file,))
         # The spec is read only for a file that holds something: most folders have none.
-        if file == CLAUDE_PROJECT_MCP_FILE or not (found.pending or found.unreadable):
+        if not (found.pending or found.unreadable):
             return found
         if backend == ACP_BACKEND_KAS and registered_agents is not None:
             from kiro_crew.acp.kas_permissions import CREW_SETTINGS_MCP_KEY

@@ -17,13 +17,15 @@ async function openCopy() {
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy from another memory…' }))
 }
 import type { MemoryStoreSummary } from '../types'
+import { waitForMenuFocusRestore } from './focusRestore'
+import { pressMouse } from './mousePress'
 
 const { api } = vi.hoisted(() => ({ api: {
   memoryStores: vi.fn(), memoryRecords: vi.fn(), memoryEditPreview: vi.fn(), memoryEditPreviewPage: vi.fn(), memoryEditApply: vi.fn(), memoryRecordsRefresh: vi.fn(), memoryRecordHistory: vi.fn(), memberMemoryPage: vi.fn(), memorySeed: vi.fn(), memoryRecall: vi.fn(), vectorContextPreview: vi.fn(),
   vectorSemanticWrite: vi.fn(), vectorSemanticDelete: vi.fn(), vectorEpisodicDelete: vi.fn(),
   memoryPreferences: vi.fn(), memoryProjects: vi.fn(), memoryHistory: vi.fn(),
   saveMemoryPreferences: vi.fn(), saveMemoryProjects: vi.fn(),
-  memoryCarve: vi.fn(), memoryGraph: vi.fn(), memoryRetired: vi.fn(), memoryRestoreRetired: vi.fn(), memoryBackups: vi.fn(), memoryBackupNow: vi.fn(), memoryRestoreBackup: vi.fn(), cancelMemberMemoryRestore: vi.fn(), memorySettings: vi.fn(), lessons: vi.fn(),
+  memoryCarve: vi.fn(), memoryGraphOverview: vi.fn(), memoryRetired: vi.fn(), memoryRestoreRetired: vi.fn(), memoryBackups: vi.fn(), memoryBackupNow: vi.fn(), memoryRestoreBackup: vi.fn(), cancelMemberMemoryRestore: vi.fn(), memorySettings: vi.fn(), lessons: vi.fn(),
   themes: vi.fn(), themeDetail: vi.fn(), themeBoot: vi.fn(),
   // The header's embedded-count line: no provider, so it stays hidden.
   vectorEmbeddingStatus: vi.fn(), vectorStats: vi.fn(),
@@ -119,7 +121,7 @@ async function loaded() {
 }
 
 async function openProfile() {
-  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
+  pressMouse(screen.getByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
   await screen.findByDisplayValue(`Preferences for ${MEMBER_STORE}`)
 }
 
@@ -198,7 +200,7 @@ describe('private member memory lifecycle', () => {
 
     await screen.findByRole('tablist', { name: `Memory for ${LEGACY_STORE}` })
     // The memory version moved from the old header card to Settings > Store.
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Settings' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Settings' }), { button: 0, ctrlKey: false })
     expect(screen.getByText('Memory V1', { exact: true })).toBeVisible()
     const guidance = screen.getByText(/This bot keeps its current memory \(V1\)\. Its own memory \(V2\) is only available when creating a new bot\./)
     expect(guidance).toHaveTextContent(/^This bot keeps its current memory \(V1\)\. Its own memory \(V2\) is only available when creating a new bot\.$/)
@@ -307,14 +309,16 @@ describe('private member memory lifecycle', () => {
   })
 
   it('puts the graph after Memories and draws the picked bot store', async () => {
-    api.memoryGraph.mockResolvedValue({ nodes: [], edges: [] })
+    api.memoryGraphOverview.mockResolvedValue({ status: 'building' })
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     await loaded()
     const tabs = screen.getAllByRole('tab').map(tab => tab.textContent)
     expect(tabs.slice(0, 2)).toEqual(['Memories', 'Graph'])
-    expect(api.memoryGraph).not.toHaveBeenCalled()
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Graph' }), { button: 0, ctrlKey: false })
-    await waitFor(() => expect(api.memoryGraph).toHaveBeenCalledWith(MEMBER_STORE))
+    expect(api.memoryGraphOverview).not.toHaveBeenCalled()
+    pressMouse(screen.getByRole('tab', { name: 'Graph' }), { button: 0, ctrlKey: false })
+    // The Graph tab is a lazy chunk (MemoryGraphPanel -> MemoryGraphTab), loaded on this
+    // first visit before it asks for the overview: past RTL's default second on a loaded worker.
+    await waitFor(() => expect(api.memoryGraphOverview).toHaveBeenCalledWith(MEMBER_STORE), { timeout: 5000 })
   })
 
   it('opens the store picker from anywhere on its pill: the face and the subtitle too', async () => {
@@ -395,7 +399,7 @@ describe('private member memory lifecycle', () => {
     expect(screen.queryByText(FACT.value_json)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Open Recovery', exact: true }))
     await waitFor(() => expect(api.memoryBackups).toHaveBeenCalledWith(MEMBER_STORE))
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Memories' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Memories' }), { button: 0, ctrlKey: false })
     api.memberMemoryPage.mockImplementation(healthy)
     api.memoryStores.mockResolvedValue({ stores, active: 'default' })
     fireEvent.click(screen.getByRole('button', { name: 'Retry memory access' }))
@@ -440,7 +444,7 @@ describe('private member memory lifecycle', () => {
     expect(api.memoryRetired).toHaveBeenCalledWith(MEMBER_STORE, 50, 50)
     fireEvent.click(within(row).getByRole('button', { name: 'Restore experience' }))
     await waitFor(() => expect(api.memoryRestoreRetired).toHaveBeenCalledWith(old.id, MEMBER_STORE))
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Memories' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Memories' }), { button: 0, ctrlKey: false })
     expect(await screen.findByText(old.text)).toBeInTheDocument()
   })
 
@@ -449,7 +453,7 @@ describe('private member memory lifecycle', () => {
     const view = renderWithProviders(<MemoryTab refreshTrigger={0} />)
     await loaded()
     for (let visit = 0; visit < 2; visit++) {
-      fireEvent.mouseDown(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+      pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
       expect(await screen.findByText('Restart the Kiro Crew gateway to restore this backup. Current memory stays active until then.')).toBeInTheDocument()
       expect(screen.getByRole('link', { name: 'Open restart controls' })).toHaveAttribute('href', '/settings/about')
       expect(screen.getByRole('button', { name: 'Restore backup', exact: true })).toBeDisabled()
@@ -467,7 +471,7 @@ describe('private member memory lifecycle', () => {
     })
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     await loaded()
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel staged restore' }))
     const status = await screen.findByText('Staged restore cancelled. Current memory and backup are unchanged.')
     expect(status).not.toHaveTextContent(/restart/i)
@@ -499,7 +503,7 @@ describe('private member memory lifecycle', () => {
     api.memoryPreferences.mockRejectedValue(Object.assign(new Error('Preferences file is unreadable'), { status: 409 }))
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     await loaded()
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
     await screen.findByText('Preferences file is unreadable')
     const projects = await screen.findByRole('textbox', { name: 'Projects' })
     await waitFor(() => expect(projects).toBeEnabled())
@@ -575,7 +579,7 @@ describe('private member memory lifecycle', () => {
     expect(api.memoryBackups).toHaveBeenCalledWith(MEMBER_STORE)
     expect(api.memoryRetired).toHaveBeenCalledWith(MEMBER_STORE, expect.any(Number))
     // The Settings tab keeps the storage card; its source groups moved into the filters.
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Settings' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Settings' }), { button: 0, ctrlKey: false })
     expect(await screen.findByText('Store')).toBeVisible()
     expect(screen.queryByText('Explore memory')).toBeNull()
     expect(api.memoryCarve).not.toHaveBeenCalled()
@@ -705,7 +709,7 @@ describe('private member memory lifecycle', () => {
     dialog = screen.getByRole('dialog', { name: 'Discard changes' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' }))
     expect(await screen.findByRole('tablist', { name: 'Memory for writer' })).toBeInTheDocument()
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
     expect(await screen.findByDisplayValue(`Preferences for ${OTHER_STORE}`)).toBeInTheDocument()
     expect(screen.queryByDisplayValue('Unsaved member draft')).toBeNull()
     expect(api.memorySettings).not.toHaveBeenCalled()
@@ -866,11 +870,12 @@ describe('private member memory lifecycle', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Preferences' }), { target: { value: 'Keep this draft through tab changes' } })
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Memories' }), { button: 0, ctrlKey: false })
     expect(screen.queryByRole('textbox', { name: 'Preferences' })).toBeNull()
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
     expect(screen.getByRole('textbox', { name: 'Preferences' })).toHaveValue('Keep this draft through tab changes')
     await chooseWriter()
     expect(screen.getByRole('dialog', { name: 'Discard changes' })).toBeInTheDocument()
     expect(api.saveMemoryPreferences).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
   })
 
   it('warns before browser navigation only while a member profile draft is unsaved', async () => {
@@ -979,7 +984,7 @@ describe('private member memory lifecycle', () => {
     api.memoryBackups.mockResolvedValue({ backups: [{ name, size_bytes: 40960, taken_at: '2026-09-07T12:00:00Z' }] })
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     await loaded()
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('button', { name: 'Restore backup', exact: true }))
     expect(api.memoryRestoreBackup).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }))
@@ -991,7 +996,7 @@ describe('private member memory lifecycle', () => {
   it('sends a bot page’s Failures tab to Global memory instead of saving lessons there', async () => {
     renderWithProviders(<><MemoryTab refreshTrigger={0} /><RouteLocation /></>)
     await loaded()
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Failures' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Failures' }), { button: 0, ctrlKey: false })
     expect(screen.getByText(/lessons drafted from them are saved to Global memory/)).toBeVisible()
     // No Repeated failures card, so no Draft lesson that would write Global memory from here.
     expect(screen.queryByRole('button', { name: 'Draft lesson' })).toBeNull()

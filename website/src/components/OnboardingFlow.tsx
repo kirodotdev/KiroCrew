@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Check, Monitor, Sun, Moon } from 'lucide-react'
 import { useTheme, type ModePreference, type ColorTheme } from '../hooks/useTheme'
+import { useThemeSheetsPrewarm } from '../hooks/themeSheetsPrewarm'
 import { GhostWithArm } from '../assets/onboarding/GhostIcons'
 import { Btn, SendBtn } from './ui'
 import { SettingsToggle } from './settings'
@@ -239,9 +240,12 @@ export default function OnboardingFlow({
     preference: modePref,
     setTheme: setModePref,
     onboarded,
+    prewarmThemeSheets,
   } = useTheme()
   const [open, setOpen] = useState(initialOpen)
   const [step, setStep] = useState(() => (initialOpen ? resumedStep() : 1))
+  // Step 1 is the look picker: ready the installed packs once it is idle.
+  useThemeSheetsPrewarm(open && step === 1 ? prewarmThemeSheets : undefined)
   // The gateway's word, the one the chat's sign-in prompt reads, read only for the
   // tour's last card: "your agent is ready" is untrue while it says a new chat
   // would fail for lack of a Kiro sign-in.

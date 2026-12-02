@@ -21,6 +21,7 @@ helpers in ``hooks_coverage_helpers.py``.
 from __future__ import annotations
 
 import json
+import logging
 import ntpath
 import os
 import stat as _stat
@@ -461,7 +462,7 @@ class TestValidateFilePath:
         )
         seen: list[str] = []
 
-        def _realpath(path):
+        def _realpath(path, *, strict=False):
             seen.append(path)
             return path
 
@@ -1416,6 +1417,76 @@ class TestSafeReadFileBytesNolink:
             )
             is None
         )
+
+    @staticmethod
+    def _refusals(caplog) -> list[str]:
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("validated read refused")
+        ]
+
+    def test_a_refusal_logs_its_reason_once(self, tmp_path, monkeypatch, caplog):
+        """The test that refused is named once per reason per process, beside the
+        link count and never the path; a read that succeeds logs nothing, and a
+        refusal while DEBUG is off does not use up the reason."""
+        f = _write(tmp_path / "a.txt", "body")
+        _try_hardlink(f, tmp_path / "b.txt")
+        admit = lambda p, d: True  # noqa: E731
+
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.hooks"):
+            assert safe_read_file_bytes_nolink(str(f), admit_hardlinked=admit) == b"body"
+            assert self._refusals(caplog) == []
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.hooks"):
+            assert safe_read_file_bytes_nolink(str(f)) is None
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.hooks"):
+            assert safe_read_file_bytes_nolink(str(f)) is None
+            monkeypatch.setattr(
+                hooks_mod, "_opened_file_matches_validated_path", lambda fd, path, **kw: False
+            )
+            for _ in range(2):
+                assert safe_read_file_bytes_nolink(str(f), admit_hardlinked=admit) is None
+
+        assert self._refusals(caplog) == [
+            "validated read refused: reason=hardlink_not_admitted nlink=2",
+            "validated read refused: reason=name_mismatch nlink=2",
+        ]
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            pytest.param(
+                "directory",
+                marks=pytest.mark.skipif(os.name == "nt", reason="Windows opens no directory"),
+            ),
+            "kernel_name_unknown",
+            "kernel_name_sensitive",
+        ],
+    )
+    def test_a_refusal_names_the_test_that_failed(self, tmp_path, monkeypatch, caplog, case):
+        """A directory is ``not_regular`` whatever its link count, and the name check's
+        refusal says whether the kernel's name was unknown or sensitive."""
+        target = str(_write(tmp_path / "a.txt", "body"))
+        if case == "directory":
+            (tmp_path / "adir").mkdir()
+            target, want = str(tmp_path / "adir"), "not_regular"
+        elif case == "kernel_name_unknown":
+            want = "fd_path_unknown"
+            monkeypatch.setattr(hooks_mod, "_fd_real_path", lambda fd: None)
+        else:
+            want = "sensitive"
+            flagged = os.path.realpath(tmp_path / "secret.txt")
+            real_sensitive = hooks_mod.is_sensitive_path
+            monkeypatch.setattr(hooks_mod, "_fd_real_path", lambda fd: flagged)
+            monkeypatch.setattr(
+                hooks_mod, "is_sensitive_path", lambda p: p == flagged or real_sensitive(p)
+            )
+
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.hooks"):
+            assert safe_read_file_bytes_nolink(target) is None
+
+        [line] = self._refusals(caplog)
+        assert line.startswith(f"validated read refused: reason={want} nlink=")
 
     def test_non_regular_refused(self, tmp_path):
         d = tmp_path / "adir"

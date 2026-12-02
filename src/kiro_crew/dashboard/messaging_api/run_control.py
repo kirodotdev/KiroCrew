@@ -632,15 +632,22 @@ def _settle_collected_on_slot(slot: Any, ids: set[str], subagents: Any = None) -
     other queued completion still plays as a turn: a duplicate at worst, never a
     loss.
     """
+    from kiro_crew.dashboard import stop_report_hold
+
     wanted = set(ids)
     owed: list[Any] = []
-    for item in list(slot._queue):
+    # A completion a person's Stop set aside (``stop_report_hold``) counts as queued.
+    held = list(getattr(slot, "_held_reports", None) or [])
+    for item in list(slot._queue) + held:
         meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
         card = meta.get(SUBAGENT_COMPLETION_META_KEY) if meta else None
         aid = card.get("agentId") if isinstance(card, dict) and card.get("kind") == "single" else ""
         if item.get("kind") != SUBAGENT_COMPLETION_KIND or aid not in wanted:
             continue
-        if slot.queue_remove_by_id(str(item.get("id") or "")) is None:
+        queue_id = str(item.get("id") or "")
+        if slot.queue_remove_by_id(queue_id) is None and not (
+            item in held and stop_report_hold.remove(slot, queue_id)
+        ):
             continue
         wanted.discard(aid)
         try:
@@ -877,6 +884,7 @@ async def _retry_failed_run(
             # otherwise the retried agent is a different experiment.
             delegation=dict(old.delegation),
             include_memory=old.include_memory,
+            **({"memory_shadow": True} if getattr(old, "memory_shadow", False) else {}),
             include_lessons=old.include_lessons,
             include_project=old.include_project,
             # Same scope the original ran under. Omitting it makes a retry widen to

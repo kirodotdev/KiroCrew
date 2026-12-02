@@ -39,6 +39,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from kiro_crew.hooks import safe_read_prefix, validate_file_path
+from kiro_crew.messaging.split import FENCE_OUTSIDE, iter_fence_lines
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
 #: Values of ``reaches``. ``harness`` and ``briefing`` mean another loader decides
 #: by its own rules, so the list does not claim either way.
@@ -125,7 +127,13 @@ def declared_steering_targets(agent: str | None, project: str | None) -> frozens
             continue
         try:
             anchor, pattern = _steering_glob_anchor(file_uri_path_text(res), project_root)
-            targets.update(p.resolve() for p in anchor.glob(pattern) if p.suffix == ".md")
+            # Spelled plain, as `_resolved_target` is, so the two match under a
+            # ``\\?\`` project directory too.
+            targets.update(
+                strip_extended_length_prefix(p.resolve())
+                for p in anchor.glob(pattern)
+                if p.suffix == ".md"
+            )
         except (OSError, ValueError, RuntimeError):
             continue
     return frozenset(targets)
@@ -224,13 +232,19 @@ def _tree_root(entry: dict[str, Any], project: str | None) -> Path | None:
 
 
 def _resolved_target(entry: dict[str, Any], project: str | None) -> Path | None:
-    """The resolved path of one listed entry, or ``None`` when it has none."""
+    r"""The resolved path of one listed entry, or ``None`` when it has none.
+
+    Spelled without Windows' ``\\?\`` prefix, as every steering identity the plan
+    compares is (the load's documents, the switched-off set, the memory targets):
+    a ``\\?\`` project directory or a racing resolve keeps the prefix, and one
+    spelling in a set of plain ones would read a loaded document as not loaded.
+    """
     root = _tree_root(entry, project)
     rel = entry.get("rel")
     if root is None or not isinstance(rel, str) or not rel:
         return None
     try:
-        return (root / rel).resolve()
+        return strip_extended_length_prefix((root / rel).resolve())
     except (OSError, RuntimeError):
         return None
 
@@ -250,7 +264,8 @@ def _inside_tree(target: Path, entry: dict[str, Any], project: str | None) -> bo
     else:
         return False
     try:
-        return target.is_relative_to(anchor.resolve() / ".kiro" / "steering")
+        tree = strip_extended_length_prefix(anchor.resolve()) / ".kiro" / "steering"
+        return strip_extended_length_prefix(target).is_relative_to(tree)
     except (OSError, RuntimeError):
         return False
 
@@ -283,7 +298,7 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
     for name in names:
         try:
             if name.is_file():
-                found.add(name.resolve())
+                found.add(strip_extended_length_prefix(name.resolve()))
                 held.append(name)
         except (OSError, RuntimeError):
             continue
@@ -298,9 +313,12 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
             # a stat of a UNC path it names is an SMB lookup of that host. Judged
             # inline (off the loop here), not one resolver round trip per token.
             canonical = validate_file_path(str(target), canonical_gate=True)
-            if canonical is None or not os.path.isfile(canonical) or Path(canonical) in found:
+            if canonical is None or not os.path.isfile(canonical):
                 continue
-            found.add(Path(canonical))
+            plain = Path(strip_extended_length_prefix(canonical))
+            if plain in found:
+                continue
+            found.add(plain)
             reached.append(target)
         held = reached
     return frozenset(found)
@@ -380,14 +398,12 @@ def _claude_imports(holders: Iterable[Path]) -> Iterator[Path]:
         if head is None:
             continue
         text = head.decode("utf-8", errors="replace")
-        fence = ""
-        for line in text.splitlines():
-            marker = line.lstrip()[:3]
-            if fence:
-                fence = "" if marker == fence else fence
-                continue
-            if marker in ("```", "~~~"):
-                fence = marker
+        # The shared fence machine decides what is inside a block. Lines reach it with
+        # their indentation removed, as this reader has always read them, so a fence
+        # nested in a list item still counts as one.
+        dedented = "\n".join(line.lstrip() for line in text.splitlines())
+        for line, role in iter_fence_lines(dedented):
+            if role != FENCE_OUTSIDE:
                 continue
             for match in _CLAUDE_IMPORT.finditer(_without_code_spans(line)):
                 path = match.group(1).replace("\\ ", " ")

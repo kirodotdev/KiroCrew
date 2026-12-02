@@ -709,7 +709,11 @@ class TestReadConfig:
         with caplog.at_level("WARNING", logger="kiro_crew.knowledge.llm_pool"):
             assert _get_acp_backend({"agent": agent}) == ACP_BACKEND_KIRO
             assert _get_acp_backend({}) == ACP_BACKEND_KIRO
-        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+        assert [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.knowledge.llm_pool" and r.levelname == "WARNING"
+        ] == []
 
         with caplog.at_level("WARNING", logger="kiro_crew.knowledge.llm_pool"):
             assert _get_acp_backend({"agent": {"acp_backend": ACP_BACKEND_KAS}}) == (

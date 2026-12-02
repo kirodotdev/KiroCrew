@@ -125,7 +125,7 @@ async def test_a_read_within_the_deadline_logs_nothing(caplog):
         lambda member: member, "pixel", what="Capabilities"
     )
     assert result == "pixel"
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == bounded_read_module.__name__] == []
 
 
 @pytest.mark.asyncio

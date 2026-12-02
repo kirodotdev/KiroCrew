@@ -467,9 +467,10 @@ def status() -> str:
     loaded unit of ours that lags this build's unit gets one more line under its
     headline per lag, naming it and the command that fixes it
     (:func:`_stale_unit_lines`): a ``RestartPreventExitStatus`` that does not name
-    :data:`LIVE_HOLDER_EXIT_CODE`, a start-rate cap other than the unit's, or
-    an ``ExecStart`` in the installer's venv after an update moved the stable
-    link; and one advisory line for a ``Restart=`` other than ``always``
+    :data:`LIVE_HOLDER_EXIT_CODE`, a start-rate cap other than the unit's, an
+    ``ExecStart`` in the installer's venv after an update moved the stable link,
+    or an ``ExecStart`` inside a Toolbox version dir, which a later Toolbox
+    update removes; and one advisory line for a ``Restart=`` other than ``always``
     (:func:`_restart_policy_line`); nothing is rewritten.
 
     Status is queryable without sudo. We avoid sudo here so
@@ -579,6 +580,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UP_STATES,
         ServiceInstallError,
         _exec_start_line,
+        _loaded_program,
         _loaded_property,
         _loaded_restart_prevent,
         _loaded_start_limit,
@@ -587,6 +589,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stale_unit_line,
         _start_limit_line,
         _sudo_run,
+        _toolbox_version_line,
         _unit_remedy,
         _UnitState,
         _user_scope_unreachable_reason,
@@ -627,6 +630,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _home_for_user,
         _linger_enabled,
         _sd_quote,
+        _unit_program,
         linger_warning_for_service_account,
         render_unit,
         user_unit_file_path,

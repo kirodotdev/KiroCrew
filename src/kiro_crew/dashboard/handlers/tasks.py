@@ -56,11 +56,11 @@ redacting a full page costs about as much as reading it, and the loop those
 requests land on is the one every session's turn shares. Auth is the
 dashboard's token middleware, like every sibling handler in this package, and
 the routes are NOT on the internal-path lists, so an MCP caller with only the
-internal secret is refused the same way it is for ``/api/sessions/health``. The
-two action routes (``POST /api/tasks/{task_id}`` and ``.../cancel``) and the
-timeline route (``GET /api/tasks/{task_id}/timeline``) add the dashboard owner
-gate on top: they act on or read the owner's runs, and a non-owner dashboard
-session passes the middleware just as the owner's does.
+internal secret is refused the same way it is for ``/api/sessions/health``. Every
+route adds the dashboard owner gate on top: they act on or read the owner's
+runs, and a non-owner dashboard session passes the middleware just as the
+owner's does. The timeline's gate is the stricter one, which refuses app tokens
+too.
 
 The lane spelling is ``taskq.lanes`` (RFC Q5): the row's stored ``lane``
 column when the accept path filed it, else derived -- cron and hook roots and
@@ -880,6 +880,9 @@ def _summary_sync(store: Any, snapshot: Any, monitor: Any) -> dict[str, Any]:
 
 async def api_tasks_summary(request: web.Request) -> web.Response:
     """GET /api/tasks/summary -- depth, oldest wait, caps per lane, degrade reason."""
+    denied = await require_owner_for_dashboard_caller(request, "tasks.summary")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     store = _store_of(state)
     # Snapshot on the loop (it walks live slot objects), compute off it.

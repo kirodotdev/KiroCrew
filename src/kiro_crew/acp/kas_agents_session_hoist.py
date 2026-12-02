@@ -27,6 +27,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     KIRO_CLI_MCP_TIMEOUT_MS,
     _with_timeout,
 )
+from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed
 
 logger = logging.getLogger("kiro_crew.acp.kas_agents")
 
@@ -82,8 +83,15 @@ def hoist_servers_for_session(
     managed_entries: Mapping[str, Any] | None = None,
     app_launches: Mapping[str, Mapping[str, Any]] | None = None,
     user_servers: bool = False,
+    registry_pointers: bool = False,
 ) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]]]:
     """Carry the ACTIVE agent's servers for this session in the session-level array.
+
+    With *registry_pointers* (``kas_registry_loopback.harness_marks_pointers``: this
+    gateway serves the loopback site an MCP registry's catalog points at) Crew's own
+    local launches move even though their block entries carry the registry marker.
+    Left in the block the engine resolves them against the catalog all the same,
+    but nothing records the session for the site, which then refuses the engine.
 
     *app_launches* (from :func:`kas_app_identity.resolve_app_identity_launches`)
     names the builtin app servers that run Crew's own code. Each is hoisted like a
@@ -138,6 +146,11 @@ def hoist_servers_for_session(
       ``disabled: false`` or ``disabledTools: []`` aside), a ``versionNegotiation``
       KAS does not know, or a ``${NAME}`` reference in its ``env`` -- KAS expands
       one only in the block and passes a session-level element's env verbatim;
+    * every user server of an agent whose block declares one that sets
+      ``waitForReady`` -- KAS queues the block behind this array when the session
+      starts in the start agent, so each moved server would connect ahead of the
+      one every prompt waits for. The block is sent with its waited servers
+      first, so they also lead it when the session starts in the agent itself;
     * an inactive agent's block -- it must not widen the active session's tool
       surface or carry another identity's key. The session-level array reaches
       every agent of the batch, so each other agent's ``excludedTools`` gets
@@ -226,6 +239,16 @@ def hoist_servers_for_session(
     stub_ms = stamp["timeout"] if isinstance(stamp, dict) else KIRO_CLI_MCP_TIMEOUT_MS
     file_servers = stamp.get("fileServers") if user_servers and isinstance(stamp, dict) else None
     apps = app_launches or {}
+    own = next((a.get("mcpServers") for a in custom_agents if a.get("id") == agent_id), None)
+    if isinstance(own, dict) and any(
+        isinstance(entry, dict) and entry.get("waitForReady") is True for entry in own.values()
+    ):
+        # ``waitForReady`` makes KAS hold each prompt until that server has connected,
+        # for at most its ``timeout``, and the key keeps its entry in the block.
+        # shortcut: no user server moves for this agent, so each classic one is
+        # started twice; lift it once the waited server can travel in the array
+        # itself, with its ``waitForReady`` in ``_meta.kiro``.
+        file_servers = None
     taken = {
         str(entry.get("name"))
         for entry in session_servers
@@ -247,29 +270,49 @@ def hoist_servers_for_session(
             out_agents.append(descriptor)
             continue
         remaining: dict[str, Any] = {}
-        relaunched = False
-        for name, entry in declared.items():
+        # KAS queues a block in the order it is sent, and the session may start in
+        # this agent, so the servers every prompt waits for go first. A block sent
+        # in another order is sent as a copy.
+        first = [
+            name
+            for name, entry in declared.items()
+            if isinstance(entry, dict) and entry.get("waitForReady") is True
+        ]
+        relaunched = list(declared)[: len(first)] != first
+        for name in [*first, *(n for n in declared if n not in first)]:
+            entry = declared[name]
             keep = True
             managed = name in MANAGED_MCP_SERVER_NAMES or name in apps
             if name in apps:
                 # The shipped manifest declares ``disabled: false``; the resolver
                 # already refused a restricted entry, so only no-op keys drop here.
                 entry = without_noop_restrictions(entry)
+            moving = entry
+            if (
+                registry_pointers
+                and isinstance(entry, dict)
+                and mcp_entry_is_registry_governed(entry)
+                and _is_managed_local_launch(name, entry)
+            ):
+                # Under a registry Crew's own launch moves too, without the block's
+                # marker: the harness marks the element as a pointer, and the launch
+                # and token it carries are what Crew's loopback site runs for it.
+                moving = {k: v for k, v in entry.items() if k != "type"}
             if (
                 managed
                 and name not in taken
-                and isinstance(entry, dict)
-                and entry.get("type", "stdio") == "stdio"
+                and isinstance(moving, dict)
+                and moving.get("type", "stdio") == "stdio"
             ):
-                dropped = sorted(set(entry) - _HOISTABLE_ENTRY_KEYS)
-                carried: Any = entry
+                dropped = sorted(set(moving) - _HOISTABLE_ENTRY_KEYS)
+                carried: Any = moving
                 if dropped:
                     # Only Crew's own local launch sheds keys to move, and only
                     # for the token: with none, the block keeps its managed
                     # relaunch below. An app or remote entry keeps the block.
                     carried = (
-                        {k: v for k, v in entry.items() if k in _HOISTABLE_ENTRY_KEYS}
-                        if session_token and _is_managed_local_launch(name, entry)
+                        {k: v for k, v in moving.items() if k in _HOISTABLE_ENTRY_KEYS}
+                        if session_token and _is_managed_local_launch(name, moving)
                         else None
                     )
                 element = acp_server_element(name, carried)

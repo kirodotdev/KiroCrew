@@ -296,7 +296,7 @@ export default function KiroCrewAgentsPage({ embedded }: { embedded?: boolean } 
   // ids stay searchable, as before.
   const filtered = agents.filter(a =>
     !filter || [
-      a.name, a.display_name ?? '', a.kiro_agent, a.workspace, a.memory_store,
+      a.name, crewDisplayName(a), a.kiro_agent, a.workspace, a.memory_store,
       rosterBuiltFrom(a).label, memoryStoreLabel(a.name, a.memory_store, kirocrewCfg?.memory_stores),
     ].join(' ').toLowerCase().includes(filter.toLowerCase())
   )

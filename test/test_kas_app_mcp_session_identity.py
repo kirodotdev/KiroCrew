@@ -135,14 +135,11 @@ def test_the_shipped_disabled_false_still_hoists_and_tokens():
     assert _env(array[0])[STUB_SESSION_TOKEN_ENV] == "tok-1"
 
 
-def test_the_shipped_manifest_entry_shape_is_hoistable():
-    import json
-    from pathlib import Path
+def test_the_frozen_copy_entry_shape_is_hoistable():
+    """The entry a record that never adopted still carries, as its pin row froze it."""
+    from wheel_copy_limit_sources import deleted_copies
 
-    import kiro_crew
-
-    manifest = Path(kiro_crew.__file__).parent / "apps" / "builtins" / "mochi" / "app.json"
-    entry = json.loads(manifest.read_text(encoding="utf-8"))["mcpServers"]["mochi"]
+    entry = deleted_copies()["mochi"]["mcpServers"]["mochi"]
     _, array = _hoist(_agents(dict(entry)), {APP: PINNED})
 
     assert [e["name"] for e in array] == [APP]

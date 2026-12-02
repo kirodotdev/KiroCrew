@@ -1,5 +1,6 @@
 """Tests for the lesson store module."""
 
+# guard-tier: not a member -- its only module-path read was a copy's source; rglob walks tmp_path
 from __future__ import annotations
 
 import codecs
@@ -17,6 +18,7 @@ import pytest
 import kiro_crew.learn as learn_mod
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.learn import Lesson, LessonStore
+from kiro_crew.testing.module_table import load_private_copy
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 # Read through the MODULE, never `from kiro_crew.learn import _DEFAULT_DIR`.
@@ -534,8 +536,6 @@ class TestImportPurity:
         # while every by-value importer (onboarding_import, context, taskrunner,
         # cli_server, slack.gateway) keeps the old objects, so a later identity
         # contract in the same worker goes red.
-        import importlib.util
-
         import kiro_crew.config.loader as config_loader
 
         inherited = dict(vars(learn_mod))
@@ -548,19 +548,11 @@ class TestImportPurity:
                 return real_config_dir()
             raise AssertionError("config_dir() called at learn import scope")
 
-        name = "_kiro_crew_learn_import_purity_probe"
-        spec = importlib.util.spec_from_file_location(name, learn_mod.__file__)
-        assert spec is not None and spec.loader is not None
-        probe = importlib.util.module_from_spec(spec)
-        assert name not in sys.modules
-        # Registered while it executes: Lesson's annotations are strings, which
-        # @dataclass resolves through sys.modules[cls.__module__].
-        sys.modules[name] = probe
-        try:
-            with patch("kiro_crew.config.loader.config_dir", _tripwire):
-                spec.loader.exec_module(probe)
-        finally:
-            sys.modules.pop(name, None)
+        with (
+            pytest.MonkeyPatch.context() as patcher,
+            patch("kiro_crew.config.loader.config_dir", _tripwire),
+        ):
+            probe = load_private_copy(learn_mod.__name__, "_learn_import_purity_probe", patcher)
         assert probe._config_dir is _tripwire, "the probe never bound the seam it trips"
         assert probe._DEFAULT_DIR == Path.home() / ".kiro" / "crew"
         rebound = sorted(k for k, v in inherited.items() if vars(learn_mod).get(k) is not v)

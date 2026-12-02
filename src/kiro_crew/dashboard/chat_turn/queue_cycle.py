@@ -106,6 +106,15 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
         if not slot._pending_synthesis or crew_pause.holds_slot(slot):
             await _finish_queue_cycle(state, slot)
             return
+        from kiro_crew.dashboard import stop_report_hold
+
+        if stop_report_hold.holds(slot):
+            # A person's Stop keeps it armed for the tab's next turn; what else is
+            # queued still runs.
+            if slot._queue and await _start_next_queued_turn(state, slot):
+                return
+            await _finish_queue_cycle(state, slot)
+            return
         if slot._queue:
             state.push_slots_update()
             # The caller reached here only on a `clear` verdict
@@ -113,8 +122,8 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
             # batch: no second read.
             if await _start_next_queued_turn(state, slot, end_batch=True):
                 return
-            # That drain awaited: a Pause all published meanwhile holds this too.
-            if crew_pause.holds_slot(slot):
+            # That drain awaited: a Pause all or a Stop published meanwhile holds this too.
+            if crew_pause.holds_slot(slot) or stop_report_hold.holds(slot):
                 await _finish_queue_cycle(state, slot)
                 return
         # The fire gate's verdict was taken by the caller (`_finish_queue_cycle`
@@ -228,10 +237,13 @@ def _arm_synthesis_recheck(state: DashboardState, slot: _ChatSlot) -> None:
 
     async def _recheck() -> None:
         slot._synthesis_recheck = None
+        from kiro_crew.dashboard import stop_report_hold
 
         def _still_wanted() -> bool:
             return bool(
                 slot._pending_synthesis
+                # A person's Stop since the timer was armed holds it too.
+                and not stop_report_hold.holds(slot)
                 and not slot._synthesis_inflight
                 and not slot.turn_running
                 and not slot._closing
@@ -306,11 +318,12 @@ async def _start_chosen_restored_after_release(
                 return
             slot._turn_admission_reserved = True
             try:
-                started = await _start_next_queued_turn(state, slot, required_queue_id=chosen)
+                await _start_next_queued_turn(state, slot, required_queue_id=chosen)
             finally:
                 slot._turn_admission_reserved = False
-        if started:
-            state.push_slots_update()
+                # The slot list read the reservation as running: the frame goes
+                # out whether a turn started or the drain left the slot idle.
+                state.push_slots_update()
     except Exception:
         # A background task: an error here would otherwise surface only at exit.
         logger.warning("chosen restored card could not start on slot %s", slot.key, exc_info=True)
@@ -341,11 +354,15 @@ async def _finish_queue_cycle(
     a cycle of local commands and cancelled replays has no reply to title and
     no remote work to re-read."""
 
+    from kiro_crew.dashboard import stop_report_hold
+
     will_synthesize = False
     verdict = SYNTHESIS_HELD
     if (
         allow_automatic_successor
         and slot._pending_synthesis
+        # After a person's Stop it stays armed for the tab's next turn.
+        and not stop_report_hold.holds(slot)
         and not slot._synthesis_inflight
         # A slot gone from the registry is being torn down, so it has no next
         # user turn to owe a held note to -- withholding there would lose it.
@@ -550,6 +567,7 @@ def _report_run_seconds(slot: _ChatSlot, payload: dict[str, Any]) -> None:
         return
     started = slot._run_started_at
     slot._run_started_at = None
+    slot._run_started_wall = None
     if started is not None and slot._run_started_turns != slot._turns_started:
         payload["run_seconds"] = _run_clock.seconds_since(started)
 
@@ -818,6 +836,7 @@ async def _end_turn_tail(
         slot._turn_channel_narrowed = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
+        slot._turn_row = None
         # The live browser card's turn ends with the agent's: the screencast
         # stops, the input lock opens and the card folds to its done line. The
         # turn was opened by the first ``browser`` op (``handlers/browser_ops``),
