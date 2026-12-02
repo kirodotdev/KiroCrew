@@ -12,6 +12,9 @@ const SCHEDULE_STATE_KEYS = {
   on: 'pages.membersPage.schedule_state_on',
   paused: 'pages.membersPage.schedule_state_paused',
   running: 'pages.membersPage.schedule_state_running',
+  // The Schedule page's own badge for a cron that matches no calendar date
+  // (`0 0 31 2 *`): the gateway says so in the row's `never_runs`.
+  'never-runs': 'pages.schedulePage.never_runs',
 } as const
 
 /** `remaining` seconds as the largest two non-zero units, the goal chip's reading.
@@ -105,7 +108,7 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
       ) : (
         <ul className="list-none m-0 p-0 rounded-2xl border border-border bg-bg overflow-hidden">
           {sorted.map((j) => {
-            const state = j.is_running ? 'running' : j.enabled ? 'on' : autoPaused(j) ? 'auto-paused' : 'paused'
+            const state = j.is_running ? 'running' : j.enabled ? (j.never_runs ? 'never-runs' : 'on') : autoPaused(j) ? 'auto-paused' : 'paused'
             const last = j.last_run_ts ? timeAgo(j.last_run_ts) : null
             const failed = lastRunFailed(j)
             return (
@@ -125,9 +128,11 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
                           'ml-auto shrink-0 text-[10.5px] font-semibold px-2 py-0.5 rounded-full',
                           state === 'running' && 'bg-accent-subtle text-accent',
                           state === 'on' && 'bg-ok-subtle text-ok-text',
+                          state === 'never-runs' && 'bg-warn-subtle text-warn-text',
                           state === 'paused' && 'bg-bg-hover text-muted',
                           state === 'auto-paused' && 'bg-danger-subtle text-danger-text',
                         )}
+                        title={state === 'never-runs' ? t('pages.schedulePage.never_runs_hint') : undefined}
                         data-testid="crew-schedule-state"
                       >
                         {state === 'auto-paused'
@@ -147,6 +152,12 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
                         <span title={fmtDateTimeNumeric(j.next_run_ts!)}>
                           {t('pages.membersPage.schedule_next_run', { time: inDuration(j.next_run_ts! - nowTs) })}
                         </span>
+                      )}
+                      {/* Where the next run would read: the Schedule page's own
+                          note, so the reason is in the row text, not only in the
+                          pill's tooltip. */}
+                      {state === 'never-runs' && (
+                        <span className="text-warn" data-testid="crew-schedule-never-runs-note">{t('pages.schedulePage.never_runs_note')}</span>
                       )}
                     </span>
                   </span>

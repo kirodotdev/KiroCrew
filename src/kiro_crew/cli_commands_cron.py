@@ -787,12 +787,12 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             print("No cron jobs." if want_folder is None else "No cron jobs in that folder.")
             return
         from kiro_crew.cron_inflight import running_note
-        from kiro_crew.cron_service.schedule import never_fires_fix_hint, never_fires_warning
+        from kiro_crew.cron_service.schedule import never_fires, never_fires_fix_hint
 
         running = _running_since()
         for j in jobs:
-            never_fires = never_fires_warning(j.schedule)
-            status = "⏸️" if not j.enabled else "⚠️" if never_fires else "✅"
+            dateless = never_fires(j.schedule)
+            status = "⏸️" if not j.enabled else "⚠️" if dateless else "✅"
             sched = _format_schedule(j.schedule, tz_name=job_zone_name(j))
             folder = _cron_folder_label(j.folder_id or "", folder_names)
             # Every field is written by another surface, like the folder name.
@@ -806,7 +806,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             print(
                 f"  {status} {cell_id}  {name}  ({sched})  [folder: {folder}]{run_note}  {message}"
             )
-            if never_fires:
+            if dateless:
                 expr = safe_terminal_line(j.schedule.cron_expr or "")
                 print(
                     f"      never runs: cron {expr!r} matches no calendar date; "
@@ -1088,8 +1088,8 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             print(f"Updated job: {updated.id} ({updated.name})")
             from kiro_crew.cron_service.schedule import never_fires_warning
 
-            if never_fires := never_fires_warning(updated.schedule):
-                print(f"Warning: {never_fires}", file=sys.stderr)
+            if caveat := never_fires_warning(updated.schedule):
+                print(f"Warning: {caveat}", file=sys.stderr)
         else:
             _cron_update_not_found(args.job_id)
 

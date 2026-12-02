@@ -63,6 +63,7 @@ from kiro_crew.cron import (
     format_schedule,
     get_local_tz,
     job_zone_name,
+    never_fires,
 )
 from kiro_crew.cron_inflight import running_note, running_since_by_job
 from kiro_crew.messaging.queue_drain import entries_queued_by
@@ -1010,7 +1011,10 @@ def _cron_list(cron_service: "CronService | Any", running: dict[str, float]) -> 
     tz_name, _ = get_local_tz()
     lines = ["*Your cron jobs:*"]
     for job in jobs:
-        status = "✅" if job.enabled else "⏸️"
+        # A cron that matches no calendar date (`0 0 31 2 *`) saves as given and
+        # never runs: ⚠ in place of ✅, as `kirocrew cron list` shows it.
+        dateless = job.enabled and never_fires(job.schedule)
+        status = "⏸️" if not job.enabled else "⚠" if dateless else "✅"
         schedule = _redact(format_schedule(job.schedule, tz_name=job_zone_name(job) or tz_name))
         last = ""
         if job.last_status == "ok":
@@ -1020,8 +1024,13 @@ def _cron_list(cron_service: "CronService | Any", running: dict[str, float]) -> 
         started = running.get(job.id)
         if started:
             last += f" {running_note(started)}"
-        nxt = compute_next_run_ts(job, now=now)
-        next_part = f" | ⏭ {_relative(nxt - now)}" if nxt is not None else ""
+        if dateless:
+            # Not compute_next_run_ts: it would repeat the failed date search
+            # and log the no-next-run line a second time.
+            next_part = " | never runs: cron matches no calendar date"
+        else:
+            nxt = compute_next_run_ts(job, now=now)
+            next_part = f" | ⏭ {_relative(nxt - now)}" if nxt is not None else ""
         message = _redact(job.message)[:_CRON_MESSAGE_PREVIEW_CHARS]
         lines.append(f"{status} `{job.id}` | `{schedule}` | {message}{last}{next_part}")
     return "\n".join(lines)
