@@ -121,14 +121,15 @@ def test_the_self_reporting_workflows_are_the_ones_left_out() -> None:
     that gains or drops its own issue step is picked up here, not by its next
     red run.
 
-    No scheduled workflow files its own failure issue today. "GUI User Test"
-    files its own report issue, but its ``schedule:`` is commented out, so it
-    is not a scheduled workflow. Add it here when that schedule is restored."""
+    "Adoption Pin Verify" keeps its own tracking issue with the failing pin rows
+    in it, and closes it on the next green run. "GUI User Test" files its own
+    report issue, but its ``schedule:`` is commented out, so it is not a
+    scheduled workflow. Add it here when that schedule is restored."""
     scheduled = _scheduled_workflows()
     self_reporting = {
         name for name, path in scheduled.items() if _files_an_issue_on_failure(_load(path))
     }
-    assert self_reporting == set()
+    assert self_reporting == {"Adoption Pin Verify"}
 
 
 def test_the_watched_list_has_no_duplicates() -> None:
