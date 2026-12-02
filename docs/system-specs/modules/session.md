@@ -3776,6 +3776,34 @@ restart reads the file. While writes raise, `/api/status` reports
 remedy in `session_map_remedy`, which `kirocrew status` prints as a `Session map:`
 line; otherwise they read `false` and `""`.
 
+**The app a conversation belongs to.** An entry may carry `owning_app`, the app its
+session was opened under. It matters for an app-keyed allocation: one that names an
+`owning_app` for a key that is not stateless and is spelled `<owning_app>-...`, the
+grammar of an app's agent-turn keys. `<app>-<id>` keys are not stateless, so they
+resume across restarts, and an app name may contain `-`, so the key alone does not say
+whose it is. Such an allocation is refused with `session_map.AppConversationRefused`
+(`session_map_selection.require_app_conversation`) when the key's entry names another
+app or the map cannot say, twice: before `get_or_create` reads the key's saved session
+id, so no other app's conversation is loaded, and again under the registration lock
+before it records one, so a start that ran while another app's session took the key
+records nothing over it (its provider is hard-killed by the same handler a fenced
+registration uses). Otherwise `get_or_create` writes the field beside the session id it
+records (`SessionMap.stamp_app_owner`). It is written once: an entry that already names
+an app keeps it, and every later write of the entry (`set`, `clear_sid`, the stale
+repair) leaves it, so it goes only with the entry. `SessionMap.app_owner(key)` reads it
+in memory: `None` for no entry, `""` for an entry that names none (one written before
+the field, or by an allocation that names no app), and `<unreadable>` for a value that
+is not a string, which matches no app; it raises while `writes_refused()` holds, because
+the entries in memory are then not the file's. `SessionMap.claim_app_owner(key, app)` is
+the claim for an owner a caller decided rather than recorded beside a new id: it stamps an
+entry that names no app and awaits `aflush` before it answers, and a write that fails
+takes the stamp back and raises, so the claim counts only once the file holds it. Until
+the write lands the entry answers `<claim pending>` (`PENDING_OWNER`, kept in the
+instance's `_pending_owner_claims`) to every reader, which matches no app: no other call,
+the claiming app's own included, is let through on a claim that may still fail. The app agent-turn SDK asks it before it
+allocates and decides an entry that names none
+([app-kit-platform](app-kit-platform.md), "Agent turns").
+
 **Stored cwd after a project clear.** A resume with no `cwd` restores the
 entry's stored `cwd`, so clearing a chat's project must forget it.
 `SessionManager.retract_cwd(key)` drops it (`SessionMap.clear_cwd`, which keeps
@@ -3798,12 +3826,13 @@ itself: the constructor, the resume rule and both stale paths (`get`, `prune`, t
 repair), the session pointer and the per-conversation state, the privacy rows, and the
 bind/unbind announcements beside the listeners they call. Every member that reads a name
 tests patch through that module, or the one ACP-layer constant, is defined there. The class
-binds its other members by name from two owner modules:
+binds its other members by name from three owner modules:
 
 | Owner | Owns |
 |---|---|
 | `session_map_store.py` | `_MAP_LOCK` and `_guarded`, the load and the refuse-writes state it can leave (`writes_refused`), the deferred flush's scheduling and snapshot claims, and the atomic write (`batched_save`, `_save`, `flush`, `aflush`, `aclose`, `_write_payload`); the debounced task itself, `_flush_async`, stays in the facade, where tests patch its debounce |
 | `session_map_links.py` | the Slack thread link and its reverse index, the channel-neutral mirror binding, the session's own link, the compare-and-clear unlinks, the mutes, the binding nonces and `ConversationOwnershipConflict` |
+| `session_map_selection.py` | whom a conversation belongs to and what it runs as: the `owning_app` field (`OWNING_APP_FIELD`, read by `app_owner`, written once by `stamp_app_owner` or, saved before it answers, `claim_app_owner`), the allocation's refusal (`require_app_conversation`, `AppConversationRefused`) and the per-thread agent and project overrides |
 
 New work goes to the module that owns its responsibility. A bound member reads as a method of
 the class: its `__qualname__`, `__module__` and signature are the ones it had when the class

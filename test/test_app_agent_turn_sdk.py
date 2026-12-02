@@ -94,6 +94,15 @@ def _every_agent_is_the_apps_own(_floor_monkeypatch: pytest.MonkeyPatch) -> None
     _floor_monkeypatch.setattr(agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None)
 
 
+@pytest.fixture(autouse=True)
+def _every_key_is_a_new_conversation(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """No key here has a session-map entry, so the key-ownership refusal passes.
+
+    ``test_app_agent_turn_key_owner.py`` pins that refusal against a real session map.
+    """
+    _floor_monkeypatch.setattr(agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None)
+
+
 @pytest.fixture
 def streamed(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Every ``stream_and_collect`` call's keywords; each answers ``"reply"``."""

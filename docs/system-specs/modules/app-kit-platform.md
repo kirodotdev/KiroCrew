@@ -8797,8 +8797,39 @@ reads liveness. No method takes an app name, an approval policy or an admission 
 A key must be `<app>-<id>` with *id* 1 to 400 of `[A-Za-z0-9._-]`, checked before
 the session manager is touched, so an app cannot address a person's chat slot or a
 core session. The separator is a plain `-`, so app `x` can spell a key of app
-`x-y`: the check is attribution, not a boundary against the app's own in-gateway
-Python, which could reach the manager anyway. The managers are read off the
+`x-y` (`review-followup-x` is app `review`'s id `followup-x` and app
+`review-followup`'s id `x`), and a key outlives its live session: `<app>-<id>` is not
+a stateless prefix, so it resumes its native conversation across restarts. The
+session map therefore records the app each conversation was opened under: the
+entry's `owning_app` field (`session_map_selection.OWNING_APP_FIELD`), stamped by
+`get_or_create` beside the session id when the allocation names its `owning_app` for
+one of that app's own keys, as `run` does (`SessionMap.stamp_app_owner`, written once,
+never over another app's). Before any session opens, `run` asks the live map whose the
+key is (`_require_key_owner`, through `SessionMap.app_owner`): no entry is a new
+conversation; this app's entry runs; another app's is refused ("refused by key
+ownership: session key ... belongs to another app"); and a map that cannot say
+refuses, including one whose file could not be read (`app_owner` raises while
+`writes_refused()` holds). The allocation asks again
+(`session_map_selection.require_app_conversation`), before it reads the key's saved
+session id and under its registration lock before it records one, so two apps racing
+for one fresh key cannot leave one app's session recorded under the other's owner;
+`run` turns that `AppConversationRefused` into the same refusal and denial row
+([session](session.md), "The app a conversation belongs to"). An entry with no `owning_app` was written before the field: it is resumed
+only when this app is the longest installed app whose `<name>-` prefix covers the
+key (`_legacy_owner_denial`: every covering name is probed for a regular
+`installed.json`, this app's included, and an unreadable record refuses), and it is
+claimed this app's before the session opens (`SessionMap.claim_app_owner`, which awaits
+the map's write and takes the stamp back when it fails, so the turn is then refused and
+the entry stays unclaimed; a claim held only in memory would come back unowned after a
+restart for a longer-named app installed later to claim). While that write is pending the
+entry reads `<claim pending>`, so another call on the key, this app's included, is refused
+("a claim on session key ... is still being saved") rather than let through on a claim that
+may fail; any other caller is refused. Each
+refusal writes one `agent_turn` SEL denial row. `run_oneshot` is not asked: its key
+ends in fresh random hex and the session is destroyed after the call. The live
+session of another app's key is refused already by the recorded-agent check, since
+it runs that app's agent. The checks are attribution, not a boundary against the
+app's own in-gateway Python, which could reach the manager anyway. The managers are read off the
 Application on every call, so a context built before the gateway state exists
 works once it does. The agent a session starts as is the app's choice among its
 own agents, and the operator's
@@ -8886,12 +8917,14 @@ manifest-declared HIDDEN leaf under the app's own data directory is the credenti
 seam and the adopted Meetings does not declare one. Its `notes/` and Spec Builder's
 decision record under `trust/` are `agentReadOnlyDirs` declarations (§ 39).
 
-Writers: `apps/agent_turn_sdk.py`, `apps/untrusted_text_sdk.py`, `apps/context.py`,
+Writers: `apps/agent_turn_sdk.py`, `session_map_selection.py` (the `owning_app` field),
+`apps/untrusted_text_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_sdk_on_behalf_of.py`,
 `test/test_app_agent_turn_approval.py`, `test/test_app_agent_turn_spec_gate.py`,
-`test/test_app_agent_turn_own_agents.py`, `test/test_app_untrusted_text_sdk.py`.
+`test/test_app_agent_turn_own_agents.py`, `test/test_app_agent_turn_key_owner.py`,
+`test/test_app_untrusted_text_sdk.py`.
 
 ## 32b. `ctx.lifecycle`: an app's own switch and admission (seam level 2)
 
