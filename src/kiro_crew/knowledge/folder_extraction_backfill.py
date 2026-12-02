@@ -32,33 +32,42 @@ def needs_extraction_backfill(props: dict) -> bool:
 
 
 async def backfill_for_scan(
-    store, source_id: str, props: dict, pipeline, existing: dict, walked: set[str]
-) -> dict[str, dict[str, str]]:
-    """The selected files this sweep can read, with their stamps.
+    store, source_id: str, props: dict, pipeline, existing: dict, walked: list, capped: list
+) -> tuple[dict[str, dict[str, str]], set[str]]:
+    """The selected files this sweep can read, with their stamps, and those it must force.
 
     Runs only with an extraction pool, off the loop, from the file rows the sweep
     already loaded, so the stamps name the ids the sweep replaces. Item state is
     read now, each sweep: an archive or an edit is never queued on disk.
+
+    ``walked`` is the sweep's ``(path, mtime)`` list and ``capped`` the part of it
+    under the file cap. A selected file in ``capped`` whose mtime moved past its
+    row's is a changed file: the sweep reads it in its own place, with its stamps.
+    Every other selected file is forced and read last.
     """
     if not needs_extraction_backfill(props) or not getattr(
         getattr(pipeline, "extractor", None), "_pool", None
     ):
-        return {}
-    selected = await asyncio.to_thread(select_backfill, store, source_id, existing, walked)
-    return selected or {}
+        return {}, set()
+    paths = {fp for fp, _ in walked}
+    selected = await asyncio.to_thread(select_backfill, store, source_id, existing, paths) or {}
+    changed = {
+        fp for fp, mtime in capped if fp in selected and mtime > existing[fp].get("mtime", 0)
+    }
+    return selected, set(selected) - changed
 
 
-def backfill_last(discovered: list, selected: dict) -> list:
-    """Move the selected files behind every other file of the sweep, keeping each order.
+def backfill_last(discovered: list, repairs: set) -> list:
+    """Move the files read only for repair behind every other file of the sweep, keeping each order.
 
     They are forced like the stale rows, but read last: a sweep's chunk budget is
     spent on new and changed files before it repairs old ones, so a large
     backfill never delays what the user just wrote.
     """
-    if not selected:
+    if not repairs:
         return discovered
-    return [f for f in discovered if f[0] not in selected] + [
-        f for f in discovered if f[0] in selected
+    return [f for f in discovered if f[0] not in repairs] + [
+        f for f in discovered if f[0] in repairs
     ]
 
 
