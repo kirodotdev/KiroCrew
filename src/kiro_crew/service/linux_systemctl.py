@@ -199,8 +199,9 @@ _STOPPED_STATES = frozenset({"inactive", "failed"})
 _UP_STATES = frozenset({"active", "reloading"})
 
 # ``UnitFileState`` values under which the manager starts the unit on its own at
-# the next boot or login (``systemctl enable``, with or without ``--runtime``).
-# ``static``, ``linked``, ``indirect`` and ``disabled`` all wait to be started.
+# the next boot or login: ``systemctl enable``, and ``--runtime`` enablement,
+# which lasts until the next reboot. ``static``, ``linked``, ``indirect`` and
+# ``disabled`` all wait to be started.
 _ENABLED_UNIT_FILE_STATES = frozenset({"enabled", "enabled-runtime"})
 
 
@@ -295,7 +296,8 @@ class _UnitState:
 
     @property
     def enabled(self) -> bool:
-        """The manager starts the unit on its own at the next boot or login."""
+        """The manager starts the unit on its own at the next login (and, unless
+        the enablement is ``--runtime``, at every boot)."""
         return self.unit_file in _ENABLED_UNIT_FILE_STATES
 
     @property
@@ -532,7 +534,13 @@ def user_unit_cleanup(state: _UnitState) -> str:
     # PurePosixPath, not Path: these are systemd paths pasted into a Linux shell,
     # and the suite runs on Windows too, where Path would join with backslashes.
     home = PurePosixPath(_home_for_user(user) if user else str(Path.home()))
-    if state.fragment and PurePosixPath(state.fragment).is_relative_to(home):
+    # A service account whose home is `/` owns no unit directory under it.
+    under_home = (
+        bool(state.fragment)
+        and home != PurePosixPath("/")
+        and PurePosixPath(state.fragment).is_relative_to(home)
+    )
+    if under_home:
         backup = shlex.quote(str(home / f"{unit}.user-unit.bak"))
         lines.append(f"mv -i {shlex.quote(state.fragment)} {backup}")
     else:

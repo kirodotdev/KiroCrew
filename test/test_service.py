@@ -847,6 +847,30 @@ class TestLinuxInstallBesideAUserScopeUnit:
         assert not any(line.startswith("mv") for line in lines if line != expected_move), lines
         assert not any(line.startswith("sudo") for line in lines), lines
 
+    def test_a_root_home_owns_no_unit_file(self, monkeypatch):
+        """An account whose home is `/` is under every path; its unit file is
+        still not one the account can move, so the cleanup masks."""
+        from kiro_crew.service import linux as svc_linux
+
+        run = _fake_systemctl(
+            system=None,
+            user=_DEAD,
+            user_fragment="/usr/lib/systemd/user/kirocrew.service",
+            user_unit_file_state="enabled",
+        )
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(svc_linux, "_home_for_user", lambda _user: "/")
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
+        with patch(
+            "kiro_crew.service.common.shutil.which", return_value="/usr/local/bin/kirocrew"
+        ), patch("kiro_crew.service.linux.subprocess.run", side_effect=run):
+            with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
+                svc_linux.install()
+
+        lines = [line.strip() for line in str(exc_info.value).splitlines()]
+        assert f"systemctl --user mask {SERVICE_NAME}.service" in lines
+        assert not any(line.startswith("mv") for line in lines), lines
+
     def test_a_unit_with_no_fragment_path_is_masked_not_moved(self, monkeypatch):
         """Every cleanup line is a command the shell can run as pasted: with
         nothing to move, the account-scoped ``mask`` stands in for the ``mv``,

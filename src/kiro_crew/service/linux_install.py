@@ -428,7 +428,7 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
     # The account's own manager may already run our unit (the SELinux remedy
     # above, an older build, a hand install). Enabled or running, it would start
     # a second gateway for the same data home beside the system unit written
-    # below, and the two would contend for the gateway lock at every boot: the
+    # below, and the two would contend for the gateway lock whenever both run: the
     # loser exits with the live-holder refusal, and a user unit without this
     # build's `RestartPreventExitStatus=` relaunches into it every `RestartSec`.
     # Asked with an unprivileged `show` (no sudo, nothing written), reported and

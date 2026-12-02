@@ -541,13 +541,13 @@ def two_scope_unit_note() -> str | None:
     if not user_state.starts_gateway:
         return None
     where = f" ({user_state.fragment})" if user_state.fragment else ""
-    when = "at every boot" if user_state.enabled else "now"
     return (
         f"{SERVICE_NAME}.service is installed in both systemd scopes: the system unit "
         f"and this account's own unit{where}, which is {user_state.active} and "
         f"{'enabled' if user_state.enabled else 'not enabled'}. Both start a gateway "
-        f"for the same data home and contend for the gateway lock {when}. To keep the "
-        f"system service, take the user unit out as this account (not under sudo):\n"
+        f"for the same data home and contend for the gateway lock whenever both are "
+        f"started. To keep the system service, take the user unit out as this account "
+        f"(not under sudo):\n"
         f"{user_unit_cleanup(user_state)}"
     )
 
