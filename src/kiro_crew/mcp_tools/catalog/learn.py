@@ -43,8 +43,8 @@ def schemas() -> list[dict[str, Any]]:
             "description": (
                 "Retrieve relevant facts, experiences and corrections from the memory "
                 "store this session is bound to: Global memory for a session with no bot or "
-                "a bot bound to the default store, otherwise the store the bot is bound "
-                "to, never both. Search is on demand, not run automatically for "
+                "a bot on the default store, otherwise its bot's store, never both. "
+                "Search is on demand, not run automatically for "
                 "every message. Ask a specific question when earlier decisions or "
                 "events are needed; skip it if the current conversation suffices. "
                 "Returns bounded context and sources. The caller cannot choose another "
