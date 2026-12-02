@@ -44,6 +44,7 @@ from kiro_crew.feishu.transport import (
     SPOOL_GROUP_ROUTE_PREFIX,
 )
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
+from kiro_crew.messaging import privacy_mode
 from kiro_crew.messaging.attachments import (
     IngestResult,
     append_attachment_context,
@@ -66,6 +67,7 @@ from kiro_crew.messaging.conversation import (
     ConversationState,
     reserve_new_generation,
 )
+from kiro_crew.messaging.dashboard_live import DashboardLiveRenderer, TeeRenderer
 from kiro_crew.messaging.dispatch import (
     ChannelTurn,
     admit_inbound_callback,
@@ -84,7 +86,7 @@ from kiro_crew.messaging.link import (
 )
 from kiro_crew.messaging.pre_turn import resolve_pre_turn
 from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token
-from kiro_crew.messaging.upload_gate import uploads_restricted
+from kiro_crew.messaging.upload_gate import session_is_restricted, uploads_restricted
 from kiro_crew.safety_override import safety_override
 from kiro_crew.session_lifecycle import (
     STOP_DECLINED_COMPACTING_TEXT,
@@ -327,6 +329,7 @@ class FeishuDispatcher:
         # download; the temp files go when the turn that reads them ends.
         temp_paths: list[str] = []
         images: list[str] = []
+        live: DashboardLiveRenderer | None = None
         try:
             if inbound.resources:
                 ingested = await self._ingest(inbound)
@@ -334,6 +337,21 @@ class FeishuDispatcher:
                 images = ingested.image_paths
                 ingested = await transcribe_audio_attachments(ingested, "Feishu")
                 text = append_attachment_context(text, ingested)
+            # The question goes on the transcript at RECEIPT and the turn is shown
+            # live in its dashboard tab (messaging.md, "Live dashboard view of a
+            # channel turn"). ``restricted`` is asked once: an incognito or
+            # temporary session keeps no row and shows nothing.
+            restricted = await self._session_restricted(session_key)
+            user_logged = not restricted and await self._log_user_turn(
+                session_key, text, agent, images
+            )
+            live = self._dashboard_live_view(session_key, agent, open_id) if user_logged else None
+            if user_logged:
+                # So the tab exists to show the turn in; best-effort presentation.
+                try:
+                    await _surface_new_session()
+                except Exception:
+                    logger.debug("Feishu: surfacing the session failed", exc_info=True)
             await drive_turn(
                 ChannelTurn(
                     start_priority=person_priority(inbound.person_origin),
@@ -359,7 +377,8 @@ class FeishuDispatcher:
                     origin_conversation=ChannelLink("feishu", channel_id=route[1]),
                     agent=agent,
                     user_text=text,
-                    renderer=renderer,
+                    renderer=TeeRenderer(renderer, live) if live is not None else renderer,
+                    event_tap=live.observe if live is not None else None,
                     approval_mode=self.approval_mode,
                     decider=None,  # Feishu can't render approve/deny buttons
                     # No buttons means no way to approve a tool in band, so without an
@@ -397,7 +416,15 @@ class FeishuDispatcher:
                         scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
                     ),
                     persist=lambda user_text, reply, is_new: self._persist_turn(
-                        session_key, user_text, reply, is_new, agent, images
+                        session_key,
+                        user_text,
+                        reply,
+                        is_new,
+                        agent,
+                        images,
+                        user_logged=user_logged,
+                        restricted=restricted,
+                        live=live,
                     ),
                     notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
                     audit_caller=f"feishu:{open_id}",
@@ -407,6 +434,9 @@ class FeishuDispatcher:
                 ctx_builder=self.ctx_builder,
             )
         finally:
+            if live is not None:
+                # Nothing the live view still holds may land after this turn.
+                live.abandon()
             if temp_paths:
                 # In a worker: one unlink per file, on a temp dir that may not be local.
                 await asyncio.to_thread(cleanup, temp_paths)
@@ -664,6 +694,79 @@ class FeishuDispatcher:
             chat_type=slot,
         )
 
+    async def _session_restricted(self, session_key: str) -> bool:
+        """True for an incognito or temporary session: nothing of it may persist.
+
+        The predicate the upload ceiling and the durable history gate share
+        (:func:`~kiro_crew.messaging.upload_gate.session_is_restricted`); an
+        absent record is not restricted, so a conversation's first turn writes.
+        """
+        # circular import: the dashboard gateway imports the channel transports.
+        from kiro_crew.dashboard.handlers._shared import _probe_persisted_session
+
+        return await session_is_restricted(
+            self.dashboard_state,
+            session_key,
+            persisted_probe=_probe_persisted_session,
+            unknown_denies=False,
+        )
+
+    async def _log_user_turn(
+        self, session_key: str, text: str, agent: str | None, images: Sequence[str]
+    ) -> bool:
+        """Write the user's row at receipt; True only when it is confirmed on disk.
+
+        Off the loop: ``append`` takes a cross-process flock, which on the loop
+        makes one non-blocking attempt and drops the row on any concurrent holder.
+        A failure returns False and the post-turn persist writes both rows, as it
+        always did, so no turn is left with half an exchange.
+        """
+        if self.conv_log is None:
+            return False
+        try:
+            await asyncio.to_thread(
+                self.conv_log.append,
+                session_key,
+                "user",
+                text,
+                agent=agent,
+                mid=mint_row_mid(),
+                ingested_images=images,
+            )
+        except Exception:
+            logger.warning("Feishu: user-turn log failed session=%s", session_key, exc_info=True)
+            return False
+        return True
+
+    def _dashboard_live_view(
+        self, session_key: str, agent: str | None, open_id: str
+    ) -> DashboardLiveRenderer | None:
+        """The live view of this turn in its dashboard tab, or ``None`` without one.
+
+        ``None`` (the turn runs as it would without a dashboard) when the gateway
+        has no dashboard or the dashboard half cannot be loaded. Whether the
+        conversation has an OPEN tab is asked per event.
+        """
+        if self.conv_log is None or self.dashboard_state is None:
+            return None
+        try:
+            # circular import: the dashboard gateway imports the channel transports.
+            from kiro_crew.dashboard.channel_live import ChannelLiveSink
+
+            sink = ChannelLiveSink(
+                self.dashboard_state,
+                session_key,
+                self.conv_log,
+                # Re-asked before every frame and write: an incognito landing
+                # mid-turn stops the live view.
+                allowed=lambda: not privacy_mode.is_restricted(session_key),
+                provenance={"source_thread": session_key, "source_user": open_id, "agent": agent},
+            )
+        except Exception:
+            logger.debug("Feishu: no dashboard live view session=%s", session_key, exc_info=True)
+            return None
+        return DashboardLiveRenderer(sink)
+
     def _persist_turn(
         self,
         session_key: str,
@@ -672,6 +775,10 @@ class FeishuDispatcher:
         is_new: bool,
         agent: str | None = None,
         images: Sequence[str] = (),
+        *,
+        user_logged: bool = False,
+        restricted: bool = False,
+        live: DashboardLiveRenderer | None = None,
     ) -> None:
         """Record the turn to conversation_log (dashboard visibility + restart).
 
@@ -681,17 +788,25 @@ class FeishuDispatcher:
 
         ``images`` are the pictures downloaded for this message. The log keeps a
         copy with the session, because their temp files go when the turn ends.
+
+        ``user_logged`` says the user's row already landed at receipt, so only the
+        reply (and a new conversation's title) is written here. ``restricted``
+        writes nothing at all. ``live`` is abandoned first, so a step still
+        queued lands before the reply or not at all.
         """
-        if self.conv_log is None:
+        if live is not None:
+            live.abandon()
+        if self.conv_log is None or restricted:
             return
-        self.conv_log.append(
-            session_key,
-            "user",
-            user_text,
-            agent=agent,
-            mid=mint_row_mid(),
-            ingested_images=images,
-        )
+        if not user_logged:
+            self.conv_log.append(
+                session_key,
+                "user",
+                user_text,
+                agent=agent,
+                mid=mint_row_mid(),
+                ingested_images=images,
+            )
         if reply_text:
             self.conv_log.append(
                 session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()
