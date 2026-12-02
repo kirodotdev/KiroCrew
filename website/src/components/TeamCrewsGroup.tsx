@@ -346,7 +346,7 @@ export function EmbeddedTeamCrewsGroup({ crews, failed = false, close, headed = 
 
 /** The top bar's Crew switcher with the Team Crews group, while a list is loaded and
  *  the group has a Crew to show or a signed-in account to say none is shared with. */
-export default function TeamCrewsSwitcher({ variant }: { variant: 'strip' | 'inline' }) {
+export default function TeamCrewsSwitcher({ variant, compact = false }: { variant: 'strip' | 'inline'; compact?: boolean }) {
   const { hidden, crews, account, failed, offDomain, refreshOnOpen } = useRelayViewerCrews()
   const [openRefusal, dismissOpenRefusal] = useOpenFromNote(crews)
   // The hook sends an account only with a loaded list.
@@ -358,6 +358,7 @@ export default function TeamCrewsSwitcher({ variant }: { variant: 'strip' | 'inl
   return (
     <InstanceTabBar
       variant={variant}
+      compact={compact}
       listedRelayCrews={listedRelayCrews}
       extraNew={!hidden && crews.some(c => c.unseen)}
       // Nothing while hidden or loading, or for an empty list with no account
