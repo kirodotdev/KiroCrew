@@ -153,6 +153,8 @@ describe('the list behind the filter sheet', () => {
 
   it('keeps its rows while the phone sheet covers it', async () => {
     await narrowUnderTheSheet()
+    // The new rows reached the held list: it armed its catch-up wait, so the old rows below are held, not late.
+    await waitFor(() => expect(resting.size).toBe(1))
     const list = screen.getByRole('list', { name: 'Memories' })
     expect(within(list).getByText('Work in a worktree')).toBeInTheDocument()
     expect(within(list).queryByText('Ask before a force push')).toBeNull()
@@ -176,10 +178,10 @@ describe('the list behind the filter sheet', () => {
 
   it('lays out the new answer under the sheet once the filters rest, before it closes', async () => {
     const sheet = await narrowUnderTheSheet()
-    expect(resting.size).toBe(1)
+    await waitFor(() => expect(resting.size).toBe(1))
     // Still covered: the page catches up after the filters have not changed for a moment.
-    rest()
-    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Memories' })).getByText('Ask before a force push')).toBeInTheDocument())
+    // Each retry releases the wait that is due, so rows landing later re-arm one that is released too.
+    await waitFor(() => { rest(); expect(within(screen.getByRole('list', { name: 'Memories' })).getByText('Ask before a force push')).toBeInTheDocument() })
     expect(sheet).toBeInTheDocument()
   })
 
@@ -188,6 +190,34 @@ describe('the list behind the filter sheet', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'Show results' }))
     await waitFor(() => expect(within(screen.getByRole('list', { name: 'Memories' })).getByText('Ask before a force push')).toBeInTheDocument())
     expect(screen.queryByText('Work in a worktree')).toBeNull()
+  })
+
+  it('loads the next page after the sheet closes on an answer that grew past one page', async () => {
+    const watched: IntersectionObserverCallback[] = []
+    const original = globalThis.IntersectionObserver
+    globalThis.IntersectionObserver = class { constructor(callback: IntersectionObserverCallback) { watched.push(callback) } observe() {} disconnect() {} unobserve() {} takeRecords() { return [] } } as unknown as typeof IntersectionObserver
+    try {
+      phone = true
+      renderWithProviders(<List />)
+      await screen.findByText('Work in a worktree')
+      fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+      const sheet = await screen.findByRole('dialog', { name: 'Filters' })
+      const tool = await within(sheet).findByRole('checkbox', { name: 'Tool' }, { timeout: 5000 })
+      const page = (offset: number) => Array.from({ length: offset === 0 ? 50 : 20 }, (_, i) => ({ ...LESSON, id: `lesson.r${offset + i}`, key: `lesson.r${offset + i}`, value_json: JSON.stringify({ rule: `Rule ${offset + i}`, category: 'tool', applies: 'always' }) }))
+      api.memoryRecords.mockImplementation(async (_s: string, _q: unknown, offset: number, limit: number) => limit === 1
+        ? { entries: [], total: 70, has_more: true, facets: { ...FACETS, category: { tool: 7, knowledge: 1 } } }
+        : { entries: page(offset), total: 70, has_more: offset === 0, facets: { ...FACETS, category: { tool: 7, knowledge: 1 } } })
+      fireEvent.click(tool)
+      await waitFor(() => expect(within(within(sheet).getByRole('checkbox', { name: 'Tool' }).closest('[data-facet-row]') as HTMLElement).getByText('7')).toBeVisible())
+      const pageCalls = () => api.memoryRecords.mock.calls.filter(call => call[3] === 50 && (call[1] as { filters?: unknown }).filters)
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Show results' }))
+      await screen.findByText('Rule 49', {}, { timeout: 5000 })
+      // The marker under the last row watches itself once it mounts.
+      await waitFor(() => expect(watched.length).toBeGreaterThan(0))
+      act(() => watched.at(-1)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver))
+      await screen.findByText('Rule 69', {}, { timeout: 5000 })
+      expect(pageCalls().map(call => call[2])).toEqual([0, 50])
+    } finally { globalThis.IntersectionObserver = original }
   })
 
   it('follows each answer on a wide screen, where the filters stay beside the list', async () => {

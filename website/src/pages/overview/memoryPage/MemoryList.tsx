@@ -199,15 +199,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   // list says so itself (its first frame is shorter than its rows); otherwise a
   // marker under the last row is watched.
   const [windowed, setWindowed] = useState(false)
-  const end = useRef<HTMLDivElement>(null)
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = records
-  useEffect(() => {
-    const node = end.current
-    if (!node || windowed || !hasNextPage || isFetchingNextPage || typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void fetchNextPage() }, { rootMargin: LOAD_AHEAD })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [windowed, hasNextPage, isFetchingNextPage, fetchNextPage, rows.length])
   const detail = rows.find(row => recordIdentity(row) === detailKey) ?? null
   const [jumpFocus, setJumpFocus] = useState<string | null>(null)
   // A new answer lays out its rows at transition priority, in slices between
@@ -382,7 +374,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
         <Btn className="ml-auto min-h-11 border-transparent text-accent sm:min-h-8" onClick={() => setWeak(true)}>{t('memoryPage.show_weaker')}</Btn>
       </li> : undefined} />}
     {/* Watched for the next page; it sits under the last row. */}
-    {hasNextPage && !searching && !windowed && <div ref={end} aria-hidden="true" className="h-px" />}
+    {hasNextPage && !searching && !windowed && !isFetchingNextPage && <NextPageMarker onReach={fetchNextPage} />}
     {isFetchingNextPage && <LoadingRows count={2} />}
     {!listed.searching && !records.error && listed.total > PAGE_SIZE && <p className="text-[12px] tabular-nums text-muted">{t('memoryEditing.page_range', { from: fmtNumber(1), to: fmtNumber(listed.rows.length), total: fmtNumber(listed.total) })}</p>}
   </div>
@@ -408,6 +400,24 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   </div>
 }
 
+
+/** The marker under the last row of a list that is not windowed: it watches
+ *  itself, so it works wherever it mounts, also inside a list held under the
+ *  phone's sheet that renders it only once the sheet closes. It mounts again
+ *  after each page loads, so a marker still in view asks for the next one. */
+function NextPageMarker({ onReach }: { onReach: () => unknown }) {
+  const node = useRef<HTMLDivElement>(null)
+  const reach = useRef(onReach)
+  reach.current = onReach
+  useEffect(() => {
+    const el = node.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void reach.current() }, { rootMargin: LOAD_AHEAD })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  return <div ref={node} aria-hidden="true" className="h-px" />
+}
 
 /** Whether the phone's filters sheet covers the list. Opening the sheet tells
  *  no one: the list reads `covered` when it renders. Closing it calls `release`,
