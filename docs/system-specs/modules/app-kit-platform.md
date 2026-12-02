@@ -9343,8 +9343,11 @@ record adopted under pin trust, so the provenance the spawn passes is pinned by
 behaviour.
 
 **Pins.** `apps/adoption-pins.json` (packaged; each row is the output of
-`scripts/adoption_pin.py compute`, re-checked with `adoption_pin.py verify`, which CI
-runs in `adoption-pin-verify.yml` on a pull request that touches the table or the
+`scripts/adoption_pin.py compute`, re-checked with `adoption_pin.py verify`, which
+reports each failing row with its message and goes on to the next, so a row it
+refuses outright hides none after it, and exits 1 when any row failed
+(`test/test_adoption_pin_verify_all_rows.py`); CI
+runs it in `adoption-pin-verify.yml` on a pull request that touches the table or the
 tool and daily on `main`, where a red run keeps one tracking issue open, and the
 whole table is pinned by
 `test_the_shipped_pin_file_validates_and_pins_exactly_the_shipped_table`) holds one

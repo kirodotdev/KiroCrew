@@ -10,7 +10,9 @@
 computes ``treeSha256`` on both (they must match) and ``archiveSha256``, and runs
 the adoption tree checks and permission parity (E9) against the shipped built-in of
 the same name. The ``legacyNav`` route and icon are read from the shipped built-in's
-first page. ``verify`` does the same for every row and fails on any difference.
+first page. ``verify`` does the same for every row and fails on any difference. Each
+row's failure, a refusal included, is reported and the run goes on to the next row, so
+one failing row hides none after it; the exit status is 1 when any row failed.
 
 A pin row can outlive its wheel copy: the copy is deleted and the row kept. For such
 a name the tree checks run with no shipped built-in, as the gateway runs them, and
@@ -80,6 +82,7 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     DELETED_COPY_KEY,
     LEGACY_SLOT_KEY_PREFIXES_KEY,
     AdoptionPin,
+    _row_error,
     parse_adoption_pins,
 )
 from kiro_crew.apps.core_route_grants import entry_grants_route  # noqa: E402
@@ -424,11 +427,15 @@ def _shipped(name: str) -> tuple[Path, dict[str, Any]] | None:
 
 
 def _current_row(name: str) -> dict[str, Any]:
-    """*name*'s row in the shipped table, the only record of the app once its wheel copy is gone."""
+    """*name*'s row in the shipped table, the only record of the app once its wheel copy is gone.
+
+    The row of that name that validates: the table may also hold rows that do not,
+    which ``verify`` reports and goes past.
+    """
     document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
     if name not in parse_adoption_pins(document):
         raise SystemExit(f"{name}: no shipped built-in and no pin row of that name")
-    return next(row for row in document["pins"] if row["name"] == name)
+    return next(row for row in document["pins"] if not _row_error(row) and row["name"] == name)
 
 
 #: Where the wheel copies live, relative to the checkout root.
@@ -689,27 +696,24 @@ def _freeze(name: str) -> int:
     return 0
 
 
-def _verify() -> int:
+#: What ends one row's check without ending the run, beside the ``SystemExit`` each of
+#: the tool's own refusals raises: a clone or download that failed, a pinned tree the
+#: gateway's archive reader refuses, and a pinned ``app.json`` that does not parse.
+_ROW_FAILURES = (subprocess.SubprocessError, OSError, ValueError, fetch.AdoptionRefused)
+
+
+def _row_failures(name: str, pin: AdoptionPin) -> list[str]:
+    """Why *name*'s row fails ``verify``, one message each; ``[]`` when it passes.
+
+    A refusal ends the row's check with the message ``compute`` would end on, so the
+    caller goes on to the next row.
+    """
     from kiro_crew.apps.manifest import AppManifest
 
-    document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
-    pins = parse_adoption_pins(document)
-    if len(pins) != len(document.get("pins", [])):
-        print("a row of the shipped pin file does not validate", file=sys.stderr)
-        return 1
-    rows = {row["name"]: row for row in document["pins"]}
-    failed = 0
-    for name, pin in sorted(pins.items()):
+    try:
         with tempfile.TemporaryDirectory() as tmp:
             row = _measure(pin, Path(tmp))
             pinned = AppManifest.from_json_file(Path(tmp) / _PINNED_TREE_DIR / "app.json")
-        # Only a row whose copy is gone: a shipped copy still serves a release that
-        # refuses the pin.
-        too_new = (
-            _host_version_refusal(name, pinned.minKiroCrewVersion or "")
-            if pin.deleted_copy
-            else None
-        )
         expected = {
             "version": pin.version,
             "treeSha256": pin.tree_sha256,
@@ -717,21 +721,49 @@ def _verify() -> int:
             "legacyNav": {"route": pin.legacy_route, "icon": pin.legacy_icon},
             # Carried from the row only while no wheel copy ships, so a row whose copy
             # ships and that carries one differs here.
-            DELETED_COPY_KEY: rows[name].get(DELETED_COPY_KEY),
+            DELETED_COPY_KEY: json.loads(pin.deleted_copy) if pin.deleted_copy else None,
         }
         actual = {key: row.get(key) for key in expected}
         if actual == expected and row.get(DELETED_COPY_KEY) is not None:
             # What the row froze must be the copy the deletion removed, no wider.
             actual[DELETED_COPY_KEY] = _frozen_deleted_copy(name)
-        if actual != expected:
-            print(f"{name}: shipped {expected} but measured {actual}", file=sys.stderr)
-        if too_new:
-            print(too_new, file=sys.stderr)
-        if actual != expected or too_new:
-            failed += 1
+    except SystemExit as exc:
+        return [str(exc.code)]
+    except _ROW_FAILURES as exc:
+        return [f"{name}: {type(exc).__name__}: {exc}"]
+    failures = []
+    if actual != expected:
+        failures.append(f"{name}: shipped {expected} but measured {actual}")
+    # Only a row whose copy is gone: a shipped copy still serves a release that
+    # refuses the pin.
+    too_new = (
+        _host_version_refusal(name, pinned.minKiroCrewVersion or "") if pin.deleted_copy else None
+    )
+    if too_new:
+        failures.append(too_new)
+    return failures
+
+
+def _verify() -> int:
+    """Check every row, report each one that fails, and return 1 if any did."""
+    document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
+    pins = parse_adoption_pins(document)
+    table_valid = len(pins) == len(document.get("pins", []))
+    if not table_valid:
+        # The rows that do validate are still checked below.
+        print("a row of the shipped pin file does not validate", file=sys.stderr)
+    failed = []
+    for name, pin in sorted(pins.items()):
+        failures = _row_failures(name, pin)
+        for message in failures:
+            print(message, file=sys.stderr)
+        if failures:
+            failed.append(name)
         else:
             print(f"{name}: ok")
-    return 1 if failed else 0
+    if failed:
+        print(f"{len(failed)} of {len(pins)} rows failed: {', '.join(failed)}", file=sys.stderr)
+    return 0 if table_valid and not failed else 1
 
 
 def main(argv: list[str] | None = None) -> int:
