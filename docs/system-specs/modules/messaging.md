@@ -2549,7 +2549,7 @@ would address a reply to an empty conversation id.
 
 An entry carrying NO `queued_channel` is owned by nobody: every drain sets it aside,
 and no drain is woken for it, because the tag is also what names the wake target.
-Every enqueue path on all four channels writes the tag, so this shape is reachable
+Every enqueue path on every channel writes the tag, so this shape is reachable
 only from a queue persisted before this contract existed, and its entry is held
 rather than answered or discarded. The alternative would be to let whichever channel
 drained next claim it, which is the original defect.
