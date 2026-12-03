@@ -132,7 +132,10 @@ Current status:
   over-budget caches and fails on any other over-budget file
   (`packaging/check_windows_path_budget.py --prune-caches`), and measures the
   staged engine the same way; a file also counts as over budget when its
-  directory is.
+  directory is. The budget leaves room for a profile folder name of up to 32
+  characters in `%TEMP%`. An install of an earlier release that ships the
+  sketch-pad fonts keeps them deeper, so its first update with a name of 27
+  characters or more still stops as above.
 - **Uninstall removes the app and its caches, and keeps your data.** Removed:
   the install directory, the Start Menu shortcut, the uninstall registry key,
   and any “start with Windows” Run entry left by an earlier custom installer,

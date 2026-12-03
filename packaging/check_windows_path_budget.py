@@ -17,13 +17,13 @@ reaches Windows' ``MAX_PATH`` (260 characters including the terminating NUL),
 so the budget for a path relative to the install root is::
 
     259                      the longest usable path
-  -  48  %TEMP%              C:\\Users\\<profile folder>\\AppData\\Local\\Temp
-                             (9 + 20 + 19: 20 characters allowed for the
+  -  60  %TEMP%              C:\\Users\\<profile folder>\\AppData\\Local\\Temp
+                             (9 + 32 + 19: 32 characters allowed for the
                              profile folder)
   -  25  \\nsaXXXX.tmp\\old-install\\  the uninstaller's move directory
-  = 186
+  = 174
 
-The 20 is an allowance, not a ceiling. An account name is at most 20
+The 32 is an allowance, not a ceiling. An account name is at most 20
 characters, but its profile FOLDER is not: a profile collision names it
 ``name.DOMAIN``, and a Remote Desktop host's per-session temp folder adds
 ``\\<session>`` to %TEMP%. Under a longer %TEMP% an update can still be
@@ -31,7 +31,7 @@ refused, and the installer then names the file.
 
 Creating a directory fails sooner, past 247 characters (248 with the NUL), so a
 file also fails when its DIRECTORY's path relative to the install root passes
-``247 - 48 - 25 = 174``: the installer measures ``\\<dir>`` after
+``247 - 60 - 25 = 162``: the installer measures ``\\<dir>`` after
 ``%TEMP%\\nsa0000.tmp\\old-install``.
 
 The budget does not depend on where the app is installed: the moved path is
@@ -61,7 +61,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 MAX_USABLE_PATH = 259
-TEMP_ALLOWANCE = len("C:\\Users\\") + 20 + len("\\AppData\\Local\\Temp")
+TEMP_ALLOWANCE = len("C:\\Users\\") + 32 + len("\\AppData\\Local\\Temp")
 MOVE_DIRECTORY = len("\\nsaXXXX.tmp\\old-install\\")
 RELATIVE_PATH_BUDGET = MAX_USABLE_PATH - TEMP_ALLOWANCE - MOVE_DIRECTORY
 MAX_USABLE_DIRECTORY = 247
