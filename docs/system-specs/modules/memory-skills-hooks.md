@@ -2680,14 +2680,23 @@ store only two ways: the shared store is "Global memory", and a bot's store is
 the name the product shows for that bot everywhere (`crewDisplayName`: its
 display name, else "Bot" for the first bot, else its config key), with the key
 after the name in muted text only when another listed store shows the same name.
-A store with no owner keeps its declared name. The switcher and each store
-picker row carry a second line saying who uses the store ("Used in your normal
-chats" for Global memory, "Used only by <bot>" for a bot's store) and none for a
-store with no owner, whose users the listing cannot count. On a phone the line
-leaves the switcher for its own row under the header, where it wraps. There the
-store name wraps instead of being cut, the muted key is left out of the pill,
-and New memory shows its icon only. The first bot with no name of its own reads
-"Used only by this bot". Header, store picker, copy source and provenance reuse `CrewAvatar`
+A store with no owner keeps its declared name. The store picker, closed and
+open, shows the store's name only: the closed switcher, every row of the
+pointer list and of a touch device's native list alike. A bot's store keeps a
+second line saying who uses it ("Used only by <bot>", or "Used only by this
+bot" for the first bot with no name of its own) only when its row reads the
+same as another row, name and muted key together, with runs of spaces read as
+one: a bot whose name is its config key beside a store with no owner declared
+under that same name, or a bot named like another bot's name and key. That
+line shows on the row in the open list and, when that store is the selected
+one, in the switcher. Global memory and a store with no owner never carry one:
+a bot named "Global memory" gets its key, and a store with no owner has no
+users the listing can count. The switcher names the line as its description
+wherever the line is drawn, on touch and pointer alike, and names none when
+there is no line. On a phone the line leaves the switcher for its own row
+under the header, where it wraps. There the store name wraps instead of being
+cut, the muted key is left out of the pill, and New memory shows its icon only.
+Header, store picker, copy source and provenance reuse `CrewAvatar`
 with the exact member name and validated override used by the roster. Uploaded
 pictures keep their versioned member URL; generated avatars use the member name,
 never the store UUID. Global V1 retains a separate database icon.

@@ -184,7 +184,7 @@ export default function MemberMemoryPanel({ store, summary, onDirtyChange, focus
     leave(() => navigate(destination), destination)
   }
   if (!privateMemory && !legacyMemory) {
-    return <div className="min-w-0 space-y-4">{switcher}{notices}<Card className="mb-0 min-w-0 py-4">
+    return <div className="min-w-0 space-y-4">{switcher}{switcherLine}{notices}<Card className="mb-0 min-w-0 py-4">
       <CardTitle>{t('memoryV2.identity_unavailable')}</CardTitle>
       <p className="mt-2 text-[13px] text-muted">{t('pages.kiroCrewAgentsPage.memory_binding_unavailable')}</p>
       <Btn className="mt-3 min-h-11" onClick={() => {
