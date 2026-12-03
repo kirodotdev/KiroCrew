@@ -1368,6 +1368,14 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # session waits on something only the full chat shows.
     full_chat_waits = slot._full_chat_waits
     needs_full_chat = full_chat_waits(key) is True if full_chat_waits is not None else False
+    # The work the session still owns, the closed list ``session_status`` reports:
+    # a turn can end while its sub-agents run, so ``running`` alone reads idle for
+    # a session that will still report back. An in-memory read, on the loop like
+    # every field above. Imported here: this body runs on the ``chat_handlers``
+    # facade's globals.
+    from kiro_crew.dashboard.session_activity import session_activity
+
+    activity = list(session_activity(state, slot))
     display_title = slot.display_title
     # Shallow copies, so the off-loop render below reads a frozen entry while
     # the loop keeps editing the live one; the view helper does the redaction.
@@ -1531,6 +1539,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 "stop_state": stop_state,
                 "stop_declined": stop_declined,
                 "needs_full_chat": needs_full_chat,
+                "activity": activity,
             }
         )
         tail = json.dumps(

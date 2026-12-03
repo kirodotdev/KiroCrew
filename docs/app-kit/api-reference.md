@@ -1865,8 +1865,29 @@ applies to both HTTP requests and WebSocket handshakes created by `create_ws()`.
 | `create_slot(name, agent="")` | the slot's row (`dict`) | Create a new chat session |
 | `list_slots()` | a `list` of slot rows | List all active sessions |
 | `delete_slot(slot_id)` | `—` (no body) | Remove a session |
-| `get_slot_history(slot_id, limit=50)` | `{messages, total}` | Get slot message history |
+| `get_slot_history(slot_id, limit=50)` | the slot read (`dict`: `messages`, `total`, `running`, `activity`, ...) | Get slot message history and state |
 | `send_message(slot_id, message)` | `—` (no body) | Send a message (validates length, auto-flushes pending context) |
+
+`get_slot_history` returns the slot read (`GET /api/chat/slots/{slot}`). Its
+`running` is `true` while a turn of the session is in flight, a turn still waiting
+to start (`admission_queued`) and a linked channel's turn included. A turn can end
+while the sub-agents it started keep working, so the read also carries `activity`,
+the list of work the session still owns that the `session_status` agent tool
+returns for it (its kinds are in `docs/system-specs/modules/session-control.md`;
+`subagents` includes a finished sub-agent whose report has not reached the
+session yet). With `running` false, the session is not finished while `activity`
+holds any kind but `automation` (a loop between its checks), `unknown` (a probe
+that could not answer) included, or `queue` holds an entry without `meta.held`
+(a held entry waits for a person). Limits: the queued kind follows the queue depth
+the Gateway last published, so it can trail a start or a cancel by a moment; a
+sub-agent spawn parked on a person's approval is not in `activity`; a sub-agent
+counts on the session that started it, so a cron job's tab does not count one that
+a stateless or sequence run of the job started under the run's own key;
+`activity` names only the work `session_status` reports, so neither the agents of
+a Claude Code Workflow run (the backend's own tool) nor a Crew workflow's result
+between the end of its run and its delivery is in it; and the rows are read before
+`running` and `activity`, so read once more when a read first looks finished, in
+case the last reply landed in between. An older Gateway omits `activity`.
 
 ### WebSocket Events
 
