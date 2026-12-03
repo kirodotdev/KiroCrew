@@ -141,6 +141,16 @@ def redact(text: str, cut: int | None = None, store: Store | None = None) -> str
     return redact_many([(text, cut)], store)[0]
 
 
+def warm() -> None:
+    """Load what the first :func:`redact_many` would: the exemption sets with the
+    chain's code identity (which reads every file of the ``security`` package)
+    and the chain's modules. The layout build's child calls it at its start, so
+    this time passes before its first status write instead of inside the titles
+    phase. Remembers no answer."""
+    exemptions()
+    _chain("")
+
+
 def clear() -> None:
     """Forget every answer this process remembers (tests)."""
     with _lock:

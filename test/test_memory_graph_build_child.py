@@ -248,7 +248,7 @@ def test_a_finished_build_exits_0_without_the_interpreters_shutdown(monkeypatch)
         build_child.main(["build", "store.db", "out.sqlite", str(os.getppid())])
 
     assert caught.value.args == (0,)
-    assert built == [(Path("store.db"), Path("out.sqlite"))]
+    assert [a[:2] for a in built] == [(Path("store.db"), Path("out.sqlite"))]
     # The child, not the shared build, files the build's own time.
     assert filed == [(Path("out.sqlite"), 1.5)]
 
@@ -278,3 +278,31 @@ def test_a_build_that_raises_exits_1_without_the_interpreters_shutdown(monkeypat
         build_child.main(["build", "store.db", "out.sqlite", str(os.getppid())])
 
     assert _exits == [1]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_child_removes_its_status_file_when_its_build_ends(tmp_path, monkeypatch, fails):
+    from kiro_crew import memory_graph_layout as gl
+    from kiro_crew import memory_graph_progress as gp
+
+    out = tmp_path / "attempt.building"
+
+    def build(_db, _out, progress):
+        progress.phase(gp.PHASE_TITLES, total=3, rows=3)
+        gp.staging_path(progress.path).write_bytes(b"{}")
+        assert gp.progress_path(out).exists()
+        if fails:
+            raise RuntimeError("the build failed")
+        return {"seconds": 1.0}
+
+    monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Recorded))
+    monkeypatch.setattr(build_child, "os", types.SimpleNamespace(getppid=os.getppid, _exit=_exit))
+    monkeypatch.setattr(gl, "build_sidecar", build)
+    monkeypatch.setattr("kiro_crew.memory_graph_layout.file_build_seconds", lambda *_a: None)
+    _exits.clear()
+
+    with pytest.raises(_Exited):
+        build_child.main(["build", "store.db", str(out), str(os.getpid())])
+
+    assert _exits == [1 if fails else 0]
+    assert sorted(tmp_path.iterdir()) == []

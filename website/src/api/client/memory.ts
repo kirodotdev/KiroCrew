@@ -67,7 +67,11 @@ export type GraphCluster = { id: number; x: number; y: number; r: number; count:
 export type GraphMatch = { id: string; x: number; y: number; cluster: number; score: number }
 export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphCluster[]; totals?: Partial<Record<GraphKind, number>>; bounds?: GraphBbox; layout?: string
   /** Moves whenever a node page could differ; an older gateway sends none. */
-  revision?: string }
+  revision?: string
+  /** While `building`: how far the layout build is, from 0 to below 1
+   *  (memory_graph_progress.share). Absent before its first status write, on
+   *  Windows, and from an older gateway. */
+  progress?: number }
 /** One node of a box page: `ref` and `record` open it in the Memories list. */
 export type GraphNodeRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number; label: string; ref: string; record: { kind: 'episode' | 'fact' | 'directive'; id: string }
   /** Related memories by embedding cosine, `[other id, cosine]`, both ways. */

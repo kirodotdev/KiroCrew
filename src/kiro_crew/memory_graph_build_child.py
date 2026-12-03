@@ -99,10 +99,24 @@ def main(argv: Sequence[str]) -> int:
         ).start()
         # After the watchers: numpy's import and the build itself.
         from kiro_crew import memory_graph_layout as gl
+        from kiro_crew import memory_graph_redact
+        from kiro_crew.memory_graph_progress import BuildProgress, progress_path
 
+        # The redaction chain's load (seconds on a cold disk) has no count, so it
+        # runs before the first status write, while the tab has no share to show,
+        # and not inside the titles phase, where the bar would stand still.
+        memory_graph_redact.warm()
         out = Path(argv[2])
-        built = gl.build_sidecar(Path(argv[1]), out)
-        gl.file_build_seconds(out, built["seconds"])
+        # Progress goes to this attempt's own status file, named after its work
+        # file. The child removes it when the build returns or raises; a
+        # watcher's exit (os._exit) skips this, and the gateway then removes it
+        # with the work file (memory_graph_service._remove_output).
+        progress = BuildProgress(progress_path(out))
+        try:
+            built = gl.build_sidecar(Path(argv[1]), out, progress)
+            gl.file_build_seconds(out, built["seconds"])
+        finally:
+            progress.remove()
     except BaseException:
         os._exit(1)
     os._exit(0)

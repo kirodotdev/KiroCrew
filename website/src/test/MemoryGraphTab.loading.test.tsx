@@ -53,6 +53,18 @@ describe('MemoryGraphTab loading bar', () => {
     expect(screen.getByRole('progressbar')).toBeTruthy()
   })
 
+  it('fills the bar with the share the building answer carries', () => {
+    vi.mocked(api.memoryGraphOverview).mockReturnValue(never() as never)
+    renderTab({ status: 'building', progress: 0.3 })
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('30')
+  })
+
+  it('sweeps while the building answer carries no share', () => {
+    vi.mocked(api.memoryGraphOverview).mockReturnValue(never() as never)
+    renderTab({ status: 'building' })
+    expect(screen.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false)
+  })
+
   it('drops the bar once the graph is ready', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(READY as never)

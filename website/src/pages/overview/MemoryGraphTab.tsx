@@ -1344,7 +1344,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       : <GraphLoading />}
     <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
   </div></Card>
-  if (!overview || overview.status === 'building') return <Card>{title}<GraphLoading /></Card>
+  if (!overview || overview.status === 'building') return <Card>{title}<GraphLoading progress={overview?.progress} /></Card>
   if (!ready) return <Card>{title}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p></Card>
 
   const counts = { fact: totals.fact || 0, directive: totals.lesson || 0, episode: totals.episode || 0 }

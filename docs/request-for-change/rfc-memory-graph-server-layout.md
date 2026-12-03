@@ -188,7 +188,7 @@ scoping as today's graph route, and none of it is tied to a renderer:
 
 | Route | Returns |
 |---|---|
-| `GET /api/memory/graph/overview?store=` | clusters with position, radius and count, plus totals, bounds, `layout` and `revision` (moves whenever a node page could differ, so the browser reads nodes again only then) |
+| `GET /api/memory/graph/overview?store=` | clusters with position, radius and count, plus totals, bounds, `layout` and `revision` (moves whenever a node page could differ, so the browser reads nodes again only then); while the first build runs, `building` with `progress`, how far that build is from 0 to below 1, once it wrote its status |
 | `GET /api/memory/graph/nodes?store=&bbox=&kinds=&cursor=&limit=` | nodes in the box, heaviest first, at most 2,000 per page, with a cursor |
 | `GET /api/memory/graph/search?store=&q=&mode=&kind=` | id and position of every record the Memories list lists for the same words |
 | `GET /api/memory/graph/select?store=&bbox=&kind=` | how many nodes the box holds, loaded or not |
@@ -276,7 +276,9 @@ store that has memories and no usable layout file (missing, or of another
 build itself once it exits, so the next start builds nothing for that store
 (`memory_graph_service.start_due_build`). That costs one core for the build at
 such a boot: 9-11 s for a 23,015-memory store of short texts, 16-19 s at 600
-characters a memory, 37-40 s at 2,500, with a child peak of 290-390 MB. A
+characters a memory, 37-40 s at 2,500, with a child peak of 290-390 MB. Until the first build finishes, the graph's loading bar fills with how far that
+build is (read from a status file the build attempt writes beside its work file,
+never memory text), and sweeps before the child's first write. A
 person's own graph open is never queued behind it: a store whose layout is
 missing builds at once on its first open, beside any background build, and a
 store whose background build is running waits for that build. A bot store that
