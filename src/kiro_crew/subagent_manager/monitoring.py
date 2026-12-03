@@ -973,6 +973,8 @@ class OrphanStallMonitor(ManagerComponent):
         msg: str,
         meta: dict | None = None,
         delivery: "SubagentDelivery | None" = None,
+        *,
+        visible: bool = True,
     ) -> bool | str:
         """Try to inject a message into the parent dashboard session.
 
@@ -981,7 +983,8 @@ class OrphanStallMonitor(ManagerComponent):
         and queues it into ``slot._pending_subagent_failures`` so the LLM
         learns about the orphan on its next turn. Returns True if delivered,
         and ``ORPHAN_NOTICE_OWED`` when the callback also took *delivery*, the
-        tombstone the queued notice owes.
+        tombstone the queued notice owes. ``visible=False`` queues it for the
+        LLM only, with no transcript row.
 
         ``meta`` carries the structured completion facts for the dashboard card
         so the orphan row renders without re-parsing its prose header.
@@ -989,7 +992,11 @@ class OrphanStallMonitor(ManagerComponent):
         if self._manager._on_orphan_notify is None:
             return False
         try:
-            if delivery is None:
+            if not visible:
+                verdict = await self._manager._on_orphan_notify(
+                    parent_session, msg, meta, visible=False
+                )
+            elif delivery is None:
                 verdict = await self._manager._on_orphan_notify(parent_session, msg, meta)
             else:
                 verdict = await self._manager._on_orphan_notify(

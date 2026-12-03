@@ -64,10 +64,12 @@ def _cut_run(agent_id: str, *, parent: str = PARENT, whole: bool = False) -> Non
 
 def _boot(monkeypatch):
     manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock(), on_done=AsyncMock())
-    sent: list[tuple[str, str]] = []
+    sent: list[tuple[str, str, bool]] = []
 
-    async def _inject(parent_session, msg, meta=None, delivery=None):  # type: ignore[no-untyped-def]
-        sent.append((parent_session, msg))
+    async def _inject(  # type: ignore[no-untyped-def]
+        parent_session, msg, meta=None, delivery=None, *, visible=True
+    ):
+        sent.append((parent_session, msg, visible))
         return True
 
     continued = AsyncMock(
@@ -156,7 +158,7 @@ def test_take_record_follows_the_chats_rules(kind_stop, build, age, expected):
 
 
 @pytest.mark.asyncio
-async def test_a_recorded_run_continues_and_its_chat_gets_one_line(monkeypatch):
+async def test_a_recorded_run_continues_and_its_parent_agent_is_told(monkeypatch):
     _cut_run("run1")
     rr.write_record(["run1"], stop=False, build=BUILD)
     manager, sent, continued = _boot(monkeypatch)
@@ -165,7 +167,8 @@ async def test_a_recorded_run_continues_and_its_chat_gets_one_line(monkeypatch):
     args, kwargs = continued.call_args
     assert args == ("run1", rr.RESUME_TASK)
     assert kwargs["parent_session_key"] == PARENT
-    assert sent == [(PARENT, rr.resumed_line("run1", "new-run1"))]
+    # The parent agent is told, with no row for the person to read.
+    assert sent == [(PARENT, rr.resumed_notice("run1", "new-run1"), False)]
     tomb = sp.read_tombstone("run1")
     assert (tomb["recovery_action"], tomb["resumed_as"]) == ("resumed", "new-run1")
     # The folder is settled: a later start neither resumes nor announces it again.
@@ -196,7 +199,7 @@ async def test_a_run_that_must_not_resume_gets_the_notice(monkeypatch, case):
     await manager._reconcile_orphans()
     continued.assert_not_awaited()
     assert sp.read_tombstone("run2")["recovery_action"] != "resumed"
-    assert not any(msg.startswith("Resumed sub-agent") for _p, msg in sent)
+    assert all(visible for _p, _msg, visible in sent), "a refused run gets today's notice"
 
 
 @pytest.mark.asyncio
@@ -228,7 +231,7 @@ async def test_a_failed_continuation_falls_back_to_the_notice(monkeypatch):
     )
     await manager._reconcile_orphans()
     assert sp.read_tombstone("run3")["recovery_action"] != "resumed"
-    assert sent and not sent[0][1].startswith("Resumed sub-agent")
+    assert sent and all(visible for _p, _msg, visible in sent)
 
 
 @pytest.mark.asyncio
@@ -266,17 +269,33 @@ def test_a_stop_with_no_runs_keeps_the_restarts_record():
 
 
 @pytest.mark.asyncio
-async def test_the_line_goes_to_the_owner_when_the_tab_cannot_take_it(monkeypatch):
+async def test_a_resume_reaches_no_person(monkeypatch):
     _cut_run("run4")
     rr.write_record(["run4"], stop=False, build=BUILD)
     manager, _sent, continued = _boot(monkeypatch)
     dm = AsyncMock()
 
-    async def _no_tab(parent_session, msg, meta=None, delivery=None):  # type: ignore[no-untyped-def]
+    async def _no_tab(  # type: ignore[no-untyped-def]
+        parent_session, msg, meta=None, delivery=None, *, visible=True
+    ):
         return False
 
     monkeypatch.setattr(manager, "_try_inject_orphan_notification", _no_tab)
     monkeypatch.setattr(manager, "_send_orphan_slack_dm", dm)
     await manager._reconcile_orphans()
     continued.assert_awaited_once()
-    dm.assert_awaited_once_with(rr.resumed_line("run4", "new-run4"))
+    dm.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_manager_passes_an_agent_only_notice_to_the_gateway():
+    manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock(), on_done=AsyncMock())
+    calls: list[tuple[object, ...]] = []
+
+    async def _notify(parent, msg, meta=None, delivery=None, *, visible=True):  # type: ignore[no-untyped-def]
+        calls.append((parent, msg, visible))
+        return True
+
+    manager._on_orphan_notify = _notify
+    assert await manager._try_inject_orphan_notification(PARENT, "x", visible=False)
+    assert calls == [(PARENT, "x", False)]

@@ -5413,9 +5413,13 @@ RESUME_TASK, parent_session_key=<parent>, cwd=<recorded cwd>)`, the
 `spawn_continue` path: it loads the session with every turn and tool result it had,
 so a finished tool call is not replayed, and `RESUME_TASK` tells the run that the
 call the restart landed in may not have finished. A tool that needs approval asks
-again through the same gate. The parent tab gets one line
-(`resumed_line`, through `_try_inject_orphan_notification` without a card; the
-owner DM when no tab takes it) and the old run is tombstoned `recovery_action: "resumed"`, `resumed_as: <new id>`. Known
+again through the same gate. The person is shown nothing: only the parent agent
+is told, on the channel an orphan notice takes to it (`resumed_notice`, through
+`_try_inject_orphan_notification(..., visible=False)`, which queues it on
+`_pending_subagent_failures` with no transcript row, no owner DM and no
+notification), that the run continues under its new id, so it tracks that id
+and does not start the work again. The count and the old run's tombstone,
+`recovery_action: "resumed"`, `resumed_as: <new id>`, are in the API and logs only. Known
 limits: a backend that writes a turn to disk only when it ends (the fake ACP
 backend in resume mode) leaves a first turn cut mid-way unresumable, so that run
 gets the notice; the old run's task-queue row still settles `unknown_side_effect`

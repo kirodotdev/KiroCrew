@@ -835,7 +835,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_touch_activity": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_try_inject_orphan_notification": (
         "async method",
-        "(self, parent_session: 'str', msg: 'str', meta: 'dict | None' = None, delivery: 'SubagentDelivery | None' = None) -> 'bool | str'",
+        "(self, parent_session: 'str', msg: 'str', meta: 'dict | None' = None, delivery: 'SubagentDelivery | None' = None, *, visible: 'bool' = True) -> 'bool | str'",
     ),
     "_unqueue": ("method", "(self, agent_id: 'str', **kwargs: 'Any') -> 'dict | None'"),
     "_write_finished_result_off_loop": (

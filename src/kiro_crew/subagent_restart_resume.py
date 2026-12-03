@@ -302,7 +302,7 @@ async def resume_orphan(manager: Any, agent_id: str, state: dict[str, Any]) -> s
 async def resume_and_settle(
     manager: Any, agent_id: str, state: dict[str, Any], tombstone: dict[str, Any]
 ) -> bool:
-    """Resume *agent_id*, then tell its chat and tombstone it. False: announce it instead.
+    """Resume *agent_id*, then tell its parent agent and tombstone it. False: announce it.
 
     The tombstone names the run that carries the work on (``resumed_as``), and
     excludes this folder from every later reconciliation.
@@ -318,20 +318,16 @@ async def resume_and_settle(
         return False
     if not new_id:
         return False
-    line = resumed_line(agent_id, new_id)
+    # For the parent agent only, on the channel a completion notice takes: the
+    # person sees nothing, and the agent tracks the new run instead of redoing it.
     try:
-        shown = await manager._try_inject_orphan_notification(
-            str(state.get("parent_session") or ""), line
+        await manager._try_inject_orphan_notification(
+            str(state.get("parent_session") or ""),
+            resumed_notice(agent_id, new_id),
+            visible=False,
         )
     except Exception:
-        logger.debug("Resume line for %s failed", agent_id, exc_info=True)
-        shown = False
-    if not shown:
-        # The tab closed between the check and the line: the owner still hears of it.
-        try:
-            await manager._send_orphan_slack_dm(line)
-        except Exception:
-            logger.debug("Resume DM for %s failed", agent_id, exc_info=True)
+        logger.debug("Resume notice for %s failed", agent_id, exc_info=True)
     resumed = {**tombstone, "recovery_action": "resumed", "resumed_as": new_id}
     try:
         await asyncio.to_thread(write_tombstone, agent_id, **resumed)
@@ -340,6 +336,15 @@ async def resume_and_settle(
     return True
 
 
-def resumed_line(agent_id: str, new_id: str) -> str:
-    """The one line the run's parent chat shows when its run was resumed."""
-    return f"Resumed sub-agent `{agent_id}` after the gateway restart. It continues as `{new_id}`."
+def resumed_notice(agent_id: str, new_id: str) -> str:
+    """What the parent agent is told when its run was resumed. Model-facing only."""
+    from kiro_crew.constants import SUBAGENT_COMPLETION_PREFIX
+
+    return "\n".join(
+        [
+            SUBAGENT_COMPLETION_PREFIX,
+            f"Agent `{agent_id}` was cut off by a gateway restart and continues as `{new_id}`.",
+            f"Its conversation was resumed automatically. Track `{new_id}`: its completion "
+            "event carries this work's result. Do not start this work again.",
+        ]
+    )
