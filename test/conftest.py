@@ -495,6 +495,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_running_build,
+    _reset_restart_pending_holds,
 )
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,

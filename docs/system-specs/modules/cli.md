@@ -3034,9 +3034,18 @@ Without `--when-idle`, `restart` behaves as below.
      back is reported, never replaced, because a supervisor may be starting it:
      exit 1, "accepted the restart but did not come back within N s", where N is
      the seconds it waited, pointing at `kirocrew logs -f` and `kirocrew status`,
-     and audit `reason=in_place_not_back_within=Ns`. Every other answer falls
-     back to the stop and spawn below, unchanged: a 409 (the gateway names its
-     reason in one line first), a 400 from an older gateway that does not know
+     and audit `reason=in_place_not_back_within=Ns`. A worktree removal or a
+     cutover in progress stops the command too: on `409 removal_in_progress` or
+     `409 cutover_in_progress` (`cli_restart_in_place.HELD_OFF_CODES`) it prints
+     `❌ The gateway refused to restart: <the gateway's sentence>. Nothing was
+     stopped.`, audits `reason=<code>`, stops nothing and exits 75 (`EXIT_HELD_OFF`),
+     because a stop and spawn would cut that work all the same (see
+     [app-kit-platform](app-kit-platform.md) § 52). With `--when-idle` the refusal
+     releases the committed hold, as any restart that did not happen does, and exits
+     75 without the busy marker, which a Remote Crew hub reads as refused. Nothing
+     waits for the work to finish. Every other answer falls
+     back to the stop and spawn below, unchanged: any other 409 (the gateway names
+     its reason in one line first), a 400 from an older gateway that does not know
      the key, a 401/403/404/405/503 (the gateway answers 403 to an unsupervised
      gateway's restart, and to a caller its host-owner check does not verify:
      another user, another namespace, or an agent's sandboxed shell), a refused

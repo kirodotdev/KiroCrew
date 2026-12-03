@@ -224,8 +224,9 @@ async def _restart_in_place(request: web.Request) -> web.Response:
     restart are read. A gateway in a terminal, a detached one or a service's keeps
     the CLI's stop and spawn, which starts the new gateway with the calling shell's
     environment and install.
-    A CLI this refuses falls back to its stop-and-spawn. Every decision is one SEL
-    record.
+    A CLI this refuses falls back to its stop-and-spawn, except for a worktree removal
+    or a cutover in progress (``removal_in_progress``, ``cutover_in_progress``): the CLI
+    reports those and stops nothing. Every decision is one SEL record.
     """
     if not _is_host_cli_caller(request):
         # The secret proves the call came from inside, not who made it: an
@@ -348,8 +349,9 @@ def _audit_restart_answer(answer: web.Response, *, basis: str) -> None:
 def _audit_restart(caller: str, outcome: str, resources: str) -> None:
     # Best-effort, as ``/api/shutdown`` audits: a non-critical record is a
     # non-blocking enqueue on the loop. Refusing the restart because a record could
-    # not be written would not stop it, since the CLI answers a refusal with the
-    # stop and spawn through ``/api/shutdown``; it would only cost the supervisor.
+    # not be written would not stop it, since the CLI answers a refusal (but a
+    # removal's or a cutover's) with the stop and spawn through ``/api/shutdown``; it
+    # would only cost the supervisor.
     try:
         from kiro_crew.sel import sel
 

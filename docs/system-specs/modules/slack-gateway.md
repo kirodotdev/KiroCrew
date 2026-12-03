@@ -874,8 +874,9 @@ take the hold in `cli.main` after argument parsing.
   refused caller is named by the middleware's `app` claim, else as `session` or
   `unknown`. The records are best-effort (not `critical=True`), as
   `POST /api/shutdown`'s are: refusing the restart over a record that could not be
-  written would not stop it, because the CLI answers any refusal with the stop and
-  spawn through `/api/shutdown`; it would only cost the supervisor. A committed
+  written would not stop it, because the CLI answers every refusal but a removal's or
+  a cutover's with the stop and spawn through `/api/shutdown`; it would only cost the
+  supervisor. A committed
   hold (`_restart_commit_hold`, from `--when-idle`) is taken over: the restart
   calls `_restart_gateway(admission_held=True)`, which does not ask
   `admit_restart` again (that would refuse `pause_held_elsewhere`), is not
@@ -886,7 +887,10 @@ take the hold in `cli.main` after argument parsing.
   and its timer as they were. Without a hold the restart is forced, like the
   dashboard Restart button's default. Refusals that need no side effect answer
   before the 200 as `409 {"ok": false, "error", "code"}`: the restart target
-  (`restart_launcher_invalid`, `restart_interpreter_missing`) and, without a
+  (`restart_launcher_invalid`, `restart_interpreter_missing`), a removal lease or a
+  cutover the restart must not cut (`removal_in_progress`, `cutover_in_progress`, read
+  after the last await with no await before the task's hold; the CLI reports these two
+  and stops nothing, see [cli](cli.md) → Restart Command) and, without a
   hold, the preflight (`shutting_down`, `pause_held_elsewhere`; with a hold,
   `shutting_down` only). Accepted:
   `200 {"ok": true, "status": "restarting"}`. A restart already running (its
@@ -1717,7 +1721,7 @@ task copies them, so two commands handled at once never read each other's.
 | `/<command> #channel` | `_handle_slash` | Tracking-channel prompt (Track/Ignore) to owner |
 | `/<command> sessions [all\|ended]` | `_handle_slash` | List the last `slack.sessions_limit` recent sessions as task cards; each card's Resume button (`mc_session_resume_<key>`) resumes it in the current thread |
 | `/<command> dashboard` | `_handle_slash` | Generate presigned dashboard link (DM'd to user) |
-| `/<command> restart` | `_handle_restart` | Restart the gateway (owner-only; requires an `INVOCATION_ID` / systemd supervisor, else refuses). SEL-audited (approved/denied). Best-effort `save_all_slots_to_history`, the cron service's stop (`stop_cron_before_restart`, see [learn-cron-dashboard](learn-cron-dashboard.md#gateway-restart)), `close_all` + `sel.flush` (the save and the flush bounded by `wait_for`, the cron stop by its own bound, `close_all` by `close_sessions_for_restart`'s 5 s owned-task wait), then `platform_compat.hard_exit(1)` (cancels any apply in flight, then `os._exit(1)`) so the supervisor respawns |
+| `/<command> restart` | `_handle_restart` | Restart the gateway (owner-only; requires an `INVOCATION_ID` / systemd supervisor, else refuses; refuses `reason=removal_in_progress` or `reason=cutover_in_progress` while a removal lease is live or a cutover holds the live target, and otherwise holds `restart_pending` through its teardown, given back only if the teardown raises; see [app-kit-platform](app-kit-platform.md) § 52). SEL-audited (approved/denied). Best-effort `save_all_slots_to_history`, the cron service's stop (`stop_cron_before_restart`, see [learn-cron-dashboard](learn-cron-dashboard.md#gateway-restart)), `close_all` + `sel.flush` (the save and the flush bounded by `wait_for`, the cron stop by its own bound, `close_all` by `close_sessions_for_restart`'s 5 s owned-task wait), then `platform_compat.hard_exit(1)` (cancels any apply in flight, then `os._exit(1)`) so the supervisor respawns |
 
 #### Owner-Only `!` Commands (`handler.py`)
 

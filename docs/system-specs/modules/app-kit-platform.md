@@ -13999,8 +13999,39 @@ Windows checkout), the built dashboard, and `live_target.validate`.
 
 **The restart is a step of the cutover.** It runs under the cutover's lock and latch,
 and only after the pointer and the service definition are staged; there is no public
-restart route here. `POST /api/restart` is unchanged: it refuses an app token in its
-handler (the owner gate) whatever the app declares, and a teammate keeps it.
+restart route here. `POST /api/restart` refuses an app token in its handler (the owner
+gate) whatever the app declares, and a teammate keeps it.
+
+**A restart never overlaps a cutover or a removal, either way round.** A restart
+re-execs the gateway and its successor reaps every app backend, so it must not land
+between a cutover's writes or mid `git worktree remove`. The shared state is
+`kiro_crew/restart_pending.py`: every in-gateway restart (`POST /api/restart` and the
+restart mode of `POST /api/restart/when-idle`, `updates_apply._restart_gateway`'s own
+claim, which the bind-address refresh reaches, Slack's `/kirocrew restart`, and the
+built-in's own restart in `cutover._restart_gateway`) reads `restart_pending.refusal()`
+after its last await: `removal_in_progress` while a removal lease is live or inside its
+grace barrier, `cutover_in_progress` while `_MAKE_LIVE_LOCK` is held or
+`_MAKE_LIVE_COMMITTED` is set. The lock and the latch stay the cutover's own;
+`refusal()` reads them, and the lease registry, off the modules already loaded, so a
+restart after an update apply imports nothing from the replaced tree. A restart it lets
+through is held (`restart_pending.hold`) with no await since that read, from the moment
+it is accepted until it execs or gives up (the route's restart task, the claim, Slack's
+teardown). While one is held the removal-lease grant (`cutover.acquire_removal_lease`)
+answers `granted: false`, and the cutover refuses `restart_pending` at entry and again
+right after it takes `_MAKE_LIVE_LOCK`, as it reads the committed latch. Everything runs
+on the gateway's event loop, so each check and its claim are one step; a hold belongs to
+the loop it was taken on, and a closed loop holds nothing. `POST /api/restart` answers
+the refusal as `409 {ok: false, code, error}` with a denied `update.restart` row; Slack
+answers it with a denied row. A process holding the lease route's app token can so delay
+a dashboard restart, as it could already delay a cutover. `kirocrew restart` meets the
+same refusal where it asks the gateway first: a supervised POSIX gateway's in-place
+restart answers `409 removal_in_progress` or `409 cutover_in_progress`, and the CLI
+prints the gateway's sentence, writes a denied `gateway_restart` row and exits 75 with
+the gateway still running. It never turns those two codes into its stop and spawn, and
+it does not wait for the work to finish. The stop and spawn itself is not held
+(`/api/shutdown` has no such check, as before; #46230): `kirocrew stop`, `kirocrew
+restart` of a gateway that does not restart in place (an unsupervised or a Windows
+gateway, a service restart) and the service manager stop the gateway from outside.
 
 **Unreachable from an agent.** A sandboxed agent holds no owner session (the dashboard
 token files are hidden from it), an internal-secret or agent-socket caller is no host

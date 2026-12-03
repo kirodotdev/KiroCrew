@@ -146,10 +146,16 @@ def acquire_removal_lease(path: str, *, check_cutover: bool = True) -> str | Non
     would refuse the very holder.
 
     Also refused while a start from *path* is running in this process
-    (``leases._POD_STARTS``): it would run from the checkout the removal deletes. The
-    removal refuses itself and is retried later, as for a cutover.
+    (``leases._POD_STARTS``): it would run from the checkout the removal deletes, and,
+    whoever asks, while a restart of the gateway is claimed or pending
+    (:mod:`kiro_crew.restart_pending`): its successor reaps the app backend mid-removal.
+    The removal refuses itself and is retried later, as for a cutover.
     """
     if check_cutover and (_MAKE_LIVE_LOCK.locked() or _MAKE_LIVE_COMMITTED):
+        return None
+    from kiro_crew import restart_pending
+
+    if restart_pending.held():
         return None
     if leases._POD_STARTS.get(leases._worktree_key(path)):
         return None
@@ -412,6 +418,12 @@ async def _restart_gateway() -> dict:
                 "ok": False,
                 "error": "a worktree removal is in progress — retry once it has completed",
             }
+        # Another restart already claimed the process: two would race separate
+        # successors for one listener.
+        from kiro_crew import restart_pending
+
+        if restart_pending.held():
+            return {"ok": False, "error": "the gateway is already restarting"}
 
         svc = service._gateway_backend()
         service_active = False if svc is None else await svc.active()
@@ -589,6 +601,14 @@ async def _make_live_inner(
                 "retry after it comes back"
             ),
         }
+    # A restart of the gateway is claimed or pending (``kiro_crew.restart_pending``): it
+    # could land between the writes below, or after they had to be unwound. Read again
+    # right after ``_MAKE_LIVE_LOCK`` is taken, as the committed latch is.
+    from kiro_crew import restart_pending
+
+    restarting = restart_pending.cutover_refusal()
+    if restarting is not None:
+        return restarting
     if target_check is None:
         target_check = target.verify_cutover_target
     real, refusal_code, refusal = await target_check(path)
@@ -792,6 +812,9 @@ async def _make_live_inner(
                         "retry after it comes back"
                     ),
                 }
+            restarting = restart_pending.cutover_refusal()
+            if restarting is not None:
+                return restarting
             if leases.removal_in_progress():
                 # Granted between the wrapper's check and this lock; none can be
                 # granted from here on, so the refusal is complete.
@@ -1030,6 +1053,9 @@ async def _make_live_inner(
                     "retry after it comes back"
                 ),
             }
+        restarting = restart_pending.cutover_refusal()
+        if restarting is not None:
+            return restarting
         if leases.removal_in_progress():
             # Granted between the wrapper's check and this lock; none can be granted
             # from here on, so the refusal is complete.

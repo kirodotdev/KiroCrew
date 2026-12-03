@@ -25,7 +25,7 @@ import pytest
 
 from kiro_crew import cli_restart_headless
 from kiro_crew import cli_restart_idle as idle_cli
-from kiro_crew import cli_server, platform_compat
+from kiro_crew import cli_restart_in_place, cli_server, platform_compat
 from kiro_crew.dashboard import headless as dashboard_headless
 from kiro_crew.instances import run_marker
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -553,6 +553,68 @@ class TestFallback:
         host.assert_stopped_and_spawned()
 
 
+_HELD_OFF_SENTENCE = {
+    "removal_in_progress": (
+        "Cannot restart: a worktree removal is in progress. Restart again once it has finished."
+    ),
+    "cutover_in_progress": (
+        "Cannot restart: a cutover is in progress. Restart again once it has finished."
+    ),
+}
+
+
+def _held_off(code: str) -> urllib.error.HTTPError:
+    return _http_error(409, {"ok": False, "code": code, "error": _HELD_OFF_SENTENCE[code]})
+
+
+class TestHeldOffByARemovalOrACutover:
+    """The gateway refuses its restart while a worktree removal or a cutover runs. A stop
+    and spawn would cut that work all the same and take the gateway from its supervisor,
+    so the command says why and stops nothing."""
+
+    @pytest.mark.parametrize("code", sorted(cli_restart_in_place.HELD_OFF_CODES))
+    def test_the_refusal_is_said_and_nothing_is_stopped_or_spawned(self, host, capsys, code):
+        host.answer = _held_off(code)
+
+        with pytest.raises(SystemExit) as exited:
+            cli_server._restart(_PORT)
+
+        assert exited.value.code == cli_restart_in_place.EXIT_HELD_OFF
+        # ``_stop`` is the stop and spawn's one sender of ``/api/shutdown``.
+        host.assert_not_stopped_or_spawned()
+        assert [req.full_url.rsplit("/api/", 1)[1] for req, *_ in host.sent] == [
+            "restart/when-idle"
+        ]
+        out = capsys.readouterr().out
+        assert (
+            f"❌ The gateway refused to restart: {_HELD_OFF_SENTENCE[code]} Nothing was stopped."
+        ) in out.splitlines()
+        assert host.audits() == [
+            {
+                "caller": "cli",
+                "operation": "gateway_restart",
+                "outcome": "denied",
+                "source": "cli",
+                "resources": f"port={_PORT} via=in_place reason={code}",
+            }
+        ]
+
+    def test_off_posix_the_refusal_is_never_asked_for(self, host, monkeypatch):
+        """Off POSIX the command never asks the gateway: ``False`` sends the caller to its
+        stop and spawn through ``/api/shutdown``, which a removal or a cutover does not
+        hold."""
+        monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+        host.answer = _held_off("removal_in_progress")
+
+        def asked(*_a, **_k):
+            raise AssertionError("_ask_restart is reached off POSIX")
+
+        monkeypatch.setattr(cli_restart_in_place, "_ask_restart", asked)
+
+        assert cli_restart_in_place.restart_in_place(_PORT, headless=False) is False
+        assert host.sent == []
+
+
 class TestWhenIdle:
     """``--when-idle`` commits, then the in-place restart takes over the gateway's hold."""
 
@@ -575,6 +637,17 @@ class TestWhenIdle:
             {"commit": True, "release": False},
         ]
         assert json.loads(host.sent[0][0].data) == {"restart": True}
+        host.assert_not_stopped_or_spawned()
+
+    def test_a_removal_after_the_idle_answer_releases_the_hold_and_stops_nothing(self, host, asks):
+        host.answer = _held_off("removal_in_progress")
+
+        with pytest.raises(SystemExit) as exited:
+            idle_cli._restart_when_idle(_PORT, max_wait_secs=0)
+
+        assert exited.value.code == cli_restart_in_place.EXIT_HELD_OFF
+        assert len(host.sent) == 1
+        assert asks[-1] == {"commit": False, "release": True}
         host.assert_not_stopped_or_spawned()
 
     def test_an_accepted_restart_that_does_not_come_back_releases_the_hold(self, host, asks):
