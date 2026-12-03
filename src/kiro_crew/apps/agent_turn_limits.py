@@ -105,6 +105,10 @@ _UNSET_VALUES: tuple[object, ...] = (None, False, "", [], {})
 #: Spec flags that add MCP servers from outside the spec (the user's ``mcp.json``, KAS
 #: powers), whose own ``autoApprove`` lists nothing here reads; only ``False`` adds none.
 _OUTSIDE_SERVER_FLAGS = ("includeMcpJson", "useLegacyMcpJson", "includePowers")
+#: The ``mcp.json`` opt-in under either spelling. Crew's own readers disagree on what an
+#: unset one means (``spec_fields.spec_is_toolless`` reads it as on), so only a stated
+#: ``False`` keeps the user's servers out.
+_MCP_JSON_FLAGS = ("includeMcpJson", "useLegacyMcpJson")
 
 
 def _builtin(text: str) -> str:
@@ -240,9 +244,12 @@ def preapproves(spec: Mapping[str, Any]) -> bool:
     ``allowedTools``, a server's ``autoApprove``, a ``permissions`` rule that is not a
     deny or an ask, a ``toolsSettings`` key that does not only narrow
     (:data:`_NARROWING_SETTINGS_KEYS`), and a flag that adds servers from outside the
-    spec (:data:`_OUTSIDE_SERVER_FLAGS`). A malformed value of any of them counts.
+    spec (:data:`_OUTSIDE_SERVER_FLAGS`), an unset ``mcp.json`` opt-in included
+    (:data:`_MCP_JSON_FLAGS`). A malformed value of any of them counts.
     """
     if any(key in spec and spec[key] is not False for key in _OUTSIDE_SERVER_FLAGS):
+        return True
+    if not any(key in spec for key in _MCP_JSON_FLAGS):
         return True
     allowed = spec.get("allowedTools")
     if allowed is not None and allowed != []:

@@ -3080,7 +3080,7 @@ agent made, and `stopped` is `""`, `"max_turns"` or `"max_credits"` when a cap s
 (the reply is what the agent had said by then). A task with an allowlist whose agent's
 spec approves calls itself (`allowedTools`, a server's `autoApprove`, an allow rule under
 `permissions`, a `toolsSettings` grant such as `allowedPaths` or `web_fetch.trusted`, any
-`toolsSettings` key other than the ones that only narrow, or `includeMcpJson: true`)
+`toolsSettings` key other than the ones that only narrow, or no `"includeMcpJson": false`)
 raises `AgentTurnRefused`, since those calls never reach the gate that applies the
 allowlist; leave them out of an agent you run this way. So does an allowlist that leaves
 out a tool your agent has that runs without asking (`fs_read`, `grep`, `glob`, `code` and

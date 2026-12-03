@@ -66,7 +66,11 @@ def denials(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.fixture
 def spec(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The app agent's registered spec, as the launch reader returns it; editable per test."""
-    data: dict[str, Any] = {"name": AGENT, "tools": ["fs_read", "fs_write", "execute_bash"]}
+    data: dict[str, Any] = {
+        "name": AGENT,
+        "tools": ["fs_read", "fs_write", "execute_bash"],
+        "includeMcpJson": False,
+    }
     monkeypatch.setattr(agent_launch, "_read_registered_spec", lambda _app, _agent, _dir: data)
     return data
 
@@ -140,7 +144,10 @@ def test_a_call_is_on_the_allowlist_only_by_the_identity_the_host_read() -> None
 
 
 def test_a_spec_that_approves_calls_itself_is_told_apart() -> None:
-    assert not limits.preapproves({"tools": ["fs_read"]})
+    assert not limits.preapproves({"tools": ["fs_read"], "includeMcpJson": False})
+    assert not limits.preapproves({"tools": ["fs_read"], "useLegacyMcpJson": False})
+    # Unset, the user's mcp.json may be merged in, its servers' autoApprove with it.
+    assert limits.preapproves({"tools": ["fs_read"]})
     assert not limits.preapproves(
         {
             "allowedTools": [],
@@ -179,7 +186,7 @@ def test_a_spec_that_approves_calls_itself_is_told_apart() -> None:
         {"useLegacyMcpJson": "yes"},
         {"includePowers": True},
     ):
-        assert limits.preapproves(approving), approving
+        assert limits.preapproves({"includeMcpJson": False, **approving}), approving
 
 
 @pytest.mark.parametrize(

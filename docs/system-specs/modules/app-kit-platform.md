@@ -9118,8 +9118,10 @@ calls, one per call id, from the turn's stream and its permission requests) and 
   `deny`, set to anything but an empty value: `allowedPaths`, `allowedCommands`,
   `autoAllowReadonly`, `allowReadOnly`, `allowedServices`, `trustedAgents`, `autoAllow`,
   `web_fetch.trusted` and a key a later kiro-cli adds alike), or an `includeMcpJson`,
-  `useLegacyMcpJson` or `includePowers` that is not `false` (servers from outside the spec,
-  whose `autoApprove` nothing here reads), a malformed value of any of them included
+  `useLegacyMcpJson` or `includePowers` that is not `false`, or no `mcp.json` opt-in at all
+  (Crew's own readers disagree on what an unset one means, so only a stated `false` keeps
+  the user's servers out: servers from outside the spec, whose `autoApprove` nothing here
+  reads), a malformed value of any of them included
   (`preapproves`). The reads and searches kiro-cli runs itself inside the session's folder
   raise no request either, so a task is refused, too, when its allowlist leaves out a
   built-in the agent declares that is not one kiro-cli asks about on every call
