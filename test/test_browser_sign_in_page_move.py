@@ -175,7 +175,11 @@ async def test_a_page_that_moved_to_plain_http_or_a_sign_in_host_is_never_signed
     guard.begin(TAB, OPENED)
     await guard.on_event(TAB, SID, _bounce_from(page))
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["outcome"] == "not_signed"
+    if sign_in_guard.host_of(page) in guard.hosts:
+        # A sign-in host's own bounce goes on: no signer signs a sign-in host.
+        assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
+    else:
+        assert guard.take(TAB)[-1]["outcome"] == "not_signed"
 
 
 @pytest.mark.asyncio
@@ -197,15 +201,15 @@ async def test_a_navigates_script_bounce_hands_the_page_built_url_on_marked_page
 
 
 @pytest.mark.asyncio
-async def test_the_sign_in_host_itself_is_never_reached() -> None:
+async def test_only_the_bounce_the_signer_takes_is_failed() -> None:
     relay, provider = Relay(), PageProvider()
     guard = _guard(relay, provider)
     guard.begin(TAB, OPENED)
     await guard.on_event(TAB, SID, _redirect())
     await guard.on_event(TAB, SID, _request(f"https://{IDP}/pixel.png", "Image"))
-    # Every request to the sign-in host was failed, none continued.
-    assert relay.methods("Fetch.continueRequest") == []
-    assert len(relay.methods("Fetch.failRequest")) == 2
+    # The main-frame bounce the background signer takes is failed; the rest goes on.
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
+    assert len(relay.methods("Fetch.failRequest")) == 1
 
 
 @pytest.mark.asyncio

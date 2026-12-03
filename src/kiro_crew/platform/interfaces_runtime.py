@@ -557,12 +557,13 @@ class BrowserCredentialProvider(Protocol):
     still satisfies it; the gateway reads them with ``getattr``, and both must be
     callable. v1 addition (no ``CONTRACT_VERSION`` bump). WIRED:
     ``browser_harness.sign_in_guard``, on Kiro's Chromium with the same opt-in as
-    the cookies. ``sign_in_hosts()`` names the EXACT hosts of the sign-in service
-    the browser must never reach; answer it from memory. While it names one, the
-    gateway fails every request to those hosts and every redirect to them, so the
-    service never sets a cookie in the browser; the bulk :meth:`cookies` never sets
-    one there either. When a tab's main frame is sent there for a site, the gateway
-    calls ``sign_in_for_origin`` in a worker thread bounded at 15 s
+    the cookies. ``sign_in_hosts()`` names the EXACT hosts of the sign-in service;
+    answer it from memory. Requests to those hosts go on (the bulk :meth:`cookies`
+    may seed the browser's own session there, both domain lists permitting). When a
+    tab's main frame is sent there for a site, the gateway fails that one bounce
+    (unless the bounce leaves a sign-in host's own page, is the agent's own navigate
+    there, or falls in that site's fallback window after a refusal, when it goes on
+    unsigned) and calls ``sign_in_for_origin`` in a worker thread bounded at 15 s
     (``budgets.SIGN_IN_PROVIDER_S``): *origin* is ``https://host[:port]`` of that
     site. It is NOT checked against :meth:`domains` or ``browser.credentials.domains``
     and need not be a host the agent asked for: a page may have moved the tab there,
@@ -583,13 +584,14 @@ class BrowserCredentialProvider(Protocol):
     ``ok`` answer may add ``"landing": url``: the ``https`` URL a sign-in whose
     result is a one-time value in the URL (not a cookie) ends on, for the browser to
     open, with ``cookies`` then possibly empty. The gateway opens it only on
-    *origin*'s host or a host the tab's op asked for, and only when the caller's URL
+    *origin*'s host, a host the tab's op asked for or the page the tab showed before
+    it moved, and only when the caller's URL
     gate passes, and never writes it to the audit log. A raise or a timeout is a fixed
     code; never put a secret in an exception or the message.
 
     OPTIONAL ``page_request_origin(sign_in_url) -> Optional[str]``, read with
     ``getattr`` like the two above; absent, nothing changes. A page's own ``fetch``
-    or XHR to a sign-in host is always failed. With this method, the gateway hands
+    or XHR to a sign-in host goes on and signs nothing. With this method, the gateway hands
     it that request's URL and expects the bare ``https://host`` origin the URL would
     sign in (the API host a console calls), or ``None``. Parse it from memory; never
     fetch it. The gateway then signs that origin only when it passes every check

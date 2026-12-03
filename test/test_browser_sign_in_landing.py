@@ -3,7 +3,8 @@ result is a one-time value in the URL rather than a cookie.
 
 The tab opens the landing instead of its page only when its host is the origin's or
 one the tab's op asked for, it is not a sign-in host, and the caller's URL gate
-passes; otherwise the sign is ``nav_failed``. Only the tab that started a shared
+passes; otherwise a sign that also wrote cookies re-opens the page, and one that
+wrote none is ``nav_failed``. Only the tab that started a shared
 sign opens it, and the audit row never carries it. Faked as in
 ``test_browser_sign_in_guard``: no browser, no network, no sleeps.
 """
@@ -24,6 +25,7 @@ from test_browser_sign_in_guard import (
     Provider,
     Relay,
     SlowProvider,
+    _cookie,
     _guard,
     _redirect,
     _until,
@@ -128,6 +130,30 @@ async def test_a_landing_on_a_host_the_op_asked_for_is_opened(
 
 
 @pytest.mark.asyncio
+async def test_a_landing_on_the_page_the_tab_showed_is_opened_between_ops() -> None:
+    # No navigate runs: the page (start.example.com) moved itself to an API host
+    # while the agent typed into it, and that sign ends back on the page it left.
+    page = "https://api.other.org/prod"
+    landing = f"https://start.example.com/sn/start?code={TOKEN}"
+    relay, provider = Relay(tab_url=page), PageProvider(_landing(landing))
+    guard = _guard(relay, provider)
+    shown = {
+        "method": "Fetch.requestPaused",
+        "params": {
+            "requestId": "R0",
+            "frameId": TAB,
+            "resourceType": "Document",
+            "request": {"url": OPENED},
+            "responseStatusCode": 200,
+            "responseHeaders": [],
+        },
+    }
+    await guard.on_event(TAB, SID, shown)
+    await guard.on_event(TAB, SID, _bounce_from(page))
+    assert [p["url"] for p in relay.methods("Page.navigate")] == [landing]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "landing",
     [
@@ -172,6 +198,21 @@ async def test_a_renewal_with_a_landing_reopens_the_tab_there_and_only_there() -
 
 
 @pytest.mark.asyncio
+async def test_a_landing_off_the_tabs_hosts_from_a_sign_that_set_cookies_reopens_the_page() -> None:
+    # The site set its session and then sent the browser on to a host the tab may not
+    # open: the cookies sign it in, so the page is re-opened as for any sign.
+    other = f"https://other.example.org/?code={TOKEN}"
+    answer = {"ok": True, "cookies": [_cookie()], "landing": other}
+    relay, provider = Relay(), PageProvider(answer)
+    guard = _guard(relay, provider)
+    await guard.on_event(TAB, SID, _redirect())  # between ops: the page renewed itself
+    assert [p["url"] for p in relay.methods("Page.navigate")] == [PAGE]
+    (outcome,) = guard.take(TAB)
+    assert outcome["outcome"] == "signed_in" and outcome.get("reason") != "nav_failed"
+    assert "landing" not in outcome
+
+
+@pytest.mark.asyncio
 async def test_only_the_tab_that_started_a_shared_sign_opens_its_landing() -> None:
     import threading
 
@@ -191,6 +232,27 @@ async def test_only_the_tab_that_started_a_shared_sign_opens_its_landing() -> No
 
 
 @pytest.mark.asyncio
+async def test_a_navigate_that_joined_another_tabs_sign_never_gets_its_landing() -> None:
+    import threading
+
+    release = threading.Event()
+    relay, provider = Relay(), SlowProvider(release, answer=_landing(OWN))
+    guard = _guard(relay, provider)
+    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
+    first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))  # a renewal
+    await _until(lambda: bool(relay.methods("Storage.getCookies")))
+    guard.begin("T2", PAGE)  # the agent's navigate on another tab joins that sign
+    second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
+    await _until(lambda: len(relay.methods("Target.getTargetInfo")) >= 2)
+    release.set()
+    await asyncio.wait_for(asyncio.gather(first, second), _HANG)
+    (joined,) = guard.take("T2")
+    # Its navigate re-opens its own page, never the starter's one-time URL.
+    assert joined["during_navigate"] is True and "landing" not in joined
+    assert sign_in._landing([joined]) == ""
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("landing", ["http://app.example.com/?code=x", 7, "app.example.com/"])
 async def test_a_landing_that_is_not_an_https_url_is_a_bad_shape(landing: Any) -> None:
     relay, provider = Relay(), Provider({"ok": True, "cookies": [], "landing": landing})
@@ -198,6 +260,82 @@ async def test_a_landing_that_is_not_an_https_url_is_a_bad_shape(landing: Any) -
     guard.begin(TAB, PAGE)
     await guard.on_event(TAB, SID, _redirect())
     assert guard.take(TAB)[-1]["reason"] == "provider_bad_shape"
+
+
+@pytest.mark.asyncio
+async def test_a_form_post_whose_sign_names_a_landing_opens_the_landing() -> None:
+    # The page's form post bounced to sign in between ops; the sign's result is in
+    # its landing, which is opened by itself, and the post is never sent again.
+    relay, provider = Relay(), PageProvider(_landing(OWN))
+    guard = _guard(relay, provider)
+    posted = _redirect()
+    posted["params"]["request"] = {"url": PAGE, "method": "POST"}
+    await guard.on_event(TAB, SID, posted)
+    assert [p["url"] for p in relay.methods("Page.navigate")] == [OWN]
+    (outcome,) = guard.take(TAB)
+    assert outcome["outcome"] == "signed_in" and outcome.get("reason") != "resubmit"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cookies", [[], [_cookie()]])
+async def test_a_landing_the_gate_refuses_by_the_time_it_opens_is_never_opened(
+    cookies: list[dict[str, Any]],
+) -> None:
+    # The caller's gate passes the landing when the sign is judged, then narrows while
+    # the guard awaits its last checks: the landing is judged again before it opens.
+    judged: list[str] = []
+
+    def gate(url: str) -> bool:
+        if url == OWN:
+            judged.append(url)
+            return len(judged) == 1
+        return True
+
+    relay, provider = Relay(), PageProvider({"ok": True, "cookies": cookies, "landing": OWN})
+    guard = _guard(relay, provider)
+    guard.note_caller(TAB, "chat-1", gate)
+    await guard.on_event(TAB, SID, _redirect())  # between ops: the page renewed itself
+    opened = [p["url"] for p in relay.methods("Page.navigate")]
+    (outcome,) = guard.take(TAB)
+    assert OWN not in opened and len(judged) >= 2
+    if cookies:  # the cookies sign it in, so the page itself is opened instead
+        assert opened == [PAGE] and "landing" not in outcome
+    else:
+        assert opened == [] and outcome["reason"] == "nav_failed"
+
+
+@pytest.mark.asyncio
+async def test_a_form_posts_landing_withdrawn_late_never_reopens_the_post_as_a_get() -> None:
+    judged: list[str] = []
+
+    def gate(url: str) -> bool:
+        if url == OWN:
+            judged.append(url)
+            return len(judged) == 1
+        return True
+
+    answer = {"ok": True, "cookies": [_cookie()], "landing": OWN}
+    relay, provider = Relay(), PageProvider(answer)
+    guard = _guard(relay, provider)
+    guard.note_caller(TAB, "chat-1", gate)
+    posted = _redirect()
+    posted["params"]["request"] = {"url": PAGE, "method": "POST"}
+    await guard.on_event(TAB, SID, posted)
+    (outcome,) = guard.take(TAB)
+    assert relay.methods("Page.navigate") == [] and outcome["reason"] == "resubmit"
+
+
+@pytest.mark.asyncio
+async def test_a_landing_longer_than_the_navigate_cap_is_refused_whole() -> None:
+    assert sign_in_guard.LANDING_MAX_CHARS == harness_ops._URL_MAX
+    base = "https://app.example.com/?code="
+    long = base + "x" * (sign_in_guard.LANDING_MAX_CHARS - len(base) + 1)
+    relay, provider = Relay(), Provider({"ok": True, "cookies": [], "landing": long})
+    guard = _guard(relay, provider)
+    guard.begin(TAB, PAGE)
+    await guard.on_event(TAB, SID, _redirect())
+    assert guard.take(TAB)[-1]["reason"] == "provider_bad_shape"
+    assert relay.methods("Page.navigate") == []
 
 
 @pytest.mark.asyncio

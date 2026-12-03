@@ -1935,7 +1935,8 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   not serve. It answers `{"ok": True, "cookies": [...]}` (the site's
   own cookies for that one origin, plus an optional `landing` URL the tab opens
   when the sign-in's result is a one-time value in the URL; opened only on the
-  origin's host or a host the op asked for, through the caller's URL gate, never
+  origin's host, a host the op asked for or the page the tab showed, through the
+  caller's URL gate, never
   written to the audit log) or `{"ok": False, "reason": <code>, "message":
   ...}` with a reason from a fixed generic set (`not_signed_in`,
   `device_check_failed`, `signer_missing`, `signer_timeout`, `refused`, `other`).
