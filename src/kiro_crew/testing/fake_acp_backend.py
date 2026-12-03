@@ -274,7 +274,7 @@ _SESSION_IDS = itertools.count(1)
 #: ``pod_up`` throwaway instance takes only ``KIROCREW_KIRO_BIN`` as an override.
 RESUME_ENV = "KIROCREW_FAKE_ACP_RESUME"
 #: The turn being answered, ``{"sid", "prompt", "reply"}``; ``None`` between turns.
-_TURN: dict[str, Any] | None = None
+_TURN: dict[str, Any] | None = None  # process-cache-ok: every session/prompt resets it first
 _SESSION_ID = "fake-1"
 _SESSIONS: dict[str, tuple[list[dict[str, Any]], str]] = {}
 #: ``_meta.kiro.customAgents`` as each session/new declared them, by session id:
