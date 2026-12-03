@@ -5721,7 +5721,9 @@ applies it.
   background starts hold every other permit) and the prefetch stands down at
   its door. A smaller residual of the same shape: a joined claim waits at the
   prefetch's BACKGROUND place in the gateway-wide spawn admission, which is
-  held only across spawn and `initialize`.
+  held only across spawn and `initialize`. That wait is bounded by
+  `agent.session_start_timeout_secs`: once it passes, the claim cancels the
+  prefetch and cold-starts at FOREGROUND (session.md, `get_or_create`).
 - **Clocks and telemetry.** A subagent's startup clock PAUSES while it is queued:
   the dedicated path at all three queues, the shared path at this gate and, when
   it needs a companion runtime, at that runtime's per-parent lock
