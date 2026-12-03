@@ -100,6 +100,45 @@ def _real_forms(path: str) -> set[str] | None:
     return {os.path.normpath(form) for form in resolved} or None
 
 
+#: The searches whose own patterns can widen the tree they walk.
+_SEARCH_TOOLS = frozenset({"glob", "grep"})
+#: Argument keys of a search that name neither a path nor what it walks: grep's content
+#: ``pattern`` (a regex matched inside files) and kiro-cli's stated purpose.
+_SEARCH_TEXT_KEYS = {"grep": frozenset({"pattern"}), "glob": frozenset()}
+
+
+def _search_reach_refusal(names: tuple[str, ...], raw: object) -> str:
+    """Why a ``glob`` or ``grep`` call may walk past the path it names, or ``""``.
+
+    kiro-cli joins a glob's ``pattern`` onto the root it names, so an absolute, ``~`` or
+    ``..`` pattern starts a new root or climbs out of it
+    (``tool_identity._glob_pattern_leaves_root``, the read-only tier's rule). Every
+    other argument of a search, grep's file filter among them, is read the same way, and
+    one this cannot read refuses; only grep's content pattern and the stated purpose are
+    passed over.
+    """
+    from kiro_crew.hook_runtime.tool_identity import _glob_pattern_leaves_root
+    from kiro_crew.platform.tool_paths import TARGET_PATH_KEYS
+
+    searches = set(names) & _SEARCH_TOOLS
+    if not searches or not isinstance(raw, Mapping):
+        return ""
+    if "glob" in searches and not isinstance(raw.get("pattern"), str):
+        return "the glob names no pattern this can read"
+    skip = {"__tool_use_purpose", *TARGET_PATH_KEYS}
+    if "glob" not in searches:
+        skip |= _SEARCH_TEXT_KEYS["grep"]
+    for key, value in raw.items():
+        if key in skip:
+            continue
+        for item in value if isinstance(value, list) else (value,):
+            if isinstance(item, (dict, list)):
+                return "a search argument cannot be read"
+            if isinstance(item, str) and _glob_pattern_leaves_root(item):
+                return "a search pattern in the call reaches outside the path it names"
+    return ""
+
+
 def _within(path: str, root: str) -> bool:
     """Whether the normalized *path* is *root* or below it, compared case and all."""
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
@@ -120,6 +159,9 @@ def work_dir_refusal_for_call(event: Any, root: str) -> str:
     relative path against) and resolved through every link, ``..`` included, bounded;
     every resolved spelling must be *root* or below it, compared case and all
     (:func:`_real_forms`), so a case-variant name is refused, never taken for *root*.
+    *root* is the work dir as the pool checked it, and it is the boundary as given: one
+    that resolves anywhere but to itself (a link put in its place) refuses every call. A
+    search's own patterns must stay under the path it names (:func:`_search_reach_refusal`).
     """
     from kiro_crew.mate_held_scope import _anchored, _names_unscanned_targets
     from kiro_crew.platform.tool_paths import edit_target_candidates
@@ -140,6 +182,9 @@ def work_dir_refusal_for_call(event: Any, root: str) -> str:
     raw = getattr(event, "raw_tool_params", None)
     if _names_unscanned_targets(raw):
         return "the call names files under keys the gate cannot read"
+    reach = _search_reach_refusal(names, raw)
+    if reach:
+        return reach
     found = edit_target_candidates(
         raw if isinstance(raw, Mapping) else None, diff_path, tool_kind=kind
     )
@@ -147,9 +192,10 @@ def work_dir_refusal_for_call(event: Any, root: str) -> str:
         return "not every path in the call could be read"
     if not found:
         return "the call names no path, so the files it reaches cannot be told" if file_call else ""
-    roots = _real_forms(root)
-    if roots is None:
-        return "the app's work dir could not be resolved"
+    base = os.path.normpath(root) if root else ""
+    if not base or _real_forms(root) != {base}:
+        return "the app's work dir no longer resolves to the directory the task was given"
+    roots = {base}
     for target in found:
         anchored = _anchored(target, root)
         forms = _real_forms(anchored) if anchored else None

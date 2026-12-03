@@ -78,7 +78,11 @@ def denials(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.fixture
 def spec(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The app agent's registered spec, as the launch reader returns it; editable per test."""
-    data: dict[str, Any] = {"name": AGENT, "tools": ["fs_read", "fs_write", "execute_bash"]}
+    data: dict[str, Any] = {
+        "name": AGENT,
+        "tools": ["fs_read", "fs_write", "execute_bash"],
+        "includeMcpJson": False,
+    }
     monkeypatch.setattr(agent_launch, "_read_registered_spec", lambda _app, _agent, _dir: data)
     return data
 
@@ -113,6 +117,16 @@ def test_a_call_whose_every_path_is_inside_the_work_dir_is_inside(work: Path) ->
     assert una.work_dir_refusal_for_call(write, root) == ""
     think = perm("t", tool_name="thinking", tool_kind="think", raw_tool_params={"thought": "x"})
     assert una.work_dir_refusal_for_call(think, root) == ""
+    for params in (
+        {"path": root, "pattern": "**/*.py"},
+        {"path": root, "pattern": "src/*.py", "limit": 5},
+    ):
+        found = perm("g", tool_name="glob", tool_kind="search", raw_tool_params=params)
+        assert una.work_dir_refusal_for_call(found, root) == "", params
+    # grep's own pattern is matched inside files, so dots in it name no folder.
+    grep = {"path": root, "pattern": "a/../b", "include": "*.py", "case_sensitive": True}
+    found = perm("r", tool_name="grep", tool_kind="search", raw_tool_params=grep)
+    assert una.work_dir_refusal_for_call(found, root) == ""
 
 
 def test_a_call_that_reaches_outside_or_cannot_be_told_is_not_inside(
@@ -147,6 +161,40 @@ def test_a_call_that_reaches_outside_or_cannot_be_told_is_not_inside(
         # A fetch or a search reaches out of the host; no path tells what it sends.
         perm("fetch", tool_name="web_fetch", tool_kind="fetch", raw_tool_params={"url": "x"}),
         perm("search", tool_name="web_search", tool_kind="fetch", raw_tool_params={"q": "x"}),
+        # A search's own pattern can start a new root or climb out of the one named.
+        perm(
+            "glob-up",
+            tool_name="glob",
+            tool_kind="search",
+            raw_tool_params={"path": str(work), "pattern": "../../**/*"},
+        ),
+        perm(
+            "glob-abs",
+            tool_name="glob",
+            tool_kind="search",
+            raw_tool_params={"path": str(work), "pattern": str(outside / "**")},
+        ),
+        perm(
+            "glob-home",
+            tool_name="glob",
+            tool_kind="search",
+            raw_tool_params={"path": str(work), "pattern": "~/**"},
+        ),
+        perm(
+            "glob-none", tool_name="glob", tool_kind="search", raw_tool_params={"path": str(work)}
+        ),
+        perm(
+            "grep-up",
+            tool_name="grep",
+            tool_kind="search",
+            raw_tool_params={"path": str(work), "pattern": "x", "include": "../*"},
+        ),
+        perm(
+            "grep-odd",
+            tool_name="grep",
+            tool_kind="search",
+            raw_tool_params={"path": str(work), "pattern": "x", "include": [{"a": "b"}]},
+        ),
         # The language server picks the files a code call touches.
         perm(
             "code",
@@ -172,6 +220,43 @@ def test_a_call_that_reaches_outside_or_cannot_be_told_is_not_inside(
         read("anon", work / "src" / "a.py", trusted=False),
     ):
         assert una.work_dir_refusal_for_call(event, root), event.request_id
+
+
+def test_a_work_dir_that_no_longer_resolves_to_itself_bounds_nothing(
+    work: Path, tmp_path: Path
+) -> None:
+    """The boundary is the work dir the pool checked; a link put in its place is not it."""
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "src").mkdir(parents=True)
+    swapped = tmp_path / "data" / "swapped"
+    make_dir_link(swapped, elsewhere)
+    event = read("r", swapped / "src" / "a.py")
+    assert una.work_dir_refusal_for_call(event, str(swapped))
+    assert una.work_dir_refusal_for_call(read("r", work / "src" / "a.py"), str(work)) == ""
+
+
+def test_a_work_dir_swapped_for_a_link_while_the_task_waits_is_refused(
+    monkeypatch, work: Path, tmp_path: Path, spec, declared, denials
+) -> None:
+    from kiro_crew.apps import agent_turn_pool
+
+    streaming(monkeypatch, [])
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    acquire = agent_turn_pool._AppBound.acquire
+
+    async def _swap_while_waiting(bound: Any) -> None:
+        await acquire(bound)
+        work.rename(work.with_name("work-was"))
+        make_dir_link(work, outside)
+
+    monkeypatch.setattr(agent_turn_pool._AppBound, "acquire", _swap_while_waiting)
+    manager = Manager()
+    pool = sdk(manager, work.parent, Gate()).pool()
+    with pytest.raises(AgentTurnRefused):
+        run(pool.run("x", agent=AGENT, unattended=True, work_dir=work))
+    assert manager.opened == [] and len(denials) == 1
+    assert waa._held == {}
 
 
 def test_only_a_flag_asks_for_an_unattended_run() -> None:

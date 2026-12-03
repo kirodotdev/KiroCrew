@@ -9062,7 +9062,9 @@ the caller's explicit pick, never a value this module chooses; `effort` empty or
 loop: the app's `data_dir` itself, or a directory under it (relative is taken under it),
 with the data directory and every component below it tested root-first by
 `platform_compat.is_link_or_junction`, then resolved strictly and required inside the
-resolved data directory; any OS error refuses. `AgentTurnSDK` takes the context's
+resolved data directory; any OS error refuses. The check runs again once the task has its
+place in the bound, and a work dir that now resolves elsewhere (swapped for a link during
+the wait) refuses the task before its session opens. `AgentTurnSDK` takes the context's
 `data_dir` for this (`for_http_app(..., data_dir=)`), and without one a work dir is
 refused. The bound is one `_AppBound` per app name in a module map, shared by every pool
 and every rebuilt context of the app: its width is `DEFAULT_MAX_CONCURRENT` (5) until the
@@ -9219,7 +9221,12 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   (`paths_resolver._resolved_forms_bounded`); every resolved spelling must be the work
   dir or below it, compared case and all (a volume may tell names apart by case alone, so
   a case-variant of the work dir is not taken for it), and on Windows a path with no
-  drive, or a UNC path, cannot be told.
+  drive, or a UNC path, cannot be told. The boundary is the work dir as the pool checked
+  it: one that no longer resolves to itself refuses every call. A `glob`'s `pattern`, and
+  every argument of a `glob` or `grep` but grep's content `pattern` (its file filter among
+  them), must not start a root of its own or climb out of the one named (absolute, `~`
+  or a `..` segment, `tool_identity._glob_pattern_leaves_root`), and one that cannot be
+  read refuses.
   A refusal is `unattended_grant` or `unattended_work_dir`. Then a critical
   `approval_pending` row (`source=app_agent_turn`, `metadata.app`, `metadata.unattended`)
   is written before anything else runs, and an unwritable one refuses

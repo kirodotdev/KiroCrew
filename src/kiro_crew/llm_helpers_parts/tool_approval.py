@@ -428,10 +428,8 @@ async def _resolve_permission(
             await provider.reject_tool(event.request_id)
             return False
 
-    _withdrawn = object()
-
-    async def _approve_unless_withdrawn() -> Any:
-        """``approve_tool``'s answer, or ``_withdrawn`` once the turn withdrew the approval.
+    async def _approve(**approved: Any) -> bool:
+        """Send the approval and audit it; True once sent. Refused if the turn withdraws it.
 
         A withdrawn approval writes nothing (the transport puts the request back), so it
         is refused here: audited first, steered and rejected.
@@ -444,7 +442,12 @@ async def _resolve_permission(
             ):
                 guard["withdraw_if"] = lambda: turn_withdrawal() is not None
             try:
-                return await provider.approve_tool(event.request_id, **guard)
+                approval_sent = await provider.approve_tool(event.request_id, **guard)
+                if approval_sent is not False:
+                    _log("auto_approved", **approved)
+                else:
+                    _log_send_refused()
+                return approval_sent is not False
             except permission_floor.ApprovalWithdrawn:
                 ended = (turn_withdrawal() if turn_withdrawal is not None else None) or (
                     "this turn's authorization ended before the call was approved",
@@ -454,7 +457,7 @@ async def _resolve_permission(
         _log("denied", error=reason, metadata={"mechanism": mechanism})
         await _steer_host_deny(provider, event, reason, cause=DENY_CAUSE_SURFACE_POLICY)
         await provider.reject_tool(event.request_id)
-        return _withdrawn
+        return False
 
     if spec_floor is not None:
         spec_refusal = await spec_floor(event)
@@ -1070,14 +1073,7 @@ async def _resolve_permission(
             # silent auto-approve of a shadowed name on an unwatched turn.
             _ng_refusal = await name_grant.refusal_for_event(event)
             if _ng_refusal is None:
-                approval_sent = await _approve_unless_withdrawn()
-                if approval_sent is _withdrawn:
-                    return False
-                if approval_sent is not False:
-                    _log("auto_approved", metadata={"reason": "hook_auto_approve"})
-                else:
-                    _log_send_refused()
-                return approval_sent is not False
+                return await _approve(metadata={"reason": "hook_auto_approve"})
             if name_grant.should_log_decline(session_key, _ng_refusal):
                 logger.warning(
                     "declining a hook auto-approve: %s; the request falls through "
@@ -1205,11 +1201,4 @@ async def _resolve_permission(
             return False
 
     # Default: auto-approve
-    approval_sent = await _approve_unless_withdrawn()
-    if approval_sent is _withdrawn:
-        return False
-    if approval_sent is not False:
-        _log("auto_approved")
-    else:
-        _log_send_refused()
-    return approval_sent is not False
+    return await _approve()

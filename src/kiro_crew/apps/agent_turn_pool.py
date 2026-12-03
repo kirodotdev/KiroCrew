@@ -387,6 +387,12 @@ class AgentTurnPool:
         key = sdk.check_key(f"{app}-{label}-{uuid.uuid4().hex}")
         await self._bound.acquire()
         try:
+            if work_dir is not None:
+                # Checked again once a place is taken: a work dir swapped for a link
+                # during the wait would move the session, and the boundary, elsewhere.
+                again, reason = await asyncio.to_thread(work_dir_refusal, sdk._data_dir, work_dir)
+                if reason or again != open_kwargs["cwd"]:
+                    raise _refuse(app, agent, reason or "the work dir moved while the task waited")
             if controls.unattended:
                 # Held only once a place is taken, so its TTL is not spent waiting for one.
                 ttl = MAX_GRANT_TTL_SECS if timeout_secs is None else timeout_secs + 60.0
@@ -407,8 +413,12 @@ class AgentTurnPool:
                 controls=controls,
             )
         finally:
-            await controls.close()
-            self._bound.release()
+            try:
+                # The unattended grant ends on every path, a refusal before the session
+                # opens included; close is idempotent.
+                await controls.close()
+            finally:
+                self._bound.release()
 
     async def _run_task(
         self,
