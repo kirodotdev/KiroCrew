@@ -114,7 +114,6 @@
  1 dashboard/warm_task_brief_inputs.py
  1 decisions/log.py
  1 deny_guidance.py
- 1 dep_sync.py
  2 deploy/render.py
  1 discord/client.py
  1 discord/client_recheck.py
@@ -123,7 +122,6 @@
  1 discord/install_url.py
  1 discord/intent_probe.py
  1 doc_blocks.py
- 1 doc_parser.py
  1 eval/bench/adapters/locomo.py
  4 eval/bench/own_memory.py
  5 eval/bench/provider_run.py
