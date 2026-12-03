@@ -2422,10 +2422,17 @@ their look never jumps when the zoom stops, and repaints once more when it
 settles. A settle keeps every name already shown first, a topic's while its
 disc stays on screen at least 24 px wide (`KEEP_TOPIC_PX`) even when another
 name now shares its grid cell, and adds others only where there is room. Placed names stay visible during
-the move until their replacements are ready, and each one rides the live camera
-every frame (`followOffset`, the offset from the camera it was placed under,
-taken at the name's own point, so a title keeps its screen gap from its mark), so
-it stays on its marks while a finger pans or pinches. A name the move carries
+the move until their replacements are ready, and each one rides the camera the
+marks were drawn with (`followOffset`, the offset from the camera it was placed
+under, taken at the name's own point, so a title keeps its screen gap from its
+mark), so it stays on its marks while a finger pans or pinches. The tab keeps one
+value for that camera, the last one it handed the canvas (`drawnViewRef`), and
+every draw and the names moved after it read that value, never the newer view a
+hand has asked for. A pan or zoom by hand hands its camera to the canvas at
+once, at the input: the browser runs input before the frame's callbacks, so the
+marks and the names drawn in that frame show that move. Handing over the same
+camera again is skipped, so it asks for no draw. The settle, the tile reads and
+the level decision still read the newest view. A name the move carries
 past the canvas edge, or one the last placement dropped while its fade-out
 runs, is hidden (`filter: opacity(0)`), so no name shows cut. Each name binds
 its element after every render, so a kept name rides from its own placement.
@@ -2615,8 +2622,12 @@ Per-frame JavaScript changes only uniforms and requests one draw, never iterates
 points. An idle graph has no motion of its own and asks for no animation frame;
 activation requests every animation frame until its last light has faded. After
 each frame cosmos.gl draws, and after an empty graph clears its canvas, the
-`kcAfterDraw` hook moves the names with the marks in that same frame. The same
-script adds `setLinkColorsNow(rgba)` to cosmos.gl's Graph: it uploads colours for
+`kcAfterDraw` hook moves the names with the marks in that same frame. A touch
+pointer does not count as a pointer over the canvas (`_isPointerOnCanvas`
+stays false for `pointerType` touch): a finger has no hover, and the hover pick
+cosmos.gl would otherwise ask for every few frames of a one-finger pan reads the
+GPU back and holds the following frames until it returns. A tap still picks its
+mark at its click. The same script adds `setLinkColorsNow(rgba)` to cosmos.gl's Graph: it uploads colours for
 the links already drawn and asks for one draw, with no `render()`, so a motion
 that is running keeps running. The next draw uses exactly those as the links'
 own colours (hover, focus and greying still apply on top): a tween of link

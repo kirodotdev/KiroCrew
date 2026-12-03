@@ -145,6 +145,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cosmosRef = useRef<CosmosGraph | null>(null)
   const originRef = useRef<{ ox: number; oy: number } | null>(null)
   const viewRef = useRef<View>({ cx: 0, cy: 0, k: 1 })
+  /** The camera last handed to the canvas, and the canvas it went to: what cosmos.gl
+   *  draws with, so the names placed after a draw read the same value as its marks. */
+  const drawnViewRef = useRef<{ g: CosmosGraph; view: View; width: number; height: number } | null>(null)
   const sizeRef = useRef<Size>({ width: 800, height: MIN_CANVAS })
   const shownRef = useRef<Shown>({ mode: 'clusters', items: [] })
   /** The marks' places before the store was read again, kept until the view's new tiles are in. */
@@ -220,8 +223,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const from = labelViews.current.get(l)
     if (!from) return
     // The name rides its point: a title beside its mark keeps its screen gap from it.
+    // It follows the camera the marks were drawn with, not the newest one the hand
+    // asked for: in a frame both layers stand on the same camera.
     const size = sizeRef.current
-    const d = followOffset(from, viewRef.current, size, l.at)
+    const d = followOffset(from, drawnViewRef.current?.view ?? viewRef.current, size, l.at)
     el.style.translate = `${d.x}px ${d.y}px`
     // A name the move carries past the canvas edge fades out instead of showing
     // cut; the settle places it whole again. A name the last placement dropped
@@ -326,7 +331,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const applyView = useCallback(() => {
     const g = cosmosRef.current, o = originRef.current
     if (!g || !o) return
-    const { cx, cy, k } = viewRef.current, { width: w, height: h } = sizeRef.current
+    const view = viewRef.current, { cx, cy, k } = view, { width: w, height: h } = sizeRef.current
+    // The same camera again asks cosmos.gl for a frame that draws nothing new.
+    const was = drawnViewRef.current
+    if (was && was.g === g && was.width === w && was.height === h && was.view.cx === cx && was.view.cy === cy && was.view.k === k) return
+    drawnViewRef.current = { g, view: { cx, cy, k }, width: w, height: h }
     g.setViewTransform({ k, x: w / 2 - k * cx + k * o.ox - (k * w) / 2, y: h / 2 + k * cy - k * o.oy - (k * h) / 2 })
   }, [])
 
@@ -1112,9 +1121,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     fetchVisible()
 
     const { detach, cancel } = attachGraphGestures(el, {
-      // A pan or zoom by hand stops a camera move in flight, where it is.
-      panBy: d => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); liveFns.current.viewChanged() },
-      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); liveFns.current.viewChanged() },
+      // A pan or zoom by hand stops a camera move in flight, where it is. The camera
+      // goes to the canvas at once: the browser hands input over before the frame's
+      // callbacks, so the marks and the names drawn this frame show this move.
+      panBy: d => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); applyView(); liveFns.current.viewChanged() },
+      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); applyView(); liveFns.current.viewChanged() },
       hold: down => {
         handHeld.current = down; handMovedAt.current = performance.now()
         // A hand that lands stops a settle under way; lifting it starts the one
