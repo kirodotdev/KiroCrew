@@ -322,15 +322,24 @@ async def test_a_damaged_mark_or_record_is_refused(
     corrupt = isolated_store.create(name="c", content="a", kind="text", created_by_app=APP)
     corrupt_meta = isolated_store.root / corrupt.slug / "meta.json"
     corrupt_meta.write_text("{not json", encoding="utf-8")
+    # Valid JSON whose fields do not decode: `int(None)` raises TypeError, not ValueError.
+    mistyped = isolated_store.create(name="t", content="a", kind="text", created_by_app=APP)
+    mistyped_meta = isolated_store.root / mistyped.slug / "meta.json"
+    fields = json.loads(mistyped_meta.read_text("utf-8"))
+    fields["version"] = None
+    mistyped_meta.write_text(json.dumps(fields), encoding="utf-8")
 
-    for slug in (damaged.slug, corrupt.slug):
+    for slug in (damaged.slug, corrupt.slug, mistyped.slug):
         resp = await client.delete(f"/api/apps/{APP}/artifacts/{slug}", headers=_as(APP))
         assert resp.status == 404, slug
-    assert (isolated_store.root / damaged.slug).is_dir()
+        assert (await resp.json())["code"] == "not_found", slug
+        assert (isolated_store.root / slug).is_dir(), slug
     assert corrupt_meta.read_text("utf-8") == "{not json"
+    assert json.loads(mistyped_meta.read_text("utf-8"))["version"] is None
     assert rows.tools == []
     assert [(r["outcome"], r["error"]) for r in rows.own_rows()] == [
         ("denied", "not_owned"),
+        ("denied", "unreadable"),
         ("denied", "unreadable"),
     ]
 

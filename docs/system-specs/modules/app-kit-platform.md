@@ -14692,8 +14692,9 @@ no app can claim it. It checks, in this order, and a refusal touches nothing:
   library's own delete;
 - the slug is well formed, else 400 `invalid_slug`;
 - the record, read by `ArtifactStore.get_meta` (no body, no linked file, nothing
-  written), names `{name}`. A slug with no artifact, a record that cannot be read (a
-  corrupt `meta.json`, a read error, a Windows sharing violation) and a record naming
+  written), names `{name}`. A slug with no artifact, a record that cannot be read or
+  decoded (a `meta.json` that is not JSON or holds a field of the wrong type, a read
+  error, a Windows sharing violation) and a record naming
   another app, no app or a damaged mark all answer the same 404 `not_found`, so the route
   tells an app nothing about artifacts that are not its own.
 
@@ -14729,7 +14730,8 @@ creating app), the mark (written on an app token's create and answered, never fr
 body or the internal secret, not on a `source_path` dedup, kept across later writes, a
 damaged one read as no app's, an unmarked record's shape unchanged), the route (the app
 deletes its own artifact with one `allowed` row; another app's, the person's, a damaged
-mark, an unreadable record, a missing and a malformed slug each refused with one row and
+mark, a record that is not JSON or holds a mistyped field, a missing and a malformed slug
+each refused with one row and
 nothing touched; another app's token, the internal secret, the owner and no caller
 refused; a disabled app and a restricted session refused), the generation hold (409, the
 artifact kept), and the reach (the route needs no grant, and `=/api/artifacts` admits no

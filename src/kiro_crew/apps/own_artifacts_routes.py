@@ -83,7 +83,6 @@ async def handle_own_artifact_delete(request: web.Request) -> web.Response:
     # Function-local, as the artifact routes are: this module loads with the app routes
     # on the gateway boot path, and the artifact store and its handlers need not.
     from kiro_crew.artifacts import (  # noqa: PLC0415
-        ArtifactError,
         ArtifactNotFoundError,
         ArtifactValidationError,
         get_default_store,
@@ -119,8 +118,10 @@ async def handle_own_artifact_delete(request: web.Request) -> web.Response:
     except ArtifactValidationError:
         _audit(caller, "denied", slug, "invalid_slug")
         return _refused("invalid_slug", "That is not an artifact name.", 400)
-    except (ArtifactError, OSError, ValueError):
-        # A record that cannot be read names no owner, so it is no app's.
+    except Exception:  # noqa: BLE001 - every other failure to read it is a refusal
+        # A record that cannot be read or decoded (a store error, an OS error, a
+        # `meta.json` that is not JSON or holds a field of the wrong type) names no
+        # owner, so it is no app's.
         _audit(caller, "denied", slug, "unreadable")
         return _refused("not_found", _NOT_FOUND, 404)
     if record.created_by_app != name:
