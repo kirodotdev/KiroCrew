@@ -42,6 +42,7 @@ from kiro_crew.memory_kind_routing import (
 )
 from kiro_crew.owner_only_files import owner_only_opener
 from kiro_crew.project_scope import canonical_scope, scope_is_admissible
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.validation import normalize_lesson_category
 from kiro_crew.vector_memory_constants import (
     _MAX_EPISODIC_PER_CONSOLIDATION,
@@ -49,6 +50,7 @@ from kiro_crew.vector_memory_constants import (
     _MAX_SEMANTIC_PER_CONSOLIDATION,
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
+from kiro_crew.vector_memory_runtime import embedding_repair as _embedding_repair
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -146,7 +148,7 @@ def read_member_database_identity(path: Path) -> tuple[str, str]:
         kept = _IDENTITY_CACHE.get(resolved)
         if kept is not None and kept[0] == before:
             return kept[1]
-    db = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True)
+    db = sqlite3.connect(read_only_uri(resolved), uri=True)
     try:
         identity = _member_identity(db)
     finally:
@@ -184,6 +186,7 @@ def create_member_database(path: Path, *, member_id: str, store_id: str) -> None
         db.executescript(
             "BEGIN IMMEDIATE;" + memory_schema.CREW_SCHEMA_SQL + memory_schema.MEMBER_SCHEMA_SQL
         )
+        db.execute(memory_schema.MEMBER_FTS_PATH_INDEX_SQL)
         record_meta.ensure_schema(db)
         now = _now_iso()
         db.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)")
@@ -209,7 +212,10 @@ def create_member_database(path: Path, *, member_id: str, store_id: str) -> None
 def open_member_database(
     path: Path, *, member_id: str, store_id: str, **vector_options
 ) -> "VectorMemoryStore":
-    """Open a canonically admitted member store without creating or migrating it."""
+    """Open a canonically admitted member store without creating or migrating it.
+
+    A store made before ``memory_schema.MEMBER_FTS_PATH_INDEX_SQL`` gains that index once.
+    """
     store = _member_store(path, member_id=member_id, store_id=store_id, **vector_options)
     store.init()
     return store
@@ -296,7 +302,11 @@ def _write_history(self: VectorMemoryStore, day: str, content: str) -> None:
             "content=excluded.content,revision=excluded.revision,updated_at=excluded.updated_at",
             (day, content, revision, now),
         )
-        self.db.execute("DELETE FROM memory_fts WHERE path=?", (f"history:{day}",))
+        # By rowid through memory_schema.MEMBER_FTS_PATH_INDEX_SQL: `path` is UNINDEXED.
+        self.db.execute(
+            "DELETE FROM memory_fts WHERE rowid IN (SELECT id FROM memory_fts_content WHERE c0=?)",
+            (f"history:{day}",),
+        )
         self.db.execute(
             "INSERT INTO memory_fts(path,content) VALUES (?,?)", (f"history:{day}", content)
         )
@@ -527,6 +537,9 @@ def apply_consolidation(
 
     Embeddings remain NULL until the writer's maintenance sweep. No provider,
     transcript or filesystem operation takes place inside this transaction.
+    After the commit the rows it wrote are queued for that sweep
+    (``embedding_repair.queue_fresh_vectors``), so they get their vector ahead
+    of any backlog instead of waiting their turn behind it.
 
     *kind_routing* is the ``route_consolidation_by_kind`` answer for this
     *result*; its bounded log is written inside the same transaction, so a
@@ -560,6 +573,7 @@ def apply_consolidation(
     fields_dropped = metadata_rejected = 0
     dedup = lesson_dedup.DedupLog(lesson_dedup_mode)
     new_lessons: list[str] = []
+    fresh: dict[str, list[str]] = {"fact": [], "episode": [], "directive": []}
     with self._db_lock:
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -653,6 +667,7 @@ def apply_consolidation(
                 )
                 if not rejection:
                     receipt["semantic"] += 1
+                    fresh["fact"].append(key)
                     if facets:
                         self.db.execute(
                             memory_schema.FACET_STAMP_SQL,
@@ -712,6 +727,7 @@ def apply_consolidation(
                         memory_schema.facet_stamp_params(item_id, facets),
                     )
                 receipt["episodic"] += 1
+                fresh["episode"].append(item_id)
             lessons = result.get("lessons")
             for item in (lessons if isinstance(lessons, list) else [])[
                 :_MAX_LESSONS_PER_CONSOLIDATION
@@ -783,6 +799,7 @@ def apply_consolidation(
                     _consolidation=True,
                 ):
                     receipt["lessons"] += 1
+                    fresh["directive"].append(key)
                     # A textual copy shadow already counted is not queued again,
                     # so shadow counts what enforce would fold, once.
                     if existed is None and leader is None and dedup.mode != lesson_dedup.MODE_OFF:
@@ -824,6 +841,8 @@ def apply_consolidation(
             self.db.rollback()
             raise
     self._invalidate_episodic_scoring()
+    for kind, identities in fresh.items():
+        _embedding_repair.queue_fresh_vectors(self, kind, identities)
     return receipt
 
 

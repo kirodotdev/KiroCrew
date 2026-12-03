@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         GatewayOrchestrator,
         SubagentDelivery,
         SubagentInfo,
+        emit_credits,
         format_subagent_usage,
         logger,
         redact_credentials,
@@ -108,6 +109,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     # A deadline reap is named as one, so the parent can tell it from the
     # run's own failure. Imported here: these functions run with the
     # gateway's module globals.
+    from kiro_crew.preview_text import clip_preview
     from kiro_crew.subagent_ending import SubagentEnding
 
     ending = info.ending
@@ -197,7 +199,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     detail, _ = redact_credentials(detail)
     task_text, _ = redact_exfiltration_urls(info.task)
     task_text, _ = redact_credentials(task_text)
-    task_text = task_text[:100]
+    task_text = clip_preview(task_text, 100)
     usage = format_subagent_usage(info.credits, info.elapsed)
     body = f"{task_text}\n\nUsage: {usage}\n\n{detail}"
     title, _ = redact_exfiltration_urls(title)
@@ -222,6 +224,18 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     if single_outcome == OUTCOME_OK and not _flush_only and info.served_model_unverified:
         _model_note = f"Warning: Agent `{info.id}` {UNVERIFIED_MODEL_NOTE}"
         no_tools_note = f"{no_tools_note}\n{_model_note}" if no_tools_note else _model_note
+    # An isolated run (``spawn_run`` ``isolate``) names its worktree and commits,
+    # whatever its outcome: a failed run may have committed too.
+    _worktree_note = "" if _flush_only else str(getattr(info, "worktree_note", "") or "")
+    if _worktree_note:
+        no_tools_note = f"{no_tools_note}\n{_worktree_note}" if no_tools_note else _worktree_note
+    # A run whose session got none of Crew's tools, because a settings file in its
+    # folder withheld them, says so and why on any outcome: the parent and the
+    # person reading its chat otherwise see only a worker that had no tools.
+    _withheld = "" if _flush_only else getattr(info, "crew_tools_withheld_note", "")
+    if isinstance(_withheld, str) and _withheld:
+        _withheld_note = f"Warning: Agent `{info.id}` {_withheld}"
+        no_tools_note = f"{no_tools_note}\n{_withheld_note}" if no_tools_note else _withheld_note
     announce = (
         f"{SUBAGENT_COMPLETION_PREFIX}\n"
         f"Agent `{info.id}`"
@@ -243,6 +257,9 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         task=task_text,
         requested_model=info.requested_model or info.model or "",
         resolved_model=info.resolved_model or "",
+        # Unrounded; the builder omits a key whose value is unknown.
+        credits=info.credits,
+        elapsed=info.elapsed,
     )
 
     if _flush_only:
@@ -285,8 +302,13 @@ def _subagent_wave_digest(
     the completion is settled here (held for a later chunk, or nothing to release);
     otherwise the announce and card facts to route, a digest chunk's when one fires.
     """
+    # Imported here: this function runs with the gateway's module globals.
+    from kiro_crew.preview_text import clip_preview
+
     status, detail = report.status, report.detail
-    task_text, usage, result_path = report.task_text, report.usage, report.result_path
+    usage, result_path = report.usage, report.result_path
+    # A digest line quotes less of the task than a lone completion does.
+    task_text = clip_preview(report.task_text, 80)
     no_tools_note = report.no_tools_note
     announce, sub_meta = report.announce, report.sub_meta
     # A single completion carries itself; a digest chunk replaces this below.
@@ -330,6 +352,9 @@ def _subagent_wave_digest(
                     # "chunks" = digest chunks emitted so far.
                     "flushed": 0,
                     "chunks": 0,
+                    # Credits of the members the current chunk delivers; a
+                    # mid-wave flush resets it.
+                    "chunk_credits": 0.0,
                 },
             )
     if _batch_id and not _flush_only:
@@ -345,6 +370,11 @@ def _subagent_wave_digest(
         if self.subagent_mgr is not None:
             self.subagent_mgr.consume_report_hold(_batch_id, info.id)
         bp["done"] += 1
+        # The current chunk delivers this member, so its credits join that
+        # chunk's sum; an unreported figure adds nothing.
+        _member_credits = emit_credits(info.credits)
+        if _member_credits is not None:
+            bp["chunk_credits"] = bp.get("chunk_credits", 0.0) + _member_credits
         _oc = info.outcome
         if _oc == "stopped":
             bp["stopped"] += 1
@@ -396,14 +426,14 @@ def _subagent_wave_digest(
                 _kept = " (partial: backend failed to generate the final response)"
             _partial = info.ending is SubagentEnding.PARTIAL
             bp["ok_lines"].append(
-                f"— `{info.id}` completed{_kept if _partial else ''} · {task_text[:80]}"
+                f"— `{info.id}` completed{_kept if _partial else ''} · {task_text}"
                 f"{_model_tag} · {usage}"
                 + (f"\n  → {result_path}" if result_path else "")
                 + (f"\n  {no_tools_note}" if no_tools_note else "")
             )
         else:
             bp["fail_lines"].append(
-                f"— `{info.id}` {status} · {task_text[:80]}{_model_tag}\n"
+                f"— `{info.id}` {status} · {task_text}{_model_tag}\n"
                 f"  Usage: {usage}\n"
                 f"  {detail[:400]}{'…' if len(detail) > 400 else ''}"
                 # A finished answer the stop owned is cut at 400 here, so its
@@ -413,6 +443,7 @@ def _subagent_wave_digest(
                     if result_path and getattr(info, "_answer_finished", False)
                     else ""
                 )
+                + (f"\n  {no_tools_note}" if no_tools_note else "")
             )
         _last = bp["total"] > 0 and bp["done"] >= bp["total"]
         if not _last:
@@ -655,6 +686,8 @@ def _subagent_wave_digest(
                     failed=bp["err"],
                     stopped=bp["stopped"],
                     total=bp["total"],
+                    # This chunk's members only, not the whole wave.
+                    credits=bp.get("chunk_credits", 0.0),
                 )
             else:
                 # Non-final chunk: spawn-discipline guidance — the
@@ -703,6 +736,7 @@ def _subagent_wave_digest(
                     delivered=bp["done"],
                     total=bp["total"],
                     running=_remaining,
+                    credits=bp.get("chunk_credits", 0.0),
                 )
                 # Reset per-chunk buffers for the next chunk. (On the
                 # final chunk bp was already popped from
@@ -710,4 +744,5 @@ def _subagent_wave_digest(
                 bp["fail_lines"] = []
                 bp["ok_lines"] = []
                 bp["held_ok_deliveries"] = []
+                bp["chunk_credits"] = 0.0
     return _WaveDigest(announce, sub_meta, tuple(carried))

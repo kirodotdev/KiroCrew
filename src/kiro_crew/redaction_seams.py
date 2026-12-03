@@ -191,12 +191,27 @@ ALWAYS_REDACTED: tuple[str, ...] = (
 #: context that no seam reaches.
 ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
     {
+        "apps/app_redaction.py": (
+            "redacted_for_app: the output of a gh command the gateway ran for an app, the "
+            "reply an app's agent turn hands back and a pooled turn's tool title go to the "
+            "app's own code, never the owner alone"
+        ),
+        "apps/workflows_sdk.py": (
+            "_redacted_snapshot and _redacted_text: a run an app started, and a refused "
+            "start's reason, go to the app's own code, never the owner alone"
+        ),
         "dashboard/chat_turn/segment_flush.py": (
             "_log_glued_footer_text: the SEL preview of text glued after an options footer; "
             "the security event log stays redacted"
         ),
         "dashboard/chat_turn/turn_spec_hooks.py": (
             "_turn_stop_hook builds the Stop hook payload: a hook is a sink no seam lists"
+        ),
+        "dashboard/engine_subagent_cards.py": (
+            "cut_unsplit: decides whether a display cut of a KAS engine sub-agent's text "
+            "splits a credential, and stores the text masked only then; the owner's view "
+            "is as written in every other case, and every other reader's pass runs after "
+            "the cut"
         ),
         "dashboard/file_api/channel_upload.py": (
             "_gate_upload_file decides whether a file, by its name or its text, may leave "
@@ -261,6 +276,10 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "_run_apply_child: the boot-time update output is cut to its tail after the pass "
             "and stored for the dashboard's update notice, so a skipped pass would keep a "
             "fragment"
+        ),
+        "workflows/agent_exec.py": (
+            "step_on_event fills a workflow step's kept transcript, which a teammate reads and "
+            "whose bound cuts it after the pass, so a skipped pass would keep a fragment"
         ),
     }
 )

@@ -14,6 +14,8 @@ binds every module-level name it bound before the split. This file pins that con
 * no bound function uses zero-argument ``super()``, ``__class__`` or a name-mangled
   attribute, which only work inside a class body;
 * no owner imports the facade at run time, and each imports only owners listed before it;
+* no module outside the family imports an owner directly, since a patch through the
+  facade would miss that module's bindings;
 * each owner's docstring names the instance fields its members write and read;
 * the moved module helpers log under the facade's logger, and a class moved to an owner
   keeps the facade as its ``__module__``;
@@ -38,6 +40,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -92,7 +95,11 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "close_replay_gap": ("function", False, "958babeb61c8", "turn_stop"),
     "destroy": ("function", True, "90a6b2cda311", "teardown"),
     "destroy_if": ("function", True, "b2e16ab8f2dd", "teardown"),
-    "discard_conversation": ("function", True, "69405409fda2", "teardown"),
+    "discard_conversation": ("function", True, "882e8ae87fe9", "teardown"),
+    # Added confirm_teardown (bool) and unconfirmed_handle_out (list | None):
+    # confirm_teardown=True makes shared-KAS close failures visible to callers
+    # (trust-revocation path), unconfirmed_handle_out receives the runtime handle
+    # for a later retry.
     "drain_active_turns": ("function", True, "5944c6af44b2", "fleet"),
     "drain_all_providers": ("function", True, "ea01599e24e7", "fleet"),
     "end_children_for": ("function", True, "958babeb61c8", "parent_end"),
@@ -397,6 +404,25 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
         for i, owner in enumerate(owners)
     }
     assert later == {owner: [] for owner in owners}
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(session_lifecycle._OWNERS)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py"
+        for name in (session_lifecycle.__name__, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "session_lifecycle_parts/turn_stop.py" in importers
+    assert importers - family == set()
 
 
 #: Calls on ``self.<field>`` that change the field's value in place.

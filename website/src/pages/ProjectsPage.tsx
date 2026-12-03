@@ -30,6 +30,7 @@ import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows } from '../compone
 import { KasAllRunsRailRow, KasTaskRunnerRailRow } from '../components/workflows/kas/KasTaskRunnerRuns'
 import { runRecency } from '../components/workflows/kas/kasModel'
 import type { KasRunRow } from '../api/client'
+import { safeGetSessionItem, safeRemoveSessionItem, safeSetSessionItem } from '../utils/safeStorage'
 /** The compose area's tab: the Task Runner's three ways to state a task, and
  *  Kiro Agent's workflows, which exist only while Kiro Agent owns workflows. */
 type Mode = 'compose' | 'spec' | 'yaml' | 'workflows'
@@ -103,14 +104,14 @@ export default function ProjectsPage() {
   // The run a header action is for, read by `runAction` after its await.
   const selectedRunIdRef = useRef<string | null>(null)
   useEffect(() => { selectedRunIdRef.current = selectedRun?.task_id ?? null }, [selectedRun?.task_id])
-  const [mode, setMode] = useState<Mode>(() => (sessionStorage.getItem('tr-mode') as Mode) || 'compose')
+  const [mode, setMode] = useState<Mode>(() => (safeGetSessionItem('tr-mode') as Mode) || 'compose')
   const workflows = useKasTaskRunnerWorkflows()
   // The tab drawn: a remembered Workflows tab reads as Compose while Kiro
   // Agent does not own workflows, and comes back once it does, so `mode` keeps it.
   const tab: Mode = mode === 'workflows' && !workflows.enabled ? 'compose' : mode
-  const [userInput, setUserInput] = useState(() => sessionStorage.getItem('tr-input') || '')
-  const [specText, setSpecText] = useState(() => sessionStorage.getItem('tr-spec') || '')
-  const [yamlText, setYamlText] = useState(() => sessionStorage.getItem('tr-yaml') || '')
+  const [userInput, setUserInput] = useState(() => safeGetSessionItem('tr-input') || '')
+  const [specText, setSpecText] = useState(() => safeGetSessionItem('tr-spec') || '')
+  const [yamlText, setYamlText] = useState(() => safeGetSessionItem('tr-yaml') || '')
   const [agent, setAgent] = useState('')
   // The shared roster hook, not a direct `/api/agents` fetch: the hook is where
   // a failed fetch becomes readable state (`error`) instead of a silently empty
@@ -139,7 +140,7 @@ export default function ProjectsPage() {
   // default is shown as a placeholder only (defaultWorkspaceDir), never as a value.
   const [workspaceDir, setWorkspaceDir] = useState('')
   const [defaultWorkspaceDir, setDefaultWorkspaceDir] = useState('')
-  const [isPlanning, setIsPlanning] = useState(() => sessionStorage.getItem('tr-planning') === '1')
+  const [isPlanning, setIsPlanning] = useState(() => safeGetSessionItem('tr-planning') === '1')
   const [planError, setPlanError] = useState('')
   const [editingName, setEditingName] = useState(false)
   const [editNameValue, setEditNameValue] = useState('')
@@ -296,12 +297,12 @@ export default function ProjectsPage() {
           if (!mountedRef.current || cancelled) return
           setData(d)
           const found = d.runs?.findLast((r: ProjectRun) => r.status === 'planned')
-          if (found) { setSelectedRun(found); setIsPlanning(false); sessionStorage.removeItem('tr-planning'); return }
+          if (found) { setSelectedRun(found); setIsPlanning(false); safeRemoveSessionItem('tr-planning'); return }
           const latest = d.runs?.[d.runs.length - 1]
-          if (latest?.status === 'failed' && latest.error) { setPlanError(latest.error); setIsPlanning(false); sessionStorage.removeItem('tr-planning'); return }
+          if (latest?.status === 'failed' && latest.error) { setPlanError(latest.error); setIsPlanning(false); safeRemoveSessionItem('tr-planning'); return }
         } catch { /* retry */ }
       }
-      if (!cancelled && mountedRef.current) { setIsPlanning(false); setPlanError(i18nT('pages.projectsPage.planning_timed_out_try_again')); sessionStorage.removeItem('tr-planning') }
+      if (!cancelled && mountedRef.current) { setIsPlanning(false); setPlanError(i18nT('pages.projectsPage.planning_timed_out_try_again')); safeRemoveSessionItem('tr-planning') }
     }
     poll()
     return () => { cancelled = true }
@@ -320,7 +321,7 @@ export default function ProjectsPage() {
     if (!loadingRef.current) load()
   }, [searchParams, setSearchParams, load])
 
-  useEffect(() => { sessionStorage.setItem('tr-mode', mode) }, [mode])
+  useEffect(() => { safeSetSessionItem('tr-mode', mode) }, [mode])
   // Reset the compose-panel auto-approve intent whenever the user switches
   // mode. The checkbox is only rendered inside `mode === 'compose'`, but
   // `composeAutoApprove` is component-scoped state that would otherwise
@@ -353,9 +354,9 @@ export default function ProjectsPage() {
   // paused/planned run — whose grant was torn down — shows unchecked and requires an
   // affirmative re-grant rather than a single click on a pre-checked box.
   useEffect(() => { setAutoApprove((selectedRun?.auto_approve_remaining_secs ?? 0) > 0) }, [selectedRun?.task_id, selectedRun?.auto_approve_remaining_secs])
-  useEffect(() => { sessionStorage.setItem('tr-input', userInput) }, [userInput])
-  useEffect(() => { sessionStorage.setItem('tr-spec', specText) }, [specText])
-  useEffect(() => { sessionStorage.setItem('tr-yaml', yamlText) }, [yamlText])
+  useEffect(() => { safeSetSessionItem('tr-input', userInput) }, [userInput])
+  useEffect(() => { safeSetSessionItem('tr-spec', specText) }, [specText])
+  useEffect(() => { safeSetSessionItem('tr-yaml', yamlText) }, [yamlText])
 
   const doPlan = async (
     input: string,
@@ -364,7 +365,7 @@ export default function ProjectsPage() {
     autoRun: boolean,
     composeAutoApproveIntent: boolean = false,
   ) => {
-    setIsPlanning(true); setPlanError(''); sessionStorage.setItem('tr-planning', '1'); activePlanRef.current = true
+    setIsPlanning(true); setPlanError(''); safeSetSessionItem('tr-planning', '1'); activePlanRef.current = true
     try {
       const r = await api.planTask(input, source, spec, agent, workspaceDir)
       if (r.ok) {
@@ -388,7 +389,7 @@ export default function ProjectsPage() {
         if (planned) setSelectedRun(planned)
       } else setPlanError(r.error || i18nT('pages.projectsPage.failed_to_generate_plan'))
     } catch (e) { setPlanError(e instanceof Error ? e.message : i18nT('pages.projectsPage.planning_request_failed'))
-    } finally { sessionStorage.removeItem('tr-planning'); activePlanRef.current = false; if (mountedRef.current) setIsPlanning(false) }
+    } finally { safeRemoveSessionItem('tr-planning'); activePlanRef.current = false; if (mountedRef.current) setIsPlanning(false) }
   }
 
   const generatePlan = (input: string, source: string, spec?: string) => {
@@ -416,7 +417,7 @@ export default function ProjectsPage() {
     let r: ActionResult
     try { r = await api.cancelPlan() } catch (e) { setPlanError(errText(e)); return }
     if (r && r.ok === false) { setPlanError(r.error || i18nT('pages.projectsPage.action_failed')); return }
-    setIsPlanning(false); sessionStorage.removeItem('tr-planning')
+    setIsPlanning(false); safeRemoveSessionItem('tr-planning')
   }
 
   const handleRun = (input: string, source: string) => {

@@ -98,6 +98,19 @@ def test_denied_tool_is_rejected_during_decomposition(audit_rows):
     provider.approve_tool.assert_not_awaited()
 
 
+def test_the_decomposition_refusal_row_names_the_rule_that_refused(audit_rows):
+    ctx = _ctx_with_hook(TOOL_DENY)
+    ctx.hooks.on_tool_call.return_value.tier = "deny-rules"
+
+    asyncio.run(
+        decompose("spec", _sessions_with(_provider_requesting_tool()), ctx=ctx, task_id="t1")
+    )
+
+    assert audit_rows() == [
+        ("execute_bash", "denied", "r1", "hook_deny", {**_DECOMPOSITION, "rule_id": "deny-rules"})
+    ]
+
+
 def test_allowed_tool_is_approved_during_decomposition(audit_rows):
     provider = _provider_requesting_tool()
     sessions = _sessions_with(provider)
@@ -124,8 +137,9 @@ def test_no_ctx_denies_by_default(audit_rows):
 
 
 @pytest.mark.parametrize("edition", ["lts", "oss"])
+@pytest.mark.parametrize("tool_id", ["web_fetch", "disclose_context"])
 def test_an_org_ask_on_a_kas_web_call_is_refused_during_decomposition(
-    audit_rows, monkeypatch, edition
+    audit_rows, monkeypatch, edition, tool_id
 ):
     """``web_ask_rule``: decomposition has nobody to ask, so in LTS KAS's ask on an
     organisation's web rule is refused; an ``oss`` build approves it as before."""
@@ -141,7 +155,7 @@ def test_an_org_ask_on_a_kas_web_call_is_refused_during_decomposition(
             kind="permission_request",
             title="web_fetch",
             request_id="r1",
-            harness_tool_id="web_fetch",
+            harness_tool_id=tool_id,
             kas_builtin_ids=True,
             kas_managed_ask=True,
         )
@@ -164,9 +178,9 @@ def test_an_org_ask_on_a_kas_web_call_is_refused_during_decomposition(
 
 
 def test_a_kas_plan_handoff_is_refused_during_decomposition(audit_rows):
-    """``person_holds``: decomposition has nobody to ask, so a Kiro Agent workflow plan
+    """``person_ask.plan_handoff``: decomposition has nobody to ask, so a Kiro Agent workflow plan
     handoff is refused even where the hook gate allows the call, in any build."""
-    from kiro_crew.person_holds import PLAN_HANDOFF_CODE
+    from kiro_crew.person_ask import PLAN_TERM
 
     provider = MagicMock()
 
@@ -189,6 +203,6 @@ def test_a_kas_plan_handoff_is_refused_during_decomposition(audit_rows):
         decompose("spec", _sessions_with(provider), ctx=_ctx_with_hook(TOOL_ALLOW), task_id="t1")
     )
 
-    assert audit_rows() == [("update_workflow", "denied", "r1", PLAN_HANDOFF_CODE, _DECOMPOSITION)]
+    assert audit_rows() == [("update_workflow", "denied", "r1", PLAN_TERM, _DECOMPOSITION)]
     provider.reject_tool.assert_awaited_once_with("r1")
     provider.approve_tool.assert_not_awaited()

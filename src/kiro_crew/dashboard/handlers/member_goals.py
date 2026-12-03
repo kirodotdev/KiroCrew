@@ -25,7 +25,8 @@ Two halves, split the way :mod:`handlers.member_self` is:
   - ``DELETE /api/members/{slug}/goals/key-results/{kr_id}`` and
     ``POST .../{kr_id}/restore`` -- remove one key result, and its one Undo.
   - ``PUT /api/members/{slug}/goals/schedules`` -- ``{member, daily?, weekly?,
-    monthly?, heartbeat?, time?, timezone?, weekday?, month_day?, interval?}``:
+    monthly?, heartbeat?, time?, timezone?, weekday?, month_day?, interval?,
+    active_from?, active_to?}``:
     the four check-in switches, each keeping exactly one schedule of its own in
     step (:mod:`kiro_crew.dashboard.goal_reminder`). This route and the
     ``crewmate.check_ins`` card it applies are the only writers of a switch, so
@@ -558,7 +559,8 @@ async def api_member_goals_schedules(request: web.Request) -> web.Response:
     """PUT /api/members/{slug}/goals/schedules — the check-in switches and their timing.
 
     Body: ``{member, daily?, weekly?, monthly?, heartbeat?, time?, timezone?,
-    weekday?, month_day?, interval?}``. Turning a switch on needs a goal (409 ``no_goal``).
+    weekday?, month_day?, interval?, active_from?, active_to?}`` (the last two are
+    the heartbeat's active hours). Turning a switch on needs a goal (409 ``no_goal``).
     The record is written first, then the schedules are made to match it; when
     they cannot be written the switches turned on by this request are turned back
     off and the answer is 503, so no switch shows a check-in nothing will send.
@@ -809,4 +811,11 @@ async def api_member_self_notes(request: web.Request) -> web.Response:
         status = 400 if exc.code in ("invalid_notes", "notes_too_long") else 500
         return _deny(status, exc.code, str(exc))
     _audit(sk, OP_GOAL_WRITE, "ok", "notes")
+    # The agent catalog counts notes as the crewmate's own setup, which decides whether
+    # a picker hides it as covered by its template, so every picker re-reads it.
+    # Best-effort: the write LANDED, and a reconnect re-reads the catalog.
+    try:
+        request.app["state"].push_refresh("agents")
+    except Exception:
+        logger.debug("could not announce the notes write to the agent pickers", exc_info=True)
     return web.json_response({"ok": True, "chars": written})

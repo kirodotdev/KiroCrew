@@ -41,10 +41,13 @@ function createDeepLinkHandler({ deliver, log = () => {} }) {
       // A bare link only raises the window, which needs no listener; it also
       // supersedes any session link still waiting.
       pendingRoute = null;
-      return deliver("");
+      if (!deliver("")) return false;
+      log(applied(route));
+      return true;
     }
     if (ready && deliver(route)) {
       pendingRoute = null;
+      log(applied(route));
       return true;
     }
     pendingRoute = route;
@@ -89,6 +92,13 @@ function createDeepLinkHandler({ deliver, log = () => {} }) {
   }
 
   return { handleUrl, handleArgv, flushPending, navigateReady, navigationStarted, pending: () => pendingRoute };
+}
+
+// Names the route's first segment, a literal the resolver writes ("chat",
+// "apps", ...), or "bare": never a session id, a query value or a name.
+function applied(route) {
+  const kind = route === "" ? "bare" : route.split("?")[0].split("/")[1];
+  return `deep link: applied route kind=${kind}`;
 }
 
 /**

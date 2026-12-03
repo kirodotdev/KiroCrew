@@ -41,7 +41,7 @@ def _cfg(backend: str, switch: bool):
     [(KAS, True, True), (KAS, False, False), (NON_KAS, True, False), (NON_KAS, False, False)],
 )
 def test_gate_requires_kas_backend_and_the_switch(backend, switch, expected):
-    assert engine_for(KAS) == ENGINE_KAS  # fixture sanity
+    assert engine_for(KAS) == ENGINE_KAS  # the fixture names the Kiro Agent engine
     assert kas_workflows_enabled(_cfg(backend, switch)) is expected
 
 

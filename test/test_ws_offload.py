@@ -37,6 +37,7 @@ from kiro_crew.dashboard.status_counts import (
     _counts_refresh_decision,
     _load_status_counts,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 
 @pytest.mark.asyncio
@@ -254,9 +255,11 @@ async def test_status_count_cancellation_propagates():
     (or explicitly adding ``CancelledError``) would silently break the
     pusher's shutdown path.
     """
+    entered = threading.Event()
     release = threading.Event()
 
     def stuck_count():
+        entered.set()
         # No timeout: the only way this returns is the test releasing it, so
         # there is no timing-dependent path where the coroutine completes
         # normally and the cancellation assertion turns into a flake.
@@ -270,7 +273,9 @@ async def test_status_count_cancellation_propagates():
 
     task = asyncio.create_task(_load_status_counts(state))  # type: ignore[arg-type]
     try:
-        await asyncio.sleep(0.05)  # let it enter the worker-thread wait
+        await async_wait_until(
+            entered.is_set, describe=lambda: "stuck_count never entered its worker-thread wait"
+        )
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -302,7 +307,7 @@ def test_warn_counts_failure_first_warning_survives_early_boot(caplog, monkeypat
         caplog.clear()
         # Within the rate-limit interval: suppressed gateway-wide.
         ws_module._warn_counts_failure(6, "lessons: RuntimeError")
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.dashboard.status_counts"]
 
 
 @pytest.mark.asyncio

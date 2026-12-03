@@ -47,7 +47,7 @@ import kiro_crew.cli_chat as cli_chat
 import kiro_crew.messaging.auto_title as auto_title
 from kiro_crew.dashboard.handlers.hooks import _WEBHOOK_DENY_NOTICE, _webhook_deny_notice
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_DENY, ToolHookResult
-from kiro_crew.person_holds import HOLD_CODES
+from kiro_crew.person_ask import PLAN_TERM
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
@@ -218,18 +218,17 @@ class TestEveryRejectOnTheseSurfacesIsSteered:
 
     def test_every_webhook_deny_code_has_a_true_host_notice(self):
         # Every SEL error code the webhook's deny branch can record maps to a
-        # notice; ``hook_deny`` reads the gate's own reason instead.
+        # notice; ``hook_deny`` and ``spec_hook`` read the hook's own reason instead.
         src = (_SRC / "dashboard/handlers/hooks.py").read_text(encoding="utf-8")
         body = src.split("async def _run_hook_inner(", 1)[1]
         literals = re.findall(r"deny_error = (\"[a-z_]+\")", body) + re.findall(
             r"\"hook_deny\" if decision\.action == TOOL_DENY else (\"[a-z_]+\")", body
         )
         codes = {ast.literal_eval(m) for m in literals}
-        if "deny_error = _person_hold" in body:
-            # Any code ``person_holds.hold_code`` returns.
-            codes |= set(HOLD_CODES)
+        if "deny_error = person_ask.PLAN_TERM" in body:
+            codes.add(PLAN_TERM)
         assert len(codes) >= 5, f"the scan found only {codes} -- guard is stale"
-        assert codes - {"hook_deny"} == set(_WEBHOOK_DENY_NOTICE), codes
+        assert codes - {"hook_deny", "spec_hook"} == set(_WEBHOOK_DENY_NOTICE), codes
 
 
 class TestWebhookDenyNotice:

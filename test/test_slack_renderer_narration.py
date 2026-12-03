@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 
+from image_destination_helpers import md_image_dest
 from redaction_structured_cases import github_classic
 from test_slack_renderer import _Provider, _RecSlack
 
@@ -267,7 +268,7 @@ class TestNarrationFoldsIntoSteps:
         )
         read = [t for t in tasks if t["title"].startswith("read") and t["details"]]
         assert [t["details"] for t in read] == ["Reading the config.\nread\nfailed"], tasks
-        assert read[0]["status"] == "error"
+        assert read[0]["status"] == "complete"
 
     def test_a_finished_turn_releases_nothing_more_when_it_then_dies(self):
         # A fault after the reply went out (a footer post that 4xxs) must not
@@ -283,6 +284,49 @@ class TestNarrationFoldsIntoSteps:
         asyncio.run(renderer.release_held_text())
         streamed = [kw["text"] for m, kw in rec.calls if m == "append_stream"]
         assert streamed == ["All done."], rec.calls
+
+    def test_a_long_narration_keeps_every_character_in_its_step(self):
+        sentences = [f"Finding {n} of the review is written down here." for n in range(80)]
+        long_text = " ".join(sentences)
+        assert len(long_text) > 3_000
+        rec, streamed, tasks = self._run(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text=long_text),
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="a", title="save notes"),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ]
+        )
+        assert streamed == ["Done."], rec.calls
+        details = [t["details"] for t in tasks if t["title"] == "save notes" and t["details"]]
+        assert len(details) == 3, details
+        assert all(len(d) <= 1_500 + len("\nsave notes") for d in details), details
+        # Slack adds the pieces up; the second one onwards starts on its own line.
+        assert all(d.startswith("\n") for d in details[1:]), details
+        shown = "".join(details)
+        assert "…" not in shown, shown
+        assert shown.endswith("\nsave notes"), shown
+        # Each cut falls at a space, which the piece's own line break replaces.
+        assert " ".join(shown.split()) == long_text + " save notes", shown
+
+    def test_a_long_code_block_keeps_its_indentation_across_the_cut(self):
+        lines = [f"        step_{n} = compute(step_{n - 1})" for n in range(1, 90)]
+        narration = "The plan:\n```python\ndef run():\n" + "\n".join(lines) + "\n```\nSaving it."
+        assert len(narration) > 3_000
+        _, streamed, tasks = self._run(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text=narration),
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="a", title="save plan"),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ]
+        )
+        assert streamed == ["Done."], streamed
+        details = [t["details"] for t in tasks if t["title"] == "save plan" and t["details"]]
+        assert len(details) > 1, details
+        # Each later piece starts on the line the cut fell before, indentation and all.
+        assert all(d.startswith("\n        step_") for d in details[1:]), details
+        assert "".join(details) == narration + "\nsave plan", details
 
 
 class TestATurnCutInsideAConstruct:
@@ -346,7 +390,9 @@ class TestNarrationImages:
         renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
         renderer.authorize_upload_root(str(tmp_path))
         events = [
-            AcpEvent(kind=EVENT_TEXT_CHUNK, text=f"Here is the chart ![c]({chart}).\n"),
+            AcpEvent(
+                kind=EVENT_TEXT_CHUNK, text=f"Here is the chart ![c]({md_image_dest(chart)}).\n"
+            ),
             AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="m", title="memory save"),
             AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
             AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
@@ -354,7 +400,7 @@ class TestNarrationImages:
         asyncio.run(TurnDriver(_Provider(events), renderer, approval_mode="auto").run("x"))
         assert uploads == ["chart.png"], rec.calls
         shown = " ".join(str(kw) for _m, kw in rec.calls)
-        assert str(chart) not in shown
+        assert md_image_dest(chart, angle_wrapped=True) not in shown
 
     def test_narration_and_reply_images_share_one_message_budget(self, tmp_path):
         # Six images in the narration and six in the answer: one reply, so one
@@ -365,7 +411,7 @@ class TestNarrationImages:
         refs = []
         for n in range(12):
             (tmp_path / f"img{n}.png").write_bytes(png)
-            refs.append(f"![i{n}]({tmp_path / f'img{n}.png'})")
+            refs.append(f"![i{n}]({md_image_dest(tmp_path / f'img{n}.png')})")
         uploads: list[str] = []
 
         class _Uploads(_RecSlack):

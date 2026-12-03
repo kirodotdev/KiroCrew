@@ -64,6 +64,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.stt import capabilities
 
@@ -184,9 +185,7 @@ def _read_marker_bounded(path: Path) -> bytes | None:
     Raises ``FileNotFoundError`` when there is no file, so the caller can tell
     "nothing there" from "something there that is not ours".
     """
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    flags |= getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
+    fd = platform_compat.open_file_no_reparse(path, nonblocking=True, links_only=True)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > _MARKER_MAX_BYTES:

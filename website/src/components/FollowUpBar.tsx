@@ -1,15 +1,19 @@
 import { memo, useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useWheelToHorizontal } from '../hooks/useWheelToHorizontal'
-import { ChevronLeft, ChevronRight, ArrowUp, Loader2 } from 'lucide-react'
+import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
+import { ChevronLeft, ChevronRight, ArrowUp, Loader2, X } from 'lucide-react'
 import { InstantTip, useInstantTip as useSharedInstantTip } from './InstantTip'
 import ErrorNotice from './ErrorNotice'
 import { reportUiControlClick } from '../lib/uiControlTelemetry'
+import { useArmedDelete } from '../hooks/useArmedDelete'
 import { Glass } from './Glass'
 import { dispatchIsCommandShaped } from '../app-sdk/protocol/dispatchShape'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
+import type { OfferedAction } from '../app-sdk/protocol/optionActionTag'
+
 export type FollowUpLayout = 'multiline' | 'scroll'
 
 interface FollowUpBarProps {
@@ -70,6 +74,25 @@ interface FollowUpBarProps {
    *  value draws ONE error row, `''` included — a rejection carrying no readable
    *  message is still a failure to show. */
   error?: string | null
+  /**
+   * The local UI action offered alongside the content options (`<!-- option-action:close=… -->`).
+   * Rendered AFTER every content chip, and NOT part of `picked`: an action chip never
+   * puts text in the composer.
+   */
+  action?: OfferedAction | null
+  /**
+   * The ONLY callback an action chip can reach. Separate from `onSelect`/`onSend` on
+   * purpose: an action runs a local effect and must never travel the text path. On a
+   * click that did not arm, the chip also passes `armInstead`: the host calls it in place
+   * of running the action when its own check finds the action would run with nothing asked.
+   */
+  onAction?: (action: OfferedAction, armInstead?: () => void) => void
+  /** Asked on the action chip's first click: true when that click only arms it, so a
+   *  second click within `ARM_REVERT_MS` (`useArmedDelete`) runs it. Absent runs on one click. */
+  actionNeedsSecondClick?: () => boolean
+  /** The session the action acts on. Part of the chip's reset identity, so an armed chip
+   *  never carries over to another session whose reply has the same `sourceKey` (a fork). */
+  actionScope?: string | null
 }
 
 /**
@@ -87,6 +110,9 @@ interface FollowUpBarProps {
  * create — see `CHIP_ROW_GAP` below, which the CSS half-gap is pinned to.
  */
 const CHIP_MAX_WIDTH = 'followup-chip'
+/** The action chip's own cap, wider than a content chip's so "Close session — <label>"
+ *  wraps onto fewer lines. See `.followup-action-chip`. */
+const ACTION_CHIP_MAX_WIDTH = 'followup-action-chip'
 
 /**
  * Gap between chips, shared by both layouts. Load-bearing beyond spacing: the
@@ -201,7 +227,8 @@ function chipEntrance(index: number, animating: boolean): { className: string, s
 // `border-transparent`: the chip keeps its 1px box (the split chip's seam and the
 // picked / unpicked swap stay layout-stable) but the glass draws no outline of its
 // own — the material has none, the tint and the light bands are the boundary.
-const CHIP_BASE = 'px-3 py-1.5 mc-message-font-chip text-left leading-snug transition-all border border-transparent'
+const CHIP_LAYOUT = 'px-3 py-1.5 mc-message-font-chip text-left leading-snug transition-all border'
+const CHIP_BASE = `${CHIP_LAYOUT} border-transparent`
 
 // Every chip is its own Liquid Glass pill — the SAME primitive as the composer
 // (components/Glass.tsx, `chip` variant), rendered AS the button (`as`), so the
@@ -220,7 +247,7 @@ const CHIP_RADIUS = 8
 /** Standalone chip: the flex item itself, so it owns the width cap (and, in the
  *  scroll layout, `shrink-0` so it does not collapse). Fully rounded. */
 function chipClassName(isPicked: boolean, { shrink0 = false }: { shrink0?: boolean } = {}) {
-  return `${shrink0 ? 'shrink-0 ' : ''}${CHIP_MAX_WIDTH} ${CHIP_BASE} rounded-lg ${chipColors(isPicked)}`
+  return `${shrink0 ? 'shrink-0 ' : ''}${CHIP_MAX_WIDTH} ${CHIP_BASE} rounded-lg focus-visible:outline-offset-[-2px] [--lg-focus-offset:-2px] ${chipColors(isPicked)}`
 }
 
 /** Main button INSIDE a split-button wrapper. The WRAPPER is the flex item that
@@ -232,7 +259,7 @@ function chipClassName(isPicked: boolean, { shrink0 = false }: { shrink0?: boole
  *  future utility whose name merely contains `shrink-0`/`followup-chip`/`rounded-lg`
  *  cannot silently rewrite the wrong token and reintroduce the overlap. */
 function splitMainChipClassName(isPicked: boolean) {
-  return `flex-1 min-w-0 ${CHIP_BASE} rounded-l-lg border-transparent bg-transparent ${isPicked ? 'text-accent' : 'text-muted hover:text-text'}`
+  return `flex-1 min-w-0 ${CHIP_BASE} rounded-l-lg focus-visible:outline-offset-[-2px] border-transparent bg-transparent ${isPicked ? 'text-accent' : 'text-muted hover:text-text'}`
 }
 
 /** The split-button wrapper is the glass pill; its two buttons sit on it. */
@@ -353,7 +380,7 @@ function sendSegmentClassName(isPicked: boolean, pending: boolean) {
   // opens with `if (pending) return`, so a pointer hand here promises a click
   // that is already dropped. The hover accent below is still live while
   // pending — see the disposition on this span.
-  return `inline-flex items-center shrink-0 px-1.5 py-1.5 rounded-r-lg ${pending ? 'cursor-default' : 'cursor-pointer'} transition-all border border-transparent border-l-[color:var(--glass-edge)] bg-transparent ${
+  return `inline-flex items-center shrink-0 px-1.5 py-1.5 rounded-r-lg focus-visible:outline-offset-[-2px] ${pending ? 'cursor-default' : 'cursor-pointer'} transition-all border border-transparent border-l-[color:var(--glass-edge)] bg-transparent ${
     isPicked
       ? 'text-accent hover:bg-accent/20'
       : 'text-muted hover:text-accent'
@@ -606,11 +633,158 @@ function Chip({ option, isPicked, picked, quickSend, multi, onSelect, onSend, cl
   )
 }
 
+/**
+ * Chrome for an action chip. Same `CHIP_LAYOUT` box and colour tokens as a content
+ * chip, but with a SOLID danger border at rest, where a content chip only earns a
+ * border on hover or once picked. With the leading glyph in `ActionChip`, that is what
+ * separates "this does something" from "this sends text".
+ *
+ * DANGER, not accent: the accent palette is what a SELECTED content chip wears, and the
+ * product already paints this operation `text-danger` in `SessionActionsMenu`.
+ *
+ * `CHIP_LAYOUT`, not `CHIP_BASE`: `CHIP_BASE` carries `border-transparent`, which
+ * Tailwind emits after `border-danger/50` and so won at equal specificity.
+ *
+ * Armed (waiting for the second click) fills with the hover paint, so the chip
+ * visibly changes state even under a pointer that is still hovering it.
+ */
+function actionChipClassName(armed: boolean, { shrink0 = false }: { shrink0?: boolean } = {}) {
+  const palette = armed
+    ? 'border-solid border-danger bg-danger-subtle text-danger-text'
+    : 'border-solid border-danger/50 bg-bg-elevated text-muted hover:border-danger/70 hover:bg-danger-subtle hover:text-danger-text focus-visible:text-danger-text'
+  return `${shrink0 ? 'shrink-0 ' : ''}${ACTION_CHIP_MAX_WIDTH} ${CHIP_LAYOUT} rounded-lg cursor-pointer ${palette}`
+}
+
+/**
+ * The chip's accessible NAME and visible text: the effect plus the model's label. The
+ * label is model-authored free text and need never mention closing, so the fixed
+ * prefix is what names the consequence, on screen for a touch user who gets no hover.
+ */
+function actionChipAccessibleName(action: OfferedAction) {
+  return i18nT('components.followUpBar.action_closes_this_session', { label: action.label })
+}
+
+/** The one id this chip arms under in `useArmedDelete`, which keys by row. */
+const ACTION_ARM_ID = 'action'
+
+interface ActionChipProps {
+  action: OfferedAction
+  onAction?: (action: OfferedAction, armInstead?: () => void) => void
+  /** Asked on the first click: true when that click only arms the chip. */
+  needsSecondClick?: () => boolean
+  className: (armed: boolean) => string
+  /** Position in the row, continuing the content chips' stagger ladder. */
+  index: number
+  animating: boolean
+}
+
+/**
+ * A chip whose click runs a LOCAL UI action instead of composing or sending text.
+ *
+ * A SEPARATE component from `Chip` rather than a flag threaded through it. `Chip` has
+ * three routes to the text path (the undebounced `onSelect`, the debounced `onSelect`
+ * plus its double-click `onSend`, and the `▲` split segment), and a plan chip shows
+ * what intercepting only one of them costs: its double-click and `▲` still send the
+ * label as chat text. This component closes over neither `onSelect` nor `onSend`, so it
+ * cannot reach them.
+ *
+ * Click twice to confirm. When the host says the action would otherwise run with no
+ * question asked (`needsSecondClick`), the first click turns the label into "Click again
+ * to close" for `ARM_REVERT_MS`, through the shared `useArmedDelete` machine, and only a second click in that window runs
+ * it. A stray click therefore closes nothing, and a deliberate one needs no trip to a
+ * dialog. When the host's own close will ask anyway, one click hands straight to it, so
+ * the user confirms once, not twice. That hand-off carries `armInstead`, so a host whose
+ * final check finds no question to ask arms the chip rather than running the action.
+ */
+function ActionChip({ action, onAction, needsSecondClick, className, index, animating }: ActionChipProps) {
+  const entrance = chipEntrance(index, animating)
+  const { armedId, arm, confirm } = useArmedDelete(async () => { onAction?.(action) })
+  const armed = armedId === ACTION_ARM_ID
+
+  const fire = () => {
+    if (armed) { void confirm(ACTION_ARM_ID); return }
+    if (needsSecondClick?.()) { arm(ACTION_ARM_ID); return }
+    onAction?.(action, () => arm(ACTION_ARM_ID))
+  }
+
+  const restName = actionChipAccessibleName(action)
+  const armedName = i18nT('components.followUpBar.action_click_again_to_close', { label: action.label })
+  const name = armed ? armedName : restName
+  return (
+    <>
+      <button
+        type="button"
+        data-option-action="close"
+        data-armed={armed ? '' : undefined}
+        // Same reason as the content chip: keep keyboard focus in the textarea so a
+        // following Enter sends the composer rather than re-activating this chip.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={fire}
+        className={`${className(armed)} ${entrance.className}`}
+        style={entrance.style}
+        aria-label={name}
+      >
+        <span className="flex items-center gap-1.5 min-w-0">
+          <X size={13} aria-hidden="true" className="shrink-0" />
+          {/* Both labels share one grid cell, so the chip keeps its width when it arms and
+              the confirming click lands where the first one did. Wraps rather than
+              truncating: the clipped part would be the model's label. */}
+          <span aria-hidden="true" className="grid min-w-0">
+            <span data-action-label="" className={`col-start-1 row-start-1 block min-w-0 break-words${armed ? ' invisible' : ''}`}>{restName}</span>
+            <span data-action-armed-label="" className={`col-start-1 row-start-1 block min-w-0 break-words${armed ? '' : ' invisible'}`}>{armedName}</span>
+          </span>
+        </span>
+      </button>
+      {/* The button keeps no focus, so its new name alone is not announced. */}
+      <span className="sr-only" role="status">{armed ? name : ''}</span>
+    </>
+  )
+}
+
+/**
+ * The action chip, in its OWN group rather than as a sibling of the content chips.
+ * `max-two-buttons-per-row` reads a run of peer buttons as one row, and an action chip
+ * is not a peer of a content option: one sends text, the other closes the tab.
+ */
+function ActionGroup({
+  action, onAction, needsSecondClick, scope, animating, sourceKey, optionCount, shrink0 = false,
+}: {
+  action: OfferedAction | null
+  onAction?: (action: OfferedAction, armInstead?: () => void) => void
+  needsSecondClick?: () => boolean
+  scope?: string | null
+  animating: boolean
+  sourceKey?: string | null
+  optionCount: number
+  shrink0?: boolean
+}) {
+  if (!action) return null
+  return (
+    <div
+      // The divider is a LEFT border only in the scroll layout, which is one row that
+      // never wraps. Multiline takes `basis-full`, so the action always starts its own
+      // row instead of making a three-button row with two short options.
+      className={`${shrink0 ? 'shrink-0 ' : ''}flex min-w-0 max-w-full flex-wrap items-end ${CHIP_ROW_GAP} ${optionCount > 0 ? (shrink0 ? 'followup-action-group @[32rem]/followup:ml-1 @[32rem]/followup:pl-2 @[32rem]/followup:border-l border-border' : 'basis-full') : (shrink0 ? '' : 'basis-full')}`}
+    >
+      <ActionChip
+        // A new offer or another session starts unarmed: a first click never carries over.
+        key={`${scope ?? ''}\u0000${sourceKey ?? ''}\u0000close=${action.label}`}
+        action={action}
+        onAction={onAction}
+        needsSecondClick={needsSecondClick}
+        className={armed => actionChipClassName(armed, { shrink0 })}
+        index={optionCount}
+        animating={animating}
+      />
+    </div>
+  )
+}
+
 /** Both layouts render the same chips; `animating` is owned by the parent so a
  *  layout switch cannot restart an entrance that already played. */
 type LayoutProps = Omit<FollowUpBarProps, 'layout' | 'multi'> & { animating: boolean, multi: boolean }
 
-function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error }: LayoutProps) {
+function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope }: LayoutProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [attachEdges, edges, remeasure] = useScrollEdges<HTMLDivElement>()
   // Whether the CHIPS overflow, measured without the gutters: the gutters are
@@ -670,8 +844,10 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
   // changing the row's box, so no observer reports it: re-read the edges.
   useLayoutEffect(() => { remeasure() }, [overflows, remeasure])
 
-  // Chips changing keeps the row's own box, so no observer reports it.
-  useEffect(() => { remeasure(); measureOverflow() }, [options, remeasure, measureOverflow])
+  // Chips changing keeps the row's own box, so no observer reports it. Actions are
+  // in the dep list for the same reason options are: they are chips in this row, so
+  // an action-only row would otherwise never measure its own overflow.
+  useEffect(() => { remeasure(); measureOverflow() }, [options, action, remeasure, measureOverflow])
 
   // Scroll by ~80% of the visible width in the given direction, so a click
   // reveals the next set of chips while keeping one in view for continuity.
@@ -687,8 +863,15 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
   const arrowClass = 'absolute top-1/2 -translate-y-1/2 z-20 flex items-center justify-center h-6 w-6 rounded-full bg-bg-elevated border border-border text-muted hover:text-text hover:border-accent/40 shadow-sm cursor-pointer p-0'
 
   return (
-    <div className="pt-1">
-      <div className="relative">
+    <div className="pt-1 @container/followup">
+      {/* The close chip sits outside the scrolling strip so a long row can never
+          scroll it out of view. Below 32rem it stacks under the strip, because side
+          by side a long label would squeeze the strip to zero width. */}
+      {/* The whole row, arrows included, owns a sideways trackpad swipe even
+          at its end or when every chip fits, so the swipe never reaches the
+          chat's side panel (useTrackpadSwipe's OWNS_SCROLL_X_ATTR). */}
+      <div data-followup-scroll-row="" className={`flex flex-col @[32rem]/followup:flex-row @[32rem]/followup:items-end ${CHIP_ROW_GAP}`} {...OWNS_SCROLL_X_PROPS}>
+      <div className="relative min-w-0 flex-1">
       {edges.left && <div className="absolute left-0 top-0 bottom-0 w-10 z-10 pointer-events-none bg-gradient-to-r from-bg to-transparent" />}
       {edges.right && <div className="absolute right-0 top-0 bottom-0 w-10 z-10 pointer-events-none bg-gradient-to-l from-bg to-transparent" />}
       {edges.left && (
@@ -732,11 +915,12 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
           icon, a badge, a second line). Bottom, not centre: the strip sits
           directly above the composer, so that is the edge the row is read
           against.
-          `py-px -my-px`: overflow-x:auto forces overflow-y to auto as well, and
-          the glass hairline is drawn 0.5px OUTSIDE each chip's box, so a row
-          exactly one chip tall clips it. One pixel of padding, cancelled by the
-          negative margin, lets the line through without changing row height. */}
-      <div ref={setScroller} data-tip-boundary className={`flex ${CHIP_ROW_GAP} overflow-x-auto items-end py-px -my-px`} style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+          `py-1 -my-1`: overflow-x:auto forces overflow-y to auto as well, so a
+          row exactly one chip tall clips the glass hairline and the focus ring
+          top and bottom. Block-axis padding, cancelled by the negative margin,
+          leaves room without changing row height; the inline axis stays flush so
+          the edge fades and arrows still cover the scroller's clip box. */}
+      <div ref={setScroller} data-tip-boundary className={`flex ${CHIP_ROW_GAP} overflow-x-auto items-end py-1 -my-1`} style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
         {options.map((o, i) => {
           const isPicked = picked.has(o)
           const chipPending = !!pendingOptions?.has(o)
@@ -771,12 +955,23 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
         {overflows && <span aria-hidden="true" data-arrow-gutter="" className={ARROW_GUTTER_CLASS} />}
       </div>
       </div>
+      <ActionGroup
+        action={action ?? null}
+        onAction={onAction}
+        needsSecondClick={actionNeedsSecondClick}
+        scope={actionScope}
+        animating={animating}
+        sourceKey={sourceKey}
+        optionCount={options.length}
+        shrink0
+      />
+      </div>
       {error != null && <ChipError error={error} />}
     </div>
   )
 }
 
-function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error }: LayoutProps) {
+function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope }: LayoutProps) {
   return (
     // Bottom-aligned for the same reason as the scroll layout: with the
     // one-line clamp every chip is already the same height, so this only
@@ -810,22 +1005,40 @@ function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, 
           />
         )
       })}
+      <ActionGroup
+        action={action ?? null}
+        onAction={onAction}
+        needsSecondClick={actionNeedsSecondClick}
+        scope={actionScope}
+        animating={animating}
+        sourceKey={sourceKey}
+        optionCount={options.length}
+      />
     </div>
     {error != null && <ChipError error={error} />}
     </>
   )
 }
 
-function FollowUpBar({ options, picked, onSelect, onSend, quickSend, multi = true, layout = 'multiline', sourceKey, pendingOptions, refusedOptions, error }: FollowUpBarProps) {
+function FollowUpBar({ options, picked, onSelect, onSend, quickSend, multi = true, layout = 'multiline', sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope }: FollowUpBarProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Content-keyed, not identity-keyed: the caller rebuilds the array on every
   // render, so an identity comparison would restart the entrance constantly.
   // \u0000 cannot occur inside an option label.
-  const animating = useChipEntrance(options.join('\u0000'))
+  //
+  // Actions are part of the key because they are part of the row's offer: an
+  // action-only row has no options at all, so an options-only key would be the
+  // empty string for every such row and the second one in a session would never
+  // play its entrance. Byte-identical when there is no action, so no existing
+  // row's entrance changes.
+  const animating = useChipEntrance(
+    // An empty entry marks where the action starts: no option label is empty.
+    [...options, ...(action ? ['', action.label] : [])].join('\u0000'),
+  )
   if (layout === 'scroll') {
-    return <ScrollLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} />
+    return <ScrollLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} action={action} onAction={onAction} actionNeedsSecondClick={actionNeedsSecondClick} actionScope={actionScope} />
   }
-  return <MultilineLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} />
+  return <MultilineLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} action={action} onAction={onAction} actionNeedsSecondClick={actionNeedsSecondClick} actionScope={actionScope} />
 }
 
 export default memo(FollowUpBar)

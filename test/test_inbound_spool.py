@@ -152,6 +152,7 @@ def _turn(route: InboundRoute | None) -> ChannelTurn:
         user_text="what is the deploy status?",
         renderer=_Renderer(),
         approval_mode="auto",
+        owner="",
         inbound_route=route,
     )
 
@@ -589,6 +590,63 @@ def test_a_short_quote_is_not_truncated(spool_home: Path) -> None:
 
     assert "too long to quote" not in transport.sent[0][1]
     assert "> short" in transport.sent[0][1]
+
+
+def _quoted_lines(spool_home: Path, **kw: Any) -> list[str]:
+    """Spool one entry, replay it, and return the lines of the quote block."""
+    _spool(spool_home, **kw)
+    transport = _Transport()
+    asyncio.run(replay_spooled(transports={"telegram": transport}))
+    return transport.sent[0][1].split("\n\n", 1)[1].split("\n")
+
+
+def test_a_media_only_quote_opens_with_the_attachment_note(spool_home: Path) -> None:
+    """RED-BEFORE: the note's leading paragraph break quoted two empty lines first."""
+    lines = _quoted_lines(spool_home, text="", attachments_dropped=1)
+
+    assert lines == ["> (Its 1 attachment(s) are not carried over — resend those too.)"]
+
+
+def test_a_named_media_only_quote_opens_with_the_attachment_note(spool_home: Path) -> None:
+    lines = _quoted_lines(
+        spool_home,
+        text="",
+        attachments_dropped=2,
+        attachment_names=("a.png", "b.png"),
+    )
+
+    assert lines == [
+        "> (Its 2 attachment(s) are not carried over — resend those too: a.png, b.png.)"
+    ]
+
+
+def test_a_text_quote_keeps_the_blank_line_before_the_attachment_note(
+    spool_home: Path,
+) -> None:
+    lines = _quoted_lines(spool_home, text="see this", attachments_dropped=1)
+
+    assert lines == [
+        "> see this",
+        "> ",
+        "> (Its 1 attachment(s) are not carried over — resend those too.)",
+    ]
+
+
+def test_a_text_quote_without_attachments_is_unchanged(spool_home: Path) -> None:
+    assert _quoted_lines(spool_home, text="see this") == ["> see this"]
+
+
+def test_a_media_only_quote_counts_the_names_it_could_not_list(spool_home: Path) -> None:
+    lines = _quoted_lines(
+        spool_home,
+        text="",
+        attachments_dropped=3,
+        attachment_names=("a.png",),
+    )
+
+    assert lines == [
+        "> (Its 3 attachment(s) are not carried over — resend those too: a.png and 2 more.)"
+    ]
 
 
 def test_the_notice_is_made_display_safe_for_the_transport(spool_home: Path) -> None:
@@ -1475,6 +1533,7 @@ def test_the_spooled_text_is_the_user_message_not_the_model_prompt(
         user_text="<private rules the operator configured>\n\nwhen is the deploy?",
         renderer=_Renderer(),
         approval_mode="auto",
+        owner="",
         inbound_route=InboundRoute(conversation_id="p1", text="when is the deploy?"),
     )
 
@@ -1505,6 +1564,7 @@ def test_the_turn_prompt_is_never_a_fallback_for_a_route_with_no_text(
         user_text="<private rules>\n\n",
         renderer=_Renderer(),
         approval_mode="auto",
+        owner="",
         inbound_route=InboundRoute(conversation_id="p1"),
     )
 
@@ -1524,6 +1584,7 @@ def test_a_media_only_rules_mode_message_spools_no_rules(monkeypatch, spool_home
         user_text="<private rules>\n\n",
         renderer=_Renderer(),
         approval_mode="auto",
+        owner="",
         inbound_route=InboundRoute(conversation_id="p1", text="", attachments_dropped=1),
     )
 

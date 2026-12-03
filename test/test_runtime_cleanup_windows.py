@@ -754,16 +754,29 @@ async def test_a_child_exiting_259_reads_as_exited_and_its_drain_finishes(
     ready = tmp_path / "ready"
 
     async def wait_for_file(path, writer=None):
-        def _ready():
+        """Return the file's text once a read of it succeeds.
+
+        A file the helper has just renamed into place can still be held open by
+        that rename or by a scanner, and Windows refuses the open with a sharing
+        violation (``PermissionError``), so the read itself is the readiness
+        signal and that refusal means "not yet".
+        """
+
+        def _read():
             if path.exists():
-                return True
+                return path.read_text(encoding="utf-8")
             if writer is not None and writer.returncode is not None:
                 raise AssertionError(
                     f"fixture exited with {writer.returncode} before writing {path.name}"
                 )
-            return False
+            return None
 
-        await async_wait_until(_ready, describe=lambda: f"fixture never wrote {path.name}")
+        return await async_wait_until(
+            _read,
+            describe=lambda: f"fixture never wrote {path.name}",
+            ignoring=(PermissionError,),
+            off_loop=True,
+        )
 
     # The child writes `ready` once it runs. The file's existence is the whole
     # signal and nothing reads its content, so a plain write needs no
@@ -824,8 +837,7 @@ async def test_a_child_exiting_259_reads_as_exited_and_its_drain_finishes(
                 stderr=asyncio.subprocess.DEVNULL,
                 creationflags=pc.CREATE_NEW_PROCESS_GROUP | 0x00000008,  # DETACHED_PROCESS
             )
-            await wait_for_file(attached, helper)
-            outcome = attached.read_text(encoding="utf-8")
+            outcome = await wait_for_file(attached, helper)
             assert outcome == "1 0", f"helper did not attach (result, error: {outcome})"
         go.touch()
         assert (
@@ -1217,3 +1229,139 @@ async def test_observed_root_exit_ends_the_tree_it_left_behind(tmp_path, monkeyp
 
         await _assert_exited([tree.wrapper, tree.sleeper])
         assert not pc._WINDOWS_TREE_ADMISSIONS
+
+
+def _child_row(member, root):
+    return f"{member[0]}:{root[0]}:{member[1]}"
+
+
+def _orphan_the_session_row(home, root):
+    """Point the root's session row at a gateway that exited; the returned Popen pins its pid."""
+    import subprocess
+
+    python = getattr(sys, "_base_executable", sys.executable)
+    gone = subprocess.Popen([python, "-I", "-S", "-c", ""], creationflags=pc._SUBPROCESS_NO_WINDOW)
+    gone.wait(timeout=60)
+    path = home / "kiro_session_pids.txt"
+    rows = [ln for ln in _ledger_lines(home, "kiro_session_pids.txt") if f":{root[0]}:" in ln]
+    assert rows, "the fixture registered no session row for its root"
+    path.write_text("".join(f"{gone.pid}:{root[0]}:{root[1]}\n" for _ in rows), encoding="utf-8")
+    return gone, f"{gone.pid}:{root[0]}:{root[1]}"
+
+
+async def _record_then_exit_root(tree):
+    await _bounded(tree.rt._snapshot_descendants(), what="the runtime's descendant pass")
+    (tree.directory / "root-exit").touch()
+    await _bounded(tree.process.wait(), what="root exit")
+
+
+@pytest.mark.asyncio
+async def test_the_recorder_writes_exact_rows_for_a_live_windows_tree(tmp_path, monkeypatch):
+    async with _chain_tree(tmp_path, monkeypatch) as tree:
+        await _bounded(tree.rt._snapshot_descendants(), what="the runtime's descendant pass")
+
+        rows = _ledger_lines(tmp_path, "kiro_pids.txt")
+        assert _child_row(tree.wrapper, tree.root) in rows
+        assert _child_row(tree.sleeper, tree.root) in rows
+        assert tree.rt._child_pids[tree.sleeper[0]][0] == tree.sleeper[1]
+
+
+@pytest.mark.asyncio
+async def test_the_next_gateway_ends_a_recorded_tree_whose_root_exited(
+    tmp_path, monkeypatch, caplog
+):
+    async with _chain_tree(tmp_path, monkeypatch) as tree:
+        await _record_then_exit_root(tree)
+        assert _identity(*tree.sleeper)[2] is None
+        gone, session_row = _orphan_the_session_row(tmp_path, tree.root)
+        caplog.set_level("DEBUG", logger="kiro_crew.session_pid")
+
+        await asyncio.to_thread(session_pid.cleanup_orphaned_sessions)
+
+        await _assert_exited([tree.wrapper, tree.sleeper])
+        rows = _ledger_lines(tmp_path, "kiro_pids.txt")
+        assert _child_row(tree.wrapper, tree.root) not in rows
+        assert _child_row(tree.sleeper, tree.root) not in rows
+        assert session_row not in _ledger_lines(tmp_path, "kiro_session_pids.txt")
+        assert not [r for r in caplog.records if "row kept" in r.getMessage()]
+        assert [r for r in caplog.records if "row pruned" in r.getMessage()]
+        assert gone.returncode == 0
+
+
+@pytest.mark.asyncio
+async def test_a_reused_pid_and_an_unrecorded_process_are_never_signalled(tmp_path, monkeypatch):
+    async with _chain_tree(tmp_path, monkeypatch) as tree:
+        await _bounded(tree.rt._snapshot_descendants(), what="the runtime's descendant pass")
+        # The wrapper loses its row, so nothing records it; the sleeper's live parent is
+        # then a process the pass may not end, which keeps the sleeper's row too.
+        assert session_pid._replace_child_pids({}, parent_pid=tree.root[0], drop=[tree.wrapper[0]])
+        stranger, stranger_handle = _spawn_sleeper(tmp_path)
+        try:
+            reused = str(int(pc.get_process_start_id(stranger.pid)) - 1)
+            assert session_pid._replace_child_pids(
+                {stranger.pid: (reused, None)}, parent_pid=tree.root[0]
+            )
+            (tree.directory / "root-exit").touch()
+            await _bounded(tree.process.wait(), what="root exit")
+
+            await asyncio.to_thread(session_pid._cleanup_orphaned_mcp_servers)
+
+            rows = _ledger_lines(tmp_path, "kiro_pids.txt")
+            assert f"{stranger.pid}:{tree.root[0]}:{reused}" not in rows
+            assert _child_row(tree.sleeper, tree.root) in rows
+            assert stranger.poll() is None
+            assert _identity(*tree.wrapper)[2] is None
+            assert _identity(*tree.sleeper)[2] is None
+        finally:
+            pc.terminate_process_handle(stranger_handle)
+            stranger.wait(timeout=60)
+            pc.close_process_handle(stranger_handle)
+
+
+@pytest.mark.asyncio
+async def test_a_live_link_member_the_pass_cannot_end_vetoes_its_dependent(tmp_path, monkeypatch):
+    async with _chain_tree(tmp_path, monkeypatch) as tree:
+        await _bounded(tree.rt._snapshot_descendants(), what="the runtime's descendant pass")
+        wrong = str(int(tree.wrapper[1]) + 1)
+        assert session_pid._replace_child_pids(
+            {tree.wrapper[0]: (wrong, None)}, parent_pid=tree.root[0]
+        )
+        (tree.directory / "root-exit").touch()
+        await _bounded(tree.process.wait(), what="root exit")
+
+        # The root's console host is a recorded member too, and is ended when it has
+        # not left with the root yet, so the count is not asserted.
+        await asyncio.to_thread(session_pid._cleanup_orphaned_mcp_servers)
+
+        rows = _ledger_lines(tmp_path, "kiro_pids.txt")
+        assert f"{tree.wrapper[0]}:{tree.root[0]}:{wrong}" not in rows
+        assert _child_row(tree.sleeper, tree.root) in rows
+        assert _identity(*tree.wrapper)[2] is None
+        assert _identity(*tree.sleeper)[2] is None
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_racing_this_gateways_own_drain_leaves_nothing_pending(
+    tmp_path, monkeypatch
+):
+    async with _chain_tree(tmp_path, monkeypatch) as tree:
+        stranger, stranger_handle = _spawn_sleeper(tmp_path)
+        try:
+            await _record_then_exit_root(tree)
+
+            await _bounded(
+                asyncio.gather(
+                    tree.rt._retire_tracking_after_exit(),
+                    asyncio.to_thread(session_pid._cleanup_orphaned_mcp_servers),
+                ),
+                what="the drain and the sweep",
+            )
+
+            await _assert_exited([tree.wrapper, tree.sleeper])
+            assert not pc._WINDOWS_TREE_ADMISSIONS
+            assert not pc._PENDING_WINDOWS_TREE_CLEANUPS
+            assert stranger.poll() is None
+        finally:
+            pc.terminate_process_handle(stranger_handle)
+            stranger.wait(timeout=60)
+            pc.close_process_handle(stranger_handle)

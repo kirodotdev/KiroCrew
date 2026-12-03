@@ -1,13 +1,15 @@
 """What the agent surface remembers about each code channel.
 
 One small JSON document, ``routing/slack-code-channel-surface.json`` under the
-Kiro Crew data home, keyed by channel id. It holds pointers and
+Kiro Crew data home, keyed by channel id (a Conductor thread's board by :func:`room_key`). It holds pointers and
 digests only: the agent's own context-bar items, the plan canvas id, the digest of
 the command set last registered, which message is the current wrap-up, the
 pinned work board's ts, digest and already-sent alert tokens, the view tabs this
 gateway opened, the plan-canvas comment ids already delivered, the message last
-recorded as the live summary and the refusals already told. The
-wrap-up and archive STAMPS live on the binding (``Binding.wrapped_up_at`` /
+recorded as the live summary and the refusals already told. An ordinary channel
+with Conductor threads has a record of its own, under the channel id, for the
+canvas of its Conductor work (its id, permalink, digest and the conductors shown).
+The wrap-up and archive STAMPS live on the binding (``Binding.wrapped_up_at`` /
 ``archived_at``), not here. Never message
 content beyond the agent's short context-bar labels.
 
@@ -107,11 +109,18 @@ class SurfaceRecord:
     summary_message_ts: str = ""
     #: Channel-level Slack refusals the people were already told about (once each).
     notices: tuple[str, ...] = ()
+    #: The canvas this gateway made for the channel's Conductor work (``""``
+    #: before one; :mod:`.board.canvas`), its permalink, the digest of the
+    #: document last written, and the conductor sessions that had a section in it.
+    work_canvas_id: str = ""
+    work_canvas_link: str = ""
+    work_canvas_digest: str = ""
+    work_canvas_sessions: tuple[str, ...] = ()
     updated_at: float = field(default=0.0)
 
 
 _FIELDS = {f.name for f in fields(SurfaceRecord)}
-_STRING_TUPLES = ("board_alerts", "canvas_seen", "notices")
+_STRING_TUPLES = ("board_alerts", "canvas_seen", "notices", "work_canvas_sessions")
 #: Fields read apart from the scalar check: the lists, and the work board's one bool.
 _NON_SCALAR = frozenset({"context_bar", "views", "board_pinned", *_STRING_TUPLES})
 #: The type each scalar field must have on disk (the fields above are checked apart).
@@ -120,6 +129,17 @@ _SCALAR_TYPES: dict[str, type | tuple[type, ...]] = {
     for f in fields(SurfaceRecord)
     if f.name not in _NON_SCALAR
 }
+
+
+def room_key(binding: Any) -> str:
+    """The key a binding's board state is kept under: the channel id for a code
+    channel, ``"<channel_id>:<anchor_ts>"`` for a Conductor thread (one channel can
+    hold many, so the channel alone would make them share one board message)."""
+    if getattr(binding, "thread", False) is True:
+        from kiro_crew.slack.code_channels.store import thread_key
+
+        return thread_key(binding.channel_id, binding.anchor_ts)
+    return str(binding.channel_id)
 
 
 def _default_path() -> Path:
@@ -233,15 +253,16 @@ class SurfaceStore:
 
         Past :data:`MAX_RECORDS` the record just *written* always stays,
         archived channels' records go first, and among the rest records
-        pointing at something posted in Slack (the plan canvas, the wrap-up) go
-        last: losing one strands that canvas or button for good.
+        pointing at something posted in Slack (the plan canvas, the wrap-up, the
+        Conductor work canvas) go last: losing one strands that canvas or button
+        for good.
         """
         ordered = sorted(
             records.values(),
             key=lambda r: (
                 r.channel_id == written,
                 not r.archived_at,
-                bool(r.plan_canvas_id or r.summary_ts),
+                bool(r.plan_canvas_id or r.summary_ts or r.work_canvas_id),
                 r.updated_at,
             ),
             reverse=True,

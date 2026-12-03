@@ -313,6 +313,10 @@ class _Connection:
             return await asyncio.wait_for(future, timeout)
         finally:
             self.pending.pop(req_id, None)
+            if future.done() and not future.cancelled():
+                # fail_pending can fail the request while its frame is still being
+                # written; read that failure, or asyncio logs it as never retrieved.
+                future.exception()
 
     def fail_pending(self, exc: BaseException) -> None:
         for future in self.pending.values():

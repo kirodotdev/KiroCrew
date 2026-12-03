@@ -10,6 +10,7 @@ must not depend on a symlink it does not own.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import subprocess
 from pathlib import Path
@@ -170,6 +171,35 @@ def test_exec_in_pod_execs_the_pods_binary_with_the_pod_env(tmp_path, monkeypatc
     assert seen["path"] == expected
     assert seen["argv"] == [expected, "cron", "list"]
     assert seen["env"]["KIROCREW_HOME"] == str(cfg.home_dir("wt-feature"))  # type: ignore[index]
+
+
+def test_exec_in_pod_keeps_inherited_signal_ignores_across_the_exec(tmp_path, monkeypatch):
+    """The pod's command starts with the ignores its launcher asked for, not the released handler."""
+    from kiro_crew.pod import runtime_boot
+
+    cfg = _pod_cfg(tmp_path)
+    checkout = _provisioned_checkout(tmp_path)
+    monkeypatch.setattr(rt, "read_env_file", lambda c, n: {"CHECKOUT": str(checkout)})
+    monkeypatch.setattr(rt, "IS_WINDOWS", False)
+    events: list[str] = []
+
+    @contextlib.contextmanager
+    def recording_keep():
+        events.append("keep")
+        try:
+            yield ()
+        finally:
+            events.append("release again")
+
+    def _fake_execve(path, argv, env):
+        events.append("exec")
+        raise SystemExit(0)  # stand in for "process replaced"
+
+    monkeypatch.setattr(runtime_boot, "kept_across_exec", recording_keep)
+    monkeypatch.setattr(rt.os, "execve", _fake_execve)
+    with pytest.raises(SystemExit):
+        rt.exec_in_pod(cfg, "wt-feature", ["cron", "list"])
+    assert events == ["keep", "exec", "release again"]
 
 
 class _FakeChild:

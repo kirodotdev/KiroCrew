@@ -370,6 +370,21 @@ def test_a_pull_request_with_anything_else_to_do_keeps_the_shipped_floor(overrid
     assert _gate._quiet_floor(_plain_loop(), monitor) == _FLOOR
 
 
+def test_a_mergeability_github_is_still_computing_keeps_the_review_wait_floor():
+    """GitHub recomputing mergeability after the base moves must not cut the wait short."""
+    computing = _pr_monitor(_review_wait_facts(mergeability="UNKNOWN"))
+    settled_mergeable = _plain_loop()
+    settled_mergeable.judge_pr_seen = {"digest": "d" * 16, "settled": {"mergeability": "MERGEABLE"}}
+    assert _gate._quiet_floor(settled_mergeable, computing) == _REVIEW_FLOOR
+    settled_conflicting = _plain_loop()
+    settled_conflicting.judge_pr_seen = {
+        "digest": "d" * 16,
+        "settled": {"mergeability": "CONFLICTING"},
+    }
+    assert _gate._quiet_floor(settled_conflicting, computing) == _FLOOR, "it settled conflicting"
+    assert _gate._quiet_floor(_plain_loop(), computing) == _FLOOR, "nothing settled reads as read"
+
+
 def test_an_unchanged_review_wait_still_skips_the_judge(monkeypatch):
     # The review-wait floor must not turn every unchanged tick into a judge call that
     # then delivers at the judge's own ten-tick floor.

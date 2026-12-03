@@ -41,6 +41,8 @@ IDC_WHOAMI = json.dumps(
     }
 )
 BUILDER_WHOAMI = json.dumps({"email": "user@example.com", "accountType": "BuilderId"})
+# An instance-named access portal: SSO-OIDC takes this host with no path.
+PORTAL_HOST = "ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com"
 
 
 # ── shared model ─────────────────────────────────────────────────────────────
@@ -136,6 +138,48 @@ class TestLoginTargetValidation:
         otherwise the organization's own portal URL, whatever partition or
         domain it lives on."""
         assert normalize_start_url(raw) == canonical
+
+    @pytest.mark.parametrize(
+        "raw, canonical",
+        [
+            # SSO-OIDC refuses these hosts once /start is added.
+            (f"https://{PORTAL_HOST}", f"https://{PORTAL_HOST}"),
+            (f"https://{PORTAL_HOST}/", f"https://{PORTAL_HOST}"),
+            (PORTAL_HOST, f"https://{PORTAL_HOST}"),
+            (f"https://{PORTAL_HOST.upper()}", f"https://{PORTAL_HOST}"),
+            (
+                "https://ssoins-0123456789abcdef.portal.us-west-2.app.aws",
+                "https://ssoins-0123456789abcdef.portal.us-west-2.app.aws",
+            ),
+            ("https://sso.example.com", "https://sso.example.com"),
+            ("https://awsapps.com.example.com", "https://awsapps.com.example.com"),
+            ("https://notawsapps.com", "https://notawsapps.com"),
+            # SSO-OIDC refuses these hosts without /start.
+            ("https://example.awsapps.com/", "https://example.awsapps.com/start"),
+            ("EXAMPLE.awsapps.com", "https://example.awsapps.com/start"),
+            ("https://d-0123456789.awsapps.com", "https://d-0123456789.awsapps.com/start"),
+            # A China-partition awsapps.cn host is sent with /start too.
+            ("https://example.awsapps.cn", "https://example.awsapps.cn/start"),
+            ("d-0123456789.awsapps.cn/", "https://d-0123456789.awsapps.cn/start"),
+            # A path the user typed is sent as typed.
+            (f"https://{PORTAL_HOST}/start", f"https://{PORTAL_HOST}/start"),
+        ],
+    )
+    def test_a_missing_path_becomes_start_only_on_an_awsapps_host(self, raw, canonical):
+        """SSO-OIDC takes ``<org>.awsapps.com`` only with ``/start`` and an
+        instance-named portal only with no path, so each is sent in its own form."""
+        assert normalize_start_url(raw) == canonical
+
+    def test_an_instance_portal_from_whoami_is_the_target_and_matches_it(self):
+        """The start URL ``whoami`` reports for an instance-named portal has no
+        path; the launch target keeps it that way and the same identity matches."""
+        identity = {
+            "account_type": ACCOUNT_TYPE_IDENTITY_CENTER,
+            "start_url": f"https://{PORTAL_HOST}",
+        }
+        target = target_from_whoami(identity, region="us-west-2")
+        assert target is not None and target.start_url == f"https://{PORTAL_HOST}"
+        assert identity_matches_target(identity, target)
 
     @pytest.mark.parametrize(
         "raw, reason",
@@ -1072,7 +1116,7 @@ class TestHandlerBoundary:
 
         monkeypatch.setattr(sessions_mod, "_wrap_argv_whoami", lambda b: (["kiro-cli"], None))
         monkeypatch.setattr(sessions_mod, "cgroup_scope_argv", lambda argv: argv)
-        monkeypatch.setattr(sessions_mod, "scrub_agent_subprocess_env", lambda: {})
+        monkeypatch.setattr(sessions_mod, "_kiro_cli_child_env", lambda env: {})
         current: dict[str, object] = {}
 
         async def fake_spawn(argv, **kw):

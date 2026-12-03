@@ -25,8 +25,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from test_cron_acp_retry import gw_and_cb  # noqa: F401  (fixture)
 
-from kiro_crew.acp.client import AcpError
-from kiro_crew.llm_helpers import SESSION_NOT_FOUND_GIVE_UP_TEXT, SESSION_NOT_FOUND_RETRY_NOTICE
+from kiro_crew.acp.client import AcpError, AcpProcessDied
+from kiro_crew.llm_helpers import (
+    SESSION_NOT_FOUND_GIVE_UP_TEXT,
+    SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
+    SESSION_NOT_FOUND_RETRY_NOTICE,
+)
 from kiro_crew.providers.base import EVENT_TOOL_CALL, LLMEvent
 from kiro_crew.testing.wait import async_wait_until
 
@@ -760,3 +764,219 @@ def test_cron_alert_names_the_skipped_rerun_after_a_tool(gw_and_cb):  # noqa: F8
     alert = str(gw.dashboard_state.notify.call_args)
     assert SESSION_NOT_FOUND_NOT_REPLAYED_TEXT in alert
     assert SESSION_NOT_FOUND_GIVE_UP_TEXT not in alert
+
+
+def _process_exited_after_tool() -> AcpError:
+    """The transport's exit error after a tool ran, its stderr tail naming the lost session."""
+    from kiro_crew.llm_helpers import TOOL_ACTIVITY_ATTR
+
+    exc = AcpError("ACP process exited (code=1) \u2014 Error: Session not found: s-1")
+    setattr(exc, TOOL_ACTIVITY_ATTR, True)
+    return exc
+
+
+def _process_exited() -> AcpError:
+    """The transport's exit error with no stderr tail, as a run outside persistent memory sees it."""
+    return AcpError("ACP process exited (code=1)")
+
+
+def _pipe_broken() -> AcpError:
+    """A process death while the run claimed its session, before any prompt went out."""
+    return AcpProcessDied("ACP process pipe broken: Connection lost")
+
+
+def _throttled() -> AcpError:
+    return AcpError("throttled", transient=True)
+
+
+_WALK = "primary-m unavailable; fallbacks fb-1 also unavailable"
+_FIRST_WALK = "primary-m throttled; fallbacks fb-2 also unavailable"
+
+
+def _with_walk(exc: AcpError, walk: str) -> AcpError:
+    from kiro_crew.llm_helpers import FALLBACK_STORY_ATTR
+
+    setattr(exc, FALLBACK_STORY_ATTR, walk)
+    return exc
+
+
+def _refused_after_a_walk() -> AcpError:
+    """A retry that reconnected, then walked its fallback models and was refused by each."""
+    return _with_walk(AcpError("the model refused the request", transient=False), _WALK)
+
+
+def _process_exited_with_a_walk() -> AcpError:
+    """A process exit carrying a walk of its own, so each walk's place in the alert shows."""
+    return _with_walk(_process_exited(), _FIRST_WALK)
+
+
+def _shown(exc: Exception) -> str:
+    """An error as the alert shows it: its type and words, then its own fallback walk."""
+    from kiro_crew.llm_helpers import FALLBACK_STORY_ATTR
+
+    walk = getattr(exc, FALLBACK_STORY_ATTR, "")
+    text = f"{type(exc).__name__}: {exc}"
+    return f"{text} [{walk}]" if walk else text
+
+
+def _opens_with(sentence: str, *, reported: int = 0):
+    """The alert: *sentence*, then the error of the attempt it reports."""
+    return lambda raised: f"{sentence} {_shown(raised[reported])}"
+
+
+def _retried_and_failed(raised: list[Exception]) -> str:
+    """The retry's own error and walk lead, then the first attempt's."""
+    return (
+        f"The run was retried and failed again: {_shown(raised[-1])}. "
+        f"The first attempt failed with {_shown(raised[0])}"
+    )
+
+
+def _credential_remedy(raised: list[Exception]) -> str:
+    """The provider's remedy for the retry's credential failure, then the first attempt's error."""
+    from kiro_crew.llm_helpers import credential_give_up_text
+
+    remedy = credential_give_up_text(raised[-1]).rstrip(".")
+    return f"{remedy}. The first attempt failed with {_shown(raised[0])}"
+
+
+_GIVE_UP = _opens_with(SESSION_NOT_FOUND_GIVE_UP_TEXT)
+_NOT_REPLAYED = _opens_with(SESSION_NOT_FOUND_NOT_REPLAYED_TEXT)
+# Every claim of the retry fails, whatever backoff the retry's own frame takes.
+_RETRY_CANNOT_START = (None,) + (_pipe_broken,) * 4
+
+# One row per way a single-agent turn reaches its alert after its retry, or without
+# one: what each claim of a session does in turn (raise, or None for a live session,
+# as every claim past the list), what each stream raises in turn, whether the reset
+# before the retry fails, and the alert's text from the errors raised, in order.
+_RERUN_ALERTS = {
+    "exit-naming-a-lost-session-after-a-tool-then-lost-before-a-tool": (
+        (),
+        (_process_exited_after_tool, _lost),
+        False,
+        _GIVE_UP,
+    ),
+    "exit-naming-a-lost-session-after-a-tool-then-lost-after-a-tool": (
+        (),
+        (_process_exited_after_tool, _process_exited_after_tool),
+        False,
+        _retried_and_failed,
+    ),
+    "exit-naming-a-lost-session-after-a-tool-then-failed-otherwise": (
+        (),
+        (_process_exited_after_tool, _refused_after_a_walk),
+        False,
+        _retried_and_failed,
+    ),
+    "lost-before-a-tool-then-lost-again": ((), (_lost, _lost), False, _GIVE_UP),
+    "lost-before-a-tool-then-lost-after-a-tool": (
+        (),
+        (_lost, _lost_after_tool),
+        False,
+        _retried_and_failed,
+    ),
+    "lost-before-a-tool-then-credentials-dead": (
+        (),
+        (_lost, _credential_dead),
+        False,
+        _credential_remedy,
+    ),
+    "credentials-dead-then-credentials-dead-again": (
+        (),
+        (_credential_dead, _credential_dead),
+        False,
+        _credential_remedy,
+    ),
+    "lost-before-a-tool-then-failed-otherwise": (
+        (),
+        (_lost, _refused_after_a_walk),
+        False,
+        _retried_and_failed,
+    ),
+    "exit-then-lost": ((), (_process_exited, _lost), False, _GIVE_UP),
+    "exit-then-failed-otherwise": (
+        (),
+        (_process_exited, _refused_after_a_walk),
+        False,
+        _retried_and_failed,
+    ),
+    "exit-then-the-retry-could-not-start": (
+        _RETRY_CANNOT_START,
+        (_process_exited,),
+        False,
+        _retried_and_failed,
+    ),
+    "pipe-broken-before-the-prompt-then-failed-otherwise": (
+        (_pipe_broken,),
+        (_refused_after_a_walk,),
+        False,
+        _retried_and_failed,
+    ),
+    "exit-with-its-own-walk-then-failed-otherwise": (
+        (),
+        (_process_exited_with_a_walk, _refused_after_a_walk),
+        False,
+        _retried_and_failed,
+    ),
+    "exit-naming-a-lost-session-after-a-tool-reset-fails": (
+        (),
+        (_process_exited_after_tool,),
+        True,
+        _NOT_REPLAYED,
+    ),
+    "lost-before-a-tool-reset-fails": ((), (_lost,), True, _GIVE_UP),
+    "throttled-before-the-prompt-then-lost-after-a-tool": (
+        (_throttled,),
+        (_lost_after_tool,),
+        False,
+        _opens_with(SESSION_NOT_FOUND_NOT_REPLAYED_TEXT, reported=-1),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("claims", "streams", "reset_fails", "alert"),
+    list(_RERUN_ALERTS.values()),
+    ids=list(_RERUN_ALERTS),
+)
+def test_cron_alert_opens_with_how_the_re_run_ended(
+    gw_and_cb, claims, streams, reset_fails, alert  # noqa: F811
+):
+    """After a retry the alert says how the retry ended, not what the first error said."""
+    gw, get_cb, capture_cron = gw_and_cb
+    gw.dashboard_state = MagicMock()
+    if reset_fails:
+        gw.sessions.reset = AsyncMock(side_effect=[RuntimeError("reset failed"), None, None, None])
+    live = gw.sessions.get_or_create.return_value
+    claim_makers, stream_makers = iter(claims), iter(streams)
+    raised: list[Exception] = []
+    calls = 0
+
+    def fail(make):
+        raised.append(make())
+        raise raised[-1]
+
+    def claim(*_a, **_k):
+        make = next(claim_makers, None)
+        if make is None:
+            return live
+        fail(make)
+
+    async def stream(*_a, **_k):
+        nonlocal calls
+        calls += 1
+        fail(next(stream_makers))
+
+    gw.sessions.get_or_create = AsyncMock(side_effect=claim)
+    with (
+        patch("kiro_crew.slack.gateway.transient_retry_delay", return_value=0.0),
+        pytest.raises(AcpError),
+    ):
+        _run_cron(gw, get_cb, capture_cron, _job(), stream=stream)
+    assert calls == len(streams)
+    gw.dashboard_state.notify.assert_called_once()
+    from kiro_crew.slack.gateway import _CRON_FAILURE_DETAIL_CAP
+
+    # The cap trims the alert from its end, the first attempt's error.
+    detail = alert(raised)[:_CRON_FAILURE_DETAIL_CAP]
+    assert gw.dashboard_state.notify.call_args.args[2] == f"Error: Job failed:\n{detail}"

@@ -101,38 +101,6 @@ class TestRule1RemovingAGitTreeClearsTheReadOnlyBit:
         assert [p.name for p in tmp_path.iterdir() if ".partial-" in p.name] == []
         assert any("Restored the previous checkout" in line for line in log)
 
-    @pytest.mark.asyncio
-    async def test_a_refused_vault_clone_leaves_no_checkout(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only_objects: None
-    ) -> None:
-        from kiro_crew.apps.builtins.md_notebook import server
-
-        monkeypatch.setattr(server, "_HOME", tmp_path / "home")
-
-        async def _clone(*, dir_: str, vault_id: str, **_kwargs: object) -> dict:
-            _plant_checkout(Path(dir_))
-            return {"id": vault_id, "localPath": dir_}
-
-        async def _refuse(_vault: dict, _rel: object = None) -> Path:
-            raise server.ApiError("subfolder escapes the vault", 400, code="bad_subfolder")
-
-        async def _no_auth() -> None:
-            return None
-
-        class _Request:
-            async def read(self) -> bytes:
-                return b'{"url": "https://example.invalid/notes.git"}'
-
-        monkeypatch.setattr(server.git_ops, "clone_vault", _clone)
-        monkeypatch.setattr(server, "vault_path", _refuse)
-        monkeypatch.setattr(server, "resolve_auth", _no_auth)
-
-        with pytest.raises(server.ApiError):
-            await server.api_vault_clone(_Request())  # type: ignore[arg-type]
-
-        clone_root = server._clone_root()
-        assert not clone_root.exists() or list(clone_root.iterdir()) == []
-
     def test_a_watchers_clone_is_removed_with_its_objects(
         self, tmp_path: Path, read_only_objects: None
     ) -> None:
@@ -257,7 +225,6 @@ class TestRule2TheRestoreLandsWhenTheReplacementSurvives:
 #: ``str(x)`` is written ``x``).
 #: Each tree is one git produced: a clone, a ``--local`` clone, or a ``.git`` directory.
 _GIT_TREE_SITES = [
-    ("apps/builtins/md_notebook/server.py", "api_vault_clone", "clone_dir"),
     ("apps/registry_pipeline/recovery.py", "_sweep_stale_checkouts_sync", "child"),
     ("apps/registry_pipeline/install_rollback.py", "_unpoison_rejected_checkout", "pkg_dir"),
     ("apps/registry_pipeline/install_clone.py", "_clone_build_app_locked", "pkg_dir"),
@@ -272,8 +239,6 @@ _GIT_TREE_SITES = [
     ("apps/builtins/auto_improvement/spine/gate.py", "Gate.run_bug", "base_src.parent"),
     ("apps/builtins/auto_improvement/spine/gate.py", "Gate._stage_test_only_base", "base_tree"),
     ("apps/builtins/auto_improvement/spine/gate.py", "Gate._stage_test_only_base", "gitlink"),
-    ("apps/builtins/design_critique/backend/routes.py", "_sweep_clones", "child"),
-    ("apps/builtins/design_critique/backend/routes.py", "_discover_repo_job", "target"),
     ("dashboard/handlers/themes.py", "_do_install", "tmp_root"),
     # A restored component tree can hold a git checkout (`workspace/` usually does).
     ("snapshot_restore.py", "_clear_store_directories", "entry"),

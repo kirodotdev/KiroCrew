@@ -210,6 +210,25 @@ def test_hostile_zip_is_refused_and_nothing_lands_outside_staging(case, app_home
     assert not Path("/escaped-abs.txt").exists()
 
 
+@pytest.mark.parametrize(
+    "names",
+    [["a.txt "], ["b.txt."], ["dir./a.txt"], ["x/NUL"], ["x/com1.txt"], ["m.json", "m.json."]],
+    ids=["trailing-space", "trailing-dot", "dir-trailing-dot", "device", "device-ext", "dot-twin"],
+)
+def test_entry_name_windows_would_rename_is_refused_on_every_platform(names, tmp_path):
+    from kiro_crew.apps.marketplace_install import MarketInstallError, unpack_app_zip
+
+    zip_path = tmp_path / "app.zip"
+    zip_path.write_bytes(_zip({name: b"x" for name in names}))
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    with pytest.raises(MarketInstallError) as err:
+        unpack_app_zip(zip_path, staging)
+    assert err.value.code == "market_archive_refused"
+    assert "not portable" in err.value.message
+    assert _tree(staging) == set()
+
+
 def test_too_many_entries_is_refused(app_home):
     from kiro_crew.apps.marketplace_install import MarketInstallError, prepare_market_install
 

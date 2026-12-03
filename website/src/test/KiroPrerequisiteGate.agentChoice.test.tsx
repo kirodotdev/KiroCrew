@@ -38,7 +38,7 @@ vi.mock('../api/client', async () => ({
   },
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
 import { probe, status } from './KiroPrerequisiteGateTestUtils'
@@ -125,6 +125,8 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(codeBlock('sudo apt install unzip')).toBeInTheDocument()
     expect(within(notice).getByText('Fedora or RHEL')).toBeInTheDocument()
     expect(codeBlock('sudo dnf install unzip')).toBeInTheDocument()
+    // A user without sudo is told who can run those commands for them.
+    expect(notice).toHaveTextContent(/If you cannot use sudo on this machine, ask its administrator to install unzip/)
     // Read before the command it unblocks.
     const curl = codeBlock(CURL)
     expect(curl).toBeInTheDocument()
@@ -749,6 +751,8 @@ describe('KiroPrerequisiteGate agent choice', () => {
     )).toBeInTheDocument()
     expect(within(detail).getByText(/Run this on the gateway host for a full prerequisite report/)).toBeInTheDocument()
     expect(within(detail).getByRole('button', { name: 'Copy command' })).toHaveTextContent('kirocrew doctor')
+    // No AppArmor remedy token: no administrator line is invented.
+    expect(within(detail).queryByTestId('sandbox-blocked-admin-fix')).not.toBeInTheDocument()
     // Not a dead end: the row keeps its own Check again, so the one enabled
     // act is not copying a command. The verdict it re-takes lives on the
     // prerequisite status, so that is re-read alongside the harness probe.
@@ -765,6 +769,26 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(detail).not.toHaveTextContent('ready to use')
     fireEvent.click(useAgent)
     expect(api.patchConfig).not.toHaveBeenCalled()
+  })
+
+  it('names the administrator-only fix for a sandbox-blocked agent on an AppArmor userns host', async () => {
+    // Ubuntu 24.04: AppArmor refuses unprivileged user namespaces, and the one
+    // fix is `kirocrew service install`, which needs sudo.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      sandbox_backend_available: false,
+      sandbox_remedy: 'apparmor_userns',
+    }))
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'codex', policy_id: 'codex' }), probe()],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }, GATE_READS_LAND))
+    fireEvent.click(await screen.findByRole('radio', { name: 'OpenAI Codex' }, GATE_READS_LAND))
+    const fix = within(screen.getByTestId('other-agent-detail')).getByTestId('sandbox-blocked-admin-fix')
+    expect(fix).toHaveTextContent(/it must run from the gateway's own account/)
+    expect(fix).toHaveTextContent(/ask an administrator of this machine to give this account sudo rights/)
+    expect(within(fix).getByRole('button', { name: 'Copy command' })).toHaveTextContent('kirocrew service install')
   })
 
   it('names the sandbox SETTING, not the host, when the host sandbox works but is turned off', async () => {
@@ -1097,6 +1121,28 @@ describe('KiroPrerequisiteGate agent choice', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use Kiro CLI instead' }))
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kiro'))
   })
+
+  // The card never reads which agent is configured, so its first line names
+  // no default: the "Use other coding agents" notice is the one place that
+  // names the configured agent (docs/decisions/2026-11-14-the-kiro-cli-setup-card-does-not-name-a-default-agent.md).
+  it.each(['kas', 'kiro', 'claude'] as const)(
+    'says only that Kiro CLI is not installed, naming no default agent, with %s configured',
+    async (backend) => {
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed: false }))
+      vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: backend } })
+      vi.mocked(api.acpBackends).mockResolvedValue({
+        backends: backend === 'claude' ? [probe({ installed: 'missing', install_command: 'npm install -g x' })] : [],
+      })
+      const { queryClient } = renderSettled()
+      await settle(queryClient)
+
+      const card = (await screen.findByRole('heading', { name: 'Get Kiro CLI' })).closest('div.card-glow')
+      expect(card).not.toBeNull()
+      expect((card as HTMLElement).querySelector('p')).toHaveTextContent(/^Kiro CLI isn't installed on this host yet\.$/)
+      expect(screen.queryAllByText(/default agent/i)).toHaveLength(0)
+      expect(document.body).not.toHaveTextContent(/default agent/i)
+    },
+  )
 
   it.each([false, true])('surfaces a config read failure without bypassing the Kiro checks (installed: %s)', async (installed) => {
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed }))

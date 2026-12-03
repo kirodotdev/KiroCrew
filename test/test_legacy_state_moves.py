@@ -44,7 +44,7 @@ pytestmark = [requires_git]
 #: that drive them through APPLY follow. The fake-row tests below run everywhere.
 _POSIX_ONLY = pytest.mark.skipif(os.name != "posix", reason="the real Notes moves are POSIX")
 
-#: The one row the shipped table holds (Notes).
+#: The Notes row of the shipped table, which these tests drive.
 NOTES = "md-notebook"
 PAT = b"ghp_the_users_token"
 VAULTS = b'[{"id": "v1", "localPath": "/notes"}]\n'
@@ -496,9 +496,9 @@ async def test_a_row_that_has_not_sealed_holds_the_swap_on_every_platform(world,
     assert asked == ["seal", "seal", "seal"]
 
 
-def test_the_table_is_core_data_and_names_only_the_notes_move():
+def test_the_table_is_core_data_and_names_only_the_notes_and_research_lab_moves():
     assert isinstance(moves.LEGACY_STATE_MOVES, MappingProxyType)
-    assert sorted(moves.LEGACY_STATE_MOVES) == [NOTES]
+    assert sorted(moves.LEGACY_STATE_MOVES) == ["auto-research", NOTES]
     with pytest.raises(TypeError):
         moves.LEGACY_STATE_MOVES["planted"] = moves.LEGACY_STATE_MOVES[NOTES]  # type: ignore[index]
 

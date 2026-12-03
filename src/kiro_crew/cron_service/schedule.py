@@ -154,20 +154,37 @@ def never_fires_warning(schedule: CronSchedule) -> str:
     edit and save -- and the add and update surfaces show this caveat beside
     their success answer, so the caller learns the job never runs.
     """
+    if not never_fires(schedule):
+        return ""
+    return (
+        f"cron expression {schedule.cron_expr!r} matches no calendar date, "
+        "so this job never runs; it is saved as given"
+    )
+
+
+def never_fires(schedule: CronSchedule) -> bool:
+    """True for a cron schedule that matches no calendar date (``0 0 31 2 *``).
+
+    The one test every listing asks before it marks a job as never running;
+    :func:`never_fires_warning` is its wording. Anything but a cron expression,
+    and any other croniter failure, answers False: those are not this defect.
+    """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if schedule.kind != "cron" or not schedule.cron_expr:
-        return ""
+        return False
     try:
         croniter(schedule.cron_expr, seams.datetime.now(timezone.utc)).get_next(float)
     except CroniterBadDateError:
-        return (
-            f"cron expression {schedule.cron_expr!r} matches no calendar date, "
-            "so this job never runs; it is saved as given"
-        )
+        return True
     except Exception:
-        return ""
-    return ""
+        return False
+    return False
+
+
+def never_fires_fix_hint(job_id: str) -> str:
+    """How to give the job *job_id*, whose cron matches no date, a schedule that runs."""
+    return f"change it with: kirocrew cron update {job_id} --cron <expression>"
 
 
 def raised_interval_warning(requested: object, schedule: CronSchedule) -> str:
@@ -482,6 +499,11 @@ _UNIT_DAYS = {
     "week": 7,
     "weeks": 7,
 }
+_ISO_ZONED_FORMATS = tuple(
+    f"%Y-%m-%d{sep}{clock}%z"
+    for sep in ("T", " ")
+    for clock in ("%H:%M", "%H:%M:%S", "%H:%M:%S.%f")
+)
 
 
 def _wall_clock_resolution_error(value: datetime, tz: tzinfo, tz_name: str) -> str | None:
@@ -583,10 +605,9 @@ def parse_time_string(s: str, tz_name: str = "") -> float | str:
         try:
             parsed = seams.datetime.strptime(text, fmt)
             result = now.replace(hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0)
-            if tomorrow:
+            # "tomorrow 5pm", or "5pm" when it's already 6pm → tomorrow
+            if tomorrow or result <= now:
                 result += timedelta(days=1)
-            elif result <= now:
-                result += timedelta(days=1)  # "5pm" when it's already 6pm → tomorrow
             error = _wall_clock_resolution_error(result, tz, resolved_tz_name)
             return error or result.timestamp()
         except ValueError:
@@ -601,7 +622,19 @@ def parse_time_string(s: str, tz_name: str = "") -> float | str:
         except ValueError:
             continue
 
-    return f"Error: could not parse time '{s}'. Examples: '5pm', 'in 30 minutes', 'tomorrow 9am'"
+    # ISO 8601 with a zone ("Z" or "+02:00"), as scripts write it: already an instant
+    if not tomorrow:
+        for fmt in _ISO_ZONED_FORMATS:
+            try:
+                return seams.datetime.strptime(text, fmt).timestamp()
+            except ValueError:
+                continue
+
+    return (
+        f"Error: could not parse time '{s}'. Examples: '5pm', 'in 30 minutes', "
+        "'tomorrow 9am', '2026-11-22 09:00', '2026-11-22T05:20:00Z', "
+        "'2026-11-22T07:20:00+02:00'"
+    )
 
 
 def _job_tz(job: CronJob) -> tzinfo:
@@ -781,7 +814,15 @@ def _next_cron_boundary_ts(job: CronJob, now: float) -> float | None:
         if key in _BAD_CRON_WARNED or len(_BAD_CRON_WARNED) < _BAD_CRON_WARNED_MAX:
             if _BAD_CRON_WARNED.get(key) != val:
                 _BAD_CRON_WARNED[key] = val
-                logger.warning("Bad cron %r for job %s: %r", sched.cron_expr, job.id, exc)
+                if isinstance(exc, CroniterBadDateError):
+                    logger.warning(
+                        "Bad cron %r for job %s: it matches no calendar date, so the job never runs; %s",
+                        sched.cron_expr,
+                        job.id,
+                        never_fires_fix_hint(job.id),
+                    )
+                else:
+                    logger.warning("Bad cron %r for job %s: %r", sched.cron_expr, job.id, exc)
         else:
             if not _BAD_CRON_REFUSED[0]:
                 logger.warning("Bad cron warn-once memo is full; further jobs are not logged")
@@ -922,13 +963,10 @@ def jitter_bound(job: CronJob) -> float:
             return 0.0
 
         parts = sched.cron_expr.split()
-        if len(parts) == 5:
-            # Single literal hour (e.g., "0 3 * * *") = truly daily/weekly
-            if parts[1].isdigit():
-                return _JITTER_DAILY_MAX
-            # Multi-hour patterns (*/2, 1,13) or wildcard = hourly jitter
-            if parts[1] != "*":
-                return _JITTER_HOURLY_MAX
+        # Single literal hour (e.g., "0 3 * * *") = truly daily/weekly
+        if len(parts) == 5 and parts[1].isdigit():
+            return _JITTER_DAILY_MAX
+        # Multi-hour patterns (*/2, 1,13), a wildcard hour, or any other shape = hourly jitter
         return _JITTER_HOURLY_MAX
     return 0.0
 

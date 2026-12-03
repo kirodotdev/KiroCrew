@@ -24,6 +24,7 @@ vi.mock('../../components/ChatPane', async () => {
 
 import BotSessionsPanelTab from './BotSessionsPanelTab'
 import { RunInTerminalScope } from '../../components/runInTerminalScope'
+import { pressMouse } from '../../test/mousePress'
 
 const ROOT = 'dm-ada'
 
@@ -121,7 +122,7 @@ describe('BotSessionsPanelTab open session pane', () => {
     expect(onPaneFocusChange).toHaveBeenLastCalledWith(false)
     act(() => { pane.focus() })
     // A press on text that takes no focus releases it too.
-    fireEvent.mouseDown(screen.getByText('Bot reply text'))
+    pressMouse(screen.getByText('Bot reply text'))
     expect(pane).toHaveAttribute('data-chat-pane', '')
   })
 })

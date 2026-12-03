@@ -13,10 +13,11 @@ from pathlib import Path
 
 from kiro_crew.on_loop_db import STORE_STRICT_ENV, OnLoopDBGuard
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.sqlite_wal import enable_wal
 
 from .._sqlite_compat import fts5_cjk_match_groups, fts5_segment_for_index, sqlite3  # noqa: F401
-from ..sqlite_quarantine import (
+from ..sqlite_quarantine import (  # noqa: F401 - SidecarNotMovable is re-exported
     SidecarNotMovable,
     is_damaged_database_error,
     quarantine_sqlite_file,
@@ -270,6 +271,8 @@ class KnowledgeStore:
         # file moved aside), the same channel ``TaskStore.warnings`` is. The
         # gateway shows each one on the dashboard.
         self.warnings: list[str] = []
+        # The name the damaged file was kept under, which that notice names.
+        self.kept_as = ""
         # A read-only store runs neither the schema DDL nor `_migrate()` and opens
         # every connection with SQLite `mode=ro`, so a write is refused by the
         # engine rather than by convention -- see `open_read_only`.
@@ -342,8 +345,11 @@ class KnowledgeStore:
         created. The old file is kept, never deleted, and one warning names it,
         in the log and on :attr:`warnings` for the dashboard. When its
         ``-wal`` or ``-journal`` will not move, nothing moves and the error is
-        raised: a new library would overwrite those pages. Any other error --
-        a locked, busy, read-only or full database -- is raised unchanged.
+        raised: a new library would overwrite those pages. When the file itself
+        will not move (another program keeps it open on Windows), it stays in
+        place with its ``-wal`` and ``-journal``, one warning names it, and the
+        error is raised. Any other error -- a locked, busy, read-only or full
+        database -- is raised unchanged.
         """
         try:
             return cls(db_path)
@@ -353,7 +359,7 @@ class KnowledgeStore:
             reason = str(exc)
         try:
             moved = quarantine_sqlite_file(Path(db_path), data_sidecars_must_move=True)
-        except SidecarNotMovable as exc:
+        except OSError as exc:
             logger.warning(
                 "knowledge: %s is damaged (%s) and was kept in place, not replaced: %s",
                 db_path,
@@ -370,11 +376,12 @@ class KnowledgeStore:
             f" Sidecar(s) left in place: {', '.join(moved.left)}." if moved.left else "",
         )
         store = cls(db_path)
+        store.kept_as = moved.target.name
         # Plain words for the dashboard; the path, the SQLite error and any
         # sidecar detail stay in the log above.
         store.warnings.append(
             "Your knowledge library file was damaged, so a new empty library was started. "
-            f"The old file was kept as {moved.target.name}. Add your sources again."
+            f"The old file was kept as {store.kept_as}. Add your sources again."
         )
         return store
 
@@ -406,7 +413,7 @@ class KnowledgeStore:
             # cannot be read as the start of the query string. journal_mode is
             # left alone: a read-only connection may not change it, and a WAL
             # file is readable as-is.
-            uri = Path(self._db_path).resolve().as_uri() + "?mode=ro"
+            uri = read_only_uri(Path(self._db_path).resolve())
             conn = sqlite3.connect(uri, uri=True, **connect_kwargs)
             if test_mode:
                 conn._owner_ident = threading.get_ident()
@@ -621,6 +628,8 @@ class KnowledgeStore:
     delete_item = _item_rows.delete_item
     delete_items_batch = _item_rows.delete_items_batch
     delete_items_batch_in_txn = _item_rows.delete_items_batch_in_txn
+    items_updated_at = _item_rows.items_updated_at
+    delete_group_unless_edited = _item_rows.delete_group_unless_edited
     delete_source_cascade = _item_rows.delete_source_cascade
 
     # Schema and migrations: ``kiro_crew.knowledge.store_parts.schema_migrations``.

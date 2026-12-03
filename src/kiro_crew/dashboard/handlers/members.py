@@ -87,6 +87,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_member_wake,
         app_bot_goals,
         app_bot_list,
+        bot_goals_body,
         is_wake_ref,
     )
     from kiro_crew.dashboard.handlers.members_drawer import (  # noqa: F401
@@ -165,7 +166,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.config.sections import (  # noqa: F401
         MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE,
     )
-    from kiro_crew.dashboard import members_roster_goals  # noqa: F401
+    from kiro_crew.dashboard import members_roster_agent, members_roster_goals  # noqa: F401
     from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
         pin_private_agent_store,
         rehydrate_slot_from_history_async,

@@ -427,7 +427,7 @@ async def get_or_create(
 
 
 @contextmanager
-def ending_key(self: SessionManager, key: str) -> Iterator[None]:
+def ending_key(self: SessionManager, key: str, *, refuse_sends: str = "") -> Iterator[None]:
     """Hold the per-key ending fence from a run's kill passes through its terminal record.
 
     The per-key sibling of the manager-wide closing check. While the fence is
@@ -450,14 +450,21 @@ def ending_key(self: SessionManager, key: str) -> Iterator[None]:
     block ends. :class:`SessionEndingError` reaches a caller only when its
     wait outlives the bound, or from ``open_task_session``, which is refused
     while the fence is up rather than held (it reserves only around its create
-    on a shared runtime).
+    on a shared runtime). With *refuse_sends*, a person's send to the key is also
+    turned away with that code while the fence holds (:meth:`send_refusal`): the
+    chat-launch resume holds it so from its new chat's mint to the create's end.
     """
     boundary = self._allocation_boundary()
-    boundary.begin_ending(key)
+    boundary.begin_ending(key, refuse_sends=refuse_sends)
     try:
         yield
     finally:
         boundary.end_ending(key)
+
+
+def send_refusal(self: SessionManager, key: str) -> str:
+    """The code a person's send to *key* is refused with while a fence holds it, or ``""``."""
+    return self._allocation_boundary().send_refusal(key)
 
 
 def allocation_requested_model(self: SessionManager, key: str) -> str:
@@ -827,6 +834,11 @@ def enqueue(
 ) -> bool:
     """Queue a message behind a folded session turn."""
     return self._allocation_boundary().enqueue(key, msg_ts, text, force=force, **kwargs)
+
+
+def has_queued(self: SessionManager, key: str) -> bool:
+    """Read whether a folded session has queued entries without consuming them."""
+    return self._allocation_boundary().has_queued(key)
 
 
 def dequeue(self: SessionManager, key: str) -> tuple[str, str, dict] | None:

@@ -4,7 +4,8 @@
  * the evidence verdict that flags a server shared against its assessment, plus the
  * wait the Share all action runs on the measurement pass. Tables and pure functions,
  * except `waitForMeasurePass`, which polls the pass and writes each reading into the
- * query cache; the page and its views import from here.
+ * query cache, and `shareMany`, which writes several shares and applies them once;
+ * the page and its views import from here.
  */
 import { type QueryClient } from '@tanstack/react-query'
 import {
@@ -47,6 +48,9 @@ export type LaunchRefusal = {
   envs?: string[][]
   approved_commands?: string[][]
   approved_envs?: string[][]
+  // Env keys set on both sides whose value changed, which the gateway reads
+  // from keyed digests of the real values: names only, never a value.
+  changed_env_keys?: string[]
   // False when the launch could not be read in full, which is also when
   // `expected_launch` is absent: a partial launch cannot be approved.
   complete?: boolean
@@ -132,7 +136,14 @@ export function withCurrentLaunch(
   const current = Object.hasOwn(currentLaunches, name) ? currentLaunches[name] : undefined
   if (!current || current.refused !== refusal.expected_launch) return refusal
   const { commands, envs, complete, expected_launch } = current.launch
-  return { ...refusal, commands, envs, complete, expected_launch }
+  // The refusal's changed keys describe the launch it refused, not this one.
+  const { changed_env_keys: _stale, ...rest } = refusal
+  return { ...rest, commands, envs, complete, expected_launch }
+}
+
+/** Whether a write was refused until the page shows the launch it would approve. */
+export function asksForLaunch(error: unknown): boolean {
+  return errorCode(error) === 'expected_launch_required'
 }
 
 export function stubErrorKey(error: unknown): string {
@@ -153,6 +164,9 @@ export function stubErrorKey(error: unknown): string {
   if (code === 'launch_over_cap') return 'pages.mcpManagement.stub_error_launch_over_cap'
   if (code === 'approval_write_failed') return 'pages.mcpManagement.stub_error_approval_write_failed'
   if (code === 'cwd_unconfirmed') return 'pages.mcpManagement.stub_error_cwd_unanswered'
+  if (code === 'trust_needs_shared') return 'pages.mcpManagement.stub_error_trust_needs_shared'
+  if (code === 'trust_needs_approved_launch') return 'pages.mcpManagement.stub_error_trust_needs_approved_launch'
+  if (code === 'cwd_roots') return 'pages.mcpManagement.stub_error_cwd_roots'
   return 'pages.mcpManagement.stub_failed'
 }
 
@@ -385,8 +399,11 @@ export function stateLabelKey(state: McpRowState, refusal?: LaunchRefusal): stri
 /**
  * The one line a row's Details gives for WHY it is in its state. Read only from
  * what the gateway sent: the row's own flags and, for a paused row, its refusal.
- * `can_stub` is "stdio AND not denylisted", so a row that cannot share and is
- * not denylisted is one with no stdio pipe.
+ * A row that cannot share names its reason in this order: it opts into the
+ * session label, it asks for the chat's roots, it is denylisted. A row with
+ * none of these has no stdio pipe. The label comes first because no folder
+ * answer changes it, so a server that both opts in and asks for roots must not
+ * offer the roots answer that would change nothing (`offersRootsAnswer`).
  */
 export function detailsWhyKey(
   s: McpManagedServer,
@@ -395,6 +412,8 @@ export function detailsWhyKey(
 ): string {
   switch (state) {
     case 'no_stub':
+      if (s.session_label === true) return 'pages.mcpManagement.why_session_label'
+      if (s.cwd_roots === true) return 'pages.mcpManagement.why_roots'
       return s.denylisted ? 'pages.mcpManagement.why_credentials' : 'pages.mcpManagement.why_no_stdio'
     case 'needs_reapproval':
       if (refusal && !launchIsApprovable(refusal)) return 'pages.mcpManagement.approval_not_approvable_here'
@@ -441,13 +460,26 @@ export function autoShareCandidates(
 }
 
 /**
- * Whether sharing this server first needs the operator to say it does not work
- * on the project's files. Kiro Crew's own servers are never asked. A row from a
+ * Whether sharing this server first needs the operator to say it can be shared
+ * across chats. A server a declared fact clears (`cwd_proven`: Kiro Crew's own,
+ * or one the edition lists) is never asked. A row from a
  * gateway that sends no answer field at all reads as not needing one, since that
  * gateway does not ask.
  */
 export function needsCwdAnswer(s: McpManagedServer): boolean {
   return s.cwd_proven !== true && s.cwd_use !== undefined && s.cwd_use !== 'not_used'
+}
+
+/**
+ * Whether a row kept per chat because the server asked for roots offers the
+ * owner's answer that it does not use the folder. That answer (`not_used`)
+ * disagrees with roots, so once it is saved the gateway reports the row as
+ * shareable again and the offer goes. A server that also opts into the session
+ * label is never offered it: the label keeps it per chat whatever the folder
+ * answer says, so the offer would promise a share that cannot happen.
+ */
+export function offersRootsAnswer(s: McpManagedServer): boolean {
+  return s.cwd_roots === true && s.cwd_use !== 'not_used' && s.session_label !== true
 }
 
 /** Marked servers whose launch waits for the operator's OK, and can get it here. */
@@ -541,8 +573,8 @@ export function envKeyNames(envs?: readonly (readonly string[])[]): string[] {
 /**
  * Split the names the stub writes skipped by whether they ended up stubbed anyway.
  * Kiro Crew's own servers follow `kirocrew-core`'s stub decision, so one whose own
- * write was skipped is stubbed once `kirocrew-core` is. `inEffect` is the latest
- * write's `stub_servers` (the set in effect after it); without one, every skip stands.
+ * write was skipped is stubbed once `kirocrew-core` is. `inEffect` is the apply's
+ * `stub_servers` (the set in effect after it); without one, every skip stands.
  */
 export function settleSkipped(
   skipped: readonly string[],
@@ -550,6 +582,49 @@ export function settleSkipped(
 ): { stubbed: string[]; skipped: string[] } {
   const set = new Set(inEffect ?? [])
   return { stubbed: skipped.filter(n => set.has(n)), skipped: skipped.filter(n => !set.has(n)) }
+}
+
+/** What one gesture that shares several servers did (`shareMany`). */
+export type ShareManyOutcome = {
+  shared: number
+  skipped: string[]
+  failed: string[]
+  restart: boolean
+  /** The apply's `stub_servers`, for `settleSkipped`; absent when nothing was applied. */
+  inEffect?: string[]
+  /** The last write's `sharing_on`, when one reported it. */
+  sharingOn?: boolean
+}
+
+/**
+ * Share each planned server, pinned to the launch read for it, then apply them
+ * all at once. Each write is recorded with `defer_apply`, so the broker restarts
+ * and open chats reset once for the whole gesture, not once per server. A failed
+ * apply counts every server it would have applied as failed, as a failed write does.
+ */
+export async function shareMany(plan: ReadonlyArray<{ name: string; expected: string }>): Promise<ShareManyOutcome> {
+  const written: string[] = []
+  const skipped: string[] = []
+  const failed: string[] = []
+  let sharingOn: boolean | undefined
+  for (const { name, expected } of plan) {
+    try {
+      const w = await api.mcpGatewaySetStub(name, true, expected, true, undefined, false, true)
+      if (w.stubbed?.includes(name)) written.push(name)
+      else skipped.push(name)
+      if (typeof w.sharing_on === 'boolean') sharingOn = w.sharing_on
+    } catch {
+      failed.push(name)
+    }
+  }
+  if (written.length === 0) return { shared: 0, skipped, failed, restart: false, sharingOn }
+  try {
+    const a = await api.mcpGatewayApplyStubs()
+    const inEffect = Array.isArray(a.stub_servers) ? a.stub_servers : undefined
+    return { shared: written.length, skipped, failed, restart: a.restart_required === true, inEffect, sharingOn }
+  } catch {
+    return { shared: 0, skipped, failed: [...failed, ...written], restart: false, sharingOn }
+  }
 }
 
 /** Evidence tiers that argue AGAINST sharing, as opposed to merely not endorsing it. */

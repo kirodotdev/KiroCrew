@@ -97,9 +97,12 @@ export interface AppInfo {
    *  does not say (treat as on). The SDK's `BrowserView` stops once it is false. */
   enabled?: boolean
   /** Whether the app's host surface is currently visible. A routed page is
-   *  always the visible surface (`true`); a body-owning side-panel tab stays
-   *  mounted while hidden and reads this to pause polling or release global
-   *  keys. Absent on hosts that predate the flag — treat `undefined` as `true`. */
+   *  visible (`true`) unless the shell keeps it running after the person left
+   *  (`useKeepAlive`); that page and a body-owning side-panel tab stay mounted
+   *  while hidden and read this to pause polling or release global keys. While
+   *  it is false the SDK's own paths to shared dashboard state wait: `navigate`,
+   *  `openChat` and `ChatPanel`'s session switch. Absent on hosts that predate the
+   *  flag — treat `undefined` as `true`. */
   active?: boolean
   /**
    * Update state for this app, when the host has an answer.
@@ -121,6 +124,16 @@ export interface AppInfo {
   session?: AppSession
 }
 
+/** A hidden host surface (a kept app page the person left, a side-panel tab out of
+ *  view) does not move the dashboard the person is using. True when *active* is
+ *  false, after saying so on the console, the only signal an app has. */
+export function navigationHeldWhileHidden(active: boolean, app: string, path: string): boolean {
+  if (active) return false
+  // eslint-disable-next-line no-console -- the app asked to navigate and nothing happened; say why
+  console.warn(`[app-sdk] ${app}: navigation to ${path} ignored while the app's page is hidden`)
+  return true
+}
+
 /** The session key a routed `ui.pages` page sends (InstalledAppSurface); not a chat. */
 const ROUTED_PAGE_SESSION_KEY = 'dashboard:ui'
 
@@ -133,7 +146,10 @@ export interface AppSdkContextValue {
   api: AppApi
   info: AppInfo
   subscribe: (event: string, cb: (data: unknown) => void) => () => void
+  /** Moves the dashboard; does nothing while the host surface is hidden. */
   navigate: (path: string) => void
+  /** Whether the host surface is on screen right now; absent on hosts that do not say. */
+  isActive?: () => boolean
   notify: (message: string, opts?: { type?: 'info' | 'success' | 'error' }) => void
   /** The host's per-slot change signal; absent when the host has none (see slotPush.ts). */
   slotPush?: SlotPush
@@ -149,6 +165,7 @@ export interface ChatLaunchCreate {
   title?: string
   folderId?: string
   memoryMode?: string
+  resume?: string
 }
 
 export const AppSdkContext = createContext<AppSdkContextValue | null>(null)
@@ -165,16 +182,27 @@ export function useCtx(): AppSdkContextValue {
 const EXACT_API_ENTRY_MARK = '='
 
 /** Whether a NORMALIZED pathname matches one of the declared API patterns.
- *  Mirrors token_auth._api_pattern_matches: only declared trailing wildcards
- *  are interpreted, an entry marked exact matches only itself, and there are
+ *  Mirrors token_auth._api_pattern_matches: trailing wildcards are interpreted,
+ *  a `*` part before the last one stands for exactly one non-empty segment
+ *  (seam level 23), an entry marked exact matches only itself, and there are
  *  no implicit feature grants. */
 function matchesDeclared(allowedPaths: readonly string[], normalized: string): boolean {
   return allowedPaths.some(entry => {
-    const pattern = entry.trim()
+    let pattern = entry.trim()
     if (!pattern) return false
     if (pattern.startsWith(EXACT_API_ENTRY_MARK)) {
       const exact = pattern.slice(EXACT_API_ENTRY_MARK.length)
       return exact !== '' && normalized === exact
+    }
+    const parts = pattern.split('/')
+    if (parts.slice(0, -1).includes('*')) {
+      const segments = normalized.split('/')
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (parts[i] !== '*') continue
+        if (!segments[i]) return false
+        parts[i] = segments[i]
+      }
+      pattern = parts.join('/')
     }
     if (pattern.endsWith('/*')) {
       const base = pattern.slice(0, -2)
@@ -341,6 +369,7 @@ function createChatLauncher(appName: string, sessionKey: string | undefined): (o
         memory_mode: opts.memoryMode ?? 'persistent',
         ...(opts.title ? { title: opts.title } : {}),
         ...(opts.folderId ? { folder_id: opts.folderId } : {}),
+        ...(opts.resume ? { resume: opts.resume } : {}),
         app_launch: appName,
         embed_app: appName,
       }),
@@ -456,6 +485,13 @@ export function AppScopedApiProvider({
   // the context — and with it the scoped API client — on every render.
   const updateKey = JSON.stringify(appUpdate ?? null)
   const browserKey = JSON.stringify(approvedBrowserVerbs ?? null)
+  // Read at call time, so a navigate an app kept from an earlier render is fenced too.
+  const activeRef = React.useRef(active)
+  activeRef.current = active
+  const navigate = React.useCallback((path: string) => {
+    if (navigationHeldWhileHidden(activeRef.current, resolvedName, path)) return
+    navigateFn(path)
+  }, [navigateFn, resolvedName])
   const value = React.useMemo<AppSdkContextValue>(() => ({
     api: createScopedApi(allowedApiPaths, resolvedName, sessionKey, appDisplayName || resolvedName),
     info: {
@@ -476,12 +512,13 @@ export function AppScopedApiProvider({
       ...(sessionKey && sessionKey !== ROUTED_PAGE_SESSION_KEY ? { session: { sessionKey } } : {}),
     },
     subscribe: subscribeFn,
-    navigate: navigateFn,
+    navigate,
+    isActive: () => activeRef.current,
     notify: notifyFn,
     slotPush,
     launchChat: createChatLauncher(resolvedName, sessionKey),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [resolvedName, appDisplayName, appVersion, updateKey, apiKey, eventsKey, browserKey, appEnabled, sessionKey, active, subscribeFn, navigateFn, notifyFn, slotPush])
+  }), [resolvedName, appDisplayName, appVersion, updateKey, apiKey, eventsKey, browserKey, appEnabled, sessionKey, active, subscribeFn, navigate, notifyFn, slotPush])
 
   return React.createElement(AppSdkContext.Provider, { value }, children)
 }

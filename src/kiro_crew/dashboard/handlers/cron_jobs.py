@@ -44,6 +44,10 @@ from kiro_crew.dashboard.handlers._shared import (
     _owner_denial_response,
     require_owner_dashboard_request,
 )
+from kiro_crew.dashboard.handlers.cron_app_agent import (
+    _app_tool_schedule_lacks_agent,
+    _session_app,
+)
 from kiro_crew.dashboard.handlers.cron_shared import (
     _CRON_BUSY_BODY,
     _CRON_BUSY_STATUS,
@@ -272,7 +276,11 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         return error
     assert body is not None
     from kiro_crew import mcp_cron
-    from kiro_crew.dashboard.session_control import is_person_tab
+    from kiro_crew.dashboard.session_control import (
+        helper_bot_thread_key,
+        is_person_tab,
+        runs_as_bot_of,
+    )
     from kiro_crew.mcp_caller import CallerContext, current_caller, set_current_caller
 
     name, arguments = body.get("name"), body.get("arguments")
@@ -294,19 +302,30 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     card_refusal = card_turn_cron_tool_refusal(request, actual, name)
     if card_refusal is not None:
         return card_refusal
+    from kiro_crew.dashboard.shared_turn import shared_turn_cron_tool_refusal
+
+    shared_refusal = shared_turn_cron_tool_refusal(request, actual, name)
+    if shared_refusal is not None:
+        return shared_refusal
     # The same rule as ``POST /api/crons``, for an agent that runs in an app's
     # session, scheduled run or background run and names a Bot in ``cron_add``,
     # or moves a job onto one with ``cron_update`` (whose only such argument is
     # ``agent``). Such a job carries no ``app:`` tag, so this is the only point
     # that judges it. Answered as the tool answers any refused create.
     app_caller = _app_caller(request)
-    if app_caller and name in {"cron_add", "cron_update"}:
+    # The app a schedule is made for: the caller's claim, else the app the calling
+    # session's record was captured for. A scheduled run of a job that ``cron_add``
+    # made from an app's session carries no ``app:`` tag, so only its record names it.
+    schedule_app = app_caller
+    if not schedule_app and name in {"cron_add", "cron_update"}:
+        schedule_app = await asyncio.to_thread(_session_app, actual)
+    if schedule_app and name in {"cron_add", "cron_update"}:
         try:
             # Judge the same normalized values that the tool will store.
             arguments = mcp_cron._validate_args(name, arguments)
         except ValidationError:
             # Let dispatch return its usual validation error without judging identity.
-            app_caller = ""
+            app_caller = schedule_app = ""
     if app_caller and (name == "cron_add" or (name == "cron_update" and "agent" in arguments)):
         from kiro_crew.cron_service.identity import app_schedule_names_bot
 
@@ -341,10 +360,23 @@ async def api_cron_tools(request: web.Request) -> web.Response:
                     "result": "Error: an app's schedule cannot run as a Bot; name an agent of the app's own"
                 }
             )
+    if schedule_app and (name == "cron_add" or (name == "cron_update" and "agent" in arguments)):
+        from kiro_crew.cron_service.identity import APP_JOB_NEEDS_AGENT
+
+        refused = await _app_tool_schedule_lacks_agent(state, name, arguments, actual)
+        if refused:
+            _audit_app_cron(schedule_app, "cron.tools", "denied", APP_JOB_NEEDS_AGENT)
+            return web.json_response({"result": f"Error: {APP_JOB_NEEDS_AGENT}"})
 
     presented_token = request.headers.get("X-Session-Token", "")
-    # Read while the verified caller's tab is open; cron_add records the answer.
-    caller_is_person_tab = name == "cron_add" and is_person_tab(state, actual)
+    # Read while the verified caller's tab is open; cron_add records the answer. A
+    # Bot's helper that runs as that Bot records the Bot's thread as the owner, so
+    # that is the tab judged.
+    bot_thread = helper_bot_thread_key(state, actual) if name == "cron_add" else ""
+    if bot_thread and not await asyncio.to_thread(runs_as_bot_of, actual, bot_thread):
+        bot_thread = ""
+    caller_is_person_tab = name == "cron_add" and is_person_tab(state, bot_thread or actual)
+    loop = asyncio.get_running_loop()
 
     def dispatch() -> str:
         # A tool that calls back into the gateway (cron_add creating a missing
@@ -358,8 +390,8 @@ async def api_cron_tools(request: web.Request) -> web.Response:
 
             if verify_session_token(presented_token) == actual:
                 token = presented_token
-        # ContextVars are isolated by to_thread. Restore the prior value even
-        # on failure; no caller identity survives into a later request.
+        # ContextVars are isolated by the call's copied context. Restore the prior
+        # value even on failure; no caller identity survives into a later request.
         previous = current_caller()
         set_current_caller(
             CallerContext(
@@ -368,15 +400,22 @@ async def api_cron_tools(request: web.Request) -> web.Response:
                 from_gateway=True,
                 session_token=token,
                 person_tab=caller_is_person_tab,
+                bot_thread_key=bot_thread,
             )
         )
+        # The chat folder a cron_add/cron_update names is checked, held and its
+        # tab moved on this route's loop, which this call reaches through here.
+        route_call = mcp_cron.set_route_call(request, loop)
         try:
             return mcp_cron._call_tool_locally(name, arguments)
         finally:
+            mcp_cron.reset_route_call(route_call)
             set_current_caller(previous)
 
+    from kiro_crew.dashboard.cron_tools_pool import run_cron_tool_call
+
     try:
-        result = await asyncio.to_thread(dispatch)
+        result = await run_cron_tool_call(dispatch)
     except Exception:
         logger.exception("Cron tool dispatch failed")
         return web.json_response(
@@ -513,6 +552,9 @@ def _refuse_mate_home_chat_folder(
     memory_store: str,
     operation: str,
     current_chat_folder_id: str = "",
+    *,
+    caller: str = "dashboard",
+    source: str = "dashboard",
 ) -> web.Response | None:
     """A 403 ``mate_home_locked`` when the job's tab could never be filed in *chat_folder_id*.
 
@@ -522,6 +564,7 @@ def _refuse_mate_home_chat_folder(
     is the folder an existing job is filed in: moving its tab out of a mate's
     home its store may not write is refused the same way. Refused here, while a
     person is present to be told, and recorded like the routes' other denials.
+    *source* labels that row, and *caller* does when no app calls (an app is always named).
     """
     if not chat_folder_move_refuses_store(
         state, current_chat_folder_id, chat_folder_id, memory_store
@@ -534,10 +577,10 @@ def _refuse_mate_home_chat_folder(
         resources += f",current_chat_folder_id={current_chat_folder_id}"
     try:
         _sel().log_api_access(
-            caller=f"app:{app}" if app else "dashboard",
+            caller=f"app:{app}" if app else caller,
             operation=operation,
             outcome="denied",
-            source="dashboard",
+            source=source,
             resources=resources,
             error="mate_home_locked",
         )
@@ -773,7 +816,7 @@ async def api_crons_create(request: web.Request) -> web.Response:
     at_ts, at_err = _resolve_one_shot_at(body, timezone_val)
     if at_err is not None:
         return at_err
-    if channel and not CHANNEL_ID_RE.match(channel):
+    if channel and not CHANNEL_ID_RE.fullmatch(channel):
         return web.json_response({"error": "invalid channel ID format"}, status=400)
     channel_target, channel_target_err = await _channel_target_kwargs(request, state, body)
     if channel_target_err is not None:
@@ -901,7 +944,12 @@ async def api_crons_create(request: web.Request) -> web.Response:
     # reply path cannot bind. An explicit ``member_id`` is left as the caller set it.
     # The split reads the member roster from the configuration on disk, so it runs
     # on a worker thread and never holds the event loop.
-    from kiro_crew.cron_service.identity import app_schedule_names_bot, split_cron_agent_member
+    from kiro_crew.cron_service.identity import (
+        APP_JOB_NEEDS_AGENT,
+        app_schedule_lacks_agent,
+        app_schedule_names_bot,
+        split_cron_agent_member,
+    )
 
     # An app does not reach a Bot's own memory or chat by naming the Bot, the rule
     # the App Kit SDK's create holds (``apps.cron_sdk``). Refused before the split
@@ -916,6 +964,13 @@ async def api_crons_create(request: web.Request) -> web.Response:
             app_caller, "crons.create", "denied", "an app's schedule cannot run as a Bot"
         )
         return _owner_denial_response(request)
+    # Every job this route makes starts a model turn, and one that names no agent
+    # would run on the owner's default agent with all of the owner's tools.
+    if app_caller and app_schedule_lacks_agent(agent_id or "", member_id or ""):
+        _audit_app_cron(app_caller, "crons.create", "denied", APP_JOB_NEEDS_AGENT)
+        return web.json_response(
+            {"error": APP_JOB_NEEDS_AGENT, "code": "app_cron_agent_required"}, status=400
+        )
     agent_id, member_id = await asyncio.to_thread(
         split_cron_agent_member, agent_id or "", member_id or ""
     )
@@ -1331,9 +1386,10 @@ async def api_cron_update(request: web.Request) -> web.Response:
             )
             if refused is not None:
                 return refused
-    if "chat_folder_id" in kwargs or "persistent_session" in kwargs:
-        # Turning persistence off clears a filed job's folder in the store, so
-        # that edit moves the tab through the same path an explicit clear does.
+    if "chat_folder_id" in kwargs or "persistent_session" in kwargs or "new_chat_per_run" in kwargs:
+        # Turning persistence off, or a new chat per run off, clears a filed job's
+        # folder in the store, so that edit moves the tab through the same path an
+        # explicit clear does.
         kwargs["chat_folder_transition_out"] = chat_folder_transition
     # UI sends "agent"; internal kwarg is "agent_id". Accept "agent_id" for scripted callers.
     if "member_id" in body:
@@ -1365,6 +1421,14 @@ async def api_cron_update(request: web.Request) -> web.Response:
                 app_caller, "crons.update", "denied", "an app's schedule cannot run as a Bot"
             )
             return _owner_denial_response(request)
+        # Nor does it clear its job's agent, the rule create holds.
+        from kiro_crew.cron_service.identity import APP_JOB_NEEDS_AGENT, app_update_lacks_agent
+
+        if "agent_id" in kwargs and app_update_lacks_agent(current, kwargs["agent_id"]):
+            _audit_app_cron(app_caller, "crons.update", "denied", APP_JOB_NEEDS_AGENT)
+            return web.json_response(
+                {"error": APP_JOB_NEEDS_AGENT, "code": "app_cron_agent_required"}, status=400
+            )
     if "model" in body:
         model_raw = body["model"]
         if model_raw is not None and not isinstance(model_raw, str):
@@ -1388,7 +1452,7 @@ async def api_cron_update(request: web.Request) -> web.Response:
     if "channel" in kwargs:
         ch = (kwargs["channel"] or "").strip() or None
         kwargs["channel"] = ch
-        if ch and (len(ch) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(ch)):
+        if ch and (len(ch) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(ch)):
             return web.json_response({"error": "invalid channel ID format"}, status=400)
     channel_target, channel_target_err = await _channel_target_kwargs(request, state, body)
     if channel_target_err is not None:

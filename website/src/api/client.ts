@@ -90,7 +90,6 @@ export type {
 import { createBrowserHarnessEndpoints } from './client/browserHarness'
 import { createDecisionsEndpoints } from './client/decisions'
 import { createMessagingEndpoints } from './client/messaging'
-import { createAutoResearchEndpoints } from './client/autoResearch'
 import { createBrowserLiveEndpoints } from './client/browserLive'
 import { createSharedCrewEndpoints } from './client/sharedCrew'
 import type { DecisionsConsentData } from './client/decisions'
@@ -113,6 +112,7 @@ export type {
   KasLoginSources,
   KasLoginDeviceSession,
   KasLoginPollResult,
+  KasLoginProfile,
   KasLoginLoopbackSession,
   AgentImportCategory,
   AgentImportSource,
@@ -143,6 +143,7 @@ export type {
   GovernancePolicyData,
   PostureItem,
   PostureControl,
+  SandboxPosture,
   SecurityPostureData,
   TrustedAppsData,
   TrustedAppsRevokeResult,
@@ -166,6 +167,7 @@ export type {
   TailnetMobileMutation,
   MobileConnectMethodsData,
   TailnetMobileConfigure,
+  TailnetMobileOverride,
   TailnetMobileQr,
 } from './client/remoteAccess'
 export type {
@@ -202,6 +204,7 @@ export type {
 export type { MemoryCarveQuery, MemoryCarveResult, RecurringFailure } from './client/memory'
 export { SEARCH_MIN_CHARS } from './client/sessions'
 export type { ArchiveEntry, MessageSearchHit, MessageSearchParams, MessageSearchResponse, MessageSearchResult } from './client/sessions'
+export type { ChatHistoryAroundResponse, ChatHistoryCountsResponse, ChatHistoryHit, ChatHistoryKind, ChatHistorySearchParams, ChatHistorySearchResponse } from './client/chat'
 export type {
   McpShareReason,
   McpShareRecommendation,
@@ -214,9 +217,13 @@ export type {
   CrewmateExportChoices,
   CrewmateExportPreview,
   MemberRosterRow,
+  MemberHeldLimit,
   MemberActivityEntry,
   MemberGoals,
   MemberGoal,
+  MemberUsage,
+  MemberUsageAnswer,
+  UsagePeriod,
   GoalKeyResult,
   GoalSchedules,
   GoalReport,
@@ -259,29 +266,10 @@ export type {
   WorkflowDefinitionRevision,
   WorkflowDefinition,
   WorkflowDefinitionWrite,
-  WorkflowEngineInfo,
-  KasNodeDescriptor,
-  KasRecipe,
-  KasRunNode,
-  KasRunStatus,
-  KasRunDisplay,
-  KasRunControls,
-  KasRunRow,
-  KasApprovalOption,
-  KasApproval,
-  KasRunsSnapshot,
-  KasStepEntry,
-  KasStepModelOption,
-  KasStepTranscript,
-  KasRunAction,
-  KasLaunchBody,
-  KasNodeAction,
-  KasRunCapability,
-  KasPauseReason,
-  KasRunPause,
-  KasQuestion,
-  KasQuestionItem,
-  KasQuestionAnswers,
+  // Kiro Workflows (Kiro Agent), several to a line to keep this facade under 2,000 lines.
+  WorkflowEngineInfo, KasNodeDescriptor, KasRecipe, KasRunNode, KasRunStatus, KasRunDisplay, KasRunControls, KasRunRow,
+  KasApprovalOption, KasApproval, KasRunsSnapshot, KasStepEntry, KasStepModelOption, KasStepTranscript, KasRunAction, KasLaunchBody,
+  KasNodeAction, KasRunCapability, KasPauseReason, KasRunPause, KasQuestion, KasQuestionItem, KasQuestionAnswers,
 } from './client/workflows'
 export { KAS_EFFORT_LEVELS } from './client/workflows'
 export type {
@@ -295,6 +283,10 @@ export type {
   ComputerUsePermissions,
   ComputerUseConfigData,
   ComputerUseConfigSave,
+  ComputerUseSetupAction,
+  ComputerUseSetupDoc,
+  ComputerUseSetupState,
+  ComputerUseSetupStep,
 } from './client/browserAndComputerUse'
 export type {
   DecisionsConsentData,
@@ -504,12 +496,16 @@ export function __resetAuthRecoveryStateForTests(): void {
  * still denied; resolving an owner denial needs both. A gateway that predates
  * either field leaves it false, which keeps the prompt up rather than dismissing
  * one it cannot vouch for.
+ *
+ * `code` is the refusal body's machine-readable code on a non-2xx, `''` when the
+ * body is not JSON or carries none.
  */
 type PasteExchange = {
   reached: boolean
   ok: boolean
   tokenAccepted: boolean
   ownerOk: boolean
+  code?: string
 }
 
 const EXCHANGE_UNREACHABLE: PasteExchange = {
@@ -524,7 +520,11 @@ async function exchangePastedToken(token: string): Promise<PasteExchange> {
     const r = await fetch('/api/auth/me?token=' + encodeURIComponent(token), {
       credentials: 'include',
     })
-    if (!r.ok) return { reached: true, ok: false, tokenAccepted: false, ownerOk: false }
+    if (!r.ok) {
+      const body = (await r.json().catch(() => null)) as { code?: unknown } | null
+      const code = typeof body?.code === 'string' ? body.code : ''
+      return { reached: true, ok: false, tokenAccepted: false, ownerOk: false, code }
+    }
     try {
       const body = (await r.json()) as
         | { token_accepted?: unknown; owner_ok?: unknown }
@@ -630,7 +630,7 @@ function showSessionExpiredBanner(lead?: string): void {
     // Drop the previous attempt's refusal now, so the next one is visibly a
     // new answer rather than text that was already on screen.
     failure.textContent = ''
-    exchange = exchangePastedToken(t).then(({ reached, ok, tokenAccepted, ownerOk }) => {
+    exchange = exchangePastedToken(t).then(({ reached, ok, tokenAccepted, ownerOk, code }) => {
       input.disabled = false
       if (!reached) {
         // The request never got an answer, so nothing judged the token. Saying
@@ -641,7 +641,13 @@ function showSessionExpiredBanner(lead?: string): void {
         return
       }
       if (!ok) {
-        failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
+        // A link this gateway cannot verify may belong to another Kiro Crew this
+        // address reaches, which minting another link here cannot fix.
+        failure.textContent = signInSentence(
+          code === 'invalid_signature'
+            ? i18nT('api.client.sign_in_url_not_verified_here')
+            : i18nT('api.client.token_not_accepted'),
+        )
         input.focus()
         return
       }
@@ -795,7 +801,8 @@ function showSessionExpiredBanner(lead?: string): void {
   })
   el.append(dismiss)
   document.body.prepend(el)
-  requestAnimationFrame(() => input.focus())
+  // A banner a 2xx or the dismiss removed before this frame takes no focus.
+  requestAnimationFrame(() => { if (input.isConnected) input.focus() })
 }
 
 /**
@@ -1374,6 +1381,34 @@ const jRelayViewer = (r: Response) => parseJson(r, RELAY_VIEWER_ROUTINE)
 const CONFIG_PENDING_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
 
+/**
+ * The tenth: the Kiro sign-in reads (`GET /api/kas-login` and `/api/kas-login/sources`)
+ * answering `owner_only` to a caller that is not the dashboard owner. The app-level sign-in
+ * notice reads the status on every page of a KAS gateway, and for a guest that refusal means
+ * "no sign-in to report", so journaling it would file one error report per read. The sign-in
+ * actions keep `j`: a refusal there is a real failure.
+ */
+const KAS_LOGIN_READ_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
+const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
+
+/**
+ * The eleventh: the crew proxy answering `proxy_peer_not_connected` to the sidebar's
+ * folder poll (`GET /api/instances/{id}/proxy/api/chat/folders`). The poll runs every
+ * minute while the hub still calls the crew connected, so a crew whose host just went
+ * down answers it this way until the hub's status catches up. The hook keeps the
+ * `ApiError` and shows the failure in that crew's own group, so journaling it filed a
+ * dashboard-wide error report on whatever route was open, for a crew the person can
+ * see is offline. Named for the route, not the denial: only the folder poll
+ * (`crewPeerFolders`) uses it, and `crewPeerGet`, which backs the reads a person starts
+ * (opening a crew chat window), keeps `j`. Only this one code is opted
+ * out, because it is the one the poll is known to get while the hub still calls the
+ * crew connected. The proxy's other refusals still journal from the poll:
+ * `proxy_no_credential` and `proxy_unauthorized` need a person, and
+ * `proxy_peer_unreachable` is a crew the hub believes it can reach failing to answer.
+ */
+const CREW_PEER_FOLDERS_NOT_CONNECTED: BenignDenial = { status: 503, code: 'proxy_peer_not_connected' }
+const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_PEER_FOLDERS_NOT_CONNECTED)
+
 /** Add transport failures that have no HTTP Response to the same journal as apiFailure.
  *
  *  The journaled report is also PINNED to the rejection (`attachReport`). Every deadline here
@@ -1653,8 +1688,9 @@ export interface KiroUsagePayload {
   /**
    * Why usage is unavailable when `available` is false (`signin_required`,
    * `account_unproven` when the account is named but its reading could not be
-   * tied to it, or `api_key` when the sessions run on a `KIRO_API_KEY` whose
-   * balance cannot be read); absent when the gateway simply holds no reading.
+   * tied to it, `api_key` when the sessions run on a `KIRO_API_KEY` whose balance
+   * cannot be read, or `plan_without_limit` when the account's plan reports no
+   * credit limit); absent when the gateway simply holds no reading.
    */
   reason?: string
   /** With `reason: signin_required`: the API refused a credential it was shown. */
@@ -1726,6 +1762,8 @@ const transport: ClientTransport = {
   jApps,
   jRelayViewer,
   jConfigPending,
+  jKasLoginRead,
+  jCrewPeerFolders,
   sessionKeyHeader: _sk,
   checkSessionExpired,
   removeAuthBanner,
@@ -1773,7 +1811,6 @@ const browserAndComputerUse = createBrowserAndComputerUseEndpoints(transport)
 const browserHarness = createBrowserHarnessEndpoints(transport)
 const decisions = createDecisionsEndpoints(transport)
 const messaging = createMessagingEndpoints(transport)
-const autoResearch = createAutoResearchEndpoints(transport)
 const browserLive = createBrowserLiveEndpoints(transport)
 const sharedCrew = createSharedCrewEndpoints(transport)
 
@@ -1953,10 +1990,9 @@ export const api = {
         : { enabled }).then(j) as Promise<DecisionsConsentData>,
   ...decisions.scopesAndFeedback,
   ...messaging.channelConfigs,
-  ...autoResearch.drafts,
   ...apps.sessionStatus,
-  ...autoResearch.campaigns,
   ...apps.fileMenu,
+  ...apps.sessionCreate,
   ...artifacts.publishing,
   ...featureDiscovery.tips,
   ...browserLive.browserLive,

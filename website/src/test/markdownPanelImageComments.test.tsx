@@ -11,6 +11,7 @@ import type { MarkdownPanelHandle } from '../components/MarkdownPanel'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PierreEditorHandle } from '../pierre'
+import { pressMouse } from './mousePress'
 
 vi.mock('../pierre', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -318,7 +319,7 @@ describe('MarkdownPanel image box comments', () => {
     await boxAndComment('Wrapped', 'here')
     const row = await screen.findByText(/^Box 1 on "Wrapped"/)
     // The pending row keeps the author's destination, as the renderer got it.
-    expect(row.getAttribute('title')).toBe('shots/a%20b.png')
+    expect(row).toHaveAccessibleDescription('shots/a%20b.png')
     fireEvent.click(screen.getByRole('button', { name: /Submit All/ }))
     await waitFor(() => expect(onSubmitComments).toHaveBeenCalledTimes(1))
     expect(onSubmitComments.mock.calls[0][0]).toContain('image "/tmp/shots/a b.png", box')
@@ -360,7 +361,7 @@ describe('MarkdownPanel image box comment drafts, guarded like a text draft', ()
     expect(screen.getByLabelText('Comment on the boxed area')).toHaveValue('not yet added')
 
     fireEvent.change(screen.getByLabelText('Comment on the boxed area'), { target: { value: '' } })
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(composer()).toBeNull())
   })
 
@@ -439,7 +440,7 @@ describe('MarkdownPanel image box comment drafts, guarded like a text draft', ()
     await screen.findByRole('button', { name: 'Exit full screen' })
     fireEvent.change(await drawBox('Fully configured'), { target: { value: 'typed' } })
     // Focus leaves the box, so the Escape reaches the panel, not the box.
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     fireEvent.keyDown(document, { key: 'Escape' })
     // The full-screen view is a dialog too, so the prompt is found by its text.
     const prompt = (await screen.findByText('Discard your unsaved comment?')).closest('[role="dialog"]') as HTMLElement

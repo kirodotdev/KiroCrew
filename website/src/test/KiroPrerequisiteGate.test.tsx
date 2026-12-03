@@ -40,7 +40,7 @@ vi.mock('../api/client', async () => ({
   },
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
 import { probe, status } from './KiroPrerequisiteGateTestUtils'
@@ -1299,6 +1299,46 @@ describe('KiroPrerequisiteGate', () => {
     expect(screen.getByText(/do not disable the sandbox/)).toBeInTheDocument()
   })
 
+  it.each([
+    ['transient', 'unshare(CLONE_NEWUSER) failed with errno 28 (ENOSPC)'],
+    ['no_backend', 'unshare(CLONE_NEWUSER) failed with errno 87 (EUSERS)'],
+  ])('names a cap read as 0 as disabled user namespaces on a %s verdict', async (kind, detail) => {
+    // The probe read user.max_user_namespaces as 0, so the cause is certain for
+    // either kind: not a temporary limit and not a host with no sandbox at all,
+    // and the fix is shown as a fix rather than as "if this keeps happening".
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      installed: true,
+      sandbox_unavailable: true,
+      sandbox_failure_kind: kind,
+      sandbox_detail: detail,
+      sandbox_remedy: 'userns_cap_zero',
+    }))
+
+    const { container } = renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+    )
+
+    expect(await screen.findByText('How to fix')).toBeInTheDocument()
+    expect(screen.queryByText('If this keeps happening')).not.toBeInTheDocument()
+    expect(screen.queryByText(/temporary resource limit/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/provides no OS-level sandbox/)).not.toBeInTheDocument()
+    expect(screen.getByText(/User namespaces are disabled on this host/)).toBeInTheDocument()
+    // The failure is an alert, so assistive tech hears it on either kind.
+    const notice = screen.getByTestId('kiro-gate-sandbox-body')
+    expect(notice).toHaveAttribute('role', 'alert')
+    expect(notice).toHaveTextContent(/User namespaces are disabled on this host/)
+    // Both commands are copyable literals: raise the cap, then persist it.
+    expect(screen.getByText('sudo sysctl -w user.max_user_namespaces=15000')).toBeInTheDocument()
+    expect(
+      screen.getByText("echo 'user.max_user_namespaces=15000' | sudo tee /etc/sysctl.d/99-userns.conf"),
+    ).toBeInTheDocument()
+    // A host-level verdict, so the alarm tone, not the calm one a busy host gets.
+    const icon = container.querySelector('.h-11.w-11')
+    expect(icon).toHaveClass('bg-danger/10')
+    expect(icon).not.toHaveClass('bg-accent-subtle')
+    expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
+  })
+
   it('names the AppArmor mechanism and the command that fixes it', async () => {
     // Issue #1660: the screen used to show `errno 1 (EPERM)` and a retry button.
     // The probe already knew this was Ubuntu's restricted-profile restriction —
@@ -1318,6 +1358,9 @@ describe('KiroPrerequisiteGate', () => {
 
     expect(await screen.findByText('How to fix')).toBeInTheDocument()
     expect(screen.getByText('kirocrew service install')).toBeInTheDocument()
+    // The fix needs sudo from the gateway's own account, so a user without it
+    // asks for sudo rather than for someone else to run it as themselves.
+    expect(screen.getByText(/it must run from the gateway's own account/)).toBeInTheDocument()
     // `aa-exec -p` must NOT be offered: entering a named profile is not
     // permitted for an unconfined user and aa-exec execs unconfined instead of
     // failing, so the command looks applied and changes nothing.

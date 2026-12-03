@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor, fireEvent } from '@testing-library/react'
+import { screen, waitFor, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { renderWithProviders, createConnectedTestStore } from './helpers'
 import { InstancesPanel, humanizeSecs } from '../pages/settings/InstancesPanel'
 
 vi.mock('../api/client', () => {
@@ -33,8 +33,13 @@ import {
   __resetErrorJournalForTests,
 } from '../utils/errorReport'
 import { __resetInstanceFailuresForTests } from '../utils/instanceFailureReport'
+import { __resetConnectBackoffForTests, autoConnectDue, noteAutoConnectFailed } from '../lib/connectBackoff'
+import { waitForMenuFocusRestore } from './focusRestore'
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  __resetConnectBackoffForTests()
+})
 
 describe('InstancesPanel', () => {
   it('shows an Enable toggle when the feature is disabled (403) and calls patchConfig', async () => {
@@ -73,16 +78,24 @@ describe('InstancesPanel', () => {
 
   it('renders the empty state + Add form when no instances configured', async () => {
     ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, instances: [], warm_set_cap: 5 })
-    renderWithProviders(<InstancesPanel />)
+    renderWithProviders(<InstancesPanel />, { store: createConnectedTestStore() })
     expect(await screen.findByText(/No remote crews configured yet/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add remote crew' })).toBeInTheDocument()
+  })
+
+  it('says under the SSH host field what it takes and which user to give', async () => {
+    ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, instances: [], warm_set_cap: 5 })
+    renderWithProviders(<InstancesPanel />)
+    const input = await screen.findByPlaceholderText('host-1-alias')
+    const label = input.closest('label') as HTMLElement
+    expect(within(label).getByText(/user@host.*~\/\.ssh\/config.*ubuntu/)).toBeInTheDocument()
   })
 
   it('passes the optional remote_bin path through the Add form', async () => {
     ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, instances: [], warm_set_cap: 5 })
     ;vi.mocked(api.addInstance).mockResolvedValue({})
     const u = userEvent.setup()
-    renderWithProviders(<InstancesPanel />)
+    renderWithProviders(<InstancesPanel />, { store: createConnectedTestStore() })
 
     await screen.findByText(/No remote crews configured yet/i)
     await u.type(screen.getByPlaceholderText('Crew 1'), 'Nimbus')
@@ -112,7 +125,7 @@ describe('InstancesPanel', () => {
     ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, instances: [], warm_set_cap: 5 })
     ;vi.mocked(api.addInstance).mockRejectedValue(new ApiError(400, 'name already in use'))
     const u = userEvent.setup()
-    const first = renderWithProviders(<InstancesPanel />)
+    const first = renderWithProviders(<InstancesPanel />, { store: createConnectedTestStore() })
 
     await screen.findByText(/No remote crews configured yet/i)
     await u.type(screen.getByPlaceholderText('Crew 1'), 'Nimbus')
@@ -161,7 +174,7 @@ describe('InstancesPanel', () => {
       ],
     })
     const u = userEvent.setup()
-    renderWithProviders(<InstancesPanel />)
+    renderWithProviders(<InstancesPanel />, { store: createConnectedTestStore() })
 
     // The form pre-fills the port a stock gateway actually binds, which is the
     // same port the existing crew uses.
@@ -193,6 +206,7 @@ describe('InstancesPanel', () => {
     expect(trigger).toHaveTextContent('AWS SSM Session Manager')
     expect(screen.getByLabelText('SSM target (instance id)')).toBeInTheDocument()
     expect(screen.queryByLabelText('SSH host / alias')).not.toBeInTheDocument()
+    await waitForMenuFocusRestore()
   })
 
   it('switching to AWS Fargate asks for an ECS task target and drops the fields a task cannot use', async () => {
@@ -203,7 +217,7 @@ describe('InstancesPanel', () => {
     ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, instances: [], warm_set_cap: 5 })
     ;vi.mocked(api.addInstance).mockResolvedValue({})
     const u = userEvent.setup()
-    renderWithProviders(<InstancesPanel />)
+    renderWithProviders(<InstancesPanel />, { store: createConnectedTestStore() })
 
     const trigger = await screen.findByRole('combobox', { name: 'Connection method' })
     expect(screen.getByLabelText('Remote port')).toHaveValue('5476')
@@ -263,6 +277,7 @@ describe('InstancesPanel', () => {
     fireEvent.click(trigger)
     fireEvent.click(await screen.findByRole('option', { name: 'SSH tunnel' }))
     expect(portInput).toHaveValue('8080')
+    await waitForMenuFocusRestore()
   })
 
   it('formats a token lifetime down to the unit that reads naturally', () => {
@@ -294,6 +309,27 @@ describe('InstancesPanel', () => {
 
     await u.click(await screen.findByRole('button', { name: /^Connect$/i }))
     expect(await screen.findByText(/ssh exited 255/i)).toBeInTheDocument()
+  })
+
+  it('a Connect here starts the auto-connect backoff over: a person asked for the crew', async () => {
+    const inst = {
+      id: 'i1', name: 'box', ssh_host: 'box', remote_port: 7777, local_port: 7801,
+      ttl: '20h', connection_method: 'ssh', ssm_target: '', aws_profile: '', aws_region: '',
+      ssm_run_as: '', remote_bin: '', was_connected: false,
+      status: { state: 'disconnected' as const },
+    }
+    ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, instances: [inst], warm_set_cap: 5 } as never)
+    ;vi.mocked(api.connectInstance).mockResolvedValue({ state: 'error', error: 'ssh exited 255' } as never)
+    // The record takes its clock as an argument, so a fixed instant needs no clock.
+    const at = 1_800_000_000_000
+    noteAutoConnectFailed('i1', at)
+    expect(autoConnectDue('i1', at)).toBe(false)
+    const u = userEvent.setup()
+    renderWithProviders(<InstancesPanel />)
+
+    await u.click(await screen.findByRole('button', { name: /^Connect$/i }))
+    expect(await screen.findByText(/ssh exited 255/i)).toBeInTheDocument()
+    expect(autoConnectDue('i1', at)).toBe(true)
   })
 
   it('surfaces a diagnosis reason on the row that asked for it', async () => {
