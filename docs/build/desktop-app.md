@@ -303,7 +303,8 @@ emscripten runtime libraries built into the WebAssembly files of
 compiles in) and `z3-solver`. Each `@vscode/ripgrep-*` package's folder keeps
 ripgrep's license and a `crates.txt` that lists the crates and the PCRE2
 library its build for that platform compiles into `rg`, with the license files
-each ships. The
+each ships; `@cedar-policy/cedar-wasm`'s keeps a `crates.txt` of the crates.io
+crates in cedar's `Cargo.lock` that its WebAssembly file compiles in. The
 platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
 and `test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
