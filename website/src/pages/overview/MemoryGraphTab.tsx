@@ -260,11 +260,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     labelsRef.current = next; labelSink.current(next)
     for (const [l, el] of labelEls.current) if (!next.includes(l)) followLabel(l, el)
   }, [followLabel])
-  /** A topic's name and how many memories it holds ("Deploy notes · 312 memories"), or
-   *  null for a topic with no name: a dot's hover line and its opened memory show it. */
+  /** A topic's name and how many memories it holds ("Deploy notes · 312 memories"),
+   *  the count alone for a topic with no name: a dot's hover line and its opened memory show it. */
   const topicLine = useCallback((cluster: number) => {
     const c = clustersRef.current.find(x => x.id === cluster)
-    return c?.label ? `${c.label} · ${i18nT('memoryPage.topic_memories', { count: c.count, formatted: fmtNumber(c.count) })}` : null
+    if (!c) return null
+    const count = i18nT('memoryPage.topic_memories', { count: c.count, formatted: fmtNumber(c.count) })
+    // The server clears a topic's name after a forget in it: its count still says how big it is.
+    return c.label ? `${c.label} · ${count}` : count
   }, [])
   /** Fly into the topic whose name is drawn under a press, if one is; true when it did. */
   const flyIntoTopicAt = useCallback((e: MouseEvent) => {
@@ -733,6 +736,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     }
     swapFrame.current = window.setTimeout(swap, wait)
   }, [])
+  /** Once every tile the current filter and bounds need is read again, the
+   *  tiles of another filter, other bounds or a whole-store read go, with the rows
+   *  only they held: a memory removed elsewhere leaves the graph. */
+  const pruneTiles = useCallback(() => {
+    const { kindKey, tiles } = neededTiles(viewRef.current, sizeRef.current, kindsRef.current, boundsRef.current, totalRef.current, false)
+    if (cacheRef.current.retain(new Set(tiles.map(t => `${kindKey}|${t.key}`)))) swapIn()
+  }, [swapIn])
   const fetchVisible = useCallback(() => {
     // Every view change asks the notice rule first, even while a pass is in flight.
     settleTileNotice()
@@ -748,7 +758,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const away = (t: Tile) => Math.hypot((t.box[0] + t.box[2]) / 2 - cx, (t.box[1] + t.box[3]) / 2 - cy)
     const queue = tiles.filter(t => !cacheRef.current.fresh(`${kindKey}|${t.key}`) && !inflight.current.has(`${kindKey}|${t.key}`))
       .sort((a, b) => away(a) - away(b))
-    if (!queue.length) return
+    if (!queue.length) { if (!inflight.current.size) pruneTiles(); return }
     pass.running = true
     const readTile = async (tile: Tile) => {
       const key = `${kindKey}|${tile.key}`
@@ -786,9 +796,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (gen === fetchGen.current && missing) setLiveError({ error, retry: fetchVisible, tiles: true })
     }).finally(() => {
       pass.running = false
-      if (pass.again) { pass.again = false; liveFns.current.fetchVisible() }
+      if (gen === fetchGen.current) pruneTiles()
+      // A tab that unmounted (its canvas destroyed) starts no new pass.
+      if (pass.again) { pass.again = false; if (cosmosRef.current) liveFns.current.fetchVisible() }
     })
-  }, [settleTileNotice, store, swapIn, tileCached])
+  }, [pruneTiles, settleTileNotice, store, swapIn, tileCached])
 
   /**
    * Every view change, at most once a frame: move the camera, swap clusters and
@@ -938,6 +950,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const storeRef = useRef(store)
   storeRef.current = store
   useEffect(() => {
+    // One store at a time: another store's kept tiles go as soon as this tab mounts.
+    if (keptTiles && keptTiles.store !== storeRef.current) keptTiles = null
     if (firstCache) {
       if (sameBuild(firstCache.layout, layoutRef.current)) cacheRef.current.markStale()
       else cacheRef.current.clear()
