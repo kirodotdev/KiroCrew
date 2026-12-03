@@ -50,15 +50,12 @@ from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
+from kiro_crew.platform_compat_winproc import _JOB_OBJECT_LIMIT_BREAKAWAY_OK
+from kiro_crew.platform_compat_wintree import _query_job_member_pids
 
 logger = logging.getLogger(__name__)
 
-_JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
-#: ``JOB_OBJECT_LIMIT_BREAKAWAY_OK``: a process may leave the job with
-#: ``CREATE_BREAKAWAY_FROM_JOB``, as it could before the job existed.
-_JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800
-_ERROR_MORE_DATA = 234
 
 #: Process ids read per query. One is enough to name a user; the rest only makes
 #: the call fill more of the list.
@@ -67,16 +64,6 @@ _LISTED_PIDS = 8
 #: The open job handle of each tree whose job may still have a live member.
 _JOBS: dict[str, int] = {}
 _JOBS_LOCK = threading.Lock()
-
-
-class _BasicProcessIdList(ctypes.Structure):
-    """``JOBOBJECT_BASIC_PROCESS_ID_LIST`` with room for :data:`_LISTED_PIDS` ids."""
-
-    _fields_ = [
-        ("NumberOfAssignedProcesses", wintypes.DWORD),
-        ("NumberOfProcessIdsInList", wintypes.DWORD),
-        ("ProcessIdList", ctypes.c_size_t * _LISTED_PIDS),
-    ]
 
 
 def join(tree_name: str, proc: subprocess.Popen[Any]) -> bool:
@@ -167,21 +154,12 @@ def scratch_users(root: Path) -> dict[str, int]:
 def job_pids(job: int) -> list[int] | None:
     """The ids of the live processes in *job*, possibly a few of many; None when unreadable."""
     try:  # pragma: no cover - Win32 calls; exercised by test_agent_scratch_job.py on Windows
-        listing = _BasicProcessIdList()
-        ok = _kernel32().QueryInformationJobObject(
-            job,
-            _JOB_OBJECT_BASIC_PROCESS_ID_LIST,
-            ctypes.byref(listing),
-            ctypes.sizeof(listing),
-            None,
-        )
-        # More members than the buffer holds still fills the buffer.
-        if not ok and platform_compat._windows_last_error() != _ERROR_MORE_DATA:
-            return None
-        return [int(pid) for pid in listing.ProcessIdList[: listing.NumberOfProcessIdsInList]]
+        read = _query_job_member_pids(job, _LISTED_PIDS)
     except Exception:  # pragma: no cover - Windows only
         logger.debug("agent-scratch: reading a scratch job failed", exc_info=True)
         return None
+    # More members than the buffer holds still lists some, which is enough to name a user.
+    return None if read is None else read[1]
 
 
 def _close(job: int) -> None:  # pragma: no cover - Windows only
@@ -204,14 +182,6 @@ def _kernel32() -> Any:  # pragma: no cover - Windows only
         wintypes.DWORD,
     ]
     kernel32.SetInformationJobObject.restype = wintypes.BOOL
-    kernel32.QueryInformationJobObject.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_int,
-        wintypes.LPVOID,
-        wintypes.DWORD,
-        wintypes.LPVOID,
-    ]
-    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
     return kernel32
