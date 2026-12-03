@@ -42,7 +42,6 @@ const PINNED: Record<string, Counts> = {
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { gesture: 0, announced: 0, keepTarget: 1, plain: 0, reason: 'create path keeps target on the create/fetch race' },
   'src/apps/issue-radar/lib/agentSession.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 2, reason: 'awaited unwrap() flows with their own catch/recovery' },
   'src/apps/issue-radar/views/CrewPageView.tsx': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'awaited unwrap() with page-level error handling' },
-  'src/apps/papyrus/CoAuthorPanel.tsx': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'panel binds to a slot supplied programmatically' },
   'src/components/AgentSwitchNoticeBanner.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'the Open session button on a background follow-up run announces' },
   'src/components/ChatInput.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'mic-owner status-row click announces' },
   'src/components/ImportSessionItem.tsx': { gesture: 1, announced: 1, keepTarget: 1, plain: 0, reason: 'on upload the just-imported slot is new, so a 404 is a create/fetch race (#6309); the shell notice\'s later Open is a click, so it announces and is a gesture' },
@@ -62,8 +61,7 @@ const PINNED: Record<string, Counts> = {
   'src/pages/chat/SubagentRunCard.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'run-card session link announces' },
   'src/pages/chat/WorkflowRunCard.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'run-card session link announces' },
   'src/pages/chat/command-center/CrewWorkerList.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'opening a Crew Mode worker, or going back to its root, from the side panel is a click on a listed session: it announces and is a gesture' },
-  'src/pages/chat/memoryModeSwitch.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'switches to the just-created memory-mode replacement, awaited with in-page error UI' },
-  'src/pages/chat/startFromInitialPrompt.ts': { gesture: 0, announced: 0, keepTarget: 1, plain: 0, reason: 'opens the session "Draft a new session from this prompt" just created (only when forkMayOpen allows), so a 404 is a create/fetch race' },
+  'src/pages/chat/memoryModeSwitch.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 2, reason: 'switches to the just-created memory-mode replacement, awaited with in-page error UI: the main chat\'s switch, and a Split View pane\'s when the pane holds the main chat\'s own session' },
   'src/pages/chat/useChatPageResourcesController.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'a folder chip clicked in a split pane whose chat the side panel is not showing switches the panel to that chat: a click on a listed session, so it announces and is a gesture' },
   'src/pages/chat/useChatPageSessionController.ts': { gesture: 3, announced: 4, keepTarget: 0, plain: 7, reason: 'tab-strip select + foreground open-in-tab + late-frame deep-link recovery + a short-name notice row announce, and all but the late-frame recovery are gestures; the plain sites are close-tab successor selection, URL deep-link restore (x2), the short-name deep link opening a slot it just found in the live roster, mount re-sync, tab fallback and app-launch activation with its own sidError notice' },
   'src/pages/chat/usePromoteSlot.ts': { gesture: 0, announced: 1, keepTarget: 0, plain: 0, reason: 'opening the kept copy announces; the copy is a slot the keep just created, not a session the user picked, so it is not a gesture' },
@@ -131,6 +129,34 @@ describe('switchSlot call-site classification ratchet (#6372)', () => {
     // One deep equal: a new file, a moved site, or a class change all surface
     // here with the file name in the diff.
     expect(actual).toEqual(expected)
+  })
+
+  // PICK (`pick: true`) is a third decision, beside GESTURE: the person asked
+  // for this session by a link or from another window, which no move count
+  // records when it is already active, so `noLaterPick` counts it in
+  // `pickedOpens`. It is not a gesture, so it reads no cron note. A new site
+  // that opens a session the person asked for from outside this window's own
+  // gestures is classified here as well.
+  it('marks pick exactly on the opens a person asks for by a link or from another window', () => {
+    const seen: Record<string, number> = {}
+    for (const file of walk(SRC)) {
+      const lines = readFileSync(file, 'utf-8').split('\n')
+      let picks = 0
+      for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trimStart()
+        if (trimmed.startsWith('*') || trimmed.startsWith('//')) continue
+        for (let idx = lines[i].indexOf('dispatch(switchSlot('); idx !== -1; idx = lines[i].indexOf('dispatch(switchSlot(', idx + 1)) {
+          const window = [lines[i].slice(idx), lines[i + 1] ?? '', lines[i + 2] ?? ''].join('\n').slice(0, 260)
+          if (window.includes('pick: true')) picks++
+        }
+      }
+      if (picks > 0) seen['src/' + file.slice(SRC.length + 1).replaceAll('\\', '/')] = picks
+    }
+    expect(seen).toEqual({
+      'src/lib/crewDeepLink.ts': 1,
+      'src/shell/appShell.tsx': 1,
+      'src/shell/nav/openInAppPath.ts': 1,
+    })
   })
 
   // The ratchet above counts `dispatch(switchSlot(` sites, so a hand-off that

@@ -10,11 +10,11 @@ module's fixtures and helpers (imported, so they apply here too).
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from types import SimpleNamespace
 
 import test_slack_code_channel_board as suite
 import test_slack_code_channel_board_live as live
+from code_channel_tree_helpers import channel_tree
 from slack_code_channels_helpers import start_new_turn, stop_running_turn
 
 from kiro_crew.slack.code_channels import binding as cc_binding
@@ -156,7 +156,7 @@ def test_a_diff_resent_after_making_room_asks_the_activation_again(tmp_path, rep
     binding = suite._FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
     rec = h.svc.store.get("T1", "C1")
-    (Path(rec.worktree) / "README.md").write_text("hello\nchannel edit\n")
+    (channel_tree(rec) / "README.md").write_text("hello\nchannel edit\n")
     rec.diff_hash = ""
     admitted = {"now": True}
     monkeypatch.setattr(service, "_activation_admits", lambda b: admitted["now"])
@@ -209,7 +209,7 @@ def test_a_stop_during_a_refresh_stops_every_workspace_write(tmp_path, repo, mon
     h = _Harness(tmp_path)
     binding = suite._FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("hello\nchannel edit\n")
+    (channel_tree(rec) / "README.md").write_text("hello\nchannel edit\n")
     stored = h.svc.store.get("T1", "C1")
     stored.bar_hash, stored.view_id, stored.diff_hash = "", "V1", "old"
     stored.pr_number, stored.pr_url, stored.pr_state = 7, "https://github.com/a/b/pull/7", "open"

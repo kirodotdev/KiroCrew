@@ -29,6 +29,8 @@ import time
 
 from aiohttp import WSCloseCode, web
 
+from kiro_crew.log_gate import info_past_default_gate
+
 logger = logging.getLogger(__name__)
 
 #: The socket's key for the side that ended it, written where the gateway ends one.
@@ -62,10 +64,7 @@ def _log(msg: str, *args: object) -> None:
 
 def _write(msg: str, *args: object) -> None:
     """Write one INFO line while the level gate is at WARNING or below."""
-    if logger.isEnabledFor(logging.WARNING) and logger.manager.disable < logging.INFO:
-        # ``Logger.info`` would drop it at the default gate; ``handle`` skips only
-        # that level test, so the logger's filters and handlers still apply.
-        logger.handle(logger.makeRecord(logger.name, logging.INFO, __file__, 0, msg, args, None))
+    info_past_default_gate(logger, msg, *args)
 
 
 def _client(ws: web.WebSocketResponse) -> str:

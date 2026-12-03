@@ -1342,6 +1342,7 @@ def _build_telemetry_config(telemetry_data: dict) -> TelemetryConfig:
         export_interval_seconds=section.read("export_interval_seconds", _safe_int),
         retention_days=section.read("retention_days", _safe_int),
         max_total_mb=section.read("max_total_mb", _safe_int),
+        personal_app_ids=bool(section.get("personal_app_ids")),
         otlp_endpoint=str(section.get("otlp_endpoint")),
         # Shape only: a list of objects, else the field default. Each entry is
         # checked where destinations are resolved (metrics/otlp_endpoints.py),
@@ -1573,6 +1574,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         default_session_folder=_default_session_folder_or_empty(
             section.get("default_session_folder")
         ),
+        new_chat_previous_project=section.read("new_chat_previous_project", _safe_bool),
         theme_mode=section.get("theme_mode"),
         theme_schedule_light=section.get("theme_schedule_light"),
         theme_schedule_dark=section.get("theme_schedule_dark"),

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from kiro_crew.on_loop_db import STORE_STRICT_ENV, OnLoopDBGuard
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.sqlite_wal import enable_wal
 
 from .._sqlite_compat import fts5_cjk_match_groups, fts5_segment_for_index, sqlite3  # noqa: F401
@@ -270,6 +271,8 @@ class KnowledgeStore:
         # file moved aside), the same channel ``TaskStore.warnings`` is. The
         # gateway shows each one on the dashboard.
         self.warnings: list[str] = []
+        # The name the damaged file was kept under, which that notice names.
+        self.kept_as = ""
         # A read-only store runs neither the schema DDL nor `_migrate()` and opens
         # every connection with SQLite `mode=ro`, so a write is refused by the
         # engine rather than by convention -- see `open_read_only`.
@@ -373,11 +376,12 @@ class KnowledgeStore:
             f" Sidecar(s) left in place: {', '.join(moved.left)}." if moved.left else "",
         )
         store = cls(db_path)
+        store.kept_as = moved.target.name
         # Plain words for the dashboard; the path, the SQLite error and any
         # sidecar detail stay in the log above.
         store.warnings.append(
             "Your knowledge library file was damaged, so a new empty library was started. "
-            f"The old file was kept as {moved.target.name}. Add your sources again."
+            f"The old file was kept as {store.kept_as}. Add your sources again."
         )
         return store
 
@@ -409,7 +413,7 @@ class KnowledgeStore:
             # cannot be read as the start of the query string. journal_mode is
             # left alone: a read-only connection may not change it, and a WAL
             # file is readable as-is.
-            uri = Path(self._db_path).resolve().as_uri() + "?mode=ro"
+            uri = read_only_uri(Path(self._db_path).resolve())
             conn = sqlite3.connect(uri, uri=True, **connect_kwargs)
             if test_mode:
                 conn._owner_ident = threading.get_ident()

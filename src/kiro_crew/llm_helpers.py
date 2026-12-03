@@ -85,6 +85,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TRANSIENT_RETRIES,
         PromptBusyExhaustedError,
         _is_transient_acp_error,
+        _kas_gateway_worded,
         acp_error_after_tool_activity,
         acp_error_is_capacity_or_throttle,
         acp_error_is_connection_failure,
@@ -109,6 +110,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _background_crew_log_owner,
         _background_spawn_backend,
         _cleanup_memory_consolidation_session,
+        _close_cut_turn,
         _delete_retired_conversation_record,
         _fresh_member_conversation,
         _lite_resets_failed,
@@ -342,14 +344,15 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security.mcp_body_fields import (  # noqa: F401
         body_field_keys,
+        body_field_match_refusal,
         is_kirocrew_server,
         named_size_refusal,
-        warn_body_field_matches,
     )
     from kiro_crew.security.paths_resolver import bounded_judgment  # noqa: F401
     from kiro_crew.security.readonly_bash import (  # noqa: F401
         command_invokes_git,
         is_read_only_bash,
+        looks_read_only_off_windows,
         may_write_through_git_flag,
     )
     from kiro_crew.sel import sel as _sel  # noqa: F401

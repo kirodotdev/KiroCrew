@@ -65,6 +65,8 @@ def _to_llm_event(e: Any) -> LLMEvent:
         tool_output=e.tool_output,
         tool_output_digest=e.tool_output_digest,
         tool_output_bytes=e.tool_output_bytes,
+        hook_tool_output=e.hook_tool_output,
+        hook_tool_output_cut=e.hook_tool_output_cut,
         # The fingerprints the credential card traces a source by. Dropping
         # them leaves every credential in the reply with no source.
         tool_output_credentials=e.tool_output_credentials,
@@ -146,6 +148,8 @@ def _to_llm_event(e: Any) -> LLMEvent:
         child_calls_marked=e.child_calls_marked,
         # Dropping this would put every approve-for-me verdict on a card (fail closed).
         kas_auto_approval=e.kas_auto_approval,
+        # Dropping this would refuse every name grant behind a profile (fail closed).
+        shell_loads_no_profile=e.shell_loads_no_profile,
         # Dropping this would refuse every deepseek read on a side turn.
         deepseek_tool_name=e.deepseek_tool_name,
         # Dropping this would cost a claude worker's Crew wait its trusted identity,

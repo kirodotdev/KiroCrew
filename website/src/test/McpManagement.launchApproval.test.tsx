@@ -31,6 +31,7 @@ import { api, ApiError } from '../api/client'
 import { i18nT } from '../i18n/t'
 import { McpManagement } from '../pages/settings/McpManagement'
 import { answerBatchPreviewsPerName } from './McpManagementTestUtils'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 const M = (key: string, vars?: Record<string, unknown>) => i18nT(`pages.mcpManagement.${key}`, vars)
 const rowName = (labelKey: string, name = 'alpha-mcp') => `${M(labelKey)} ${name}`
@@ -214,6 +215,7 @@ describe('a refused launch', () => {
     await waitFor(() => expect(setStub).toHaveBeenCalledTimes(2), { timeout: 5000 })
     expect(setStub.mock.calls.map(call => call[2])).toEqual(['a:b', 'c:d'])
     await waitFor(() => expect(shown()).toBe(false), { timeout: 5000 })
+    await waitForMenuFocusRestore()
   })
 
   it('asks to turn sharing on after a Review approval while sharing is off, as the table does', async () => {
@@ -234,6 +236,7 @@ describe('a refused launch', () => {
     // Approving only clears the refusal; sharing itself is still off, so the
     // same turn-on confirm the table's share action opens must follow.
     expect(await screen.findByRole('button', { name: M('confirm_turn_on') }, { timeout: 5000 })).toBeTruthy()
+    await waitForMenuFocusRestore()
   })
 
   it('keeps the error path for a moved-past refusal that brings no launch to show', async () => {

@@ -79,6 +79,7 @@ pull_request
   |-- dependency-review.yml            license allowlist (its own job: it needs a write token)
   |-- docker-smoke.yml                 container contract (paths-filtered)
   |-- crew-image-build.yml             crew image recipes build (paths-filtered)
+  |-- python-next.yml   "Python 3.14 (advisory)"  install/compile/import sweep; suite on a label
   |-- claude-review.yml "Opus 5.5 Review"     line-level, code-only, blocking
   |-- codex-review.yml  "GPT 6.1 Review"    line-level + PR intent, blocking
   |-- design-review.yml "Design Review"     design shape
@@ -266,7 +267,19 @@ Three structural facts explain most of the rest:
   operating system or one shard is red in one job of every run. That look back
   stores nothing; it reads the run list, the previous run's jobs and the
   annotations of its failed jobs, only on such a run, and a read that fails
-  opens nothing. An open issue is updated by every red run that names a test. It
+  opens nothing. An open issue is updated by every red run that names a test.
+  A job that names no test and breaks on its own (`Backend Lint & Type Check`,
+  `Bundle Size Gate`, `Frontend Lint & Type Check`, `RED_JOBS` in
+  `.github/scripts/main_red_previous.py`; a matrix leg counts as its job) is
+  filed as a job issue, `ci: Main is red: <job>`: with no issue open, a run
+  where the test rules open nothing opens one when such a job is red in it and
+  in the previous verdict run (one more read, that run's job list), its record
+  starting at that run; a later run that names no test and is red on such a job
+  updates it while its record holds no test id; it closes on a green push run
+  that passed its job and every job its record holds, reduced or not, and needs
+  the full-backend proof below only when its record holds a test id. While a
+  job issue is open the other `main-red` workflows treat it as any open
+  watcher issue; the limits are in the watcher's header. It
   opens or updates one issue,
   `ci: Main is red: <first node id>`, in the shape of the CI failure issue form
   (`.github/ISSUE_TEMPLATE/ci_failure.yml`: its `ci: ` title prefix, its `bug`
@@ -274,8 +287,8 @@ Three structural facts explain most of the rest:
   rather than lose the issue, one section per form field in the form's order, and
   `_No response_` where the run knows nothing), under the `main-red` label (found by title
   prefix if the label cannot be created), holding that set, the first-red SHA and
-  the streak. A run that names no node id (a Fast Gate barrier timeout, a Coverage
-  Gate failure) writes nothing and says so in a warning with what it read, a run none of whose failed jobs could be read
+  the streak. A run that names no node id and has no such job red (a Fast Gate
+  barrier timeout, a Coverage Gate failure) writes nothing and says so in a warning with what it read, a run none of whose failed jobs could be read
   fails the watcher, and a cancelled run never reaches the job. A cancelled push
   run on `main` is a pending one that a later push replaced before its tests
   started; the running one is never cancelled, so `main` gets a test verdict
@@ -286,7 +299,7 @@ Three structural facts explain most of the rest:
   reference grammar as the Issue Gate; a comment that only cites the issue does
   not count), so a second author sees that a fix
   exists and can put `Fixes #<issue>` in their own. A later push run, or a
-  successful re-run of the last red one, comments and closes the issue only if
+  successful re-run of the last red one, comments and closes a test issue only if
   it ran the full backend suite (the `Backend Tests` shards' coverage upload ran,
   which `ci.yml` skips on a frontend-only or leaf-only scope). It is warn only: it
   writes an issue, comments on no pull request, assigns and mentions no one but
@@ -407,14 +420,16 @@ Three structural facts explain most of the rest:
   job summary are its trace. Report-writing options
   (`--junitxml`, `--report-log`, `--cov*`, `--json-report*`) are dropped from the
   retry so the first session's reports stay whole. Each retried test is one JSON
-  line (`nodeid`, `first_failure`, `outcome`, `shard`, `head_sha`) in
+  line (`nodeid`, `first_failure`, `outcome`, `shard`, `head_sha`;
+  `scripts/ci_shard_retry_record.py` writes and reads it) in
   `CI_SHARD_RETRY_RECORD`, default `ci-shard-retry.jsonl` under `$RUNNER_TEMP`;
   `outcome` is `passed` for a test that passed only on retry and `failed` for one
   that did not pass it, and `CI_SHARD_RETRY_SHARD` and `CI_SHARD_RETRY_HEAD_SHA`
   fill the last two. `python scripts/ci_shard_retry.py summary` writes both
   counts and one job summary line per retried test. Each Windows shard runs that
   command and uploads its record as the artifact `windows-shard-retry-<group>`,
-  both from a red shard too; removing the `CI_SHARD_RETRY: "1"` line from the
+  both from a red shard too; the nightly miss ledger counts those records
+  across pull requests (below). Removing the `CI_SHARD_RETRY: "1"` line from the
   step turns the retry off. `test/test_ci_shard_retry.py` pins each case of the
   plugin and `test/test_ci_windows_shard_retry.py` the wiring.
 - **Do not merge a feature PR past a non-green `PR Readiness`.** The ruleset's
@@ -439,7 +454,7 @@ Out-of-band lanes that never gate a PR:
   `nightly.yml`, the reusable `build-wheel.yml` / `build-desktop.yml` /
   `build-windows.yml`, `sign-and-notarize.yml`, `publish-cli.yml`,
   `publish-linux.yml`, `publish-windows.yml`, `publish-docker.yml`,
-  `publish-installer.yml`,
+  `publish-installer.yml`, `publish-helm.yml`,
   `pages.yml` (the marketing site in `site/`, path-scoped so it never runs for
   backend or dashboard changes).
 - **Verification that is too slow or too expensive for a PR:** `ota-test.yml`
@@ -598,9 +613,12 @@ costs nothing: the newest completion still runs after the incumbent and finds
 its issue).
 
 The rule for a new `schedule:` workflow is one line: add its `name:` to the
-watcher's `workflows:` list. One workflow is deliberately NOT listed because it
-already files its own issue on failure and watching it too would report every
-red run twice: `gui-user-test.yml` (its nightly report issue; its `schedule:` is
+watcher's `workflows:` list. Two workflows are deliberately NOT listed because
+they already file their own issue on failure and watching them too would report
+every red run twice: `adoption-pin-verify.yml` (one tracking issue with the
+failing pin rows, closed by its next green run; see
+[The adoption pins are re-measured in their own advisory lane](#the-adoption-pins-are-re-measured-in-their-own-advisory-lane))
+and `gui-user-test.yml` (its nightly report issue; its `schedule:` is
 paused today, so this applies when it is restored).
 `test/test_scheduled_failure_watch.py` fails when a `schedule:` workflow is
 neither listed nor self-reporting, when one is both, or
@@ -826,9 +844,10 @@ Turning selection off on them is safe.
 - **Five passes a night, 05:11 to 08:11 UTC.** Each runs
   `scripts/ci_test_selection_ledger_night.py`: restore the ledger, read at most
   700 REST requests' worth of the last two days' pull-request runs with
-  `scripts/ci_test_selection_ledger.py`, report on the whole ledger, and upload
-  `ledger.jsonl`, `notes.jsonl`, `unread.jsonl`, `rates.json` and `summary.md`
-  as the artifact `test-selection-ledger`, kept 90 days. The summary goes to
+  `scripts/ci_test_selection_ledger.py`, report on the whole ledger, read the
+  new Windows shard retry records, and upload `ledger.jsonl`, `notes.jsonl`,
+  `unread.jsonl`, `retries.jsonl`, `rates.json` and `summary.md` as the
+  artifact `test-selection-ledger`, kept 90 days. The summary goes to
   the job summary. Beside the tier rates it gives the total, the nearest-rank
   p50 and p90, and the maximum of each `unknown` count and `timings` entry the
   verdicts of the fitted runs (same-repository `select` runs) carried: each
@@ -867,7 +886,11 @@ Turning selection off on them is safe.
   36 hours (`held_from`), and with none that recent it is judged on the rows
   as they stand. `test/test_ci_test_selection_ledger_causes.py` pins both.
 - **A run GitHub will not let a pass read does not hold every pass open.** The
-  pass prints what `gh` said of each run it could not read. When the newest
+  pass prints what `gh` said of each run it could not read. A job listing GitHub
+  answers HTTP 502 is first read once more at 50 jobs a page
+  (`scripts/ci_test_map_shadow.py`, `attempt_jobs`): on a re-run's newest attempt a
+  100-job page can outlast GitHub's gateway every time while a 50-job page returns,
+  and only that listing pays the second call. When the newest
   attempt of a run that ended in success answers a server error to its job
   listing, the pass reads the attempts below it and the summary says which:
   success means every job run again ended green, so a shard that failed below
@@ -876,6 +899,29 @@ Turning selection off on them is safe.
   settled, it is tried once a night, and the summary lists it by id and status
   until it reads or a pass no longer lists it. Both are kept in `unread.jsonl`
   (`scripts/ci_test_selection_ledger_causes.py`, "Unread runs").
+- **It counts the tests a Windows shard retry turned green.** A test that
+  fails and passes its one retry leaves its shard green, so after the ledger
+  read `scripts/ci_shard_retry_ledger.py` reads the `windows-shard-retry-<group>`
+  records of the last seven days that no pass has read, oldest first, and then
+  those that failed to read before. A record set aside as not from a
+  `pull_request` run is never asked about again, and one that fails on three
+  passes is given up on and listed as such until it ages out. It makes
+  at most 40 requests of its own, beside the ledger read's 700, and only when
+  the pool holds the same reserve beyond them. Each row is kept in
+  `retries.jsonl` for seven days with the run's pull request and head commit,
+  both from the API; a record not uploaded by a `pull_request` run of `ci.yml`
+  in this repository is not counted. The summary's last section lays out each
+  test retried green on two or more pull requests that share no head commit as
+  a flaky-test case, ready to post on #43056, and lists by artifact every record
+  it could not read, or had no requests left for, as unread: a later pass reads
+  it, and it never counts as no retry. A pull request's own run uploads the
+  record, so a record a shard could not have written (more than five rows, a
+  node id over 1,000 characters) is listed as unread too, and a line nested too
+  deep to parse is no row. A record's text fields are kept only as strings cut
+  to length, and `retries.jsonl` stays under 4 MiB, half the restore's limit, the
+  oldest rows leaving first. A failure in this part never fails the pass or
+  keeps the ledger from being uploaded.
+  `test/test_ci_shard_retry_ledger.py` pins each rule.
 - **A pass keeps out of a low pool.** It reads nothing unless the hour's pool
   holds 7,500 requests beyond what it may spend. Under that it uploads nothing
   and ends green with a notice; it never waits for a reset, and a later pass
@@ -2392,6 +2438,7 @@ what starts them:
 - a schedule or a manual dispatch: `add-contributor.yml`'s `add`,
   `connections-l0.yml`'s `probe`, `deferred-findings-audit.yml`'s `audit`,
   `memory-benchmark.yml`'s `accept`, `pr-readiness-sweep.yml`'s `sweep`,
+  `publish-helm.yml`'s `publish-helm` (also a published release),
   `ship-report.yml`'s `report`, `test-durations.yml`'s `refresh`,
   `gui-user-test.yml`'s one job,
   `build-ffmpeg-decoder.yml`'s `publish`, and `nightly.yml`'s `version`,
@@ -2985,10 +3032,16 @@ Details worth knowing:
     read by the top-up is classified from that same read, so it gets a verdict like
     a run inside the bound. Every tick also prints one line counting, and naming up
     to 20 of, the listed runs in status `queued` whose attempt started past the
-    orphan threshold and that got no verdict. It is read from the listing rows, costs
-    no call, and carries no outcome: the row cannot say whether the waiting job is
-    CodeBuild-routed or lost rather than slow, so the line means "not judged", and it
-    is there to be read across ticks before any rule is hung on it.
+    orphan threshold and that got no verdict. It is read from the listing rows and
+    costs no call. The row cannot say whether the waiting job is CodeBuild-routed or
+    lost rather than slow, so the line means "not judged" and carries no outcome,
+    with one exception: a run on it, not a fork's, whose attempt started 60 minutes or
+    more ago fails the tick (`unjudged-queued-past-saturation-cap`, named in an
+    `::error::` line and the step summary), since nothing in the row tells it from a
+    lost run; 60 minutes is the age past which saturation no longer holds a judged
+    heal-exempt orphan as a warning. Over three weekdays of readings every younger
+    unjudged run started on its own, so those stay a log line (#42674). A tick whose
+    gathering a rate limit stopped adds no such outcome; it already says it stopped.
     The unread runs are retained
     with their creation times and re-judged on age at each cancel, not counted once:
     the cancel phase re-reads the listing once and then judges several cancels
@@ -3401,6 +3454,55 @@ only cp314 x86_64 wheel of `pysqlite3-binary` is `0.5.4.post2`, which
 (#40371, fixed by #40354). Use the version the lane that built the wheel uses
 (`build-wheel.yml`, `build-platform-wheels.yml`: `3.12`). A stdlib-only step that
 installs nothing may still use the image's `python3`.
+
+### Python 3.14 runs in its own advisory lane
+
+Every lane above runs on the `requires-python` floor, 3.12. `python-next.yml`
+runs the same backend on 3.14 before anything ships on it, so a break shows up
+as one change rather than a migration. It is a separate workflow for the same
+reason as `macos-on-demand.yml`: a job inside `ci.yml` holds that workflow's
+completion even with `continue-on-error`, and readiness waits on it. It is absent
+from both of `pr-readiness.yml`'s lists, so a red run here holds no merge;
+`test/test_ci_python_next_import_sweep.py` pins that absence.
+
+| Job | When | What |
+|---|---|---|
+| `sweep` | every non-draft pull request, `workflow_dispatch` | installs `.[voice,desktop,otlp]` and the `dev` group on 3.14 (a dependency with no 3.14 wheel fails here), then `scripts/ci/python_next_import_sweep.py`: every `.py` compiles with no `SyntaxWarning` (PEP 765's `return`/`break`/`continue` in `finally`), and every module in a regular `kiro_crew` package imports |
+| `tests` | `workflow_dispatch`, and a pull request that carries `ci:py314` or changes `python-next.yml` or the sweep script | the backend suite in eight file shards, four at a time, `--no-cov`, on `kirocrew-linux-4-core`. The label is read at the next push |
+
+The suite is not scheduled yet: it still has known 3.14 failures (#43307), and a
+nightly that is red every night reports nothing new. The schedule, and a row in
+`scheduled-failure-watch.yml`, come once the suite is green on 3.14. A 3.14 change
+that has to keep working on 3.12 is written for both. The lane does
+not run free-threaded 3.14t: that needs a cp314t wheel of every compiled
+dependency first. When the shipped interpreter moves, the guard for it belongs in
+`ci.yml`'s matrix and this lane moves on to the next version.
+
+### The adoption pins are re-measured in their own advisory lane
+
+`adoption-pin-verify.yml` runs `scripts/adoption_pin.py verify`, which clones each
+row of `src/kiro_crew/apps/adoption-pins.json` at its commit, downloads its codeload
+archive, and checks the row against both and against core's current adoption rules.
+A row can go stale without its own file changing: a new grant family or seam level in
+core moves what the tool expects of a row nobody touched. Like `python-next.yml`
+it is absent from both of `pr-readiness.yml`'s lists, so a red run holds no merge;
+`test/test_adoption_pin_verify_workflow.py` pins that absence.
+
+| Job | When | What |
+|---|---|---|
+| `verify` | a pull request that changes the pin table, `adoption_pin.py`, `point_grants.py`, `backend_sdk/__init__.py`, `app_sdk_level.py`, `apps/version.py`, a `builtin_adoption_*.py` module or the workflow; daily at 09:41 UTC; `workflow_dispatch` | full-history checkout (the tool re-derives each `deletedCopy` from the commit that deleted the wheel copy), the backend installed on 3.12, then `verify`, whose output is the job summary. Read-only token and no secret, so a fork's pull request runs it the same way; the clones and downloads are anonymous and reach only the pinned public repositories on `github.com` and `codeload.github.com` |
+| `track` | every run that is not a pull request, red or green | keeps ONE issue, labelled `adoption-pin-verify` and titled `adoption_pin.py verify is failing on main`, found by label and exact title through the issues API. A red `verify` opens it with the lines the tool printed for the failing rows and the run link, or comments the same on the open one; a green one closes it with a comment. It is the only job with `issues: write`, and it writes only on `refs/heads/main`: on any other ref it logs the action and the body it would post. It calls `gh` through `.github/actions/gh-rate-limit` |
+
+Every row is checked whatever the rows before it did. A row whose measured fields
+differ, a row with a `deletedCopy` whose pinned `minKiroCrewVersion` is newer than
+the checkout's own version (a release cut from that tree would refuse the pin
+`host_too_old` with no copy to fall back on), and a row the tool refuses outright (a
+refused tree, a `minAppSdkLevel` below the tree's seams, a tree wider than the frozen
+copy, a failed clone or download) are each reported with their message, and the run
+goes on to the next row. A row that does not validate is reported and the rows that
+do are still checked. The run ends with a line naming every failing row and exits 1
+when there is one, so a red run names every row to fix, not only the first in name
+order.
 
 ### A change to a nightly-only or release-only workflow says how it was verified
 
@@ -5588,7 +5690,11 @@ status plus one `readiness:` label**.
   head with nothing able to clear it. The local `pr_status.py` fails closed on a
   dropped block and on an unreadable reading, because that exit code is what
   arms `gh pr merge --auto`; an empty lane population is a separate cause and
-  does not, since the marker evaluation beside it already reports it.
+  does not, since the marker evaluation beside it already reports it. On the
+  required status every reading the gate could not establish is stamped
+  `[read-failed]` except one: a head no lane has commented on yet (`cause: no-lanes`)
+  stays pending without the token, so the sweep re-fires it when a lane completes,
+  not every `STALE_MINUTES` (#37840).
 - **Unapproved fork runs remain blocking but are attributed separately.** GitHub
   reports a fork workflow held behind *Approve and run* as `action_required`
   even though it has not executed. Readiness keeps the failure status and

@@ -277,6 +277,11 @@ async def _kiro_cli_signed_out(exc: BaseException) -> bool:
 
     if any(cls.__name__ == "AcpAuthRequired" for cls in type(exc).__mro__):
         return True
+    # A KAS model-gateway error keeps KAS's words (``acp/kas_gateway_errors.py``): an
+    # ``HTTP 401`` the gateway answered is not a Kiro sign-in.
+    error_type = getattr(exc, "kas_gateway_error", "")
+    if isinstance(error_type, str) and error_type:
+        return False
     if is_auth_failure_output(str(exc)):
         return True
 
@@ -1252,9 +1257,7 @@ class CCWorker(Worker):
             # mypy's Popen overload resolution on the build fleet.
             start_new_session=platform_compat.IS_POSIX,
             creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            # The agent enforcement point, passed exactly as the agent-CLI
-            # spawns in ``dashboard/handlers/sessions.py`` and
-            # ``sessions_parts/usage_scrape.py`` pass it. This worker
+            # The agent enforcement point. This worker
             # runs with its permission prompts disabled and its inputs are
             # knowledge documents, so gateway-owned credentials must not be
             # readable inside it. The tier does not cover this: no tier below

@@ -32,6 +32,7 @@ from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import _raw_config, config_dir
 from kiro_crew.dashboard import background_turn_cap
 from kiro_crew.dashboard.background_turn_cap import CapSizing, TurnLimiter
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.dashboard_persistence import DashboardPersistenceCoordinator
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.notification_coordinator import (
@@ -166,6 +167,10 @@ def _web_push_payload(note: dict[str, Any]) -> dict[str, Any]:
         # platform would swap a banner still on screen without alerting. Only a
         # keyed note meant to announce reaches Web Push, so each one asks to.
         notification["renotify"] = True
+    if note.get("no_sound") is True:
+        # The producer asked for no sound: the banner still shows, without the
+        # platform's alert sound or vibration (NotificationOptions.silent).
+        notification["silent"] = True
     return {"web_push": 8030, "notification": notification}
 
 
@@ -281,7 +286,9 @@ def approval_timeout_for(self: DashboardState, slot: "_ChatSlot") -> float:
     could not track either constant. See :attr:`_ChatSlot.unattended` for
     why app-ownership is the detector.
     """
-    if slot.unattended:
+    # A local grant's session waits as an attended one does: its owner answers from
+    # another client (the Owner approval routes), not from a tab on this session.
+    if slot.unattended and not grant_of(slot):
         return float(self._BACKGROUND_APPROVAL_TIMEOUT_SECS)
     return float(self._APPROVAL_TIMEOUT)
 

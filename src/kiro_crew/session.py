@@ -617,6 +617,7 @@ class SessionManager:
     _append_companion_runtime_rows = _claims._append_companion_runtime_rows
     get_or_create = _claims.get_or_create
     ending_key = _claims.ending_key
+    send_refusal = _claims.send_refusal
     allocation_requested_model = _claims.allocation_requested_model
     fresh_start_unclaimed = _claims.fresh_start_unclaimed
     rearm_first_turn = _claims.rearm_first_turn

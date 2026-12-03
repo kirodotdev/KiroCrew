@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest'
 import { keepInLibrary, libraryView } from '../pages/apps/useAppsData'
 import type { LibrarySlot } from '../pages/apps/useAppsData'
 import type { InstalledApp } from '../components/appstore/types'
+import { wheelCopyDrift } from './shippedWheelCopies'
 
 /**
  * Library tab filter -- the page's own `keepInLibrary` predicate, imported.
@@ -26,7 +27,7 @@ const overlayApp = (enabled: boolean): LibraryEntry => ({
 } as LibraryEntry)
 
 const plainBuiltin = (enabled: boolean): LibraryEntry => ({
-  name: 'papyrus',
+  name: 'mochi',
   enabled,
   origin: 'builtin',
 } as LibraryEntry)
@@ -187,8 +188,10 @@ describe('every builtin we ship stays reachable while disabled', () => {
 
   it('reads the real manifests', () => {
     // Guards the walk itself: a bad path yields an empty list, and every
-    // assertion below would then pass over nothing.
-    expect(shipped.length).toBeGreaterThan(10)
+    // assertion below would then pass over nothing. Compared by name with the
+    // shipped-copies list, so it holds through each wheel-copy deletion.
+    expect(wheelCopyDrift(shipped.map(m => m.name)), 'the walk reads every shipped app.json')
+      .toEqual({ added: [], dropped: [] })
   })
 
   it('lists every builtin that does not conceal itself, while disabled', () => {

@@ -144,6 +144,11 @@ CLAIM_UNSAVED_REASON = "claim_unsaved"
 INTERRUPTED_CYCLE_REASON = "interrupted_cycle"
 
 
+# Persisted reason for a loop ``_load`` held stopped because its stored row is not one
+# the gateway committed. Kept as evidence: the dashboard resumes it, a re-arm does not.
+UNVERIFIED_ROW_REASON = "unverified_row"
+
+
 def new_goal_token() -> str:
     """A fresh opaque identity for a goal write.
 
@@ -270,6 +275,17 @@ SENTINEL_DROPPED_REASON = "sentinel_dropped"
 # Persisted reason for a paused loop that recorded no reason of its own —
 # ``update(active=False)`` stores this default.
 MANUAL_STOP_REASON = "manual"
+
+
+#: The prefix of a stop an app recorded on its own loop (``app:<name>:<marker>``,
+#: ``AppNudges.update``). No host reason starts with it. The marker is the app's durable
+#: verdict on why the loop stopped, so a later stop of the already stopped loop keeps it.
+APP_STOP_MARKER_PREFIX = "app:"
+
+
+def is_app_stop_marker(value: object) -> bool:
+    """Whether a STORED stop reason is a marker an app recorded on its own loop."""
+    return isinstance(value, str) and value.startswith(APP_STOP_MARKER_PREFIX)
 
 
 #: Stops the SYSTEM imposed on a legacy loop, which a directive re-arm may

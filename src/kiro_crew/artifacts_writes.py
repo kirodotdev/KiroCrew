@@ -156,6 +156,7 @@ def create(
     webapp_metadata: "WebAppMetadata | None" = None,
     auto_registered: bool = False,
     goal_report: bool = False,
+    created_by_grant: str = "",
 ) -> Artifact:
     """Persist a new artifact and return it.
 
@@ -185,10 +186,16 @@ def create(
     ``goal_report=True`` marks a crewmate's weekly report or monthly review
     (:attr:`Artifact.goal_report`). Only
     :func:`kiro_crew.dashboard.goal_reminder.save_report` should set it.
+
+    ``created_by_grant`` names the Crew API grant whose app credential creates the
+    artifact (:attr:`Artifact.created_by_grant`). Only
+    :mod:`kiro_crew.dashboard.crew_api_artifacts` should set it.
     """
     name, content, kind, kind_auto, source, description, tags_list, source_path, source_root = (
         _checked_fields(name, content, kind, source, description, tags, source_path, source_root)
     )
+    if not isinstance(created_by_grant, str):
+        raise ArtifactValidationError("created_by_grant must be str")
 
     with self._lock:
         slug, collided_with = self._claim_slug(slug, name)
@@ -213,6 +220,7 @@ def create(
             session_key=session_key[:256] if session_key else "",
             auto_registered=bool(auto_registered),
             goal_report=bool(goal_report),
+            created_by_grant=created_by_grant,
             version_kinds={"1": kind},
             webapp_metadata=webapp_metadata,
             slug_collided_with=collided_with,

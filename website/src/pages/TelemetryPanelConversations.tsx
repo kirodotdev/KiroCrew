@@ -59,6 +59,10 @@ const spendUnit = (c: Cost): SpendUnit => (c.unit === 'usd' ? 'usd' : 'credits')
 const fmtSpend = (v: number, unit: SpendUnit, opts?: Intl.NumberFormatOptions): string =>
   unit === 'usd' ? formatCost(v) : fmtNumber(v, opts)
 
+/** A sub-agent part: `null` is a figure nothing reported, never a zero. */
+const fmtSubagents = (v: number | null | undefined): string =>
+  v == null ? i18nT('pages.telemetryPanel.not_reported') : fmtNumber(v)
+
 /** The column and tile label for a spend amount. */
 const spendLabel = (unit: SpendUnit): string =>
   unit === 'usd' ? i18nT('pages.telemetryPanel.cost_col') : i18nT('pages.telemetryPanel.credits_col')
@@ -220,6 +224,7 @@ function convoCols(
   navigable: string,
   unit: SpendUnit,
   outcomeScan: number | null,
+  subagents: boolean,
 ): Col<CostConvo>[] {
   return [
     {
@@ -277,6 +282,19 @@ function convoCols(
       sort: v => v.credits,
       render: v => fmtSpend(v.credits, unit),
     },
+    ...(subagents
+      ? [
+          {
+            key: 'credits_subagents',
+            label: i18nT('pages.telemetryPanel.subagents_col'),
+            tip: i18nT('pages.telemetryPanel.subagents_col_tip'),
+            // Never hidden at a breakpoint: this column is the only place a session's
+            // sub-agent part is shown, and the table scrolls sideways on a phone.
+            sort: (v: CostConvo) => v.credits_subagents ?? null,
+            render: (v: CostConvo) => fmtSubagents(v.credits_subagents),
+          },
+        ]
+      : []),
     {
       key: 'turns',
       label: i18nT('pages.telemetryPanel.turns_col'),
@@ -658,6 +676,9 @@ export function SpendTab({ c, nested = false }: { c: Cost; nested?: boolean }) {
   const bands = c.context_bands
   const unit = spendUnit(c)
   const fmtAmount = (v: number) => fmtSpend(v, unit)
+  // The sub-agent part is billed in credits, so a dollar view and an older
+  // gateway that sends no such field show neither the tile nor the column.
+  const subagents = unit === 'credits' && c.credits_subagents !== undefined
   // Shown as "8 / 252" when the payload clamps the list. With the count alone, a
   // reader who looks for a conversation outside the slice reads "no rows match"
   // as "it spent nothing"; the ratio states the truncation. The pair is equal on
@@ -716,6 +737,15 @@ export function SpendTab({ c, nested = false }: { c: Cost; nested?: boolean }) {
               </>
             ),
           },
+          ...(subagents
+            ? [
+                {
+                  label: i18nT('pages.telemetryPanel.subagents_col'),
+                  value: fmtSubagents(c.credits_subagents),
+                  sub: i18nT('pages.telemetryPanel.subagents_sum_sub'),
+                },
+              ]
+            : []),
           {
             label: i18nT('pages.telemetryPanel.per_turn_col'),
             value: fmtAmount(c.per_turn),
@@ -843,6 +873,7 @@ export function SpendTab({ c, nested = false }: { c: Cost; nested?: boolean }) {
                   c.navigable_category,
                   unit,
                   c.conversations.some(v => v.outcome) ? (c.outcome_scan ?? 0) : null,
+                  subagents,
                 )}
                 rowKey={v => v.slot}
                 defaultSort="credits"

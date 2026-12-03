@@ -327,7 +327,8 @@ async def test_the_notices_steer_acknowledgement_is_not_in_the_steps_result(tmp_
     provider = _AcknowledgingProvider()
     task = Task(index=1, title="T", description="d")
     ctx = _ctx(ToolHookResult(action=TOOL_ALLOW))
-    assert await _run_step(provider, ctx, tmp_path=tmp_path, task=task) is True
+    # The refused push fails the step; its result still records the answer.
+    assert await _run_step(provider, ctx, tmp_path=tmp_path, task=task) is False
     assert provider.calls == ["steer", "reject"], provider.calls
     assert task.result == "Checking. I could not push the branch."
 

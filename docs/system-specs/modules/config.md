@@ -109,9 +109,9 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | Owner | Owns |
 |---|---|
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
-| `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
+| `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
 | `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock, the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
-| `config/write_provenance.py` | The record of the latest `config.json` / `config.local.json` inode this gateway process published (read from the staged descriptor, held open), vouched for from each file of the bounded run of its own saves that led to it, with its per-process nonce, read by the Linux launcher's pin (security.md). Written by `write_config_atomically`; logs under `kiro_crew.config.loader`. |
+| `config/write_provenance.py` | The record of the latest `config.json` / `config.local.json` / `refresh_chains.json` inode this gateway process published (read from the staged descriptor, held open), vouched for from each file of the bounded run of its own saves that led to it, with its per-process nonce, read by the Linux launcher's pin (security.md). Written by `write_config_atomically` and the refresh-token store; logs under `kiro_crew.config.loader`. |
 | `config/loader_builders.py` | The load-time field readers, the security clamp and its SEL event, the agent, session, telemetry and dashboard `_build_*` helpers, the harness-choice mapping (`_read_backend_choice`, `_stored_agent_dict`, `_restore_stored_harness_fields`), and the loop-stall and managed-launch readers. |
 | `config/loader_snapshots.py` | Published snapshots (the materialized agents with their scan, refresh, dispatch and default-agent healer; the alias table; the compaction threshold; the timezone) and the resolvers that answer from them. Every `global` it rebinds has its one home here, served through the facade. |
 | `config/loader_agents.py` | Agent resolution: `resolve_crew_identity`, `resolve_agent_identity`, `resolve_agent_bindings`. |
@@ -564,6 +564,34 @@ Resolution order:
 | Windows | `~/workplace/kirocrew-workspace` |
 
 Values from (1) and (2) lose one surrounding quote pair and have `~` expanded; a non-absolute result is logged and replaced by (3).
+
+A saved root (2) that cannot be created or resolved (a component is a file, a
+permission refusal, a volume that is not mounted yet) is replaced by (3), with a
+warning that names the saved root, its error and the root used instead. When (3)
+cannot be created either, there is no workspace to run in: `workspace_root()`
+raises an `OSError` of the default's own type whose message names both roots and
+both errors, and the gateway stops at boot. A `workspace_dir` file that exists but
+cannot be read counts as no saved path, as one that is not UTF-8 does, with a
+warning that names the file and the error. Each call resolves again: a call made
+after the saved root's volume mounts returns the saved root. `workspace_root()`
+itself never waits, and neither does any caller but one: the gateway's boot waits up
+to 15 s (`workspace_boot_wait.SAVED_WORKSPACE_WAIT_SECS`) for a saved root that is not
+there yet, because it fixes the task runner's folder from the root before the
+dashboard binds. `wait_for_saved_workspace` is started at the top of
+`GatewayOrchestrator.run()` and awaited just before `_init_task_runner`; it checks
+`pending_saved_workspace_root()` off the event loop about once a second, one check at
+a time, and logs one warning when it starts (the saved root, the bound, and the fix:
+re-run `kirocrew setup` or set `KIROCREW_WORKSPACE`). "Not there yet" means: no
+`KIROCREW_WORKSPACE`, an absolute saved root that does not exist and cannot be
+created, and nothing on its path is a plain file or a link to an existing
+non-directory, so what blocks it is a dangling link (a volume not mounted yet) or an
+ancestor that cannot be written (a root-owned mount parent). A file in the way, a
+relative saved root, no saved root or an override is not waited for. After the wait,
+whether the root appeared or the bound passed, `workspace_root()` resolves exactly as
+above. A healthy boot pays one read of `workspace_dir` and one existence check; a
+check that hangs on an unresponsive mount is not cut short, as the resolve after it
+would hang the same way. `workspace_root(create=False)` only resolves the configured path,
+so it returns the saved root even where creating it would fail.
 
 Each session/task gets an isolated subdirectory under this root via `_session_work_dir(key)`:
 - Chat sessions: `kirocrew-workspace/cli_chat`, `kirocrew-workspace/{thread_ts}`
@@ -1730,7 +1758,8 @@ merges only the memory members of any archive; an archive whose manifest declare
 memory only is imported that way without the parameter. The manifest is the one
 member at `<prefix>/MANIFEST.json` (`portability._top_manifest`); both the
 validator and the import read only that one, so a deeper file with that name is
-ordinary content. No top-level manifest, or more than one, is refused. Memory is
+ordinary content. No top-level manifest, or more than one, is refused; one under
+`__MACOSX/`, which the import skips (below), is not counted. Memory is
 not redacted: the dashboard shows a confirm step listing what the file holds
 before it builds the export.
 
@@ -1755,7 +1784,12 @@ the total plus `_IMPORT_DISK_RESERVE` (1 GiB) free. A refusal names the biggest
 folders and how to make a smaller export. Files inside a `REBUILDABLE_DIRS`
 folder (`node_modules`, `.venv`, `venv`, tool caches) under `workspace/` are
 left out of the export and skipped by the import, and not counted against these
-limits (`portability._in_rebuildable_dir`, read by both sides).
+limits (`portability._in_rebuildable_dir`, read by both sides). Everything under a
+top-level `__MACOSX/` folder, where macOS Finder's Compress stores each file's
+extended attributes, is skipped and not counted the same way, so a backup someone
+unzipped and compressed again with Finder imports like the original. Both rules
+are `portability._skipped_on_import`, which the size check, the manifest lookup
+and the extraction share.
 
 The dashboard export (`portability.create_export_zip`) carries every document a
 Settings choice is persisted in: `config.json`, `config.local.json`,
@@ -3537,8 +3571,8 @@ file whole but the load carries `*`, the fingerprint is re-read, and a read the
 file moved under is treated as torn (previous snapshot kept, next tick reloads).
 So on a dispatched change `*` is only the loader's memory of a repaired tear,
 and the section flags — which the loader assigns only to the fail-closed
-sections `agent`, `dashboard` (including `dashboard.tailscale`), `hooks`, `mcp_gateway`, `memory`,
-`publish` and `workspaces` (`validation._FAIL_CLOSED_PATHS`; validation removes a malformed
+sections `agent`, `dashboard` (including `dashboard.tailscale`), `hooks`, `mcp`, `mcp_gateway`,
+`memory`, `publish` and `workspaces` (`validation._FAIL_CLOSED_PATHS`; validation removes a malformed
 non-object anywhere else before the loader could flag it) — are the ones a tear
 never produces and a save destroys the evidence of, hence the ones that stay
 sticky and keep their appliers deferred until the restart main documents for a
@@ -3568,6 +3602,9 @@ sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
 Settings → About and the sidebar read each from the shared config query, which never goes
 stale on its own),
+`agent.sandbox` and `agent.sandbox_allow_unsandboxed_exec` (→ a `config` refresh frame, since
+Settings → Security's Process Sandbox row reads the posture answer they decide from a query
+no config save invalidates),
 `voice_reply` (→ `slack/handler_runtime/voice.py::apply_voice_reply_change`, which reads
 config.json once, strictly, off the loop and applies it with config.local.json merged over it
 through `_adopt_voice_reply`, the step `load_voice_reply_config` also ends in;
@@ -3912,12 +3949,12 @@ class SessionConfig:
     empty_response_auto_continue: bool = True  # after TWO consecutive empty model responses, auto-send synthetic "continue" nudges on the same live session (transcript-visible notice; count bounded by empty_response_max_continues; the config gate fails OPEN to the default so a config-load hiccup cannot disable self-healing). See session.md "Empty-response recovery ladder".
     empty_response_max_continues: int = 1  # how many continue nudges may run back to back before the give-up card (EMPTY_RESPONSE_MAX_CONTINUES_MIN/MAX; load-time clamped to [1, 10] so a hand-edited 0 cannot disable recovery and a large value cannot arm an unbounded ladder). Default 1 keeps the pre-knob behavior byte-identical; above 1 the notice numbers each recovery ("recovery 2 of 3").
     autocompact_pct: float = 70.0  # context usage % at which auto-compaction triggers (DEFAULT_AUTOCOMPACT_PCT). Load-time clamped to [5.0, 90.0] (one constant pair shared with the dashboard write gate)
-    idle_compaction: bool = False  # compact an idle dashboard chat once, shortly before its backend's prompt cache expires (session.md, "Idle compaction before cache expiry"). Read off the manager's live _cfg at each turn end and each fire; turning it off cancels every pending idle timer (config_apply._on_config_change). No UI control yet
-    idle_compaction_min_context_pct: float = 50.0  # context usage % below which an idle chat is left alone; below about 40% on kiro a compaction costs more than the cold resend it saves (rfc-idle-compaction-before-cache-expiry.md, section 2.3). Load-time clamped to its own [40.0, 90.0] pair, IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN and IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX in config/sections_limits.py, so a value below 40 loads as 40
+    idle_compaction: bool = False  # compact an idle dashboard chat once, shortly before its backend's prompt cache expires (session.md, "Idle compaction before cache expiry"). Read off the manager's live _cfg at each turn end and each fire; turning it off cancels every pending idle timer (config_apply._on_config_change). Editable from Settings → Chat → Advanced, Context card, as the Compact Idle Chats Before Cache Expiry switch below Auto-Compact Threshold (a bool row of _EDITABLE_CONFIG)
+    idle_compaction_min_context_pct: float = 50.0  # context usage % below which an idle chat is left alone; below about 40% on kiro a compaction costs more than the cold resend it saves (rfc-idle-compaction-before-cache-expiry.md, section 2.3). Load-time clamped to its own [40.0, 90.0] pair, IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN and IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX in config/sections_limits.py, so a value below 40 loads as 40. Editable from the Idle Compaction Minimum Context field under that switch, disabled while the switch is off; its _EDITABLE_CONFIG row clamps through the loader's own _safe_float and returns a clamp_notice, so the write stores what a load of the same value produces
     pool_size: int = 0             # pre-warmed kiro-cli processes kept ready for instant session start; 0 (the default) disables. Single source of truth: DEFAULT_POOL_SIZE, read by both the field default and load()'s file-parse fallback. Load-time clamped to [0, 10]
     kas_delete_delay_secs: int = 0  # on kas, seconds a task-runner session's record and a reused workflow worker's previous conversation stay on disk after the session ends, before the released_sessions sweep deletes them; 0 (the default) deletes at once, as does a process the sandbox launched (sandbox_launch_mark). Load-time clamped to [KAS_DELETE_DELAY_SECS_MIN, KAS_DELETE_DELAY_SECS_MAX] = [0, 86400]. Point-of-use reads: open_task_session reads SessionManager._cfg (kept current by the session applier) as each task session opens; the workflow worker reads KiroCrewConfig.load() before each reuse. Needs an engine that advertises sessionCapabilities.close. A record that comes due while another backend is selected waits until kas is selected again. See session.md "Released KAS session records".
     watchdog_rss_max_mb: int = 4096   # DEFAULT_WATCHDOG_RSS_MAX_MB: recycle a session when its process tree RSS exceeds this many MiB; 4096 sits above a fresh tree with up to about 25 local MCP servers (about 0.6 GB plus 0.11 GB per local server, measured on Windows) and still bounds a runaway one; a runtime over it at the watchdog's second reading of its process (many servers, or a first turn that made it large) is held at its own footprint, with no notice, and recycled only past twice that; not one read under it more than two and a half of the cleanup loop's longest ticks (750 s) before, which has grown, and not one whose chat has a recycle record when it is first read, which the rebound rule and the ceiling judge alone; 0 disables; the internal background runtime recycles at BACKGROUND_RSS_FALLBACK_MB (1536), or at this value when it is lower. Busy sessions (turn in flight) are never recycled, and neither is a parent whose sub-agents are still running, queued, or delivering their results on its runtime. A session that keeps growing back over it is held after three recycles in a row and its chat names this setting (session.md "RSS-threshold recycle").
-    watchdog_end_leftovers_mid_turn: bool = False  # a session over watchdog_rss_max_mb DURING a turn whose memory is held by processes in its runtime's session but outside its process tree (a timed-out shell command's job, reparented to init): False logs them and posts one notice per turn; True also ends them then (Linux, pinned pidfd signals). Off by default because such a process can be deliberate background work. Read at the point of use, every cleanup tick (session_cleanup_leftovers.end_mid_turn_enabled), so no applier and no restart.
+    watchdog_end_leftovers_mid_turn: bool = False  # a session over watchdog_rss_max_mb DURING a turn whose memory is held by processes in its runtime's session but outside its process tree (a timed-out shell command's job, reparented to init; on Windows, a member of the runtime's Job object whose parent exited): False logs them and posts one notice per turn; True also ends them then (Linux, pinned pidfd signals). Off by default because such a process can be deliberate background work. Read at the point of use, every cleanup tick (session_cleanup_leftovers.end_mid_turn_enabled), so no applier and no restart.
     harness_background_hold_secs: int = 3600  # DEFAULT_HARNESS_BACKGROUND_HOLD_SECS: how long after a harness (Claude Code) launches background work (a Workflow or backgrounded Bash) the idle sweep and the RSS recycle still keep its session (session_background_hold.background_hold_secs, read every sweep). Load-time clamped to [HARNESS_BACKGROUND_HOLD_SECS_MIN, HARNESS_BACKGROUND_HOLD_SECS_MAX] = [300, 86400] with a warning; non-int loads as the default. Config-file-only (no dashboard write path). An idle-sweep reset past the hold posts the recycle notice naming the launched work. See session.md "Harness background work".
     max_per_creator: int = 50  # DEFAULT_MAX_PER_CREATOR: how many live sessions one creator (a Bot's own chat, a conductor) may hold; the default of `dashboard.state.MAX_SLOTS_PER_CREATOR`. Load-time clamped to [MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX] = [10, 450], one pair shared with the Settings write gate (`_EDITABLE_CONFIG`) and the `_SECURITY_BOUNDED_FIELDS` sweep; a value that is not a whole number loads as 50. The ceiling is `MAX_LIVE_SLOTS` (500) minus a reserve of 50, so one creator can never hold every live session. Read at each create, fork, revive and handoff through `dashboard.state.max_slots_per_creator` (the watcher's snapshot when armed, else a load), so a change needs no restart. Settings > Chat > Sessions > Sessions per creator
 
@@ -3943,6 +3980,7 @@ class MemoryConfig:
     extraction_instructions: str = ""  # free text the consolidation prompt carries as one fenced block after the fixed rules (what to keep, what never to store); empty keeps today's prompt byte for byte; non-text reads as empty, control characters are dropped, text past 2000 characters is cut (memory_sections.extraction_instructions_from, history_consolidation_span._extraction_guidance_block)
     lesson_origin_gate: str = "off"  # off | shadow | enforce: whether a lesson from a consolidation span with no person-sent turn, or a learn_add an agent or automatic turn triggered, may be a standing rule; off keeps today's prompt and writes, shadow writes as before and keeps a bounded log, enforce stores it on_topic; a span with a person-sent turn keeps its tiers (the per-lesson check is lesson_tier_policy); unknown values read as off (memory_origin_gate.py)
     fact_origin_gate: str = "off"  # off | shadow | enforce: whether a pref.* / user.* semantic item (write or delete) or a preferences_update from a consolidation span with no person-sent turn is applied; enforce drops them, project.* and episodic items are never gated; off keeps today's prompt and writes, shadow writes as before and keeps capped counts and keys (memory_fact_origin_log:); unknown values read as off
+    defer_unattended_consolidation: bool = False  # on: an automatic consolidation pass (threshold, idle, session end) over a span no person sent a row of (memory_origin_gate.has_human_turn) returns _CONSOLIDATION_DEFERRED with no model call, unless the span holds 120 rows (DEFER_MAX_ROWS) or its oldest row is 24 h old or has no readable ts (DEFER_MAX_AGE_SECS); consolidate_now, the dashboard trigger, the eval runner and messaging-channel sessions never defer, nor does any pass while fact_origin_gate or lesson_origin_gate is enforce; read live per pass, strict `is True`; off reads nothing new (consolidation_defer.py)
     lesson_tier_policy: str = "off"  # off | shadow | enforce: which tier a new consolidation lesson gets; enforce stores an untagged lesson, and an always lesson whose user_quote is not found in a person's unrelayed turn or does not state the rule (embedding cosine below 0.6), as on_topic, and only its enforce asks the prompt for user_quote; off keeps today's prompt and writes, shadow writes as before, measures quotes with one bounded call after the writes and keeps a bounded log plus a learn_add re-teach count; unknown values read as off (memory_tier_policy.py)
     lesson_fold: str = "enforce"  # off | enforce (default enforce since 2026-11-20): whether the session-start rule block leaves out near-duplicate rules (memory_item_identity.same_item, visited user-taught first then newest first, each row compared only with kept leaders); off keeps every copy, enforce leaves folded rows out, prints a fold line and records the (leader, folded) id pairs in the injection receipt; a folded row is not a budget omission; user_explicit rows are never folded; a row with a NOT-clause its leader lacks stays; unknown values, including the removed shadow, read as enforce (memory_lesson_fold.py)
     lesson_topic_index: str = "off"  # off | shadow | enforce: an index of the rules the session-start rule block left out, after its omission line; one line per topic (top 3 distinctive words, rule count), a "more" line and a memory_recall hint, at most 1,500 chars; topics group omitted rules by stored vector (cosine >= 0.6 to the topic leader, rule-block order) or stored category, no model call and no message embedding; shadow: prompt byte-identical to off, records the would-render index (topic ids, counts, hashed members, chars) in the injection receipt; rule block unchanged; unknown values read as off (memory_lesson_topic_index.py)

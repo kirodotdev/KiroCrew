@@ -1,7 +1,7 @@
 /** Shared file-token utilities used by send() and renderUserContent(). */
 
 import { decodeLocalPath } from './urlTransform'
-import { WINDOWS_SHAPED_PATH_RE, backslashIsSeparator, pathBasename } from './pathBasename'
+import { WINDOWS_SHAPED_PATH_RE, backslashIsSeparator, pathBasename, uploadDisplayName } from './pathBasename'
 
 export const IMG_EXT = /\.(png|jpe?g|gif|webp|bmp|svg)$/i
 
@@ -56,6 +56,19 @@ export function buildFileLabels(paths: string[]): Map<string, string> {
       depth += 1
     }
     map.set(p, labelAt(p, depth))
+  }
+  // A dashboard upload is labelled by the name it was attached as, whatever the
+  // widening gave it: its parent segments are the host's upload folder. A name
+  // another label already holds gets a counter (`notes.txt (2)`), so every
+  // label stays unique.
+  const taken = new Set(paths.filter(p => uploadDisplayName(p) === null).map(p => map.get(p)))
+  for (const p of new Set(paths)) {
+    const name = uploadDisplayName(p)
+    if (name === null) continue
+    let label = name
+    for (let n = 2; taken.has(label); n += 1) label = `${name} (${n})`
+    taken.add(label)
+    map.set(p, label)
   }
   return map
 }

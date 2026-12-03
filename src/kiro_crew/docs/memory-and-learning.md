@@ -100,8 +100,8 @@ Corrections and rules you teach Kiro Crew. Two ways to create:
 Member lessons live in the member's SQLite database. Global V1 also supports the
 legacy `lessons.jsonl` fallback when vector memory is unavailable.
 
-Lessons have two scopes:
-- **Global** (default): shared across all workspaces
+Lessons have two scopes inside the memory store that holds them:
+- **Global** (default): applies in every workspace of the sessions that use that store
 - **Repository-scoped**: an optional `repo_scope` path fragment restricts a lesson to sessions whose active project is inside that repository tree
 
 Each lesson records its `source`, the writer that saved it: `user_explicit` for a
@@ -138,6 +138,7 @@ Switches that change what is written or injected:
 | `memory.extraction_instructions: "<text>"` | Consolidation is asked to follow your text about what to keep and what never to store; an empty value (default) changes nothing | Unchanged |
 | `memory.lesson_origin_gate: "enforce"` | A lesson from turns no person sent is saved as an `on_topic` finding, never a standing rule; a span with a message from you keeps its tiers, and judging each lesson by your own words is `memory.lesson_tier_policy` (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
 | `memory.fact_origin_gate: "enforce"` | Consolidation of turns no person sent writes no `pref.*` or `user.*` fact and leaves the preferences file alone; `project.*` facts and episodes are written as before (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
+| `memory.defer_unattended_consolidation: true` | An automatic consolidation pass over turns no person sent waits, with no model call, for a pass that includes a message from you, and runs anyway at 120 waiting rows or once the oldest is 24 hours old; a manual consolidate and messaging-channel sessions never wait, and nothing waits while `memory.fact_origin_gate` or `memory.lesson_origin_gate` is `"enforce"` (default `false` consolidates as before) | Unchanged |
 | `memory.lesson_tier_policy: "enforce"` | A new consolidation lesson is a standing rule only when your own words in a message say what the rule says; otherwise it is saved as an `on_topic` finding (`"shadow"` only counts, with one extra small model call per pass that has an `always` lesson; default `"off"` does neither) | Unchanged |
 | `memory.lesson_fold: "enforce"` (default) | Unchanged | A rule that repeats another one takes no room in the rule block; the block says how many were folded, `learn_list` shows all, and rules you taught are never folded (`"off"` keeps every copy) |
 | `memory.rule_authority_order: "enforce"` (default) | Unchanged | Rules saved as yours (`learn_add`, dashboard, CLI) come first in the rule block, then inferred rules (`"off"` keeps the old order) |
@@ -270,8 +271,8 @@ Just tell it naturally:
 Kiro Crew saves these via the `learn_add` MCP tool. View them with `learn_list`
 or in the Lessons table of the Memory page (**Settings → Memory**).
 
-To change whether a saved lesson applies in every session (`always`) or only
-when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
+To change whether a saved lesson applies in every session that uses its memory
+store (`always`) or only when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
 changes that one setting in place and keeps the lesson's wording and history.
 
 ## Workspaces

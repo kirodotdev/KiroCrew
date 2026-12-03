@@ -338,6 +338,15 @@
             "properties": {"kind": {"type": "string"}, "via": {"type": "string"}}
           },
           "granted_scopes": {"type": "array", "items": {"type": "string"}, "description": "Only when approved"},
+          "scope_notices": {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+            "description": "What a requested scope means, in words for the owner, keyed by scope"
+          },
+          "granted_memory": {
+            "enum": ["read", "read_write", "none", null],
+            "description": "Only when approved; the memory setting given with bots:chat, null without it"
+          },
           "granted_bots": {"type": "array", "items": {"type": "string"}, "description": "Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection; no route enforces it yet."},
           "grant_id": {"type": ["string", "null"], "pattern": "^grt_", "description": "Set once the app redeemed its code"}
         }
@@ -389,6 +398,10 @@
               "ids": {"type": "array", "items": {"type": "string"}}
             }
           },
+          "memory": {
+            "enum": ["read", "read_write", "none", null],
+            "description": "The memory setting of its conversations with a Bot; null without bots:chat"
+          },
           "status": {"const": "active", "description": "A revoked grant is not listed"},
           "created_at": {"type": "integer"},
           "expires_at": {"type": "integer", "description": "The latest the grant can last; it ends earlier when its refresh token runs out unused"}
@@ -414,7 +427,11 @@
           "scopes": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Only with approve: the scopes to give, a subset of requested_scopes. Left out: all of them."
+            "description": "Only with approve: the scopes to give, a subset of requested_scopes. Left out: all of them except bots:chat, which is given only when scopes names it."
+          },
+          "memory": {
+            "enum": ["read", "read_write", "none"],
+            "description": "Only with approve: the memory setting of a grant that is given bots:chat. Left out: read."
           },
           "bots": {
             "type": "array",
@@ -443,7 +460,7 @@
           "state": {"$ref": "#/components/schemas/ApprovalState"},
           "created_at": {"type": "integer", "description": "When the gateway gave the id"},
           "decided_at": {"type": ["integer", "null"]},
-          "expired_reason": {"enum": ["timeout", "gateway_restart", null], "description": "Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request was still waiting or had ended without its ending being written."},
+          "expired_reason": {"enum": ["timeout", "gateway_restart", "turn_cancelled", null], "description": "Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request was still waiting or had ended without its ending being written. turn_cancelled: POST /v1/responses/{response_id}/cancel cancelled the turn that was waiting on it."},
           "decided_by": {
             "type": ["object", "null"],
             "description": "Who answered through this API. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart",

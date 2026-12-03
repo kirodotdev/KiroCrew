@@ -6,7 +6,7 @@ created: 2026-11-27
 last-audited: 2026-11-27
 audited-at: dcd82d6bbf
 doc-pr: null
-implementation-prs: [43846, 44003]
+implementation-prs: [43846, 43776, 44003]
 tracking-issues: [42105, 40319]
 supersedes: []
 superseded-by: []
@@ -17,7 +17,9 @@ superseded-by: []
 **Status:** draft. PR 1 of §9 (auto-share, no approval, global sandbox, live
 watcher) is on main as [#43846](https://github.com/kirodotdev/KiroCrew/pull/43846):
 `mcp_gateway.enabled` defaults to true and a shared backend starts with no
-approval card. PRs 2 to 4 are not on main. Follow-up 4 (§13) is on main as
+approval card. PR 3 (folder and roots scoping, stateful servers) is on main as
+[#43776](https://github.com/kirodotdev/KiroCrew/pull/43776), from `feat/mcp-folder-scope`
+(`mcp_gateway/backend_caller_scope.py`). PRs 2 and 4 are not on main. Follow-up 4 (§13) is on main as
 [#44003](https://github.com/kirodotdev/KiroCrew/pull/44003). Every reference to main was read at
 `origin/main` `dcd82d6bbf`. A citation names the file and the symbol, not a line
 number. Paths that start with `src/`, `docs/` or `test/` are from the repository
@@ -219,7 +221,9 @@ Branch `feat/mcp-auto-share-approve`, tested heads `643f8ecaa11c` and
 - **Live pickup.** `_watch_mcp_declarations` in
   the gateway runtime's MCP broker stats the declaration files every 15 s
   and reads them only when one moved. A changed launch set (added, removed, or a
-  command, argument or env edit) re-runs auto-share and restarts the broker. A
+  command, argument or env edit) re-runs auto-share and restarts the broker. The
+  same launch declared by one more agent, or one fewer, rewrites the overlays in
+  place and restarts nothing. A
   failed pass retries on the next poll. A poll while sharing is off does nothing.
 - **Folder answer only when needed.** A launch whose arguments and env name no
   folder needs no folder answer. A launch that names the chat's folder stays per

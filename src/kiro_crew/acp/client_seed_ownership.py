@@ -98,7 +98,7 @@ def _settings_path_bytes(path: Path, expectation: tuple[int, str] | None) -> byt
             return None
         # ONE byte past the recorded length, so a file that grew between the
         # fstat and the read is rejected on length rather than matching on a
-        # prefix hash. Bounded either way: a few hundred bytes, never the file.
+        # prefix hash. Bounded either way: the recorded length, never the file.
         chunk = bounded_read_fd(fd, size + 1)
         if len(chunk) == size and hashlib.sha256(chunk).hexdigest() == sha:
             return chunk

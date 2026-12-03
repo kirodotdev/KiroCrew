@@ -359,8 +359,6 @@ def test_registering_routes_and_config_never_imports_card_producer(
     monkeypatch, enabled, registration
 ):
     import builtins
-    import importlib.util
-    import sys
     import threading
 
     from aiohttp import web
@@ -369,6 +367,7 @@ def test_registering_routes_and_config_never_imports_card_producer(
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.routes import chat
     from kiro_crew.dashboard.server import _register_config_watch
+    from kiro_crew.testing.module_table import load_private_copy
 
     original_import = builtins.__import__
     test_thread = threading.get_ident()
@@ -391,11 +390,7 @@ def test_registering_routes_and_config_never_imports_card_producer(
         # A private copy of the routes module, registered under its own name, runs the
         # module's imports and register() under the guard. Reloading the shared module in
         # place would swap its functions under every other test.
-        spec = importlib.util.spec_from_file_location("kc_test_chat_routes_guarded", chat.__file__)
-        assert spec is not None and spec.loader is not None
-        routes = importlib.util.module_from_spec(spec)
-        monkeypatch.setitem(sys.modules, spec.name, routes)
-        spec.loader.exec_module(routes)
+        routes = load_private_copy(chat.__name__, "kc_test_chat_routes_guarded", monkeypatch)
         routes.register(app)
     else:
         _register_config_watch(app, state, initial)

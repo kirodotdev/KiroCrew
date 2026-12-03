@@ -24,10 +24,12 @@ import { fmtRelative } from '../../i18n/format'
 import { InAppUpdateFlow, RestartGatewayButton, copyCommand, useInstalledAndWaiting } from './AboutPanelUpdateFlow'
 import { AboutPanelUpdateChanges } from './AboutPanelUpdateChanges'
 import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from '../../components/chat-input/escapeOwners'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
 
-// AboutPanel.tsx owns this dialog's Escape (it refuses while an apply or
+// The confirm's own Escape layer owns its Escape (it refuses while an apply or
 // restart is in flight), so the trap is wired with Escape off and a stable
 // no-op in its place.
 const NO_ESCAPE = () => {}
@@ -424,6 +426,8 @@ export function AboutPanelGatewayUpdates({
   // boot-time apply left, from the status frame.
   const armedVersion = useAppSelector(s => s.dashboard.status?.update_armed_version) || ''
   const pendingApplyError = useAppSelector(s => s.dashboard.status?.pending_apply_error) || ''
+  // A restart brings in a new build: one is staged, or the served bundle is gone.
+  const restartReady = useAppSelector(s => s.dashboard.status?.update_restart_ready === true)
   // Installed or armed for the next start: either way only a restart starts it,
   // so neither offers Update again. The armed note above explains an arm.
   const offerWaiting = useInstalledAndWaiting(gwTarget)
@@ -437,6 +441,11 @@ export function AboutPanelGatewayUpdates({
   const buttonNamesVersion = showManualUpdate
     ? effectiveGwCanArm && !!armLabelVersion
     : !!namedTarget
+  // Whether the update card below draws its own Restart: the installed and
+  // armed steps, and the installer card with a command. The in-app flow, the
+  // policy note and a command-less installer card draw none.
+  const cardHasRestart = showManualUpdate
+    && (effectiveGwCanArm ? !!offerWaiting : !gwManagedByCommand && !!effectiveCommand)
   return (
     <div className="flex flex-col gap-2.5">
       {armedVersion && (
@@ -712,11 +721,11 @@ export function AboutPanelGatewayUpdates({
           when needed and one that only appears when an update happens to
           be offered.
 
-          Hidden while the manual-update card is on screen: that card
-          already renders a Restart button wired to the same mutation, and
-          two identical buttons a few rows apart read as two different
-          actions. */}
-      {restartControls && !showManualUpdate && (
+          Hidden only while the update card draws its own Restart wired to
+          the same mutation: two identical buttons a few rows apart read as
+          two different actions. Every other update card draws none, and a
+          restart is the next step there. */}
+      {restartControls && !cardHasRestart && (
         <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-border"
           data-testid="gateway-restart-row">
           {/* One label, not a title + note pair: the button already names the
@@ -724,7 +733,15 @@ export function AboutPanelGatewayUpdates({
               button says the same thing twice. This mirrors the auto-update
               row above — a single explanatory label plus its control — and
               spends the space on the consequence instead. */}
-          <span className="text-sm text-muted">{i18nT('pages.settings.aboutPanel.restart_row_note')}</span>
+          {/* When this restart brings in an update (armed, or ready to
+              start), the note says so and its cost; the button keeps its
+              label, so only the card's reads as an update. No version: the
+              armed and staged ones are raw build strings. */}
+          <span className="text-sm text-muted" data-testid="gateway-restart-row-note">
+            {armedVersion || restartReady
+              ? i18nT('pages.settings.aboutPanel.restart_loads_waiting_update')
+              : i18nT('pages.settings.aboutPanel.restart_row_note')}
+          </span>
           <div className="shrink-0">
             <RestartGatewayButton
               pending={gwRestart.isPending}
@@ -743,7 +760,7 @@ export function AboutPanelGatewayUpdates({
           user no feedback whatsoever. */}
       {/* askAgent on: a refused restart of a standing action; nothing on
           this card is a draft. */}
-      {restartControls && !showManualUpdate && (
+      {restartControls && !cardHasRestart && (
         <ErrorNotice message={applyError} report={gwUpdate.applyErrorReport} askAgent testId="gateway-restart-error" />
       )}
     </div>
@@ -771,8 +788,19 @@ export function AboutPanelUpdateConfirm({
   // Focus moves in on open, Tab stays inside, focus returns on close.
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
+  // Escape closes the dialog (unless an apply/restart is in flight) through the
+  // page-wide Escape stack (#25202): the dialog opens over the page, so one
+  // press closes only it. While an apply or restart is in flight the press is
+  // not the dialog's, so it passes on, as it used to travel on. A press from
+  // inside another dialog in front is that dialog's.
+  useEscapeLayer(true, e => {
+    if (escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    if (gwApply.isPending || restarting) return 'pass'
+    setShowConfirm(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
   return (
-    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- backdrop click-to-dismiss is a supplementary mouse affordance; the keyboard path is the document-level Escape listener in AboutPanel.tsx plus the Close button, and making the dialog surface itself a tab stop would put a stop in front of its own content
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- backdrop click-to-dismiss is a supplementary mouse affordance; the keyboard path is this dialog's Escape layer plus the Close button, and making the dialog surface itself a tab stop would put a stop in front of its own content
     <div ref={dialogRef} className="fixed inset-0 z-[100] flex items-center justify-center bg-bg/60 backdrop-blur-xs animate-rise p-safe"
          role="dialog" aria-modal="true" aria-label={i18nT('pages.settings.aboutPanel.update')}
          onClick={() => { if (!gwApply.isPending && !restarting) setShowConfirm(false) }}>

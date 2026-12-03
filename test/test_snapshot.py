@@ -134,6 +134,7 @@ SNAPSHOT_FAMILY = (
     "snapshot_archive.py",
     "snapshot_restore.py",
     "snapshot_merge.py",
+    "snapshot_scratch.py",
     "snapshot_build.py",
     "snapshot_merge_driver.py",
     "snapshot_order.py",

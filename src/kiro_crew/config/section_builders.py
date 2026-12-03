@@ -68,6 +68,7 @@ from kiro_crew.config.memory_sections import (
     STARTUP_RECALL_TIMEOUT_MAX_SECS,
     KnowledgeConfig,
     MemoryConfig,
+    MemoryIndexConfig,
     MemoryProviderConfig,
     SessionSummaryConfig,
     SkillsConfig,
@@ -422,6 +423,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         lesson_origin_gate=lesson_origin_gate_mode_from(section.get("lesson_origin_gate")),
         lesson_tier_policy=lesson_tier_policy_mode_from(section.get("lesson_tier_policy")),
         fact_origin_gate=fact_origin_gate_mode_from(section.get("fact_origin_gate")),
+        defer_unattended_consolidation=section.read("defer_unattended_consolidation", _safe_bool),
         rule_authority_order=rule_authority_order_mode_from(section.get("rule_authority_order")),
         member_lesson_dedup=member_lesson_dedup_mode_from(section.get("member_lesson_dedup")),
         relevance_rule=relevance_rule_mode_from(section.get("relevance_rule")),
@@ -437,6 +439,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         ),
         migrated=section.get("migrated"),
         provider=MemoryProviderConfig.from_raw(memory_data.get("provider")),
+        index=MemoryIndexConfig.from_raw(memory_data.get("index")),
     )
 
 

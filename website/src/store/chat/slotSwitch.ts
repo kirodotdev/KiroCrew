@@ -69,6 +69,11 @@ import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
  *    The move counts in `activeSlotRequestMoves`, so a request clicked after
  *    the fork still opens, and one clicked before it does not take the view
  *    back (see `forkMayOpen`).
+ *  - `pick`: the person asked for this switch from an in-app session link or
+ *    the desktop menu (`shell/nav/openInAppPath.ts`), an open forwarded from a
+ *    popout (`shell/appShell.tsx`), or the hub's pane-open
+ *    (`lib/crewDeepLink.ts`). It counts in `ChatState.pickedOpens`, which
+ *    `noLaterPick` reads, but records no `userOpen`, so it reads no cron note.
  *  - `gesture`: the user opened this session themselves, by a click, a key or
  *    a palette pick in this window. Only then does the switch record
  *    `ChatState.userOpen`, which reads that chat's cron notes (#23564).
@@ -80,7 +85,7 @@ import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
  *  - `quietOnMissing`: with `announceOnMissing`, a 404 raises no notice and
  *    evicts nothing, because the caller checks the closed-session history
  *    itself (an in-app session link). Other failures are still announced. */
-export type SwitchSlotArg = string | { key: string; keepTargetOnMissing?: boolean; announceOnMissing?: boolean; automatic?: boolean; requestSeq?: number; gesture?: boolean; leaveSplit?: boolean; quietOnMissing?: boolean }
+export type SwitchSlotArg = string | { key: string; keepTargetOnMissing?: boolean; announceOnMissing?: boolean; automatic?: boolean; requestSeq?: number; pick?: boolean; gesture?: boolean; leaveSplit?: boolean; quietOnMissing?: boolean }
 
 /** The slot key of a `switchSlot` argument, in either spelling. Non-object
  *  values pass through untouched: a hand-rolled test dispatch can omit
@@ -515,6 +520,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // The user's open is recorded when it starts, so a leave while its
       // transcript is still loading drops it as well (#24080).
       if (switchArg?.gesture === true) state.userOpen = { key: target, seq: (state.userOpen?.seq ?? 0) + 1, landed: false }
+      if (switchArg?.pick === true) state.pickedOpens = (state.pickedOpens ?? 0) + 1
       if (switchArg?.leaveSplit === true) state.leaveSplitSeq = (state.leaveSplitSeq ?? 0) + 1
       if (target !== outgoingSlot) {
         state.lastChunkSeq = runs[safeKey(target)]?.lastChunkSeq

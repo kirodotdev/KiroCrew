@@ -268,7 +268,7 @@ paths:
       x-crew-coverage: done
       description: Takes effect locally first (status=revoked), then the issuer of the grant is told over the control
         channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization
-        (amendment, proposed), the host owner's credential is required and Shared Crew teammates and app tokens receive
+        (amendment, accepted by a maintainer on 2026-12-02), the host owner's credential is required and Shared Crew teammates and app tokens receive
         403 owner_only; every access and refresh token under the grant is refused from the next request; a second call
         answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell.
   /v1/crew/owner/grants/{grant_id}/resume:
@@ -470,7 +470,7 @@ paths:
       - none, new
       x-crew-coverage: done
       description: Returns one grant request by its id, answered or not, so the owner can see how it was answered and
-        which grant it led to (amendment, proposed). The request stays readable until it and its authorization code
+        which grant it led to (amendment, accepted by a maintainer on 2026-12-02). The request stays readable until it and its authorization code
         have expired, or for as long as the grant it led to exists; after that it is 404. The host owner's credential
         is required; Shared Crew teammates and app tokens receive 403 owner_only.
   /v1/crew/owner/grant-requests/{request_id}/decision:
@@ -771,7 +771,36 @@ paths:
         '401':
           $ref: ./components.yaml#/components/responses/OwnerUnauthorized
         '403':
-          $ref: ./components.yaml#/components/responses/OwnerForbidden
+          description: '403: owner_only, approval_requires_dashboard. owner_only: a caller that is not the host
+            owner. approval_requires_dashboard: allow on a security-rule override card; deny works here'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                owner_only:
+                  summary: This endpoint is only for the owner's own clients.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: This endpoint is only for the owner's own clients.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                approval_requires_dashboard:
+                  summary: A security-rule override is allowed from the dashboard only.
+                  value:
+                    error:
+                      type: permission_error
+                      code: approval_requires_dashboard
+                      message: a security-rule override is allowed from the dashboard only; deny works here
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
         '404':
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
@@ -1207,12 +1236,12 @@ components:
           type:
           - integer
           - 'null'
-          description: When the owner answered (amendment, proposed)
+          description: When the owner answered (amendment, accepted by a maintainer on 2026-12-02)
         decided_by:
           type:
           - object
           - 'null'
-          description: 'Who answered: the kind of caller, never a token (amendment, proposed)'
+          description: 'Who answered: the kind of caller, never a token (amendment, accepted by a maintainer on 2026-12-02)'
           properties:
             kind:
               type: string
@@ -1224,7 +1253,23 @@ components:
           type: array
           items:
             type: string
-          description: Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed)
+          description: Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
+        scope_notices:
+          type: object
+          additionalProperties:
+            type: string
+          description: 'What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat when the
+            request asks for it and is empty otherwise. The bots:chat text says that every tool call of the Bot waits
+            for the owner''s answer, that the Bot replies and does not act when nobody answers, and what each memory
+            setting does (amendment, accepted by a maintainer on 2026-12-03).'
+        granted_memory:
+          enum:
+          - read
+          - read_write
+          - none
+          - null
+          description: Only when approved; the memory setting given with bots:chat, null when that scope was not
+            given (amendment, accepted by a maintainer on 2026-12-03)
         granted_bots:
           type: array
           items:
@@ -1238,13 +1283,13 @@ components:
             (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner
             gives a shorter list. The decision checks expiry, pending status and the requested
             subset before reading the roster. The grants list returns the owner's recorded
-            selection; no route enforces it yet.
+            selection, and GET /v1/crew/bots lists the app only Bots from it.
         grant_id:
           type:
           - string
           - 'null'
           pattern: ^grt_
-          description: The grant this request led to, set once the app redeemed its code (amendment, proposed)
+          description: The grant this request led to, set once the app redeemed its code (amendment, accepted by a maintainer on 2026-12-02)
     GrantRequestList:
       allOf:
       - $ref: ./components.yaml#/components/schemas/ListEnvelope
@@ -1269,7 +1314,14 @@ components:
           items:
             type: string
           description: 'Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested
-            scopes.'
+            scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).'
+        memory:
+          enum:
+          - read
+          - read_write
+          - none
+          description: 'Only with approve: the memory setting of a grant that is given bots:chat. Left out: read.
+            Kept only with bots:chat. Any other value is 400 invalid_request (amendment, accepted by a maintainer on 2026-12-03).'
         bots:
           type: array
           items:
@@ -1360,10 +1412,12 @@ components:
           enum:
           - timeout
           - gateway_restart
+          - turn_cancelled
           - null
           description: 'Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped
             waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request
-            was still waiting or had ended without its ending being written.'
+            was still waiting or had ended without its ending being written. turn_cancelled: POST
+            /v1/responses/{response_id}/cancel cancelled the turn that was waiting on it.'
         decided_by:
           type:
           - object
@@ -1456,6 +1510,16 @@ components:
             type: string
         bots:
           $ref: '#/components/schemas/GrantBots'
+        memory:
+          enum:
+          - read
+          - read_write
+          - none
+          - null
+          description: 'The memory setting of this grant''s conversations with a Bot: read (the Bot reads its memory and
+            the conversation changes none of it), read_write (the conversation can also become part of the Bot''s
+            memory) or none (the Bot neither reads nor writes it). Null for a grant without bots:chat
+            (amendment, accepted by a maintainer on 2026-12-03).'
         wake_limits:
           $ref: '#/components/schemas/WakeLimits'
         memory_global:
@@ -1556,7 +1620,8 @@ components:
       type: object
       required:
       - mode
-      description: The owner's recorded Bot selection, returned by the grants list; no route enforces it yet.
+      description: The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bots lists the
+        app only Bots from it.
       properties:
         mode:
           enum:

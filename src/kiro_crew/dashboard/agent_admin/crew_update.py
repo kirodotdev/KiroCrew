@@ -398,7 +398,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     if "provision_memory" in body:
         return web.json_response(
             {
-                "error": "Memory is initialized only when creating a new member. Restore missing member memory from backup.",
+                "error": "A bot's memory is set up only when the bot is created. Restore missing memory from a backup.",
                 "code": "member_memory_creation_only",
             },
             status=400,
@@ -458,7 +458,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             )
     harness_changed = False
     harness_refreshed = False
-    from kiro_crew.dashboard.bot_chat_follow import follow_bot_save, follow_mark
+    from kiro_crew.dashboard.bot_chat_follow import clear_tab_on_line, follow_bot_save, follow_mark
 
     # Before the write: the config watcher sees it too, and a follow it makes after
     # this mark means the chat is already on the saved value.
@@ -897,6 +897,8 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                         key = members_mod.member_thread_session_alias(
                             slug, binding.get("memory_store", "")
                         )
+                        # A tab still open on it (a workflow result tab) holds the chat's picks.
+                        await clear_tab_on_line(state, key, {"model", "reasoning_effort"}, agent)
                         await _drained_to_thread(
                             lambda: log.update_metadata_if(
                                 key,

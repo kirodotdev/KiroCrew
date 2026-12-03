@@ -745,9 +745,13 @@ def _without_queries(text: str) -> str:
 
 def _message(text: str) -> str:
     """Page-controlled *text* as the agent reads it: no URL query, one line, redacted,
-    clipped; or, past :data:`_SCAN_MESSAGE_CHARS`, a note that it was too long to show."""
+    clipped; or, past :data:`_SCAN_MESSAGE_CHARS`, a note that it was too long to show,
+    after the label :meth:`_Collector._console` put in front of it, if any."""
     if len(text) > _SCAN_MESSAGE_CHARS:
-        return f"(message of {len(text)} characters, too long to show)"
+        label = next(
+            (p for p in ("console.error: ", "console.assert failed: ") if text.startswith(p)), ""
+        )
+        return f"{label}(message of {len(text)} characters, too long to show)"
     return _clip(_without_queries(text))
 
 
@@ -846,11 +850,16 @@ class _Collector:
     def refuse(self, url: str, resource_type: str) -> None:
         """Note a request that was refused. The page chooses the URL, so how many are kept
         and how long each is are bounded here: one of up to :data:`_SCAN_URL_CHARS` has its
-        query cut and is redacted and then cut to :data:`_MAX_URL_CHARS`, and a longer one
-        is listed as an ellipsis, after the frame's own origin it was sent to, if any: a
-        host the page names can itself hold a secret the dropped path would have exposed."""
+        query cut and is redacted and then cut to :data:`_MAX_URL_CHARS`. A longer http(s)
+        one whose query or fragment starts inside that bound keeps the same: its part
+        before the query, redacted whole, which is the text the redactor reads for a
+        shorter URL with that start. Any other is listed as an ellipsis, after the frame's
+        own origin it was sent to, if any: a host the page names can itself hold a secret
+        the dropped path would have exposed."""
         if len(url) <= _SCAN_URL_CHARS:
             kept = redact_via_context(_without_queries(url))[:_MAX_URL_CHARS]
+        elif (head := _URL_AND_QUERY.match(url[:_SCAN_URL_CHARS])) and head[0] != head[1]:
+            kept = redact_via_context(head[1])[:_MAX_URL_CHARS]
         else:
             kept = next(
                 (

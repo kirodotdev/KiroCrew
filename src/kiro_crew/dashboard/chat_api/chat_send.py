@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         RESERVED_ROW_META_KEYS,
         STEER_REQUEUED,
         STEER_STEERED,
+        TEXT_INJECTED_META_KEY,
         TURN_ACTOR_META_KEY,
         TURN_END_WIRE_CLS,
         DashboardState,
@@ -655,12 +656,13 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # agent cron's child. Never re-stamped on an existing slot a cron names.
         slot._created_by = cron_creator
 
-    # App ownership check (App Kit §5.2): deny-by-default for app tokens.
-    # Apps keep access to their own slots. The sessionApproval grant lets an
-    # enabled app send a turn into an existing user-owned slot. A response
-    # option click is one such turn. The grant never crosses into another
-    # app's slot. The grant verdict is the one this request already read.
+    # App ownership (App Kit §5.2): deny-by-default for app tokens, which keep their own slots; the
+    # sessionApproval grant (verdict already read) sends one turn, a response option click too, into
+    # a user-owned slot, never another app's. A chat a resumed create still owns takes no send.
+    from kiro_crew.dashboard import app_chat_launch_resume
+
     denied = await deny_app_session_control(request, request_app, slot, slot.key, "chat_send")
+    denied = denied if denied is not None else app_chat_launch_resume.send_refusal(state, slot)
     if denied is not None:
         return denied
     # The dashboard user and the slot's owning app may change the slot's settings
@@ -1469,6 +1471,38 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     if refusal is not None:
         return refusal
 
+    # The user row's meta is settled before the admission, which records it with
+    # the accepted work: a crash before the row is saved then rebuilds the row
+    # with every mark the live one would have carried (see host_hooks._deliver).
+    _user_row_meta = _redact_meta(user_meta) if user_meta else {}
+    if user_meta and _person_send and not card_origin and isinstance(user_meta.get("quote"), dict):
+        # The human's own quote record stays as typed, like the row's content
+        # it must byte-match (`_redact_meta_for_role` keeps the same rule on
+        # every later persist and emit); an app's was redacted at the bound.
+        _user_row_meta["quote"] = user_meta["quote"]
+    if _person_send and not card_origin:
+        # A PERSON typed this. Marked explicitly rather than inferred, because the
+        # row's role and presentation class cannot tell it apart from a turn the
+        # gateway drives on its own (see history.HUMAN_TURN_META_KEY). An app
+        # token reaches this same handler, so the marker rides the same
+        # app-origin signal as `user_origin` and `turn_actor` above: an app's
+        # send is not a human turn and must not advance the ranking stamp.
+        _user_row_meta[HUMAN_TURN_META_KEY] = True
+    elif not card_origin:
+        # The queued path stamps the same actor on its entry, which the drain
+        # unions onto the row; the title counter reads it off either row.
+        _user_row_meta[TURN_ACTOR_META_KEY] = (
+            "app" if request_app else ("cron" if cron_creator else "crew")
+        )
+    if card_origin:
+        # NOT a human turn: the words are a page's, and a page can arm its own
+        # send (RFC section 4.1), so the row must not advance the stamp for
+        # when the person last spoke or name the session. This marks which
+        # kind it is instead (a reserved key a caller's meta cannot write).
+        _user_row_meta[card_send.CARD_ORIGIN_META_KEY] = True
+        # The page's text is context, not the person's words, on a Regenerate too.
+        _user_row_meta[TEXT_INJECTED_META_KEY] = True
+
     # Fair admission (Shared Crew), charged to the initiator and decided before the
     # user row is recorded, so a refusal leaves nothing behind. The reservation
     # holds the slot across the await: a concurrent send queues behind this one.
@@ -1516,9 +1550,16 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # user row stamps the card marker back on it, keeping a later Continue
             # untrusted (see host_hooks._deliver).
             card_origin=card_origin,
+            row_meta=_user_row_meta,
         )
     finally:
         slot._turn_admission_reserved = _prior_reserved
+        if not _prior_reserved:
+            # The slot list reads a reservation as running
+            # (``slot_projection.turn_in_flight``), so a frame pushed across the
+            # awaits above said so. A refusal returns from here with nothing
+            # else published: the idle slot goes out now (coalesced).
+            state.push_slots_update()
     if turn_admission.rejected:
         slot._has_reader = False
         return turn_admission.refusal_response()
@@ -1625,9 +1666,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if crew_pause.holds_slot(slot):
             slot._has_reader = False
             await turn_admission.abandon()
+            from kiro_crew.bot_pause import paused_text
+
             return web.json_response(
-                {"error": "This crew is paused. Resume it from the Board.", "code": "crew_paused"},
-                status=409,
+                {"error": paused_text(slot, "send"), "code": "crew_paused"}, status=409
             )
 
         # A dashboard's busy snapshot can suppress its optimistic user bubble even
@@ -1635,37 +1677,6 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # reply so every pane sees the user row in order, independently of when the
         # HTTP receipt arrives. sendId/mid reconcile an existing optimistic bubble;
         # callers without a correlation id keep their existing delivery contract.
-        _user_row_meta = _redact_meta(user_meta) if user_meta else {}
-        if (
-            user_meta
-            and _person_send
-            and not card_origin
-            and isinstance(user_meta.get("quote"), dict)
-        ):
-            # The human's own quote record stays as typed, like the row's content
-            # it must byte-match (`_redact_meta_for_role` keeps the same rule on
-            # every later persist and emit); an app's was redacted at the bound.
-            _user_row_meta["quote"] = user_meta["quote"]
-        if _person_send and not card_origin:
-            # A PERSON typed this. Marked explicitly rather than inferred, because the
-            # row's role and presentation class cannot tell it apart from a turn the
-            # gateway drives on its own (see history.HUMAN_TURN_META_KEY). An app
-            # token reaches this same handler, so the marker rides the same
-            # app-origin signal as `user_origin` and `turn_actor` above: an app's
-            # send is not a human turn and must not advance the ranking stamp.
-            _user_row_meta[HUMAN_TURN_META_KEY] = True
-        elif not card_origin:
-            # The queued path stamps the same actor on its entry, which the drain
-            # unions onto the row; the title counter reads it off either row.
-            _user_row_meta[TURN_ACTOR_META_KEY] = (
-                "app" if request_app else ("cron" if cron_creator else "crew")
-            )
-        if card_origin:
-            # NOT a human turn: the words are a page's, and a page can arm its own
-            # send (RFC section 4.1), so the row must not advance the stamp for
-            # when the person last spoke or name the session. This marks which
-            # kind it is instead (a reserved key a caller's meta cannot write).
-            _user_row_meta[card_send.CARD_ORIGIN_META_KEY] = True
         # Shared Crew attribution: the server names the author from the actor the
         # auth middleware published, never from the body, and the first accepted
         # message of a never-stamped slot records its creator. Function-local
@@ -1827,6 +1838,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # Nor do they inherit an auto-approval: the turn's tool calls prompt
             # as untrusted even in a thread that trusts (RFC section 3.6).
             _turn_kwargs["_card_origin"] = True
+            # And they go out as context, so a picture the page's text names stays a path.
+            _turn_kwargs["_text_injected"] = True
         if request_app:
             _turn_kwargs["_turn_actor"] = "app"
         elif cron_creator:
@@ -1905,7 +1918,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         finally:
             if _reserve_turn_admission:
                 slot._turn_admission_reserved = False
-    state.push_slots_update()
+            # Every exit publishes the slot the clear above leaves: the row read
+            # as running across the hold, and a Stop or a close that ended the
+            # turn inside it returns from the `try` with no task to publish it.
+            state.push_slots_update()
 
     if ws_mode:
         # Carry the server-minted user-row `mid` back (see the append above). A

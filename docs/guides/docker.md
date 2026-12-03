@@ -173,6 +173,9 @@ the version selector (channel tags track their channel; version tags pin).
 version and GHCR confirms that version's image can be pulled, About names it
 ("Version X is available as a container image") with a Release notes link.
 Nothing is applied from there; you still pull the new image as above.
+Below a required minimum version the dashboard shows that `docker pull`
+command in a prompt that cannot be closed. Pulling alone does not end it:
+recreate the container as above, and it starts on the new image.
 
 ## Networking and security model
 
@@ -232,6 +235,38 @@ Nothing is applied from there; you still pull the new image as above.
   boundary: treat its contents (mounted volumes included) as reachable by
   agent commands, and do not mount host paths you would not hand to the
   agent. The startup log states which posture was chosen.
+
+## Connecting GitHub and other OAuth providers
+
+**Settings → Connections** works in a container with the port mapping above
+and nothing more: no extra published port and no `dashboard.url` change.
+
+1. Register the provider's OAuth app with the redirect URI its card shows
+   (GitHub: `http://127.0.0.1:48101/callback`), as in
+   [the GitHub runbook](oauth-app-registration/github.md). Enter the Client ID
+   and secret on the card, or pass
+   `-e KIROCREW_CONNECTIONS_GITHUB_CLIENT_ID=...` and
+   `-e KIROCREW_CONNECTIONS_GITHUB_CLIENT_SECRET=...`.
+2. Make sure kiro-cli is signed in inside the container
+   (`docker exec -it kirocrew kiro-cli login`, from
+   [First-run setup](#first-run-setup)). Connect starts its sign-in on
+   kiro-cli for a provider with a registered app, whatever backend chats use.
+3. Click **Connect**. A tab opens on "Connecting..." while the gateway asks
+   the provider for an approval address, then moves to the provider's
+   consent page. After you approve, the browser lands on
+   `http://127.0.0.1:48101/callback?code=...`, which your computer cannot
+   reach: the listener for it runs inside the container, bound to the
+   container's own loopback, so publishing that port does not help. Copy
+   the whole address from the address bar, paste it into the card's box,
+   and the gateway completes the sign-in itself.
+
+If the tab stays on "Connecting..." and the card then reports that
+authorization setup timed out, the provider never asked for sign-in within
+90 seconds, so no approval address was made. Retrying alone rarely changes
+that. Check `docker exec kirocrew kiro-cli whoami`, and that the container
+reaches the provider's MCP server (for GitHub, `https://api.githubcopilot.com/mcp/`).
+When you report it, include the `kiro_crew.connections.mint` lines from
+`docker logs kirocrew`.
 
 ## Sandbox troubleshooting
 

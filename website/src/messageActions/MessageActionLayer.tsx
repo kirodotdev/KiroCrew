@@ -27,6 +27,7 @@ import { Btn } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { OverlayPortal, useCloseWhenCrewHidden } from '../components/overlayRoot'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { openExternal } from '../hooks/useFrameOpenLink'
 import { i18nT } from '../i18n/t'
 import { copyToClipboard } from '../utils/clipboard'
@@ -203,18 +204,23 @@ export function MessageActionPopover({ req, reasonRef, onClose }: {
   // menu, or on the trigger that opens one, is not "outside": that is how the user
   // reaches this action's row again, and the second click on it is what closes
   // the popover (the layer's toggle), not a reload of the app.
+  // Escape answers through the Escape stack (issue #25202) at menu priority,
+  // like the other small popovers: one press closes this popover and not also
+  // the flyout or panel under it.
+  useEscapeLayer(true, e => {
+    if (e.isComposing) return 'yield'
+    onCloseRef.current('closed')
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCloseRef.current('closed') }
     const onDown = (e: PointerEvent) => {
       const t = e.target
       if (t instanceof Node && (popRef.current?.contains(t) || anchor.contains(t))) return
       if (t instanceof Element && t.closest('[role="menu"], [aria-haspopup="menu"]')) return
       onCloseRef.current('closed')
     }
-    document.addEventListener('keydown', onKey)
     document.addEventListener('pointerdown', onDown, true)
     return () => {
-      document.removeEventListener('keydown', onKey)
       document.removeEventListener('pointerdown', onDown, true)
     }
   }, [anchor])

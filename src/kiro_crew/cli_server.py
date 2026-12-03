@@ -40,14 +40,13 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import tailnet_serve
-from kiro_crew.dashboard.handlers.core import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.dashboard.origin import (
     dashboard_origin,
     resolve_dashboard_host,
 )
 from kiro_crew.dashboard.tailnet import is_governance_pinned_off, tailnet_origin
 from kiro_crew.dashboard.token_auth import parse_duration
-from kiro_crew.dashboard.urls import dashboard_socket_path
+from kiro_crew.dashboard.urls import DASHBOARD_HTML_NOT_FOUND_MARKER, dashboard_socket_path
 from kiro_crew.embeddings import (
     make_sync_embed_fn,
     model_file_present,
@@ -112,7 +111,6 @@ from kiro_crew.service.common import (
 from kiro_crew.session import SessionManager
 from kiro_crew.skill_usage import register_skill_read_observer
 from kiro_crew.skills import SkillsLoader
-from kiro_crew.slack.gateway import run_gateway
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.taskrunner import TaskRunner
 from kiro_crew.vector_memory import VectorMemoryStore
@@ -121,6 +119,18 @@ from kiro_crew.vector_memory import VectorMemoryStore
 # pulls the manifest-verify / crypto path, and `kirocrew gateway` imports this
 # module on the boot path before the dashboard socket binds
 # (no-new-work-on-gateway-boot-path).
+
+
+async def run_gateway(*args, **kwargs):
+    """``slack.gateway.run_gateway``, imported when the gateway starts.
+
+    ``slack.gateway`` pulls the dashboard handlers, numpy and the channel adapters, which
+    ``kirocrew status``, ``stop``, ``logs``, ``token`` and the other commands that share this
+    module never use. The name stays a patch seam of this module.
+    """
+    from kiro_crew.slack.gateway import run_gateway as _run_gateway
+
+    return await _run_gateway(*args, **kwargs)
 
 
 def _status(args: argparse.Namespace) -> None:
@@ -909,6 +919,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _embed_query,
         _emit_session_urls,
         _logout,
+        _print_gateway_id_line,
         _probe_dashboard_health,
         _token,
         _token_refusal_message,
@@ -960,15 +971,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _restart,
         _signing_key_refusal_lines,
         _spawn_detached_gateway,
-        _wait_for_pids_exit,
         _wait_gateway_ready,
         _warn_restart_ready_override,
     )
     from kiro_crew.cli_server_stop import (  # noqa: F401
+        _HELD_OFF_ASK_TIMEOUT_SECS,
         _MAX_ECHOED_NAME_LEN,
         _SHUTDOWN_RESPONSE_MAX_BYTES,
         _STOP_TREE_TIMEOUT_SECS,
         _SUPERVISOR_SEARCH_DEPTH,
+        EXIT_HELD_OFF,
+        HELD_OFF_WORK,
         _config_dir_owner,
         _desktop_supervisor_pid,
         _force_stop_command,
@@ -978,6 +991,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _process_path,
         _refuse_desktop_supervised,
         _refuse_if_gateway_outlived_service_stop,
+        _refuse_if_held_off,
         _refuse_if_lock_held,
         _refuse_lock_holder,
         _refuse_service_alias,
@@ -988,6 +1002,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_mcp_gateway_daemon,
         _terminal_safe_name,
         _verified_loopback_gateway_pids,
+        _wait_for_pids_exit,
         desktop_app_supervisor,
     )
     from kiro_crew.cli_server_update import (  # noqa: F401
@@ -1012,5 +1027,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.tailnet import POLICY_OFF_DETAIL, policy_off  # noqa: F401
     from kiro_crew.env import node_augmented_path, node_bin_dirs  # noqa: F401
     from kiro_crew.gateway_lock import LockHolder  # noqa: F401
+    from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS  # noqa: F401
     from kiro_crew.git_tmp_packs import UPDATE_FETCH_TIMEOUT_S, reap_stale_tmp_packs  # noqa: F401
+    from kiro_crew.loopback_http import stale_socket_refused  # noqa: F401
     from kiro_crew.platform import release_apply  # noqa: F401

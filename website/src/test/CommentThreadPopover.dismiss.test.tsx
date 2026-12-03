@@ -11,6 +11,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { CommentThreadPopover } from '../components/CommentThreadPopover'
 import type { ArtifactComment } from '../types'
+import { pressMouse } from './mousePress'
 
 const root: ArtifactComment = {
   id: 'r', origin: 'local', scope: 'private', author: 'alex', is_agent: false,
@@ -67,13 +68,13 @@ describe('CommentThreadPopover dismissal', () => {
   it('stays open when the backdrop of a modal is clicked', () => {
     const onClose = renderPopover()
     const { backdrop } = openModal()
-    fireEvent.mouseDown(backdrop)
+    pressMouse(backdrop)
     expect(onClose).not.toHaveBeenCalled()
   })
 
   it('stays open when the More trigger is pressed', () => {
     const onClose = renderPopover()
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'More actions' }))
+    pressMouse(screen.getByRole('button', { name: 'More actions' }))
     expect(onClose).not.toHaveBeenCalled()
   })
 
@@ -93,6 +94,7 @@ describe('CommentThreadPopover dismissal', () => {
     // Anything else in that shadow root is still an outside click.
     plain.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }))
     expect(onClose).toHaveBeenCalledTimes(1)
+    plain.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true }))
     host.remove()
   })
 
@@ -100,7 +102,7 @@ describe('CommentThreadPopover dismissal', () => {
     const onClose = renderPopover()
     fireEvent.keyDown(screen.getByTestId('outside'), { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
-    fireEvent.mouseDown(screen.getByTestId('outside'))
+    pressMouse(screen.getByTestId('outside'))
     expect(onClose).toHaveBeenCalledTimes(2)
   })
 })

@@ -6,7 +6,7 @@ created: 2026-11-27
 last-audited: 2026-11-27
 audited-at: c48cd2bdcb
 doc-pr: 43318
-implementation-prs: [43560, 44032, 44445]
+implementation-prs: [43560, 44032, 44445, 43553]
 tracking-issues: [43263]
 supersedes: []
 superseded-by: []
@@ -26,7 +26,11 @@ is built by [#44032](https://github.com/kirodotdev/KiroCrew/pull/44032), lean on
 §6.2's "As built" list says what was built and what was left out. Its two
 probes were run on 2026-11-27 as far as a chat can run them, and §11.3 holds
 the verdicts; nothing was run against a real account. PR 3 is
-recorded here when its own pull request lands. The design sections below were read at
+partly built by [#43553](https://github.com/kirodotdev/KiroCrew/pull/43553): three of M10's
+print rules (`credential-exfil-aws-configure-export-credentials`,
+`credential-exfil-aws-configure-get-secret` and `credential-exfil-ada-credentials-print` in
+`security/denied_rules_catalog.py`). Not built from PR 3: M10's rule for the file
+`AWS_SHARED_CREDENTIALS_FILE` names, and M9. The design sections below were read at
 `origin/main` `0baf480a06` and describe main before PR 1; the PR 1 parts marked
 "as built" were read at `c48cd2bdcb`. A citation names
 the file and the symbol or heading, not a line number, as the docs rules ask.

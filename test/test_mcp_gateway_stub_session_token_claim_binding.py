@@ -244,7 +244,7 @@ async def test_replacing_a_live_identity_on_a_shared_runtime_warns(
     caplog.clear()
     with caplog.at_level(logging.INFO):
         await gw._apply_claim(_claim_with_token(_PID, "dashboard:chat-2", TOKEN_A))
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if r.name == gw.__name__ and r.levelno >= logging.WARNING]
 
     # Two claimed sessions, then a tokenless claim that reaches both: each stub
     # loses a live identity to a session that is not its own.

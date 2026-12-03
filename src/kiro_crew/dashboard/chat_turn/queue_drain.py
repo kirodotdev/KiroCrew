@@ -45,6 +45,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     GATEWAY_PROMPT_INJECT_KINDS,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
+    TEXT_INJECTED_META_KEY,
     resource_inject_row,
 )
 from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
@@ -55,6 +56,7 @@ from kiro_crew.dashboard.session_directive_apply import (
     REFUSAL_WAKE_LOOP_ID_META_KEY,
 )
 from kiro_crew.dashboard.slot_queue_repository import (
+    RECOVERY_SENDER_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
     run_now_chosen_id,
@@ -154,7 +156,8 @@ def _arm_queued_delivery_settlement(
     *consumed* is a cell owned by THIS armed turn, never slot-wide state: a turn's
     tail-drain starts its successor before the predecessor's callback runs, so a
     shared field would be reset by the successor and leave the earlier — already
-    consumed — completion unsettled and re-injected after a restart.
+    consumed — completion unsettled and re-injected after a restart. The tab
+    route's failure notice reads this same cell (``_STARTED_TURN_CONSUMPTION``).
 
     An unconsumed turn settles nothing, which is the fail-safe side: the folder
     survives for the replay to read and the next start's reconciliation recovers
@@ -376,6 +379,14 @@ _RESTORED_DRAIN_IDS: ContextVar[dict[str, frozenset[str]]] = ContextVar(
 # An idle delivery collects the ids of the entries its drain started here, so it
 # can tell its own entry starting from a sweep dropping it while another starts.
 _STARTED_QUEUE_IDS: ContextVar[list[str] | None] = ContextVar("started_queue_ids", default=None)
+
+# Beside those ids, each started entry's consumption cell, by entry id: the very
+# cell ``_arm_queued_delivery_settlement`` reads, so the tab route's failure
+# notice reads the evidence the ``delivered`` tombstone does. Only a turn the
+# drain wired a consumption hook for has a cell.
+_STARTED_TURN_CONSUMPTION: ContextVar[dict[str, list[bool]] | None] = ContextVar(
+    "started_turn_consumption", default=None
+)
 
 
 async def _drain_parked_queues(state: DashboardState, slot_keys: list[str]) -> None:
@@ -602,6 +613,13 @@ async def _start_next_queued_turn(
     # history save keeps it for the next start, as the parked drain already does.
     if _gateway_shutdown_requested(state):
         return False
+
+    # After a person's Stop no sub-agent report starts a turn: each waits aside for
+    # the tab's next turn (``stop_report_hold``).
+    from kiro_crew.dashboard import stop_report_hold
+
+    if stop_report_hold.set_aside(state, slot):
+        state.push_slots_update()
 
     # A conductor mode "Pause all" holds the root and every member it stopped: the
     # queue stays as it is until Resume all (or the member's own Continue) lets it go.
@@ -915,6 +933,9 @@ async def _start_next_queued_turn(
         started_queue_ids.extend(item["id"] for item in consumed)
         # The turn spawned below copies this context, and its own drains report to nobody.
         _STARTED_QUEUE_IDS.set(None)
+    started_consumption = _STARTED_TURN_CONSUMPTION.get()
+    if started_consumption is not None:
+        _STARTED_TURN_CONSUMPTION.set(None)
     _record_queued_crew_steers(state, consumed)
 
     # A successor turn is now certain to dispatch (every no-successor path above
@@ -1372,6 +1393,13 @@ async def _start_next_queued_turn(
     _expansions_off = bool(_drained_meta.pop(EXPANSIONS_OFF_META_KEY, False)) or any(
         (item.get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True for item in consumed
     )
+    # Text the person did not write, read the same way: its turn is injected context.
+    _text_injected = bool(_drained_meta.pop(TEXT_INJECTED_META_KEY, False)) or any(
+        (item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True for item in consumed
+    )
+    if _text_injected:
+        # Its row keeps the mark: after a restart it is a user row, and Regenerate reads it.
+        _drained_meta[TEXT_INJECTED_META_KEY] = True
     # Start and mirror plumbing too, read per entry below; neither says anything about the row.
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
@@ -1557,6 +1585,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_commands_off"] = True
     if _expansions_off:
         _run_kwargs["_expansions_off"] = True
+    if _text_injected:
+        _run_kwargs["_text_injected"] = True
     # A verbatim replay of a dashboard prompt that died before its mirror echo:
     # set only when every consumed entry carries the stamp, so it is echoed once.
     if _batch_recovery_echo_owed(consumed):
@@ -1601,6 +1631,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_mirror_reply_only"] = True
     if _settleable or _delivery_callbacks:
         _run_kwargs["_on_consumed"] = _note_consumed
+        if started_consumption is not None:
+            started_consumption.update((item["id"], _consumed) for item in consumed)
     if _irreversible_delivery_callbacks:
         _run_kwargs["_on_irreversibly_consumed"] = _note_irreversibly_consumed
     # The row this turn runs carried its attachment lists through the queue, and this
@@ -1627,6 +1659,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_synthetic_recovery_turn"] = True
         if len(consumed) == 1 and consumed[0].get(_REPLAYS_COMPLETION_KEY) is True:
             _run_kwargs["_replays_completion"] = True
+        if len(consumed) == 1 and isinstance(consumed[0].get(RECOVERY_SENDER_KEY), str):
+            _run_kwargs["_recovery_sender"] = consumed[0][RECOVERY_SENDER_KEY]
     # Read only while the entry is still the recovery or the wake: a person's edit
     # takes the automation origin off a requeued wake, and its words charge no loop.
     if (is_recovery or is_automation_steer) and len(consumed) == 1:

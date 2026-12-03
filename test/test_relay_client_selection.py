@@ -54,6 +54,9 @@ def _cfg(**tunnel: object) -> KiroCrewConfig:
     return cfg
 
 
+#: A lease service URL the client may call: a built-in Kiro host.
+KIRO_LEASE_URL = "https://management.us-east-1.kiro.dev"
+
 #: Reserved example names for a relay with no lease service, which must name both.
 _NAMED = {
     "host_url": "wss://host-us-east-1.relay.example/v1/host",
@@ -162,7 +165,7 @@ class TestSettings:
 
     def test_with_a_lease_service_the_names_may_stay_empty(self) -> None:
         RelaySettings.from_config(
-            _cfg(relay_lease_url="https://lease.example", relay_lease_credential="/abs/cred")
+            _cfg(relay_lease_url=KIRO_LEASE_URL, relay_lease_credential="/abs/cred")
         ).validate()
 
     @pytest.mark.parametrize(
@@ -226,7 +229,7 @@ class TestSettings:
         # one loads, keeps it on save, and the key has no effect. It logs no warning,
         # except that the old Region key is close enough to the lease Region key to
         # name it once.
-        lease = {"relay_lease_url": "https://lease.example", "relay_lease_credential": "/abs/cred"}
+        lease = {"relay_lease_url": KIRO_LEASE_URL, "relay_lease_credential": "/abs/cred"}
         config_file = tmp_path / "config.json"
         config_file.write_text(
             json.dumps({"tunnel": {"relay_enabled": True, **lease, **old}}), encoding="utf-8"
@@ -524,7 +527,7 @@ class TestThroughTheTunnelWrapper:
         [
             ({"relay_lease_token_type": "API_KEY"}, "tunnel.relay_lease_credential is not set"),
             (
-                {"relay_lease_url": "https://lease.example", "relay_lease_token_type": "API_KEY"},
+                {"relay_lease_url": KIRO_LEASE_URL, "relay_lease_token_type": "API_KEY"},
                 "tunnel.relay_lease_credential",
             ),
         ],

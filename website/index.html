@@ -32,6 +32,49 @@
   <link rel="apple-touch-icon" href="/icon-192.png" />
   <title>Kiro Crew</title>
   <script>
+    // A browser that has never opened this dashboard holds none of the display
+    // choices below, so the app renders the defaults first and then re-renders the
+    // whole tree, and restyles the whole page, when its boot read answers. Ask now,
+    // while the entry module is still loading, and seed the keys the app's own boot
+    // handling writes (useTheme.tsx, LanguageProvider, utils/liquidGlass.ts): the
+    // first render then already has the workspace's look. Only an ABSENT key is
+    // written, and only before main.tsx starts the first render (it sets
+    // __mcAppRendering); an answer that lands later is left to the app, as before.
+    // The app reuses this response (api/client/themes.ts), so the gateway is asked
+    // once. A browser asks this way once: a workspace that never saved a mode or a
+    // language leaves those keys absent for good, and its later loads would
+    // otherwise all ask early, ahead of the entry module's own downloads.
+    try {
+      if (localStorage.getItem('mc-theme-boot-early') === null) {
+        // %BASE_URL%: this runs before the app rebases fetch onto a sub-path mount.
+        window.__mcThemeBoot = fetch('%BASE_URL%api/theme/boot')
+        window.__mcThemeBoot.then(function (r) { return r.ok ? r.clone().json() : null }).then(function (d) {
+          if (!d) return
+          localStorage.setItem('mc-theme-boot-early', '1')
+          if (window.__mcAppRendering) return
+          var absent = function (k) { return localStorage.getItem(k) === null }
+          var seed = function (k, v) { if (v && absent(k)) localStorage.setItem(k, v) }
+          seed('mc-theme', d.mode)
+          seed('mc-color-theme', d.color)
+          if (typeof d.language === 'string' && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/.test(d.language)) seed('mc-lang', d.language)
+          // Both or neither: one without the other reads as a legacy browser to migrate.
+          if (d.onboarded === true && d.import_onboarded === true && absent('mc-onboarded') && absent('mc-import-onboarded')) {
+            localStorage.setItem('mc-onboarded', '1')
+            localStorage.setItem('mc-import-onboarded', '1')
+          }
+          // A workspace choice of 'on' or 'off' also marks the first-run default as
+          // offered, as adoptServerLiquidGlass does. Glass on is the key 'on' plus
+          // the attribute that the script below sets from it on later loads.
+          if (d.translucent_panels === 'on' || d.translucent_panels === 'off') localStorage.setItem('mc-liquid-glass-seeded', '1')
+          if (d.translucent_panels === 'on' && absent('mc-liquid-glass')) {
+            localStorage.setItem('mc-liquid-glass', 'on')
+            document.documentElement.dataset.reduceTransparency = 'off'
+          }
+        }).catch(function () {})
+      }
+    } catch (e) {}
+  </script>
+  <script>
     // The entry module (the module tag Vite appends to the document head on
     // build; the /src/main.tsx tag in the body in dev) is an ES module with a
     // few hundred statically imported chunks, and Chromium evaluates the graph

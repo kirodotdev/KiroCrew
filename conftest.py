@@ -184,6 +184,7 @@ def _floor_monkeypatch():
             "KIROCREW_SANDBOX_LEVEL",
             "PYTHONUTF8",
             "PYTHONIOENCODING",
+            "NoDefaultCurrentDirectoryInExePath",
         )
     }
     try:
@@ -193,6 +194,9 @@ def _floor_monkeypatch():
         for name, value in cli_process_environment.items():
             if value is None:
                 os.environ.pop(name, None)
+                if name == "NoDefaultCurrentDirectoryInExePath":
+                    # ensure_utf8_console() sets it with putenv, which os.environ cannot see.
+                    os.unsetenv(name)
             elif os.environ.get(name) != value:
                 os.environ[name] = value
 
@@ -236,6 +240,7 @@ _FLOOR_PARTS = (
     "conftest_floor_reporting",
     "conftest_floor_git",
     "conftest_floor_read_budget",
+    "conftest_floor_facades",
 )
 
 
@@ -421,6 +426,7 @@ from conftest_floor_seams import (  # noqa: E402,F401 -- bound for pytest and fo
     _no_model_download,
     _pin_agent_state_sidecar,
     _pin_kill_and_reap_group_probe,
+    _pin_own_host_names,
     _reset_member_eventlog_singleton,
     _reset_platform_context,
     _sandbox_mount_source_root,
@@ -473,6 +479,11 @@ from conftest_floor_read_budget import (  # noqa: E402,F401 -- bound for pytest 
 
 if _READ_BUDGET_RAISE:
     from conftest_floor_read_budget import _crew_log_read_budget_check  # noqa: E402,F401
+
+# Every mirrored facade imported once per worker, before any test can patch a source name.
+from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
+    _preimport_mirrored_facades,
+)
 
 
 @floor_guard
@@ -1673,12 +1684,12 @@ def _isolate_tempfile_base(tmp_path_factory):
         # Removed even when it is empty, and even when the report below raises:
         # leaving the root behind would itself be the accumulation this guards.
         _remove_tree(base)
-        if not leaked:
-            return
-        report = _tmp_residue_report(base, leaked, per_test=per_test, creators=creators)
-        if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
-            raise AssertionError(report)
-        warnings.warn(report, stacklevel=1)
+        # No `return` here: inside `finally` it is a SyntaxWarning from Python 3.14.
+        if leaked:
+            report = _tmp_residue_report(base, leaked, per_test=per_test, creators=creators)
+            if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
+                raise AssertionError(report)
+            warnings.warn(report, stacklevel=1)
 
 
 # ── the repository checkout is host state too ─────────────────────────

@@ -35,6 +35,7 @@ const pressCancelsFocus = (el: Element, init: MouseEventInit = {}) => {
   let notCancelled = true
   act(() => { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0, ...init })) })
   act(() => { notCancelled = el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ...init })) })
+  act(() => { el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, ...init })) })
   return !notCancelled
 }
 

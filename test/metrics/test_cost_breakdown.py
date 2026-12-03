@@ -238,7 +238,12 @@ class TestConversations:
         assert d["turns"] == 1
         assert "subagent" not in {r["name"] for r in d["by_channel"]}
         assert "subagent" not in {r["name"] for r in d["by_category"]}
-        assert json.dumps(d).lower().count("subagent") == 0
+        # The one place the word may appear is the `credits_subagents` key itself,
+        # once beside the window total and once on each session row.
+        keys = 1 + len(d["conversations"])
+        dumped = json.dumps(d).lower()
+        assert dumped.count('"credits_subagents"') == keys
+        assert dumped.count("subagent") == keys
 
     def test_an_unrecognised_surface_stays_visible_instead_of_becoming_bg(self, store):
         # A known, non-empty row surface is deliberately not authoritative: old
@@ -425,7 +430,7 @@ class TestNonFiniteCredits:
                 {"_type": "tokens", "model": "claude-opus-5", "credits": 12.5},
                 datetime.now(timezone.utc),
             )
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == usage_mod.__name__] == []
 
     def test_a_serialization_failure_that_is_not_a_non_finite_float_still_raises(
         self, tmp_path, monkeypatch, caplog
@@ -439,7 +444,7 @@ class TestNonFiniteCredits:
         with caplog.at_level(logging.WARNING, logger=usage_mod.__name__):
             with pytest.raises(ValueError):
                 usage_mod._write_token_record(cyclic, datetime.now(timezone.utc))
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == usage_mod.__name__] == []
 
 
 class TestDegenerateInputs:

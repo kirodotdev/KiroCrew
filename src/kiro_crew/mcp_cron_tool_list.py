@@ -258,9 +258,9 @@ def _list_tools() -> list[dict[str, Any]]:
                         "enum": ["resume", "fresh"],
                         "description": "What the job's chat tab shows when a run reopens it "
                         "after the user closed it: 'resume' (default) brings its history back; "
-                        "'fresh' reopens the tab empty, and messages it hid stay hidden. The "
-                        "agent's memory of earlier runs is unchanged. Applies to the job's own "
-                        "tab (a persistent job).",
+                        "'fresh' reopens the tab empty and lists the messages it hid in History "
+                        "as a chat of their own. The agent's memory of earlier runs is unchanged. "
+                        "Applies to the job's own tab (a persistent job).",
                     },
                     "minimal_context": {
                         "type": "boolean",
@@ -311,7 +311,7 @@ def _list_tools() -> list[dict[str, Any]]:
                         "description": "Shell command, no LLM; exclusive with 'script'. "
                         "'message' is neither sent to an LLM nor passed to the command. "
                         "Clean stdout: bell + launch channel_type/target_id, not a chat; "
-                        "Slack --channel: bell only; silent: none.",
+                        "else Slack --channel too, if its cron profile allows; silent: none.",
                     },
                     "timeout": {
                         "type": "integer",
@@ -438,9 +438,9 @@ def _list_tools() -> list[dict[str, Any]]:
                         "enum": ["resume", "fresh"],
                         "description": "What the job's chat tab shows when a run reopens it "
                         "after the user closed it: 'resume' (default) brings its history back; "
-                        "'fresh' reopens the tab empty, and messages it hid stay hidden. The "
-                        "agent's memory of earlier runs is unchanged. Applies to the job's own "
-                        "tab (a persistent job).",
+                        "'fresh' reopens the tab empty and lists the messages it hid in History "
+                        "as a chat of their own. The agent's memory of earlier runs is unchanged. "
+                        "Applies to the job's own tab (a persistent job).",
                     },
                     "minimal_context": {
                         "type": "boolean",

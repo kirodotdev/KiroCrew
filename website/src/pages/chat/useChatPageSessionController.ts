@@ -98,6 +98,8 @@ interface UseChatPageSessionControllerArgs {
   /** Whether split view is showing (an app's draft launch shown there is kept). */
   splitMode: boolean
   tokenConsumingRef: MutableRefObject<boolean>
+  /** Changes when `tokenConsumingRef` is released, so the auto-select runs again. */
+  tokenReleaseTick: number
 }
 
 /**
@@ -138,6 +140,7 @@ export function useChatPageSessionController({
   slots,
   splitMode,
   tokenConsumingRef,
+  tokenReleaseTick,
 }: UseChatPageSessionControllerArgs) {
   // Older-sessions history is fetched lazily, not on mount: the
   // sidebar's "Older sessions" section self-fetches when expanded (see
@@ -182,7 +185,7 @@ export function useChatPageSessionController({
    *  `ownsSessionTabs` is the ONE predicate deciding both who draws the strip
    *  and who owns the persisted set. It has to be one predicate: ChatPage is
    *  also mounted by embedded hosts — a popped-out window, the artifact
-   *  companion panel, Papyrus's co-author panel, the app-SDK chat panel — and
+   *  companion panel, the app-SDK chat panel — and
    *  they share the dashboard's origin, therefore its `localStorage`. Two
    *  separate conditions would let a host that cannot draw a strip still
    *  reconcile the key, overwriting the dashboard's working set with a session
@@ -1515,7 +1518,7 @@ export function useChatPageSessionController({
       // which leaves a create or fork the user started free to open.
       dispatch(createSlot({ mode, automatic: true, crewModeDefault: true }))
     }
-  }, [activeSlot, filteredSlots, searchParams, dispatch, slotStorageKey, connected, slotsLoaded, mode, newSlotFailed, newSessionRef, tokenConsumingRef, popout, openPending, openWaitLapsed, durablyRemoved, lockSettled, queryClient])
+  }, [activeSlot, filteredSlots, searchParams, dispatch, slotStorageKey, connected, slotsLoaded, mode, newSlotFailed, newSessionRef, tokenConsumingRef, tokenReleaseTick, popout, openPending, openWaitLapsed, durablyRemoved, lockSettled, queryClient])
 
   // Slot switch: the virtualizer (keyed on sessionId = activeSlot) owns entry
   // placement — it force-pins to the bottom (arming follow) or restores a

@@ -47,6 +47,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -239,6 +240,8 @@ def member(
     """The file `name` read out of an artifact's zip, at most `most` bytes of it.
 
     With `alone`, the archive must hold nothing else: the bundle's publisher uploads one file.
+    An archive that does not unzip (a bad header, corrupt or cut-short compressed data)
+    raises `NoBundle`, as `ci_test_selection_ledger`'s own verdict reader treats one.
     """
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
@@ -248,7 +251,14 @@ def member(
             if infos[0].file_size > most:
                 raise NoBundle(f"{name} is over {most} bytes")
             return zipped.read(infos[0])
-    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as exc:
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        OSError,
+        ValueError,
+        RuntimeError,
+    ) as exc:
         raise NoBundle(f"unreadable archive: {type(exc).__name__}") from exc
 
 

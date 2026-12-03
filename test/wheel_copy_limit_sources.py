@@ -25,10 +25,11 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.apps.builtins as builtins_pkg
-from kiro_crew.apps import agent_readonly_dirs, builtin_host_grants, credential_masks, seams
+from kiro_crew.apps import agent_readonly_dirs, credential_masks, seams
 from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
 from kiro_crew.apps.builtin_adoption_pins import (
     DELETED_COPY_KEY,
+    HOST_GRANTS_KEY,
     WORKER_SLOT_MODES_KEY,
     parse_adoption_pins,
 )
@@ -40,14 +41,17 @@ _PINS = _BUILTINS.parent / "adoption-pins.json"
 MCP_SERVERS = "the stdio server ceiling and own-server grant (mcpServers, § 33 rows 1-2)"
 AGENT_TOOLS = "the agentTools ceiling and the app-own-tools gate row (§ 33 rows 3-4)"
 SEAMS = "the built-in seam providers (seams.py, § 33 row 5)"
-HOST_GRANTS = "the relay credential refusal and strict internal paths (host_grants.py, § 33 row 6)"
+HOST_GRANTS = (
+    "the built-in host grants: the relay credential refusal, strict internal paths,"
+    " BUILD rlimit and forwarded variables (host_grants.py, § 33 row 6)"
+)
 DECLARED_DIRS = "the built-in credential masks and agent read-only dirs (§ 33 row 9)"
 
 #: The limits whose input a pin row's ``deletedCopy`` carries once the copy is deleted.
 #: :data:`SEAMS` is carried in part only: a row carries the copy's worker slot mode
 #: (``workerSlotModes``), never a provider, so a deleted copy keeps it only when the mode
 #: was all its seams module registered (:func:`mixed_seam_apps` holds that).
-FROZEN = frozenset({MCP_SERVERS, AGENT_TOOLS, DECLARED_DIRS})
+FROZEN = frozenset({MCP_SERVERS, AGENT_TOOLS, HOST_GRANTS, DECLARED_DIRS})
 
 #: The one seam a built-in provides that is no limit (§ 33 row 10).
 _NOT_A_LIMIT = frozenset({seams.SEAM_STOPPED_LOOP_TOMBSTONE})
@@ -56,15 +60,6 @@ _NOT_A_LIMIT = frozenset({seams.SEAM_STOPPED_LOOP_TOMBSTONE})
 def wheel_copy(app: str) -> Path:
     """Where *app*'s wheel copy sits, whether or not it still ships."""
     return _BUILTINS / app.replace("-", "_")
-
-
-def _host_grant_apps() -> set[str]:
-    """``builtin_host_grants`` read afresh: its cache may hold a fixture tree's grants."""
-    return {
-        grants.app
-        for grants in builtin_host_grants.builtin_host_grants.__wrapped__()
-        if grants.relay_credential_paths or grants.strict_internal_paths
-    }
 
 
 def _registrations(path: Path) -> tuple[bool, bool]:
@@ -127,6 +122,22 @@ def shipped_pin_names() -> frozenset[str]:
     return frozenset(_shipped_rows())
 
 
+def deleted_copies() -> dict[str, dict[str, Any]]:
+    """``{app: deletedCopy}`` for each shipped pin row that carries a frozen copy.
+
+    A row carries one exactly when its wheel copy is gone. A walk that derives a set from
+    the copies' ``app.json`` loses an app with its copy, and a guard that needs that set
+    non-empty then turns red on whichever deletion takes its last member, though nothing
+    it pins changed; the frozen copy keeps the deleted ``app.json``'s ``permissions``
+    verbatim, its ``grants`` and its limit inputs, so the walk reads the field from it.
+    """
+    return {
+        app: row[DELETED_COPY_KEY]
+        for app, row in _shipped_rows().items()
+        if isinstance(row.get(DELETED_COPY_KEY), dict)
+    }
+
+
 def limit_sources() -> dict[str, frozenset[str]]:
     """``{limit: the pinned apps that supply its input}``, for every limit.
 
@@ -154,7 +165,7 @@ def limit_sources() -> dict[str, frozenset[str]]:
         MCP_SERVERS: declaring("mcpServers"),
         AGENT_TOOLS: declaring("agentTools"),
         SEAMS: frozenset(_seam_apps() & pinned) | declaring(WORKER_SLOT_MODES_KEY),
-        HOST_GRANTS: frozenset(_host_grant_apps() & pinned),
+        HOST_GRANTS: declaring(HOST_GRANTS_KEY),
         DECLARED_DIRS: declaring(credential_masks.MANIFEST_KEY, agent_readonly_dirs.MANIFEST_KEY),
     }
 

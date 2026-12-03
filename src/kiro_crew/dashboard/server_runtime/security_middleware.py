@@ -357,6 +357,22 @@ def _make_csrf_middleware(caller: str) -> Callable:
     return csrf_middleware
 
 
+def _strict_internal_api_paths() -> frozenset[str]:
+    """``_STRICT_INTERNAL_API_PATHS`` with the built-in host grants' strict paths read now.
+
+    The module set is built at import, before ``start_dashboard``'s adoption pass
+    (``_apply_builtin_adoptions``). A former built-in that pass adopts under pin trust
+    brings the strict paths its pin row froze (``builtin_host_grants.strict_internal_paths``,
+    which reads the adoption on every call), and the import-time read could not see them.
+    Both middleware construction sites build their strict set through here, after that
+    pass, so the boot that adopts serves them. A union, so it drops nothing the module
+    set holds, a test's own rebinding of that set included.
+    """
+    from kiro_crew.apps.builtin_host_grants import strict_internal_paths
+
+    return _STRICT_INTERNAL_API_PATHS | strict_internal_paths()
+
+
 def _would_soften_a_strict_path(candidate: str) -> bool:
     """Whether admitting *candidate* to the mixed set reclassifies a strict route.
 
@@ -374,9 +390,10 @@ def _would_soften_a_strict_path(candidate: str) -> bool:
     The docstring's "never an app root, enumerate" is guidance; this is the
     enforcement, so the ancestor direction is not left to the contributor.
     """
-    if internal_path_matches(candidate, _STRICT_INTERNAL_API_PATHS):
+    strict_paths = _strict_internal_api_paths()
+    if internal_path_matches(candidate, strict_paths):
         return True
-    return any(internal_path_matches(strict, {candidate}) for strict in _STRICT_INTERNAL_API_PATHS)
+    return any(internal_path_matches(strict, {candidate}) for strict in strict_paths)
 
 
 def _mixed_internal_api_paths() -> frozenset[str]:

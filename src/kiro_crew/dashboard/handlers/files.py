@@ -23,6 +23,7 @@ the map.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures  # noqa: F401 - owner: path_probe
 import contextlib  # noqa: F401
 import datetime as _dt  # noqa: F401
 import errno  # noqa: F401
@@ -160,7 +161,9 @@ from kiro_crew.dashboard.file_api.git_panel import (  # noqa: F401
     _branch_file_patch,
     _cat_file_blobs,
     _cat_file_lines,
+    _dubious_ownership_response,
     _git_repo_listing,
+    _is_dubious_ownership_verdict,
     _is_not_a_repo_verdict,
     _porcelain_unquote,
     _probe_git_dir,
@@ -301,6 +304,9 @@ from kiro_crew.dashboard.file_api.sheet import (  # noqa: F401
     api_file_sheet,
 )
 from kiro_crew.dashboard.file_api.transfer import (  # noqa: F401
+    _close_late_checked_file,
+    _close_late_media,
+    _close_off_loop,
     _download_read_chunk,
     _parse_range_header,
     _stream_unscanned_download,
@@ -373,6 +379,11 @@ from kiro_crew.doc_parser import extract_slides, extract_text, join_slides  # no
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
+)
+from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
+    GIT_DUBIOUS_OWNERSHIP_CODE,
+    GIT_DUBIOUS_OWNERSHIP_FRAGMENT,
+    GIT_DUBIOUS_OWNERSHIP_MESSAGE,
 )
 from kiro_crew.git_no_index_diff import (  # noqa: F401 - owner: editor
     no_index_diff,

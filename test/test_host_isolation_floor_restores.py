@@ -898,6 +898,36 @@ class TestTheAdoptionPinCachesAreRefilled:
         with pytest.raises(StopIteration):
             next(later)
 
+    def test_a_fixture_rows_frozen_host_grants_do_not_outlive_its_test(
+        self, tmp_path, shipped_table
+    ) -> None:
+        """The frozen host grants are read from the table once per process: without the
+        floor, a fixture row's relay refusal would answer for every later test."""
+        from builtin_adoption_helpers import NAME, install_pins, pin_row
+
+        from kiro_crew.apps import builtin_host_grants as grants_mod
+
+        grants_mod._read_frozen_host_grants.cache_clear()
+        shipped = grants_mod.frozen_host_grants()
+        mint = f"/apps/{NAME}/api/mint"
+        frozen = {
+            "permissions": {},
+            "grants": {},
+            "hostGrants": {"app": NAME, "relay_credential_paths": [mint]},
+        }
+        row = pin_row("a" * 40, "b" * 64, "c" * 64, deletedCopy=frozen)
+        cycle = _autouse_floor_generator("_clear_adoption_pin_caches")()
+        next(cycle)
+        with pytest.MonkeyPatch.context() as test_monkeypatch:
+            install_pins(test_monkeypatch, tmp_path / "adoption-pins.json", [row])
+            grants_mod._read_frozen_host_grants.cache_clear()
+            assert [g.app for g in grants_mod.frozen_host_grants()] == [NAME]
+        assert mint in grants_mod.relay_credential_paths(), "not cached, so drop this entry"
+        with pytest.raises(StopIteration):
+            next(cycle)  # the re-fill under test
+        assert grants_mod.frozen_host_grants() == shipped
+        assert mint not in grants_mod.relay_credential_paths()
+
 
 # ── the skills loaders a test opens are closed at its teardown ────────────
 

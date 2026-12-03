@@ -12,7 +12,7 @@ describe('parseBlocks', () => {
     const blocks = parseBlocks('before\n```js\nconst x = 1\n```\nafter', false)
     expect(blocks).toHaveLength(3)
     expect(blocks[0].type).toBe('markdown')
-    expect(blocks[1]).toEqual({ type: 'code', content: 'const x = 1', language: 'js', complete: true, startLine: 3 })
+    expect(blocks[1]).toEqual({ type: 'code', content: 'const x = 1', language: 'js', complete: true, startLine: 3, endLine: 4 })
     expect(blocks[2].type).toBe('markdown')
   })
 
@@ -459,6 +459,7 @@ describe('parseBlocks', () => {
         language: 'error-report',
         complete: true,
         startLine: 4,
+        endLine: 5,
       })
     })
 

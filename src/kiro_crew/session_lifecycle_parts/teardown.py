@@ -600,12 +600,18 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
     (``has_unfinished_report_for``) is asked at both points, because the
     pending-work signal stops seeing a run once its task ends. Any child, an
     unfinished report, a failed read, or a pending injection keeps the parent.
+
+    A removed session still holding its fresh first-turn observation drops its
+    resume sid as ``reset(forget_unused_start=True)`` does: its native session holds
+    no turn, so restoring it would run the first message as a resume without the
+    agent prompt. A resumed prefetch keeps its pointer.
     """
     owner = self._owner
     constants = self._deps.constants()
     requested_key = key
     key = owner._fold_key(key)
     handler = self._child_teardown
+    drop_sid = False
     async with owner._lock:
         session = owner._sessions.get(key)
         if (
@@ -643,6 +649,7 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
                     return False
             committed = True
             del owner._sessions[key]
+            drop_sid = session.first_turn is constants.first_turn_fresh
             # Select the runs this key owns in the SAME lock hold as the pop: every
             # await below is a window a cold start can register a successor under
             # this key in, and a selection made after one would name the
@@ -670,6 +677,10 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
         # tentative fence has no consumer; a commit promoted it instead.
         if not committed and handler is not None and fence is not None:
             handler.release_teardown_fence(key, fence)
+    if drop_sid:
+        # Before any await, for the reason ``reset``'s clear gives: no successor can
+        # have mapped a sid for the key since the lock was released.
+        owner._session_map.clear_sid(key)
     await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)
     try:
         await session.provider.shutdown()

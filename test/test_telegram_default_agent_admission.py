@@ -32,7 +32,7 @@ async def test_a_new_during_admission_leaves_the_waiting_turn_on_its_keys_agent(
         ran.append(kwargs)
         return False
 
-    async def _admit_after_a_new(*, session_key, text, automation, run, refused):
+    async def _admit_after_a_new(*, session_key, text, automation, run, refused, owner):
         # While this message waits, the owner moves the default and the same chat
         # starts a new conversation, which repins the route to the new default.
         prime_live("agent", default_agent=_NEW)

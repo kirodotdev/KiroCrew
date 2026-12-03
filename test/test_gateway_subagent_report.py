@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from test_gateway_subagent_wiring import _Done, harness, make_info
 
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE
 from kiro_crew.slack import gateway as gw_mod
 
@@ -162,7 +163,8 @@ async def test_a_queued_completion_carries_its_card_facts(done: _Done) -> None:
             resolved_model="m-served",
             credits=0.25,
             elapsed=12.0,
-        )
+        ),
+        TEXT_INJECTED_META_KEY: True,
     }
 
 

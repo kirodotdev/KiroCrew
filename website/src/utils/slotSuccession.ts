@@ -129,9 +129,12 @@ export function clearSlotSuccession(): void {
  * await retargets. If the delete then fails, the original slot is still alive and still owns
  * its work -- so retargeting its uploads to the replacement would be the same loss in the
  * other direction.
+ *
+ * With `to`, only that replacement is forgotten: a switch that did not hand over passes the one
+ * it recorded, and a later switch of `from` may have recorded a newer one since.
  */
-export function forgetSlotSuccession(from: string): void {
-  if (!from) return
+export function forgetSlotSuccession(from: string, to?: string): void {
+  if (!from || (to !== undefined && successors.get(from) !== to)) return
   successors.delete(from)
   uncommitted.delete(from)
 }

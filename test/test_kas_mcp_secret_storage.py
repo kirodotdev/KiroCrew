@@ -165,7 +165,11 @@ async def test_an_unknown_engine_kind_is_kept_in_memory_and_warned_once(tmp_path
 
     assert await _server(tmp_path).answer(kss.METHOD_SECRET_GET, {"key": future}) == {}
     assert not (tmp_path / "kas" / "mcp-grants" / ".vault" / "secrets.enc").exists()
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == kss.logger.name and r.levelno == logging.WARNING
+    ]
     assert len(warnings) == 2
     assert "'future-kind'" in warnings[0] and "'another'" in warnings[1]
     assert "SECRET" not in caplog.text and _HASH not in caplog.text
@@ -177,7 +181,7 @@ async def test_known_in_memory_kinds_are_not_warned_about(tmp_path, caplog):
     server = _server(tmp_path)
     for kind in _ENGINE_KINDS:
         await server.answer(kss.METHOD_SECRET_GET, {"key": f"kiro.mcp.{_HASH}.{kind}"})
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == kss.logger.name] == []
 
 
 @pytest.mark.asyncio
@@ -263,7 +267,11 @@ async def test_a_refused_secret_request_is_logged_at_warning(tmp_path, caplog):
     )
     message = "key kind 'client' is outside the MCP sign-in namespace"
     assert runtime.errors == [(5, message)]
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r
+        for r in caplog.records
+        if r.name == runtime_host_requests.logger.name and r.levelno == logging.WARNING
+    ]
     assert [r.getMessage() for r in warnings] == [f"MCP grant store request refused: {message}"]
 
 

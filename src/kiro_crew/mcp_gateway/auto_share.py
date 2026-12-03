@@ -31,6 +31,11 @@ Left per chat, with no step for the person:
 * a server a crewmate file declares with a ``secret://`` env reference
   (``FolderDeclarations.mate_vault``); the gateway start does not admit its
   launch either (``LaunchApprovals.auto_withheld``);
+* a server that opted into the per-session label (``x-kirocrew-session-label``,
+  ``FolderDeclarations.labelled_among``): a shared backend could carry no chat's
+  label, so the rewriter keeps it per chat too, whatever this pass recorded
+  before the opt-in was declared; one with a vault reference keeps its usual
+  routing, since the label is withheld from such an entry anyway;
 * every server, when one declaration source could not be read.
 
 A server that asks a chat for its roots is kept per chat by the rewriter
@@ -86,10 +91,15 @@ def candidates(declarations: Any, gateway: Any) -> list[str]:
             *declarations.mate_vault,
         ]
     )
+    # A server that opted into the per-session label is never pooled: the label
+    # is baked into the process at start, and a shared backend serves many chats.
+    # One predicate with the rewriter's census, so the two cannot drift apart.
+    labelled = declarations.labelled_among(declarations.stdio)
     return sorted(
         name
         for name in declarations.stdio
         if name not in on
+        and name not in labelled
         and not ({name, mcp_server_alias(name)} & (off | kept))
         and not is_unpoolable(name)
         # Kiro Crew's own servers follow their roster and leader
@@ -163,16 +173,18 @@ def mcp_sources_fingerprint() -> tuple[tuple[str, bytes | None], ...]:
 
     ``~/.kiro/crew/mcp.json`` and kiro-cli's ``~/.kiro/settings/mcp.json``
     (``agent.user_mcp_files``): a hand edit there reaches the agent spec the
-    rewriter wraps only through a rebuild.
+    rewriter wraps only through a rebuild. Each file's digest is the one the
+    session start compares (``agent_spec_format.mcp_file_digest``), so a
+    per-launch env nonce re-stamped into one of these files is not an edit here
+    either.
     """
-    import hashlib
-
     from kiro_crew.agent import user_mcp_files
+    from kiro_crew.agent_spec_format import mcp_file_digest
 
     answer: list[tuple[str, bytes | None]] = []
     for path in user_mcp_files():
         try:
-            digest: bytes | None = hashlib.sha256(path.read_bytes()).digest()
+            digest: bytes | None = mcp_file_digest(path.read_bytes())
         except OSError:
             digest = None
         answer.append((str(path), digest))
@@ -219,7 +231,26 @@ def changed_launch_names(
     """
     if before is None or after is None:
         return frozenset()
-    return frozenset(digest.rpartition(":")[0] for digest in before ^ after)
+    return frozenset(digest.rsplit(":", 2)[0] for digest in before ^ after)
+
+
+def edited_launch_names(
+    before: frozenset[str] | None, after: frozenset[str] | None
+) -> frozenset[str]:
+    """The names among :func:`changed_launch_names` whose launch itself differs.
+
+    A name it leaves out moved only between declaring files: every launch it has
+    after was already declared before, by some file, and none was dropped. The
+    daemon holds that launch already, so only the agents' overlays are stale.
+    A read that was not complete (``None``) names none. Pure.
+    """
+    if before is None or after is None:
+        return frozenset()
+
+    def launches(digests: frozenset[str]) -> set[str]:
+        return {digest.rsplit(":", 1)[0] for digest in digests}
+
+    return frozenset(pair.rsplit(":", 1)[0] for pair in launches(before) ^ launches(after))
 
 
 def _overlay_section() -> dict:

@@ -269,7 +269,8 @@ async def _inject_with_retry(
     Cancels any orphaned prompt between attempts so the next
     retry doesn't hit 'Prompt already in progress'. A live backend
     that lost the parent's session is answered once by a reset and a
-    fresh claim, which re-loads the same backend id; the caller's
+    fresh claim, which re-loads the same backend id, claimed with the ended
+    session's ``allocation_identity`` minus its approval policy; the caller's
     single ``release(parent_key)`` balances against that claim. A
     ``cron:`` parent is given up on instead: its key is stateless, so
     the fresh claim would start a session holding none of the run.
@@ -285,11 +286,15 @@ async def _inject_with_retry(
     stream, so a directive only a person's turn may issue (``set_project``, ...)
     is refused and audited (``person_only_directive_refuser``, as on a cron
     turn). Every refusal of the call, a retried attempt's included, leads the
-    reply.
+    reply. For the same reason every attempt sends *msg* as injected context, so a
+    picture its text names stays a path (:mod:`kiro_crew.prompt_segments`).
     """
+    from kiro_crew.agent_sdk.spec_hooks import live_session_entry
     from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
+    from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
     from kiro_crew.session_directive import strip_quoted_markers
+    from kiro_crew.session_lifecycle import allocation_identity
 
     refusals: list[str] = []
     _refuse_person_only = person_only_directive_refuser(parent_key, refusals)
@@ -306,7 +311,7 @@ async def _inject_with_retry(
         try:
             response = await stream_and_collect(
                 client,
-                msg,
+                SegmentedPrompt([(SOURCE_INJECTED, msg)]),
                 retry_transient=False,
                 on_complete=_note_complete,
                 on_event=_refuse_person_only,
@@ -419,8 +424,21 @@ async def _inject_with_retry(
                 # so it gets an attempt of its own: the first attempt ended
                 # without landing, and what it received inline is revoked now.
                 settle_turn(self.sessions, parent_key)
+                # Rebuilt as the session the reset ends, like the other
+                # successors: a later claim takes a live session as it is, so an
+                # agentless claim would answer the thread as the default agent.
+                # The approval policy is not passed, as a fresh claim passes
+                # none; a successor the reset starts for queued follow-ups
+                # keeps its own.
+                ended = live_session_entry(self.sessions, parent_key)
+                identity = (
+                    {} if ended is None else allocation_identity(self.sessions, parent_key, ended)
+                )
+                identity.pop("approval_policy", None)
                 await self.sessions.reset(parent_key)
-                client, _is_new, _resumed = await self.sessions.get_or_create(parent_key)
+                client, _is_new, _resumed = await self.sessions.get_or_create(
+                    parent_key, **identity
+                )
                 if delivery is not None:
                     full_msg = delivery.get("full_msg")
                     if isinstance(full_msg, str) and getattr(

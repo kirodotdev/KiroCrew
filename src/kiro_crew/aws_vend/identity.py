@@ -22,6 +22,14 @@ _KIND_LABELS = {
 #: The longest task text a card shows. The agent wrote it, so it must not be able
 #: to push the resolved identity off the card.
 TASK_MAX_CHARS = 300
+#: What a person does about a request that did not resolve, where a sign-in helps.
+SIGN_IN_STEP = (
+    "Sign in on this host the usual way (for example with ada or SSO), then have "
+    "the agent ask again."
+)
+#: What a person does on a host that is not served. It names no route: which one
+#: the host has is theirs to say.
+OTHER_WAY_STEP = "If this host has another way to AWS, tell the agent to use it."
 
 
 @dataclass(frozen=True)
@@ -84,24 +92,27 @@ def _one_line(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else flat[: limit - 1] + "…"
 
 
-def card_text(key: IdentityKey | None, profile: str, task: str, detail: str = "") -> str:
+def card_text(
+    key: IdentityKey | None, profile: str, task: str, detail: str = "", *, served: bool = True
+) -> str:
     """The text a person reads before answering a first-use ask.
 
     The resolved identity comes first and is the gateway's own reading. The task
     is the agent's words: redacted whole, then cut, and marked as the agent's.
-    With no *key* the request did not resolve; the card says so and that a yes
-    gives nothing.
+    With no *key* the request did not resolve; the card says so, that a yes
+    gives nothing, and what the person does instead: sign in, or where the host
+    is not *served*, name the host's other way to the agent.
     """
     from kiro_crew.security import redact
 
     lines = []
     if key is None:
+        step = SIGN_IN_STEP if served else OTHER_WAY_STEP
         lines += [
             "An agent asked for AWS access, and the request did not resolve on this host.",
             f"Asked with: {profile_label(profile)}",
             f"Why: {_one_line(redact(detail), TASK_MAX_CHARS) or 'the AWS identity is unknown'}",
-            "Approving gives the agent nothing. Sign in on this host the usual way "
-            "(for example with ada or SSO), then have the agent ask again.",
+            f"Approving gives the agent nothing. {step}",
         ]
     else:
         lines += [

@@ -90,7 +90,12 @@ selector (a name for `say` and SAPI, a language code for `espeak-ng`); empty
 means the OS default voice.
 
 `list_system_voices()` enumerates the engine's voices and
-`_parse_system_voices()` normalizes the three listing formats.
+`_parse_system_voices()` normalizes the three listing formats. The SAPI listing
+script sets PowerShell's output encoding to UTF-8 before it writes anything:
+Windows PowerShell 5.1 otherwise writes piped output in the console's OEM code
+page, and a voice name outside ASCII would then not select its voice again. The
+pin switches the code page of the console the child runs in, so the listing gets a
+hidden console of its own (`CREATE_NO_WINDOW`) rather than sharing the gateway's.
 `chat_voice.api_voice_system_voices()` serves them at
 `GET /api/voice/system-voices` as `{available, voices}`, cached for an hour, and
 reports `available: false` for a host with no engine without spawning a probe.

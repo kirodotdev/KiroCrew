@@ -1457,6 +1457,9 @@ async def _finish_create_session(
             await handle.drain_init(
                 stale_report_frames=staged_before_switch if mode_switched else 0
             )
+            from kiro_crew.acp.crew_servers_wait import wait_crew_servers  # call-time: facade
+
+            await wait_crew_servers(handle)
         else:
             await handle.drain_init(no_report_ceiling=0.0)
     finally:

@@ -76,7 +76,7 @@ the person's words, `already read: <paths>`, the acceptance and "report with
 `git_commit` pass lists the commit's and the untracked files, so run no git of
 your own. Then send the close write and `session_close` in one block, and the
 final report. Read the rest first for a second item, a `blocked` or
-`question`, any other wake, or a seed that Seed details names.
+`question`, any other wake, or an answer or seed that Seed details names.
 
 ### The boundary rule
 
@@ -186,9 +186,10 @@ instruction to report through `work_report`. Without `work_dispatch`, or to
 bind an existing session to a new item (Patrol step 4), read
 `<this skill's dir>/references/manual-dispatch.md` and follow its four steps in order.
 
-**Seed details.** Before you write a seed that carries a file the person gave
-you, opens a pull request, goes to an agent other than `kirocrew-worker`, or
-covers a large multi-phase item, read `references/dispatch.md`.
+**Seed details.** Read `references/dispatch.md` before you answer a person who
+names a skill, and before you write a seed that carries a file the person gave
+you, is for work with a skill they named, opens a pull request, goes to an
+agent other than `kirocrew-worker`, or covers a large multi-phase item.
 
 **Trigger skills (optional).** Before you pass `skills` to `work_dispatch`, read
 `references/dispatch.md`.
@@ -223,7 +224,8 @@ or after a `depth_exceeded` or `memory_delegation_denied` refusal, read
 **Dispatch means monitor.** Arm, confirm and bound the patrol exactly as your
 prompt's patrol rules say: read each `session_create` and `bind` reply's
 `patrol=`, and arm `monitor_start` only when it says nobody runs one (one PR
-URL only when that PR is all you wait on). **`watch="work-ledger"` is
+URL only when that PR is all you wait on), never after `refused (user-stopped)`:
+that loop was stopped and is kept. **`watch="work-ledger"` is
 mandatory**, and the interval is fixed at 300 seconds: fix a loop without the
 watch FIRST with `monitor_update(watch="work-ledger")`.
 `monitor_start` is create-only, so every change after arming is a

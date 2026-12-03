@@ -115,6 +115,8 @@ class TestOpenUrl:
         )
 
     def test_windows_uses_startfile_not_the_shared_launcher(self, monkeypatch):
+        # A user's own lookup value keeps the faked opener in process on Windows too.
+        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         opened = []
         monkeypatch.setattr(cli_open.os, "startfile", opened.append, raising=False)
 
@@ -129,6 +131,8 @@ class TestOpenUrl:
         def boom(url):
             raise OSError("no application is associated")
 
+        # A user's own lookup value keeps the faked opener in process on Windows too.
+        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         monkeypatch.setattr(cli_open.os, "startfile", boom, raising=False)
         assert open_url("kirocrew://", platform="win32") == (False, "no application is associated")
 

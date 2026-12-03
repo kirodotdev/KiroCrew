@@ -289,6 +289,7 @@ async def _build_mode(state: Any, viewer: Principal, relay_team: bool) -> BoardA
         creators=creators,
         owner_id=_owner_id(state),
         owner_label=owner_label.owner_name(),
+        owner_label_is_machine=owner_label.owner_named_by_machine(),
         relay_team=relay_team,
     )
     return BoardAnswer(200, json.dumps(body).encode())
