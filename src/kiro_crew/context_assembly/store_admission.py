@@ -964,6 +964,7 @@ def compaction_lessons_block(
     essentials: str,
     query_text: str,
     session_key: str | None = None,
+    reserved: int = 0,
 ) -> str:
     """The session-start lessons block again, for the first turn after a compaction.
 
@@ -975,7 +976,8 @@ def compaction_lessons_block(
     lessons, and nothing for a private member whose own store is not prepared --
     Global lessons never stand in for it. The startup budgets apply, ranked
     against *query_text*. A store that cannot be read costs the block, never the
-    turn.
+    turn. *reserved* is the characters already placed ahead of it in the protected
+    context (the session's pinned memory), so the two together stay under it.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1020,7 +1022,7 @@ def compaction_lessons_block(
             caps=caps,
             query_text=query_text,
         )
-        return renderer(max(1, caps.protected_context - len(essentials)))
+        return renderer(max(1, caps.protected_context - len(essentials) - reserved))
     # Both libraries: the stores use the compat module (pysqlite3 where installed),
     # and a store on the stdlib one raises its own Error class, which the compat
     # module's does not catch (see sqlite_wal._OPERATIONAL_ERRORS).

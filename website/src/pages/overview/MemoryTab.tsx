@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import { XCircle, CheckCircle, RefreshCw, Hourglass, Check, BookOpen, X } from 'lucide-react'
 import { api } from '../../api/client'
 import { requestRefresh } from '../../lib/pollRule'
-import { Card, CardTitle, Btn, SendBtn, Input, Badge, EmptyState, FilteredEmpty, SearchInput, Skeleton, IconButton, PanelSectionHeader } from '../../components/ui'
+import { Card, CardTitle, Btn, SendBtn, Input, Badge, EmptyState, FilteredEmpty, SearchInput, Skeleton, IconButton, PanelSectionHeader, Toggle } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
 import SimpleSelect from '../../components/SimpleSelect'
 import { findReport, parseErrorCode, parseErrorField } from '../../utils/errorReport'
@@ -350,6 +350,10 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
   const [settingsError, setSettingsError] = useState<string | null>(null)
   // A failed first read, apart from a failed save: the boxes then hold defaults.
   const [settingsLoadError, setSettingsLoadError] = useState<string | null>(null)
+  // `memory.pinned_memory`, saved on its own the moment the switch moves;
+  // null until the settings read answers.
+  const [pinnedMemory, setPinnedMemory] = useState<boolean | null>(null)
+  const [remindersSaving, setRemindersSaving] = useState(false)
   // Which fields were edited since the last load or save. Save sends only those,
   // so a retention value set outside this tab (above the input's max) is never
   // clamped down by a Save that only changed the idle hours.
@@ -515,6 +519,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
       if (!settingsEdited.current.idle) setIdleHours(d.history_idle_hours ?? 3)
       if (!settingsEdited.current.days) setMaxDays(d.history_max_days ?? 90)
       setMigrated(d.migrated ?? false)
+      setPinnedMemory((d.pinned_memory ?? 'off') !== 'off')
     }, (e: unknown) => setSettingsLoadError(e instanceof Error ? e.message : String(e)))
   }, [])
   // The page's own refresh signal, which also runs on mount and does the
@@ -653,6 +658,18 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
   }
   // Clamped to the inputs' own min/max (the server clamps to the same bounds),
   // so an emptied box saves and shows the minimum rather than sending 0.
+  const savePinnedMemory = async (on: boolean) => {
+    setSettingsError(null)
+    setRemindersSaving(true)
+    try {
+      await api.saveMemorySettings({ pinned_memory: on ? 'enforce' : 'off' })
+      setPinnedMemory(on)
+    } catch (e: unknown) {
+      setSettingsError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setRemindersSaving(false)
+    }
+  }
   const saveSettings = async () => {
     // Fresh flags before the request, so an edit made while it is in flight
     // stays marked for the next Save; the sent ones come back if it fails.
@@ -970,6 +987,25 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
                 UX lane's read of two heads). Names the button rather than saying
                 "it", since the line sits under the whole row. */}
             <p className="basis-full m-0 text-[12px] text-muted" data-testid="summarize-now-help">{i18nT('pages.overview.memoryTab.summarize_now_help')}</p>
+            {pinnedMemory !== null && (
+              <div className="basis-full flex items-start gap-3 mt-2">
+                <Toggle
+                  id="memory-pinned-memory"
+                  checked={pinnedMemory}
+                  onChange={v => void savePinnedMemory(v)}
+                  busy={remindersSaving}
+                  label={i18nT('pages.overview.memoryTab.pinned_memory')}
+                  describedBy="memory-pinned-memory-help"
+                />
+                <div className="flex flex-col gap-0.5">
+                  <span className="flex items-center gap-1.5">
+                    <label htmlFor="memory-pinned-memory" className="text-[13px] text-text">{i18nT('pages.overview.memoryTab.pinned_memory')}</label>
+                    <Badge variant="aim" className="text-[11px] font-sans px-1.5 py-0 flex-none">{i18nT('pages.overview.memoryTab.pinned_memory_preview')}</Badge>
+                  </span>
+                  <p id="memory-pinned-memory-help" className="m-0 text-[12px] text-muted">{i18nT('pages.overview.memoryTab.pinned_memory_help')}</p>
+                </div>
+              </div>
+            )}
             {/* No hand-off, for the same unsaved drafts as the notice below. */}
             <ErrorNotice
               className="basis-full"

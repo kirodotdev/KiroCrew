@@ -510,6 +510,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/mcp_probe.py::api_mcp_quarantine_clear": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a profile name and one line of why
     "handlers/aws_access.py::api_aws_access": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an op, one entry of at most 2,000 characters and an id
+    "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a folder, one of two file names, a server name and one server entry
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),
