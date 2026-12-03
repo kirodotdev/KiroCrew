@@ -443,7 +443,7 @@ const HIDE: ChatEmbedHideKey[] = ['header', 'stop', 'toolDetails']
 | `stop` | The Stop button and its hints. Send stays in its place: it is disabled while the draft is empty and queues a typed draft. The user then has no way to halt a running turn from the embed, so hide it only where the host offers its own stop or turns are short. |
 | `queue` | The queued-message cards above the composer. A message sent while the agent works is still queued; it shows once the turn reaches it. Until then nothing in the embed shows it was kept, so a user may send it again; hide it only where the host shows its own pending state or sends while idle. The sub-agent delivery progress line ("N sub-agent results ready") sits in the same strip, so it goes away too. |
 | `toolDetails` | The panel a tool row opens on click. Each tool row stays as a status pill. An open panel closes when the key is added and stays closed when the key is removed. |
-| `followUps` | The follow-up suggestion chips above the composer. |
+| `followUps` | The follow-up suggestion chips above the composer, the note chip included. |
 
 Any other string is a type error. Hiding only removes: it never shows a part
 the app has no grant for (`attach` still needs `/api/upload/file`, approvals
@@ -472,6 +472,10 @@ API-path check for each of these calls:
   the answer back to the message box.
 - `POST /api/chat/slots/{slot}/question/dismiss` — retire a native card's
   `needs_input` status without answering it (`{card_id}`).
+- `POST /api/chat/slots/{slot}/note` — a reply's note chip ("Add to chat as a
+  note"), with `optionAction: "note"`. It writes the label as the person's note
+  and starts no turn, so it never calls `onSend`. A refused post (a 409, a missing
+  grant, a network error) shows the chip's failure notice and keeps the offer.
 
 File attachments upload to `POST /api/upload/file`, which `/api/chat` does not
 cover: it is a separate, optional grant (see [Attachments](#attachments)).

@@ -72,6 +72,35 @@ def prompt_file_path(ref: str, agents_dir: Path) -> Path:
     return (candidate if candidate.is_absolute() else agents_dir / candidate).resolve()
 
 
+def with_managed_stub(
+    custom_agents: list[dict[str, Any]],
+    agent: str,
+    spec: dict[str, Any],
+    prompt_unread: list[Path],
+) -> list[dict[str, Any]]:
+    """*custom_agents* with the session's own entry sent the managed stub, when *spec*
+    points at the managed contract file.
+
+    The session-start ``[AGENT SYSTEM PROMPT]`` block carries the resolved contract
+    for every spec whose prompt is the managed ``file://`` pointer, so that file's raw
+    text on the wire would be a second copy with its placeholders unresolved. The stub
+    is what the default agent and every healed fork send. Only the first entry, the
+    session's own agent: a sub-agent target or the engine's helper gets no block.
+    *prompt_unread* (the paths behind :func:`prompt_unread_notice`) is cleared when the
+    stub is sent, since the session does not run on the pointer's file.
+    """
+    prompt = spec_prompt(spec)
+    if not isinstance(prompt, str) or not prompt.startswith(_PROMPT_FILE_SCHEME):
+        return custom_agents
+    # call-time: ``kiro_crew.agent`` loads the config stack, needed only for a ``file://`` prompt.
+    from kiro_crew.agent import _NATIVE_PROMPT_STUB, is_managed_prompt
+
+    if not custom_agents or custom_agents[0].get("id") != agent or not is_managed_prompt(prompt):
+        return custom_agents
+    prompt_unread.clear()
+    return [{**custom_agents[0], "prompt": _NATIVE_PROMPT_STUB}, *custom_agents[1:]]
+
+
 def prompt_unread_notice(agent: str, paths: list[Path]) -> str:
     """The session-start notice for a ``file://`` prompt the session runs without, or ``""``.
 

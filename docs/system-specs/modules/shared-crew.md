@@ -754,6 +754,13 @@ view is the machine owner's. A teammate's owner socket carries
 reads: the hub's fan-out, its awaited owner deliveries (`deliver_ws_owners`: question,
 change and guide cards), the connect snapshot, the browser-live snapshot and the
 subagent replay all send it every frame redacted in full while the switch is off.
+A chat reply's slices and a native sub-agent card's text slices reach such a socket
+through one stream redactor per slot or card instead, so a credential cut across two
+slices is read whole (`redaction_audience.for_socket`); a card's stream is seeded
+from the card's text so far on a socket that joins while it runs, ends at its
+done frame, or at its slot's `chat_done` when it holds nothing, and a snapshot of the
+card leaves it running. A card whose text the socket withheld at the per-socket bound
+of streams stays withheld there until its done frame, which carries its result.
 The same edges hand a teammate the plain copy of a chat the host could not start
 for want of an OS sandbox, whatever the switch reads: no backend
 (`SandboxUnavailableError`) or a launcher that failed as the agent started

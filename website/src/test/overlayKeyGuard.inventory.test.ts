@@ -41,7 +41,6 @@ const EXEMPT: Record<string, string> = {
     'mounted by QuickSearchSurface outside the local pane, so its portal is document.body and it is never hidden',
   'components/InstantTip.tsx': 'Escape only dismisses the tooltip; it does not prevent or stop the key',
   'guide/GuideLayer.tsx': 'the listener only records that the last input was a key, for focus handling',
-  'pages/connections/ConnectionsPageCard.tsx': 'Escape only unpins its own tip; it does not prevent or stop the key',
 }
 
 const layerKeyListeners = () => {

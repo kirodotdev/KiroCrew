@@ -92,6 +92,26 @@ class TestDetection:
             "personal-shopper"
         ]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="a Windows name cannot hold a quote")
+    def test_a_name_git_quotes_counts(self, tmp_path: Path) -> None:
+        """The workflow's ``git diff --name-status`` quotes such a name; it is read unquoted."""
+        names = ["caf\u00e9.py", 'say"hi".py', "tab\there.py"]
+        paths = [f"src/kiro_crew/apps/builtins/papyrus/{name}" for name in names]
+        run = {"cwd": tmp_path, "check": True, "capture_output": True, "text": True}
+        subprocess.run(["git", "init", "-q", "-b", "main"], **run)
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "base"], **run)
+        for path in paths:
+            (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / path).write_text("x = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], **run)
+        subprocess.run(["git", "commit", "-q", "-m", "copy"], **run)
+        ns = subprocess.run(
+            ["git", "diff", "--name-status", "--no-renames", "HEAD^1", "HEAD"],
+            encoding="utf-8",
+            **run,
+        ).stdout
+        assert mod.changed_apps(ns, mod.load_pins([_pins("papyrus")])) == {"papyrus": sorted(paths)}
+
     def test_deleting_the_wheel_copy_is_allowed(self) -> None:
         ns = _ns(
             ("D", "src/kiro_crew/apps/builtins/papyrus/app.json"),

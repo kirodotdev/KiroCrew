@@ -1,7 +1,7 @@
 // Per-chunk bundle-size regression gate.
 //
 // Usage:
-//   vite build --mode analyze && node scripts/check-bundle-size.mjs
+//   npm run analyze && node scripts/check-bundle-size.mjs
 //   node scripts/check-bundle-size.mjs [path/to/bundle-report.json]
 //
 // The global `chunkSizeWarningLimit` in vite.config.ts is one ceiling for every
@@ -245,7 +245,7 @@ export function main(argv = process.argv.slice(2)) {
   if (checkedCount === 0) {
     failGate(
       `no chunks in ${reportPath} -- the gate measured nothing, so it cannot ` +
-        'certify anything. Re-run `vite build --mode analyze` and check it ' +
+        'certify anything. Re-run `npm run analyze` and check it ' +
         'emitted a bundle.',
       4
     )

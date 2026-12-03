@@ -66,9 +66,8 @@ export interface LocalRowIndex {
   /** Each unpinned row's position in the order it is drawn in now, whatever the
    *  sort: where a manual drop's insertion line goes. */
   drawnIndex: ReadonlyMap<string, number>
-  /** The chat open in the main pane, or null. Opening a chat marks it read, so the
-   *  Unread chip lets it through while it is open instead of dropping the row the
-   *  person is working in. No other chip changes when a chat is opened. */
+  /** The chat open in the main pane, or null. The `OPEN_CHAT_CHIPS` let it through
+   *  while it is open instead of dropping the row the person is working in. */
   openKey: string | null
 }
 
@@ -688,7 +687,7 @@ function makeDimensions(
     {
       // Status chips. Active chips OR together: a row passes when any active chip
       // matches it. A pinned row passes unless the Pinned chip is paused (see `statusBypass`),
-      // and the Unread chip passes the open chat (`LocalRowIndex.openKey`).
+      // and the `OPEN_CHAT_CHIPS` pass the open chat (`LocalRowIndex.openKey`).
       // `hides` also asks the chips' predicate, so a row only the search dropped never clears them.
       filtersRow: slot => activeStatus.length === 0 || statusBypass(slot) || activeStatus.some(key => passesChip(key, slot)),
       narrows: () => activeStatus.length > 0,
@@ -803,10 +802,13 @@ function makeIsOpen(openKey: string | null): (slot: Slot) => boolean {
   return slot => openKey !== null && localKeyOf(slot) === openKey
 }
 
-/** A status chip's admission: its own match, plus the open chat under Unread. */
+/** The chips the open chat can stop matching while you are in it: opening it marks
+ *  it read, its turn ends, its last turn leaves the Recent window. Each passes it. */
+export const OPEN_CHAT_CHIPS: ReadonlySet<SessionFilterKey> = new Set(['unread', 'running', 'recent'])
+
+/** A status chip's admission: its own match, plus the open chat under `OPEN_CHAT_CHIPS`. */
 function makePassesChip(matches: StatusMatches, isOpen: (slot: Slot) => boolean): (key: SessionFilterKey, slot: Slot) => boolean {
-  const opensUnread = (key: SessionFilterKey, slot: Slot): boolean => key === 'unread' && isOpen(slot)
-  return (key, slot) => matches[key](slot) || opensUnread(key, slot)
+  return (key, slot) => matches[key](slot) || (OPEN_CHAT_CHIPS.has(key) && isOpen(slot))
 }
 
 /** Paused Pinned while another status chip narrows: pinned rows then follow the chips. */

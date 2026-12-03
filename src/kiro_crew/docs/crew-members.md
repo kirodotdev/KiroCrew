@@ -133,7 +133,14 @@ Tapping it opens a page with two cards:
   **Still counting** shows while the count is read the first time or another
   period is being read. Not counted: a removed job's runs, workers its
   scheduled runs start, channel threads and sub-agent turns. The count starts
-  again when the Bot's chat moves to a new memory store.
+  again when the Bot's chat moves to a new memory store. **Last used** shows
+  when the newest counted turn of the period was recorded; it is left out
+  when the period has none and while the figures read **At least**. While you
+  have paused the Bot, you (its owner) also see **Paused since**, when the
+  current pause began (a Resume that could not hand the Bot's own turn back
+  starts it again). A turn the pause stops records its usage as it stops, so
+  Last used can fall just after Paused since, and what the card does not count
+  can run without moving Last used.
 
 The sessions a Bot opens are listed in its **Sessions** tab and, by default,
 in your own Sessions list too. Two switches at the top of that tab decide:
@@ -303,6 +310,23 @@ it is off, the Bot asks you once, on a card marked **Preview**, whether it
 may ask you for tools its worker needs. Turning it on only lets it ask: each tool
 still needs your approval on its own card. If you decline, it does not ask again,
 and you add what its worker needs in its advanced settings.
+
+### Conversation starters
+
+A Bot's empty chat can offer up to four prompts as buttons, so a new person sees
+what the Bot is for. Open the Bot's **Profile**, then **Settings**, and type
+one prompt per line under **Conversation starters**. Pressing a button sends
+that prompt as the first message. They show only while the chat has nothing in
+it, and a Bot with none shows the empty chat as before.
+
+Each starter is one line of at most 120 characters. A line that is blank, too
+long, repeated, past the fourth, or shaped like a credential is left out, and
+the rest are saved. After the save the box shows only the saved starters, and a
+note under **Save** says how many were saved and lists each line that was left
+out with its reason.
+In `config.json` the same list is `agents.<name>.starters`, and a value there
+that is not a list of text is ignored with a warning in the log. A Bot cannot
+change its own starters, and a `.kirobot` file does not carry them.
 
 ### Its worker
 

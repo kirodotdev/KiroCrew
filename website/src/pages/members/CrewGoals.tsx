@@ -11,7 +11,7 @@ import SegmentedControl from '../../components/SegmentedControl'
 import ErrorNotice from '../../components/ErrorNotice'
 import Modal from '../../components/Modal'
 import { MEMBER_GOALS_QUERY_PREFIX } from '../../api/membersQuery'
-import { fmtCredits, fmtCurrency, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
+import { fmtCredits, fmtCurrency, fmtDateTime, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
 import { cn } from '../../lib/utils'
 import { ProfilePagePushContext, ProfileTabSwitchContext } from './CrewProfilePanel'
 
@@ -223,8 +223,10 @@ export function useMemberUsage(slug: string, member: string, days: UsagePeriod) 
  *  miss worker sessions reads At least. A failed read keeps the period control
  *  over an error notice; while another period is read the card reads Still
  *  counting, never the last period's figures. Hidden until the first answer,
- *  and when an answer has no figures. */
-function UsageSection({ slug, member, name }: { slug: string; member: string; name: string }) {
+ *  and when an answer has no figures. Last used is left out while a figure
+ *  reads At least (a dropped worker may be newer); Paused since is the owner's
+ *  `pausedAt` from the page's pause read, '' for anyone else or no pause. */
+function UsageSection({ slug, member, name, pausedAt }: { slug: string; member: string; name: string; pausedAt: string }) {
   const { t } = useTranslation()
   const [days, setDays] = useState<UsagePeriod>(DEFAULT_USAGE_PERIOD)
   // The control is on screen only once the card is, so after a pick the card
@@ -244,7 +246,9 @@ function UsageSection({ slug, member, name }: { slug: string; member: string; na
     ['model-calls', t('pages.membersPage.goals_usage_model_calls'), figure(usage.model_calls, v => fmtNumber(v))],
     ['input-tokens', t('pages.membersPage.goals_usage_input_tokens'), figure(usage.input_tokens, v => fmtNumber(v))],
     ['output-tokens', t('pages.membersPage.goals_usage_output_tokens'), figure(usage.output_tokens, v => fmtNumber(v))],
-  ] as const : []
+    ...(usage.last_used && !usage.partial ? [['last-used', t('pages.membersPage.goals_usage_last_used'), fmtDateTime(usage.last_used)] as const] : []),
+    ...(pausedAt ? [['paused-since', t('pages.membersPage.goals_usage_paused_since'), fmtDateTime(pausedAt)] as const] : []),
+  ] : []
   return (
     <Section title={t('pages.membersPage.goals_usage')} icon={Activity} tone="quiet" testId="crew-goals-usage">
       <div data-testid="crew-goals-usage-body" data-days={days} data-fetching={q.isFetching ? 'true' : 'false'}>
@@ -293,7 +297,13 @@ export function spendSummary(spend: MemberGoals['spend'] | undefined, t: (key: s
  *  (one query key, so a write there keeps the spend line here); a failed or
  *  pending goal read shows no Credits used card, a failed one says so in its
  *  place (never a figure kept from an earlier read), and Usage keeps its own rules. */
-export function CrewSpendSections({ slug, member, name }: { slug: string; member: string; name: string }) {
+export function CrewSpendSections({ slug, member, name, pausedAt = '' }: {
+  slug: string
+  member: string
+  name: string
+  /** When the Bot's own pause began, for its owner only; '' otherwise. */
+  pausedAt?: string
+}) {
   const { t } = useTranslation()
   const goals = useMemberGoals(slug, member)
   const spend = goals.isError ? undefined : goals.data?.spend
@@ -301,7 +311,7 @@ export function CrewSpendSections({ slug, member, name }: { slug: string; member
     <div className="flex flex-col gap-3 px-4 py-4" data-testid="crew-spend-sections">
       {goals.isError && <ErrorNotice message={t('pages.membersPage.goals_spend_load_failed')} askAgent testId="crew-spend-error" />}
       {spend && <SpendCard spend={spend} name={name} />}
-      <UsageSection slug={slug} member={member} name={name} />
+      <UsageSection slug={slug} member={member} name={name} pausedAt={pausedAt} />
     </div>
   )
 }

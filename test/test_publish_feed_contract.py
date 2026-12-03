@@ -71,8 +71,8 @@ _SUBS = {
     "INSTALLER_KEY": "desktop/nightly/1.2.3/KiroCrew-Setup.exe",
     "INSTALLER_SHA512": "INSTALLERSHA512BASE64==",
     "INSTALLER_SIZE": "444",
-    # What scripts/feed_release_notes.py prints: one JSON string.
-    "RELEASE_NOTES": '"### Fixed\\n- version: 9.9.9"',
+    # What scripts/feed_release_notes.py prints: one ASCII YAML quoted string.
+    "RELEASE_NOTES": '"### Fixed\\n- version: 9.9.9 \\U0001f9f5"',
 }
 _CDN_BASE = "https://download.crew.kiro.dev"
 
@@ -1047,7 +1047,7 @@ def test_every_channel_file_carries_the_version_release_notes(path: Path, job: s
     """
     run = _feed_step(path, job)["run"]
     feed = _rendered_feed(run)
-    assert feed.get("releaseNotes") == "### Fixed\n- version: 9.9.9"
+    assert feed.get("releaseNotes") == "### Fixed\n- version: 9.9.9 \U0001f9f5"
     derive = 'RELEASE_NOTES=$(python3 scripts/feed_release_notes.py "${VERSION}")'
     assert derive in run, f"{path.name}: the notes must come from feed_release_notes.py"
     assert run.index(derive) < run.index(

@@ -1,4 +1,4 @@
-"""``GET /api/members/{slug}/usage?member=<name>&days=<1|7|30>`` — the Goals tab's Usage section.
+"""``GET /api/members/{slug}/usage?member=<name>&days=<1|7|30>`` — the Bot's Usage card.
 
 What a Bot used over a period, summed from the per-turn usage rows
 (``<data home>/usage/tokens``) of three kinds of session: the Bot's own thread slot
@@ -21,7 +21,7 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from aiohttp import web
@@ -75,11 +75,16 @@ def _partial(state: dict[str, Any]) -> bool:
     )
 
 
-def _sum_rows(slots: set[str], jobs: set[str], since: float, days: int) -> dict[str, float]:
-    """The period sums of the token rows whose slot is in *slots* or that ran *jobs*. FILE I/O.
+def _sum_rows(
+    slots: set[str], jobs: set[str], since: float, days: int
+) -> tuple[dict[str, float], float | None]:
+    """The period sums of the token rows whose slot is in *slots* or that ran *jobs*,
+    and the epoch of the newest of those rows (``None`` with none). FILE I/O.
 
     A job's row is keyed ``cron:<id>`` or ``cron:<id>:<run or agent>``, or is a reply
-    whose ``transcript`` is such a key. A row matching several counts once.
+    whose ``transcript`` is such a key. A row matching several counts once. Newest
+    is by the parsed epoch: a ``ts`` string carries a local offset that changes at
+    a DST change, so comparing the strings can pick the older row.
     """
     exact = {f"cron:{job}" for job in jobs}
     prefixes = tuple(f"{key}:" for key in exact)
@@ -88,6 +93,7 @@ def _sum_rows(slots: set[str], jobs: set[str], since: float, days: int) -> dict[
         return key in exact or key.startswith(prefixes)
 
     sums = dict.fromkeys(_SUMMED, 0.0)
+    newest: float | None = None
     for path in _shards_in_window(days):
         try:
             with path.open("rb") as fh:
@@ -108,13 +114,14 @@ def _sum_rows(slots: set[str], jobs: set[str], since: float, days: int) -> dict[
                     ts = _parse_row_ts(str(row.get("ts") or ""))
                     if ts is None or ts < since:
                         continue
+                    newest = ts if newest is None else max(newest, ts)
                     for name, field in _SUMMED.items():
                         value = _usage_number(row.get(field))
                         if value is not None and value > 0:
                             sums[name] = _add(sums[name], value)
         except (OSError, UnicodeDecodeError):
             continue
-    return sums
+    return sums, newest
 
 
 def usage_figures(sums: dict[str, float]) -> dict[str, Any]:
@@ -131,6 +138,8 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
     ``_read_work_spend`` rule) or anything cannot be read. A fold with no warm
     cell reads ``pending`` and asks one background prime, as Credits used does.
     ``partial`` when the fold dropped rows or the job store is present but unusable.
+    ``last_used`` is the newest counted row's time as a UTC ISO string, ``None``
+    when the period counts no row.
     """
     from kiro_crew.crew_log import projection, slot_prime
     from kiro_crew.crew_log.projection_catalogue import WORKSTREAMS_FOLD_NAME
@@ -158,9 +167,15 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
         slots.update(members_mod._slot_part(key) for key in _workstreams_bound_tasks(state))
         jobs, jobs_read = member_job_ids_from_disk(cfg.agents[member].member_id)
         since = max(_period_start(days, time.time()), bound_at)
-        sums = _sum_rows(slots, jobs, since, days)
+        sums, newest = _sum_rows(slots, jobs, since, days)
         partial = _partial(state) or not jobs_read
-        return {"status": "reported", "partial": partial, **usage_figures(sums)}
+        last_used = None if newest is None else datetime.fromtimestamp(newest, timezone.utc)
+        return {
+            "status": "reported",
+            "partial": partial,
+            **usage_figures(sums),
+            "last_used": last_used and last_used.isoformat(),
+        }
     except Exception:
         logger.debug("no usage for %r", slug, exc_info=True)
         return None

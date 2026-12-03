@@ -1707,9 +1707,16 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     transport operands and the remote-host test, the `ext::` decoder, the config entries
     one invocation carries, the alias bodies git can run from them, and the transport-URL
     config keys.
+  - `argv_floor_git_tar_carried.py` — the git/tar floor's reads of a command git or tar
+    carries: the literal self-host read of a command value with no DNS, the re-entry of
+    the argv-floor dispatcher on the command with its chain and carried-character budget,
+    the config key and the environment variables that hand git a transport, editor or
+    pager command, the cut of the environment a re-entered command is given, and the
+    `GIT_CONFIG_PARAMETERS` entries git hands a child.
   - `argv_floor_git_tar.py` — the git/tar self-target floor (`_is_git_tar_to_self`),
-    which reads the tar and git grammars, the ssh floor's front end and the host verdicts
-    below it.
+    which reads the tar and git grammars, the carried-command reads, the ssh floor's
+    front end and the host verdicts below it, and imports back the carried-command
+    names it reads.
   - `argv_floor_git_tar_parallel.py` — GNU parallel replacement readings and their
     shared token unmasking and word cap, re-exported by `argv_floor_git_tar.py`; the git
     grammar reads the same unmasking. It loads before both readers in the argv-floor

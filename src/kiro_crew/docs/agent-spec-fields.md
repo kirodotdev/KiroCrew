@@ -733,8 +733,10 @@ template copy inherits the stub verbatim, and the fork heal in
 pointer, or a superseded stub spelling, to the current stub. A
 capability-materialized owned member is the exception to both:
 `agent_capabilities._maintain_owned` snapshots and restores its `prompt` around
-that heal, so one still carrying the `file://` pointer keeps delivering the
-persona natively — the same double delivery kiro-cli has — and one still
+that heal, so one still carrying the `file://` pointer keeps it on disk. KAS is
+sent the stub in that file's place (`acp/kas_prompt.py`), so the injection is the
+contract's one copy there, while kiro-cli still reads the file natively — the same
+double delivery kiro-cli has for any persona. One still
 carrying a superseded stub keeps that older, weaker system-role framing. The two readers
 that must not deliver the managed contract twice (member essentials and the
 session-start load in `context_assembly/agent_spec.py`) recognise the stub and managed file URIs
@@ -754,10 +756,12 @@ put on the wire definition (`template://<agent>#prompt`), and the session-start 
 is left out when it is that text word for word. A Bot's essentials then keep only the
 header of the `#prompt` document that would repeat it. Any other text keeps the
 block: a persona with Crew's placeholders, a remote-workspace session (whose wire
-prompt carries an added notice), and an older or unreadable kiro-cli or engine. The
-default agent's managed stub is the one prompt Crew replaces on the wire: through
-kiro-cli 2.33.1 or later (not on Crew's bundled engine) a dashboard chat
-sends its session head there instead (`[AGENT SYSTEM PROMPT]`, the dashboard
+prompt carries an added notice), and an older or unreadable kiro-cli or engine. Crew
+replaces a prompt on the wire in two cases: a session's own agent on a managed
+`file://` pointer is sent the stub (above; a sub-agent target or the engine's helper
+keeps the file's text), and through kiro-cli 2.33.1 or later (not on Crew's bundled engine) a
+dashboard chat on the default agent sends its session head in place of the stub
+(`[AGENT SYSTEM PROMPT]`, the dashboard
 `[CRITICAL RULES]` and `[TOOL NAMES]`), so the engine's prompt cache serves them on
 later chats (`session_head.py`); a remote-workspace notice after the head does not
 stop it being recognised. The turn after a compaction re-sends the block on every

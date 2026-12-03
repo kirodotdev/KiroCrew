@@ -294,6 +294,28 @@ class TestRecallLessonShare:
             assert len(lessons) <= cap // 3
 
 
+class TestRecallLessonTotal:
+    def test_lessons_count_is_the_total_the_counts_line_names(
+        self, store: VectorMemoryStore
+    ) -> None:
+        """One reply, one lesson total: a lesson withheld from this session is in neither."""
+        for rule in ALL_RULES:
+            store.write_lesson(rule)
+        # Scoped to a repository; a recall with no project withholds it.
+        assert store.write_lesson(
+            "Regenerate the protobuf bindings after a schema edit",
+            "knowledge",
+            repo_scope="src/pkg",
+        )
+
+        result = store.recall(CERTIFICATE, cap=900)
+
+        assert f"of {len(ALL_RULES)} lessons" in result["lessons_context"]
+        assert result["lessons_count"] == len(ALL_RULES)
+        # The stored total other readers use is unchanged.
+        assert store.count_lessons() == len(ALL_RULES) + 1
+
+
 class TestRuleBlockAuthority:
     """A retained rule reads the same whichever path delivers it.
 

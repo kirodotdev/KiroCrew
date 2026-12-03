@@ -72,6 +72,7 @@ import { useEmbedAttachments } from './useEmbedAttachments'
 import { ComposerAttach } from '../chat-core/composer/Attach'
 import { JumpToBottomButton } from './ChatScrollChrome'
 import FollowUpBar from '../components/FollowUpBar'
+import { useEmbedNoteChips } from './useEmbedNoteChips'
 import EmbedQuestionCard, { useEmbedPendingQuestion } from './EmbedQuestionCard'
 import ChatFooter from '../pages/chat/ChatFooter'
 import { deriveFollowUpOptions } from './protocol'
@@ -238,6 +239,9 @@ export interface ChatEmbedProps {
  *  render, so `deriveFollowUpOptions` below would re-run (and hand FollowUpBar a new
  *  options array) on every render of an embed whose poll has not answered yet. */
 const EMPTY_MESSAGES: ChatMessage[] = []
+
+/** Stable empty chip list for an offer a note pick spent. */
+const NO_FOLLOW_UPS: readonly string[] = []
 
 /** The embed's composer preset. Voice is off: its STT config read uses the
  *  dashboard api client, not this app's scoped api, so it would sidestep the
@@ -770,10 +774,14 @@ function ChatEmbed({
    *  route (see EmbedQuestionCard). While one is up the follow-up chips stand
    *  down, as on every other surface. */
   const { pending: pendingQuestion, loadFailed: questionLoadFailed } = useEmbedPendingQuestion(api, slotKey, running)
-  const { followUpOptions, followUpMulti, followUpSourceKey } = useMemo(
+  const { followUpOptions: offeredOptions, followUpMulti, followUpSourceKey, followUpNotes: offeredNotes } = useMemo(
     () => deriveFollowUpOptions(messages, running, !!pendingQuestion),
     [messages, running, pendingQuestion]
   )
+  // A note chip's pick spends the whole offer, as a sent reply does.
+  const noteChips = useEmbedNoteChips(api, slotKey, followUpSourceKey)
+  const followUpOptions = noteChips.spent ? NO_FOLLOW_UPS : offeredOptions
+  const followUpNotes = noteChips.spent ? NO_FOLLOW_UPS : offeredNotes
 
   /** The composer's draft behaviour, owned by the chat SDK rather than by this file —
    *  see useComposerDraft's own docs. Picking a follow-up option edits the draft
@@ -1570,13 +1578,17 @@ function ChatEmbed({
         </div>
       )}
 
-      {!hidden('followUps') && followUpOptions.length > 0 && (
+      {!hidden('followUps') && (followUpOptions.length > 0 || followUpNotes.length > 0) && (
         <div className={`shrink-0 px-3 ${frameless ? '' : 'bg-bg-accent'}`}>
           <FollowUpBar
             options={followUpOptions}
             picked={picked}
             onSelect={toggleOption}
             onSend={text => send(text)}
+            sourceKey={followUpSourceKey}
+            actionScope={slotKey}
+            notes={followUpNotes}
+            onNote={noteChips.postNote}
           />
         </div>
       )}

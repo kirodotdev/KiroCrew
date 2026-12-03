@@ -1269,7 +1269,7 @@ def _parse_older_than(spec: str) -> float:
     """``"3d"`` → seconds. Raises :class:`rt.PodError` for anything else, so the
     caller can audit the refusal and the dispatch layer still renders the
     documented one-line ``pod: …`` message."""
-    m = _OLDER_THAN_RE.match(spec.strip())
+    m = _OLDER_THAN_RE.fullmatch(spec.strip())
     if not m:
         raise rt.PodError(
             f"invalid --older-than {spec!r} "
