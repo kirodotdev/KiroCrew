@@ -8760,10 +8760,11 @@ level 43 adds the pool's tool allowlist, step and credit caps and the credits an
 `PooledTurn` (§32a);
 level 44 adds `permissions.unattended`, an app's own agents' pooled tasks approved without
 a prompt only inside their allowlist and work dir and never asked (§32a, §36);
-level 45 adds `ChatPanel`'s `onStatus` (Embedded chat `hide`, its `ChatPanel` status paragraph).
+level 45 adds `ChatPanel`'s `onStatus` (Embedded chat `hide`, its `ChatPanel` status paragraph);
+level 46 adds the backend SDK's `read_prefix_nofollow` and `vetted_executable` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -11713,6 +11714,7 @@ that wants one helper does not pay for the security stack.
 | Files (level 21) | `read_bytes_with_retry(path, *, max_bytes)`, `replace_with_retry(src, dst)`, `rename_with_retry(src, dst)`, `restrict_to_owner(path)` | `atomic_write.read_bytes_with_retry`, `atomic_write.replace_with_retry` (its count arm: no `budget_s`), `atomic_write.rename_with_retry`; `platform_compat.restrict_to_owner` (owner `platform_owner_compat`) |
 | Files (level 22) | `mkdirs_owner_only(path)`, `owner_only_opener_for(path)`, `prepare_owner_only_sqlite(db_path)`, `read_json_or(path, default, *, logger, what)` | the `owner_only_files` names of the same spelling; `atomic_write.read_json_or` |
 | Files (level 27) | `atomic_write(..., parent_dir_fd)`, `pinned_parent_replace_supported()` | `atomic_write.atomic_write`'s `parent_dir_fd`, forwarded as given; `atomic_write.pinned_parent_replace_supported` |
+| Files (level 46) | `read_prefix_nofollow(path, n, *, within_root, within_root_is_canonical)` | `hooks.safe_read_file_bytes_nolink` with `max_bytes=n` and `allow_truncate=True`, after a type check of `n` |
 | Pinned paths (level 14) | `supports_pinned_walk()`, `is_reparse_point(path)`, `pin_parent(resolved_parent, *, what)`, `copy_file_pinned(src, dst, *, dir_fd, name, force_mode, max_bytes, expected_src_ident, on_skip, on_created)`, `fd_real_path(fd)`, `PinnedPathRefusal` | the `pinned_fs` names of the same spelling |
 | Pinned paths (level 21) | `open_file_no_reparse(path, *, nonblocking)`, `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | the `platform_compat` names of the same spelling (owners `platform_compat_links` and `platform_compat_files`), bound in `backend_sdk.pinned_leaf`; the flag is bound when that submodule is imported |
 | Redaction | `scrub_outbound(text)`, `ScrubResult` | `apps.scrub_sdk.ScrubSDK.outbound` (the `ctx.scrub` pass) |
@@ -11734,6 +11736,7 @@ that wants one helper does not pay for the security stack.
 | Process liveness (level 27) | `current_process_identity()`, `pid_identity_alive(pid, pid_domain, start_id)` | the `dashboard.crash_dump_store` names of the same spelling, after a type check of the key |
 | Host tools (level 18) | `trusted_git_bin()`, `trusted_system_bin(name)`, `uv_executable()`, `nvm_version_bin_dirs()`, `agent_template_host_values()` | `platform_compat.trusted_git_bin` and `trusted_system_bin`; `env.resolve_uv`; `env.nvm_version_bin_dirs`; `apps.agent_template_values.host_values` |
 | Host tools (level 22) | `node_bin_dirs()`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, `env.find_node_tool`, `platform_compat.isolated_python_argv` |
+| Host tools (level 46) | `vetted_executable(path)` | `github_runner.validate_provider_executable`, called with the path, plus `require_protected=True` in a process Kiro Crew started that was not told the strict mode; a refusal (`ValueError`, `OSError`, `RuntimeError`) answered as `None` |
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
@@ -11871,6 +11874,58 @@ below, they list nothing and signal nothing: the answer is about one PID the cal
 already holds, the probe any process of the same user can make, and a key whose PID is
 not a positive `int` or whose parts are not a `str` or `None` is refused before anything
 is probed.
+The prefix read (level 46) is the whole-file read cut at `n`: the same private read
+with `allow_truncate`, so every refusal of `read_bytes_nofollow` holds and a longer file
+is cut instead of raising `FileTooLargeError`. The path gate resolves the path once, every
+link followed, and the real target is what is judged and opened: a sensitive target, a
+link swapped in at the final name after that check, a hardlinked or non-regular file, a
+descriptor whose real path escapes `within_root` or cannot be read, and an unreadable
+file are refused, and a link to an allowed file reads that file, as the whole-file read
+does. At most `n + 1` bytes are read, and `n` is
+the caller's bound as `max_bytes` is on the whole-file read. A hardlinked file is refused
+before anything is read, whatever its length, since `admit_hardlinked` is not offered; the
+private `safe_read_prefix`, which has no link-count check, stays unoffered. An app that
+previews a person's files through it shows a hardlinked one as refused, the tightening
+ruling M1 on #26967 accepted. `n` that is not an `int` (a `bool` included) or is negative
+raises before anything is opened. The executable check (level 46) is the provenance check
+the gateway's own file search runs on the `rg` it found (`dashboard/file_api/grep.py`),
+called with the path, so `require_protected` is not offered and the operator's
+`KIROCREW_PROVIDER_BIN_STRICT` mode is read inside it as for the gateway's own providers.
+A spawned backend starts with `minimal_env`, which strips every setting the SDK's controls
+read from the environment, so `apps/backend.py` adds `apps/backend_settings_env.py`'s
+`backend_settings_env()` to it: the strict mode as the gateway resolved it, always `"1"`
+or `"0"` (`provider_check_settings.provider_check_env`), the `KIROCREW_PROJECT_DIR` and
+`KIROCREW_WORKSPACE` roots the check refuses, and every home override the sensitive-path
+list anchors on (`KIRO_HOME`, `KIROCREW_OS_HOME` and each harness credential home such as
+`CLAUDE_CONFIG_DIR`, `security.paths_targets._OVERRIDE_ROOT_ENVS` and
+`_ADAPTER_ROOT_ENVS`, those `minimal_env` already passes included). Each path is resolved
+once, in the gateway, and sent fully qualified, because the backend starts in another
+working directory and maybe on another drive: the checkout and each home through
+`provider_check_settings.qualify_path` (joined to the gateway's working directory, so a relative
+path keeps that directory and a Windows drive-less `\x` that drive, an absolute or UNC
+path kept, nothing normalized; a drive-relative `D:x` through `abspath`), and the workspace
+root the gateway checks against, `workspace_root()` exactly as `agent_writable_roots` calls
+it (so a saved root that cannot be created is replaced by the default there as here), sent
+even when no variable names it, since that reader takes a relative or drive-less value as
+its default, and left out when it cannot be resolved at all. So the
+check and every SDK path check and read (the prefix read included) refuse in a spawned
+backend what they refuse in the gateway. The executable check refuses more than that on
+Linux: the sandbox maps only the gateway's uid into the backend's user namespace, so a
+root-owned file or folder stats as the overflow uid and the ownership walk refuses every
+path, as `github_runner`'s `GH_PREVALIDATED_ENV` note records for script cron. This level
+answers `None` there rather than run the walk in the gateway. A process Kiro Crew started (`KIROCREW_SPAWNED`)
+that carries no strict-mode value, no workspace root that `provider_check_settings.is_fully_qualified`
+accepts and that is an existing folder (the check drops a root it cannot use without a
+word), or a project checkout `is_fully_qualified` does not accept was not told what the gateway checks
+against, and the check applies the strict rule there (`require_protected=True`): an
+unknown setting never reads as relaxed. The gateway's own process, where in-process apps
+run, reads the operator's settings directly.
+It only refuses: every refusal is `None`, a non-`str` too, and what it accepts is answered
+with the spelling the gateway would launch the same file by. It searches no `PATH`, starts
+nothing and lifts no fence: a file it accepts runs only through a spawn the caller makes,
+under that spawn's own sandbox (`run_sandboxed` for a backend that uses the SDK). Neither name writes a Security Event Log row, as
+neither private owner does for these answers: each is a check the app's own process could
+make, and its refusal is the app's to report.
 `checkout_filter_reason` (level 22) is the worktree route's own refusal of a repository
 that declares a checkout filter driver (`filter.<name>.process`, `.smudge` or `.clean`) in
 its `--local` scope or, with `extensions.worktreeConfig` on, its `--worktree` scope, includes
@@ -12163,8 +12218,9 @@ alone, so neither `canonical_gate` nor `classify_sensitive` is offered: how the 
 bounded is the gateway's choice. Its answer judges a NAME, so the bytes come from
 `read_bytes_nofollow` or a descriptor-pinned open, never a plain `open` of the result,
 and its docstring and the api-reference row say so. The hardlink-admitting
-`hooks.safe_read_file_bytes` is not offered under any name: `read_bytes_nofollow` is the
-one public read. The URL check has no
+`hooks.safe_read_file_bytes` and `hooks.safe_read_prefix` are not offered under any name:
+`read_bytes_nofollow` is the one public read of a whole file and `read_prefix_nofollow`
+(level 46) of its first bytes. The URL check has no
 `resolve`, `allow_any_port` or `allow_private`: the first lets the caller choose the
 answers that are checked, the second lifts the 80/443 port rule and the third narrows
 the address rule to link-local and metadata addresses, each the gateway's choice for
@@ -12434,7 +12490,8 @@ the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
 `serve_mcp_tools`. Level 29 is the sandboxed child: `start_sandboxed_child`,
 `SandboxedChild` and `SandboxedChildRefused`, plus the context method
 `ctx.start_sandboxed_child` (`_CONTEXT_SEAMS`). Level 31 adds the context method
-`ctx.is_local_internal_caller` (`_CONTEXT_SEAMS`) and no backend SDK name. A host from level 7
+`ctx.is_local_internal_caller` (`_CONTEXT_SEAMS`) and no backend SDK name. Level 46 adds `read_prefix_nofollow` and
+`vetted_executable`. A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -12592,6 +12649,9 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/host_lists_sdk.py`, `apps/entry_point_admission_sdk.py`, `apps/lifecycle_sdk.py`
 (`host_exec_granted`),
 `apps/agent_template_values.py` (`host_values`), `apps/backend_sdk/errors.py`,
+`apps/backend_settings_env.py` and `apps/backend.py` (the settings forwarded to a spawned
+backend), `provider_check_settings.py` (`provider_check_env`, `qualify_path`,
+`is_fully_qualified`),
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
 `scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`,
 `_BACKEND_SDK_LATER_NAMES`, `_AUDIT_METHOD_LEVELS`).
@@ -12607,7 +12667,8 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_context_refresh_agents.py`, `test/test_app_context_host_reads.py`,
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
-`test/test_app_backend_sdk_mcp_server.py`,
+`test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_prefix_and_executable.py`,
+`test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
 `test/test_app_sandboxed_child_handle.py`, `test/test_app_sandboxed_child_windows.py`,
 `test/test_process_group_supervisor_control.py`, `test/test_audit_sdk.py` and `test/test_builtin_adoption_pins.py`.

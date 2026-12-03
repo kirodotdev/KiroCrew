@@ -163,5 +163,9 @@
  *
  * Level 45 adds `ChatPanel`'s `onStatus` prop, which tells the app whether the panel's
  * chat is opening, shown (with the `meta.mid` of each row it drew), failed or gone.
+ *
+ * Level 46 adds two backend SDK reads (a no-follow read of a file's first bytes that
+ * refuses a hardlinked file, and the host's refuse-only provenance check of an
+ * executable); the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 45
+export const APP_SDK_LEVEL = 46
