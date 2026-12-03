@@ -25,6 +25,7 @@ from test_snapshot import _make_snapshot, _setup_fake_kirocrew, unpinnable_argv
 from kiro_crew import pinned_fs, sandbox_launch_mark
 from kiro_crew import snapshot as snap
 from kiro_crew import snapshot_build
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF, pinned_staging
 from kiro_crew.snapshot_components import UnsafeComponentRoot
 from kiro_crew.staging import STAGING_DIRNAME
@@ -64,9 +65,9 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("KIROCREW_HOME", str(d))
     monkeypatch.delenv(sandbox_launch_mark.SANDBOX_MARKER, raising=False)
     _setup_fake_kirocrew(d)
-    store = json.loads((d / "crons.json").read_text(encoding="utf-8"))
+    store = json.loads((d / _CRONS_FILE).read_text(encoding="utf-8"))
     store["jobs"][0]["session_key"] = MARKER
-    (d / "crons.json").write_text(json.dumps(store), encoding="utf-8")
+    (d / _CRONS_FILE).write_text(json.dumps(store), encoding="utf-8")
     return d
 
 
@@ -77,7 +78,7 @@ def _probe_the_build(
     real = snapshot_build._refuse_oversized_tree
 
     def probe(stage: Path, *, max_bytes: int | None = None) -> None:
-        seen.extend(_copies(home, live=home / "crons.json"))
+        seen.extend(_copies(home, live=home / _CRONS_FILE))
         if raises is not None:
             raise raises
         real(stage, max_bytes=max_bytes)
@@ -101,7 +102,7 @@ class TestTheBuild:
             # A directory cut for this run alone, not the root itself.
             assert copy.relative_to(masked).parts[0].startswith("snapshot-"), copy
         assert not (home / STAGING_DIRNAME).exists()
-        assert _copies(home, live=home / "crons.json") == []
+        assert _copies(home, live=home / _CRONS_FILE) == []
         assert _entries(home, STAGING_DIR_LEAF) == []
 
     @pytest.mark.parametrize(
@@ -122,7 +123,7 @@ class TestTheBuild:
                 snap.snapshot_main([str(tmp_path / "out"), *unpinnable_argv()])
 
         assert seen and all(c.is_relative_to(home / STAGING_DIR_LEAF) for c in seen), seen
-        assert _copies(home, live=home / "crons.json") == []
+        assert _copies(home, live=home / _CRONS_FILE) == []
         assert _entries(home, STAGING_DIR_LEAF) == []
         assert not list((tmp_path / "out").glob("*.tar.gz*"))
 
