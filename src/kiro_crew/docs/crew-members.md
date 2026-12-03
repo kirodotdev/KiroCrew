@@ -111,6 +111,30 @@ with four tabs: **Profile**, **Schedules**, **Sessions** (the ones it is driving
 and **Goals**. **Notes** — what it learned, its own standing notes — opens from
 the Profile tab as a read-only page pushed over the card.
 
+What a Bot spends is one **Credits used** row on the Profile tab, in its own
+box under the Memory and Workspace tiles, with the figure before its arrow.
+Tapping it opens a page with two cards:
+
+- **Credits used.** The credits reported by the sessions doing the Bot's
+  tasks, each session counted once. The Bot's own chat turns are not in the
+  number. It reads **Not reported** when no session reported a charge,
+  **At least** when part of the count was dropped, and **Still counting**
+  while the count is being read. Saving on the Goals tab or the Heartbeat row
+  keeps the figure shown.
+- **Usage.** What the Bot used over **Today**, **7 days** (the default) or
+  **30 days**: its own chat, with its heartbeat and check-ins, the sessions
+  doing its tasks, and its scheduled jobs' runs and the replies typed in their
+  chats. A schedule counts under the Bot it runs as, which is fixed when the
+  schedule is made. It shows credits (or the dollar cost, on an agent
+  that bills in dollars), model calls and input and output tokens. Credits
+  read 0.00 for a period with no charge, as on the Daily History; any other
+  figure no agent reported reads **Not reported**, never 0. **At least** means
+  some task sessions may be missing or the schedules could not be read, and
+  **Still counting** shows while the count is read the first time or another
+  period is being read. Not counted: a removed job's runs, workers its
+  scheduled runs start, channel threads and sub-agent turns. The count starts
+  again when the Bot's chat moves to a new memory store.
+
 The sessions a Bot opens are listed in its **Sessions** tab and, by default,
 in your own Sessions list too. Two switches at the top of that tab decide:
 **Show {name} in my Sessions** (the Bot's `show_sessions_in_list`, on by
@@ -314,24 +338,6 @@ A Bot's **Goals** tab (Profile card) holds what it works toward:
   remove its text. The Bot is
   encouraged to keep the list short and to suggest merging goals that overlap;
   you decide.
-- **Credits used.** The credits reported by the sessions doing the Bot's
-  tasks, each session counted once. The Bot's own chat turns are not in the
-  number. It reads **Not reported** when no session reported a charge,
-  **At least** when part of the count was dropped, and **Still counting**
-  while the count is being read.
-- **Usage.** What the Bot used over **Today**, **7 days** (the default) or
-  **30 days**: its own chat, with its heartbeat and check-ins, the sessions
-  doing its tasks, and its scheduled jobs' runs and the replies typed in their
-  chats. A schedule counts under the Bot it runs as, which is fixed when the
-  schedule is made. It shows credits (or the dollar cost, on an agent
-  that bills in dollars), model calls and input and output tokens. Credits
-  read 0.00 for a period with no charge, as on the Daily History; any other
-  figure no agent reported reads **Not reported**, never 0. **At least** means
-  some task sessions may be missing or the schedules could not be read, and
-  **Still counting** shows while the count is read the first time or another
-  period is being read. Not counted: a removed job's runs, workers its
-  scheduled runs start, channel threads and sub-agent turns. The count starts
-  again when the Bot's chat moves to a new memory store.
 - **Milestones.** Key results that show how far it is from its goals, one
   shared set, each showing the numbers of the goals it serves. The Bot
   works them out, links each to its goals, and proposes them on one card

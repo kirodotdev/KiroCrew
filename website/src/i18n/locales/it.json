@@ -22882,6 +22882,7 @@
       "goals_usage_at_least": "Almeno {{value}}",
       "goals_usage_hint": "In questo periodo: la chat di {{name}}, con il suo battito e le verifiche periodiche, le sessioni che svolgono le sue attività, e le esecuzioni e le chat dei suoi job pianificati. Token e chiamate al modello contano solo i turni il cui agente li segnala. Non contati: le esecuzioni di un job rimosso (un job una tantum si rimuove dopo un’esecuzione riuscita), gli aiutanti avviati dalle sue esecuzioni pianificate, i thread dei canali e i turni dei sotto-agenti.",
       "goals_usage_load_failed": "Impossibile caricare l’utilizzo.",
+      "goals_spend_load_failed": "Impossibile caricare i crediti usati.",
       "goals_add": "Crea un obiettivo",
       "goals_new_goal": "Nuovo obiettivo",
       "goals_new_goal_lead": "Un obiettivo è la cosa grande che vuoi che {{name}} realizzi.",

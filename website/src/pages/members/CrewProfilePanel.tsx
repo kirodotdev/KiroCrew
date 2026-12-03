@@ -1,6 +1,6 @@
 import { createContext, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type Ref } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { AlarmClock, Brain, ChevronLeft, ChevronRight, Copy, Download, FolderOpen, Goal, IdCard, NotebookPen, Pencil, RotateCcw, Route, X } from 'lucide-react'
+import { AlarmClock, Brain, ChevronLeft, ChevronRight, Coins, Copy, Download, FolderOpen, Goal, IdCard, NotebookPen, Pencil, RotateCcw, Route, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { MemberRosterRow } from '../../api/client'
 import { crewDisplayName } from '../../components/AgentSelector'
@@ -31,7 +31,7 @@ export const PROFILE_FACE_PX = 84
  *  the card), for the things a tab opens in place: the full description, the
  *  crewmate's notes, the Export confirm view (in its export or copy mode), and
  *  the schedule create form. */
-type Pushed = 'about' | 'notes' | 'export' | 'copy' | 'new-schedule' | 'tab-page'
+type Pushed = 'about' | 'notes' | 'export' | 'copy' | 'spend' | 'new-schedule' | 'tab-page'
 
 /** A tab's own pages pushed over the card (the Goals tab's milestone, goal and
  *  check-in pages; the Profile tab's Settings page and the picker pages over
@@ -80,6 +80,11 @@ export interface CrewProfilePanelProps {
   /** Opens the management page of THIS crewmate's private memory store.
    *  Absent when the binding is not its own store: the tile stays a readout. */
   onOpenMemory?: () => void
+  /** What the crewmate spends (CrewSpendSections: Credits used, then Usage),
+   *  the page the Profile tab's Credits used row pushes. Absent: no row. */
+  spendBody?: ReactNode
+  /** The Credits used figure the row reads before its chevron. */
+  spendValue?: string
   /** Which tab opens first. */
   initialTab?: ProfileTab
   /** The head face's element, for the page's face flight (#18236): the page
@@ -284,7 +289,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
   useEffect(() => {
     const deeper = depth > prevDepth.current
     prevDepth.current = depth
-    if (pushed === 'about' || pushed === 'notes' || pushed === 'export' || pushed === 'copy' || (pushed === 'tab-page' && deeper)) {
+    if (pushed === 'about' || pushed === 'notes' || pushed === 'export' || pushed === 'copy' || pushed === 'spend' || (pushed === 'tab-page' && deeper)) {
       backRef.current?.focus({ preventScroll: true })
     } else if (!pushed || pushed === 'tab-page') {
       const opener = openerRef.current
@@ -361,7 +366,9 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
         ? t('pages.membersPage.export_title')
         : pushed === 'copy'
           ? t('pages.membersPage.copy_title')
-          : t('pages.membersPage.schedule_new')
+          : pushed === 'spend'
+            ? t('pages.membersPage.goals_spend')
+            : t('pages.membersPage.schedule_new')
 
   const slide = reduce
     ? { initial: { opacity: 1 }, animate: { opacity: 1 }, exit: { opacity: 1 } }
@@ -566,6 +573,14 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                   <Tile icon={<FolderOpen size={18} />} tone="info" label={t('pages.membersPage.profile_workspace')} value={wsLabel || t('pages.membersPage.profile_workspace_none')} title={p.member.workspace} onClick={p.onOpenFiles} testId="crew-profile-workspace" />
                 </div>
 
+                {/* One door for what the crewmate spends: Credits used and
+                    Usage live on the page it pushes. */}
+                {p.spendBody && (
+                  <div className="rounded-2xl border border-border bg-bg overflow-hidden">
+                    <Row icon={<Coins size={16} />} tone="ok" label={t('pages.membersPage.goals_spend')} value={p.spendValue} onClick={() => push('spend')} testId="crew-profile-spend" />
+                  </div>
+                )}
+
                 {/* The doors: Notes, and the Settings row the settings body
                     contributes (its pages push over the card through the context). */}
                 <div className="rounded-2xl border border-border bg-bg overflow-hidden">
@@ -627,6 +642,8 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                 <Suspense fallback={<div className="px-4 py-4 text-[13px] text-muted" data-testid="crew-export-loading">{t('pages.membersPage.export_loading')}</div>}>
                   <CrewExportView slug={p.member.slug} member={p.member.name} onDirtyChange={p.onExportDraftChange} />
                 </Suspense>
+              ) : pushed === 'spend' ? (
+                p.spendBody
               ) : pushed === 'copy' ? (
                 <Suspense fallback={<div className="px-4 py-4 text-[13px] text-muted" data-testid="crew-export-loading">{t('pages.membersPage.copy_loading')}</div>}>
                   <CrewExportView mode="copy" slug={p.member.slug} member={p.member.name} name={name} />
