@@ -632,8 +632,12 @@ jobs:
           PATCH: ${{ runner.temp }}/authentic.patch
         run: |
           set -uo pipefail
-          changed="$( { grep -E '^\+\+\+ b/' "$PATCH" | sed 's#^+++ b/##'; \
-                        grep -E '^--- a/' "$PATCH" | sed 's#^--- a/##'; } \
+          # git puts a name in quotes on these header lines when it holds a quote,
+          # a backslash, a control character or a non-ASCII byte
+          # ("b/website/caf\303\251.tsx"); the quote is dropped with the prefix,
+          # and the gate below matches only the name's leading folder.
+          changed="$( { grep -E '^\+\+\+ "?b/' "$PATCH" | sed -E 's#^\+\+\+ "?b/##'; \
+                        grep -E '^--- "?a/' "$PATCH" | sed -E 's#^--- "?a/##'; } \
                       2>/dev/null | grep -v '^/dev/null$' | sort -u || true )"
           # Here-string, NOT `printf … | grep -q`: under `pipefail` a matching
           # `grep -q` exits as soon as it has its answer, closing the pipe while
