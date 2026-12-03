@@ -80,6 +80,15 @@ describe('UpdateModal', () => {
     expect(dialog()?.textContent).not.toMatch(/installation progress/i)
   })
 
+  it('renders the release notes as markdown, not raw syntax', async () => {
+    await mount({ ...downloaded, notes: '### Canvas and sign-ins\n\n- **Canvas styles**: new text styles' })
+    const notes = screen.getByTestId('update-ready-notes')
+    expect(notes.querySelector('h3')).toHaveTextContent('Canvas and sign-ins')
+    expect(notes.querySelector('strong')).toHaveTextContent('Canvas styles')
+    expect(notes.querySelector('li')).not.toBeNull()
+    expect(notes.textContent).not.toMatch(/###|\*\*/)
+  })
+
   it('omits the notes paragraph when the notes are blank', async () => {
     await mount({ ...downloaded, notes: '   ' })
     expect(dialog()).toBeInTheDocument()
