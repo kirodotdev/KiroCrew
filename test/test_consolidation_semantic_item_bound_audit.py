@@ -18,6 +18,7 @@ import logging
 from unittest.mock import patch
 
 import pytest
+from kind_label_helpers import label_answer
 from test_consolidation_semantic_item_bound import (
     _BOUND,
     _CODE,
@@ -277,6 +278,8 @@ async def test_a_v1_pass_audits_after_its_history_entry_under_the_commit_it_made
     monkeypatch.setattr(store, "log_reject_event", audit)
 
     async def fake_llm(prompt: str, *, memory_store: str = "", session_key: str = "") -> dict:
+        if (labels := label_answer(prompt)) is not None:
+            return labels
         return {
             "history_entry": "Talked about two project facts.",
             "semantic": [_item(_SMALL_KEY, _SMALL), _item(_LARGE_KEY, _LARGE)],
