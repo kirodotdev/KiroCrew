@@ -27,7 +27,8 @@ Gateway session auth (token/cookie) gates the proxy entrance as with all builtin
    scratch path and the commands that recreate it under `<repo>/.worktrees/`, instead of
    `worktree not found`: `test -d <path>` first, since the name match spans every session's
    scratch and only the owning session can see the tree (on a missing path `git worktree
-   remove` exits 0 and drops the owner's record, dirty or not), then
+   remove` exits 0 and drops the owner's record, dirty or not), then, for a locked
+   record, `git worktree unlock` (`worktree remove` refuses a locked tree), then
    `git worktree remove` (which refuses uncommitted work), then
    `git worktree add` on the same branch; a detached tree first gets a branch named after
    it (`git switch -c`), so a commit made after the refusal is not orphaned by the remove. Not

@@ -99,6 +99,7 @@ async def test_a_scratch_worktree_on_a_branch_is_recreated_on_that_branch(tmp_pa
     )
     assert "Only the session that owns that scratch directory can run this" in err
     assert "switch -c" not in err
+    assert "worktree unlock" not in err
     # Never `worktree move`: it fails across the sandbox's scratch mount.
     assert "worktree move" not in err
 
@@ -112,6 +113,27 @@ async def test_a_locked_scratch_worktree_names_its_cause(tmp_path):
 
     assert target is None
     assert err is not None and "scratch" in err and str(hidden) in err
+
+
+@pytest.mark.asyncio
+async def test_a_locked_scratch_worktree_is_unlocked_before_its_remove(tmp_path):
+    # `worktree remove` refuses a locked tree, so the recovery unlocks it first, and
+    # only once `test -d` has shown this shell can see it.
+    hidden = tmp_path / "scratch" / "runtime-abc" / NAME
+
+    _, err = await _find(tmp_path, hidden, prunable=False, branch="crew/me/fix", missing=True)
+
+    repo = shlex.quote(str(tmp_path / "repo"))
+    dest = shlex.quote(f"{tmp_path / 'repo'}/.worktrees/{NAME}")
+    q_hidden = shlex.quote(str(hidden))
+    assert err is not None
+    assert err.endswith(
+        f"run test -d {q_hidden} && "
+        f"git -C {repo} worktree unlock {q_hidden} && "
+        f"git -C {repo} worktree remove {q_hidden} && "
+        f"git -C {repo} worktree add {dest} crew/me/fix"
+    )
+    assert "--force" not in err
 
 
 @pytest.mark.asyncio
