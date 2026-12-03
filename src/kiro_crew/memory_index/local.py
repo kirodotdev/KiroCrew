@@ -197,9 +197,10 @@ def _build_generation(
     root: Path | None, space: EmbeddingSpace, source: Iterable[IndexDoc], build_seq: int
 ) -> tuple[_Generation, str | None]:
     """Write a complete generation (under *root*, or in memory) and return it open."""
-    name = f"gen-{uuid.uuid4().hex}" if root is not None else None
+    name = None
     path = None
-    if root is not None and name is not None:
+    if root is not None:
+        name = f"gen-{uuid.uuid4().hex}"
         path = root / name
         path.mkdir(mode=0o700)
     gen = _Generation(path, space)
