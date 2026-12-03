@@ -535,6 +535,14 @@ def _read_trigger_skills(r: _Read) -> None:
     r.slot.trigger_skills = restored_trigger_skills(r.meta.get(META_KEY))
 
 
+def _read_context_withheld(r: _Read) -> None:
+    # The context groups the session's creator left out. A malformed value reads
+    # as none withheld. Lazy, as `_read_backend`'s import is.
+    from kiro_crew.session_context_scope import META_KEY, restored
+
+    r.slot.context_withheld = restored(r.meta.get(META_KEY))
+
+
 def _read_crew_mode_agent(r: _Read) -> None:
     # The conductor the chat runs in Crew Mode: it marks the chat as Crew Mode until
     # the migration moves it onto ``agent.crew_mode_agent`` (``crew_mode.runs_crew_mode``).
@@ -1143,6 +1151,15 @@ FIELDS: tuple[Field, ...] = (
         read=_read_trigger_skills,
     ),
     Field(
+        "context_withheld",
+        _ALL,
+        attr="context_withheld",
+        # Set once at creation and never cleared, as ``backend`` is: not slot-owned.
+        line=_truthy(lambda s: sorted(s.context_withheld)),
+        merge=_truthy(lambda s: sorted(s.context_withheld)),
+        read=_read_context_withheld,
+    ),
+    Field(
         "crew_mode_agent",
         _ALL,
         attr="crew_mode_agent",
@@ -1639,6 +1656,7 @@ LINE_ORDER: tuple[str, ...] = (
     "agent_kind",
     "backend",
     "trigger_skills",
+    "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
     "project",
@@ -1711,6 +1729,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "agent_kind",
     "backend",
     "trigger_skills",
+    "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
     "project",

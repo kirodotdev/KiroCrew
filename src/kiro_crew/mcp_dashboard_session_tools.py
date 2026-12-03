@@ -203,6 +203,21 @@ def _session_tools() -> tuple[Tool, ...]:
                         ),
                     },
                     "skills": _TRIGGER_SKILLS_PROPERTY,
+                    "include_lessons": {
+                        "type": "boolean",
+                        "description": (
+                            "false keeps lessons out of the new session for its whole "
+                            "life. Only for one that just reads and reports."
+                        ),
+                    },
+                    "include_memory": {
+                        "type": "boolean",
+                        "description": (
+                            "false keeps stored memory out of the new session for its "
+                            "whole life. Put any fact it needs in `message`. Unset keeps "
+                            "memory; agent.subagent_memory does not apply here."
+                        ),
+                    },
                     "message": {
                         "type": "string",
                         "description": (

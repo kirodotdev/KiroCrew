@@ -1023,6 +1023,21 @@ so restore brings it back. With `crew` the remote create refuses it as a
 local-only field. What the list does at each turn is in
 [context-management](../../architecture/context-management.md).
 
+`session_create` also takes `include_memory` and `include_lessons`, the two
+switches `spawn_run` has under the same names (`kiro_crew.session_context_scope`).
+Only a literal `false` leaves a group out; an absent switch, `true` and `null` keep
+it, and any other value is refused `invalid_field_type` with nothing created. The
+MCP tool sends only a `false`, so a call that names neither switch posts the body
+it always posted. The groups left out are set on the slot (`slot.context_withheld`)
+and ride the birth metadata line as `context_withheld`, a codec row that is set
+once and never cleared, like `backend`, so restore brings them back. The reply
+names them (`context_withheld`). With `crew` the remote create refuses either
+switch as a local-only field, and `work_dispatch` does not take them. One
+difference from `spawn_run`: an unset `include_memory` keeps memory here, where
+`spawn_run` hands it to `agent.subagent_memory`, a setting about sub-agent runs.
+What the switches do at each turn is in
+[context-management](../../architecture/context-management.md).
+
 ### `session_fork`: a created child that carries a transcript
 
 `session_create` opens an empty session, and the case it cannot serve is the

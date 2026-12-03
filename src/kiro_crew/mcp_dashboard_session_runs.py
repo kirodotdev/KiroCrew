@@ -308,6 +308,11 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         payload["message"] = args["message"]
     if args.get("skills") is not None:
         payload["skills"] = args["skills"]
+    for switch in ("include_memory", "include_lessons"):
+        # Only a False is sent: an absent or true switch keeps its group, and a
+        # body without the key is the one this call always sent.
+        if args.get(switch) is False:
+            payload[switch] = False
 
     def _refused(refused: DashboardError, suffix: str) -> str:
         return redact(
@@ -415,6 +420,8 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
         on_model += f", auto-compacting at {resp['autocompact_pct']:g}%"
     if resp.get("skills"):
         on_model += f", triggering only {', '.join(f'`{k}`' for k in resp['skills'])}"
+    if resp.get("context_withheld"):
+        on_model += f", without {' and '.join(resp['context_withheld'])}"
     opened = f"\U0001f195 Opened `{resp.get('target')}` ({resp.get('title')}){filed}{on_model}.{made_note} "
     guidance = str(resp.get("guidance") or "")
     if guidance:

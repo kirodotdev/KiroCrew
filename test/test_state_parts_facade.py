@@ -767,6 +767,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_window_swap_epoch": ("value", "0"),
     "backend": ("value", "''"),
     "trigger_skills": ("value", "None"),
+    "context_withheld": ("value", "frozenset()"),
     "app_agent_owner": ("value", "''"),
     "channel_origin": ("value", "False"),
     "color_hex": ("value", "None"),
