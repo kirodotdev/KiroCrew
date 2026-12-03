@@ -23839,8 +23839,6 @@
     "replaced_on": "Reemplazada el {{date}}",
     "field_value": "{{label}}: {{value}}",
     "global_memory": "Memoria global",
-    "global_users": "Se usa en tus chats normales",
-    "global_name_with_users": "<name>Memoria global</name> <users>Se usa en tus chats normales</users>",
     "bot_users": "Solo la usa {{name}}",
     "this_bot_users": "Solo la usa este Bot",
     "embedded_count": "{{embedded}} de {{total}} con embedding",

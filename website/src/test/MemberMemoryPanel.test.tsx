@@ -357,7 +357,8 @@ describe('private member memory lifecycle', () => {
     expect(trigger).toContainElement(switcher.querySelector('img'))
     expect(trigger).toContainElement(within(switcher).getByText('reviewer'))
     expect(within(switcher).queryByText('Bot memory')).toBeNull()
-    expect(within(switcher).getByTestId('memory-store-users')).toHaveTextContent(i18nT('memoryPage.bot_users', { name: 'reviewer' }))
+    // The pill names the store only: no other row reads "reviewer".
+    expect(within(switcher).queryByTestId('memory-store-users')).toBeNull()
     expect(switcher).toHaveClass('cursor-pointer', 'hover:bg-bg-hover')
     for (const part of [switcher.querySelector('img')!, within(switcher).getByText('reviewer')]) {
       fireEvent.pointerDown(part, { button: 0, ctrlKey: false, pointerType: 'mouse' })

@@ -178,12 +178,15 @@ export function useStoreNameKey(): (summary: MemoryStoreSummary) => string | und
   }
 }
 
-/** Who uses a store, for the switcher's second line: the
- *  shared store's sessions, or the one bot that owns the store (its own chats,
- *  workers and schedules all run on it). A store with no owner gets no line,
- *  because the listing cannot tell how many bots use it. */
+/** Who uses a store, for the one row that reads like another: the one bot
+ *  that owns the store (its own chats, workers and schedules all run on it).
+ *  Global memory gets no line: a bot of that name gets its key, and a bot
+ *  named like it but for spacing keeps its own line, so the two rows differ
+ *  without Global's.
+ *  A store with no owner gets none either, because the listing cannot tell
+ *  how many bots use it. */
 export function storeUsersLine(summary: Pick<MemoryStoreSummary, 'name' | 'is_default' | 'owner_member' | 'owner_display_name'>): string | undefined {
-  if (summary.is_default) return i18nT('memoryPage.global_users')
+  if (summary.is_default) return undefined
   // The first bot with no name of its own is shown under the generic "Bot" name
   // (crewDisplayName), so its line says "this bot" instead of repeating the word.
   if (summary.owner_member && isAssistantMember({ name: summary.owner_member }) && !summary.owner_display_name?.trim()) return i18nT('memoryPage.this_bot_users')
@@ -240,44 +243,38 @@ function useStorePicker(store: string, onStoreChange: (store: string) => void) {
    * Naming a different store still sends it and takes the owner gate.
    */
   const pick = (name: string) => onStoreChange(name === active ? '' : name)
-  return { stores, rows, shown, selected, pick }
-}
-
-/** The memory page header's store switcher: the store's face, its short name
- *  (which opens the store picker) and whose memory it is. */
-export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; onStoreChange: (store: string) => void }) {
-  const { rows, shown, selected, pick } = useStorePicker(store, onStoreChange)
   const nameKey = useStoreNameKey()
-  // Never show a private directory name as the bot: a V2 store waits for its owner.
-  const pending = !selected || (selected.memory_version === 2 && !selected.owner_member)
-  const name = pending ? i18nT('pages.overview.memoryTab.loading') : storeDisplayName(selected)
-  // The whole pill is the picker's trigger: the face, the name, the chevron and the
-  // padding all open the list, with one hover and focus state.
-  const phone = useIsMobile()
-  const users = pending ? undefined : storeUsersLine(selected)
-  // The open list names each store and nothing else. A row keeps its users line
+  // The picker names each store and nothing else. A store keeps its users line
   // only when another row reads the same, name and key together as the list
   // draws them (runs of spaces show as one): a bot whose name is its config key
   // beside a store with no owner declared under that name, or a bot named like
-  // another bot's name and key.
+  // another bot's name and key. The open list and the closed control follow it alike.
   const rowText = (s: MemoryStoreSummary) => [storeDisplayName(s), nameKey(s)].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
   const readsLikeAnother = (s: MemoryStoreSummary) => rows.some(r => r.name !== s.name && rowText(r) === rowText(s))
+  // Never show a private directory name as the bot: a V2 store waits for its owner.
+  const pending = !selected || (selected.memory_version === 2 && !selected.owner_member)
+  const users = !selected || pending || !readsLikeAnother(selected) ? undefined : storeUsersLine(selected)
+  return { stores, rows, shown, selected, pick, nameKey, readsLikeAnother, pending, users }
+}
+
+/** The memory page header's store switcher: the store's face, its short name
+ *  (which opens the store picker), and who uses it only when that name reads
+ *  like another store's. */
+export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; onStoreChange: (store: string) => void }) {
+  const { rows, shown, selected, pick, nameKey, readsLikeAnother, pending, users } = useStorePicker(store, onStoreChange)
+  const name = pending || !selected ? i18nT('pages.overview.memoryTab.loading') : storeDisplayName(selected)
+  // The whole pill is the picker's trigger: the face, the name, the chevron and the
+  // padding all open the list, with one hover and focus state.
+  const phone = useIsMobile()
   // On a phone the line leaves the pill for a row of its own (MemoryStoreUsersRow),
   // so the header row keeps its width for the name and the actions.
   const inPill = users && !phone
   const face = <span className="flex min-w-0 items-center gap-1.5 py-1 pl-1.5 text-left sm:gap-2.5 sm:pl-2.5">
     <MemoryStoreAvatar summary={pending ? undefined : selected} size={28} />
     <span className="min-w-0">
-      {/* Global's name and line are both catalog text, so they come from one key
-          that a translator orders as one phrase; a bot's name is data. */}
-      {inPill && selected?.is_default ? <Trans i18nKey="memoryPage.global_name_with_users" components={{
-        name: <span data-testid="memory-store-name" className="block truncate px-1" />,
-        users: <span id={STORE_USERS_PILL_ID} data-testid="memory-store-users" className={STORE_USERS_LINE} />,
-      }} /> : <>
-        {/* A phone wraps the name rather than cutting it, and drops the muted key first. */}
-        <span data-testid="memory-store-name" className={phone ? 'block whitespace-normal px-1 [overflow-wrap:anywhere]' : 'block truncate px-1'}>{pending ? name : <StoreName summary={selected} showKey={!phone} />}</span>
-        {inPill && <>{' '}<span id={STORE_USERS_PILL_ID} data-testid="memory-store-users" className={STORE_USERS_LINE}>{users}</span></>}
-      </>}
+      {/* A phone wraps the name rather than cutting it, and drops the muted key first. */}
+      <span data-testid="memory-store-name" className={phone ? 'block whitespace-normal px-1 [overflow-wrap:anywhere]' : 'block truncate px-1'}>{pending || !selected ? name : <StoreName summary={selected} showKey={!phone} />}</span>
+      {inPill && <>{' '}<span id={STORE_USERS_PILL_ID} data-testid="memory-store-users" className={STORE_USERS_LINE}>{users}</span></>}
     </span>
   </span>
   return (
@@ -311,14 +308,12 @@ export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; o
   )
 }
 
-/** On a phone, who uses the store, on its own row under the header so it wraps
- *  instead of being cut. Hidden from screen readers: the switcher names it as its
- *  description. */
+/** On a phone, who uses the store when its row reads like another, on its own
+ *  row under the header so it wraps instead of being cut. Hidden from screen
+ *  readers: the switcher names it as its description. */
 export function MemoryStoreUsersRow({ store }: { store: string }) {
   const phone = useIsMobile()
-  const { selected } = useStorePicker(store, () => {})
-  const pending = !selected || (selected.memory_version === 2 && !selected.owner_member)
-  const users = pending ? undefined : storeUsersLine(selected)
+  const { users } = useStorePicker(store, () => {})
   if (!phone || !users) return null
   return <p id={STORE_USERS_ROW_ID} data-testid="memory-store-users-row" aria-hidden="true" className="m-0 text-[11px] leading-4 text-muted [overflow-wrap:anywhere]">{users}</p>
 }

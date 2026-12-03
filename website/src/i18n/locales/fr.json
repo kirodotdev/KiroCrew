@@ -23839,8 +23839,6 @@
     "replaced_on": "Remplacée le {{date}}",
     "field_value": "{{label}} : {{value}}",
     "global_memory": "Mémoire globale",
-    "global_users": "Utilisée dans tes chats normaux",
-    "global_name_with_users": "<name>Mémoire globale</name> <users>Utilisée dans tes chats normaux</users>",
     "bot_users": "Utilisée seulement par {{name}}",
     "this_bot_users": "Utilisée seulement par ce Bot",
     "embedded_count": "{{embedded}} sur {{total}} vectorisés",

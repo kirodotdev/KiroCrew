@@ -33,50 +33,92 @@ beforeEach(() => {
   api.memoryStores.mockResolvedValue({ stores: STORES, active: 'default' })
 })
 
-describe('the store switcher line that says who uses a store', () => {
-  it.each([
-    ['', false], ['member-reviewer', false], ['', true], ['member-reviewer', true],
-  ])('sits inside the switcher on a wide layout, and describes it (%s, touch: %s)', async (store, touch) => {
-    viewport.touch = touch
-    const switcher = mount(store)
-    const users = await within(switcher).findByTestId('memory-store-users')
-    expect(screen.queryByTestId('memory-store-users-row')).toBeNull()
-    expect(screen.getByRole('combobox')).toHaveAttribute('aria-describedby', users.id)
-    expect(users.id).not.toBe('')
+// A pair whose rows read the same: a bot named by its key beside a store with
+// no owner declared under that name.
+const notesBot: MemoryStoreSummary = { ...base, name: 'member-notes', is_default: false, owner_member: 'notes', owner_display_name: '', memory_version: 2 }
+const notesDeclared: MemoryStoreSummary = { ...base, name: 'notes', is_default: false, lineage: 'v1', memory_version: 1 }
+const firstBot: MemoryStoreSummary = { ...base, name: 'member-mate', is_default: false, owner_member: 'mate', owner_display_name: '', memory_version: 2 }
+
+const VIEWPORTS = [[false, false], [false, true], [true, false], [true, true]] as const
+
+/** Wait until the selected store has loaded into the pill, so a missing line is not a missing listing. */
+async function settled(switcher: HTMLElement, summary: MemoryStoreSummary) {
+  await waitFor(() => expect(within(switcher).getByTestId('memory-store-name')).toHaveTextContent(storeDisplayName(summary)))
+}
+
+describe('the closed store switcher', () => {
+  describe.each(VIEWPORTS)('phone: %s, touch: %s', (mobile, touch) => {
+    beforeEach(() => {
+      viewport.mobile = mobile
+      viewport.touch = touch
+      api.memoryStores.mockResolvedValue({ stores: [...STORES, firstBot], active: 'default' })
+    })
+
+    it.each([
+      ['Global memory', '', STORES[0]],
+      ['a bot\'s store', 'member-reviewer', STORES[1]],
+      ['the first bot\'s store', 'member-mate', firstBot],
+      ['a store with no owner', 'team-notes', STORES[2]],
+    ])('names %s and says nothing about who uses it', async (_case, store, summary) => {
+      const switcher = mount(store)
+      await settled(switcher, summary)
+      expect(within(switcher).queryByTestId('memory-store-users')).toBeNull()
+      expect(screen.queryByTestId('memory-store-users-row')).toBeNull()
+      expect(screen.getByRole('combobox')).not.toHaveAttribute('aria-describedby')
+      expect(screen.getByRole('combobox')).toHaveAttribute('title', storeDisplayName(summary))
+    })
+
+    it('says who uses the selected store when its row reads like another, and is described by it', async () => {
+      api.memoryStores.mockResolvedValue({ stores: [STORES[0], notesBot, notesDeclared], active: 'default' })
+      const switcher = mount('member-notes')
+      await settled(switcher, notesBot)
+      const line = mobile ? await screen.findByTestId('memory-store-users-row') : within(switcher).getByTestId('memory-store-users')
+      expect(line.textContent).toBe(storeUsersLine(notesBot))
+      if (mobile) expect(switcher).not.toContainElement(line)
+      expect(mobile ? within(switcher).queryByTestId('memory-store-users') : screen.queryByTestId('memory-store-users-row')).toBeNull()
+      expect(line.id).not.toBe('')
+      expect(screen.getByRole('combobox')).toHaveAttribute('aria-describedby', line.id)
+    })
+
+    it('leaves the other store of that pair without a line, since it has none to give', async () => {
+      api.memoryStores.mockResolvedValue({ stores: [STORES[0], notesBot, notesDeclared], active: 'default' })
+      const switcher = mount('notes')
+      await settled(switcher, notesDeclared)
+      expect(within(switcher).queryByTestId('memory-store-users')).toBeNull()
+      expect(screen.queryByTestId('memory-store-users-row')).toBeNull()
+      expect(screen.getByRole('combobox')).not.toHaveAttribute('aria-describedby')
+    })
   })
 
-  it('draws Global memory\'s name and line as two sibling spans in the desktop pill', async () => {
-    const switcher = mount('')
+  it('gives Global memory no line beside a bot named like it but for spacing, and keeps the bot\'s', async () => {
+    const spaced: MemoryStoreSummary = { ...base, name: 'member-spaced', is_default: false, owner_member: 'spaced', owner_display_name: i18nT('memoryPage.global_memory').replace(' ', '  '), memory_version: 2 }
+    api.memoryStores.mockResolvedValue({ stores: [STORES[0], spaced], active: 'default' })
+    mount('')
+    await waitFor(() => expect(screen.getByRole('combobox')).not.toBeDisabled())
+    expect(screen.queryByTestId('memory-store-users')).toBeNull()
+    expect(screen.getByRole('combobox')).not.toHaveAttribute('aria-describedby')
+    fireEvent.click(screen.getByRole('combobox'))
+    const options = await screen.findAllByRole('option')
+    expect(options.map(o => o.querySelector('[data-option-subline]')?.textContent)).toEqual([undefined, storeUsersLine(spaced)])
+  })
+
+  it('draws the line of a same-reading store as a muted span beside the name in the desktop pill', async () => {
+    api.memoryStores.mockResolvedValue({ stores: [STORES[0], notesBot, notesDeclared], active: 'default' })
+    const switcher = mount('member-notes')
     const users = await within(switcher).findByTestId('memory-store-users')
     const name = within(switcher).getByTestId('memory-store-name')
-    expect(name.textContent).toBe(i18nT('memoryPage.global_memory'))
     expect(name).toHaveClass('block', 'truncate', 'px-1')
-    expect(users.textContent).toBe(i18nT('memoryPage.global_users'))
     expect(users).toHaveClass('text-muted', 'truncate')
     expect(name.parentElement).toBe(users.parentElement)
   })
 
-  it.each([
-    ['', false], ['member-reviewer', false], ['', true], ['member-reviewer', true],
-  ])('moves to its own row under the header on a phone (%s, touch: %s)', async (store, touch) => {
+  it('lets the phone row break anywhere instead of overflowing', async () => {
     viewport.mobile = true
-    viewport.touch = touch
-    const switcher = mount(store)
+    api.memoryStores.mockResolvedValue({ stores: [STORES[0], notesBot, notesDeclared], active: 'default' })
+    mount('member-notes')
     const row = await screen.findByTestId('memory-store-users-row')
-    expect(switcher).not.toContainElement(row)
-    expect(within(switcher).queryByTestId('memory-store-users')).toBeNull()
+    expect(row).toHaveClass('[overflow-wrap:anywhere]')
     expect(row).not.toHaveClass('truncate')
-    expect(screen.getByRole('combobox')).toHaveAttribute('aria-describedby', row.id)
-  })
-
-  it.each([false, true])('shows no line and leaves no row for a store with no owner (phone: %s)', async mobile => {
-    viewport.mobile = mobile
-    const switcher = mount('team-notes')
-    await waitFor(() => expect(api.memoryStores).toHaveBeenCalled())
-    await waitFor(() => expect(screen.getByRole('combobox')).not.toBeDisabled())
-    expect(within(switcher).queryByTestId('memory-store-users')).toBeNull()
-    expect(screen.queryByTestId('memory-store-users-row')).toBeNull()
-    expect(screen.getByRole('combobox')).not.toHaveAttribute('aria-describedby')
   })
 })
 
@@ -89,7 +131,7 @@ describe('two bots of one display name in the switcher', () => {
   it('leaves the key out of the pill on a phone', async () => {
     viewport.mobile = true
     const switcher = mount('member-reviewer')
-    await screen.findByTestId('memory-store-users-row')
+    await settled(switcher, STORES[1])
     expect(within(switcher).queryByText('reviewer')).toBeNull()
     expect(within(switcher).getByTestId('memory-store-name')).toHaveTextContent('Reviewer')
   })
@@ -107,10 +149,10 @@ describe('useStoreNameKey', () => {
 })
 
 describe('a long name on a phone', () => {
-  it('lets the name and the users row break anywhere instead of overflowing', async () => {
+  it('lets the name break anywhere instead of overflowing', async () => {
     viewport.mobile = true
     const switcher = mount('member-reviewer')
-    expect(await screen.findByTestId('memory-store-users-row')).toHaveClass('[overflow-wrap:anywhere]')
+    await settled(switcher, STORES[1])
     expect(within(switcher).getByTestId('memory-store-name')).toHaveClass('[overflow-wrap:anywhere]')
   })
 })

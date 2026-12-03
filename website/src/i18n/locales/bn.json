@@ -23263,8 +23263,6 @@
     "replaced_on": "{{date}} প্রতিস্থাপিত",
     "field_value": "{{label}}: {{value}}",
     "global_memory": "গ্লোবাল মেমোরি",
-    "global_users": "তোমার সাধারণ চ্যাটে ব্যবহৃত হয়",
-    "global_name_with_users": "<name>গ্লোবাল মেমোরি</name> <users>তোমার সাধারণ চ্যাটে ব্যবহৃত হয়</users>",
     "bot_users": "শুধু {{name}} ব্যবহার করে",
     "this_bot_users": "শুধু এই Bot ব্যবহার করে",
     "embedded_count": "{{total}}টির মধ্যে {{embedded}}টি এমবেড করা",
