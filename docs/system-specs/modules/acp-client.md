@@ -3235,8 +3235,17 @@ block carries the block the report holds, the call reads the session's states
 again and the block built from them takes the old one's place, or nothing does
 when every server it named has connected. Each call is one whole build and
 keeps nothing of an earlier one, so however often a message is written (a
-retry after a transient error), its block, the record of what the window was
-told and the mark the turn is told under come from the same read. The block is built against what the window was told before the turn,
+retry after a transient error), its block and the record of what the window was
+told come from the same read. The mark the turn is told under does not always.
+`_block` hands over the mark of the block it rendered in its last step (a block
+with no row has none) and returns before that on two paths:
+when nothing is left to name (every server the report holds is connected and it
+counts none it does not track), and when the states are exactly what the window
+was told before the turn and none is still starting. The session then keeps the
+mark and the names of an earlier build. That is never wrong where it is read:
+`turn_is_told`, the mark's one reader, answers yes only for a prompt text that
+carries the mark, and a text that carries it carries the block the mark was
+made for. The block is built against what the window was told before the turn,
 never against what the turn's first build recorded, so a server the window was
 never told of is dropped without a word and one an earlier turn named is called
 connected. Every block is handed over, the one that only says a server has
@@ -3245,7 +3254,8 @@ it last sent, so a message written a second time is brought up to date again. A
 prompt that does not carry the block goes out as built, and so does one whose
 block cannot be built again; the refresh never fails a turn. When the states
 cannot be read at the write, the block is built from the states the message's
-own text was built from, so the text, the record and the mark still agree. It runs after the told-or-hold decision above and changes neither
+own text was built from, so the text and the record still agree, and the mark is
+handed over or kept by the same rule. It runs after the told-or-hold decision above and changes neither
 that decision nor the hold. Pinned by `test_mcp_block_refresh.py` (the swap and
 both transports) and
 `test_mcp_servers_block.py::TestTheBlockIsBuiltAgainWhenThePromptIsWritten`.
