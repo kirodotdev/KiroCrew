@@ -43,6 +43,18 @@ def _conversations_on_disk(monkeypatch):
     monkeypatch.setattr("kiro_crew.dashboard.restart_resume.running_build", lambda: BUILD)
 
 
+@pytest.fixture(autouse=True)
+def _parent_tab_restored():
+    """The dashboard has restored the parent's tab, as it has when the notices go out."""
+    from kiro_crew import session_surface
+
+    session_surface.set_dashboard_surfaced([PARENT])
+    try:
+        yield
+    finally:
+        session_surface.set_dashboard_surfaced([])
+
+
 def _cut_run(agent_id: str, *, parent: str = PARENT, whole: bool = False) -> None:
     sp.create_agent_folder(agent_id, task="fix the flaky test", parent_session=parent)
     assert sp.update_state(agent_id, session_id=f"sid-{agent_id}", turns=3)
@@ -133,12 +145,14 @@ async def test_a_recorded_run_continues_and_its_chat_gets_one_line(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
-    ["not_recorded", "finished", "no_chat", "conversation_gone"],
+    ["not_recorded", "finished", "nested", "chat_gone", "conversation_gone", "ended_notice_owed"],
 )
 async def test_a_run_that_must_not_resume_gets_the_notice(monkeypatch, case):
-    _cut_run(
-        "run2", parent="subagent:abc" if case == "no_chat" else PARENT, whole=case == "finished"
-    )
+    parent = {"nested": "subagent:abc", "chat_gone": "dashboard:deleted-chat"}.get(case, PARENT)
+    _cut_run("run2", parent=parent, whole=case == "finished")
+    if case == "ended_notice_owed":
+        # What the shutdown drain leaves for a run whose report it gave up on.
+        (sp._agent_dir("run2") / "tombstone.cleared.json").write_text('{"outcome": "failed"}')
     if case != "not_recorded":
         rr.write_record(["run2"], stop=False, build=BUILD)
     if case == "conversation_gone":
@@ -206,3 +220,20 @@ def test_a_stop_with_no_runs_keeps_the_restarts_record():
     rr.write_record(["a"], stop=False, build=BUILD)
     rr.write_record([], stop=True, build=BUILD)
     assert rr.take_record(BUILD) == frozenset({"a"})
+
+
+@pytest.mark.asyncio
+async def test_the_line_goes_to_the_owner_when_the_tab_cannot_take_it(monkeypatch):
+    _cut_run("run4")
+    rr.write_record(["run4"], stop=False, build=BUILD)
+    manager, _sent, continued = _boot(monkeypatch)
+    dm = AsyncMock()
+
+    async def _no_tab(parent_session, msg, meta=None, delivery=None):  # type: ignore[no-untyped-def]
+        return False
+
+    monkeypatch.setattr(manager, "_try_inject_orphan_notification", _no_tab)
+    monkeypatch.setattr(manager, "_send_orphan_slack_dm", dm)
+    await manager._reconcile_orphans()
+    continued.assert_awaited_once()
+    dm.assert_awaited_once_with(rr.resumed_line("run4", "new-run4"))

@@ -217,13 +217,21 @@ def note_resumes(conversations: Iterable[str], *, now: float | None = None) -> b
 
 def _refusal(state: dict[str, Any]) -> str:
     """Why *state*'s run is not resumed, or ``""`` when it may be. Never blocks."""
-    from kiro_crew.session_surface import has_dashboard_surface
+    from kiro_crew.session_surface import dashboard_surfaced_keys
     from kiro_crew.shared_crew.admission_entry import admission_enforced
     from kiro_crew.subagent_persistence import result_is_whole
+    from kiro_crew.subagent_persistence_layout import _agent_dir
+    from kiro_crew.subagent_persistence_tombstones import _CLEARED_TOMBSTONE
 
     if result_is_whole(state):
         return "finished before the restart"
-    if not has_dashboard_surface(str(state.get("parent_session") or "")):
+    # A run that ended before the stop and whose report the shutdown drain gave
+    # up on keeps its ending here; it is owed a notice, not another try.
+    if (_agent_dir(str(state.get("id") or "")) / _CLEARED_TOMBSTONE).exists():
+        return "ended before the restart"
+    # Only a tab the dashboard restored, not any ``dashboard:`` key: a chat that
+    # is gone must not get a run working on its behalf.
+    if str(state.get("parent_session") or "") not in dashboard_surfaced_keys():
         return "no open chat to report to"
     if admission_enforced():
         # A shared crew admits each person's work; this start has no request to
@@ -295,12 +303,20 @@ async def resume_and_settle(
         return False
     if not new_id:
         return False
+    line = resumed_line(agent_id, new_id)
     try:
-        await manager._try_inject_orphan_notification(
-            str(state.get("parent_session") or ""), resumed_line(agent_id, new_id)
+        shown = await manager._try_inject_orphan_notification(
+            str(state.get("parent_session") or ""), line
         )
     except Exception:
         logger.debug("Resume line for %s failed", agent_id, exc_info=True)
+        shown = False
+    if not shown:
+        # The tab closed between the check and the line: the owner still hears of it.
+        try:
+            await manager._send_orphan_slack_dm(line)
+        except Exception:
+            logger.debug("Resume DM for %s failed", agent_id, exc_info=True)
     resumed = {**tombstone, "recovery_action": "resumed", "resumed_as": new_id}
     try:
         await asyncio.to_thread(write_tombstone, agent_id, **resumed)
