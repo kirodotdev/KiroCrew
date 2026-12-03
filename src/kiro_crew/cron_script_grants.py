@@ -121,7 +121,7 @@ def validate_secret_env_grant(secret_env: dict[str, str]) -> None:
             f"secret_env holds {len(secret_env)} entries; max {_SECRET_ENV_MAX_ENTRIES}"
         )
     for key, name in secret_env.items():
-        if not isinstance(key, str) or not _SECRET_ENV_NAME_RE.match(key):
+        if not isinstance(key, str) or not _SECRET_ENV_NAME_RE.fullmatch(key):
             raise ValueError(
                 f"secret_env key {key!r} is not a valid env-var name " "(expected [A-Z][A-Z0-9_]*)"
             )
@@ -133,7 +133,7 @@ def validate_secret_env_grant(secret_env: dict[str, str]) -> None:
             not isinstance(name, str)
             or not name
             or name != name.strip()
-            or not _SECRET_ENV_VAULT_NAME_RE.match(name)
+            or not _SECRET_ENV_VAULT_NAME_RE.fullmatch(name)
         ):
             # Mirrors the vault storage boundary (names are stripped on store)
             # AND constrains the value to slug grammar: the grant map is
@@ -729,7 +729,7 @@ def _filter_grant_env(resolved: dict[str, str]) -> dict[str, str]:
     skipped = 0
     for key, value in resolved.items():
         if (
-            not _SECRET_ENV_NAME_RE.match(key)
+            not _SECRET_ENV_NAME_RE.fullmatch(key)
             or key in _SECRET_ENV_DENIED_EXACT
             or any(key.startswith(p) for p in _SECRET_ENV_DENIED_PREFIXES)
         ):
