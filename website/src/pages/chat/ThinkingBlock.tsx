@@ -216,7 +216,9 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
             data-clipped={clipped ? 'true' : 'false'}
             className="flex-1 min-w-0 overflow-hidden whitespace-nowrap opacity-70 leading-5 text-[12px]"
             style={clipped ? { maskImage: fade, WebkitMaskImage: fade } : undefined}
-          >{tail}</span>
+          >{/* Base stays LTR: the scroll-to-right effect and the left fade assume the
+              newest text sits at the right edge, which an RTL-resolved line would flip. */}
+          <bdi dir="ltr">{tail}</bdi></span>
         )}
       </button>
       </div>
@@ -247,7 +249,7 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
               <div ref={bodyRef} onScroll={onBodyScroll} onWheel={onBodyWheel} data-testid="thinking-body" className="max-h-[360px] max-w-[65ch] overflow-auto text-[12px] leading-5">
                 <div
                   className="py-1 text-muted whitespace-pre-wrap"
-                  style={{ wordBreak: 'break-word' }}
+                  dir="auto" style={{ wordBreak: 'break-word', unicodeBidi: 'plaintext' }}
                 >
                   {shown}
                 </div>
