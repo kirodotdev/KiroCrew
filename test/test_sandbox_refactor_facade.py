@@ -267,6 +267,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         delegated_workspace_exposes_sealed_target _spawns_kiro_cli
         _delegate_to_kiro_internal_sandbox _command_log_label _first_json_value
         _kiro_settings_concat_warned _CONNECT_HELPER_WORKSPACE connect_helper_spawn
+        _sandbox_value_is_on _unique_keys_object _LAUNCHER_BLANKS
         """.split()),
     "kiro_crew.sandbox_probe": tuple("""
         _CLONE_NEWUSER _CLONE_NEWNS _PROBE_MS_REC _PROBE_MS_PRIVATE _TRANSIENT_PROBE_ERRNOS
