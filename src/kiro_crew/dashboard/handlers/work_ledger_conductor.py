@@ -1462,11 +1462,24 @@ async def _release_deleted_worker_locked(
     if unreadable:
         return _refuse_release(worker, "its item file is present but unreadable")
     if item is None:
-        # A binding whose item record is missing is not "routes nobody": a rebuild from the
-        # conductor's log restores the item and, unreleased, its binding. Fail closed.
-        return _refuse_release(
-            worker, "its item record is missing; rebuild the work ledger, then try again"
-        )
+        # A missing item record is not "routes nobody" while the board's conductor still
+        # holds its log: a rebuild restores the item and, unreleased, its binding. Fail
+        # closed there. With no conductor unit (purged or deleted board) nothing can
+        # rebuild it, so the stale binding routes nobody and the delete may go ahead.
+        try:
+            unit = await asyncio.to_thread(
+                functools.partial(_conductor_unit, strict=True), state, board
+            )
+        except Exception:
+            logger.warning(
+                "History delete: conductor unit lookup failed for %s", board, exc_info=True
+            )
+            return _refuse_release(worker, "the board's crew log could not be read")
+        if unit:
+            return _refuse_release(
+                worker, "its item record is missing; rebuild the work ledger, then try again"
+            )
+        return None
     if item.is_terminal or item.worker_instance_id or item.worker_session_key != worker:
         return None
     if not crew_log_emit.enabled():

@@ -30,8 +30,10 @@ from work_ledger_projection_helpers import (
 
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.dashboard.handlers import work_ledger_conductor as conductor
 from kiro_crew.dashboard.handlers.sessions_parts import delete_routes
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.wait import await_until, finished, until_parked
 
 _isolated = work_ledger_projection_helpers._isolated
 
@@ -183,7 +185,7 @@ async def test_overlapping_deletes_of_one_worker_release_one_at_a_time(monkeypat
         reads.append("release")
         wl.apply_local_release(CONDUCTOR, item_id, worker_session_key=WORKER)
         started.set()
-        await proceed.wait()
+        await await_until(proceed, what="the test to let the release fail")
         # The rollback of an unconfirmed append puts both files back.
         binding_file.write_bytes(saved)
         item_file.write_bytes(saved_item)
@@ -195,20 +197,30 @@ async def test_overlapping_deletes_of_one_worker_release_one_at_a_time(monkeypat
     )
 
     first = asyncio.create_task(release_deleted_worker(_state(), HISTORY_KEY))
-    await started.wait()
-    second = asyncio.create_task(release_deleted_worker(_state(), HISTORY_KEY))
-    await asyncio.sleep(0.05)
-    # Without the lock the second reads no binding here and answers None: the delete goes ahead.
-    assert not second.done()
-    proceed.set()
-    results = await asyncio.gather(first, second)
+    second = None
+    try:
+        await await_until(started, what="the first release to start")
+        second = asyncio.create_task(release_deleted_worker(_state(), HISTORY_KEY))
+        # The second delete is observed parked on the worker's lock before the absence check.
+        await until_parked(conductor._RELEASE_LOCKS[WORKER])
+        # Without the lock the second reads no binding here and answers None: the delete goes ahead.
+        assert not second.done()
+        proceed.set()
+        results = [
+            await finished(first, "the first release"),
+            await finished(second, "the second release"),
+        ]
+    finally:
+        proceed.set()
+        for task in (first, second):
+            if task is not None and not task.done():
+                task.cancel()
 
     assert all(r is not None and r.status == 409 for r in results)
     assert wl.read_binding(WORKER) == (CONDUCTOR, item_id)
     assert reads == ["release", "release"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.asyncio
 async def test_a_release_with_the_crew_log_off_refuses(monkeypatch):
     _real_units(monkeypatch)
@@ -386,6 +398,18 @@ async def test_a_board_with_no_conductor_unit_releases_locally_instead_of_refusi
     assert wl.read_binding(WORKER) is None
     item = wl.read_work_item(CONDUCTOR, item_id)
     assert item is not None and item.state == "open" and item.worker_session_key is None
+
+
+@pytest.mark.asyncio
+async def test_a_missing_item_on_a_board_nothing_can_rebuild_does_not_strand_the_delete(
+    monkeypatch,
+):
+    _real_units(monkeypatch)
+    item_id = await _board()
+    wl.item_path(CONDUCTOR, item_id).unlink()
+    monkeypatch.setattr(routes, "_conductor_unit", lambda state, board, **_kw: "")
+
+    assert await release_deleted_worker(_state(), HISTORY_KEY) is None
 
 
 @pytest.mark.asyncio
