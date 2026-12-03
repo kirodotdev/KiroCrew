@@ -3798,8 +3798,16 @@ spec the same way kiro-cli v2 does where the wire allows it:
   whose own tool list reaches further (`ENGINE_WIDE_AGENTS`:
   `general-task-execution`, `custom-agent-creator`) are denied the same way and
   named in the notice: KAS runs a sub-agent inside its parent's permission rules
-  but with its own tool list. A parent that sets `availableAgents`, or mounts
-  every built-in, keeps them.
+  but with its own tool list. The entry can start a sub-agent by the generic tool
+  (`mounts_subagent_tool`) or only by per-agent `subagent/<name>` entries, which
+  kiro-cli v3 lists instead of it and KAS files under `subagent_<name>`
+  (`_lists_per_agent_tool`); a widened entry from either shape gets the deny.
+  The roster-skip notice is built only for an entry that mounts the generic
+  tool, since a per-agent-only entry names no roster. A wide agent whose
+  per-agent tool the file itself mounts (`_mounts_per_agent_tool`) stays
+  reachable, as a name it gives `availableAgents` does, when no generic tool
+  reaches every name. A parent that sets `availableAgents`, or mounts every
+  built-in, keeps them.
   A native KAS sub-agent's request carries the session's own agent's gate limits
   (`_build_permission_event`: the shell and write allowlists, the deny record with
   its grants emptied, the unjudged denies), as a native claude sub-agent's does,
