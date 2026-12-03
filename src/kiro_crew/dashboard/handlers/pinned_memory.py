@@ -6,9 +6,10 @@ writer that adds or removes a chat's pins (:mod:`kiro_crew.pinned_memory`). Boun
 through ``mcp_routes._deferred`` so the gateway boot path never imports it.
 
 A pin names an existing memory of the chat's own store and is kept in the
-transcript's metadata line. Each pin or unpin also appends one visible row for the
-person, through the chat's live window when the dashboard holds one, else through
-the transcript's own append; the row is display only.
+transcript's metadata line. Each pin or unpin also appends one visible ``card`` row
+of surface ``pinned`` for the person, through the chat's live window when the
+dashboard holds one, else through the transcript's own append; the row is display
+only.
 """
 
 from __future__ import annotations
@@ -84,26 +85,31 @@ def _short(text: str) -> str:
     return text if len(text) <= _SHORT_TEXT else text[: _SHORT_TEXT - 1] + "…"
 
 
-async def _visible_row(state: DashboardState, slot: Any, binding: pm.Binding, text: str) -> None:
-    """Append the change's display row. Never raises: the pin is already kept.
+async def _visible_row(
+    state: DashboardState, slot: Any, binding: pm.Binding, reason: str, shown: str
+) -> None:
+    """Append the change's display row (*reason* ``pinned`` or ``unpinned``). Never raises:
+    the pin is already kept.
 
     A live window takes the row on the loop; with none, the transcript append runs off
     the loop, as every transcript write from a route does. The chat's mode is checked
     once more first: a chat that turned temporary gets no row.
     """
     session_key = binding.session_key
-    meta = {"kind": pm.NOTICE_KIND, "reason": "changed"}
+    short = _short(shown)
+    text = f"{'Pinned' if reason == 'pinned' else 'Unpinned'}: {short}"
     try:
+        meta = pm.row_meta(session_key, reason, text=short)
         if not await asyncio.to_thread(pm.still_bound, binding):
             return
         if slot is not None:
             from kiro_crew.dashboard.state import append_and_surface
 
-            append_and_surface(state, slot, "notice", text, "msg msg-info", meta=meta)
+            append_and_surface(state, slot, pm.ROW_ROLE, text, pm.ROW_CLASS, meta=meta)
             return
         log = _conversation_log(state)
         await asyncio.to_thread(
-            lambda: log.append(session_key, "notice", text, cls="msg msg-info", extra_meta=meta)
+            lambda: log.append(session_key, pm.ROW_ROLE, text, cls=pm.ROW_CLASS, extra_meta=meta)
         )
     except Exception:
         logger.warning("pinned memory: display row for %s not written", session_key, exc_info=True)
@@ -138,7 +144,7 @@ async def api_pinned_memory(request: web.Request) -> web.Response:
     async with _session_locks.setdefault(session_key, asyncio.Lock()):
         # The binding is taken once the lock is held: a call that waited behind
         # another sees the chat's mode as it is now.
-        return await _answer(state, request, session_key, op, body)
+        return await _answer(state, session_key, op, body)
 
 
 async def _bind(session_key: str, log: Any) -> pm.Binding | web.Response:
@@ -209,7 +215,7 @@ def _read_failed() -> web.Response:
 
 
 async def _answer(
-    state: DashboardState, request: web.Request, session_key: str, op: str, body: dict[str, Any]
+    state: DashboardState, session_key: str, op: str, body: dict[str, Any]
 ) -> web.Response:
     """Read, check and change the list; the caller holds the session's lock."""
     slot = _slot(state, session_key)
@@ -265,8 +271,12 @@ async def _answer(
         if not saved:
             return await _not_saved(binding)
         record = _same_life(pin, records)
-        shown = record.text if record is not None else f"{kind} {record_id}"
-        await _visible_row(state, slot, binding, f"Unpinned: {_short(shown)}")
+        shown = (
+            pm.row_text(kind, record_id, record.text)
+            if record is not None
+            else f"{kind} {record_id}"
+        )
+        await _visible_row(state, slot, binding, "unpinned", shown)
         return web.json_response({"ok": True, "outcome": "unpinned", **_sizes(after)})
     return await _pin(state, slot, binding, vectors, current, records, kind, record_id)
 
@@ -339,7 +349,7 @@ async def _pin(
         return _refusal("pins_full", **_sizes(current))
     if not saved:
         return await _not_saved(binding)
-    await _visible_row(state, slot, binding, f"Pinned: {_short(record.text)}")
+    await _visible_row(state, slot, binding, "pinned", pm.row_text(kind, record_id, record.text))
     return web.json_response(
         {
             "ok": True,

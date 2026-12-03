@@ -559,6 +559,16 @@ describe('useTranscriptAnnouncement rows that arrive finished', () => {
     expect(result.current).toBe('Delivery not confirmed yet.')
   })
 
+  it('speaks a pinned-memory change card as a notice, and no other card', () => {
+    const user = { role: 'user', content: 'hi', meta: { clientTs: 'c1' } }
+    const { result, rerender } = render([user])
+    rerender({ rows: [user, { role: 'card', content: 'Pinned: reply in Chinese', meta: { card: { surface: 'pinned' } } }], streamingNow: false })
+    expect(result.current).toBe('Pinned: reply in Chinese')
+    const lesson = render([user])
+    lesson.rerender({ rows: [user, { role: 'card', content: 'Lesson saved: use pnpm', meta: { card: { surface: 'lesson' } } }], streamingNow: false })
+    expect(lesson.result.current).not.toBe('Lesson saved: use pnpm')
+  })
+
   it('holds a notice and a gateway status row that arrive during a running turn, and speaks each once', () => {
     const user = { role: 'user', content: 'go', meta: { clientTs: 'c1' } }
     const notice = { role: 'notice', content: 'Switched to a fallback model.', ts: 't-n' }
@@ -741,6 +751,13 @@ describe('useTranscriptAnnouncement sent messages', () => {
       const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
       rerender({ tail: { role: 'notice', content: 'Delivery delayed', meta: { mid: 'n1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Ask'), reply('r1', 'Answer')], running: false, count: 5 })
       expect(result.current.announcement).toBe('Bo: Ask\nKiro Crew: Answer\nDelivery delayed')
+    })
+
+    it('speaks a pinned-memory change card above the tail as a notice', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      const pinned = { row: { role: 'card', content: 'Pinned: run the related tests', meta: { mid: 'p1', card: { surface: 'pinned' } } }, speaker: YOU }
+      rerender({ tail: { ...settled('Done.'), meta: { mid: 'r1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), pinned], running: false, count: 4 })
+      expect(result.current.announcement).toContain('Pinned: run the related tests')
     })
 
     it('speaks a turn\'s last reply when a workflow result another writer appends follows it', () => {

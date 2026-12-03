@@ -12,7 +12,8 @@ import { Provider } from 'react-redux'
 import { store as reduxStore } from '../store'
 import '../api/client'
 import { i18nT } from '../i18n/t'
-import ConversationCard, { readLessonSavedRef } from './ConversationCard'
+import ConversationCard, { readLessonSavedRef, readPinnedMemoryRef } from './ConversationCard'
+import { defaultMessageRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
 import { LESSONS_ROUTE, lessonsRoute } from './LessonSavedRow'
 import type { ChatMessage } from '../types'
 
@@ -136,5 +137,65 @@ describe('the row', () => {
   it('draws nothing for a malformed lesson row', () => {
     renderRow(row({ rule: 42 }))
     expect(screen.queryByTestId('lesson-saved-row')).toBeNull()
+  })
+})
+
+function pinnedRow(card: Record<string, unknown>): ChatMessage {
+  return {
+    role: 'card',
+    content: 'Pinned: reply in Chinese',
+    cls: 'msg msg-card',
+    ts: '2026-12-03T10:00:00Z',
+    meta: { mid: 'm-2', kind: 'pinned_memory_notice', card: { surface: 'pinned', id: 'p1', slot: SLOT, text: 'reply in Chinese', status: 'pinned', ...card } },
+  }
+}
+
+describe('a pinned memory change, a plain line', () => {
+  it('reads a pinned row, its change, and nothing malformed', () => {
+    expect(readPinnedMemoryRef(pinnedRow({}))).toEqual({ surface: 'pinned', id: 'p1', slot: SLOT, text: 'reply in Chinese', status: 'pinned' })
+    expect(readPinnedMemoryRef(pinnedRow({ status: 'unpinned' }))?.status).toBe('unpinned')
+    // A notice a send gives names no memory text.
+    expect(readPinnedMemoryRef(pinnedRow({ status: 'deleted', text: undefined }))?.status).toBe('deleted')
+    expect(readPinnedMemoryRef(pinnedRow({ text: '' }))).toBeNull()
+    expect(readPinnedMemoryRef(pinnedRow({ status: 'bogus' }))).toBeNull()
+    expect(readPinnedMemoryRef(pinnedRow({ status: 'left_out', text: 'a' }))).toBeNull()
+    expect(readPinnedMemoryRef({ ...pinnedRow({}), role: 'notice' })).toBeNull()
+    expect(readLessonSavedRef(pinnedRow({}))).toBeNull()
+  })
+
+  it('draws the change with nothing to press', () => {
+    renderRow(pinnedRow({ status: 'unpinned' }))
+    const card = screen.getByTestId('conversation-card')
+    expect(card).toHaveAttribute('data-card-surface', 'pinned')
+    expect(screen.getByTestId('pinned-memory-row')).toHaveAttribute('data-pinned-status', 'unpinned')
+    expect(card.querySelector('a, button')).toBeNull()
+  })
+
+  it('is a plain line that takes no focus and shows its whole text', () => {
+    const long = 'reply in Chinese '.repeat(16).trim()
+    renderRow(pinnedRow({ text: long }))
+    const row = screen.getByTestId('pinned-memory-row')
+    expect(row.querySelector('[tabindex], [role="button"]')).toBeNull()
+    const text = screen.getByTestId('pinned-memory-text')
+    expect(text.textContent).toContain(long)
+    expect(text).not.toHaveClass('truncate')
+    fireEvent.mouseEnter(row)
+    fireEvent.focus(text)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+})
+
+describe('a host without the card stores', () => {
+  it('draws a pinned change as its one-line text, and a lesson card not at all', () => {
+    const draw = (m: ChatMessage) => {
+      const r = resolveRenderer(m, defaultMessageRenderers)
+      const node = r?.render(m, { messages: [m], index: 0, row: (n: React.ReactNode) => n } as never)
+      return render(<>{node}</>).container
+    }
+    expect(draw(pinnedRow({}))).toHaveTextContent('Pinned: reply in Chinese')
+    // A row written before the card, as a notice, still draws as one.
+    const old = { ...pinnedRow({}), role: 'notice', content: 'Pinned: reply in Chinese', meta: { kind: 'pinned_memory_notice', reason: 'changed' } } as ChatMessage
+    expect(draw(old)).toHaveTextContent('Pinned: reply in Chinese')
+    expect(draw(row({})).textContent).toBe('')
   })
 })

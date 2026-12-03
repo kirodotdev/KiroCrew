@@ -19,9 +19,15 @@
  * hovering anywhere on it, or tabbing to the link, shows it, and Escape closes
  * it. The link is described by the full text, which also tells several
  * "Review lessons" links apart for a screen reader.
+ *
+ * `PinnedMemoryRow` draws a change to the chat's pinned memory
+ * (`chat_cards.pinned_memory_card`): a memory pinned or unpinned, or one the chat
+ * is told about (deleted, replaced, expired). It has nothing to press, so it is a
+ * plain centred line, not a pill: it takes no focus and has no hint, and its text
+ * wraps, so the whole change reads on a phone without a tap.
  */
-import { useId } from 'react'
-import { BookOpen } from 'lucide-react'
+import { useId, type ReactNode } from 'react'
+import { BookOpen, Pin } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { InstantTip, useInstantTip } from '../components/InstantTip'
 import { i18nT } from '../i18n/t'
@@ -52,27 +58,34 @@ export function lessonsRoute(key?: string, store?: string): string {
   return LESSONS_ROUTE + (key ? `&lesson=${encodeURIComponent(key)}` : '') + (store ? `&store=${encodeURIComponent(store)}` : '')
 }
 
+export const PINNED_STATUSES = ['pinned', 'unpinned', 'deleted', 'replaced', 'expired'] as const
+export type PinnedStatus = typeof PINNED_STATUSES[number]
+
+export interface PinnedMemoryRef {
+  surface: 'pinned'
+  id: string
+  slot: string
+  /** The memory's first characters as the gateway recorded them, for a pin or an unpin. */
+  text: string
+  status: PinnedStatus
+}
+
+const PINNED_TEXT_KEYS = {
+  pinned: 'components.pinnedMemoryChanged.pinned',
+  unpinned: 'components.pinnedMemoryChanged.unpinned',
+  deleted: 'components.pinnedMemoryChanged.deleted',
+  replaced: 'components.pinnedMemoryChanged.replaced',
+  expired: 'components.pinnedMemoryChanged.expired',
+} as const satisfies Record<PinnedStatus, string>
+
 export default function LessonSavedRow({ lesson }: { lesson: LessonSavedRef }) {
   const text = i18nT(
     lesson.status === 'updated' ? 'components.lessonSaved.updated' : 'components.lessonSaved.saved',
     { rule: lesson.rule },
   )
-  const { tip, tipHandlers, tipId } = useInstantTip()
-  // The bubble mounts only while open, so the link is described by a copy that
-  // is always in the DOM (`HoverTip` does the same). `hidden`, not `sr-only`:
-  // the visible span already reads the text in place.
-  const descId = useId()
-  const { 'aria-describedby': _bubbleId, ...handlers } = tipHandlers
-  void _bubbleId
   return (
-    <div className="flex flex-col items-center" data-testid="lesson-saved-row" data-lesson-status={lesson.status}>
-      <div
-        className="inline-flex max-w-full items-center gap-2.5 rounded-full border border-border bg-bg-elevated px-3 py-1.5 text-[12px] text-muted"
-        data-testid="lesson-saved-pill"
-        {...handlers}
-      >
-        <BookOpen size={12} className="lucide-inline shrink-0" aria-hidden="true" />
-        <span className="min-w-0 truncate" data-testid="lesson-saved-text">{text}</span>
+    <SavedPill icon={<BookOpen size={12} className="lucide-inline shrink-0" aria-hidden="true" />} text={text} testId="lesson-saved" status={lesson.status}>
+      {descId => (
         <Link
           to={lessonsRoute(lesson.key, lesson.store)}
           className="shrink-0 rounded-full px-1.5 py-0.5 text-accent hover:bg-accent-subtle"
@@ -81,6 +94,51 @@ export default function LessonSavedRow({ lesson }: { lesson: LessonSavedRef }) {
         >
           {i18nT('components.lessonSaved.review')}
         </Link>
+      )}
+    </SavedPill>
+  )
+}
+
+export function PinnedMemoryRow({ entry }: { entry: PinnedMemoryRef }) {
+  const text = i18nT(PINNED_TEXT_KEYS[entry.status], { text: entry.text })
+  return (
+    <div className="flex justify-center px-3 py-1.5" data-testid="pinned-memory-row" data-pinned-status={entry.status}>
+      <p className="m-0 inline-flex max-w-full items-start gap-2.5 text-[12px] text-muted">
+        <Pin size={12} className="lucide-inline mt-[3px] shrink-0" aria-hidden="true" />
+        <span className="min-w-0 whitespace-normal break-words" data-testid="pinned-memory-text">{text}</span>
+      </p>
+    </div>
+  )
+}
+
+/** The quiet centred pill both rows draw: an icon, the one-line text with its
+ *  full copy in the hover tip, and an optional control described by that text. */
+function SavedPill({ icon, text, testId, status, children }: {
+  icon: ReactNode
+  text: string
+  testId: string
+  status: string
+  children?: (descId: string) => ReactNode
+}) {
+  const { tip, tipHandlers, tipId } = useInstantTip()
+  // The bubble mounts only while open, so the link is described by a copy that
+  // is always in the DOM (`HoverTip` does the same). `hidden`, not `sr-only`:
+  // the visible span already reads the text in place.
+  const descId = useId()
+  const { 'aria-describedby': _bubbleId, ...handlers } = tipHandlers
+  void _bubbleId
+  return (
+    <div className="flex flex-col items-center" data-testid={`${testId}-row`} data-lesson-status={testId === 'lesson-saved' ? status : undefined} data-pinned-status={testId === 'pinned-memory' ? status : undefined}>
+      <div
+        className="inline-flex max-w-full items-center gap-2.5 rounded-full border border-border bg-bg-elevated px-3 py-1.5 text-[12px] text-muted"
+        data-testid={`${testId}-pill`}
+        /* Without a control the pill itself takes focus, so a keyboard reaches the full text. */
+        tabIndex={children ? undefined : 0}
+        {...handlers}
+      >
+        {icon}
+        <span className="min-w-0 truncate" data-testid={`${testId}-text`}>{text}</span>
+        {children?.(descId)}
         <span id={descId} hidden>{text}</span>
       </div>
       <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[min(26rem,calc(100vw-1rem))] whitespace-normal break-words">

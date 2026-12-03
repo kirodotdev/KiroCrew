@@ -19,10 +19,13 @@ logger = logging.getLogger(__name__)
 
 
 def _append(state: Any, slot: Any, text: str, meta: dict[str, Any]) -> None:
+    from kiro_crew import pinned_memory
     from kiro_crew.dashboard.state import append_and_surface
 
     try:
-        append_and_surface(state, slot, "notice", text, "msg msg-info", meta=meta)
+        append_and_surface(
+            state, slot, pinned_memory.ROW_ROLE, text, pinned_memory.ROW_CLASS, meta=meta
+        )
     except Exception:
         logger.warning("pinned memory notice not shown in %s", getattr(slot, "key", "?"))
 

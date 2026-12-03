@@ -229,6 +229,12 @@ export interface PriorRow {
  *  cannot be judged yet and is left unseen. */
 interface PriorJudgement { text: string; wait: boolean }
 
+/** The role a row is announced as: a pinned-memory change is a `card` row drawn as a
+ *  quiet line, spoken as a notice is. Shared by the tail and the rows above it. */
+function announcedRole(row: AnnouncementTail | undefined): string | undefined {
+  return row?.role === 'card' && (row.meta?.card as { surface?: unknown } | undefined)?.surface === 'pinned' ? 'notice' : row?.role
+}
+
 function priorJudgement({ row, speaker }: PriorRow, assistantName: string | undefined, next: RowKind, running: boolean): PriorJudgement {
   const silent = (wait = false): PriorJudgement => ({ text: '', wait })
   // `speaker` empty: a notice, whose text is spoken alone.
@@ -237,7 +243,7 @@ function priorJudgement({ row, speaker }: PriorRow, assistantName: string | unde
     : { text: who ? spoken(who, source) : messageAnnouncementText(source), wait: false }
   const inject = injectSpoken(row)
   if (inject) return said(inject.speaker, inject.source)
-  const role = row.role
+  const role = announcedRole(row)
   // The reader's own row may yet resolve to a teammate's, as the tail's does.
   if (role === 'user') return speaker.own ? silent(true) : said(speaker.speaker, sentSpokenSource(row.content ?? ''))
   if (isSystemNoticeKind(row.kind ?? (row.meta?.kind as string | undefined))) return silent()
@@ -387,7 +393,7 @@ export function useTranscriptAnnouncement(
     sentListeners.add(listener)
     return () => { sentListeners.delete(listener) }
   }, [announceSent])
-  const role = lastMsg?.role
+  const role = announcedRole(lastMsg)
   // A system notice (compaction, a session reload) is an assistant row the
   // transcript draws as a status card, not a reply, so it is never spoken as one.
   const systemNotice = isSystemNoticeKind(lastMsg?.kind ?? (lastMsg?.meta?.kind as string | undefined))
