@@ -1096,7 +1096,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             from kiro_crew.dashboard.mate_folders import follow_display_name
 
             await follow_display_name(
-                request.app.get("state"), agent.memory_store, member_label(name, agent)
+                request.app.get("state"), name, agent.memory_store, member_label(name, agent)
             )
         if agent.worker_conducts is not conducts_before:
             # A running worker keeps what its session start gave it, the kit and the
