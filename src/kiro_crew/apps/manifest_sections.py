@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from kiro_crew.apps.app_hosts import frame_origin_refusal
@@ -905,6 +905,10 @@ class Permissions:
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
     exposeToApps: list[str] = field(default_factory=list)  # noqa: N815
+    #: Keys of the raw ``permissions`` object no field above reads, sorted. They
+    #: grant nothing; install and enable name them (``unknown_permissions_notice``).
+    #: Not serialized.
+    unknown_keys: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {}
@@ -1071,7 +1075,38 @@ class Permissions:
             harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815
             bad_harness_requirements=not reqs_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
+            unknown_keys=sorted(str(k) for k in data if k not in PERMISSION_KEYS),
         )
+
+
+#: The ``permissions`` keys a manifest may declare: every field of
+#: :class:`Permissions` but the parse-state ones, which no manifest writes.
+PERMISSION_KEYS = frozenset(
+    f.name
+    for f in fields(Permissions)
+    if not f.name.startswith("bad_") and f.name != "unknown_keys"
+)
+
+#: Where an app author finds every ``permissions``, consent and ``contributes.*`` key.
+MANIFEST_REFERENCE_URL = (
+    "https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md"
+)
+
+
+def unknown_permissions_notice(permissions: Permissions) -> str:
+    """The line install and enable add for keys ``permissions`` does not know, or ``""``.
+
+    An unknown key is ignored rather than refused, so a manifest written for a newer
+    host still installs; the line keeps a mistyped or guessed grant from passing
+    as one that was asked for.
+    """
+    if not permissions.unknown_keys:
+        return ""
+    keys = ", ".join(f"permissions.{k}" for k in permissions.unknown_keys)
+    return (
+        f"ignored unknown manifest keys, which grant nothing: {keys} "
+        f"(the known keys: {MANIFEST_REFERENCE_URL}#permissions)"
+    )
 
 
 #: Seconds an ``onEnable`` / ``onDisable`` script gets when the manifest names none.

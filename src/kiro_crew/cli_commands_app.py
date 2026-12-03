@@ -926,6 +926,11 @@ def _handle_app(args: argparse.Namespace) -> None:
             try:
                 reg = register_app(args.name)
                 _print_file_only_app_result(args.name, enabled=True)
+                # What ``enable_app`` adds after ``enabled <name>``: the unknown
+                # permission keys, which name the manifest's own text.
+                enable_notice = result.message.partition("; ")[2]
+                if enable_notice:
+                    print(f"   {safe_terminal_line(enable_notice)}")
                 if reg.agents:
                     print(f"   Agents registered: {len(reg.agents)}")
                 if reg.skills:

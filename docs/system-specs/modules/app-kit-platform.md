@@ -3399,6 +3399,16 @@ stale entry serves the previous value while refreshing.
 because iterating a string yields its characters (`"*"` → the wildcard, and
 `"/api/chat"` → the prefix `"/"`, which matches every path).
 
+**An unknown `permissions` key grants nothing and is named, not refused.**
+`Permissions.from_dict` keeps the raw keys no field reads in `unknown_keys`
+(sorted, never serialized; `PERMISSION_KEYS` is the known set). `install_app`,
+`update_app` and `enable_app` end their success message with
+`unknown_permissions_notice`, which names each `permissions.<key>` and links the
+manifest reference, so a guessed key (`chat`, `sessionControl`) does not pass for
+the grant it meant. The CLI prints that message; its file-only enable, which prints
+its own line, prints the notice after it. Refusing it would break a manifest
+written for a newer host.
+
 **`permissions.mcpTools` scopes the app's own agents.** When it is non-empty,
 `bridges_agents._register_agents` → `_enforce_declared_mcp_tools` adds every
 host-managed tool the app did not declare (judged by
