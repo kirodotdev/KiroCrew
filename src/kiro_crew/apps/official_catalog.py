@@ -45,6 +45,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -688,6 +689,27 @@ def _curated_stars(entry: dict[str, Any]) -> int | None:
     return stars
 
 
+#: The publisher's ``updatedAt`` spelling: UTC, whole seconds (``2026-10-27T21:33:03Z``).
+_UPDATED_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+
+def valid_updated_at(value: Any) -> bool:
+    """Whether *value* is a well-formed ``updatedAt`` timestamp.
+
+    Display-ordering data only (the store's "Recently updated" sort), never a
+    trust cue. The shape is pinned so a hostile or garbled value cannot reach
+    the browser; the browser still parses defensively and sorts an unparseable
+    value as undated.
+    """
+    if not isinstance(value, str) or not _UPDATED_AT_RE.match(value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
+
+
 #: A git object name as the published document must spell it: sha1 (40 hex) or
 #: sha256 (64 hex). Defined here rather than imported from ``registry`` because
 #: that module imports THIS one; the duplication is one regex against a circular
@@ -853,6 +875,11 @@ def inventory(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["links"] = links
         if (stars := _curated_stars(entry)) is not None:
             row["stargazersCount"] = stars
+        # Every row here is git-sourced (`_coordinates` drops the rest). Absence
+        # means unknown: the store's "Recently updated" sort lists it last.
+        updated = entry.get("updatedAt")
+        if valid_updated_at(updated):
+            row["updatedAt"] = updated
         seen.add(name)
         rows.append(row)
     return rows

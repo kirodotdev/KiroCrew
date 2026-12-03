@@ -298,3 +298,25 @@ describe('DiscoverPage category names', () => {
     expect(screen.queryByText('Developer Tools')).toBeNull()
   })
 })
+
+describe('DiscoverPage sort', () => {
+  const app = (name: string, updatedAt?: string) => ({ name, displayName: name, description: '', version: '1.0.0', author: 'acme', tags: [], updatedAt })
+
+  it('lists apps by name first and, on "Recently updated", newest first with undated apps last', async () => {
+    shelf.browseApps = [
+      app('Alpha'),
+      app('Bravo', '2026-01-01T00:00:00Z'),
+      app('Charlie', '2026-09-01T00:00:00Z'),
+    ]
+    renderWithProviders(<DiscoverPage />)
+    await screen.findByText('Alpha')
+    // Default sort is unchanged: by name.
+    const order = () => screen.getAllByText(/^(Alpha|Bravo|Charlie)$/).map(el => el.textContent)
+    expect(order()).toEqual(['Alpha', 'Bravo', 'Charlie'])
+    fireEvent.click(screen.getByLabelText('pages.appsPage.sort_apps'))
+    fireEvent.click(await screen.findByRole('option', { name: 'pages.appsPage.recently_updated' }))
+    expect(order()).toEqual(['Charlie', 'Bravo', 'Alpha'])
+    // Radix hands focus back to the trigger on a frame: await it before the test ends.
+    await waitFor(() => expect(screen.getByLabelText('pages.appsPage.sort_apps')).toHaveFocus())
+  })
+})
