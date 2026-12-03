@@ -420,17 +420,20 @@ class AgentTurnPool:
             from kiro_crew.apps.agent_launch import unbind_session_app_agent
             from kiro_crew.skill_scope_pin import pin_session_skill_spec
 
-            # A stop's cancel settles before the session ends.
-            await controls.close()
-            # The key is never used again, so its own-agent verdict, its binding to
-            # the registered spec and its skill pin go with it.
-            _own_agent_by_session.pop(key, None)
             try:
-                await sessions.destroy(key)
-            except Exception:
-                logger.debug("%s: pooled session destroy failed", sdk.app_name, exc_info=True)
-            unbind_session_app_agent(key)
-            pin_session_skill_spec(key, None)
+                # A stop's cancel settles before the session ends.
+                await controls.close()
+            finally:
+                # The key is never used again, so its own-agent verdict, its binding
+                # to the registered spec and its skill pin go with it, a cancel of the
+                # caller's during the settle included.
+                _own_agent_by_session.pop(key, None)
+                try:
+                    await sessions.destroy(key)
+                except Exception:
+                    logger.debug("%s: pooled session destroy failed", sdk.app_name, exc_info=True)
+                unbind_session_app_agent(key)
+                pin_session_skill_spec(key, None)
 
 
 def _observers(

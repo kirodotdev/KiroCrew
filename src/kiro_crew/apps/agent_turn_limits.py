@@ -45,6 +45,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -223,6 +224,15 @@ def unasked_left_out(declared: object, narrowed: Sequence[str]) -> tuple[str, ..
     return tuple(out)
 
 
+def _file_mark(path: str) -> tuple[int, ...] | None:
+    """What tells one state of the file at *path* from any later write of it, or None."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 def _settings_grant(entry: object) -> bool:
     """Whether one ``toolsSettings`` entry may run a call unasked. Fails closed."""
     if not isinstance(entry, dict):
@@ -335,6 +345,7 @@ class TaskControls:
         "_provider",
         "_stats_before",
         "_billed_before",
+        "_spec_marks",
         "_stats_stopped",
         "_seen",
         "steps",
@@ -360,6 +371,8 @@ class TaskControls:
         # and the stream's running sum of an earlier turn, neither of them this task's.
         self._stats_before: Any = None
         self._billed_before: Any = None
+        # The spec files the limits were judged on, as they stood when they were read.
+        self._spec_marks: dict[str, tuple[int, ...] | None] = {}
         # The prompt a stop cancelled; a later prompt of the turn is cancelled too.
         self._stats_stopped: Any = None
         self._seen: set[str] = set()
@@ -411,13 +424,23 @@ class TaskControls:
         spec judged is the spec that runs.
         """
         from kiro_crew.apps import bridges
-        from kiro_crew.apps.agent_launch import _read_registered_spec, read_launch_copy
+        from kiro_crew.apps.agent_launch import (
+            _read_registered_spec,
+            read_launch_copy,
+            registered_spec_path,
+        )
 
+        agents_dir = bridges._kiro_agents_dir()
+        paths = [str(registered_spec_path(self._app, agent, agents_dir))]
+        if launch:
+            paths.append(str(agents_dir / f"{launch}.json"))
+        # Marked before the read, so a write during it reads as a change later.
+        self._spec_marks = {path: _file_mark(path) for path in paths}
         try:
             if launch:
                 spec = read_launch_copy(launch)
             else:
-                spec = _read_registered_spec(self._app, agent, bridges._kiro_agents_dir())
+                spec = _read_registered_spec(self._app, agent, agents_dir)
         except Exception:  # noqa: BLE001 - an unreadable spec cannot be narrowed
             logger.warning("an app agent's registered spec could not be read for its task")
             return "the agent's registered spec could not be read"
@@ -437,6 +460,22 @@ class TaskControls:
                     "this task's allowlist cannot leave them out: name them in tools, or take "
                     "them out of the agent"
                 )
+        return ""
+
+    def spec_moved(self) -> str:
+        """Why the spec judged by :meth:`spec_refusal` may not be the one that runs, or ``""``.
+
+        Asked once the session has loaded its spec. Each file read for the judgment (the
+        registered spec, and the launch copy kiro-cli runs) must be the very file it was,
+        unwritten since: a write in between, an update of the agent or another task's
+        republish of a changed copy, means the session may have loaded a spec nobody
+        judged. Blocking; a file that cannot be read again counts as moved.
+        """
+        if not self._spec_marks:
+            return "the agent's spec was never judged for this task"
+        for path, mark in self._spec_marks.items():
+            if mark is None or _file_mark(path) != mark:
+                return "the agent's spec changed while the task started, so it was not run"
         return ""
 
     def bind(self, provider: Any) -> None:

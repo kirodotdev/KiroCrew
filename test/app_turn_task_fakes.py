@@ -16,7 +16,7 @@ import pytest
 
 from kiro_crew import llm_helpers, name_grant
 from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, EVENT_TOOL_CALL, AcpEvent
-from kiro_crew.apps import agent_turn_sdk
+from kiro_crew.apps import agent_turn_limits, agent_turn_sdk
 from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.shared_crew import turn_gate
@@ -36,6 +36,8 @@ def pass_turn_checks(mp: pytest.MonkeyPatch) -> None:
     mp.setattr(agent_turn_sdk, "_claim_refusal", lambda _app, _provider, _copy: None)
     mp.setattr(agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None)
     mp.setattr(agent_turn_sdk, "_turn_approver", None, raising=False)
+    # The registered spec is a dict here, never a file: one stable mark stands for it.
+    mp.setattr(agent_turn_limits, "_file_mark", lambda _path: (0,))
 
     async def _admit(work: Any, **_kwargs: Any) -> Any:
         return await work

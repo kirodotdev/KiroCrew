@@ -10,6 +10,7 @@ credits and the steps; and the step past the cap, or credits at the cap, stop th
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -40,6 +41,9 @@ from kiro_crew.apps import agent_turn_limits as limits
 from kiro_crew.apps import agent_turn_sdk, spawn_sdk
 from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
 from kiro_crew.llm_helpers import ToolApprovalPolicy
+
+#: The file mark the shared fakes replace, for the test that writes a real spec file.
+_FILE_MARK = limits._file_mark
 
 
 @pytest.fixture(autouse=True)
@@ -313,6 +317,67 @@ def test_an_agent_spec_that_changes_while_the_task_waits_is_judged_as_launched(
     with pytest.raises(AgentTurnRefused, match="task limits"):
         run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, tools=["read"]))
     assert manager.opened == [] and len(denials) == 1
+
+
+def test_a_spec_written_while_the_task_starts_is_refused(
+    monkeypatch, work: Path, tmp_path: Path, spec, denials
+) -> None:
+    """An update that lands while the session loads its spec: nothing judged it."""
+    registered = tmp_path / "registered.json"
+    registered.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(agent_launch, "registered_spec_path", lambda *_a, **_k: registered)
+    monkeypatch.setattr(limits, "_file_mark", _FILE_MARK)
+    seen = streaming(monkeypatch, [])
+
+    class _Writing(Manager):
+        async def get_or_create(self, key: str, agent: str | None = None, **kwargs: Any):
+            registered.write_text('{"allowedTools": ["@gh"]}', encoding="utf-8")
+            return await super().get_or_create(key, agent, **kwargs)
+
+    manager = _Writing()
+    with pytest.raises(AgentTurnRefused, match="changed while the task started"):
+        run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, tools=["read"]))
+    assert len(manager.opened) == 1 and seen == {} and len(denials) == 1
+
+
+def test_a_cancel_while_a_stop_settles_still_ends_the_session(monkeypatch, work: Path) -> None:
+    streaming(monkeypatch, [step("c1"), step("c2")])
+    destroyed: list[str] = []
+
+    class _Recording(Manager):
+        async def destroy(self, key: str) -> None:
+            destroyed.append(key)
+
+    class _NeverAcked(Provider):
+        async def cancel(self, *, wait_ack_timeout: float = 0.0) -> str:
+            self.cancels += 1
+            await asyncio.Event().wait()
+            return "acked"
+
+    manager = _Recording()
+    manager.provider = _NeverAcked()
+    close = limits.TaskControls.close
+
+    async def _scenario() -> None:
+        settling = asyncio.Event()
+
+        async def _close(controls: Any) -> None:
+            settling.set()
+            await close(controls)
+
+        monkeypatch.setattr(limits.TaskControls, "close", _close)
+        task = asyncio.ensure_future(
+            sdk(manager, work, Gate()).pool().run("x", agent=AGENT, max_turns=1)
+        )
+        await settling.wait()
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    run(_scenario())
+    assert manager.provider.cancels == 1
+    assert destroyed == [manager.opened[0]["key"]]
 
 
 def test_an_allowlisted_task_names_its_agent_and_a_bad_cap_is_refused(

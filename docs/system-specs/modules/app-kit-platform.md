@@ -9104,7 +9104,12 @@ calls, one per call id, from the turn's stream and its permission requests) and 
   is judged twice: before the task waits for a place, and again inside `_gated_turn`,
   under the key's claim lock, of the copy the turn launches (`read_launch_copy` on
   kiro-cli, the registered file KAS reads), so an update to the agent during the wait is
-  judged before any session starts, with one denial row ("refused by task limits"). A
+  judged before any session starts, with one denial row ("refused by task limits"). Each
+  file read for that judgment (the registered spec, and the launch copy on kiro-cli) is
+  marked before it is read (device, inode, size and both nanosecond times), and once the
+  session has loaded its spec `TaskControls.spec_moved` reads the marks again: a write in
+  between, an update of the agent or another task's republish of a changed copy, resets
+  the session before any prompt and refuses the task ("refused by agent launch"). A
   permission request is on the list only by the identity the host read from the frame
   (`mcp_identity_trusted` and the stamped `tool_name`: a built-in answers to
   `tool_names.builtin_names`, deny-only aliases left out, an MCP call to `@server` and

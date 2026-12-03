@@ -735,6 +735,10 @@ class AgentTurnSDK:
             # Before the claimed-session check, so another agent's session is never reset.
             running = await self._require_session_agent(sessions, key, asked)
             refused = await asyncio.to_thread(_claim_refusal, self._app, provider, launch)
+            if not refused and controls is not None and controls.needs_spec:
+                # The session has loaded its spec: a write to it since the limits read
+                # it means the agent may run a spec nobody judged.
+                refused = await asyncio.to_thread(controls.spec_moved)
             if refused:
                 # Started off the registered spec: never serves a turn, so the next
                 # claim of the key cold-starts.
