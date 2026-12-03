@@ -2518,8 +2518,12 @@ neighbours sit about 70 px apart and a phone's view still holds dozens of
 memories; a pan keeps the view's centre over the layout's bounds (`panBy`), so
 neither ever leaves the canvas showing empty space, which read as a blank canvas
 on a phone. Its opacity follows the screen-saturation rule (`inkAlpha`): a
-cluster's dots ink about 60% of its disc on screen, never below 18% opacity,
-so a crowded topic reads light at the overview and turns solid as it spreads.
+topic's dots ink about 60% of its round on screen, never below 18% opacity,
+so a crowded view reads light at the overview and turns solid as it spreads.
+The view takes one ink for every dot (`viewInk`): the build sizes each round by
+√count, so `inkAlpha` gives every topic the same value right after a build, and
+the view's ink is the one for the median r²/count of every topic the overview
+returned. A topic that grew or shrank since the build, or a pan, does not move it.
 Labels are plain text with a halo, always horizontal. A topic's name sits over
 its cluster in a deeper (light theme) or paler (dark theme) shade of its colour,
 semibold, one size for every topic (13 px on a canvas under 600 px, 15 wider),
@@ -2703,9 +2707,18 @@ placement can sit at its old place until its new tile is read, about one whole
 re-read pass (about 4 s on a 22k store, 11.6 s on a 92,060-row one at full
 network speed). Tiles that arrive within 250 ms join
 in one redraw, and not while the view moves: each redraw uploads every drawn
-mark. A zoom resizes and re-inks the marks together at most every 100 ms, so
-their look never jumps when the zoom stops, and repaints once more when it
-settles. A settle keeps every name already shown first, a topic's while its
+mark. A zoom sizes and inks the dots in the frame the camera moves and sends no
+per-dot buffer: the zoom's dot size goes to cosmos.gl's `pointSizeScale` and its
+ink (`viewInk`) to the patched shader's `kcInk` uniform, which scales each dot's
+own alpha before the search and recall lights read it, so a lit hit and a recall
+flash stay as bright as before. The per-dot buffers keep only what differs per
+memory: its kind's size factor (`KIND_SIZE`), its topic colour and an experience's
+fade; they are sent for theme, filter, focus and new memories only. Links fade with
+the zoom too and get one colour buffer every frame of a zoom through
+`setLinkColorsNow`, with no `render()`, so the look never steps and a running
+motion keeps running. Without the shader patch (the dev pre-bundle) the stock
+`pointOpacity` carries the ink, and a zoom frame only stages the link colours,
+which take the zoom's ink at the settle's draw. A settle keeps every name already shown first, a topic's while its
 disc stays on screen at least 24 px wide (`KEEP_TOPIC_PX`) even when another
 name now shares its grid cell, and adds others only where there is room. Placed names stay visible during
 the move until their replacements are ready, and each one rides the camera the
@@ -2926,15 +2939,24 @@ show, stay dark. Without an embedding model it answers 409
 `meaning_unavailable`, and the graph shows the list's "Search by meaning is not
 available" notice with its Search by words button. A box drawn over a lit search
 counts (`/api/memory/graph/select` with `q` and `mode`) and hands to the Memories
-list the same words in the same mode. The canvas lights the
-set (`memoryGraph/graphLight.ts`): each hit glows by its score relative to the
-set's own range (opacity 0.7 to 1, drawn 1.5 to 2.2 times its size), every other mark dims to
-0.1 opacity and turns 80% grey, links between two hits grow 3× stronger and the
-rest dim, only the topics holding hits keep their names, each with its hit count
-(`topic · 12`), a chip says how many are lit (`12 found`), and the
-camera fits the lit set. Lighting, changing and clearing (the search box is a
-search field: its clear button and Escape empty it) fade over the same 250 ms
-ease-out as a camera move, and jump straight to the end under reduced motion.
+list the same words in the same mode. The canvas lights the set on its dots, in
+the patched point shader (`memoryGraph/graphSearchLight.ts` plans it,
+`ActivityRunner.setSearch` uploads two per-point buffers once per search,
+`SEARCH_GLSL` in `scripts/cosmos-graph-activity.mjs` draws it, so no dot is
+repainted on the CPU while it moves): hits light by score rank, the best at once and
+the last 900 ms later (earlier ranks closer together), each rising over 220 ms and
+brightened by its score relative to the set's own range; a hit is its own dot made
+bright, at its own size and shape, with no glow around it; the best ten flash
+brighter once; every other dot dims to 0.1 opacity and turns 80% grey over the same
+1,120 ms. Links between two hits grow 3× stronger and the rest dim over that beat,
+only the topics holding hits keep their names, each with its hit count
+(`topic · 12`), a chip says how many are lit (`12 found`), and the camera fits the
+lit set. A new search starts from how dim the graph already is; clearing (the search
+box is a search field: its clear button and Escape empty it) returns every dot over
+380 ms; recall lights nothing while a search is lit. Under reduced motion, or with
+the tab hidden, the end state shows at once. A search that answers before the
+canvas's WebGL device is up is sent again once it is (`g.ready`), and one sent
+before the dots are placed is sent again when they are (`ActivityRunner.refit`).
 The graph also shows memory reads as they happen. `GET /api/memory/recall` (the
 agent's `memory_recall`, the page's Test recall) and a session's first prompt send
 a `memory_activity` frame (`memory_graph_activity.announce`) to owner sockets only
@@ -2989,7 +3011,7 @@ own colours (hover, focus and greying still apply on top): a tween of link
 colours in flight uses them from then on, and colours a
 `setLinkColors` staged for a later `render()` are replaced. When it cannot
 upload (no device yet, links waiting for a `render()`, another link count) it
-keeps nothing and returns false. The tab does not call it yet. Lights stop under
+keeps nothing and returns false; the tab then stages them with `setLinkColors`. Lights stop under
 reduced motion, while the browser tab is hidden and while the canvas is off
 screen (scrolled away, or its tab hidden), and reads received while stopped are
 dropped. The canvas holds memories whose own position or whose cluster disc
