@@ -1991,6 +1991,40 @@ stays queued puts the turn back (`crew_pause.rehold`). A restart keeps the
 record, the queued messages and the owed turns, and drops the worker reports, app
 wakes and notes that waited in memory, as after a Stop.
 
+**Several Bots at once** (decision 2026-12-03). The Bots page count line carries one
+quiet menu trigger at its right end, the Pause icon and the text "Pause or resume
+bots" (that text truncates in a narrow column, never the count;
+`CrewBotsPauseMenu.tsx`, mounted from `MembersPageRoster.tsx`), drawn only when
+the owner check answered owner
+(`useViewerIsNotOwner().owner`, so not while it loads or failed), never while the
+count line shows its dash, and only while the page lists a Bot (`shownMembers`;
+`OtherCrewsBots` rows are never in it). Its items, **Pause bots…** (while a listed
+Bot is not paused) and **Resume bots…** (while one is), each open one dialog that
+re-reads `GET /api/members` (its own uncached query) and lists the listed Bots in
+that state in the page's order (as the team groups draw them, top to bottom, then
+any a filter keeps off the list), nothing ticked, with a Select all checkbox; while
+the read is out it
+says so with the action disabled, a failed read renders through `ErrorNotice` with
+only Cancel, and no Bot left in that state says so with only Close. The dialog is
+the confirmation: above the list, plural lines say what stops now, what waits and
+skips until Resume, and what is not held (Resume: each Bot continues what its pause
+stopped). The press runs the card's own calls one Bot at a time in list order and
+never stops at a failure: Pause opens every ticked Bot's thread first
+(`POST /api/members/{slug}/thread`), pauses the key it answers, and pauses nothing
+when the answer's `member` is not that Bot (a shared slug); Resume calls
+`.../resume` for the row's `slot_key`, and an answer with `failed`, one that still
+says `paused` (a stopped turn the hand-back could not continue, held again), or any
+error (a `not_paused` 409 included) counts as could not. While it runs the dialog
+ignores every close (its X, Escape, an outside press; Cancel is disabled) and each
+ticked row shows it is in progress; it then names the Bots paused (resumed), those
+paused whose `not_stopped` was non-empty ("Paused, still finishing"; the pause route
+names there the root's own turn as well as a crew member's when the stop could not
+end it), and those it could not, with Close as its one action, and invalidates the
+roster and each touched key's worker-list query, as the card does. The list and the
+result come from the read the run started with, so a re-read meanwhile changes
+neither, and a dialog already open stays to its end when the count line goes to its
+dash (only the trigger goes). No new route, pause record or worker-list change backs it.
+
 A Bot created on the New Bot card owes a goal welcome (`kind: "goal"`).
 Its first turn runs the same once-only claim, emptiness and busy checks and the
 same "no transcript row" dispatch, with the hidden kickoff
