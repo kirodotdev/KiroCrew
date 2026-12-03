@@ -1636,19 +1636,23 @@ sessions the panel lists, NOT of the account.
 **What a session's sub-agents spent is a separate part, read from its fold.** The
 session's crew-log `usage` fold does attribute each child: a `subagent/*` closer bills
 into `credits_by_source["subagent"]` in the log of the session that dispatched it, so a
-child counts once, in that session. `slot_spend` and `cost_breakdown` therefore carry
-`credits_subagents` beside each session's `credits` (and `cost_breakdown` a window
-`credits_subagents` beside its `credits`, summed over every session of the window, not
-only the listed ones), through
-`telemetry_subagent_credits.subagent_credit_parts(slots, prime=...)`. It reads
-`read_slot_projection(slot, "usage", cold=False)`, so a polled request never folds a
-session cold. For a cell with nothing warm, `cost_breakdown` asks one
-`slot_prime.schedule` and leaves that answer out of its cache, since the shard
-fingerprint cannot see the prime land; `slot_spend`, read on the Sessions table's poll
-for every session of its window, primes nothing, so its primes cannot queue ahead of the
-socket baselines that share the prime worker. `null` is "Not reported", never 0: no
-crew log, a cold cell, or a bucket whose `reported` is 0. The part covers the whole session, not the window, because
-the fold keeps no time split. The `subagent` rows stay dropped, so no existing figure
+child counts once, in that session. `cost_breakdown` therefore carries
+`credits_subagents` beside each session's `credits`, and a window `credits_subagents`
+beside its `credits`, summed over every session of the window, not only the listed
+ones, through `telemetry_subagent_credits.subagent_credit_parts(slots)`. A row's slot
+is mapped to the name its crew log is filed under (`chat_utils.crew_log_slots_for`, the
+first name with a unit), since a cron row says `cron:<job>` while its log says
+`cron-<job>`. The fold is read with `read_slot_projection(..., "usage", cold=False)`, so
+a polled request never folds a session cold: a cell with nothing warm asks one
+`slot_prime.schedule`, and while that prime is queued or running the answer is left out
+of the cache, since the shard fingerprint cannot see the prime land. Several rows can
+resolve to one crew log (every run of a stateless cron job reads its job tab's log), so
+a log's part goes to the costliest of its rows and the others read `null`: a child
+counts once. `null` is "Not reported", never 0: no crew log, a cold cell, a log another
+row already carries, or a bucket whose `reported` is 0. The part covers the whole
+session, not the window, because the fold keeps no time split.
+`slot_spend` carries no such part: its one reader, the Sessions table, does not show it,
+and it would cost a fold read per session on every poll. The `subagent` rows stay dropped, so no existing figure
 moves, and a dollar view (`unit: "usd"`, or the nested `usd` block) carries `null`
 because the fold bills children in credits, which also keeps a session listed in both
 views of a mixed window from counting its children twice.

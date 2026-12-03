@@ -397,9 +397,10 @@ def cost_breakdown(
     # window a session listed in both views then counts its children once.
     # A pending prime leaves this result uncached, so the next poll reads the part the
     # prime produced instead of a memo the shard fingerprint cannot invalidate.
-    parts, priming = (
-        subagent_credit_parts(convos, prime=True) if field == "credits" else ({}, False)
-    )
+    # Rows that share one crew log give its part to the costliest of them, the row the
+    # session list shows first.
+    ranked = sorted(convos, key=lambda s: -float(convos[s]["credits"]))
+    parts, priming = subagent_credit_parts(ranked) if field == "credits" else ({}, False)
     reported_parts = [part for part in parts.values() if part is not None]
     subagent_total = round(sum(reported_parts), places) if reported_parts else None
 

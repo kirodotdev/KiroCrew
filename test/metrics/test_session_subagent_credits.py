@@ -1,8 +1,8 @@
 """What each session's sub-agents spent, beside its own credits, on the Telemetry panel.
 
-Sub-agent usage rows name no parent session, so the spend readers drop them. The
+Sub-agent usage rows name no parent session, so the spend breakdown drops them. The
 session's crew-log ``usage`` fold does attribute them, and ``credits_subagents`` is
-read from there. These drive the real writer, fold and readers over a real crew log.
+read from there. These drive the real writer, fold and reader over a real crew log.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
 
 @pytest.fixture()
 def store(tmp_path, monkeypatch):
-    """Point both spend readers at one throwaway row store, with no memo carried over."""
+    """Point the spend breakdown at a throwaway row store, with no memo carried over."""
 
     def _write(rows):
         d = tmp_path / "usage" / "tokens"
@@ -54,8 +54,6 @@ def store(tmp_path, monkeypatch):
         monkeypatch.setattr(usage_mod, "_shards_in_window", lambda days, until=None: [shard])
         monkeypatch.setattr(usage_mod, "_COST_CACHE", None)
         monkeypatch.setattr(usage_mod, "_COST_CACHE_KEY", None)
-        monkeypatch.setattr(usage_mod, "_SLOT_SPEND_CACHE", {})
-        monkeypatch.setattr(usage_mod, "_SLOT_SPEND_CACHE_SIG", ())
         return shard
 
     return _write
@@ -89,10 +87,6 @@ def test_a_session_reports_its_sub_agents_beside_its_own_credits(store):
     _warm(SLOT)
     store([_row(slot=SLOT, credits=2.0)])
 
-    spend = usage_mod.slot_spend()[f"dashboard:{SLOT}"]
-    assert spend["credits"] == 2.0
-    assert spend["credits_subagents"] == 18.0
-
     d = usage_mod.cost_breakdown(7)
     row = _convos(d)[SLOT]
     assert row["credits"] == 2.0
@@ -110,7 +104,6 @@ def test_the_sub_agent_rows_stay_out_of_every_existing_figure(store):
         + [_row(slot=f"subagent:{i:08x}", credits=9.0) for i in range(2)]
     )
 
-    assert set(usage_mod.slot_spend()) == {f"dashboard:{SLOT}"}
     d = usage_mod.cost_breakdown(7)
     assert list(_convos(d)) == [SLOT]
     assert d["conversation_count"] == 1
@@ -126,9 +119,6 @@ def test_no_fold_and_nothing_reported_read_as_not_reported(store):
     _warm(OTHER)
     store([_row(slot=SLOT, credits=2.0), _row(slot=OTHER, credits=1.0)])
 
-    spend = usage_mod.slot_spend()
-    assert spend[f"dashboard:{SLOT}"]["credits_subagents"] is None
-    assert spend[f"dashboard:{OTHER}"]["credits_subagents"] is None
     d = usage_mod.cost_breakdown(7)
     assert _convos(d)[SLOT]["credits_subagents"] is None
     assert _convos(d)[OTHER]["credits_subagents"] is None
@@ -142,13 +132,49 @@ def test_a_child_counts_once_in_the_session_that_started_it(store):
     _warm(SLOT, OTHER)
     store([_row(slot=SLOT, credits=2.0), _row(slot=OTHER, credits=1.0)])
 
-    spend = usage_mod.slot_spend()
-    assert spend[f"dashboard:{SLOT}"]["credits_subagents"] == 18.0
-    assert spend[f"dashboard:{OTHER}"]["credits_subagents"] == 5.0
     d = usage_mod.cost_breakdown(7)
     assert _convos(d)[SLOT]["credits_subagents"] == 18.0
     assert _convos(d)[OTHER]["credits_subagents"] == 5.0
     assert d["credits_subagents"] == 23.0
+
+
+def test_a_cron_session_is_read_under_the_name_its_crew_log_uses(store):
+    """A cron row says ``cron:<job>`` while its crew log is filed under ``cron-<job>``."""
+    _session("cron-nightly", "acp-cron", turn_credits=1.0, child_credits=[7.0])
+    _warm("cron-nightly")
+    store([_row(slot="cron:nightly", credits=1.0)])
+
+    d = usage_mod.cost_breakdown(7)
+    assert _convos(d)["cron:nightly"]["credits_subagents"] == 7.0
+    assert d["credits_subagents"] == 7.0
+
+
+def test_runs_that_share_one_crew_log_count_its_children_once(store):
+    """Every run of a stateless cron job resolves to the job tab's one crew log."""
+    _session("cron-nightly", "acp-cron", turn_credits=1.0, child_credits=[7.0])
+    _warm("cron-nightly")
+    store(
+        [_row(slot="cron:nightly:run-a", credits=3.0), _row(slot="cron:nightly:run-b", credits=1.0)]
+    )
+
+    d = usage_mod.cost_breakdown(7)
+    rows = _convos(d)
+    assert rows["cron:nightly:run-a"]["credits_subagents"] == 7.0
+    assert rows["cron:nightly:run-b"]["credits_subagents"] is None
+    assert d["credits_subagents"] == 7.0
+
+
+def test_a_prime_backing_off_does_not_keep_the_breakdown_uncached(store, monkeypatch):
+    """A cold cell with no prime in flight reads null and the answer is cached."""
+    _session(SLOT, "acp-one", turn_credits=2.0, child_credits=[18.0])
+    assert_drained()
+    crew_log.forget_slot_folds()
+    monkeypatch.setattr(slot_prime, "schedule", lambda *a, **k: False)
+    store([_row(slot=SLOT, credits=2.0)])
+
+    first = usage_mod.cost_breakdown(7)
+    assert _convos(first)[SLOT]["credits_subagents"] is None
+    assert usage_mod.cost_breakdown(7) is first
 
 
 def test_a_dollar_view_carries_no_sub_agent_part(store):
@@ -176,15 +202,3 @@ def test_a_cold_fold_is_primed_rather_than_folded_on_the_request(store):
     assert slot_prime.primes_run(SLOT, "usage") == 1
     # No shard changed, so only an answer left uncached while it primed reads the part.
     assert _convos(usage_mod.cost_breakdown(7))[SLOT]["credits_subagents"] == 18.0
-
-
-def test_the_sessions_table_reader_never_primes_a_cold_fold(store):
-    """``slot_spend`` reads warm cells only: its poll must not queue a prime per session."""
-    _session(SLOT, "acp-one", turn_credits=2.0, child_credits=[18.0])
-    assert_drained()
-    crew_log.forget_slot_folds()
-    store([_row(slot=SLOT, credits=2.0)])
-
-    assert usage_mod.slot_spend()[f"dashboard:{SLOT}"]["credits_subagents"] is None
-    assert slot_prime.drain(timeout=FALLBACK_TIMEOUT_SECS)
-    assert slot_prime.primes_run(SLOT, "usage") == 0

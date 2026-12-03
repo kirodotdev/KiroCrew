@@ -75,4 +75,4 @@ def test_the_cost_breakdown_skips_a_row_whose_credits_are_not_a_number(shard, ba
 def test_slot_spend_skips_a_row_whose_credits_are_not_a_number(shard, bad) -> None:
     shard(_row(credits=bad), _row(credits=2.5))
     spend = usage_mod.slot_spend()
-    assert spend[f"dashboard:{_SLOT}"] == {"credits": 2.5, "turns": 1, "credits_subagents": None}
+    assert spend[f"dashboard:{_SLOT}"] == {"credits": 2.5, "turns": 1}

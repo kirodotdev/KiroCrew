@@ -46,7 +46,7 @@ def spend_key_for_slot(slot: str) -> str:
     return f"dashboard:{slot}" if _BARE_CHAT_SLOT_RE.match(slot) else slot
 
 
-_SLOT_SPEND_CACHE: dict[str, dict[str, float | None]] = {}
+_SLOT_SPEND_CACHE: dict[str, dict[str, float]] = {}
 
 
 _SLOT_SPEND_CACHE_SIG: tuple[object, ...] = ()
@@ -64,9 +64,8 @@ _SLOT_SPEND_CACHE_AT: float = 0.0
 _SLOT_SPEND_TTL_S = 60.0
 
 
-def slot_spend(days: int = SPEND_WINDOW_DAYS) -> dict[str, dict[str, float | None]]:
-    """Per-session spend over the last *days*: ``{session_key: {"credits", "turns",
-    "credits_subagents"}}``.
+def slot_spend(days: int = SPEND_WINDOW_DAYS) -> dict[str, dict[str, float]]:
+    """Per-session spend over the last *days*: ``{session_key: {"credits", "turns"}}``.
 
     This is the ONE aggregation path that both the Sessions table and the Spend
     tab's per-conversation view must go through. It uses the same per-row
@@ -79,17 +78,7 @@ def slot_spend(days: int = SPEND_WINDOW_DAYS) -> dict[str, dict[str, float | Non
     seconds does not re-read the window while the moving cutoff still takes
     effect. Safe to call from a thread (the offloaded sampling thread in
     session_memory).
-
-    ``credits_subagents`` is what the session's sub-agents spent, read from its
-    crew-log ``usage`` fold rather than from the rows (see
-    :func:`~kiro_crew.dashboard.handlers.telemetry_subagent_credits.subagent_credit_parts`),
-    or ``None`` when nothing reported it or the fold has no warm cell. ``credits`` and
-    ``turns`` never include it.
     """
-    # Imported here, not at module level: a name an owner imports from outside the
-    # usage family is served by the facade, and this helper is not part of it.
-    from kiro_crew.dashboard.handlers.telemetry_subagent_credits import subagent_credit_parts
-
     global _SLOT_SPEND_CACHE, _SLOT_SPEND_CACHE_SIG, _SLOT_SPEND_CACHE_AT
 
     now = time.time()
@@ -105,9 +94,7 @@ def slot_spend(days: int = SPEND_WINDOW_DAYS) -> dict[str, dict[str, float | Non
         return _SLOT_SPEND_CACHE
 
     cutoff = now - (days * 86400)
-    out: dict[str, dict[str, float | None]] = {}
-    slot_of: dict[str, str] = {}
-    sums_of: dict[str, list[float]] = {}
+    out: dict[str, dict[str, float]] = {}
 
     for path in paths:
         try:
@@ -133,22 +120,11 @@ def slot_spend(days: int = SPEND_WINDOW_DAYS) -> dict[str, dict[str, float | Non
                         continue
                     # Normalize bare dashboard keys to the full session-key form.
                     key = spend_key_for_slot(slot)
-                    slot_of.setdefault(key, slot)
-                    sums = sums_of.setdefault(key, [0.0, 0.0])
-                    sums[0] += float(credits)
-                    sums[1] += 1
+                    cur = out.setdefault(key, {"credits": 0.0, "turns": 0.0})
+                    cur["credits"] += float(credits)
+                    cur["turns"] += 1
         except (OSError, UnicodeDecodeError):
             continue
-    # Warm cells only, never a prime: the Sessions table's poll reads this for every
-    # session of the window, and its primes would queue ahead of the socket baselines
-    # that share the prime worker. The Telemetry panel's reader primes instead.
-    parts, _pending = subagent_credit_parts(slot_of.values(), prime=False)
-    for key, (credits_sum, turns) in sums_of.items():
-        out[key] = {
-            "credits": credits_sum,
-            "turns": turns,
-            "credits_subagents": parts[slot_of[key]],
-        }
 
     _SLOT_SPEND_CACHE, _SLOT_SPEND_CACHE_SIG = out, sig
     _SLOT_SPEND_CACHE_AT = now
