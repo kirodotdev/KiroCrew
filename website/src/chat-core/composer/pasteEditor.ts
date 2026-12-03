@@ -17,6 +17,7 @@ import {
   expandAll,
   fenceCodePasteInDraft,
 } from '../../utils/pasteTokens'
+import { keepPastedLinksInDraft } from './pasteLinks'
 
 /* The Paste atom's editor half (chat-core RFC §3 layer 4, P3-c; the block
    state is `composerPastes.ts`). Collapsed-paste tokens and the clipboard: a
@@ -376,27 +377,37 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
       e.clipboardData.getData('vscode-editor-data'),
       fencePastedCode,
     )
-    const content = fenced ?? cleaned
-
     // Big paste → collapse into a `[ Paste #N ]` chip. Uses the cleaned text so
     // the chip's line count and stored content exclude the stripped blanks.
     // `showFullPastes` opts out for every paste, the same way forceRaw opts out
     // for one; the paste then falls through to the plain-insert path below.
-    if (onPasteBlocksChange && !forceRaw && !showFullPastes && shouldCollapsePaste(cleaned)) {
+    const collapse = Boolean(onPasteBlocksChange) && !forceRaw && !showFullPastes && shouldCollapsePaste(cleaned)
+    // Surround a chip with newlines so it lives on its own line — long-form
+    // pasted content rarely flows with typed text around it. Skip the leading
+    // newline when the caret is at the start of a line, and the trailing one
+    // when the caret is at the end of a line. Also skip the leading one when
+    // everything before the caret on its line is a bare blockquote prefix
+    // (`> `, `> > `, optionally indented): the user is quoting the paste, and
+    // forcing the chip down a line strands the `>` above it.
+    const linePrefix = before.slice(before.lastIndexOf('\n') + 1)
+    const leadingNewline = collapse && before && !before.endsWith('\n') && !isBlockquotePrefix(linePrefix) ? '\n' : ''
+    const trailingNewline = collapse && after && !after.startsWith('\n') ? '\n' : ''
+    // Links are judged in the draft the composer sends: a chip expands between
+    // the newlines that surround it.
+    const linked = forceRaw || fenced
+      ? cleaned
+      : keepPastedLinksInDraft(
+        cleaned,
+        e.clipboardData.getData('text/html'),
+        expandAll(before, pasteBlocks) + leadingNewline,
+        trailingNewline + expandAll(after, pasteBlocks),
+      )
+    const content = fenced ?? linked
+
+    if (collapse && onPasteBlocksChange) {
       e.preventDefault()
       const block: PasteBlock = { id: makePasteId(), seq: nextSeq(pasteBlocks), lines: countLines(cleaned), content }
       const token = formatToken(block)
-      // Surround the token with newlines so the chip lives on its own line —
-      // long-form pasted content rarely flows with typed text around it.
-      // Skip the leading newline when the caret is at the start of a line,
-      // and the trailing one when the caret is at the end of a line. Also
-      // skip the leading one when everything before the caret on its line is
-      // a bare blockquote prefix (`> `, `> > `, optionally indented): the
-      // user is quoting the paste, and forcing the chip down a line strands
-      // the `>` above it.
-      const linePrefix = before.slice(before.lastIndexOf('\n') + 1)
-      const leadingNewline = before && !before.endsWith('\n') && !isBlockquotePrefix(linePrefix) ? '\n' : ''
-      const trailingNewline = after && !after.startsWith('\n') ? '\n' : ''
       const insert = leadingNewline + token + trailingNewline
       lastPasteRef.current = { text: pasted, inserted: insert, at: now }
       valueFromUserRef.current = true // a paste is a real user edit, not a draft restore
@@ -413,10 +424,11 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
     }
 
     // Inline paste. Only intercept when it inserts something other than the
-    // clipboard text (stripped trailing blanks, or a fence) AND something
-    // remains — an all-blank clipboard (insert === '') is left to the browser
-    // so the paste is never a silent no-op. A fence goes on lines of its own.
-    const insert = fenced ? onOwnLines(fenced, before, after) : cleaned
+    // clipboard text (stripped trailing blanks, a fence, or kept links) AND
+    // something remains — an all-blank clipboard (insert === '') is left to the
+    // browser so the paste is never a silent no-op. A fence goes on lines of
+    // its own.
+    const insert = fenced ? onOwnLines(fenced, before, after) : linked
     if (insert !== pasted && insert !== '') {
       e.preventDefault()
       lastPasteRef.current = { text: pasted, inserted: insert, at: now }

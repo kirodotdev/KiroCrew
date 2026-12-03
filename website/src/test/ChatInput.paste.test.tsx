@@ -950,3 +950,92 @@ describe('ChatInput paste: terminal draft', () => {
     expect(ta.value).toBe(`! ${PYTHON_PASTE}`)
   })
 })
+
+describe('ChatInput paste: rich text keeps its links', () => {
+  const html = '<p>Read the <a href="https://example.com/runbook">runbook</a> first.</p>'
+  const plain = 'Read the runbook first.'
+  const linked = 'Read the [runbook](https://example.com/runbook) first.'
+  const pasteRich = (textarea: HTMLElement, text: string, richHtml: string) =>
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        types: ['text/plain', 'text/html'],
+        items: [],
+        getData: (type: string) => (type === 'text/html' ? richHtml : text),
+      },
+    })
+
+  beforeEach(() => {
+    ;(document as unknown as { execCommand: (...a: unknown[]) => boolean }).execCommand = vi.fn(() => false)
+  })
+
+  it('inserts a small paste with its link written as markdown', () => {
+    const onChange = vi.fn()
+    renderWithProviders(<ChatInput value="" onChange={onChange} onSend={vi.fn()} />)
+    pasteRich(screen.getByRole('textbox'), plain, html)
+    expect(onChange).toHaveBeenCalledWith(linked)
+  })
+
+  it('keeps the link in the content of a paste that collapses into a chip', () => {
+    const onPasteBlocksChange = vi.fn()
+    renderWithProviders(
+      <ChatInput value="" onChange={vi.fn()} onSend={vi.fn()} onPasteBlocksChange={onPasteBlocksChange} />,
+    )
+    const filler = `${'x'.repeat(250)}\nsecond\nthird`
+    pasteRich(screen.getByRole('textbox'), `${filler}\n${plain}`, `<pre>${filler}</pre>${html}`)
+    expect(onPasteBlocksChange).toHaveBeenCalledWith([
+      expect.objectContaining({ seq: 1, lines: 4, content: `${filler}\n${linked}` }),
+    ])
+  })
+
+  it('judges a chip paste on the line of its own the chip goes on', () => {
+    const onPasteBlocksChange = vi.fn()
+    renderWithProviders(
+      <ChatInput value="## Setup" onChange={vi.fn()} onSend={vi.fn()} onPasteBlocksChange={onPasteBlocksChange} />,
+    )
+    const ta = screen.getByRole('textbox') as HTMLTextAreaElement
+    ta.setSelectionRange(8, 8)
+    // On its own line under the heading, the indented first line is code.
+    const chip = '    pip install requests\nsecond\nthird\nfourth'
+    const chipHtml = '<p>pip install <a href="https://pypi.org/project/requests">requests</a></p><p>second</p><p>third</p><p>fourth</p>'
+    pasteRich(ta, chip, chipHtml)
+    expect(onPasteBlocksChange).toHaveBeenCalledWith([expect.objectContaining({ seq: 1, lines: 4, content: chip })])
+  })
+
+  it('keeps the plain text on a raw paste (Ctrl+Shift+V)', () => {
+    const onChange = vi.fn()
+    renderWithProviders(<ChatInput value="" onChange={onChange} onSend={vi.fn()} />)
+    const textarea = screen.getByRole('textbox')
+    fireEvent.keyDown(textarea, { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true })
+    pasteRich(textarea, plain, html)
+    // The insert equals the clipboard text, so the browser inserts it.
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps the plain text of a rich-text paste into a shell command draft', () => {
+    const onChange = vi.fn()
+    renderWithProviders(<ChatInput value="! " onChange={onChange} onSend={vi.fn()} />)
+    const ta = screen.getByRole('textbox') as HTMLTextAreaElement
+    ta.setSelectionRange(2, 2)
+    pasteRich(ta, plain, html)
+    // The insert equals the clipboard text, so the browser inserts it.
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('leaves a paste with no HTML to the browser', () => {
+    const onChange = vi.fn()
+    renderWithProviders(<ChatInput value="" onChange={onChange} onSend={vi.fn()} />)
+    pasteRich(screen.getByRole('textbox'), plain, '')
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps the plain text of a paste over part of a link destination', () => {
+    const onChange = vi.fn()
+    renderWithProviders(<ChatInput value="[API](https://example.org/v1)" onChange={onChange} onSend={vi.fn()} />)
+    const ta = screen.getByRole('textbox') as HTMLTextAreaElement
+    ta.setSelectionRange(26, 28)
+    // One word, so the draft keeps reading as a link with the paste in its destination.
+    pasteRich(ta, 'runbook', '<p><a href="https://example.com/runbook">runbook</a></p>')
+    // The insert equals the clipboard text, so the browser inserts it.
+    expect(onChange).not.toHaveBeenCalled()
+  })
+})

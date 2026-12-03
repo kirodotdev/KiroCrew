@@ -165,6 +165,22 @@ describe('LexicalComposerInput', () => {
     expect(screen.getByTestId('paste-token-1')).toBeInTheDocument()
   })
 
+  it('inserts a rich-text paste with its link written as markdown', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    render(<ControlledHost editorRef={editorRef} />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    const html = '<p>Read the <a href="https://example.com/runbook">runbook</a> first.</p>'
+    const event = new Event('paste', { cancelable: true }) as ClipboardEvent
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        getData: (type: string) => type === 'text/html' ? html : type === 'text/plain' ? 'Read the runbook first.' : '',
+        types: ['text/plain', 'text/html'],
+      },
+    })
+    await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, event)
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('Read the [runbook](https://example.com/runbook) first.'))
+  })
+
   it('anchors the preview to the real Lexical node element', async () => {
     vi.useFakeTimers()
     render(<ControlledHost initial={formatToken(block)} initialBlocks={[block]} />)
