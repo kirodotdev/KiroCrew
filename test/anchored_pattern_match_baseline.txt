@@ -11,7 +11,6 @@
  2 acp/node_compile_cache.py
  1 agent_capabilities.py
  5 agent_materialization/kiro_hooks.py
- 5 agent_panel.py
  1 appearance_packs/transfer.py
  4 apps/builtins/auto_improvement/backend/clone_setup.py
  1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
