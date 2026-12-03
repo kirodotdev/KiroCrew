@@ -12,7 +12,7 @@ the module of its responsibility:
 
 | Owner | Holds |
 |---|---|
-| `session_ledger_layout.py` | the entry type and fold name, every record and control-file bound and file name (the snapshot's bounds stay beside `render_snapshot`), the two errors a write raises, the exact-key identity (`ledger_key`, `_store_name`), the store and control paths, `canonical_slot`, the bounded store lock and the empty record |
+| `session_ledger_layout.py` | the entry type and fold name, every record and control-file bound and file name (the snapshot's bounds stay beside `render_snapshot`), the two errors a write raises, the exact-key identity (`ledger_key`, `_store_name`), the store and control paths (checked once per pass by `resolved_within_once`; `read_state` and `record_update` are each one pass, `kiro_crew.resolved_pass`), `canonical_slot`, the bounded store lock and the empty record |
 | `session_ledger_control.py` | the per-slot control files: the exclusion transaction (`exclude_units`, `unexclude_units`, `LedgerExclusionError`), the legacy carry's claim and tombstone, the ledger, work and panel unit-order logs and the legacy-document reader |
 
 Every name an owner defines still resolves as `kiro_crew.session_ledger.<name>`, and a
