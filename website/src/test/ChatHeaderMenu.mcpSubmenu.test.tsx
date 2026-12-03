@@ -6,7 +6,7 @@
  * so Radix would not close the menu by itself).
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -43,6 +43,7 @@ import type { RootState } from '../store'
 import { api } from '../api/client'
 import { sendTurn } from '../chat-core/transport/sendTurn'
 import { ChatHeaderMenu } from '../pages/chat/ChatHeaderMenu'
+import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 
 const dashboardState = {
   status: {}, connected: true, slots: [], approvalMode: 'normal',
@@ -185,6 +186,14 @@ describe('ChatHeaderMenu — MCP submenu and colour-pick close', () => {
         expect(sendTurn).toHaveBeenCalledTimes(1)
       },
     )
+
+    it("speaks the sign-in message in this chat's transcript, as a composer send is", async () => {
+      const thread = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'chat-1-100', undefined, 0, { speaker: 'You', own: true }, true))
+      renderMenu(waitingSlot)
+      fireEvent.click(await openSubmenu())
+      await waitFor(() => expect(sendTurn).toHaveBeenCalledTimes(1))
+      expect(thread.result.current.announcement).toBe('You: Sign in to github')
+    })
 
     it.each([
       ['refused', 'busy', 'Send failed: busy'],

@@ -42,6 +42,7 @@ import CrewBotPauseControl, { CrewBotPausedLine, useBotPaused } from './CrewBotP
 import CrewGoalsPane, { CrewSpendSections, spendSummary, useMemberGoals } from './CrewGoals'
 import CrewHeartbeatRow from './CrewHeartbeat'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
+import { announceSentIn } from '../../hooks/useTranscriptAnnouncement'
 import { createPortal } from 'react-dom'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
@@ -741,6 +742,8 @@ export function MembersPageProfileCard({
   // thread closes so the reply is in view; a docked column stays.
   const sendToChat = async (message: string) => {
     if (!confirmedSlot) return 'refused' as const
+    // Spoken at the send, as the composer's own send is.
+    announceSentIn(confirmedSlot, message)
     return (await sendTurn({ slot: confirmedSlot, message })).status
   }
   const onSent = () => {

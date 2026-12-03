@@ -7,7 +7,7 @@
  * src/test/MembersPageTestUtils.tsx (their shared fixtures) carry the same api
  * mock and module stubs below, word for word: change them together. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
+import { screen, fireEvent, waitFor, act, within, renderHook } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { sseConnected, sseSlots } from '../../store/dashboardSlice'
@@ -329,6 +329,7 @@ import { CREW_SESSIONS_TAB_ID } from './membersPageModel'
 import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, MEMBERS_UNCONFIRMED_WITHHELD_VIEWS, MEMBERS_UNFED_VIEWS, MEMBERS_WITHHELD_VIEWS } from './MembersPage'
 import { resetFirstGreetingRequests } from './useFirstGreeting'
 import { __resetPanelTabs, VIEW_DATA_SOURCE } from '../../hooks/usePanelTabs'
+import { useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
 import {
   PANEL_OPEN_KEY,
   WIDE_WINDOW,
@@ -1192,6 +1193,19 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // Delivered: the modal closes, and so does the card floating over the thread.
     await waitFor(() => expect(screen.queryByTestId('crew-profile-modal')).toBeNull(), { timeout: 3000 })
     expect(screen.queryByRole('dialog', { name: 'New goal' })).toBeNull()
+  })
+
+  it("Goals' New goal modal speaks its message in the mate's thread, as a composer send is", async () => {
+    const sendMock = api.sendChat as ReturnType<typeof vi.fn>
+    sendMock.mockClear()
+    const thread = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'member-oncall', undefined, 0, { speaker: 'You', own: true }, true))
+    await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    fireEvent.click(await screen.findByTestId('member-identity-pill'))
+    await screen.findByTestId('crew-profile-modal')
+    await sendNewGoal()
+    await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(1))
+    expect(thread.result.current.announcement).toBe(`You: ${NEW_GOAL_MESSAGE}`)
   })
 
   it("Goals' New goal modal leaves the docked card open", async () => {
