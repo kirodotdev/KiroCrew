@@ -42,7 +42,7 @@ const mkArtifact = (o: Partial<Artifact> = {}): Artifact => ({
   updated_at: '2026-05-21T22:30:00.000000+00:00', content: '# v1', ...o,
 })
 
-let ask: () => boolean = () => true
+let ask: (resume?: () => void) => boolean = () => true
 function ShellProbe() {
   ask = useMayLeaveForNavigation()
   return null
@@ -97,6 +97,29 @@ describe('ArtifactDetailPage app-shell leave guard', () => {
     await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
     // The buffer is gone, so the repeated navigation leaves without asking.
     expect(ask()).toBe(true)
+  })
+
+  it('finishes the refused navigation once the discard is confirmed', async () => {
+    const editor = await enterEditMode()
+    fireEvent.change(editor, { target: { value: '# unsaved work' } })
+    const resume = vi.fn()
+    act(() => { expect(ask(resume)).toBe(false) })
+    const dialog = await screen.findByRole('dialog')
+    expect(resume).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: /discard changes/i }))
+    await waitFor(() => expect(resume).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+  })
+
+  it('does not resume the navigation when the discard is cancelled', async () => {
+    const editor = await enterEditMode()
+    fireEvent.change(editor, { target: { value: '# unsaved work' } })
+    const resume = vi.fn()
+    act(() => { ask(resume) })
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: /cancel/i }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(resume).not.toHaveBeenCalled()
   })
 
   it('renders and dismisses the discard dialog while the page reports a load error', async () => {

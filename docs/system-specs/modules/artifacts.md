@@ -2920,8 +2920,11 @@ and publishes its stake (`usePublishNavigationStake`), so the global sidebar,
 the command palette and browser Back cannot discard it; `beforeunload` covers
 only a real unload. The registry needs a synchronous answer, so the guard
 refuses the exit and opens the page's async discard dialog (`useConfirm`, not
-`window.confirm`); after a discard the user repeats the navigation, since the
-registry does not pass its target. A navigation intent forwarded from a popout ("Ask agent to
+`window.confirm`). An exit that passes a resume to the ask (the sidebar row,
+the command palette's navigate, every `useGuardedLeave` handler) is carried out
+once the discard is confirmed, after the page's other guards are asked again;
+any other exit (browser Back, a forwarded intent, a native menu entry) still
+needs the user to repeat it. A navigation intent forwarded from a popout ("Ask agent to
 address", timeline session links, send-to-session) runs that same check in the
 main window before `applyNavIntentInMain` stages a prefill, switches slot or
 navigates, and a refusal drops the whole intent. The append-to-open-composer
