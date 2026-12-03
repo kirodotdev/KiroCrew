@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -412,6 +413,11 @@ def _handle(msg: dict[str, Any]) -> None:
 
 
 fab._handle = _handle
+# The fake numbers sessions from 1 in every process, and the gateway runs one process
+# per chat session, so every session would be ``fake-1``. A real engine hands out a
+# fresh id per session, and the crew log keys a session's unit (and so its ledger slot)
+# by that id: shared ids would fold all callers' ledgers through one slot's lock.
+fab._SESSION_IDS = iter(lambda: uuid.uuid4().hex, None)
 
 
 def _on_term(_signum: int, _frame: object) -> None:
