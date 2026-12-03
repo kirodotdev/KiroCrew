@@ -75,7 +75,6 @@ from kiro_crew.sandbox import (
     shielded_prepare_off_loop,
     ssh_auth_sock_consent_notice,
 )
-from kiro_crew.sandbox_delegation import require_delegated_spawn_confined
 
 # The client's logger name, because the helpers below were the client's and every
 # log line they emit has always been filed there. The launch tail itself logs under
@@ -1028,7 +1027,6 @@ class LaunchHost(Protocol):
     _shared_scratch: Path | None
     _sandbox_cleanup: str | None
     _sandbox_wrapped_by_crew: bool
-    _sandbox_delegated_to_harness: bool
     _sandbox_hidden_dirs: tuple[str, ...]
     _spawn_sandbox_tier: str
     _ssh_auth_sock_forwarded: bool
@@ -1342,21 +1340,6 @@ def _launcher_enters_exec_cwd(host: LaunchHost) -> bool:
     )
 
 
-def require_delegated_sandbox(host: object) -> None:
-    """After ``initialize``: refuse a delegated child the kernel does not report sandboxed.
-
-    Reads the wrap's own record of this spawn (``_sandbox_delegated_to_harness``, written
-    by :func:`launch`) and the driver's child (``_process``); a host that never launched
-    reads as not delegated. Raises
-    :class:`~kiro_crew.sandbox_delegation.DelegatedSandboxUnconfirmed`; each driver turns
-    it into the error its failed-start path ends the child on.
-    """
-    if not getattr(host, "_sandbox_delegated_to_harness", False):
-        return
-    process = getattr(host, "_process", None)
-    require_delegated_spawn_confined(process.pid if process is not None else None, delegated=True)
-
-
 async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -> LaunchedProcess:
     """Start *request*'s host process for *host*, suspended, through the shared tail.
 
@@ -1479,7 +1462,6 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             tools.forward_ssh_auth_sock, request.sandbox_mode, tuple(request.extra_hidden_dirs)
         )
     forward_applied = [forward_ssh_auth_sock]
-    delegated_applied: list[bool] = []
     # The tier this process is wrapped at, for the MCP gateway's confinement
     # check (``runtime_confinement.confinement_mode``). Read on both sides of the
     # wrap, which reads the governance floor itself, keeping the stricter, so a
@@ -1505,13 +1487,8 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         # only a ``request_server`` card adds a server there.
         project_folder=str(getattr(host, "_spawn_work_dir", "") or ""),
         is_kiro_cli=delegate_internal_sandbox,
-        delegated_out=delegated_applied,
         _prepare=tools.wrap_argv,
     )
-    # Whether the wrap handed this spawn to the harness's own sandbox, so the driver
-    # checks that sandbox is there once the child answers ``initialize``
-    # (:func:`require_delegated_sandbox`).
-    host._sandbox_delegated_to_harness = bool(delegated_applied)
     # Which isolation layer this spawn actually got, recorded HERE from the argv
     # the wrap returned -- the wrap's own record of the branch it took, which no
     # later re-derivation from mode + platform + settings can match (see

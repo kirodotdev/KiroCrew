@@ -517,7 +517,6 @@ async def _entitlement_probe_answer(self: AcpClient) -> tuple[list[dict[str, str
     """Run the probe handshake on THIS (throwaway) client's own process."""
     # Lazy: acp.runtime and acp.session_handle import this module.
     from kiro_crew.acp.harness import harness_for
-    from kiro_crew.acp.launch import require_delegated_sandbox
     from kiro_crew.acp.runtime import _ENTITLEMENT_PROBE_TIMEOUT, _TERMINATE_TIMEOUT
     from kiro_crew.acp.session_handle import advertised_models_from_session
 
@@ -525,9 +524,6 @@ async def _entitlement_probe_answer(self: AcpClient) -> tuple[list[dict[str, str
     budget = await self._admit_scope()
     init_id = await self._send_request(METHOD_INITIALIZE, self._initialize_params())
     await self._wait_for_response(init_id, timeout=budget)
-    # A delegated probe child the kernel does not report sandboxed creates no session:
-    # the raise is absorbed as a failed probe, which shuts the child down.
-    await asyncio.to_thread(require_delegated_sandbox, self)
     # Close the verify->create bracket every other spawn path closes between
     # initialize and session/new: a spec revoked during probe init must not
     # create a session (which starts that spec's MCP server commands). A stale

@@ -364,7 +364,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _KIRO_INTERNAL_SETTINGS_PATH,
         SANDBOX_LAYER_CREW,
         SANDBOX_LAYER_HARNESS,
-        DelegatedSandboxUnconfirmed,
         _command_log_label,
         _delegate_to_kiro_internal_sandbox,
         _first_json_value,
@@ -375,7 +374,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         delegated_workspace_exposes_sealed_target,
         kiro_internal_sandbox_enabled,
         kiro_internal_sandbox_switch,
-        require_delegated_spawn_confined,
         sandbox_init_remediation,
         wrapped_by_crew_sandbox,
     )

@@ -64,7 +64,7 @@ from kiro_crew.acp.client import (
 from kiro_crew.acp.default_crew_servers import crew_added_servers
 from kiro_crew.acp.harness import SpawnContext, SpawnPlan
 from kiro_crew.acp.harness._common import operator_mandatory_mcps
-from kiro_crew.acp.launch import LaunchRequest, LaunchTools, launch, require_delegated_sandbox
+from kiro_crew.acp.launch import LaunchRequest, LaunchTools, launch
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _kill_escaped_children
 from kiro_crew.acp.runtime_tree_kill import _prune_dead_descendants
 from kiro_crew.acp.session_handle import (
@@ -117,7 +117,6 @@ from kiro_crew.sandbox import (
     wrap_argv_async,
     wrapped_by_crew_sandbox,
 )
-from kiro_crew.sandbox_delegation import DelegatedSandboxUnconfirmed
 from kiro_crew.session_pid import (
     _pid_start_token,
     _track_pid,
@@ -1189,13 +1188,6 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         _prompt_caps = init_resp.get("agentCapabilities", {}).get("promptCapabilities", {})
         self._prompt_capabilities = _prompt_caps if isinstance(_prompt_caps, dict) else {}
         self._agent_version = agent_version_from_init(init_resp)
-        # A child handed to its harness's own sandbox has started that sandbox by now;
-        # one the kernel does not report sandboxed is ended by the guard below.
-        try:
-            # Off-loop: a kernel query, and a config read when it refuses.
-            await asyncio.to_thread(require_delegated_sandbox, self)
-        except DelegatedSandboxUnconfirmed as exc:
-            raise AcpRuntimeError(str(exc)) from exc
         _start_shared_model_picker_read(self)
 
         # The subprocess has now read its agent spec, which closes the window the

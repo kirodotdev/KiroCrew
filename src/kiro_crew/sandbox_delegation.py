@@ -143,43 +143,6 @@ def kiro_internal_sandbox_switch() -> tuple[str, str]:
     return _KIRO_INTERNAL_SETTINGS_PATH, _KIRO_INTERNAL_SANDBOX_KEY
 
 
-class DelegatedSandboxUnconfirmed(RuntimeError):
-    """A delegated kiro-cli spawn the kernel does not report as sandboxed."""
-
-
-def require_delegated_spawn_confined(pid: int | None, *, delegated: bool) -> None:
-    """Refuse a delegated spawn unless macOS reports its process as sandboxed.
-
-    Delegation hands confinement to kiro-cli's own sandbox, so Crew confirms that
-    sandbox with the kernel rather than taking it from the settings file. kiro-cli starts that sandbox before it answers ``initialize`` (KAS's relay
-    route exits before ``initialize`` when it cannot), so the drivers call this right
-    after that answer, and a refusal ends the child before any session exists.
-
-    *delegated* is the wrap's own record (``wrap_argv``'s ``delegated_out``). Only an
-    explicit ``True`` from :func:`platform_compat.process_is_sandboxed` passes; an
-    unreadable answer counts as unsandboxed. Windows delegation has no such query and
-    keeps its existing policy.
-    """
-    if not delegated or sys.platform == "win32":
-        return
-    # Deferred import, for the reason the settings read above defers its own.
-    from kiro_crew import platform_compat
-
-    if isinstance(pid, int) and platform_compat.process_is_sandboxed(pid) is True:
-        return
-    # Deferred: kiro_sandbox_conflict imports the sandbox facade, which imports this
-    # module. Its remedy is worded for the tier Crew would apply, so it never tells an
-    # operator on agent.sandbox="off" to remove the only sandbox left.
-    from kiro_crew.kiro_sandbox_conflict import self_sandbox_remedy
-
-    raise DelegatedSandboxUnconfirmed(
-        "kiro-cli was started without Kiro Crew's sandbox because "
-        f'{_KIRO_INTERNAL_SETTINGS_PATH} sets "{_KIRO_INTERNAL_SANDBOX_KEY}": true, but '
-        "macOS does not report the kiro-cli process as sandboxed, so it was stopped. "
-        f"Update kiro-cli, or: {self_sandbox_remedy()}"
-    )
-
-
 #: The two isolation layers an agent spawn can be wrapped by, as the names a
 #: diagnostic prints. Constants rather than literals at each raise site: the
 #: layer travels into an exception type, a log line and an operator-facing

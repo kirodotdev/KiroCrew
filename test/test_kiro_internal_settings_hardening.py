@@ -1,16 +1,14 @@
-"""kiro-cli's internal-sandbox switch is owner-only, read strictly, and checked after spawn.
+"""kiro-cli's internal-sandbox switch is owner-only and read strictly.
 
 On macOS ``~/.kiro/settings/amazon-internal.json`` decides whether a kiro-cli spawn runs
 under Kiro Crew's Seatbelt profile or under kiro-cli's own sandbox
-(``sandbox_delegation.kiro_internal_sandbox_enabled``). Three things keep that decision
+(``sandbox_delegation.kiro_internal_sandbox_enabled``). Two things keep that decision
 the owner's:
 
 1. The file is write-protected: the file-edit tools are refused on it, both
    launchers seal it read-only in both spellings (``$HOME/.kiro`` and ``KIRO_HOME``), and
    its parents are guarded against rename. Reads stay open: the gateway reads the switch.
 2. Only a literal ``true`` turns delegation on.
-3. A delegated spawn the kernel does not report as sandboxed after ``initialize`` is
-   stopped, so every delegated spawn runs under a sandbox the kernel confirms.
 """
 
 from __future__ import annotations
@@ -18,12 +16,10 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from kiro_crew import (
-    platform_compat,
     sandbox,
     sandbox_delegation,
     sandbox_seals,
@@ -153,139 +149,3 @@ def test_a_literal_true_still_turns_delegation_on(
     settings.write_text('{"sandbox": true}')
     monkeypatch.setattr("kiro_crew.sandbox._KIRO_INTERNAL_SETTINGS_PATH", str(settings))
     assert sandbox_delegation.kiro_internal_sandbox_enabled() is True
-
-
-# ── 3. fail closed after a delegated spawn ──
-
-
-@pytest.fixture
-def macos(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The check under test is macOS's; Windows skips it (its own test below)."""
-    monkeypatch.setattr("kiro_crew.sandbox.sys.platform", "darwin")
-
-
-def _own_tier(monkeypatch: pytest.MonkeyPatch, tier: str) -> None:
-    """Pin the tier Kiro Crew would apply, which the refusal's remedy is worded for."""
-    monkeypatch.setattr("kiro_crew.sandbox.configured_sandbox_mode", lambda: tier)
-    monkeypatch.setattr("kiro_crew.sandbox.effective_sandbox_mode", lambda mode: mode)
-
-
-@pytest.mark.usefixtures("macos")
-@pytest.mark.parametrize("kernel", [False, None])
-def test_a_delegated_spawn_the_kernel_does_not_confirm_is_refused(
-    monkeypatch: pytest.MonkeyPatch, kernel: bool | None
-) -> None:
-    _own_tier(monkeypatch, "standard")
-    monkeypatch.setattr(platform_compat, "process_is_sandboxed", lambda _pid: kernel)
-    with pytest.raises(
-        sandbox_delegation.DelegatedSandboxUnconfirmed, match="does not report the kiro-cli process"
-    ):
-        sandbox_delegation.require_delegated_spawn_confined(4242, delegated=True)
-
-
-def test_a_delegated_spawn_the_kernel_confirms_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(platform_compat, "process_is_sandboxed", lambda _pid: True)
-    sandbox_delegation.require_delegated_spawn_confined(4242, delegated=True)
-
-
-def test_a_spawn_that_was_not_delegated_is_not_checked(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _unexpected(_pid: int) -> bool:
-        raise AssertionError("checked a spawn Crew's own sandbox owns")
-
-    monkeypatch.setattr(platform_compat, "process_is_sandboxed", _unexpected)
-    sandbox_delegation.require_delegated_spawn_confined(4242, delegated=False)
-
-
-@pytest.mark.usefixtures("macos")
-def test_the_refusal_never_advises_removing_the_only_sandbox(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # agent.sandbox="off": Crew builds no profile, so the remedy names
-    # agent.sandbox first and keeps a sandbox in place.
-    _own_tier(monkeypatch, "off")
-    monkeypatch.setattr(platform_compat, "process_is_sandboxed", lambda _pid: False)
-    with pytest.raises(sandbox_delegation.DelegatedSandboxUnconfirmed) as excinfo:
-        sandbox_delegation.require_delegated_spawn_confined(4242, delegated=True)
-    assert 'Set agent.sandbox to "auto" first' in str(excinfo.value)
-    assert "hand isolation back" not in str(excinfo.value)
-
-
-@pytest.mark.usefixtures("macos")
-def test_a_delegated_spawn_with_no_pid_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    _own_tier(monkeypatch, "standard")
-    monkeypatch.setattr(platform_compat, "process_is_sandboxed", lambda _pid: True)
-    with pytest.raises(sandbox_delegation.DelegatedSandboxUnconfirmed):
-        sandbox_delegation.require_delegated_spawn_confined(None, delegated=True)
-
-
-def test_windows_delegation_has_no_kernel_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Windows exposes no sandbox query; its delegation keeps today's policy.
-    monkeypatch.setattr("kiro_crew.sandbox.sys.platform", "win32")
-    monkeypatch.setattr(platform_compat, "process_is_sandboxed", lambda _pid: None)
-    sandbox_delegation.require_delegated_spawn_confined(4242, delegated=True)
-
-
-def test_the_wrap_records_a_delegation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = tmp_path / "amazon-internal.json"
-    settings.write_text('{"sandbox": true}')
-    monkeypatch.setattr("kiro_crew.sandbox._KIRO_INTERNAL_SETTINGS_PATH", str(settings))
-    monkeypatch.setattr("kiro_crew.sandbox.sys.platform", "darwin")
-    delegated: list[bool] = []
-    argv, _cleanup = sandbox.wrap_argv(
-        ["/usr/local/bin/kiro-cli", "acp"], mode="auto", delegated_out=delegated
-    )
-    assert argv[-2:] == ["/usr/local/bin/kiro-cli", "acp"]
-    assert delegated == [True]
-
-
-def test_the_wrap_records_nothing_when_crew_keeps_the_spawn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = tmp_path / "amazon-internal.json"
-    settings.write_text('{"sandbox": false}')
-    monkeypatch.setattr("kiro_crew.sandbox._KIRO_INTERNAL_SETTINGS_PATH", str(settings))
-    delegated: list[bool] = []
-    sandbox.wrap_argv(["/usr/local/bin/kiro-cli", "acp"], mode="off", delegated_out=delegated)
-    assert delegated == []
-
-
-@_POSIX_ONLY
-@pytest.mark.asyncio
-async def test_the_runtime_stops_a_delegated_child_the_kernel_does_not_confirm(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """End to end on the shared runtime: real child, real ``initialize``, real reap."""
-    from kiro_crew.acp import runtime as runtime_mod
-    from kiro_crew.acp import skill_projection
-    from kiro_crew.acp.harness.base import SpawnPlan
-    from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
-    from kiro_crew.testing import fake_acp_backend
-
-    rt = AcpRuntime(work_dir=tmp_path / "wd", agent="kirocrew", sandbox_mode="off")
-    rt._KILL_TERM_TIMEOUT = 1.0
-    rt._KILL_REAP_TIMEOUT = 1.0
-
-    async def _plan() -> SpawnPlan:
-        return SpawnPlan(
-            argv=[sys.executable, fake_acp_backend.__file__, "acp", "--agent", "kirocrew"]
-        )
-
-    def _delegating_wrap(argv: list[str], *_args: Any, **kwargs: Any) -> tuple[list[str], None]:
-        out = kwargs.get("delegated_out")
-        if out is not None:
-            out.append(True)
-        return list(argv), None
-
-    monkeypatch.setattr(rt, "_resolve_spawn_plan", _plan)
-    monkeypatch.setattr(
-        skill_projection, "prepare_native_skill_projection", lambda _wd, **_kw: None
-    )
-    monkeypatch.setattr(runtime_mod, "wrap_argv", _delegating_wrap)
-    monkeypatch.setattr(platform_compat, "process_is_sandboxed", lambda _pid: False)
-    try:
-        with pytest.raises(AcpRuntimeError, match="does not report the kiro-cli process"):
-            await rt.spawn()
-        assert rt._process is None, "the unconfirmed child outlived its refused start"
-    finally:
-        if rt._process is not None:
-            await rt.kill(expected=True, reason="test teardown")
