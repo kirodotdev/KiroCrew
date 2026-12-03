@@ -11,10 +11,12 @@ One :class:`StoreGraph` per store database, from :func:`graph_for`:
   a graph failure can never fail a write.
 * :func:`start_due_build` is called by the gateway's paced memory loop once boot
   work has settled. It adopts the builds of these stores that have exited, then
-  starts the build of the first open store that has memories and no usable
-  layout, so the first open after an update that changed the layout's version
-  finds it built. It asks each store once per process and never while another
-  build runs, so at most one build child runs from it.
+  starts the build of the store written last that has memories and no usable
+  layout, open in this process or not, so the first open after an update that
+  changed the layout's version finds it built. It asks each store once per
+  process, never while another build runs, and starts at most
+  :data:`BACKGROUND_BUILD_CAP` builds per process, so at most one build child
+  runs from it.
 * A build child exits once its stdin pipe, which this process writes, closes,
   or once this process's pid, which it was given, is gone
   (:mod:`kiro_crew.memory_graph_build_child`, which states the worst case: one
@@ -73,6 +75,14 @@ logger = logging.getLogger(__name__)
 
 #: Seconds before a failed build is tried again.
 BUILD_RETRY_SECS = 60.0
+#: Most builds the background pass starts per gateway process; a store past it
+#: is built at its first open.
+BACKGROUND_BUILD_CAP = 8
+#: Largest store the background pass builds, compared with the sum of the
+#: database's and the WAL's sizes. The child's peak grows with the store: about
+#: 660 MB for 92,060 memories of 600 characters (a 457 MB generated database,
+#: 534 MB once seeded into a bot store). A larger store is built at its first open.
+BACKGROUND_BUILD_MAX_BYTES = 1 << 30
 #: A store whose rows without a vector fell this recently is still embedding:
 #: its drift waits, so the layout is rebuilt once when embedding stops, not on
 #: every fifth of it.
@@ -284,22 +294,40 @@ class StoreGraph:
         asked, no build of its own, and no failed build on record."""
         return not self._start_asked and self._build is None and not self._failed_at
 
-    def start_if_due(self, name: str, allowed: Callable[[str], bool]) -> bool:
+    def start_if_due(
+        self,
+        name: str,
+        allowed: Callable[[str], bool],
+        opened: bool,
+        stamp: tuple,
+    ) -> bool:
         """Start a full build when the store has memories and no usable layout,
         once per process; True when one started. *allowed(name)* is asked last,
         only for a store that would be built. Blocking: call it from a worker
         thread.
 
+        *opened* False: the store is not open in this process. Its vector width
+        is not read (that query scans the store), so a layout of another width
+        is rebuilt at its first open. *stamp*: the store files' stamp
+        (:func:`_files_stamp`) the caller has just read, so a pass stats each
+        file once. The caller skips a store whose database is missing, so it
+        is asked again once the database exists.
+
         A store with a failed build on record is left alone: the retry stays on
-        the graph read's clock (:data:`BUILD_RETRY_SECS`).
+        the graph read's clock (:data:`BUILD_RETRY_SECS`). A store whose
+        database and WAL together are over :data:`BACKGROUND_BUILD_MAX_BYTES`
+        is left to its first open.
         """
         with self._lock:
             if not self.due_to_ask():
                 return False
             self._start_asked = True
-            if not self._needs_rebuild(_files_stamp(self.db_path)) or not self._has_rows():
+            if not self._needs_rebuild(stamp, width=opened):
                 return False
-            if not allowed(name):
+            # The sum of the database's and the WAL's sizes: the child reads both.
+            if _stamp_bytes(stamp) > BACKGROUND_BUILD_MAX_BYTES:
+                return False
+            if not self._has_rows() or not allowed(name):
                 return False
             return self._start_build()
 
@@ -311,9 +339,33 @@ class StoreGraph:
     def finish_if_exited(self, tier: Any, now: datetime) -> bool:
         """Adopt or drop this store's build once its child has exited, as a graph
         read does; True when one was finished. *tier* is the open store, the
-        object a graph read passes, for the reconcile after adoption."""
+        object a graph read passes, for the reconcile after adoption; None for a
+        store not open in this process, whose first graph read reconciles it.
+
+        With no *tier*, a build that would be adopted is left to the next graph
+        read once a read has reconciled this store in this process: that read's
+        answer may still be in flight, outside this lock, and must not be handed
+        a file nobody reconciled. :meth:`_finish_build` decides that from the one
+        exit status it reads. The next read adopts and reconciles it, with its
+        tier. A failed exit is finished here at once."""
         with self._lock:
             return self._build is not None and self._finish_build(tier, now)
+
+    def left_for_read(self, opened: bool) -> bool:
+        """Whether a pass holding this store only by path (*opened* False) would
+        leave its exited build to the next graph read: the build exited 0 with
+        its file, and a read has already reconciled this store in this process.
+        Read outside the store's lock, it decides nothing: the pass uses it only
+        to skip the admission check for such a build; :meth:`_finish_build`
+        decides, under the lock, from the exit status it reads itself."""
+        build = self._build
+        return (
+            not opened
+            and self._stamp is not None
+            and build is not None
+            and build.proc.poll() == 0
+            and build.out.exists()
+        )
 
     def building(self) -> bool:
         """Whether a build child of this store is still running."""
@@ -322,9 +374,10 @@ class StoreGraph:
 
     # --- full builds -------------------------------------------------------
 
-    def _needs_rebuild(self, stamp: tuple) -> bool:
+    def _needs_rebuild(self, stamp: tuple, width: bool = True) -> bool:
         embedding = _embedding_clock() - self._embedded_at < EMBEDDING_QUIET_SECS
-        return self.sidecar.needs_rebuild(self._width_at(stamp), hold_drift=embedding)
+        dim = self._width_at(stamp) if width else None
+        return self.sidecar.needs_rebuild(dim, hold_drift=embedding)
 
     def _has_rows(self) -> bool:
         try:
@@ -373,8 +426,13 @@ class StoreGraph:
     def _finish_build(self, tier: Any, now: datetime) -> bool:
         """True once no build is running (adopting a finished one first)."""
         assert self._build is not None
+        # The one read of the child's state in this lock hold: every decision
+        # below uses this value.
         rc = self._build.proc.poll()
         if rc is None:
+            return False
+        if tier is None and self._stamp is not None and rc == 0 and self._build.out.exists():
+            # Held for the next read, which adopts and reconciles it with its tier.
             return False
         build, self._build = self._build, None
         _close_pipe(build.proc)
@@ -404,6 +462,11 @@ class StoreGraph:
                     size,
                 )
             self._failed_at = 0.0
+            if tier is None:
+                # No open store to reconcile with (its decay settings make the
+                # weights): no stamp, so the first graph read reconciles.
+                self._stamp = None
+                return True
             # Stamp first: a write that lands during the reconcile changes the
             # files after this stamp, so the next read reconciles it.
             stamp = _files_stamp(self.db_path)
@@ -623,11 +686,18 @@ def node_labels(db_path: Path, nodes: list[dict]) -> dict[str, str]:
 
 _GRAPHS: dict[str, StoreGraph] = {}
 _GRAPHS_LOCK = threading.Lock()
+#: Builds :func:`start_due_build` started in this process (under ``_GRAPHS_LOCK``).
+_background_starts = 0
 
 
 def graph_for(db_path: Path) -> StoreGraph:
     """The one :class:`StoreGraph` for the store database at *db_path*."""
-    key = os.path.realpath(db_path)
+    return _graph_at(os.path.realpath(db_path), db_path)
+
+
+def _graph_at(key: str, db_path: Path) -> StoreGraph:
+    """The one :class:`StoreGraph` registered under *key*, the real path of
+    *db_path*, made from *db_path* when there is none."""
     with _GRAPHS_LOCK:
         graph = _GRAPHS.get(key)
         if graph is None:
@@ -640,14 +710,22 @@ def start_due_build(
     allowed: Callable[[str], bool] = lambda _name: True,
     admitted: Callable[[str], bool] = lambda _name: True,
 ) -> bool:
-    """One background pass over *stores*: ``(name, open store)`` pairs, the Global
-    store first. True when a build started. Blocking: call it from a worker thread.
+    """One background pass over *stores*: ``(name, open store)`` pairs, or
+    ``(name, database path)`` for a store not open in this process, which the pass
+    builds without opening it. True when a build started. Blocking: call it from
+    a worker thread.
+
+    The pass asks the stores newest last write first (the later modification time
+    of the database and its WAL, read when the pass looks), as the nearest fact
+    this process has about which store was used last; ties keep the given order.
+    It starts at most :data:`BACKGROUND_BUILD_CAP` builds per process.
 
     *admitted(name)* is the caller's store resolver check. It is asked only when
     the pass is about to act on a store: before a finished build is adopted and
     before a store is first probed (the probe and the start run together under
     the store's lock). A store already asked with no build to finish costs no
-    check. A store it refuses is not touched this pass.
+    check, and no stat. A store it refuses is not touched this pass and gets no
+    :class:`StoreGraph`: the pass registers a store only once it is admitted.
 
     First every build of these stores whose child has exited is finished as a
     graph read finishes it (:meth:`StoreGraph.finish_if_exited`), so a build this
@@ -660,23 +738,75 @@ def start_due_build(
     The one-at-a-time limit covers only the builds this pass starts. A graph read
     of a store whose layout is missing starts its build at once, beside a
     background build of another store: a person is waiting for it, and queueing
-    it would put another store's whole build (up to about 50 s) in front of them.
-    The overlap costs one more core and 300-400 MB for the length of one build.
+    it would put another store's whole build (67-83 s of one core, measured on a
+    synthetic 92,060-memory store of 600 characters) in front of them. The overlap costs one more core and up to
+    about 660 MB (that store's peak) for the length of one build.
     """
+    global _background_starts
     now = datetime.now(tz=timezone.utc)
-    for name, tier in stores:
-        graph = graph_for(Path(tier._db_path))
-        if graph.exited() and admitted(name):
+    # Each entry's registry key is resolved once per pass.
+    entries = []
+    for name, store in stores:
+        tier = None if isinstance(store, Path) else store
+        db_path = Path(store) if tier is None else Path(store._db_path)
+        entries.append((name, tier, db_path, os.path.realpath(db_path)))
+    for name, tier, db_path, key in entries:
+        graph = _registered(key)
+        # A build left for the next read costs no admission call per pass.
+        if (
+            graph is not None
+            and graph.exited()
+            and not graph.left_for_read(opened=tier is not None)
+            and admitted(name)
+        ):
             graph.finish_if_exited(tier, now)
     with _GRAPHS_LOCK:
         graphs = list(_GRAPHS.values())
+        if _background_starts >= BACKGROUND_BUILD_CAP:
+            return False
     if any(graph.building() for graph in graphs):
         return False
-    for name, tier in stores:
-        graph = graph_for(Path(tier._db_path))
-        if graph.due_to_ask() and admitted(name) and graph.start_if_due(name, allowed):
+    # Only the stores still to ask are stat'ed and sorted: a store already asked
+    # costs no stat. A store refused below, and one with no database yet, stay
+    # to ask, so they are stat'ed again on the next pass.
+    # SQLite opens the resolved database, so count the WAL beside its target.
+    due = [(*entry, _files_stamp(Path(entry[3]))) for entry in entries if _due(entry[3])]
+    due.sort(key=lambda entry: _last_write(entry[4]), reverse=True)
+    for name, tier, db_path, key, stamp in due:
+        # No database yet: not asked, so a database made later is built.
+        if stamp[0] is None or not admitted(name):
+            continue
+        graph = _graph_at(key, db_path)
+        if graph.start_if_due(name, allowed, opened=tier is not None, stamp=stamp):
+            with _GRAPHS_LOCK:
+                _background_starts += 1
             return True
     return False
+
+
+def _registered(key: str) -> StoreGraph | None:
+    """The :class:`StoreGraph` registered under *key* (a database's real path),
+    if one exists; never makes one."""
+    with _GRAPHS_LOCK:
+        return _GRAPHS.get(key)
+
+
+def _due(key: str) -> bool:
+    """Whether the pass would still ask the store registered under *key* (not
+    registered yet, or registered and not yet asked)."""
+    graph = _registered(key)
+    return graph is None or graph.due_to_ask()
+
+
+def _stamp_bytes(stamp: tuple) -> int:
+    """The summed sizes of the files in a :func:`_files_stamp` stamp."""
+    return sum(st[2] for st in stamp if st is not None)
+
+
+def _last_write(stamp: tuple) -> int:
+    """The later modification time (ns) in a :func:`_files_stamp` stamp of a
+    database and its WAL; -1 for neither."""
+    return max((st[1] for st in stamp if st is not None), default=-1)
 
 
 def stop_builds() -> None:
@@ -700,9 +830,11 @@ def stop_builds() -> None:
 
 def forget_graphs() -> None:
     """Drop every cached :class:`StoreGraph`, ending its running build (tests; a
-    store's removal)."""
+    store's removal), and the count of background builds started (tests)."""
+    global _background_starts
     with _GRAPHS_LOCK:
         graphs = list(_GRAPHS.values())
         _GRAPHS.clear()
+        _background_starts = 0
     for graph in graphs:
         graph.stop()

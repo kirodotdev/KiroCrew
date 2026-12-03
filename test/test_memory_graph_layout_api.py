@@ -1281,6 +1281,20 @@ def _stores(env, *names):
     return [(n, _tier(env, n)) for n in names or ("default", "member-alice", "member-bob")]
 
 
+def _closed(env, *names):
+    """``(name, database path)`` pairs: stores the gateway has not opened."""
+    return [(n, _db(env, n)) for n in names]
+
+
+def _written_at(env, name, seconds: int) -> None:
+    """Set store *name*'s database and WAL modification times to *seconds* past
+    a fixed instant, so the pass's order does not hang on the clock's grain."""
+    ns = (10**9 + seconds) * 10**9
+    for path in (_db(env, name), Path(f"{_db(env, name)}-wal")):
+        if path.exists():
+            os.utime(path, ns=(ns, ns))
+
+
 def _spawned(monkeypatch, proc_for=lambda _db, _out: _HeldBuild()):
     """Record each build child the service starts; *proc_for* makes its stand-in."""
     started: list[Path] = []
@@ -1338,6 +1352,8 @@ async def test_start_up_builds_a_stale_layout_and_leaves_a_current_one_and_an_em
 async def test_start_up_builds_stores_with_memories_and_no_layout_one_at_a_time(env, monkeypatch):
     _seed(_tier(env, "member-alice"), 30)
     _seed(_tier(env, "member-bob"), 30)
+    _written_at(env, "member-alice", 2)
+    _written_at(env, "member-bob", 1)
     started = _spawned(monkeypatch)
     stores = _stores(env)
 
@@ -1552,6 +1568,100 @@ async def test_opening_the_graph_during_a_start_up_build_waits_for_it(env, monke
     assert started == [_db(env, name)]
 
 
+@pytest.mark.asyncio
+async def test_opening_a_store_during_a_background_build_of_it_or_another_store_not_open(
+    env, monkeypatch
+):
+    for name in ("member-alice", "member-bob"):
+        _seed(_tier(env, name), 30)
+    _written_at(env, "member-alice", 2)
+    _written_at(env, "member-bob", 1)
+    started = _spawned(monkeypatch)
+    stores = _closed(env, "member-alice", "member-bob")
+    assert memory_graph_service.start_due_build(stores) is True
+    assert started == [_db(env, "member-alice")]
+
+    # Alice's open waits for the background build of her store.
+    body = await _get(env, api.api_memory_graph_overview, "member-alice")
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert started == [_db(env, "member-alice")]
+    # Bob's open is not queued behind it: his build starts at once.
+    body = await _get(env, api.api_memory_graph_overview, "member-bob")
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert started == [_db(env, "member-alice"), _db(env, "member-bob")]
+
+
+@pytest.mark.asyncio
+async def test_a_store_not_open_is_adopted_without_a_reconcile_and_its_first_read_reconciles(
+    env, monkeypatch
+):
+    name = "member-alice"
+    tier = _tier(env, name)
+    _seed(tier, 30)
+    built = await _built_copy(env, name, 1.0)
+    _spawned(monkeypatch, _finished_from(built))
+    widths: list[str] = []
+    real_width = memory_graph_service.StoreGraph._store_width
+    monkeypatch.setattr(
+        memory_graph_service.StoreGraph,
+        "_store_width",
+        lambda self: widths.append(self.name) or real_width(self),
+    )
+    stores = _closed(env, name)
+    graph = memory_graph_service.graph_for(_db(env, name))
+
+    assert memory_graph_service.start_due_build(stores) is True
+    # Written while the child ran, after the rows it read.
+    assert tier.set_semantic("user.late", "written during the build", 0.9, "user_explicit") is None
+    # The next pass adopts the file with no open store to reconcile with.
+    assert memory_graph_service.start_due_build(stores) is False
+    assert graph._build is None and graph.sidecar.meta() is not None
+    assert "user.late" not in graph.sidecar.fingerprints()
+    # The probe of a store not open never scans it for its vector width.
+    assert widths == []
+
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["status"] == memory_graph_service.STATUS_READY
+    assert "user.late" in graph.sidecar.fingerprints()
+
+
+@pytest.mark.asyncio
+async def test_the_pass_starts_at_most_its_cap_and_leaves_the_rest_to_their_first_open(
+    env, monkeypatch
+):
+    monkeypatch.setattr(memory_graph_service, "BACKGROUND_BUILD_CAP", 2)
+    for i, name in enumerate(("default", "member-alice", "member-bob")):
+        _seed(_tier(env, name), 30)
+        _written_at(env, name, 3 - i)
+    started = _spawned(monkeypatch)
+    stores = _stores(env, "default") + _closed(env, "member-alice", "member-bob")
+
+    for _ in range(4):
+        memory_graph_service.start_due_build(stores)
+        for graph in list(memory_graph_service._GRAPHS.values()):
+            if graph._build is not None:
+                graph._build.proc.kill()
+    assert started == [_db(env, "default"), _db(env, "member-alice")]
+    body = await _get(env, api.api_memory_graph_overview, "member-bob")
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert started[-1] == _db(env, "member-bob")
+
+
+@pytest.mark.asyncio
+async def test_a_store_over_the_size_cap_is_left_to_its_first_open(env, monkeypatch):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    started = _spawned(monkeypatch)
+    size = _db(env, name).stat().st_size
+    monkeypatch.setattr(memory_graph_service, "BACKGROUND_BUILD_MAX_BYTES", size - 1)
+
+    assert memory_graph_service.start_due_build(_closed(env, name)) is False
+    assert started == []
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert started == [_db(env, name)]
+
+
 class _ExitedBuild:
     """A build child that has exited with *rc*."""
 
@@ -1697,12 +1807,15 @@ async def test_the_loop_adopts_its_own_build_and_the_next_start_builds_nothing(
 
 
 @pytest.mark.asyncio
-async def test_the_loop_logs_a_failed_build_and_does_not_start_it_again(env, monkeypatch, caplog):
+@pytest.mark.parametrize("opened", [True, False], ids=["open", "not-open"])
+async def test_the_loop_logs_a_failed_build_and_does_not_start_it_again(
+    env, monkeypatch, caplog, opened
+):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(1))
     caplog.set_level("INFO", logger=memory_graph_service.logger.name)
-    stores = _stores(env, name)
+    stores = _stores(env, name) if opened else _closed(env, name)
 
     assert memory_graph_service.start_due_build(stores) is True
     assert memory_graph_service.start_due_build(stores) is False
@@ -1726,6 +1839,8 @@ async def test_a_pass_checks_a_store_only_when_it_acts_on_it(env, monkeypatch):
         return True
 
     stores = _stores(env, "default", name)
+    _written_at(env, "default", 2)
+    _written_at(env, name, 1)
     assert memory_graph_service.start_due_build(stores, admitted=admitted) is True
     assert checks == ["default", name]
     checks.clear()
@@ -1739,15 +1854,20 @@ async def test_a_pass_checks_a_store_only_when_it_acts_on_it(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_store_the_check_refuses_is_not_probed_started_or_adopted(env, monkeypatch):
+@pytest.mark.parametrize("opened", [True, False], ids=["open", "not-open"])
+async def test_a_store_the_check_refuses_is_not_probed_started_or_adopted(env, monkeypatch, opened):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(0))
     graph = memory_graph_service.graph_for(_db(env, name))
-    stores = _stores(env, name)
+    probed: list[str] = []
+    monkeypatch.setattr(
+        memory_graph_service.StoreGraph, "_has_rows", lambda self: probed.append(self.name)
+    )
+    stores = _stores(env, name) if opened else _closed(env, name)
 
     assert memory_graph_service.start_due_build(stores, admitted=lambda _n: False) is False
-    assert started == [] and graph.due_to_ask()
+    assert started == [] and probed == [] and graph.due_to_ask()
     # A build a graph read started is not adopted while the check refuses the store.
     body = await _get(env, api.api_memory_graph_overview, name)
     assert body["status"] == memory_graph_service.STATUS_BUILDING
