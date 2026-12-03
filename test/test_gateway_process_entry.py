@@ -154,7 +154,12 @@ async def test_each_background_loop_wakes_and_runs_every_step(
 
     seams.kas_floor.assert_called_once()
     seams.slice_limits.assert_called_once_with()
-    seams.sweep_agents.assert_called_once()
+    # Boot, then the hourly wake: numbered copies of Crew's specs regrow while it runs.
+    assert seams.sweep_agents.call_count == 2
+    # Only boot acts on the backup setting it read; the wake never sweeps foreign backups.
+    # The two run on separate executor threads, so their order is not asserted.
+    gated = [c.kwargs["sweep_backups"] is False for c in seams.sweep_agents.call_args_list]
+    assert sorted(gated) == [False, True]
     seams.drain_aliases.assert_called_once_with()
     # The boot janitor reaps with no live names; the hourly wake passes them. The two
     # run on separate executor threads, so their order is not asserted.
@@ -193,6 +198,7 @@ async def test_a_failing_step_is_logged_and_the_next_step_still_runs(
         "work-root sweep failed",
         "session work-dir sweep failed",
         "read-only spec reap failed",
+        "hourly agents-dir janitor sweep failed",
         "kiro-cli log cap failed",
     ):
         assert line in caplog.text, line
