@@ -2112,6 +2112,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/ArtifactList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -2125,9 +2127,22 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:read
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/artifacts_parts/library_reads.py:291 (api_artifacts_list)
       x-crew-coverage: done
+      description: 'An app credential lists only the artifacts its own grant created. The machine owner lists
+        every artifact whose kind is an ArtifactKind. The list is ordered by creation time, then by id; desc,
+        the default, is newest first. after must name an id of this caller''s own list, else 400
+        invalid_request (amendment, proposed).'
       x-crew-stability: preview
     post:
       operationId: post_v1_crew_artifacts
@@ -2177,9 +2192,31 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:write
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        request-headers:
+        - Idempotency-Key
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/artifacts_parts/create_update.py:77
       x-crew-coverage: done
+      description: 'The content is stored as sent. Amendments, proposed: (1) An app credential may create text
+        and json only, and kind defaults to text for it; any other kind is 400 invalid_request and nothing is
+        stored, because the dashboard opens html and widget in a frame that runs scripts, draws svg into its own
+        page, and runs a widget block inside markdown in such a frame. The machine owner may create every
+        ArtifactKind, and kind defaults to markdown for it. (2) An artifact an app credential creates gets an
+        id the gateway draws at random, never one made from its name. (3) The body takes name, content, kind,
+        description and tags only; any other field is 400 invalid_request. content is at most 25 MiB in UTF-8,
+        the artifact store''s limit, and is 413 payload_too_large above it. A body without a Content-Length is 400
+        invalid_request, and a body over the content limit plus 1 MiB is 413 payload_too_large before it is read.
+        name is at most 200 characters, description 2000, and tags at most 16 of 64 characters each, the
+        artifact store''s limits; past them, 400 invalid_request. The answer carries no content.'
       requestBody:
         required: true
         content:
@@ -2236,6 +2273,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/Artifact
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -2251,9 +2290,23 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:read
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:759
       x-crew-coverage: done
+      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the
+        owner or an agent created, and an id no artifact has are the same 404 not_found. An artifact stays in the
+        user''s Kiro Crew when its grant is revoked or runs out, and no other grant reads it. (2) A version that
+        is not a whole number from 1 is 400 invalid_request; a version the artifact does not keep is 404
+        not_found.'
       x-crew-stability: preview
     patch:
       operationId: patch_v1_crew_artifacts_artifact_id

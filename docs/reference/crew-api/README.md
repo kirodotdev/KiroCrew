@@ -39,9 +39,9 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Planned | preview |
-| [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Planned | preview |
-| [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Planned | preview |
-| [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Planned | preview |
+| [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
+| [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
+| [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |
 | [`PATCH /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#patch-v1crewartifactsartifact_id) | Update an artifact | Planned | preview |
 | [`DELETE /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#delete-v1crewartifactsartifact_id) | Delete an artifact this grant created | Planned | preview |
 | [`GET /v1/crew/artifacts/{artifact_id}/versions`](public-artifacts.md#get-v1crewartifactsartifact_idversions) | List versions | Planned | preview |
