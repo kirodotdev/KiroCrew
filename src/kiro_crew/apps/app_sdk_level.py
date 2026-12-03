@@ -248,6 +248,10 @@ redacted, under core's own credential-read audit.
 Level 42 adds the dashboard SDK's ``ChatPanel`` ``hide`` prop,
 the parts of the panel's chat an app can remove (the follow-up option chips); the backend
 gains nothing at that level.
+
+Level 43 adds to ``ctx.turns.pool().run`` a tool allowlist that only narrows the app's
+own agent's tools, a step cap and a credit cap that stop the task, and the credits and
+steps on ``PooledTurn``.
 """
 
-APP_SDK_LEVEL = 42
+APP_SDK_LEVEL = 43

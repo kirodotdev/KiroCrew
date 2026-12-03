@@ -8714,7 +8714,9 @@ resume of a transcript the gateway recorded as the app's own pooled turn
 applies to the new chat it makes (§44);
 level 41 adds `ctx.host_exports`, redacted copies of the person's data the gateway makes into
 the app's own `exports` folder, behind three more `permissions.hostData` entries (§55);
-level 42 adds `ChatPanel`'s `hide` (Embedded chat `hide`).
+level 42 adds `ChatPanel`'s `hide` (Embedded chat `hide`);
+level 43 adds the pool's tool allowlist, step and credit caps and the credits and steps on
+`PooledTurn` (§32a).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -9078,6 +9080,86 @@ transcript a resume loads; the built-in offered a follow-up on it alone), it set
 `set_keep_transcript(True)` on the provider's ACP session provider (`client`) before the
 destroy and writes the record (`app_turn_transcripts.record`, §44) whose id
 `PooledTurn.resume` answers; a failed write loses the resume, never the task.
+
+**Limits and spend (level 43).** Ruling D14, option A, items 1 and 2: a pooled task may
+carry a tool allowlist that only narrows the app agent's own tools, and its result carries
+the cost and the turn count and it stops when its budget runs out. `pool.run` gains
+`tools`, `max_turns` and `max_credits` (`apps/agent_turn_limits.TaskControls`, built for
+every task, so the result always carries its spend; a task that asks for none of them
+hands the stream nothing new). `PooledTurn` gains `credits` (what the backend billed, read
+through `turn_usage_so_far` against what the session's provider held when the gate let it
+start; Kiro and KAS bill in credits, never in dollars), `turns` (the agent's tool
+calls, one per call id, from the turn's stream and its permission requests) and `stopped`
+(`""`, `max_turns` or `max_credits`).
+
+* **The allowlist** is names in the agent spec's vocabulary, folded to Crew's
+  (`tool_names.canonical_kiro_cli_tool_name` and `KIRO_TOOL_ALIASES`: `read` and
+  `@builtin/read` are `fs_read`), `@server/tool` or `@server`; a wildcard (`*`,
+  `@builtin`, a glob) and more than 64 entries are `ValueError`. It is intersected with
+  the `tools` of the app's own registered spec, read by its path through
+  `agent_launch._read_registered_spec` (`narrow`: `*` keeps every entry, `@builtin` every
+  built-in, `@server` that server's entries, an allowlist `@server` against a spec naming
+  some of its tools keeps those tools); a name the spec does not declare is dropped, and
+  an empty result refuses the call. A spec that cannot be read refuses it too. The spec
+  is judged twice: before the task waits for a place, and again inside `_gated_turn`,
+  under the key's claim lock, of the copy the turn launches (`read_launch_copy` on
+  kiro-cli, the registered file KAS reads), so an update to the agent during the wait is
+  judged before any session starts, with one denial row ("refused by task limits"). Each
+  file read for that judgment (the registered spec, and the launch copy on kiro-cli) is
+  marked before it is read (device, inode, size and both nanosecond times), and once the
+  session has loaded its spec `TaskControls.spec_moved` reads the marks again: a write in
+  between, an update of the agent or another task's republish of a changed copy, resets
+  the session before any prompt and refuses the task ("refused by agent launch"). A
+  permission request is on the list only by the identity the host read from the frame
+  (`mcp_identity_trusted` and the stamped `tool_name`: a built-in answers to
+  `tool_names.builtin_names`, deny-only aliases left out, an MCP call to `@server` and
+  `@server/tool`), never by its title. An allowlisted task must name its agent.
+* **Nothing skips the floor.** A call the spec approves itself never raises a permission
+  request, so no allowlist could be asked of it: a task with an allowlist is refused when
+  the agent's spec has a non-empty `allowedTools`, a server `autoApprove`, a
+  `permissions` rule that is not `deny` or `ask`, a `toolsSettings` key that does not only
+  narrow (every key but `deniedPaths`, `deniedCommands`, `deniedServices`, `denyByDefault`,
+  `blocked`, `availableAgents`, `defaultAgent` and a `fallbackAction` of `interactive` or
+  `deny`, set to anything but an empty value: `allowedPaths`, `allowedCommands`,
+  `autoAllowReadonly`, `allowReadOnly`, `allowedServices`, `trustedAgents`, `autoAllow`,
+  `web_fetch.trusted` and a key a later kiro-cli adds alike), or an `includeMcpJson`,
+  `useLegacyMcpJson` or `includePowers` that is not `false`, or no `mcp.json` opt-in at all
+  (Crew's own readers disagree on what an unset one means, so only a stated `false` keeps
+  the user's servers out: servers from outside the spec, whose `autoApprove` nothing here
+  reads), a malformed value of any of them included
+  (`preapproves`). The reads and searches kiro-cli runs itself inside the session's folder
+  raise no request either, so a task is refused, too, when its allowlist leaves out a
+  built-in the agent declares that is not one kiro-cli asks about on every call
+  (`unasked_left_out`: only `execute_bash`, `fs_write`, `knowledge`, `use_aws`,
+  `web_fetch`, `web_search` and `use_subagent` ask in the live captures; `fs_read`,
+  `grep`, `glob`, `code`, `introspect`, `todo_list` and `goal` do not, and a spec that
+  declares every built-in counts). An app's own server is named `@<app>:<server>`.
+* **The budget.** `max_turns` (a positive int) caps the steps and `max_credits` (a
+  positive number) the billed credits. The step past the cap, or any event once the
+  credits on the session's live stats reach their cap, stops the task: the provider is
+  asked to cancel in a task of its own (so the stream keeps reading the backend's
+  cancelled end), every later permission request is refused (`turn_budget`), a prompt the
+  turn sends after the stop (a timed-out continuation) is cancelled too, and the cancel
+  is settled, bounded, before the session is destroyed. The credits are the sum
+  `stream_and_collect` reports for the turn: each attempt installs fresh stats, so the
+  stream publishes the sum of the attempts it has finished, a retried or continued one
+  included, as each ends (`_TURN_BILLED_SO_FAR_ATTR`, never consumed), and
+  `turn_usage_so_far` adds the live attempt's unless its stats are still the ones that sum
+  counted. Kiro and KAS report a prompt's credits when the prompt closes, so the credit cap
+  stops a call at the next event after that and no sooner; a retry or continuation that
+  starts once the cap is reached is cancelled at its first event.
+* **The floor.** Every permission request of a task with an allowlist or a cap is asked
+  first of `TaskControls.floor`, through `stream_and_collect`'s `turn_floor` into
+  `_resolve_permission`, right after a reject-all policy and before the spec hooks, the
+  always-enforced deny checks and the hook gate. A `(reason, mechanism)` it returns is
+  logged as a `denied` `tool_invocation` row with `metadata.mechanism` (`turn_budget`,
+  `turn_allowlist`), steered as surface policy and rejected; nobody is asked. A floor that
+  raises refuses. A call it lets through takes the task's ordinary path: the hook gate and
+  the gateway's approval prompt.
+
+Writers: `apps/agent_turn_limits.py`, `llm_helpers_parts/tool_approval.py` and
+`llm_helpers_parts/turn_stream.py` (`turn_floor`). Tests:
+`test/test_app_agent_turn_limits.py`.
 
 **Untrusted text** (`apps/untrusted_text_sdk.UntrustedTextSDK`, `ctx.untrusted`).
 Always present, built in `AppContext.__post_init__` from `name`, because it adds no

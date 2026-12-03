@@ -153,5 +153,8 @@
  *
  * Level 42 adds `ChatPanel`'s `hide` prop, which names the parts of the
  * panel's chat an app can remove (the follow-up option chips).
+ *
+ * Level 43 adds the backend pool's tool allowlist and step and credit caps; a page gains
+ * nothing at that level.
  */
-export const APP_SDK_LEVEL = 42
+export const APP_SDK_LEVEL = 43
