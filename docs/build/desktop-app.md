@@ -923,7 +923,11 @@ it. The shell uses a 40-second inactivity timeout for each `commit` request,
 longer than the 30 seconds the gateway lets its drain run, because the gateway
 finishes a
 commit whose caller hung up and would take the hold after the shell stopped
-waiting. Only a committed idle answer replaces the gateway with no dialog, and
+waiting. An answer, plain or `commit`, idle or busy, that carries `held_off`
+(the gateway reports a worktree removal or a cutover's writes in progress)
+stops nothing and shows no dialog: the shell sends `release` under the rule
+described below, keeps using the old gateway, and the next launch decides
+again. Only a committed idle answer replaces the gateway with no dialog, and
 only while that hold can still be in force: the shell starts such a stop no
 later than 80 seconds after it sent the `commit`, which leaves a stop it
 started 40 seconds to reach the gateway (`/api/shutdown` gets 5 seconds for

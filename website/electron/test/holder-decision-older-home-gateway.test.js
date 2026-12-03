@@ -273,6 +273,55 @@ test("Keep lasts while the app runs; a new launch asks again", async () => {
   assert.deepStrictEqual(state.idleAsks(), ["idle:plain", "idle:plain"]);
 });
 
+// A gateway that reports a worktree removal or a cutover in progress
+// (`held_off`) must not be stopped: /api/shutdown would skip the refusal that
+// `kirocrew stop` makes for it. The old gateway is kept, with no dialog.
+
+const HELD_OFF = "removal_in_progress";
+
+test("a plain answer that is held off stops nothing, asks nobody and sends no commit", async () => {
+  for (const orphan of [false, true]) {
+    for (const plain of [{ state: "idle", heldOff: HELD_OFF }, { ...BUSY, heldOff: HELD_OFF }]) {
+      const label = JSON.stringify({ orphan, plain });
+      const state = olderHomeGateway({ orphan, idle: { plain } });
+      assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse", label);
+      assert.deepStrictEqual(state.events, ["idle:plain"], label);
+      assert.strictEqual(state.dialogs.length, 0, label);
+      assert.deepStrictEqual(state.stops(), [], label);
+      assert.deepStrictEqual(state.ownership, ["reused-local"], label);
+    }
+  }
+});
+
+test("a commit answer that is held off stops nothing, asks nobody and releases the hold once", async () => {
+  for (const orphan of [false, true]) {
+    const state = olderHomeGateway({ orphan, idle: { commit: { state: "idle", heldOff: HELD_OFF } } });
+    assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse", String(orphan));
+    assert.deepStrictEqual(state.events, ["idle:plain", "idle:commit", "idle:release"], String(orphan));
+    assert.strictEqual(state.dialogs.length, 0, String(orphan));
+    assert.deepStrictEqual(state.stops(), [], String(orphan));
+    assert.deepStrictEqual(state.ownership, ["reused-local"], String(orphan));
+  }
+});
+
+test("a busy commit answer that is held off stops nothing and asks nobody; it held nothing to release", async () => {
+  const state = olderHomeGateway({ orphan: true, idle: { commit: { ...BUSY, heldOff: HELD_OFF } } });
+  assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
+  assert.deepStrictEqual(state.events, ["idle:plain", "idle:commit"]);
+  assert.strictEqual(state.dialogs.length, 0);
+});
+
+test("a held-off gateway is kept while the app runs; a new launch asks again", async () => {
+  const state = olderHomeGateway({ idle: { plain: { state: "idle", heldOff: HELD_OFF } } });
+  assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
+  assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
+  assert.deepStrictEqual(state.idleAsks(), ["idle:plain"], "the same session does not ask again");
+  assert.strictEqual(await state.makeDecision().resolveGatewayConflict(), "reuse");
+  assert.deepStrictEqual(state.idleAsks(), ["idle:plain", "idle:plain"], "a new launch asks again");
+  assert.strictEqual(state.dialogs.length, 0);
+  assert.deepStrictEqual(state.stops(), []);
+});
+
 // The gateway takes new turns again two minutes after its committed answer, so
 // that answer is good for a stop with no dialog only for a while.
 

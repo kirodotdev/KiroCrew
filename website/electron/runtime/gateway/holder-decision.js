@@ -333,8 +333,11 @@ function createHolderDecision({
    * macOS orphan. That stop is started only while the gateway's hold can still
    * be in force (SILENT_STOP_BUDGET_MS); past it the app tries to release it, and
    * the decision runs again when this launch has not rechecked the holder yet,
-   * else the person is asked. Returns a resolveGatewayConflict outcome, or
-   * "keep" to adopt the old gateway.
+   * else the person is asked. An answer, plain or commit, idle or busy, that
+   * carries `heldOff` (a worktree removal or a cutover in progress) stops
+   * nothing and asks nobody: a hold this app may have set is released and the
+   * old gateway is kept until the next launch. Returns a resolveGatewayConflict
+   * outcome, or "keep" to adopt the old gateway.
    */
   async function replaceOlderGateway(judgedPid, rebindDepth, prove, { oldVersion, appVersion, orphan }) {
     let answer = await askGatewayIdle({});
@@ -344,7 +347,7 @@ function createHolderDecision({
     // Until when a stop with no dialog may be sent, or 0 when none may. It is
     // counted from before the commit is sent, so it can only end too early.
     let silentStopUntil = 0;
-    if (answer.state === "idle") {
+    if (answer.state === "idle" && !answer.heldOff) {
       const sentAt = now();
       answer = await askGatewayIdle({ commit: true });
       mayHold = answer.state === "idle" || answer.state === "down";
@@ -359,6 +362,13 @@ function createHolderDecision({
       else if (reply.released === false) glog("older gateway: the gateway was holding no new turns back when released");
     };
     glog(`older gateway: pid ${judgedPid} on :${PORT} answered the idle check with ${answer.state}${mayHold ? " (new turns held)" : ""}`);
+    if (answer.heldOff) {
+      // A stop now would cut the gateway's own work part way through, and
+      // /api/shutdown does not refuse it the way `kirocrew stop` does.
+      glog(`older gateway: pid ${judgedPid} is held off (${answer.heldOff}), keeping ${oldVersion} on :${PORT} for now`);
+      await releaseIfStillAsked();
+      return "keep";
+    }
     if (answer.state !== "idle" && (await askAboutOlderGateway(answer, { oldVersion, appVersion })) !== "stop") {
       glog(`older gateway: keeping ${oldVersion} on :${PORT}`);
       await releaseIfStillAsked();

@@ -434,7 +434,8 @@ const IDLE_COMMIT_TIMEOUT_MS = 40_000;
  * home-wide `.local_secret`.
  *
  * Resolves to plain data and never rejects:
- * `{state: "idle"}`; `{state: "busy", turns, background}`;
+ * `{state: "idle"}`; `{state: "busy", turns, background}`; either with
+ * `heldOff`, the gateway's non-empty `held_off` reason, when it sent one;
  * `{state: "released", released}` for a release the gateway answered, where
  * `released` is false when the gateway held no new turns back at that moment;
  * `{state: "unsupported"}` for a route or body this gateway does not know, or
@@ -442,7 +443,7 @@ const IDLE_COMMIT_TIMEOUT_MS = 40_000;
  * secret or target exists, no answer came back, or a commit's answer cannot
  * be read.
  *
- * @returns {Promise<{state: string, turns?: number, background?: number, released?: boolean}>}
+ * @returns {Promise<{state: string, turns?: number, background?: number, heldOff?: string, released?: boolean}>}
  */
 async function askGatewayIdle({
   backendUrl,
@@ -486,10 +487,13 @@ async function askGatewayIdle({
       res.on("end", () => {
         let answer = null;
         try { answer = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { /* unreadable */ }
+        // Why the gateway would refuse a stop right now (a worktree removal
+        // or a cutover); older gateways never send it.
+        const heldOff = typeof answer?.held_off === "string" && answer.held_off ? { heldOff: answer.held_off } : {};
         if (release && typeof answer?.released === "boolean") resolve({ state: "released", released: answer.released });
-        else if (answer?.idle === true) resolve({ state: "idle" });
+        else if (answer?.idle === true) resolve({ state: "idle", ...heldOff });
         else if (answer?.idle === false) {
-          resolve({ state: "busy", turns: count(answer.turns), background: count(answer.background) });
+          resolve({ state: "busy", turns: count(answer.turns), background: count(answer.background), ...heldOff });
         } else resolve(unreadable);
       });
     };

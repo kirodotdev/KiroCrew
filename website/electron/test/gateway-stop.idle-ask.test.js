@@ -71,6 +71,22 @@ test("an idle answer reads as idle, a busy one carries its counts", async () => 
     { state: "busy", turns: 0, background: 0 }, "negative or fractional counts read as 0");
 });
 
+test("an idle or busy answer carries the gateway's held_off reason back; a missing, empty or non-string one is dropped", async () => {
+  assert.deepStrictEqual((await ask([{ status: 200, body: '{"idle": true, "held_off": "removal_in_progress"}' }])).result,
+    { state: "idle", heldOff: "removal_in_progress" });
+  assert.deepStrictEqual((await ask([{ status: 200, body: '{"idle": true, "held_off": "cutover"}' }], { commit: true })).result,
+    { state: "idle", heldOff: "cutover" }, "a commit's answer carries it too");
+  assert.deepStrictEqual(
+    (await ask([{ status: 200, body: '{"idle": false, "turns": 1, "background": 0, "held_off": "cutover"}' }])).result,
+    { state: "busy", turns: 1, background: 0, heldOff: "cutover" });
+  for (const heldOff of ['""', "null", "true", "7", '["cutover"]', '{"why": "cutover"}']) {
+    assert.deepStrictEqual((await ask([{ status: 200, body: `{"idle": true, "held_off": ${heldOff}}` }])).result,
+      { state: "idle" }, heldOff);
+    assert.deepStrictEqual((await ask([{ status: 200, body: `{"idle": false, "turns": 2, "held_off": ${heldOff}}` }])).result,
+      { state: "busy", turns: 2, background: 0 }, heldOff);
+  }
+});
+
 test("a route or body the gateway does not know reads as unsupported; other failures as down", async () => {
   for (const status of [400, 401, 403, 404, 405, 503]) {
     assert.deepStrictEqual((await ask([{ status }])).result, { state: "unsupported" }, String(status));
