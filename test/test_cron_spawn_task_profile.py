@@ -109,6 +109,27 @@ class TestTheNote:
         note_cron_turn_agent(key, "daily-job")
         assert cron_turn_agent(key or "") == ""
 
+    def test_stateless_fires_keep_only_the_newest_notes(self, monkeypatch):
+        """A stateless job's new key per fire cannot grow the table without end."""
+        from kiro_crew import cron_turn_agents
+
+        monkeypatch.setattr(cron_turn_agents, "MAX_NOTES", 3)
+        for fire in range(5):
+            note_cron_turn_agent(f"cron:job46743:{fire}", "daily-job")
+        assert list(cron_turn_agents._AGENTS) == [f"cron:job46743:{n}" for n in (2, 3, 4)]
+        assert cron_turn_agent("cron:job46743:0") == ""
+
+    def test_a_noted_again_key_is_kept_over_older_ones(self, monkeypatch):
+        from kiro_crew import cron_turn_agents
+
+        monkeypatch.setattr(cron_turn_agents, "MAX_NOTES", 2)
+        note_cron_turn_agent("cron:a", "daily-job")
+        note_cron_turn_agent("cron:b", "daily-job")
+        note_cron_turn_agent("cron:a", "daily-job")
+        note_cron_turn_agent("cron:c", "daily-job")
+        assert cron_turn_agent("cron:a") == "daily-job"
+        assert cron_turn_agent("cron:b") == ""
+
     def test_a_sub_agent_parent_is_not_read_from_the_note(self):
         note_cron_turn_agent(_CRON_KEY, "daily-job")
         assert _spawning_agents((), "subagent:run1") == ()

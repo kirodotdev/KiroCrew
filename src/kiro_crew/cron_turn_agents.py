@@ -12,13 +12,21 @@ after the turn ends, so a child admitted during the turn and re-vetted when it
 starts (``run_turn``) is judged as the same agent. A turn with no agent takes the
 note out. A key never noted, as after a restart, keeps the surface profile alone.
 
-The agent stream runs on the event loop and the spawn gate may read from a
-worker thread; one dict read or write is atomic, so the table needs no lock.
+A stateless job's fires each get a new key (``cron:{job}:{uuid}``) that is never
+used again, so the table keeps only the :data:`MAX_NOTES` most recently noted
+keys. A key dropped from it is judged by the surface profile alone, as before.
+
+Notes are written on the event loop only; the spawn gate may read from a worker
+thread, and one dict read is atomic, so the table needs no lock.
 """
 
 from __future__ import annotations
 
-#: Session key -> the agent the latest cron turn on it is judged as.
+#: How many cron keys keep a note. Far more than the turns that can be running
+#: at once, so only a key whose turn ended long ago is ever dropped.
+MAX_NOTES = 1024
+
+#: Session key -> the agent the latest cron turn on it is judged as, oldest first.
 _AGENTS: dict[str, str] = {}
 
 
@@ -31,10 +39,12 @@ def note_cron_turn_agent(session_key: object, agent: object) -> None:
     if not isinstance(session_key, str) or not session_key.startswith("cron:"):
         return
     name = agent.strip() if isinstance(agent, str) else ""
-    if name:
-        _AGENTS[session_key] = name
-    else:
-        _AGENTS.pop(session_key, None)
+    _AGENTS.pop(session_key, None)
+    if not name:
+        return
+    _AGENTS[session_key] = name
+    while len(_AGENTS) > MAX_NOTES:
+        del _AGENTS[next(iter(_AGENTS))]
 
 
 def cron_turn_agent(session_key: str) -> str:
