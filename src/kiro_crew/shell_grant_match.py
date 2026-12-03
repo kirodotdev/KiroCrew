@@ -61,13 +61,34 @@ def confirm_targets(command: str | None, shell: bool) -> tuple[str, ...]:
     The whole command and each segment the splitter gives, bare and with the title
     prefix. A confirm pattern only ever asks, so every spelling is offered.
     """
-    from kiro_crew.trust_patterns import split_command_segments
+    from kiro_crew.trust_patterns import judged_segments
 
     if not shell or not isinstance(command, str) or not command:
         return ()
-    split = split_command_segments(command)
-    parts = [command, *(split[1] if split else ())]
-    return tuple(t for part in parts for t in (part, f"{_SHELL_TITLE_PREFIX}{part}"))
+    parts = [command, *(judged_segments(command) or ())]
+    parts += [part.strip(" \t") for part in parts]
+    return tuple(t for part in dict.fromkeys(parts) for t in (part, f"{_SHELL_TITLE_PREFIX}{part}"))
+
+
+def shell_confirm_unknown(command: str | None, shell: bool) -> bool:
+    """Whether a confirm list cannot be judged on this shell call, so it must ask.
+
+    A command whose split cannot be judged (``trust_patterns.judged_segments``, the
+    same test a grant uses) hides its inner commands from every confirm pattern;
+    asking is the only answer that cannot skip one.
+    """
+    from kiro_crew.trust_patterns import judged_segments
+
+    if not shell or not isinstance(command, str) or not command:
+        return False
+    return judged_segments(command) is None
+
+
+def event_confirm_unknown(event: Any) -> bool:
+    """:func:`shell_confirm_unknown` for a permission *event*."""
+    from kiro_crew.name_grant import shell_command_for_event
+
+    return shell_confirm_unknown(shell_command_for_event(event), True)
 
 
 def event_confirm_targets(event: Any) -> tuple[str, ...]:

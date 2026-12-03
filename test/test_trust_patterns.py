@@ -1782,7 +1782,11 @@ class TestQuotedRedirectIsText:
         """
         patterns = _base_grants("echo", "ls")
         with patch.object(platform_compat, "IS_WINDOWS", False):
-            assert _canonical_matches_trusted_pattern(command, patterns) is not None
+            if "\\\n" in command:
+                # A line continuation is refused by the matcher before the redirect check.
+                assert _canonical_matches_trusted_pattern(command, patterns) is None
+            else:
+                assert _canonical_matches_trusted_pattern(command, patterns) is not None
             assert redirect_outside_grant(command, patterns) is True
 
     @pytest.mark.parametrize(
