@@ -1,7 +1,7 @@
 """Where the cron store lives, and the one-time move from its old location.
 
-The store used to be ``<data home>/crons.json``. It now sits in its own directory,
-``<data home>/cron-store/crons.json``, because the sandbox can only keep a file
+The store sits in its own directory, ``<data home>/cron-store/crons.json``,
+not at ``<data home>/crons.json``, because the sandbox can only keep a file
 read-only for a whole session when the seal is on the directory: the gateway saves
 by renaming a temp file over the store, and that rename detaches a bind mount on
 the file itself.
