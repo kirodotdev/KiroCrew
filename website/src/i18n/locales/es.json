@@ -19681,6 +19681,8 @@
         "applying": "Aplicando…",
         "auto": "Automático",
         "chat_bubbles_or_cli_style_line_by_line_output": "Burbujas de chat o salida línea por línea estilo CLI",
+        "color_thread_header": "Colorear el encabezado del hilo",
+        "color_thread_header_hint": "Tiñe la barra de título del chat con el color de la sesión. Si se desactiva, solo queda el punto de color.",
         "choose_a_color_palette_for_your_sidebar_sessions": "Elige una paleta de colores para las sesiones de la barra lateral.",
         "color": "Color {{n}}",
         "create_theme": "Crear tema",

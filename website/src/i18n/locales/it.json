@@ -19681,6 +19681,8 @@
         "applying": "Applicazione in corso…",
         "auto": "Automatico",
         "chat_bubbles_or_cli_style_line_by_line_output": "Fumetti di chat o output riga per riga in stile CLI",
+        "color_thread_header": "Colora l'intestazione del thread",
+        "color_thread_header_hint": "Colora la barra del titolo della chat con il colore della sessione. Se disattivato, resta solo il punto colorato.",
         "choose_a_color_palette_for_your_sidebar_sessions": "Scegli una palette di colori per le sessioni nella barra laterale.",
         "color": "Colore {{n}}",
         "create_theme": "Crea tema",

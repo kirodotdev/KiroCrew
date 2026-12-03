@@ -20206,6 +20206,8 @@
         "applying": "Применение…",
         "auto": "Авто",
         "chat_bubbles_or_cli_style_line_by_line_output": "Пузыри чата или построчный вывод в стиле CLI",
+        "color_thread_header": "Окрашивать заголовок беседы",
+        "color_thread_header_hint": "Окрашивает строку заголовка чата в цвет сессии. Если выключено, остаётся только цветная точка.",
         "choose_a_color_palette_for_your_sidebar_sessions": "Выберите цветовую палитру для сессий в боковой панели.",
         "color": "Цвет {{n}}",
         "create_theme": "Создать тему",

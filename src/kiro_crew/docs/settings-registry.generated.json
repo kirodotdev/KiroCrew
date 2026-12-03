@@ -1719,6 +1719,13 @@
       "hint": "Under a conductor's latest finished reply, one line says how many of its workers need you, have stalled, are running or are waiting. Click it to open Workers in the side panel. Useful when the sidebar is closed, on a phone, or in split view. Older replies show nothing, and the line goes away when no worker is busy."
     },
     {
+      "id": "display.color-the-thread-header",
+      "label": "Color the thread header",
+      "tab": "display",
+      "route": "/settings/display/sidebar?highlight=display.color-the-thread-header",
+      "hint": "Tint the chat's title bar with the session color. Off keeps only the color dot."
+    },
+    {
       "id": "display.command-completion",
       "label": "Command completion",
       "tab": "display",
