@@ -125,7 +125,7 @@ def _write_cli_overlay(
     is added, it needs to say that its write cannot reach the running process.
 
     The effort sub-key is family-specific (``effort_settings_key``): Claude
-    models use ``output_config``, GPT models use ``reasoning`` — kiro-cli
+    models use ``output_config``, GPT and Ergo models use ``reasoning`` — kiro-cli
     silently ignores the wrong key, so the shape must match the model.
 
     Format::
@@ -333,7 +333,7 @@ def _read_cli_overlay(work_dir: Path) -> dict[str, str]:
     for model, cfg in model_defaults.items():
         if not isinstance(cfg, dict):
             continue
-        # Effort lives under output_config (Claude) or reasoning (GPT); read
+        # Effort lives under output_config (Claude) or reasoning (GPT, Ergo); read
         # whichever is present so recovery works for both families.
         for key in ("output_config", "reasoning"):
             eff_cfg = cfg.get(key)

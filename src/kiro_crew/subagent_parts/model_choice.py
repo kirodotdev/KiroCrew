@@ -411,7 +411,7 @@ def effort_applied_note(
     """The delivery mirror of :func:`effort_drop_reason`, or ``""``.
 
     Names the resolved model and the family-specific cli.json settings key the
-    level is delivered under (``reasoning`` for GPT, ``output_config`` for
+    level is delivered under (``reasoning`` for GPT and Ergo, ``output_config`` for
     Claude) when a requested per-spawn effort WILL take effect. The key matters
     because kiro-cli silently ignores a level written under the wrong family
     key, so a bare "applied" would leave that failure mode unobservable.
