@@ -273,8 +273,58 @@ def test_an_unattended_agent_has_only_tools_its_harness_asks_about() -> None:
     assert refusal(["glob"], ACP_BACKEND_KAS)
     for declared in (["@gh/post"], ["@sample:api"], ["@builtin"], "*", ["*"], ["a tool"]):
         assert refusal(declared, ACP_BACKEND_KAS), declared
+    assert refusal(["fs_write", "@kirocrew-core/skill_search"], ACP_BACKEND_KIRO)
     for harness in (None, "claude", "goose"):
         assert refusal(["fs_write"], harness), harness
+
+
+def test_an_unattended_copy_carries_only_the_mcp_tools_the_app_declared() -> None:
+    """The skill view adds the gateway's skill search; an unattended copy drops it."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+
+    source = {"tools": ["fs_write"], "includeMcpJson": False}
+    view = {
+        "tools": ["fs_write", "@kirocrew-core/skill_search"],
+        "mcpServers": {"kirocrew-core": {"command": "x"}},
+        "includeMcpJson": False,
+    }
+    copy = agent_launch._declared_tools_only(view, source)
+    assert copy["tools"] == ["fs_write"] and copy["mcpServers"] == {}
+    assert una.unasked_tools_refusal(copy["tools"], ACP_BACKEND_KIRO) == ""
+    assert not limits.preapproves(copy)
+    # The app's own declarations stay, and the copy is named apart from the shared one.
+    own = {"tools": ["fs_write", "@app:srv/t"], "mcpServers": {"app:srv": {"command": "y"}}}
+    assert agent_launch._declared_tools_only(own, own) == own
+    assert agent_launch.app_agent_launch_name(APP, AGENT) != agent_launch.app_agent_launch_name(
+        APP, AGENT, unattended=True
+    )
+
+
+def test_an_unattended_task_on_kiro_runs_its_own_copy(
+    monkeypatch, work: Path, spec, declared, denials
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+    from kiro_crew.apps import agent_turn_sdk
+
+    asked: list[dict[str, Any]] = []
+
+    def _plan(_app: str, _agent: str, _backend: Any, **kwargs: Any) -> tuple[None, str]:
+        asked.append(kwargs)
+        return None, ""
+
+    spec["tools"] = ["fs_write"]
+    streaming(monkeypatch, [])
+    monkeypatch.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=ACP_BACKEND_KIRO))
+    monkeypatch.setattr(agent_turn_sdk, "_launch_plan", _plan)
+    manager = Manager()
+    run(
+        sdk(manager, work.parent, Gate())
+        .pool()
+        .run("x", agent=AGENT, unattended=True, work_dir=work)
+    )
+    assert asked == [{"unattended": True}] and len(manager.opened) == 1 and denials == []
 
 
 def test_an_unattended_task_on_kiro_with_a_read_is_refused_before_a_session_opens(

@@ -316,15 +316,18 @@ async def _turn_backend(sessions: Any, key: str) -> str | None:
     return await app_agent_turn_backend(sessions, key)
 
 
-def _launch_plan(app: str, agent: str, backend: str | None) -> tuple[str | None, str]:
+def _launch_plan(
+    app: str, agent: str, backend: str | None, **unattended: bool
+) -> tuple[str | None, str]:
     """``(refusal, launch copy)`` for a turn on *app*'s own *agent* on *backend*. Blocking.
 
     ``apps.agent_launch.app_agent_launch_plan``: the registered spec is the only one
-    declaring the name, and on kiro-cli the turn asks for its launch copy.
+    declaring the name, and on kiro-cli the turn asks for its launch copy, an
+    unattended task's own one when ``unattended=True`` is passed.
     """
     from kiro_crew.apps.agent_launch import app_agent_launch_plan
 
-    return app_agent_launch_plan(app, agent, backend)
+    return app_agent_launch_plan(app, agent, backend, **unattended)
 
 
 def _claim_refusal(app: str, provider: Any, launch: str) -> str | None:
@@ -565,7 +568,9 @@ class AgentTurnSDK:
             )
         return running
 
-    async def _require_launch(self, sessions: Any, key: str, agent: str) -> str:
+    async def _require_launch(
+        self, sessions: Any, key: str, agent: str, *, unattended: bool = False
+    ) -> str:
         """The launch copy a turn on the app's own *agent* runs as (``""`` off kiro-cli's).
 
         The session is opened by the agent's NAME, which kiro-cli resolves in its
@@ -587,7 +592,11 @@ class AgentTurnSDK:
         # The copy is kiro-cli's alone, so the backend the claim lands on decides it,
         # read as the palette path reads it; the claimed session is checked again.
         backend = await _turn_backend(sessions, key)
-        refusal, launch = await asyncio.to_thread(_launch_plan, self._app, agent, backend)
+        # Only an unattended task names its own copy; every other turn asks as before.
+        own_copy = {"unattended": True} if unattended else {}
+        refusal, launch = await asyncio.to_thread(
+            _launch_plan, self._app, agent, backend, **own_copy
+        )
         if refusal:
             raise self._refuse(agent, refusal, by="agent launch")
         get_provider = getattr(sessions, "get_provider", None)
@@ -712,7 +721,9 @@ class AgentTurnSDK:
         from kiro_crew.session_map_selection import AppConversationRefused
 
         async with _claim_lock(key):
-            launch = await self._require_launch(sessions, key, asked)
+            launch = await self._require_launch(
+                sessions, key, asked, unattended=bool(controls is not None and controls.unattended)
+            )
             if controls is not None and controls.needs_spec:
                 # The spec a task's limits are judged by is the one this turn launches,
                 # read once its copy is published and while the key's claim is held.

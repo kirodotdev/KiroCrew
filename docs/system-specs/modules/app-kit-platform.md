@@ -9252,7 +9252,12 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   `execute_bash`, `fs_write`, `knowledge`, `use_aws`, `web_fetch`, `web_search` and
   `use_subagent`. Any other harness, by its positive identity, refuses, as does a spec
   that declares every built-in; the refusal is one "refused by task limits" row before a
-  session opens.
+  session opens. The spec judged is the one the task runs: on kiro-cli an unattended
+  task's own launch copy (`publish_app_agent_launch(..., unattended=True)`, a name of its
+  own), which keeps only the MCP tools and servers the app declared
+  (`agent_launch._declared_tools_only`), so the gateway's added
+  `@kirocrew-core/skill_search` is neither run nor judged, and the agent gets no skill
+  search; on KAS the registered file.
 
 `ctx.turns.run`, `run_oneshot` and `run_member_turn` are unchanged. Writers:
 `apps/agent_turn_unattended.py`, `apps/flag_grant.py`, `apps/unattended_grant.py`,

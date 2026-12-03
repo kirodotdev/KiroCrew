@@ -96,10 +96,12 @@ def unasked_tools_refusal(declared: object, harness: str | None) -> str:
 
     A call that raises no permission request runs with no allowlist, work-dir, grant or
     gate check and no SEL row, so the agent may declare only built-ins *harness* asks
-    about on every call (:func:`_asks_every_call`), and no MCP tool, which a harness
-    can run unasked and an unattended task never approves. A harness that is not a
-    known one, by its positive identity, refuses; so does a spec declaring every
-    built-in, or a name that is no built-in's.
+    about on every call (:func:`_asks_every_call`), and no MCP tool, which a harness can
+    run unasked and an unattended task never approves. The spec read is the one the
+    task runs: on kiro-cli its own launch copy, which carries only the MCP tools the
+    app declared (``agent_launch._declared_tools_only``), so a tool the gateway adds is
+    neither run nor judged. A harness that is not a known one, by its positive identity,
+    refuses; so does a spec declaring every built-in, or a name that is no built-in's.
     """
     from kiro_crew.apps.agent_turn_limits import _ALL, _ALL_BUILTINS, _builtin, _server_ref
 
