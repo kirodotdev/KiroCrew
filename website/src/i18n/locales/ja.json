@@ -7508,6 +7508,8 @@
       "comment_post_failed_closed": "「{{quote}}」へのコメントは保存されませんでした。同じテキストをもう一度選択すると、下書きが戻り、再試行できます。",
       "copy": "コピー",
       "copy_failed": "コピーに失敗しました — ブラウザーがクリップボードへのアクセスをブロックしました。テキストを選択して手動でコピーしてください。",
+      "copy_markdown": "Markdown としてコピー",
+      "copy_markdown_hint": "選択した行の Markdown ソースをコピーします",
       "copy_selection_hint": "選択したテキスト（コメントではなく）をクリップボードにコピーします",
       "more_actions": "選択範囲に対するその他の操作",
       "press_enter_to_comment": "Enter またはクリックでコメント…",

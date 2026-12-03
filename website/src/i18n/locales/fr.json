@@ -7908,6 +7908,8 @@
       "comment_post_failed_closed": "Le commentaire sur « {{quote}} » n’a pas été enregistré. Sélectionne à nouveau ce texte pour le retrouver et réessayer.",
       "copy": "Copier",
       "copy_failed": "Échec de la copie : le navigateur a bloqué l’accès au presse-papiers. Sélectionnez le texte et copiez-le vous-même.",
+      "copy_markdown": "Copier en Markdown",
+      "copy_markdown_hint": "Copie la source Markdown des lignes sélectionnées",
       "copy_selection_hint": "Copie le texte sélectionné (pas votre commentaire) dans le presse-papiers",
       "more_actions": "Plus d'actions pour la sélection",
       "press_enter_to_comment": "Entrée ou clic pour commenter…",

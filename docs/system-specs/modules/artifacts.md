@@ -2982,7 +2982,14 @@ in `sessionStorage` (`utils/composerDraftStore.ts`) under
 discarding it. Posting shows a saving state; a failed post keeps the text in the
 box for a retry; a post refused after the composer closed shows a banner quoting
 the passage. Kinds that cannot anchor a comment (`json`, `svg`, images) get Copy
-only on a selection.
+only on a selection. In the file view's Markdown preview a selection also offers
+Copy as Markdown (`selectedMarkdownSource` in `components/markdownPanelSourcePos.ts`):
+beside Copy on the plain row, and in a row of its own under the comment box, whose
+group keeps Copy and close. It copies the source lines the selection covers; a
+code block it reaches into comes with its fences (the block's `data-source-lines`,
+or the `data-sourcepos` of a fence the block assembler leaves to react-markdown),
+while a diagram or diff block, which marks no source lines, adds none of its own
+at either end of the selection. Copy still copies the rendered text.
 
 ## Not built
 
