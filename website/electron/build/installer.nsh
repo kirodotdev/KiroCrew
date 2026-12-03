@@ -10,8 +10,9 @@
 ; thread. Fresh installs retain the native finish page. Updates skip every
 ; decision page, keep that progress page visible, then relaunch and close.
 ;
-; SCOPE: exactly one directory -- the electron-updater cache under $LOCALAPPDATA,
-; which the generated uninstaller cannot reach (it only ever clears $APPDATA).
+; SCOPE: outside the install directory, exactly one directory -- the
+; electron-updater cache under $LOCALAPPDATA, which the generated uninstaller
+; cannot reach (it only ever clears $APPDATA).
 ;
 ; DELETING A DIRECTORY ANOTHER INSTALL MIGHT OWN IS THE HAZARD HERE, so the only
 ; path removed is one derived from THIS build's own package name. Nothing is
@@ -1020,5 +1021,17 @@ FunctionEnd
     DeleteRegValue SHELL_CONTEXT "${KIRO_RUN_KEY}" "${PRODUCT_NAME}"
     DetailPrint "Removing update cache: $LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
     RMDir /r "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
+    ; The template deletes $INSTDIR in one `RMDir /r` pass right after this
+    ; macro and retries nothing. A desktop shell reading the executable's icon
+    ; for the shortcuts that still point at it can hold the file without delete
+    ; sharing, so that pass can leave it, and $INSTDIR, behind. Delete it here
+    ; first, retrying for up to 10 seconds while something holds it.
+    ${For} $R0 1 20
+      Delete "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      ${IfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        ${ExitFor}
+      ${EndIf}
+      Sleep 500
+    ${Next}
   ${endIf}
 !macroend

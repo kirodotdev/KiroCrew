@@ -152,6 +152,10 @@ Current status:
   it carries over your update channel, remote hosts, hotkey and window position,
   so an Insider install is not quietly moved to Stable. A preference you have
   already changed is never overwritten.
+  That `customUnInstall` macro deletes the app's executable before the install
+  directory goes, retrying for up to 10 seconds while another program holds it
+  open (a desktop shell reading its icon, for example), so an executable held
+  only for a moment does not leave the directory behind.
   **Deliberately kept:** `~/.kiro/crew` — sessions, memory,
   the database and config. Delete it by hand to remove Kiro Crew's data too.
   Also kept, because it belongs to a different product:
