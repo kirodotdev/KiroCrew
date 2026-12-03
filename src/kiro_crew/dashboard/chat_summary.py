@@ -150,7 +150,7 @@ the whole. Do not anchor on it.
 # Filled into the ``{language}`` slot of ``_PROMPT`` when the workspace has an
 # explicit UI language. The panel's headings and labels are rendered in that
 # language, so the summary text beside them follows the configured tag and not the
-# language of the transcript (``chat_title._TITLE_LANGUAGE_TEMPLATE``). The prompt
+# language of the transcript (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``). The prompt
 # carries literal JSON braces and is joined to the transcript, so the slot is
 # filled with ``str.replace`` on the constant alone: a transcript that quotes
 # ``{language}`` is appended afterwards and cannot restate it. The JSON keys and the

@@ -102,6 +102,8 @@ vi.mock('../api/client', () => ({
     agentResolvedModel: agentResolvedModelMock,
     patchConfig: patchConfigMock,
     models: modelsMock,
+    // The Title instructions editor on the Sessions page loads the built-in prompt.
+    titlePrompt: () => Promise.resolve({ default_instructions: 'Short title.', max_chars: 1000, prompts: [] }),
     voiceConfig: () => Promise.resolve({ enabled: false, voice: 'Ruth', engine: 'neural', rate: '100%', autoSpeak: false, aws_profile: '', region: '' }),
     sttConfig: () => Promise.resolve({ enabled: false, provider: '', model: '', available: false, streaming: false, transcribe_region: '', transcribe_profile: '', language_code: 'en-US', models: {}, language_codes: [] }),
     updateVoiceConfig: () => Promise.resolve({}),
