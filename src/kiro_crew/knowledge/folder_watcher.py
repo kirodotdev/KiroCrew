@@ -17,7 +17,7 @@ from typing import Callable, Collection
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.embeddings import PRIORITY_NORMAL
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 from kiro_crew.sel import sel
 
 from .chunker import CHUNK_TOKEN_SIZE, MAX_CHUNKS_PER_FILE
@@ -872,7 +872,7 @@ class FolderWatcher:
         include record names its targets in.
 
         ``screened_out``, when given, receives the resolved path each returned
-        file was screened under (``is_sensitive_path``, ``confine_to_root``).
+        file was screened under (``is_sensitive_canonical_path``, ``confine_to_root``).
 
         ``pattern_ignored``, when given, receives each file in ``tracked`` that
         ``ignore_patterns`` alone excluded. A pattern drops any other file before
@@ -975,7 +975,10 @@ class FolderWatcher:
                 if include_extensions is not None and ext not in include_extensions:
                     continue
                 resolved = str(Path(full_path).resolve())
-                if is_sensitive_path(resolved):
+                # The canonical gate, on the path this worker thread just resolved:
+                # the bounded one refuses a healthy file during a resolver stall,
+                # and step 4 of the scan would then delete its indexed items.
+                if is_sensitive_canonical_path(resolved):
                     continue
                 if confine_to_root and not _within(resolved, root_real):
                     logger.debug("Skipping %s: resolves outside %s", full_path, root_real)
@@ -1589,7 +1592,7 @@ class FolderWatcher:
     def _hash_file(path: str) -> str | None:
         try:
             resolved = str(Path(path).resolve())
-            if is_sensitive_path(resolved):
+            if is_sensitive_canonical_path(resolved):
                 return None
             h = hashlib.sha256()
             with open_shared(resolved) as f:
