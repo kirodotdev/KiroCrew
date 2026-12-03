@@ -872,9 +872,11 @@ async def _start_exit_error(client: AcpClient, exc: AcpError, stage: str) -> Acp
     detail = f" — {tail}" if tail else ""
     code = process.returncode
     origin = _exit_origin(code, client._kill_sent)
-    return AcpError(
+    error = AcpError(
         f"the agent exited during {stage} (code={code}{origin}){detail}", transient=False
     )
+    error.startup_process_exit = True
+    return error
 
 
 @client_session_start
@@ -1500,12 +1502,33 @@ async def ensure_ready(self: AcpClient) -> None:
                         _startup_outcome = "registration_rate_limited"
                     else:
                         _startup_outcome = "error"
+                    # Read before the cleanup. On a release outside the tested range the
+                    # way back comes first in the error, and the harness's own text
+                    # follows as its details: a surface that joins lines still shows two.
+                    # Only for a harness failure (an error frame, a death, a timeout)
+                    # after a handshake: a claude spawn clears the flag, and a refusal
+                    # Crew raised itself carries no code and names its own fix. Lazy: this
+                    # module and client_turn_control are both loaded by the client facade.
+                    from kiro_crew.acp.client_turn_control import untested_startup_hint
+
+                    _key = str(getattr(self, "_session_key", None) or "")
+                    _hint = ""
+                    if getattr(self, "_agent_version_read", False) and (
+                        getattr(exc, "code", None) is not None
+                        or isinstance(exc, (AcpProcessDied, AcpTimeoutError))
+                        or (isinstance(exc, AcpError) and exc.startup_process_exit)
+                    ):
+                        _scheduled = _key.startswith(("cron:", "cron_"))
+                        _hint = untested_startup_hint(self, scheduled=_scheduled)
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
                     if _throttled is not None and not isinstance(exc, AcpAuthRequired):
                         raise registration_rate_limited_error(
                             "ACP session startup failed", _throttled
                         ) from exc
+                    if _hint and isinstance(exc, AcpError) and exc.args:
+                        if not isinstance(exc, AcpAuthRequired):
+                            exc.args = (f"{_hint}\n\nDetails: {exc.args[0]}", *exc.args[1:])
                     raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired

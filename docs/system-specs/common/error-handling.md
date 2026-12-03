@@ -26,6 +26,8 @@ claim that the durable record is safe for retry.
 
 Two independent families. `AcpError` covers protocol and prompt-level failures;
 `AcpRuntimeError` covers the process and request transport underneath it.
+`AcpError.startup_process_exit` marks a child that exited on its own during startup.
+The normalized error keeps `transient=False` and does not use the process exit status as a JSON-RPC code.
 
 ```
 AcpError (base, acp/transport_errors.py) — carries `transient`, the retry verdict
