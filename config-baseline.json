@@ -5218,6 +5218,7 @@
         "accept_traceparent": false,
         "beacon_enabled": true,
         "plan_alert_pcts": [],
+        "day_spike_factor": 0.0,
         "beacon_endpoint": "https://d175o3ylxqum0e.cloudfront.net"
       }
     },
@@ -5503,6 +5504,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "telemetry.day_spike_factor",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Daily Credit Spike Factor",
+      "help": "Send one notification a day when the credits you have used today are at least this many times your average over the recent days you used any (for example 3). 0 = off. Needs three such days and at least 5 credits today. Needs the dashboard open, since the check runs when the credit pill refreshes, and a refresh whose reading is another sign-in's is skipped.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0.0
     },
     {
       "path": "telemetry.beacon_endpoint",

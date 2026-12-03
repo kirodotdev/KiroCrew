@@ -279,6 +279,9 @@ _REVIEWED_EDITABLE = frozenset(
         # Whether an authenticated caller's traceparent header parents the turn it
         # starts. It adds no listener, route or credential and needs Traces Enabled.
         "telemetry.accept_traceparent",
+        # A threshold for one local bell notice about the user's own credit use. It
+        # sends nothing out and reads no credential.
+        "telemetry.day_spike_factor",
     }
 )
 
