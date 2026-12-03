@@ -7,12 +7,12 @@ the file again whenever it is not as this process left it.
 from __future__ import annotations
 
 import json
-import os
 from unittest.mock import patch
 
 import pytest
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.dashboard import state as state_facade
 from kiro_crew.dashboard.state_parts import notification_log
 
 _LIMIT = notification_log._MAX_PERSISTED_NOTIFICATIONS * 2
@@ -39,11 +39,56 @@ def _note(i: int) -> dict:
 
 
 def _counting_reads():
+    # Through the facade, which carries the patch to every owner that holds the name.
     return patch.object(
-        notification_log,
+        state_facade,
         "_read_notification_lines",
         wraps=notification_log._read_notification_lines,
     )
+
+
+class _HookedAppend:
+    """The append handle ``_persist_notification`` opens, with hooks around its write.
+
+    ``before_write`` runs after ``fstat`` has read the size and before the row lands;
+    ``after_close`` runs between the close and the ``stat`` that follows it.
+    """
+
+    def __init__(self, handle, before_write=None, after_close=None):
+        self._handle = handle
+        self._before_write = before_write
+        self._after_close = after_close
+
+    def fileno(self):
+        return self._handle.fileno()
+
+    def write(self, text):
+        if self._before_write is not None:
+            self._before_write()
+        return self._handle.write(text)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self._handle.close()
+        if self._after_close is not None:
+            self._after_close()
+        return False
+
+
+def _hooked_appends(**hooks):
+    """Patch the ``open`` ``notification_log`` resolves so its append handle is hooked.
+
+    ``open`` is a builtin no module of the family binds, so the patch reaches only this
+    owner; every read keeps the real ``open``.
+    """
+
+    def hooked_open(file, mode="r", *args, **kwargs):
+        handle = open(file, mode, *args, **kwargs)
+        return _HookedAppend(handle, **hooks) if "a" in mode else handle
+
+    return patch.object(notification_log, "open", hooked_open, create=True)
 
 
 def test_appends_below_the_threshold_read_the_file_once(path):
@@ -107,86 +152,46 @@ def test_a_file_another_writer_changed_is_read_again(path, change):
     _assert_count_matches_the_file(path)
 
 
-class _OsWithAnotherWriter:
-    """``os`` for ``notification_log`` alone, whose ``fstat`` lets another writer append.
-
-    The shared ``os`` module stays untouched, so no other thread's ``fstat`` can
-    trigger the write outside the window the test means.
-    """
-
-    def __init__(self, path):
-        self.path = path
-        self.interleaved = False
-
-    def __getattr__(self, name):
-        return getattr(os, name)
-
-    def fstat(self, fd):
-        result = os.fstat(fd)
-        if not self.interleaved:
-            self.interleaved = True
-            _append(self.path, _note(-1))
-        return result
-
-
 def test_a_row_another_writer_appends_mid_append_is_read_again(path):
     for i in range(10):
         notification_log._persist_notification(_note(i))
-    proxy = _OsWithAnotherWriter(path)
-    with patch.object(notification_log, "os", proxy):
+    interleaved = []
+
+    def another_writer():
+        interleaved.append(True)
+        _append(path, _note(-1))
+
+    with _hooked_appends(before_write=another_writer):
         with _counting_reads() as reads:
             notification_log._persist_notification(_note(10))
-    assert proxy.interleaved
+    assert interleaved
     assert reads.call_count == 1
     _assert_count_matches_the_file(path)
-
-
-class _OsWithASameSizeReplacement:
-    """``os`` for ``notification_log`` alone, whose first ``stat`` sees a replaced file.
-
-    The replacement is exactly as long as the appended file and holds fewer lines, so
-    only the inode tells it apart from this process's own append.
-    """
-
-    def __init__(self, path):
-        self.path = path
-        self.replaced = False
-
-    def __getattr__(self, name):
-        return getattr(os, name)
-
-    def stat(self, target, *args, **kwargs):
-        if not self.replaced and target == self.path:
-            self.replaced = True
-            size = os.stat(self.path).st_size
-            row = json.dumps(_note(-1))
-            atomic_write(self.path, row + " " * (size - len(row) - 1) + "\n", mode=0o600)
-        return os.stat(target, *args, **kwargs)
 
 
 def test_a_same_size_replacement_after_the_append_is_read_again(path):
     for i in range(10):
         notification_log._persist_notification(_note(i))
-    proxy = _OsWithASameSizeReplacement(path)
-    with patch.object(notification_log, "os", proxy):
+    replaced = []
+
+    def replace_with_the_same_size():
+        replaced.append(True)
+        size = path.stat().st_size
+        row = json.dumps(_note(-1))
+        atomic_write(path, row + " " * (size - len(row) - 1) + "\n", mode=0o600, newline="")
+
+    with _hooked_appends(after_close=replace_with_the_same_size):
         with _counting_reads() as reads:
             notification_log._persist_notification(_note(10))
-    assert proxy.replaced
+    assert replaced
     assert reads.call_count == 1
     _assert_count_matches_the_file(path)
 
 
 def test_a_failed_stat_after_the_write_still_reports_the_row_written(path):
     notification_log._persist_notification(_note(0))
-
-    class _OsWhoseStatFails:
-        def __getattr__(self, name):
-            return getattr(os, name)
-
-        def stat(self, target, *args, **kwargs):
-            raise PermissionError(target)
-
-    with patch.object(notification_log, "os", _OsWhoseStatFails()):
+    moved = path.with_name("moved.jsonl")
+    with _hooked_appends(after_close=lambda: path.replace(moved)):
         assert notification_log._persist_notification(_note(1))
     assert notification_log._seen_file is None
-    assert len(notification_log._read_notification_lines(path)) == 2
+    assert len(notification_log._read_notification_lines(moved)) == 2
