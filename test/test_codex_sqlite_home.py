@@ -428,6 +428,8 @@ async def test_background_spawn_env_sets_codex_config_with_servers(codex_spawn_s
     config = json.loads(env["CODEX_CONFIG"])
     assert config["mcp_servers"]["srv1"]["enabled"] is False
     assert config["mcp_servers"]["srv2"]["enabled"] is False
+    # One table: the helper's disable override rides beside the checklist default.
+    assert config["tools"] == {"update_plan": {"enabled": True}}
 
 
 @pytest.mark.asyncio
@@ -469,7 +471,7 @@ async def test_background_spawn_env_does_not_overwrite_existing_codex_config(
 
 @pytest.mark.asyncio
 async def test_foreground_apply_spawn_env_does_not_set_codex_config(codex_spawn_stubbed, tmp_path):
-    """Foreground sessions: apply_spawn_env does not inject CODEX_CONFIG."""
+    """Foreground sessions: CODEX_CONFIG carries no MCP-server disable override."""
     codex_home = tmp_path / "fake_codex"
     codex_home.mkdir()
     (codex_home / "config.toml").write_text("[mcp_servers.srv1]\ncommand='npx'\n", encoding="utf-8")
@@ -479,7 +481,7 @@ async def test_foreground_apply_spawn_env_does_not_set_codex_config(codex_spawn_
 
     env: dict[str, str] = {"CODEX_HOME": str(codex_home)}
     harness.apply_spawn_env(env)
-    assert "CODEX_CONFIG" not in env
+    assert "mcp_servers" not in json.loads(env["CODEX_CONFIG"])
 
 
 # ── A tool-less helper gets the same override, over the project layers too ──
@@ -555,7 +557,7 @@ async def test_a_spec_that_mounts_anything_keeps_the_operators_servers(
     """A normal chat's spec (it grants tools) gets no override, so its servers stay."""
     codex_home, work = _helper_layout(tmp_path, {**_TOOLLESS_SPEC, "tools": ["*"]})
     env = await _helper_spawn_env(codex_home, work, tmp_path)
-    assert "CODEX_CONFIG" not in env
+    assert "mcp_servers" not in json.loads(env["CODEX_CONFIG"])
 
 
 @pytest.mark.asyncio

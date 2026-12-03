@@ -1,0 +1,156 @@
+[
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "plan",
+    "todo": {
+      "description": "",
+      "read_only": true,
+      "tasks": [
+        {
+          "completed": false,
+          "id": "1",
+          "text": "Read the failing test"
+        },
+        {
+          "completed": false,
+          "id": "2",
+          "text": "Fix the parser"
+        },
+        {
+          "completed": false,
+          "id": "3",
+          "text": "Run the tests"
+        }
+      ]
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      105,
+      258400
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "plan",
+    "todo": {
+      "description": "",
+      "read_only": true,
+      "tasks": [
+        {
+          "completed": true,
+          "id": "1",
+          "text": "Read the failing test"
+        },
+        {
+          "completed": false,
+          "id": "2",
+          "text": "Fix the parser"
+        },
+        {
+          "completed": false,
+          "id": "3",
+          "text": "Run the tests"
+        }
+      ]
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      105,
+      258400
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "plan",
+    "todo": {
+      "description": "",
+      "read_only": true,
+      "tasks": [
+        {
+          "completed": true,
+          "id": "1",
+          "text": "Read the failing test"
+        },
+        {
+          "completed": true,
+          "id": "2",
+          "text": "Fix the parser"
+        },
+        {
+          "completed": true,
+          "id": "3",
+          "text": "Run the tests"
+        }
+      ]
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      105,
+      258400
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      105,
+      258400
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "frame": "response",
+    "id": 3,
+    "prompt_tokens": [
+      400,
+      20,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]
