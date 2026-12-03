@@ -3430,6 +3430,30 @@ needs about 5 GiB, mostly to collect the suite. A run this narrow is slow, not
 stuck -- free some memory, or run a subset (pytest test/test_thing.py).
 ```
 
+Each limit that lowered the count prints its own line, in the order the budget applies
+them, and names only itself, because each has a different fix:
+
+- **`PYTEST_XDIST_AUTO_NUM_WORKERS` below the core count and `KIROCREW_MAX_TEST_WORKERS`**:
+  `12 of 32 workers -- PYTEST_XDIST_AUTO_NUM_WORKERS=12 in the environment caps this run.`
+  `scripts/local-gate.py` and the agent spawn boundary set it, the spawn boundary by
+  default from the memory free when the agent started. The budget takes the value as
+  given, so the line names the variable and does not ask for memory.
+- **A memory reading below that ceiling**: the line above. Every reading that backs
+  exactly the count it allows binds, and the line asks only for what can raise them
+  all. Installed RAM cannot be raised, so when it binds the remedy is "run a subset". A
+  binding cgroup ceiling is named (`5.0 GiB cgroup limit`) with "raise the cgroup
+  memory limit", and binding free memory adds "free some memory"; when both bind the
+  line asks for both.
+- **Slots other runs hold**:
+  `1 of 10 workers -- other runs hold 9 of this host's 10 worker slots.`
+  The count tells a busy host from a full one. A claim that cannot create a slot file
+  names `KIROCREW_TEST_SLOT_DIR` and the workers it got, and nothing else: its scan
+  stopped early, so it has no count of held slots to give. A slot file the filesystem
+  cannot lock at all (`ENOLCK`, `EINVAL` on some network mounts) is not counted as
+  held either; the claim names the directory the same way. Either line prints last,
+  after the lines for the limits set before the claim, and only when the problem cost
+  the run a worker: a run capped at one gets that worker on the floor.
+
 It bounds the worker count by **two** memory readings, and the split is deliberate:
 
 - **Total RAM and the cgroup ceiling** are constants of the machine, so they shape
@@ -3454,7 +3478,7 @@ The knobs, tightest-wins:
 
 | Knob | Effect |
 |---|---|
-| `-n <N>` on the command line | Skips the memory readings, but still claims N slots from the same host pool (rootdir `pytest_cmdline_main`). Fewer than N free: clamped to what it got, floor 1, with a warning. |
+| `-n <N>` on the command line | Skips the memory readings, but still claims N slots from the same host pool (rootdir `pytest_cmdline_main`). Fewer than N free: clamped to what it got, floor 1, with a warning that counts the slots other runs hold. |
 | `KIROCREW_TEST_SLOTS_BYPASS=1` | Lets an explicit `-n <N>` skip the host pool too. Only for a host you own outright. |
 | `--maxprocesses=<N>` | Clamps *after* the budget, so it can only tighten. |
 | `KIROCREW_MAX_TEST_WORKERS` | Per-run ceiling, default 32. |
