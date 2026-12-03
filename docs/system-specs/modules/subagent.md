@@ -5396,7 +5396,7 @@ never returned), and one with a live child of its own (the child is not kept acr
 the restart, and the run's conversation cannot find it). A stop that finds no run
 leaves an earlier record alone. The next start's `_reconcile_orphans` takes the
 record once (`take_for_boot`: read, then deleted), and resumes from it only what the
-chats' record would: a restart's record while it is 30 minutes old or less, a
+chats' record would, by the same function (`restart_resume.record_resumes`): a restart's record while it is 30 minutes old or less, a
 stop's only when this start runs another build. A crash writes no record. After the
 notice hold is released, each recorded orphan goes to `resume_and_settle` before
 its notice. `resume_orphan` refuses a run whose result is whole, one that ended

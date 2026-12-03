@@ -18,6 +18,7 @@ import pytest
 
 from kiro_crew import subagent_persistence as sp
 from kiro_crew import subagent_restart_resume as rr
+from kiro_crew.dashboard import restart_resume
 from kiro_crew.subagent import SubagentManager
 
 PARENT = "dashboard:chat-7"
@@ -38,9 +39,11 @@ def _managers(close_subagent_managers):
 
 
 @pytest.fixture(autouse=True)
-def _conversations_on_disk(monkeypatch):
-    monkeypatch.setattr("kiro_crew.session_map.session_files_resumable", lambda sid, p="": True)
-    monkeypatch.setattr("kiro_crew.dashboard.restart_resume.running_build", lambda: BUILD)
+def _conversations_on_disk(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(
+        "kiro_crew.session_map.session_files_resumable", lambda sid, p="": True
+    )
+    _floor_monkeypatch.setattr("kiro_crew.dashboard.restart_resume.running_build", lambda: BUILD)
 
 
 @pytest.fixture(autouse=True)
@@ -146,7 +149,7 @@ def test_the_record_leaves_runs_whose_work_would_run_twice():
         (False, BUILD, 0, {"a"}),
         (True, "0.9.0", 0, {"a"}),
         (True, BUILD, 0, set()),
-        (False, BUILD, rr.RECORD_MAX_AGE_SECS + 60, set()),
+        (False, BUILD, restart_resume._INTENT_MAX_AGE_SECS + 60, set()),
     ],
 )
 def test_take_record_follows_the_chats_rules(kind_stop, build, age, expected):

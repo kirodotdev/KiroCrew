@@ -44,9 +44,6 @@ logger = logging.getLogger(__name__)
 
 RECORD_NAME = "resume-subagents-after-restart.json"
 COUNTS_NAME = "subagent-restart-resumes.json"
-#: The chats' bound (``restart_resume._INTENT_MAX_AGE_SECS``): a record older than
-#: this was left by a restart that never happened.
-RECORD_MAX_AGE_SECS = 30 * 60
 #: How many times one conversation is resumed automatically across restarts.
 MAX_AUTOMATIC_RESUMES = 2
 #: How long a conversation's count is kept. Longer than any restart loop the cap
@@ -159,13 +156,17 @@ def take_record(build: str, *, now: float | None = None) -> frozenset[str]:
     mtime, record = found
     if not isinstance(record, dict):
         return frozenset()
-    current = time.time() if now is None else now
-    if current - mtime > RECORD_MAX_AGE_SECS:
-        return frozenset()
-    kind = record.get("kind")
-    if kind == "stop" and record.get("build") == build:
-        return frozenset()
+    from kiro_crew.dashboard.restart_resume import record_resumes
+
+    kind, stop_build = record.get("kind"), record.get("build")
     if kind not in ("restart", "stop"):
+        return frozenset()
+    if not record_resumes(
+        mtime,
+        stop_build=(stop_build if isinstance(stop_build, str) else "") if kind == "stop" else None,
+        build=build,
+        now=now,
+    ):
         return frozenset()
     ids = record.get("ids")
     if not isinstance(ids, list):
