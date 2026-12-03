@@ -99,6 +99,23 @@ describe('the memory graph node cache across a store change', () => {
     expect(cache.get('n1')?.id).toBe('n1')
   })
 
+  it('keeps every tile until the needed ones are all read again, then drops the rest and the rows only they held', () => {
+    const cache = new NodeCache()
+    cache.add('fact|whole', rows('n', 1))
+    cache.add('all|whole', rows('n', 3))
+    cache.markStale()
+    // Not yet: the needed tile is still stale.
+    expect(cache.retain(new Set(['all|whole']))).toBe(false)
+    expect(cache.size).toBe(3)
+    // Read again without n2: n2 is kept while a stale tile is left, then goes with it.
+    cache.add('all|whole', rows('n', 2))
+    expect(cache.get('n2')?.id).toBe('n2')
+    expect(cache.retain(new Set(['all|whole']))).toBe(true)
+    expect(cache.has('fact|whole')).toBe(false)
+    expect(cache.all().map(r => r.id).sort()).toEqual(['n0', 'n1'])
+    expect(cache.tileCount).toBe(1)
+  })
+
   it('names one build for every placement of it', () => {
     expect(sameBuild('1796284740.9979916.5', '1796284740.9979916.31')).toBe(true)
     expect(sameBuild('1796284740.9979916.5', '1796290000.12.5')).toBe(false)
