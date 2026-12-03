@@ -245,7 +245,9 @@ def test_resume_launcher_turns_the_mode_on_and_runs_the_backend(monkeypatch):
     from kiro_crew.testing import fake_acp_backend_resume
 
     ran: list[tuple[str, str]] = []
-    monkeypatch.delenv(fake.RESUME_ENV, raising=False)
+    # setenv first so monkeypatch records an undo for the value main() writes.
+    monkeypatch.setenv(fake.RESUME_ENV, "")
+    monkeypatch.delenv(fake.RESUME_ENV)
     monkeypatch.setattr(runpy, "run_path", lambda path, run_name: ran.append((path, run_name)))
     fake_acp_backend_resume.main()
     assert os.environ[fake.RESUME_ENV] == "1"
