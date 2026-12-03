@@ -274,7 +274,8 @@ export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; o
     <span className="min-w-0">
       {/* A phone wraps the name rather than cutting it, and drops the muted key first. */}
       <span data-testid="memory-store-name" className={phone ? 'block whitespace-normal px-1 [overflow-wrap:anywhere]' : 'block truncate px-1'}>{pending || !selected ? name : <StoreName summary={selected} showKey={!phone} />}</span>
-      {inPill && <>{' '}<span id={STORE_USERS_PILL_ID} data-testid="memory-store-users" className={STORE_USERS_LINE}>{users}</span></>}
+      {/* Hidden from the trigger's own text: the switcher names it as its description, so it is read once. */}
+      {inPill && <>{' '}<span id={STORE_USERS_PILL_ID} data-testid="memory-store-users" aria-hidden="true" className={STORE_USERS_LINE}>{users}</span></>}
     </span>
   </span>
   return (

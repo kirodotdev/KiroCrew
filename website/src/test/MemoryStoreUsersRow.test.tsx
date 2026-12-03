@@ -90,6 +90,18 @@ describe('the closed store switcher', () => {
     })
   })
 
+  it.each([false, true])('describes the switcher by the line when the selected bot reads like Global memory but for spacing (phone: %s)', async mobile => {
+    viewport.mobile = mobile
+    const spaced: MemoryStoreSummary = { ...base, name: 'member-spaced', is_default: false, owner_member: 'spaced', owner_display_name: i18nT('memoryPage.global_memory').replace(' ', '  '), memory_version: 2 }
+    api.memoryStores.mockResolvedValue({ stores: [STORES[0], spaced], active: 'default' })
+    const switcher = mount('member-spaced')
+    const line = mobile ? await screen.findByTestId('memory-store-users-row') : await within(switcher).findByTestId('memory-store-users')
+    expect(line.textContent).toBe(storeUsersLine(spaced))
+    expect(screen.getByRole('combobox')).toHaveAttribute('aria-describedby', line.id)
+    // Read once: the line is the description, not part of the control's own text.
+    expect(line).toHaveAttribute('aria-hidden', 'true')
+  })
+
   it('gives Global memory no line beside a bot named like it but for spacing, and keeps the bot\'s', async () => {
     const spaced: MemoryStoreSummary = { ...base, name: 'member-spaced', is_default: false, owner_member: 'spaced', owner_display_name: i18nT('memoryPage.global_memory').replace(' ', '  '), memory_version: 2 }
     api.memoryStores.mockResolvedValue({ stores: [STORES[0], spaced], active: 'default' })
