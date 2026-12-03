@@ -3376,9 +3376,16 @@ disk. When the operation is not saved (the write fails, the milestones policy
 drops the queue, the operation raises, or submitting it raises), its claim is
 released (the op's `on_lost` hook, which `milestones._flush` and
 `_drop_pending` call) and the process queues no feature-day operation for
-`_RETRY_PAUSE_SECONDS` (60 s). A disk that stays full or a `milestones.json` that
-stays unreadable therefore costs at most one locked write a minute, not one per
-use, and the next use after the pause tries again. A write that replaced the
+`_RETRY_PAUSE_SECONDS` (60 s). The one exception is an event loop that refuses
+to schedule the write, at shutdown or when the operating system refuses to start
+a thread: the operation then stays queued, its claim is kept, and operations
+queued after it in that process are not written until that write runs, which
+after a shutdown is never. A disk that stays full or a `milestones.json` that
+stays unreadable therefore costs about one locked write a minute, not one per
+use (a few more when several threads use features at the moment the pause
+starts, at most one per feature). Uses of any feature during the pause are not
+counted, so a feature used only then is not counted that day; the next use after
+the pause tries again. A write that replaced the
 file and then reported a failure leaves the date on disk, so the next attempt
 finds it and sends no second point for that day. Milestone operations without
 the hook behave as before.

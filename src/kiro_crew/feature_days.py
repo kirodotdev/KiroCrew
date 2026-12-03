@@ -51,9 +51,16 @@ process, however often it runs. A claim is kept only once its operation is on
 disk: when the operation is not saved (the write fails, the milestones policy
 drops it, the operation raises, or submitting it raises), the claim is released
 and this process queues no feature-day operation for
-:data:`_RETRY_PAUSE_SECONDS`. So a disk that stays full or a ``milestones.json``
-that stays unreadable costs at most one locked write a minute, not one per use,
-and the next use after the pause tries again.
+:data:`_RETRY_PAUSE_SECONDS`. The one exception is an event loop that refuses to
+schedule the write, at shutdown or when the operating system refuses to start a
+thread: the operation then stays queued, its claim is kept, and operations
+queued after it in that process are not written until that write runs, which
+after a shutdown is never. So a disk that stays full or a ``milestones.json``
+that stays unreadable costs about one locked write a minute, not one per use (a
+few more when several threads use features at the moment the pause starts, at
+most one per feature). Uses of any feature during the pause are not counted, so
+a feature used only then is not counted that day; the next use after the pause
+tries again.
 
 **Which home is new.** Each process reads the home once, at its first milestones
 read, its first milestones lock or its first install id mint, whichever comes
