@@ -1026,7 +1026,8 @@ def counted(home, consent, monkeypatch: pytest.MonkeyPatch) -> "list[str]":
     monkeypatch.setattr(milestones, "emit_counter", lambda name, attrs: None)
     off = MetricsRecorder(None)
     monkeypatch.setattr(turn_completed, "get_recorder", lambda: off)
-    monkeypatch.setattr(skills_body_reads, "get_recorder", lambda: off)
+    # Through the skills facade: it mirrors the name to every owner that binds it.
+    monkeypatch.setattr("kiro_crew.skills.get_recorder", lambda: off)
     return seen
 
 

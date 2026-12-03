@@ -16,9 +16,11 @@ from conftest_guards import per_test_guard
 def _reset_feature_days():
     """Start each test as a new process: no home reading, nothing counted today.
 
-    ``feature_days`` reads once per process whether the home is new, and keeps the
-    features it already counted today. A test that counts a feature, or reads
-    ``milestones.json``, would otherwise leave both set for the next test's home.
+    ``feature_days`` reads once per process whether the home is new
+    (``_home_new_at_start``), and keeps the features it already counted today
+    (``_counted``, ``_counted_day``) and the retry pause (``_paused_until``). A test
+    that counts a feature, or reads ``milestones.json``, would otherwise leave them
+    set for the next test's home. ``reset_for_testing`` clears all four.
     """
 
     def clear():
