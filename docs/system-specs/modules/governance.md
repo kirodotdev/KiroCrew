@@ -48,15 +48,14 @@ every name must be permitted. The policy ceiling binds in every case.
 
 When the parent is a cron turn (a `cron:` key), its tool gate judges each call
 under the job's agent: the capture's `gate_agent`, or a sequence step's alias.
-Each turn notes that agent for its key as it starts (`cron_turn_agents`), and
-`_spawning_agents` returns it. So the profile bound to that agent decides the
-turn's `capabilities.spawn` ahead of the `cron` surface profile, as it decides
-the turn's other calls, and it may allow or refuse. The note stays until the
-next turn on the key replaces it, so the turn-start re-check of a child judges
-it the same way. A turn with no agent clears the note. Only the 1,024 most
-recently noted keys are kept, since a stateless job's fires each get a new key.
-A key with no note, as after a restart, is judged by the `cron` surface
-profile alone.
+While a scheduled turn streams, it notes that agent for its key
+(`cron_turn_agents`), and `_spawning_agents` returns it. So the profile bound
+to that agent decides the turn's `capabilities.spawn` ahead of the `cron`
+surface profile, as it decides the turn's other calls, and it may allow or
+refuse. The note ends with the turn. Any other spawn under a `cron:` key, such
+as one from a person's turn on the job's tab, is judged by the `cron` surface
+profile alone, and so is a child queued past its turn's end when it is
+re-checked at its start.
 
 ## The four archetypes (one composition algebra each)
 

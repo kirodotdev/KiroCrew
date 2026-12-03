@@ -1,16 +1,17 @@
-"""A cron turn's own task profile decides whether it may spawn (#46743).
+"""A cron turn's own task profile decides whether it may spawn.
 
 A cron turn's tool gate judges every call under the job's agent, so a profile
 bound to that name (``{"type": "task", "id": "<agent>"}``) decides what the turn
 may do. A ``spawn_run`` from the turn reaches the spawn gate with only the
-turn's ``cron:`` key. The gate reads the agent that turn noted
-(``cron_turn_agents``) and judges the spawn by the same profile. Without the
-note it reads the ``cron`` surface profile, whatever the job's agent.
+turn's ``cron:`` key. The gate reads the agent the running turn noted
+(``cron_turn_agents``) and judges the spawn by the same profile. With no turn
+running it reads the ``cron`` surface profile, whatever the job's agent.
 """
 
 from __future__ import annotations
 
 import json
+from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -24,7 +25,7 @@ from kiro_crew.subagent import SubagentManager, _spawning_agents, _vet_spawn_gov
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
 
-_CRON_KEY = "cron:job46743"
+_CRON_KEY = "cron:job1"
 
 
 def _profile(name: str, bind_type: str, bind_id: str, spawn: dict) -> None:
@@ -42,17 +43,17 @@ def _profile(name: str, bind_type: str, bind_id: str, spawn: dict) -> None:
     gp.reset_store()
 
 
-def note_cron_turn_agent(session_key: object, agent: object) -> None:
+def _turn(agent: object, key: object = _CRON_KEY) -> AbstractContextManager[None]:
     # Imported per call, so a tree without the module fails each test, not collection.
-    from kiro_crew.cron_turn_agents import note_cron_turn_agent as note
+    from kiro_crew.cron_turn_agents import cron_turn_agent
 
-    note(session_key, agent)
+    return cron_turn_agent(key, agent)
 
 
-def cron_turn_agent(session_key: str) -> str:
-    from kiro_crew.cron_turn_agents import cron_turn_agent as read
+def _running(key: str = _CRON_KEY) -> str:
+    from kiro_crew.cron_turn_agents import running_cron_agent
 
-    return read(session_key)
+    return running_cron_agent(key)
 
 
 def _cron_surface(enabled: bool) -> None:
@@ -87,52 +88,46 @@ async def _spawn_error() -> str:
 
 
 class TestTheNote:
-    def test_a_cron_turn_names_its_agent_to_the_spawn_gate(self):
-        note_cron_turn_agent(_CRON_KEY, "daily-job")
-        assert _spawning_agents((), _CRON_KEY) == ("daily-job",)
+    def test_a_running_cron_turn_names_its_agent_to_the_spawn_gate(self):
+        with _turn("daily-job"):
+            assert _spawning_agents((), _CRON_KEY) == ("daily-job",)
 
-    def test_a_cron_key_never_noted_names_no_agent(self):
+    def test_a_cron_key_with_no_running_turn_names_no_agent(self):
         assert _spawning_agents((), _CRON_KEY) == ()
 
-    def test_a_turn_with_no_agent_takes_the_earlier_note_out(self):
-        note_cron_turn_agent(_CRON_KEY, "daily-job")
-        note_cron_turn_agent(_CRON_KEY, "")
-        assert cron_turn_agent(_CRON_KEY) == ""
+    def test_the_note_ends_with_its_turn(self):
+        """A later turn on the key, such as a person's on the job's tab, is not judged by it."""
+        with _turn("daily-job"):
+            pass
+        assert _running() == ""
+        assert _spawning_agents((), _CRON_KEY) == ()
 
-    def test_a_later_turn_replaces_the_earlier_note(self):
-        note_cron_turn_agent(_CRON_KEY, "daily-job")
-        note_cron_turn_agent(_CRON_KEY, "weekly-job")
-        assert cron_turn_agent(_CRON_KEY) == "weekly-job"
+    def test_the_note_ends_when_its_turn_raises(self):
+        with pytest.raises(RuntimeError), _turn("daily-job"):
+            raise RuntimeError("stream failed")
+        assert _running() == ""
+
+    def test_an_ending_turn_leaves_a_later_turns_note(self):
+        first = _turn("daily-job")
+        first.__enter__()
+        with _turn("weekly-job"):
+            first.__exit__(None, None, None)
+            assert _running() == "weekly-job"
+        assert _running() == ""
+
+    @pytest.mark.parametrize("agent", ["", "  ", None])
+    def test_a_turn_with_no_agent_notes_nothing(self, agent):
+        with _turn(agent):
+            assert _running() == ""
 
     @pytest.mark.parametrize("key", ["dashboard:tab1", "subagent:run1", "", None])
     def test_only_a_cron_key_is_noted(self, key):
-        note_cron_turn_agent(key, "daily-job")
-        assert cron_turn_agent(key or "") == ""
-
-    def test_stateless_fires_keep_only_the_newest_notes(self, monkeypatch):
-        """A stateless job's new key per fire cannot grow the table without end."""
-        from kiro_crew import cron_turn_agents
-
-        monkeypatch.setattr(cron_turn_agents, "MAX_NOTES", 3)
-        for fire in range(5):
-            note_cron_turn_agent(f"cron:job46743:{fire}", "daily-job")
-        assert list(cron_turn_agents._AGENTS) == [f"cron:job46743:{n}" for n in (2, 3, 4)]
-        assert cron_turn_agent("cron:job46743:0") == ""
-
-    def test_a_noted_again_key_is_kept_over_older_ones(self, monkeypatch):
-        from kiro_crew import cron_turn_agents
-
-        monkeypatch.setattr(cron_turn_agents, "MAX_NOTES", 2)
-        note_cron_turn_agent("cron:a", "daily-job")
-        note_cron_turn_agent("cron:b", "daily-job")
-        note_cron_turn_agent("cron:a", "daily-job")
-        note_cron_turn_agent("cron:c", "daily-job")
-        assert cron_turn_agent("cron:a") == "daily-job"
-        assert cron_turn_agent("cron:b") == ""
+        with _turn("daily-job", key):
+            assert _running(key or "") == ""
 
     def test_a_sub_agent_parent_is_not_read_from_the_note(self):
-        note_cron_turn_agent(_CRON_KEY, "daily-job")
-        assert _spawning_agents((), "subagent:run1") == ()
+        with _turn("daily-job"):
+            assert _spawning_agents((), "subagent:run1") == ()
 
 
 class TestTheGateReadsTheCronTurnsTaskProfile:
@@ -140,15 +135,15 @@ class TestTheGateReadsTheCronTurnsTaskProfile:
         _install(None)
         _cron_surface(False)
         _task("daily-job", {"enabled": True})
-        note_cron_turn_agent(_CRON_KEY, "daily-job")
-        assert _vet() is None
+        with _turn("daily-job"):
+            assert _vet() is None
 
     def test_a_denying_task_profile_refuses_the_spawn(self):
         _install(None)
         _cron_surface(True)
         _task("daily-job", {"enabled": False})
-        note_cron_turn_agent(_CRON_KEY, "daily-job")
-        assert _vet() is not None
+        with _turn("daily-job"):
+            assert _vet() is not None
 
     def test_the_task_profiles_agents_scope_is_applied(self):
         _install(None)
@@ -157,23 +152,25 @@ class TestTheGateReadsTheCronTurnsTaskProfile:
             "daily-job",
             {"enabled": True, "scopes": {"agents": {"mode": "allow", "allow": ["helper"]}}},
         )
-        note_cron_turn_agent(_CRON_KEY, "daily-job")
-        assert _vet("helper") is None
-        assert _vet("deployer") is not None
+        with _turn("daily-job"):
+            assert _vet("helper") is None
+            assert _vet("deployer") is not None
 
     @pytest.mark.parametrize("surface_allows", [True, False])
-    def test_with_no_note_the_cron_surface_decides(self, surface_allows):
+    def test_with_no_running_turn_the_cron_surface_decides(self, surface_allows):
         _install(None)
         _cron_surface(surface_allows)
         _task("daily-job", {"enabled": not surface_allows})
+        with _turn("daily-job"):
+            pass
         assert (_vet() is None) is surface_allows
 
     @pytest.mark.parametrize("surface_allows", [True, False])
     def test_an_agent_with_no_task_profile_is_judged_by_the_surface(self, surface_allows):
         _install(None)
         _cron_surface(surface_allows)
-        note_cron_turn_agent(_CRON_KEY, "unprofiled")
-        assert (_vet() is None) is surface_allows
+        with _turn("unprofiled"):
+            assert (_vet() is None) is surface_allows
 
     def test_the_policy_ceiling_still_binds_an_allowing_task_profile(self):
         _install(
@@ -184,8 +181,8 @@ class TestTheGateReadsTheCronTurnsTaskProfile:
             }
         )
         _task("daily-job", {"enabled": True})
-        note_cron_turn_agent(_CRON_KEY, "daily-job")
-        assert _vet() is not None
+        with _turn("daily-job"):
+            assert _vet() is not None
 
 
 class TestASpawnFromACronTurnIsAdmittedOnItsAgent:
@@ -194,19 +191,19 @@ class TestASpawnFromACronTurnIsAdmittedOnItsAgent:
         _install(None)
         _cron_surface(False)
         _task("daily-job", {"enabled": True})
-        note_cron_turn_agent(_CRON_KEY, "daily-job")
-        assert await _spawn_error() == ""
+        with _turn("daily-job"):
+            assert await _spawn_error() == ""
 
     @pytest.mark.asyncio
     async def test_a_denying_task_profile_refuses_it(self):
         _install(None)
         _cron_surface(True)
         _task("daily-job", {"enabled": False})
-        note_cron_turn_agent(_CRON_KEY, "daily-job")
-        assert "refused by governance" in await _spawn_error()
+        with _turn("daily-job"):
+            assert "refused by governance" in await _spawn_error()
 
     @pytest.mark.asyncio
-    async def test_with_no_note_the_cron_surface_still_refuses_it(self):
+    async def test_with_no_running_turn_the_cron_surface_still_refuses_it(self):
         _install(None)
         _cron_surface(False)
         _task("daily-job", {"enabled": True})
@@ -215,11 +212,11 @@ class TestASpawnFromACronTurnIsAdmittedOnItsAgent:
 
 class TestTheCronTurnNotesTheAgentItsGateJudges:
     @pytest.mark.asyncio
-    async def test_the_turn_notes_its_session_key_and_gate_agent(self):
+    async def test_the_turn_notes_its_gate_agent_while_it_streams(self):
         seen: list[str] = []
 
         async def _stream(*_args, **_kwargs):
-            seen.append(cron_turn_agent(_CRON_KEY))
+            seen.append(_running())
             return "done"
 
         with patch.object(gw, "stream_and_collect", AsyncMock(side_effect=_stream)):
@@ -233,3 +230,4 @@ class TestTheCronTurnNotesTheAgentItsGateJudges:
             )
         assert text == "done"
         assert seen == ["daily-job"]
+        assert _running() == ""
