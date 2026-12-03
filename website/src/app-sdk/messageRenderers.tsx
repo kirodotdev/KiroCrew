@@ -965,6 +965,14 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     },
   },
   {
+    // A pinned-memory change is a `card` row; a host without the card stores
+    // draws its one-line text the way a notice is drawn.
+    id: 'pinned_memory_card',
+    roles: ['card'],
+    match: m => (m.meta?.card as { surface?: unknown } | undefined)?.surface === 'pinned' && !!m.content,
+    render: (m, ctx) => ctx.row(<NoticeCard content={m.content} />),
+  },
+  {
     // Grouped and lifecycle-only roles have no row of their own: a thinking or
     // permission message is displayed by the group's own summary UI, and
     // system/done/queued carry state rather than something to read here.

@@ -746,13 +746,18 @@ way that status moved (a guide replay takes `completed` back to `offered`).
 The same step writes the `card/*` / `guide/*` crew-log entries ([crew-log-core](crew-log-core.md) section 5,
 "Cards and guides").
 
-Two surfaces record a change the agent already made, so they have no store
+Three surfaces record a change already made, so they have no store
 behind them and the row itself is the record. `self` is a Bot's own
 `update_self` (see [mcp](../../architecture/mcp.md)). `lesson` is a lesson
 `learn_add` wrote: one row per write that changed the store, carrying the redacted
 `rule` and the write `status` (`inserted` / `enriched`), appended by
 `chat_cards.record_lesson_saved` ([learn-cron-dashboard](learn-cron-dashboard.md),
-"`learn_add` in the conversation"). Neither row authorizes anything.
+"`learn_add` in the conversation"). `pinned` is a change to the chat's pinned memory:
+a memory pinned or unpinned (`text` the memory's first characters), or one the chat is
+told about once (`deleted`, `replaced`, `expired`), in `status`, appended
+by the pin route and by a send ([memory-skills-hooks](memory-skills-hooks.md), "Pinned
+memory"); the pins themselves live in the metadata line. None of these rows authorizes
+anything.
 
 `card` is in `history_projection.DISPLAY_ONLY_ROLES`: no model-bound reader
 (provenance citations, consolidation, skill detection) carries it, and the other
