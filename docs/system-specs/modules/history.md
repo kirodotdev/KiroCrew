@@ -4227,8 +4227,12 @@ Contract:
   Teams, Webex, WeCom, Weixin and WhatsApp pass their pictures. A Slack message routed to a linked dashboard slot is stored the same
   way before the hand-off, through `ConversationLog.store_ingested_images(key,
   content, images)` (the slot saves its own window, so this is the store without the
-  append); see [slack-gateway](slack-gateway.md). Telegram calls the same method
-  ahead of its append, because a resumed turn also shows the row in a live dashboard
+  append); see [slack-gateway](slack-gateway.md). A reply in a thread linked to a
+  dashboard chat whose tab is closed runs on Slack's plain route under that chat's key,
+  and its user row passes the message's pictures as `ingested_images` (the native
+  route's main write stores them first, as Telegram does, so a tab reopened
+  mid-turn is shown the same row). Telegram calls
+  the same method ahead of its append, because a resumed turn also shows the row in a live dashboard
   window, which re-serializes its rows on every flush: both of its writers get the
   stored text, and a failed store leaves them the text as it came in. Discord's
   `record` adapter (`DiscordDispatcher._record_turn`) does the same with the
