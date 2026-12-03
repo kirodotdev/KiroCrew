@@ -2,7 +2,8 @@
 
 Process-tree walks can hold every ``subprocess_executor()`` worker past their
 callers' timeouts, so a quick dashboard read queued there waits behind them.
-Each read named below must be handed to ``discovery_executor()``.
+Each read named below must be handed to ``discovery_executor()``, and each
+request path in ``_REQUEST_PATHS`` to the pool of its own it names.
 """
 
 from __future__ import annotations
@@ -51,3 +52,70 @@ def test_read_is_submitted_to_the_discovery_pool(rel: str, fn_name: str) -> None
     pools = _executors_for(_SRC / rel, fn_name)
     assert pools, f"{rel}: no run_in_executor call submits {fn_name}"
     assert set(pools) == {"discovery_executor"}, f"{rel}: {fn_name} runs on {pools}"
+
+
+#: Request-path coroutines, the pool each hands its blocking work to, and how many
+#: ``run_in_executor`` calls each makes.
+_REQUEST_PATHS = [
+    ("token_auth_callers.py", "_verify_unix_peer", "peer_identity_executor", 2),
+    ("agent_ipc.py", "_redeem", "peer_identity_executor", 1),
+    ("agent_ipc.py", "agent_socket_gate", "peer_identity_executor", 2),
+    ("handlers/artifacts_parts/route_plumbing.py", "_run_off_loop", "artifact_store_executor", 1),
+    (
+        "handlers/artifacts_parts/route_plumbing.py",
+        "_resolve_folder_ref_off_loop",
+        "artifact_store_executor",
+        1,
+    ),
+]
+
+
+def _pools_in_coroutine(path: Path, coro_name: str) -> list[str]:
+    """Pool factory named at every ``run_in_executor`` inside the coroutine *coro_name*."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    coro = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == coro_name
+    )
+    found: list[str] = []
+    for node in ast.walk(coro):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run_in_executor"
+            and node.args
+        ):
+            pool = node.args[0]
+            if isinstance(pool, ast.Call) and isinstance(pool.func, ast.Name):
+                found.append(pool.func.id)
+            else:
+                found.append(ast.dump(pool))
+    return found
+
+
+@pytest.mark.parametrize(("rel", "coro_name", "pool", "calls"), _REQUEST_PATHS)
+def test_request_path_stays_off_the_subprocess_pool(
+    rel: str, coro_name: str, pool: str, calls: int
+) -> None:
+    pools = _pools_in_coroutine(_SRC / rel, coro_name)
+    assert pools == [pool] * calls, f"{rel}: {coro_name} runs on {pools}"
+
+
+def test_peer_identity_pool_is_its_own() -> None:
+    from kiro_crew.executors import subprocess_executor
+    from kiro_crew.internal_caller_pool import internal_caller_executor, peer_identity_executor
+
+    pool = peer_identity_executor()
+    assert pool is peer_identity_executor()
+    assert pool is not subprocess_executor()
+    assert pool is not internal_caller_executor()
+
+
+def test_artifact_store_pool_is_its_own() -> None:
+    from kiro_crew.artifact_store_pool import artifact_store_executor
+    from kiro_crew.executors import subprocess_executor
+
+    pool = artifact_store_executor()
+    assert pool is artifact_store_executor()
+    assert pool is not subprocess_executor()
