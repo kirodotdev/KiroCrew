@@ -1194,7 +1194,7 @@ nothing reads either. New code for a member goes to the module that owns it. In
 | `bulk_ingest` | The writer loops of `migrate_from_markdown`, `import_memory` and `promote_episodic_patterns` |
 | `store_bookkeeping` | Record revisions and eligibility (`_record_mutation`, `with_record_metadata`, `_eligible_rows`), the `memory_events` audit trail (`_log_event`, `get_events`, `rotate_events`, `get_rejection_stats`) and the `memory_meta` helpers |
 | `derived_state` | Vector-space currency (the embedding token and the config guard a managed vector is published under) and the invalidation of both resident scoring sets (the semantic one is patched for a keyed write) |
-| `count_cache` | The row counts `memory_stats`, `count_lessons` (in every recall's payload) and `embedding_repair_state` report, kept per store under a change token and recounted only when it moves (see *Row counts* below) |
+| `count_cache` | The row counts `memory_stats`, `count_lessons` and `embedding_repair_state` report, kept per store under a change token and recounted only when it moves (see *Row counts* below) |
 
 Beside the facade, and bound the same way, live the owners a runtime module may not
 be: the code that opens the connection, and the code that names a relation only the
@@ -1225,7 +1225,11 @@ again, so the token also carries `_connection_generation`, which `close` and a
 repeated `init` both move when they replace the connection, and both empty the
 cache. No token from one connection can match another's, a reopened or restored file
 is counted afresh, and a count that ran across a swap is not stored. The `/api/memory/stores` picker counts open their
-own read-only connection per call and are not cached.
+own read-only connection per call and are not cached. A recall's `lessons_count` is not
+`count_lessons`: it is `lessons.count_session_lessons`, the lessons the session may
+be shown (eligible now, decoding to text, in scope for its project), the same
+total as the lesson block's `Showing N of M lessons` line. Eligibility is judged at
+recall time, so that count is not cached.
 
 A runtime function that works on a store takes it as its first argument. Every
 statement it runs, its commits and its `memory_meta` and `memory_events` writes
