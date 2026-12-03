@@ -291,8 +291,11 @@ includes; any other fails the build. The engine's own package is listed with its
 compiled into a package's binaries keeps its license and notice texts in
 subfolders of that package's folder, one per project, and the notices file
 includes them under the package: onnxruntime's own `ThirdPartyNotices.txt`,
-DirectML and node-addon-api for `onnxruntime-node`, and each grammar
-`@unit-mesh/treesitter-artifacts` builds its WebAssembly files from. The
+DirectML and node-addon-api for `onnxruntime-node`, each grammar
+`@unit-mesh/treesitter-artifacts` builds its WebAssembly files from, and the
+emscripten runtime libraries built into the WebAssembly files of
+`web-tree-sitter` (with ICU, whose UTF-8/16 macros the tree-sitter runtime
+compiles in) and `z3-solver`. The
 platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
 and `test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
