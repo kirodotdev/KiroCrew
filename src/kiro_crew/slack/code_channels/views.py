@@ -448,6 +448,10 @@ async def _evict(
             if exc.code == "view_not_found":
                 await _settle(forget_view(channel_id, view["key"]))
                 return view["key"]  # already gone: the room is there
+            if exc.code == "not_view_owner":
+                # The view is its owner's; leaving it there frees no room.
+                await _settle(forget_view(channel_id, view["key"]))
+                continue
             logger.info(
                 "code channel %s: view %s not removed: %s", channel_id, view["key"], exc.code
             )

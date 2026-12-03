@@ -161,6 +161,44 @@ async def test_slack_saying_its_pr_tabs_are_full_makes_an_unseen_tab_of_ours_giv
 
 
 @pytest.mark.asyncio
+async def test_a_tab_another_bot_owns_makes_no_room_and_is_not_tried_again(
+    env: Any, armed: list[tuple[str, Any]]
+) -> None:
+    binding = _bind(env)
+    surface_store().update(CH, views=[_held_tab(12), _held_tab(20)])
+    listed = [{"view_id": "Vpr12"}, {"view_id": "Vpr20"}] + _others(9)
+
+    def set_view(body: dict[str, Any]) -> dict[str, Any]:
+        if body["type"] == "pull_request":
+            if any(v["view_id"] == "Vpr20" for v in listed):
+                return {"ok": False, "error": "too_many_pull_request_views"}
+            view_id = "V" + body["view_key"].replace("-", "")
+            listed.append({"view_id": view_id})
+            return {"ok": True, "view_id": view_id}
+        return {"ok": True, "view_id": "Vother"}
+
+    def remove_view(body: dict[str, Any]) -> dict[str, Any]:
+        if body["view_id"] == "Vpr12":
+            return {"ok": False, "error": "not_view_owner"}
+        listed[:] = [v for v in listed if v["view_id"] != body["view_id"]]
+        return {"ok": True}
+
+    env.api.responses[SET_VIEW] = set_view
+    env.api.responses[REMOVE_VIEW] = remove_view
+    env.api.responses[LIST_VIEWS] = lambda _body: {"ok": True, "session_views": list(listed)}
+    assert await tabs.sync_pr_tabs(binding, [_pr(40)]) == {40: "Vpr40"}
+    assert _calls(env, REMOVE_VIEW) == [
+        {"channel_id": CH, "view_id": "Vpr12"},
+        {"channel_id": CH, "view_id": "Vpr20"},
+    ]
+    assert [c["view_key"] for c in _calls(env, SET_VIEW)] == ["pr-40", "pr-40"]
+    assert views.recorded(surface_store().get(CH), "pr-12") is None
+    env.clock.now += tabs.RELIST_SECS + 1
+    assert await tabs.sync_pr_tabs(binding, [_pr(40)]) == {40: "Vpr40"}
+    assert [c["view_id"] for c in _calls(env, REMOVE_VIEW)].count("Vpr12") == 1
+
+
+@pytest.mark.asyncio
 async def test_with_no_tab_to_give_way_a_full_channel_is_held_and_said_once(
     env: Any, caplog: Any, armed: list[tuple[str, Any]]
 ) -> None:
