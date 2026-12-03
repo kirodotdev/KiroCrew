@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderHookWithProviders, renderWithProviders } from './helpers'
-import { MemoryStoreSwitcher, MemoryStoreUsersRow, useStoreNameKey } from '../pages/overview/MemoryStoreCard'
+import { MemoryStoreSwitcher, MemoryStoreUsersRow, storeUsersLine, useStoreNameKey } from '../pages/overview/MemoryStoreCard'
 import type { MemoryStoreSummary } from '../types'
 import { i18nT } from '../i18n/t'
 
-const { api, viewport } = vi.hoisted(() => ({ viewport: { mobile: false }, api: { memoryStores: vi.fn() } }))
+const { api, viewport } = vi.hoisted(() => ({ viewport: { mobile: false, touch: false }, api: { memoryStores: vi.fn() } }))
 vi.mock('../api/client', () => ({ api }))
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => viewport.mobile }))
+vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => viewport.touch }))
 
 const base = { exists: true, lineage: 'crew', semantic_count: 0, episodic_count: 0, lessons_count: 0, facets_supported: true, backup_count: 0, newest_backup: null }
 const STORES: MemoryStoreSummary[] = [
@@ -27,6 +28,7 @@ function mount(store: string) {
 
 beforeEach(() => {
   viewport.mobile = false
+  viewport.touch = false
   api.memoryStores.mockReset()
   api.memoryStores.mockResolvedValue({ stores: STORES, active: 'default' })
 })
@@ -49,8 +51,11 @@ describe('the store switcher line that says who uses a store', () => {
     expect(name.parentElement).toBe(users.parentElement)
   })
 
-  it.each(['', 'member-reviewer'])('moves to its own row under the header on a phone (%s)', async store => {
+  it.each([
+    ['', false], ['member-reviewer', false], ['', true], ['member-reviewer', true],
+  ])('moves to its own row under the header on a phone (%s, touch: %s)', async (store, touch) => {
     viewport.mobile = true
+    viewport.touch = touch
     const switcher = mount(store)
     const row = await screen.findByTestId('memory-store-users-row')
     expect(switcher).not.toContainElement(row)
@@ -102,5 +107,40 @@ describe('a long name on a phone', () => {
     const switcher = mount('member-reviewer')
     expect(await screen.findByTestId('memory-store-users-row')).toHaveClass('[overflow-wrap:anywhere]')
     expect(within(switcher).getByTestId('memory-store-name')).toHaveClass('[overflow-wrap:anywhere]')
+  })
+})
+
+describe('the open store list', () => {
+  /** What a row must read: the store's name as the data gives it (the bot's
+   *  display name, the global store's name, a declared name), plus the bot's
+   *  key where another row shows the same name. Nothing about who uses it. */
+  const NAMES = [i18nT('memoryPage.global_memory'), 'Reviewer reviewer', 'team-notes', 'Reviewer reviewer-2']
+
+  it('names each store and nothing else in the pointer list', async () => {
+    mount('')
+    await waitFor(() => expect(screen.getByRole('combobox')).not.toBeDisabled())
+    fireEvent.click(screen.getByRole('combobox'))
+    const options = await screen.findAllByRole('option')
+    expect(options.map(o => o.textContent)).toEqual(NAMES)
+    for (const option of options) expect(option.querySelector('[data-option-subline]')).toBeNull()
+  })
+
+  it('names each store and nothing else in the native list', async () => {
+    viewport.touch = true
+    mount('')
+    await waitFor(() => expect(screen.getByRole('combobox')).not.toBeDisabled())
+    const options = within(screen.getByRole('combobox')).getAllByRole('option')
+    expect(options.map(o => o.textContent)).toEqual(NAMES)
+  })
+
+  it('keeps the users line only on a row whose name another keyless row also shows', async () => {
+    const bot: MemoryStoreSummary = { ...base, name: 'member-notes', is_default: false, owner_member: 'notes', owner_display_name: '', memory_version: 2 }
+    const declared: MemoryStoreSummary = { ...base, name: 'notes', is_default: false, lineage: 'v1', memory_version: 1 }
+    api.memoryStores.mockResolvedValue({ stores: [STORES[0], bot, declared], active: 'default' })
+    mount('')
+    await waitFor(() => expect(screen.getByRole('combobox')).not.toBeDisabled())
+    fireEvent.click(screen.getByRole('combobox'))
+    const options = await screen.findAllByRole('option')
+    expect(options.map(o => o.querySelector('[data-option-subline]')?.textContent)).toEqual([undefined, storeUsersLine(bot), undefined])
   })
 })

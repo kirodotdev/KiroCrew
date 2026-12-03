@@ -15,7 +15,6 @@ import { i18nT } from '../../i18n/t'
 import type { MemoryStoreSummary } from '../../types'
 import { queryReadFailed } from '../../utils/queryReadFailed'
 import { useIsMobile } from '../../hooks/useIsMobile'
-import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 
 /**
  * The Memory tab's scope header: which memory store the page is reading, what is
@@ -178,7 +177,7 @@ export function useStoreNameKey(): (summary: MemoryStoreSummary) => string | und
   }
 }
 
-/** Who uses a store, for the switcher's and the picker rows' second line: the
+/** Who uses a store, for the switcher's second line: the
  *  shared store's sessions, or the one bot that owns the store (its own chats,
  *  workers and schedules all run on it). A store with no owner gets no line,
  *  because the listing cannot tell how many bots use it. */
@@ -254,8 +253,12 @@ export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; o
   // The whole pill is the picker's trigger: the face, the name, the chevron and the
   // padding all open the list, with one hover and focus state.
   const phone = useIsMobile()
-  const touch = useIsTouchDevice()
   const users = pending ? undefined : storeUsersLine(selected)
+  // The open list names each store and nothing else. A row keeps its users line
+  // only when another row shows the same name and neither carries a key to tell
+  // them apart: a bot whose name is its config key, beside a store with no
+  // owner that was declared under that same name.
+  const sameNameRow = (s: MemoryStoreSummary) => !nameKey(s) && rows.some(r => r.name !== s.name && !nameKey(r) && storeDisplayName(r) === storeDisplayName(s))
   // On a phone the line leaves the pill for a row of its own (MemoryStoreUsersRow),
   // so the header row keeps its width for the name and the actions.
   const inPill = users && !phone
@@ -279,16 +282,16 @@ export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; o
       <div className="min-w-0 flex-1">
         <SimpleSelect
           aria-label={i18nT('pages.overview.memoryStoreCard.memory_store')}
-          // A touch device's native list already reads the line as part of the
-          // selected option, so only the pointer path needs the description.
-          aria-describedby={users && phone && !touch ? STORE_USERS_ROW_ID : undefined}
+          // The list's rows name the store only, so on a phone the switcher
+          // names the line's own row as its description, on touch and pointer alike.
+          aria-describedby={users && phone ? STORE_USERS_ROW_ID : undefined}
           title={selected ? storeDisplayName(selected) : undefined}
           variant="title"
           className="h-auto min-h-12 w-full"
           options={rows.map(s => s.name)}
           optionLabels={rows.map(storeDisplayName)}
           optionNotes={rows.map(nameKey)}
-          optionSublines={rows.map(storeUsersLine)}
+          optionSublines={rows.map(s => sameNameRow(s) ? storeUsersLine(s) : undefined)}
           optionIcons={rows.map(s => <MemoryStoreAvatar key={s.name} summary={s} />)}
           // The trigger hugs the short name, so the list sizes to its longest store
           // label instead (up to 22rem, then each row truncates with a tooltip).
@@ -306,7 +309,7 @@ export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; o
 
 /** On a phone, who uses the store, on its own row under the header so it wraps
  *  instead of being cut. Hidden from screen readers: the switcher names it as its
- *  description, or the native list reads it in the selected option. */
+ *  description. */
 export function MemoryStoreUsersRow({ store }: { store: string }) {
   const phone = useIsMobile()
   const { selected } = useStorePicker(store, () => {})
