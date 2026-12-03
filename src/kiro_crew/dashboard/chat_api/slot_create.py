@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         audit_app_slot_denial,
         create_session_folder,
         cron_creator_admission,
+        cron_creator_stamp,
         cron_slot_creator,
         default_template,
         deny_app_slot_session_access,
@@ -873,7 +874,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         if cron_creator and is_new_slot:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
-            slot._created_by = cron_creator
+            slot._created_by = cron_creator_stamp(state, cron_creator)
         if is_new_slot:
             # Shared Crew creator: the actor the auth middleware published,
             # write-once. Function-local: this module runs on the facade globals.

@@ -67,6 +67,7 @@ declares more than the free space where it extracts.
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
 | uploads | `uploads/` directory — `--mode replace` only |
 | members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |
+| app-data | each installed app's `apps/<name>/data/` folder (its items, settings and records; not the app's code) — an app the target has not installed keeps its folder until it is |
 | named-workspaces | named workspace folders at `workspace-<name>/` in the data home — **opt-in**: only when `--components` names it |
 | *(not included)* | a named workspace folder placed anywhere else (an absolute `dir`, or a relative one not named `workspace-<name>`) — copy by hand, see below |
 
@@ -77,7 +78,7 @@ rather than risk the 4 GiB limit. Name the component to carry them, together wit
 rest of a complete snapshot:
 
 ```bash
-kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,security,artifacts,uploads,members,named-workspaces
+kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,security,artifacts,uploads,members,app-data,named-workspaces
 ```
 
 It carries each workspace in `config.json` whose folder is `workspace-<name>/` directly
@@ -111,6 +112,14 @@ said on the source machine, and this install's `workspace_dir` is kept.
 No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
 Restoring `config` prints a warning that chats from the source machine will not
 appear.
+
+A chat an app's schedule opened belongs to that app and schedule, by name, so the
+same schedule reaches it on another machine where the app's install gave it a new id.
+Chats from before this release record the schedule's id instead. A restore that
+includes `crons` gives each such chat in this machine's `sessions/` back to its app,
+using the ids in the bundle's `crons.json`, so unpack a sessions archive there before
+you run `kirocrew restore`. A chat whose id names a different schedule on this
+machine keeps it.
 
 `kirocrew snapshot` does not carry the crew agent templates in `<kiro home>/agents`
 (`~/.kiro/agents`) either. The dashboard export carries the ones your crews use when
@@ -405,7 +414,21 @@ Memory, crons, workspace files and skills follow the never-overwrite rules
 above in both tools.
 
 The dashboard export also carries your chat folders (`folders.json`). The
-import adds every folder this install does not have, matched by its id, and
+import this
+
+import adds
+import and
+import by
+import does
+import every
+import folder
+import have
+import id
+import install
+import its
+import matched
+import not
+
 leaves the ones it has as they are, in Merge and Replace alike, so imported
 chats sit in their folders again. A folder's project is not carried: it names
 a folder on the old computer, so the folder's chats open in the default

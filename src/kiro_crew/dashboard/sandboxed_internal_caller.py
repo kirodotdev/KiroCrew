@@ -28,6 +28,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import token_auth_sessionless as _sessionless
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.handlers._shared import is_cron_creator
 from kiro_crew.dashboard.session_control_parts.caller_access import _created_by_other
 from kiro_crew.internal_caller_pool import internal_caller_executor
 from kiro_crew.sel import sel
@@ -124,14 +125,20 @@ async def own_slot_route_refusal(
         _audit(request, "", "names no attested session; not a host process")
         return session_required()
     name = request.match_info.get(slot_param, "")
-    slot = getattr(request.app.get("state"), "_slots", {}).get(name) if name else None
+    state = request.app.get("state")
+    slot = getattr(state, "_slots", {}).get(name) if name else None
     if slot is not None and effective_session_key(slot) == session:
         request[OWN_SESSION_KEY] = session
         return None
-    if slot is not None and session.startswith("cron:") and not _created_by_other(slot, session):
+    creator = str(getattr(slot, "_created_by", "") or "")
+    if (
+        slot is not None
+        and session.startswith("cron:")
+        and is_cron_creator(creator, state, session)
+    ):
         # A script cron's own slots are the ones it opened (``cron_creator_admission``).
         request[OWN_SESSION_KEY] = effective_session_key(slot)
-        request[OWN_CREATOR_KEY] = session
+        request[OWN_CREATOR_KEY] = creator
         return None
     _audit(request, session, "not the caller's own session")
     return not_own_session()

@@ -294,6 +294,26 @@ def build_cron_session_context(job: CronJob) -> tuple[str, str]:
     return f"cron:{job.id}:{run_id}", job.message
 
 
+#: Starts the creator a chat records when an app's job opened it. Still a ``cron:``
+#: creator, so a restart keeps it as written (``metadata_codec._read_created_by``).
+APP_CRON_CREATOR_PREFIX = "cron:app:"
+
+
+def app_cron_creator(created_by: object, name: object) -> str:
+    """The creator a chat opened by an app's job records, or ``""`` for any other job.
+
+    Built from the app (*created_by* ``app:<name>``) and the job's *name*, not from its
+    id, which another host's app install mints anew. So the same job on a restored host
+    still reaches the chats it opened there. An app name holds no ``/``
+    (``manifest_names.is_app_dir_name``), so the first one ends it.
+    """
+    owner = created_by if isinstance(created_by, str) else ""
+    app = owner.removeprefix("app:") if owner.startswith("app:") else ""
+    if not app or not isinstance(name, str) or not name:
+        return ""
+    return f"{APP_CRON_CREATOR_PREFIX}{app}/{name}"
+
+
 def cron_sequence_step_keys(job: CronJob, agents: list[str]) -> list[str]:
     """The session key each step of *job*'s agent sequence runs on, parallel to *agents*.
 

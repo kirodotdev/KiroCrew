@@ -37,11 +37,13 @@ from kiro_crew.snapshot_archive import (
 )
 from kiro_crew.snapshot_components import (
     _LINKABLE_TREE_ROOTS,
+    APP_DATA,
     COMPONENTS,
     NAMED_WORKSPACES,
     Purpose,
     UnsafeComponentRoot,
     _facade,
+    app_data_trees,
     is_named_workspace_tree,
     safe_tree_root,
 )
@@ -104,6 +106,8 @@ def _staged_trees(mc: Path, comp: str) -> tuple[str, ...]:
     """The trees component *comp* stages from the data home *mc*."""
     if comp == NAMED_WORKSPACES:
         return _configured_named_workspace_trees(mc)
+    if comp == APP_DATA:
+        return app_data_trees(mc)
     return COMPONENTS[comp].trees
 
 
@@ -364,7 +368,7 @@ def _build_snapshot(
                 if safe_tree_root(mc / tree, what="component root", home=mc) is None:
                     # A named workspace kept on another disk behind a link is a supported
                     # placement too, so it is left out the same way `members/` is.
-                    linkable = tree in _LINKABLE_TREE_ROOTS or comp == NAMED_WORKSPACES
+                    linkable = tree in _LINKABLE_TREE_ROOTS or comp in (NAMED_WORKSPACES, APP_DATA)
                     if linkable and platform_compat.is_link_or_junction(mc / tree):
                         # A supported setup, not an unsafe one: recorded in the manifest
                         # as a missing component and left out, so the backup is still
