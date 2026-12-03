@@ -7248,7 +7248,9 @@
         "knowledge_reset_title": "Se restableció la biblioteca de conocimiento",
         "knowledge_reset_body": "El archivo de tu biblioteca de conocimiento estaba dañado, así que se creó una biblioteca nueva y vacía. El archivo anterior se guardó como {{file}}. Vuelve a añadir tus fuentes.",
         "skill_set_aside_title": "Tu copia de la habilidad \"{{name}}\" se apartó",
-        "skill_set_aside_body": "No coincidía con la habilidad integrada \"{{name}}\", así que la versión integrada tomó ese nombre. Tu copia se movió a {{path}} y ya no se carga. Para volver a usarla, cambia el nombre de esa carpeta por uno que no use ninguna habilidad integrada, sin el punto inicial."
+        "skill_set_aside_body": "No coincidía con la habilidad integrada \"{{name}}\", así que la versión integrada tomó ese nombre. Tu copia se movió a {{path}} y ya no se carga. Para volver a usarla, cambia el nombre de esa carpeta por uno que no use ninguna habilidad integrada, sin el punto inicial.",
+        "kas_telemetry_unconfirmed_title": "{{productName}} le pidió a KAS que desactivara la telemetría",
+        "kas_telemetry_unconfirmed_body": "Tu telemetría de kiro-cli está desactivada, así que {{productName}} le pidió al motor KAS que también desactivara su telemetría. KAS no lo confirma, así que {{productName}} no puede comprobar que haya surtido efecto."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",
