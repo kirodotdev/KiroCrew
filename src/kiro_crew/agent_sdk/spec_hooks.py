@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import fnmatch
 import functools
 import hashlib
 import json
@@ -67,7 +68,8 @@ import logging
 import math
 import os
 import re
-from collections.abc import Awaitable, Callable, Sequence
+import stat
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -92,12 +94,18 @@ from kiro_crew.agent_sdk.spec_hooks_post_tool import (  # noqa: E402,F401
     post_tool_identity,
 )
 from kiro_crew.agent_sdk.spec_hooks_reproject import (  # noqa: E402,F401
+    PROJECTION_BUSY,
+    PROJECTION_FRESH,
+    PROJECTION_RESET,
     ClaimToken,
     UnattendedClaim,
     acquire_with_token,
     close_reprojection_gap,
+    invalidate_stale_kas_session,
     live_session_entry,
     make_claim_token,
+    refuse_stale_switch,
+    replace_stale_shared_session,
     reproject_claimed_session,
     reproject_unattended_claim,
 )
@@ -885,9 +893,12 @@ def _user_hooks_dir() -> Path | None:
     # Deferred import: ``agent`` imports ``hooks``, which this module imports at
     # load time, so resolving the dir at call time avoids the import cycle.
     from kiro_crew import agent as agent_mod
+    from kiro_crew.kiro_hooks_dir import HooksDirUnreadable
 
     try:
         return agent_mod.resolved_kiro_hooks_dir()
+    except HooksDirUnreadable:
+        raise  # an unsearchable folder on the way is an error, never "no hooks"
     except Exception:  # noqa: BLE001 - a missing dir must never fail the turn
         logger.debug("user hook files: could not resolve the hooks directory", exc_info=True)
         return None
@@ -959,17 +970,40 @@ def user_hook_files() -> list[ScriptHook]:
 
     Each file's conversion is cached by its path and content digest, so an
     unchanged file is converted -- and its skipped documents audited -- once rather
-    than on every turn. Never raises: a missing directory, or an unreadable or
-    malformed file, degrades to fewer hooks rather than a failed turn.
+    than on every turn. A missing directory, a malformed file, or a file refused for
+    its shape (a link, a hardlinked inode, a non-regular or oversized file) degrades
+    to fewer hooks. A directory that cannot be listed, a folder on the way that cannot
+    be searched, or an access failure on an entry after the listing raises
+    :class:`kiro_crew.kiro_hooks_dir.HooksDirUnreadable` when a folder this uid owns
+    refuses (:func:`kiro_crew.kiro_hooks_dir.refuse_if_an_agent_could_have`): a mode
+    change an agent can make must not read as "no hooks", so the callers refuse the
+    turn's tool calls. A refusal from another user's folder degrades as on main.
     """
     hooks_dir = _user_hooks_dir()
     if hooks_dir is None:
         return []
     try:
-        files = sorted(p for p in hooks_dir.glob("*.json") if p.is_file())
-    except OSError:
-        logger.debug("user hook files: could not list %s", _diagnostic(str(hooks_dir)))
+        # ``os.scandir`` rather than ``Path.glob``, which reads an unlistable folder as
+        # an empty one. ``fnmatch`` matches names the way that glob did: without regard
+        # to case on Windows, where ``guard.JSON`` is a hook file too.
+        with os.scandir(hooks_dir) as listing:
+            names = [entry.name for entry in listing if fnmatch.fnmatch(entry.name, "*.json")]
+    except (FileNotFoundError, NotADirectoryError):
         return []
+    except OSError as exc:
+        from kiro_crew.kiro_hooks_dir import refuse_if_an_agent_could_have
+
+        refuse_if_an_agent_could_have(exc, str(hooks_dir), hooks_dir, listing=True)
+        return []  # another user's folder refuses: no agent caused it, as on main
+    from kiro_crew.kiro_hooks_dir import refuse_unless_unread_by_shape, stat_entry_or_refuse
+
+    files = []
+    for path in sorted(hooks_dir / name for name in names):
+        # ``Path.is_file`` reads an access failure as "not a file"; a folder on the way
+        # made unsearchable after the listing must refuse, not drop the file.
+        found = stat_entry_or_refuse(path, hooks_dir, follow_links=True)
+        if found is not None and stat.S_ISREG(found.st_mode):
+            files.append(path)
     out: list[ScriptHook] = []
     dropped_files = max(0, len(files) - _MAX_HOOK_FILES)
     # A cap truncated the hooks that run. The per-file side-count (``cap_overflow``)
@@ -990,6 +1024,7 @@ def user_hook_files() -> list[ScriptHook]:
     for path in files[:_MAX_HOOK_FILES]:
         raw = _hook_file_bytes(path, hooks_dir)
         if raw is None:
+            refuse_unless_unread_by_shape(path, hooks_dir, max_bytes=_MAX_HOOK_FILE_BYTES)
             continue
         digest = hashlib.sha256(raw).hexdigest()
         snapshot.update(digest.encode("ascii"))
@@ -1777,8 +1812,23 @@ async def turn_spec_hooks(
     # only the dashboard chat turn, so a sub-agent or task-runner turn fires them
     # too (and the auto-approve withhold always has a hook to fire). KAS only; the
     # helper returns the spec hooks unchanged off KAS.
+    if not capabilities_of(provider).crew_merges_user_hook_files:
+        # Nothing to merge on this harness, so the hooks folder is not read at all, and a
+        # stalled read elsewhere cannot hold this turn's slots.
+        return TurnSpecHooks(hooks, work_dir, False, True, tuple(lost))
+    from kiro_crew.kiro_hooks_dir import HooksDirStalled, HooksDirUnreadable, read_bounded
+
     try:
-        hooks = await asyncio.to_thread(merge_user_hook_files, provider, hooks)
+        hooks = await asyncio.to_thread(
+            read_bounded, functools.partial(merge_user_hook_files, provider, hooks)
+        )
+    except (HooksDirUnreadable, HooksDirStalled):
+        logger.warning(
+            "the user's hooks folder for %r cannot be read; tool calls are blocked",
+            agent_id,
+            exc_info=True,
+        )
+        return TurnSpecHooks([], work_dir, True, True)
     except Exception:  # noqa: BLE001 - a hook-file read must never fail the turn
         logger.debug("user hook files could not be merged for this turn", exc_info=True)
     return TurnSpecHooks(hooks, work_dir, False, True, tuple(lost))
@@ -1881,11 +1931,6 @@ async def hook_projection_stale(
     return bool(still_approved)
 
 
-#: :func:`invalidate_stale_kas_session`'s answers.
-PROJECTION_FRESH = "fresh"
-PROJECTION_RESET = "reset"
-PROJECTION_BUSY = "busy"
-
 #: Resets :func:`reproject_claimed_session` makes before it gives up. One is the
 #: ordinary case; a second covers a hook edit landing during the first.
 _MAX_REPROJECTIONS = 2
@@ -1905,90 +1950,3 @@ def running_agent(provider: Any, fallback: str) -> str:
     """
     recorded = getattr(provider, "kas_projected_agent", "")
     return recorded if isinstance(recorded, str) and recorded else fallback
-
-
-async def refuse_stale_switch(provider: Any, agent_id: str) -> None:
-    """End the turn when a mid-turn agent switch left the session stale.
-
-    A KAS mode switch activates a batch KAS already holds, so what the new agent
-    auto-approves was fixed when the session started, and a PreToolUse hook that
-    covers it would never see its calls: they never reach the permission request.
-    The session cannot be re-projected mid-turn, so the turn is cancelled and
-    :class:`StaleProjectionError` raised; the next claim finds the session stale
-    and resets it (:func:`invalidate_stale_kas_session`). A switch that leaves
-    nothing a hook covers auto-approved lets the turn go on.
-    """
-    if not await hook_projection_stale(provider, agent_id):
-        return
-    logger.warning(
-        "agent %r: a mid-turn switch runs a batch that auto-approves a capability "
-        "a PreToolUse hook covers; ending the turn",
-        agent_id,
-    )
-    try:
-        await provider.cancel()
-    except Exception:  # noqa: BLE001 - the refusal below ends the turn anyway
-        logger.debug("cancel after a stale agent switch failed", exc_info=True)
-    raise StaleProjectionError(
-        f"the switch to agent {agent_id!r} runs permissions its PreToolUse hooks "
-        "cannot see; the turn was stopped and the next one starts a fresh session"
-    )
-
-
-async def invalidate_stale_kas_session(sessions: Any, session_key: str, agent_id: str) -> str:
-    """End *session_key*'s idle KAS session when its projection has gone stale.
-
-    See :func:`hook_projection_stale`. The claim that follows registers a fresh
-    batch. Answers :data:`PROJECTION_FRESH` when nothing needs doing (no live
-    session, or its batch still matches the hooks), :data:`PROJECTION_RESET` when
-    it was reset, and :data:`PROJECTION_BUSY` when it is stale but another turn
-    holds it. BUSY is not a pass: the caller's claim waits for that turn and must
-    then go through :func:`reproject_claimed_session`, which decides on the
-    session the claim actually holds.
-    """
-    provider = sessions.get_provider(session_key)
-    if provider is None or not await hook_projection_stale(provider, agent_id):
-        return PROJECTION_FRESH
-    logger.info(
-        "agent %r: a PreToolUse hook now covers a capability the live session "
-        "auto-approves; re-projecting it before the next turn",
-        agent_id,
-    )
-    try:
-        reset = await sessions.reset(session_key, skip_if_busy=True)
-    except Exception:  # noqa: BLE001 - the claim-time re-check still decides
-        logger.warning("re-projection reset for %s failed", session_key, exc_info=True)
-        return PROJECTION_BUSY
-    return PROJECTION_RESET if reset else PROJECTION_BUSY
-
-
-async def replace_stale_shared_session(
-    provider: Any,
-    agent_id: str,
-    recreate: Callable[[], Awaitable[Any]],
-) -> Any:
-    """*provider*, or a replacement for it when its batch is already stale.
-
-    For a session a run creates and owns outright (a subagent's session on its
-    parent's shared runtime), where no other turn can hold it: a stale one is shut
-    down and *recreate* registers a fresh batch. Raises
-    :class:`StaleProjectionError` when it is still stale after
-    :data:`_MAX_REPROJECTIONS` replacements.
-    """
-    for _ in range(_MAX_REPROJECTIONS):
-        if not await hook_projection_stale(provider, agent_id):
-            return provider
-        logger.info(
-            "agent %r: the new shared session auto-approves a capability a "
-            "PreToolUse hook now covers; replacing it before the run",
-            agent_id,
-        )
-        await provider.shutdown()
-        provider = await recreate()
-    if await hook_projection_stale(provider, agent_id):
-        await provider.shutdown()
-        raise StaleProjectionError(
-            f"agent {agent_id!r}: the shared session could not be re-projected for "
-            "the PreToolUse hooks now in place; the run was not started"
-        )
-    return provider

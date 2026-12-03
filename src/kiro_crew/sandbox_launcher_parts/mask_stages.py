@@ -258,18 +258,23 @@ def stage_private_windows(launch):
 
 
 def _hold_seal_parent(launch, target):
-    """Hold *target* for :func:`pin_seal_parents`: a link as the link itself, else a directory.
+    """Hold *target* for :func:`pin_seal_parents`: a directory as one, anything else as itself.
 
-    A link on a seal's path frees the sealed name when it is moved, as a directory does,
-    so it is held through a no-follow ``O_PATH`` descriptor and its bind lands on the
-    link itself.
+    Every kind a seal's path can step on is held, because replacing any of them re-aims
+    the path. A link frees the sealed name when it is moved, as a directory does. A name
+    that is not a link, followed by ``..`` (``~/f/../hooks``), is dropped from the path,
+    so a regular file, fifo, socket or device there decides the path too: replaced by a
+    link, it points the path elsewhere. Each non-directory is held through a no-follow
+    ``O_PATH`` descriptor, which opens no fifo or device, and its bind lands on the name
+    itself. A missing name is skipped: the pre-spawn pass creates every missing name a
+    hooks spelling steps on as a directory.
     """
     try:
         fd = os.open(target, os.O_PATH | os.O_NOFOLLOW)
     except OSError:
         pass
     else:
-        if stat.S_ISLNK(os.fstat(fd).st_mode):
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
             return fd, ("/proc/self/fd/%d" % fd).encode()
         os.close(fd)
     return _pin_mount_path(launch, target, stat.S_ISDIR)

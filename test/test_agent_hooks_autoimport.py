@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import sys
 from pathlib import Path
 
@@ -599,7 +600,8 @@ class TestKiroHooksAutoimport:
 
         def _raising_resolve(self, *args, **kwargs):
             if self == entry:
-                raise OSError("simulated resolve failure")
+                # A link loop: an access failure such as EACCES refuses instead.
+                raise OSError(errno.ELOOP, "simulated resolve failure")
             return real_resolve(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "resolve", _raising_resolve)
@@ -636,31 +638,16 @@ class TestKiroHooksAutoimport:
         hooks_dir = tmp_path / "hooks"
         entry = self._make_script(hooks_dir, "broken.sh")
 
-        # Arm the stat failure only AFTER ``entry.is_file()`` has been
-        # observed on this path.  The production loop calls ``is_file()``
-        # first (internally a stat), then later ``resolved_entry.stat()``
-        # explicitly.  We want only the explicit call to fail.  A stat-count
-        # threshold would break across Python versions, since the number of
-        # stats inside ``is_file()`` differs between 3.10 and 3.13.
+        # ``resolved_entry.stat()`` is the loop's only ``Path.stat`` call; the
+        # listing filter stats through ``os.stat``. A target gone by then is a
+        # skip; an access failure such as EACCES refuses instead.
         real_stat = Path.stat
-        real_is_file = Path.is_file
-        armed = False
-
-        def _arming_is_file(self, *args, **kwargs):
-            # Arm by Path identity: matching ``self.name`` would also fire on
-            # any other path named "broken.sh".
-            nonlocal armed
-            rv = real_is_file(self, *args, **kwargs)
-            if self == entry:
-                armed = True
-            return rv
 
         def _raising_stat(self, *args, **kwargs):
-            if self == entry and armed:
-                raise OSError("simulated stat failure")
+            if self == entry:
+                raise OSError(errno.ENOENT, "simulated stat failure")
             return real_stat(self, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "is_file", _arming_is_file)
         monkeypatch.setattr(Path, "stat", _raising_stat)
 
         sel_calls: list[tuple[str, str, str]] = []
@@ -867,6 +854,9 @@ class TestKiroHooksAutoimport:
         # the reorder: if header parsing ran before validation, we'd still
         # see a call; with the reorder, validation rejects first.
         monkeypatch.setattr(_agent_mod, "_validate_hook_command", lambda *_a, **_kw: None)
+        # A refusal on the path's text: one on a text-acceptable path could only be
+        # an access failure, which refuses the whole import instead.
+        monkeypatch.setattr(_agent_mod, "is_sensitive_path", lambda *_a, **_kw: True)
 
         header_calls: list[str] = []
 
@@ -1125,7 +1115,9 @@ class TestKiroHooksAutoimport:
         def _raising_resolve(self, *args, **kwargs):
             # Fire only on the hooks_dir, not on entries or Path.home().
             if self == hooks_dir:
-                raise OSError("simulated resolve failure on hooks_dir")
+                # A link loop: a shape no agent's mode change produces, so the skip
+                # stands. An access failure follows the ownership rule instead.
+                raise OSError(errno.ELOOP, "simulated resolve failure on hooks_dir")
             return real_resolve(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "resolve", _raising_resolve)
@@ -1194,7 +1186,7 @@ class TestKiroHooksAutoimport:
         assert "cannot resolve" in reason.lower()
 
     def test_kiro_hooks_dir_resolve_oserror_falls_back(self, tmp_path: Path, monkeypatch, caplog):
-        """An ``OSError`` from ``Path.resolve()`` (ELOOP, EACCES) falls back cleanly.
+        """An ``OSError`` from resolving the path (EACCES, ENAMETOOLONG) falls back cleanly.
 
         The rejection branch logs a warning and emits a SEL audit; hooks stay empty.
         """
@@ -1209,19 +1201,21 @@ class TestKiroHooksAutoimport:
             tmp_path / "nonexistent" / "hooks",
         )
 
-        # Force Path.resolve to raise OSError.  Narrow the patch so only
-        # resolve() on the "requested" path fails; Path.home() still
-        # works so home=None comes from resolved=None cascade.
-        real_resolve = Path.resolve
+        # Force the resolver's walk to raise OSError, only on the
+        # "requested" path; Path.home() still works so home=None comes
+        # from the resolved=None cascade.
+        from kiro_crew import kiro_hooks_dir
 
-        def _raising_resolve(self, *args, **kwargs):
+        real_walk = kiro_hooks_dir.walk_or_refuse
+
+        def _raising_walk(path: str):
             # Raise only on the user-supplied path (a custom fake-home
-            # target we pass below).  Leave other resolve() calls alone.
-            if self.name == "too-long":
+            # target we pass below).  Leave other walks alone.
+            if Path(path).name == "too-long":
                 raise OSError("ENAMETOOLONG simulated")
-            return real_resolve(self, *args, **kwargs)
+            return real_walk(path)
 
-        monkeypatch.setattr(Path, "resolve", _raising_resolve)
+        monkeypatch.setattr(kiro_hooks_dir, "walk_or_refuse", _raising_walk)
 
         sel_calls: list[tuple[str, str, str]] = []
 

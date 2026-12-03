@@ -96,6 +96,11 @@ def test_the_live_adapter_seals_the_registry_beside_the_agents_tree(
 ) -> None:
     monkeypatch.setattr(sandbox, "_resolved_kiro_agents_targets", lambda: [f"{HOME}/.kiro/agents"])
     monkeypatch.setattr(sandbox, "_resolved_kiro_mcp_registry_targets", lambda: [REGISTRY])
+    from kiro_crew import kiro_hooks_dir
+
+    monkeypatch.setattr(
+        sandbox, "_materialize_kiro_hooks_dirs", lambda **_: kiro_hooks_dir.KiroHooksSeal()
+    )
     host = sandbox._live_plan_host(SandboxRequest(tier="standard"))
     assert host.kiro_agents_targets == (f"{HOME}/.kiro/agents", REGISTRY)
 

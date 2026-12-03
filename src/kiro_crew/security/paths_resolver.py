@@ -28,7 +28,7 @@ import threading
 import time
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.executors import path_resolve_executor
 from kiro_crew.subprocess_pool import (
@@ -210,7 +210,8 @@ _path_resolve_thread_waits: dict[int, tuple[float, float]] = {}
 
 
 # ``left``: the seconds of resolver wait the judgment open on this thread may still
-# spend (:func:`bounded_judgment`); ``None`` or absent outside one.
+# spend (:func:`bounded_judgment`); ``None`` or absent outside one. ``memo``: what the
+# judgment computes once for every path it names (:func:`_judgment_memo`).
 _judgment_budget = threading.local()
 
 
@@ -284,10 +285,23 @@ def bounded_judgment() -> Iterator[None]:
         yield
         return
     _judgment_budget.left = _PATH_RESOLVE_WAIT_CAP_SECS
+    _judgment_budget.memo = {}
     try:
         yield
     finally:
         _judgment_budget.left = None
+        _judgment_budget.memo = None
+
+
+def _judgment_memo() -> dict[str, Any] | None:
+    """The open judgment's values computed once per call, or ``None`` outside one.
+
+    A value that depends on the configuration and not on the path being judged is
+    the same for every path one call names, so it is read once and reused: a call
+    naming many paths then spends one read on it, not one per path. A nested block
+    shares the memo of the judgment already open.
+    """
+    return getattr(_judgment_budget, "memo", None)
 
 
 def _outside_bounded_call() -> bool:

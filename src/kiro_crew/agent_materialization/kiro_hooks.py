@@ -22,13 +22,15 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import stat
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import platform_compat
+from kiro_crew import kiro_hooks_dir, platform_compat
 from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
+from kiro_crew.kiro_hooks_dir import resolve_kiro_hooks_dir
 
 # Allowlist for hook-command paths (config.json is LLM-writable, so this guards against
 # indirect command injection). kiro-cli and run_script_hook run the command through a shell, so
@@ -938,6 +940,12 @@ def _parse_hook_script_headers(path: Path) -> tuple[str | None, str | None]:
                 elif key == "matcher" and matcher_header is None:
                     matcher_header = val
     except OSError:
+        # A header lost to a folder on the way would load the script under the wrong
+        # event or without its matcher; a script that itself refuses reading keeps the
+        # headerless defaults.
+        kiro_hooks_dir.refuse_unless_the_entry_refuses(
+            path, path.parent, kiro_hooks_dir.opens_for_reading
+        )
         agent_mod.logger.debug(
             "kiro_hooks_autoimport: could not read %s for headers",
             agent_mod._hook_diagnostic(path),
@@ -968,6 +976,15 @@ def _infer_hook_event(script_path: Path, event_header: str | None) -> str | None
     return "preToolUse"
 
 
+def _command_text_is_acceptable(command: str) -> bool:
+    """Whether :func:`_validate_hook_command`'s checks on the text alone pass *command*."""
+    return (
+        bool(_SAFE_PATH_RE.fullmatch(command))
+        and os.path.isabs(command)
+        and not agent_mod.is_sensitive_path(command)
+    )
+
+
 def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
     """Scan ``hooks_dir`` for executable ``*.sh`` files and return a ``kiro_hooks``-shaped dict.
 
@@ -980,6 +997,8 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
         or kiro-cli's ``@server`` / ``@server/tool`` form, capped at ``_MAX_MATCHER_LEN``).
       * Non-executable files are skipped (INFO log).
       * Sensitive paths are skipped (via ``_validate_hook_command``).
+      * An access failure on an entry after the listing raises
+        :class:`kiro_crew.kiro_hooks_dir.HooksDirUnreadable` instead of a skip.
 
     Final dedup, per-event cap, and total cap are enforced by ``_merge_kiro_hooks``
     which runs on the returned dict.  That keeps explicit config precedence correct:
@@ -989,9 +1008,20 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
     """
     result: dict[str, list[dict[str, str]]] = {}
     try:
-        resolved_hooks_dir = hooks_dir.resolve()
-    except (OSError, ValueError):
-        # OSError: ENAMETOOLONG, ELOOP, EACCES on a path component.
+        # Strict: a lenient resolve stops at a folder it may not search and answers the
+        # rest unresolved, so a linked hooks folder would list as one its own scripts
+        # resolve outside of.
+        resolved_hooks_dir = hooks_dir.resolve(strict=True)
+    except FileNotFoundError:
+        agent_mod.logger.debug(
+            "kiro_hooks_autoimport: directory %s does not exist, skipping",
+            agent_mod._hook_diagnostic(hooks_dir),
+        )
+        return result
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, OSError):
+            kiro_hooks_dir.refuse_if_an_agent_could_have(exc, str(hooks_dir), hooks_dir)
+        # OSError: ENAMETOOLONG, ELOOP, EACCES on another user's folder.
         # ValueError: null bytes (``"\x00"``) reject at Path construction.
         # Emit SEL audit so an auditor sees a distinct "hooks_dir
         # unresolvable" signal — same symmetry principle as the
@@ -1004,7 +1034,7 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
         agent_mod._sel_hook_rejected("autoimport", str(hooks_dir), "cannot resolve hooks_dir")
         return result
     try:
-        entries = sorted(resolved_hooks_dir.iterdir())
+        entries = sorted(kiro_hooks_dir.list_or_refuse(resolved_hooks_dir))
     except FileNotFoundError:
         agent_mod.logger.debug(
             "kiro_hooks_autoimport: directory %s does not exist, skipping",
@@ -1027,7 +1057,14 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
 
     loaded = 0
     for entry in entries:
-        if not entry.is_file() or entry.suffix != ".sh":
+        if entry.suffix != ".sh":
+            continue
+        # Every check below reports an access failure on an entry, such as a folder on
+        # the way made unsearchable after the listing, as HooksDirUnreadable rather than
+        # skipping the script: ``Path.is_file``, ``os.access`` and a non-strict
+        # ``resolve`` would read it as "no script here".
+        found = kiro_hooks_dir.stat_entry_or_refuse(entry, resolved_hooks_dir, follow_links=True)
+        if found is None or not stat.S_ISREG(found.st_mode):
             continue
 
         # Resolve once up-front and reuse the resolved path for all subsequent
@@ -1039,8 +1076,10 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
         #   pass (not in _SENSITIVE_HOME_DIRS).  Require the resolved target
         #   to stay under the resolved hooks dir.
         try:
-            resolved_entry = entry.resolve()
-        except (OSError, ValueError):
+            resolved_entry = entry.resolve(strict=True)
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, OSError):
+                kiro_hooks_dir.entry_error_or_refuse(exc, resolved_hooks_dir)
             # OSError: typical filesystem failures.  ValueError: filename
             # from ``iterdir()`` carries a null byte or other malformed
             # character that ``Path.resolve()`` rejects.  Without this
@@ -1069,8 +1108,9 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
             continue
 
         try:
-            resolved_entry.stat()  # surface a stat error (broken symlink, perms) as a skip
-        except OSError:
+            resolved_entry.stat()  # a broken symlink is a skip
+        except OSError as exc:
+            kiro_hooks_dir.entry_error_or_refuse(exc, resolved_hooks_dir)
             agent_mod.logger.warning(
                 "kiro_hooks_autoimport: cannot stat %s, skipping", agent_mod._hook_diagnostic(entry)
             )
@@ -1082,6 +1122,12 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
         # — instead a known script extension (.sh/.ps1/.cmd/...) is treated as
         # runnable. See platform_compat.is_executable_file.
         if not platform_compat.is_executable_file(resolved_entry):
+            # Raises when the script runs once asked relative to its own folder: the
+            # refusal then came from a folder on the way. A mode without execute, a
+            # ``noexec`` mount or an LSM denial still refuses, and the script is skipped.
+            kiro_hooks_dir.refuse_unless_the_entry_refuses(
+                resolved_entry, resolved_hooks_dir, kiro_hooks_dir.runs_for_this_process
+            )
             agent_mod.logger.info(
                 "kiro_hooks_autoimport: %s is not executable, skipping",
                 agent_mod._hook_diagnostic(entry),
@@ -1111,6 +1157,13 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
         # computed from headers after this call succeeds.
         validated_command = _validate_hook_command(str(resolved_entry), "autoimport")
         if validated_command is None:
+            if _command_text_is_acceptable(str(resolved_entry)):
+                # The validator's text checks pass, so its file check refused. A script
+                # still there relative to its own folder was hidden by a folder on the
+                # way; one that is gone is skipped.
+                kiro_hooks_dir.refuse_unless_the_entry_refuses(
+                    resolved_entry, resolved_hooks_dir, kiro_hooks_dir.is_a_regular_file
+                )
             # _validate_hook_command already emitted a WARNING with the reason.
             agent_mod._sel_hook_rejected("autoimport", str(entry), "failed validation")
             continue
@@ -1356,81 +1409,6 @@ def _drop_refused_kiro_hook_events(hooks: dict) -> dict:
         )
         agent_mod._sel_hook_rejected(str(event), "", reason)
     return kept
-
-
-def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
-    """The ``~/.kiro/hooks`` directory for *agent_cfg*, HOME-contained.
-
-    ``agent.kiro_hooks_dir`` when set and safe, else the default
-    ``~/.kiro/hooks``. ``config.json`` is LLM-writable, so a custom override is
-    required to resolve UNDER the user's HOME (not equal to it) and outside a
-    sensitive location; any failure falls back to the default rather than turning
-    the directory off. Shared by the ``*.sh`` script autoimport and the standalone
-    ``*.json`` hook-file loader
-    (:func:`kiro_crew.agent_sdk.spec_hooks.user_hook_files`) so the two agree on
-    exactly one directory and its containment rule.
-
-    *audit* controls whether a rejected override writes the WARNING and the SEL
-    rejection event. The install path leaves it ``True`` (the rejection is logged
-    and audited once, where it happens). The per-turn resolution
-    (:func:`kiro_crew.agent.resolved_kiro_hooks_dir`) passes ``False``: it runs on
-    every KAS turn, so auditing there would fill the log and the SEL trail with the
-    same rejection on each turn. The fallback itself is unchanged -- only the
-    reporting is suppressed.
-    """
-    hooks_dir = agent_mod._DEFAULT_KIRO_HOOKS_DIR
-    if not isinstance(agent_cfg, dict):
-        return hooks_dir
-    custom_dir = agent_cfg.get("kiro_hooks_dir")
-    if not (isinstance(custom_dir, str) and custom_dir):
-        return hooks_dir
-    # config.json is LLM-writable; a malicious override could point hooks_dir at
-    # /tmp, a world-writable mount, or ~/Downloads. Require the resolved path to
-    # live under the user's HOME and not match a sensitive location. On any
-    # failure, log + SEL audit and fall back to the default (~/.kiro/hooks)
-    # rather than turning the directory off entirely - the safe default is still
-    # available.
-    requested = Path(os.path.expanduser(custom_dir))
-    try:
-        resolved = requested.resolve()
-        home = Path.home().resolve()
-    except (OSError, ValueError):
-        # OSError: ENAMETOOLONG, ELOOP (symlink loop), EACCES.
-        # ValueError: Path() / resolve() reject strings with null bytes
-        # (``"\x00"``) or similar malformed Unicode. An LLM-writable
-        # ``kiro_hooks_dir: "\x00"`` would otherwise propagate ValueError up
-        # through install_agent() and crash agent bootstrap (denial of service).
-        resolved = None
-        home = None
-    if (
-        resolved is None
-        or home is None
-        # Strict containment: require ``resolved`` to be *under* HOME, not equal
-        # to it. ``~`` alone would otherwise scan the entire home directory,
-        # auto-registering anything a user (or attacker) drops anywhere under
-        # ``$HOME``. ``Path.parents`` of e.g. ``/srv/op`` is ``(/, /srv)`` and
-        # does NOT include ``/srv/op`` itself, so a bare ``home not in parents``
-        # rejects ``resolved == home``.
-        or home not in resolved.parents
-        or agent_mod.is_sensitive_path(str(resolved))
-    ):
-        if audit:
-            agent_mod.logger.warning(
-                "kiro_hooks_dir %s rejected (must resolve under %s and not be "
-                "sensitive), falling back to %s",
-                agent_mod._hook_diagnostic(custom_dir),
-                home,
-                agent_mod._DEFAULT_KIRO_HOOKS_DIR,
-            )
-            agent_mod._sel_hook_rejected(
-                "autoimport", str(requested), "kiro_hooks_dir outside HOME or sensitive"
-            )
-        return agent_mod._DEFAULT_KIRO_HOOKS_DIR
-    # Return the already-resolved path, not the unresolved ``requested``. Keeping
-    # ``requested`` would leave a symlink-swap window: a path component could be
-    # swapped between this resolve() and a later one, bypassing the HOME
-    # containment check just performed.
-    return resolved
 
 
 def _apply_user_kiro_hooks(config: dict, mc_cfg: dict) -> None:

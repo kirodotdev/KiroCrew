@@ -23,6 +23,7 @@ from kiro_crew import agent_state, platform_compat, user_json
 from kiro_crew.agent_files import DASHBOARD_AUTHOR_AGENT_FILENAME, OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_materialization import auto_approve
 from kiro_crew.agent_spec_format import is_markdown_spec
+from kiro_crew.kiro_hooks_dir import HooksDirStalled, HooksDirUnreadable
 
 #: The dashboard-author origin stem, digest-gated in :func:`fork_origin_is_owned`
 #: and :func:`_owned_spec_has_its_own_writer`.
@@ -458,6 +459,12 @@ def _refresh_forked_templates_locked(*, gated_off: "frozenset[str] | None" = Non
                 if plumb:
                     try:
                         agent_mod._refresh_dynamic_fields(config, gated_off=gated_off, fork=True)
+                    except (HooksDirUnreadable, HooksDirStalled):
+                        # The user's hooks could not be read, and the refresh already
+                        # reset the spec's hooks to the bundled ones: writing it would
+                        # drop them. The fence below records the fork as failed, which
+                        # keeps its sessions blocked, and nothing is written.
+                        raise
                     except Exception:
                         # Plumbing rot is recoverable; the governance passes
                         # below still run and write, so a plumbing bug never
