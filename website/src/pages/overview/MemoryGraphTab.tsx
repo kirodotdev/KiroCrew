@@ -55,9 +55,6 @@ const KEEP_TOPIC_PX = 24
 const KEEP_RANK = 1e6
 /** A faded experience never drops below this opacity, so it stays findable. */
 const MIN_ALPHA = 0.45
-/** Opacity of each topic's own round, drawn under its dots from the overview: the
- *  round is whole from the first frame and its dots add the detail as they land. */
-export const TOPIC_UNDERLAY_ALPHA = 0.14
 /** Place replacement labels this long after the view stops moving. */
 const SETTLE_MS = 120
 /** A zoom resizes the marks at most this often; the settle sizes them exactly. */
@@ -376,35 +373,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const { cx, cy, k } = viewRef.current, { width: w, height: h } = sizeRef.current
     handedViewRef.current = { cx, cy, k }
     g.setViewTransform({ k, x: w / 2 - k * cx + k * o.ox - (k * w) / 2, y: h / 2 + k * cy - k * o.oy - (k * h) / 2 })
-  }, [])
-
-  /** Each topic's own round from the overview, dim, on a 2D canvas under the
-   *  transparent WebGL canvas: it takes no tap, hover or focus, and is drawn at
-   *  every zoom with the frame cosmos.gl draws (kcAfterDraw). */
-  const underlayRef = useRef<HTMLCanvasElement>(null)
-  const drawUnderlay = useCallback(() => {
-    const el = underlayRef.current
-    const ctx = el?.getContext('2d')
-    if (!el || !ctx) return
-    const size = sizeRef.current, bounds = boundsRef.current
-    // The camera the last draw of the marks used, so a round never runs a move ahead
-    // of its dots; before the canvas has drawn, where the fit view will put it.
-    const view = drawnViewRef.current ?? (cosmosRef.current || !bounds ? viewRef.current : fitBox(bounds, size))
-    const ratio = window.devicePixelRatio || 1
-    const w = Math.round(size.width * ratio), h = Math.round(size.height * ratio)
-    if (el.width !== w || el.height !== h) { el.width = w; el.height = h }
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-    ctx.clearRect(0, 0, size.width, size.height)
-    const colors = colorsRef.current ?? readGraphColors()
-    const tint = topicColors(clustersRef.current, bounds, colors.dark).dot
-    ctx.globalAlpha = TOPIC_UNDERLAY_ALPHA
-    for (const c of clustersRef.current) {
-      const at = toScreen(view, size, c), r = c.r * view.k
-      if (c.count <= 0 || at.x + r < 0 || at.y + r < 0 || at.x - r > size.width || at.y - r > size.height) continue
-      const [red, green, blue] = (tint.get(c.id) ?? colors.unclustered).map(v => Math.round(v * 255))
-      ctx.fillStyle = `rgb(${red}, ${green}, ${blue})`
-      ctx.beginPath(); ctx.arc(at.x, at.y, r, 0, 2 * Math.PI); ctx.fill()
-    }
   }, [])
 
   const measureRef = useRef<{ ctx: CanvasRenderingContext2D | null; family: string; widths: Map<string, number> } | null>(null)
@@ -1064,8 +1032,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       curvedLinks: true,
       curvedLinkSegments: 9,
       curvedLinkControlPointDistance: LINK_BOW,
-      // Transparent: the topics' rounds show through from the canvas beneath (drawUnderlay).
-      backgroundColor: [0, 0, 0, 0],
+      backgroundColor: colorsRef.current.background,
       focusedPointRingColor: colorsRef.current.ring,
       hoveredPointRingColor: colorsRef.current.ring,
       renderHoveredPointRing: true,
@@ -1075,11 +1042,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs).
       kcActivity: activity.uniforms,
       kcAfterDraw: () => {
-        // The draw that just ran used the camera handed over last: the names and the
-        // topics' rounds move onto it, in the same frame as the marks. The mount hands a
+        // The draw that just ran used the camera handed over last: the names move
+        // onto it, in the same frame as the marks. The mount hands a
         // camera over before any draw can run, and before one the drawn camera stays empty either way.
         drawnViewRef.current = handedViewRef.current
-        liveFns.current.followLabels(); drawUnderlay()
+        liveFns.current.followLabels()
       },
       onPointMouseOver: (index) => {
         const item = shownRef.current.items[index]
@@ -1222,8 +1189,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // Recolour live when the user switches light/dark (`<html data-theme>`).
     const themeObserver = new MutationObserver(() => {
       colorsRef.current = readGraphColors()
-      g.setConfigPartial({ focusedPointRingColor: colorsRef.current.ring, hoveredPointRingColor: colorsRef.current.ring })
-      liveFns.current.paint(); draw(); liveFns.current.placeOverlay(); drawUnderlay()
+      g.setConfigPartial({ backgroundColor: colorsRef.current.background, focusedPointRingColor: colorsRef.current.ring, hoveredPointRingColor: colorsRef.current.ring })
+      liveFns.current.paint(); draw(); liveFns.current.placeOverlay()
     })
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     teardown = () => {
@@ -1282,8 +1249,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     return () => { window.removeEventListener('resize', fit); observer?.disconnect() }
   }, [ready])
   useEffect(() => { if (cosmosRef.current) viewChanged() }, [tick, viewChanged])
-  // A new overview (or a resize) brings the rounds at once, before any tile.
-  useEffect(() => { drawUnderlay() }, [clusters, drawUnderlay, tick])
 
   // ---- search over every node, on the server -----------------------------------
 
@@ -1433,13 +1398,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       actions={<button type="button" onClick={() => { const { retry } = liveError; setLiveError(null); retry() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
     {copy.status && <div className="mb-3">{copy.status}</div>}
     <div ref={wrapRef} className="relative">
-      {/* Under the canvas: the topics' rounds on the canvas's own background (drawUnderlay). */}
-      <canvas ref={underlayRef} aria-hidden="true" data-testid="memory-graph-underlay" className="pointer-events-none absolute left-px top-px rounded-md bg-bg-elevated" style={{ width: 'calc(100% - 2px)', height: height - 2 }} />
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role="application" is the graph's own keyboard surface (arrows move between memories, Enter opens one), like CanvasEditor's */}
       <div ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
         aria-label={i18nT('pages.overview.memoryGraphTab.memory_graph')} aria-describedby="memory-graph-keys"
         onKeyDown={onKey} onBlur={() => setFocusId(null)} data-testid="memory-graph-canvas"
-        className="relative w-full overflow-hidden rounded-md border border-border focus-ring" style={{ height }} />
+        className="relative w-full overflow-hidden rounded-md border border-border bg-bg-elevated focus-ring" style={{ height }} />
       {canvasError != null && <div className="absolute inset-x-3 top-3">
         <ErrorNotice askAgent testId="memory-graph-canvas-error" messagePlacement="below"
           title={i18nT('pages.overview.memoryGraphTab.canvas_unavailable')} message={errMessage(canvasError) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} />

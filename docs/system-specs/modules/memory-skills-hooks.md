@@ -2632,15 +2632,12 @@ the tab sums those kinds' overview totals (all kinds when none is selected) and
 reads them in parallel, on one fixed grid of tiles per layout (`gridStep`, 4 × 4;
 a selection of one page is one read), following the cursor over pages of at most
 2,000 (`PAGE_CAP`). Tiles are read nearest the middle of the view first, and each
-tile is drawn as it arrives: nothing waits for the full set. Each topic's own
-round from the overview (position, radius, colour) is drawn dim
-(`TOPIC_UNDERLAY_ALPHA`) on a 2D canvas under the transparent WebGL canvas, at
-every zoom, from the first frame the overview is in (`drawUnderlay`): a topic
-reads as one whole round while its tiles land, and its dots add the detail on
-top. The round takes no tap, hover or focus. A row that gains a vector is placed
-again and leaves its old slot empty until the next full build
-([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)); the round shows
-the topic's colour there. The tab keeps the last store's tiles while it is
+tile is drawn as it arrives: nothing waits for the full set. Nothing is drawn
+under the dots: a topic shows as its dots and its name alone, on the canvas's
+own background, so a tile that has not landed yet is empty canvas. A row that
+gains a vector is placed again and leaves its old slot empty until the next
+full build ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)).
+The tab keeps the last store's tiles while it is
 unmounted (`keptTiles`): a return draws every dot it knew at once and reads each
 tile again in place; a tab that mounts for another store drops them, a new
 build drops them, and a page reload starts empty. A re-read tile that no longer
