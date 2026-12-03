@@ -3470,6 +3470,23 @@ spec the same way kiro-cli v2 does where the wire allows it:
   unreadable or empty (`KasPromptFileUnreadable`) is sent as `"prompt": ""` by
   `build_kas_custom_agents`, as kiro-cli runs it with no prompt, and the
   session-start notice names it; every other reader of the prompt still refuses.
+- An authored `permissions` shell `deny` that no command escapes (a `*` in
+  `match`, or no `match`, and no `exclude`) travels as written, like every
+  authored deny. kiro-cli's agent upgrade writes one when it cannot convert a
+  `deniedCommands` entry, and the engine names the rule to the model but not the
+  file. So the session-start notice says the agent refuses every shell command
+  and names the file the session's own agent was read from
+  (`acp/kas_shell_refused.py` `shell_refused_notice`, called where
+  `KasHarness.session_extras` resolves that file), with what to change when the
+  file carries the upgrade's `kiroUpgrade` stamp. The file is found by name
+  after the spec was read, so it is read again and named only when its
+  document is the one the session's reader returns for that agent and its own
+  block holds the rule; a spec that is a link gets no line. A block the projection refuses
+  whole sends no rule and gets no line. The `deniedCommands` sentences of
+  `spec_hooks.spec_keys_notice` then leave off "a command only they name is not
+  refused" and "such a command runs without a refusal" (`shell_refused_mark` on
+  the deny records, read by `kas_tool_view.deny_sentences` too). Not covered: a Bot's
+  worker, whose rules are layered from its Bot's files, and an app's own agent.
 - `toolsSettings.subagent` becomes `subagent` rules
   (`kas_permissions.tools_settings_to_permissions`), the capability whose
   resource is the sub-agent's name (a KAS consent names it as such, and KAS writes
