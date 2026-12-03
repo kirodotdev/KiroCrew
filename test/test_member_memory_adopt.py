@@ -293,6 +293,58 @@ class TestAdoptingAnOwnerlessStore:
         assert KiroCrewConfig.load().memory_stores[store].former_owner == ""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("deleted_from", ["dashboard", "cli"])
+    async def test_a_delete_ends_the_copies_into_the_bot_only_once_it_commits(
+        self, deleted_from: str
+    ) -> None:
+        from kiro_crew import memory_copy_job
+        from kiro_crew._sqlite_compat import sqlite3
+        from kiro_crew.config import loader_document
+
+        async with TestClient(TestServer(_app())) as client:
+            created = await _create(client, "reviewer")
+            store = (await created.json())["memory_store"]
+            path = memory_store_dir_for(store) / "memory.db"
+            conn = sqlite3.connect(str(path))
+            memory_copy_job.migrate(conn)
+            conn.execute(
+                "INSERT INTO memory_copy_jobs (job_id, action_id, request_digest, source_store, "
+                "target_store, phase, started_at, updated_at, plan_json, cursor_json) "
+                "VALUES ('j1', 'a1', 'd', 'member-x', ?, 'running', 'now', 'now', '{}', '{}')",
+                (store,),
+            )
+            conn.commit()
+            conn.close()
+
+            def phase() -> str:
+                with sqlite3.connect(str(path)) as read:
+                    return read.execute("SELECT phase FROM memory_copy_jobs").fetchone()[0]
+
+            async def delete() -> None:
+                if deleted_from == "dashboard":
+                    await client.delete("/api/agents/reviewer")
+                else:
+                    with unittest.mock.patch(
+                        "sys.argv", ["kirocrew", "agent", "delete", "reviewer"]
+                    ):
+                        try:
+                            await asyncio.to_thread(main)
+                        except (SystemExit, OSError):
+                            pass
+
+            def refuse(*args, **kwargs):
+                raise OSError("disk full")
+
+            with unittest.mock.patch.object(loader_document, "write_config_atomically", refuse):
+                await delete()
+            # The write failed: the bot is still there and so is its copy.
+            assert "reviewer" in KiroCrewConfig.load().agents
+            assert phase() == "running"
+            await delete()
+            assert "reviewer" not in KiroCrewConfig.load().agents
+            assert phase() == "ended"
+
+    @pytest.mark.asyncio
     async def test_a_same_named_create_without_asking_still_starts_fresh(self) -> None:
         async with TestClient(TestServer(_app())) as client:
             store, member_id = await _created_then_deleted(client, "reviewer")

@@ -336,7 +336,7 @@ describe('a search lit on the memory graph', () => {
     const [, bbox] = vi.mocked(api.memoryGraphSelect).mock.calls[0]
     // The count is of what the canvas lights: the same words in the same mode.
     expect(api.memoryGraphSelect).toHaveBeenCalledWith('member-a', bbox, undefined, 'zebra', mode)
-    fireEvent.click(within(status).getByRole('button'))
+    fireEvent.click(within(status).getByRole('button', { name: 'Show in Memories' }))
     expect(jump).toHaveBeenCalledWith([], undefined, { bbox: bbox.join(','), layout: 'L1', count: 1, kinds: undefined, q: 'zebra', mode })
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'otter' } })
     expect(screen.queryByText(/selected/)).toBeNull()

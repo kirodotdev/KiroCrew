@@ -562,7 +562,7 @@ async def _delete_crew_member(
                     retired_store = store_name
                     from kiro_crew.member_memory_adopt import stamp_former_owner
 
-                    stamp_former_owner(doc, entry, name)
+                    kept[:] = [stamp_former_owner(doc, entry, name)]
                 # The PERSISTED binding at delete time, read inside the
                 # critical section: it is one half of the corroboration the
                 # private-copy cleanup below needs.
@@ -580,9 +580,16 @@ async def _delete_crew_member(
             # membership dropped instead. Best-effort (drop_member swallows
             # its own failures): a team entry the drop could not remove is
             # hidden by every reader and purged by the next same-name create.
+            # The copies into the kept store end here too, after the commit, so
+            # a config write that fails leaves them running.
             def _drop_from_team() -> None:
-                teams_mod.drop_member(name)
+                from kiro_crew.member_memory_adopt import stop_copies_of_deleted
 
+                teams_mod.drop_member(name)
+                for store in kept:
+                    stop_copies_of_deleted(store)
+
+            kept: list[str | None] = []
             update_config_locked(mutate=mutate, after_write=_drop_from_team)
             # And the crew log the member wrote its own history into, decided
             # while this function still holds the namespace lock. The removal
