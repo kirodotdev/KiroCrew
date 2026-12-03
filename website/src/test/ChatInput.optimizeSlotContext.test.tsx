@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { waitFor } from '@testing-library/react'
 import { createTestStore, renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { SlotProvider } from '../providers/SlotContext'
@@ -76,7 +77,7 @@ describe('ChatInput optimize: context is read from the pane\'s own slot', () => 
     )
     clickOptimize()
 
-    await vi.waitFor(() => expect(bodies.length).toBe(1))
+    await waitFor(() => expect(bodies.length).toBe(1))
     const body = JSON.parse(bodies[0]) as { context: string }
     // The context must come from the pane's own slot...
     expect(body.context).toContain('PANE-SLOT-ONLY-MARKER')
@@ -108,7 +109,7 @@ describe('ChatInput optimize: context is read from the pane\'s own slot', () => 
     )
     clickOptimize()
 
-    await vi.waitFor(() => expect(bodies.length).toBe(1))
+    await waitFor(() => expect(bodies.length).toBe(1))
     const body = JSON.parse(bodies[0]) as { context: string }
     expect(body.context).toContain('ACTIVE-MIRROR-MARKER')
   })
