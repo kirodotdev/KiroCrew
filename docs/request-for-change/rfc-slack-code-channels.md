@@ -94,6 +94,14 @@ superseded-by: []
   (merged 2026-11-23): `_route_message` in `slack/events.py` admits a shared user
   in a code channel they opened and refuses them in any other
   (`slack/code_channels/shared_refusal.py`).
+- Amended 2026-12-02 (issue [#46325](https://github.com/kirodotdev/KiroCrew/issues/46325)):
+  pull-request tabs and the channel's pull request status follow Slack's guide,
+  [Using PR tabs in code channels](https://docs.slack.dev/ai/slack-code/pr-tabs/)
+  (§3, "Tabs"). Slack now counts pull request views apart from the other views, up
+  to 10 of them, and defines `pr_status` as a rollup of all the channel's pull
+  requests. It takes effect when this amendment merges. Checked at `5a3f322ca6`,
+  where a channel keeps two pull-request tabs inside one five-view budget and its
+  status follows its own pull request alone.
 - Author: kseam
 - Created: 2026-10-16
 - Prior art: issue [#15175](https://github.com/kirodotdev/KiroCrew/issues/15175)
@@ -116,8 +124,8 @@ Slack Code is Slack's surface for coding agents. It has two parts:
   each thread as a session with a status (`processing`, `active`, `suspended`,
   `closed`), a title and a native Stop button.
 * **Code channels**: the agent opens a channel per coding task. The whole channel
-  is one session, with a context bar (repo, branch, PR), up to five views (a diff,
-  HTML, Block Kit, a canvas, a PR), channel commands and an archive step that
+  is one session, with a context bar (repo, branch, PR), views (a diff, HTML,
+  Block Kit, a canvas, pull requests), channel commands and an archive step that
   posts a summary back to the message the work started from.
 
 This RFC brings both to Kiro Crew behind two switches and one block of defaults
@@ -587,25 +595,47 @@ crewmates' private copies.
     while the channel's session is idle but helper agents run says so and names
     up to five of them by their board title, each linked to its chat (no sign-in
     token); the rest fold into "and N more", pointed at the lead session.
-* **Tabs** (amended 2026-11-16). Slack holds at most five views per code channel.
+* **Tabs** (amended 2026-11-16; the limits amended 2026-12-02). Slack holds up
+  to 10 pull request views per code channel, and up to 10 views of every other
+  type, counted apart (it was five views in all when this section was written).
   Besides the Plan canvas, the Code tab and the agent's own views:
-  * **Pull-request tabs.** A native `pull_request` tab (`pr-<n>`, "PR #<n>") for
-    each of the channel's two newest open PRs: its own, and its helper agents'
-    once the board carries each row's PR. A PR tab is removed, by the view id
-    recorded when it opened, only on evidence: its PR seen merged or closed, or
-    two newer open PRs seen. A failed read removes nothing.
-  * **Pull request status** (amended 2026-11-23). The channel-wide
-    `code_channel.pr_status` property mirrors the channel's own PR, the one its
-    `agent_resource` names; helper agents' PRs do not change it. The PR counts
-    by its real state as `gh` reads it: a draft, merged or closed PR as such;
-    an open one as `blocked` while its checks fail, a review asks for changes or
-    it conflicts with its base, else `open`. A read that could not settle the
-    checks leaves the last-read result in place, and an open PR whose checks no
-    read has settled sends nothing that pass. Once the channel has no PR any
+  * **Pull-request tabs** (amended 2026-12-02). A native `pull_request` tab
+    (`pr-<n>`, "PR #<n>") for each of the channel's newest open PRs, up to
+    Slack's 10: its own, and its helper agents' once the board carries each
+    row's PR. A PR tab is removed, by the view id recorded when it opened, only
+    on evidence: its PR seen merged or closed, or 10 newer open PRs seen. A
+    failed read removes nothing. The channel's tabs are read from `listViews`'
+    `session_views`. Slack's own answers are followed as its guide says: a PR
+    that is not on github.com (`unsupported_pr_host`) is not sent again; a
+    saved view whose link Slack could not update (`pr_link_failed`) is sent
+    again a bounded number of times; a tab whose key another view type shares
+    (`ambiguous_view_key`) is removed by its view id; a tab another agent bot
+    owns (`not_view_owner`) is left to it. A tab Slack saved but cannot load
+    yet (the `github_not_connected` warning) stays, with the Code tab's diff
+    beside it.
+  * **Pull request status** (amended 2026-11-23; the rollup amended
+    2026-12-02). The channel-wide `code_channel.pr_status` property is Slack's
+    rollup of all the channel's PRs: its own, the one its `agent_resource`
+    names, and its helper agents' on the work board, while the board may be
+    shown in the channel (a shared channel, or one with helper agents off,
+    follows its own PR alone). First match: `blocked` when an open PR needs the
+    user, `open` when one is ready for review, `draft` when every open PR is a
+    draft, `merged` when none is open and one merged, `closed` when all were
+    closed. Each PR counts by its real state as `gh` reads it: a draft, merged
+    or closed PR as such; an open one as `blocked` while its checks fail (and,
+    for the channel's own PR, while a review asks for changes or it conflicts
+    with its base), else `open`. A read that could not settle the own PR's
+    checks leaves the last-read result in place, and an open own PR whose
+    checks no read has settled sends nothing that pass; a helper agent's PR
+    keeps the checks last read for it when a checks read does not answer; and a
+    pass that could not read the board (its scope refused it for a moment, or
+    the ledger could not be read) leaves a status a helper agent's PR was part
+    of as it is. Once the channel has no PR any
     more an empty value clears the status, once. The value never comes from an
     agent tool or a person's text. It goes in a `setProperties` call of its own
     after a turn, only when it or its PR changed, through the workspace's write
-    gate and the channel's activation. A rate limit, an outage or
+    gate and the channel's activation (and the board's own scope check when a
+    helper agent's PR is part of the value). A rate limit, an outage or
     `pr_link_failed` is retried on the next pass; a refusal of the value itself
     holds it for that channel until the gateway restarts and never turns the
     channel's publishing off. No setting.
@@ -625,16 +655,20 @@ crewmates' private copies.
     board task's PR links its PR tab, and the wrap-up links the Plan tab, the Code
     tab and the open PR tabs (the Plan link amended 2026-11-18). Context-bar items take only a URL, so the bar keeps GitHub
     links.
-  * **The limit.** Three tiers: (1) the Plan canvas, the Code tab and the Workers
-    tab, never removed to make room; (2) the PR tabs, at most two; (3) the
+  * **The limit** (amended 2026-12-02). Slack's two groups, each on its own.
+    The PR tabs, at most 10: one is never removed to fit another kind of tab,
+    and no other tab is removed to fit one. The other views: the Plan canvas,
+    the Code tab and the Workers tab, never removed to make room, and the
     agent's own html and block_kit tabs. When Slack refuses a new tab with
-    `too_many_views`, the gateway removes ONE view of its own and retries the
-    write once: the least recently written tier-3 view first, for any write; a PR
-    tab (the oldest PR first) only to fit a tier-1 tab. Only a view the gateway
+    `too_many_views`, the gateway removes ONE agent view of its own, the least
+    recently written, and retries the write once. When Slack refuses a new PR
+    tab with `too_many_pull_request_views` (another app's PR tabs count too),
+    the gateway removes ONE PR tab of its own whose PR it no longer sees open,
+    for an older PR, and retries the write once. Only a view the gateway
     recorded opening is ever removed, never another agent's. With nothing of its
-    own to remove, the write fails with `too_many_views` and the caller says so.
-    So with the Plan canvas, the Code tab, the Workers tab and two PR tabs open,
-    a new agent view is refused.
+    own to remove, the write fails with Slack's answer and the caller says so.
+    (Before 2026-12-02 the PR tabs were a tier inside one five-view budget, at
+    most two, and gave way to the Plan, Code and Workers tabs.)
   * **Reserved keys.** `code_channel_set_view` refuses the keys `workers`,
     `diff` and `pr-<n>`, as it already refuses `plan`.
 * **Restart resume.** A code channel's binding survives a gateway restart, so its

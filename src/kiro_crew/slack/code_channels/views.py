@@ -1,36 +1,38 @@
-"""The channel's view tabs at Slack's cap: reuse ours, remove a stale one of ours, never theirs.
+"""The channel's view tabs at Slack's limits: reuse ours, remove a stale one of ours, never theirs.
 
-A code channel holds at most five views, at most one of them a diff
-(`agents.conversations.setView`_): a ``setView`` for a NEW ``view_key`` past the
-cap fails with ``too_many_views``. A ``setView`` for a key that exists is an
-upsert and never counts against the cap, so a tab is reused simply by writing
-the same key again.
+Slack counts a code channel's views in two groups (`agents.conversations.setView`_,
+Limits): up to 10 ``pull_request`` views, and up to 10 views of every other type.
+A ``setView`` for a NEW ``view_key`` past a group's limit fails with
+``too_many_pull_request_views`` or ``too_many_views``. A ``setView`` for a key
+that exists is an upsert and never counts against a limit, so a tab is reused
+simply by writing the same key again.
 
 What this module adds:
 
 * **Which views are ours.** Every tab this gateway opens is recorded on the
   channel's surface record (:attr:`~.surface_store.SurfaceRecord.views`): its
   ``view_key``, ``view_id``, type and when it was last written (and, for a pull
-  request tab, the PR's URL). ``listViews`` carries no owner, so the record is the
+  request tab, the PR's URL). The record is the
   ONLY thing that may mark a view ours; a view Slack lists that the record does
   not hold is never removed. (Slack also refuses removing another agent's view
   with ``not_view_owner``; that is a backstop, not the rule.)
-* **The budget.** Five tabs, in three tiers:
+* **The budget.** Slack's two groups, each on its own:
 
-  1. the channel's own tabs, never removed to make room: the Plan canvas
-     (``plan``), the Code tab's diff (kept by the workspace, never recorded here)
-     and the Workers tab (``workers``, :mod:`.tabs`);
-  2. the native pull-request tabs of the channel's newest open PRs
-     (``pr-<number>``, at most :data:`MAX_PR_TABS`, :mod:`.tabs`);
-  3. the agent's own html / block_kit tabs (``code_channel_set_view``).
+  * the native pull-request tabs of the channel's newest open PRs
+    (``pr-<number>``, at most :data:`MAX_PR_TABS`, :mod:`.tabs`). They take no
+    room from the other tabs, so one is never removed to fit another kind of
+    tab, and no other tab is removed to fit one;
+  * every other tab: the channel's own, never removed to make room -- the Plan
+    canvas (``plan``), the Code tab's diff (kept by the workspace, never
+    recorded here) and the Workers tab (``workers``, :mod:`.tabs`) -- and the
+    agent's own html / block_kit tabs (``code_channel_set_view``).
 
-  On ``too_many_views`` (:func:`make_room`) the live list is read and ONE view of
-  ours is removed, then the write is retried once. A tier-3 view is removed first
-  (least recently written), for any write. A pull-request tab is removed (the
-  oldest PR first) only to fit a tier-1 tab: a PR tab never makes room for
-  another PR tab -- :mod:`.tabs` removes the unwanted ones first, so the rest
-  are wanted -- nor for an agent's view, which ranks below it. With nothing
-  of ours to remove, the caller gets ``too_many_views`` back and says so.
+  On ``too_many_views`` (:func:`make_room`) the live list is read and ONE agent's
+  view of ours is removed (least recently written), then the write is retried
+  once. On ``too_many_pull_request_views`` one PR tab of ours gives way, the
+  oldest PR first, and only one the caller named as held by no wanted PR
+  (:mod:`.tabs` names them; the wanted ones stay). With nothing of ours to
+  remove, the caller gets Slack's answer back and says so.
 * **Rehydrating.** The same read (:func:`reconcile`) drops record entries missing
   from Slack's list (a view someone removed), so a later write reopens the tab
   instead of trusting a dead id.
@@ -44,7 +46,7 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any
 
 from kiro_crew.slack.code_channels.models import CodeChannelApiError
@@ -109,6 +111,8 @@ def _fenced(channel_id: str, admits: Admits | None) -> Any:
 
 
 TOO_MANY_VIEWS = "too_many_views"
+#: Slack's answer to a new ``pull_request`` view past its own limit.
+TOO_MANY_PR_VIEWS = "too_many_pull_request_views"
 #: The Plan canvas tab's key; its id is also kept as ``plan_view_id``.
 PLAN_KEY = "plan"
 #: The Workers tab's key (a ``block_kit`` view, :mod:`.tabs`).
@@ -120,9 +124,8 @@ DIFF_KEY = "diff"
 #: Pull-request tab keys: ``pr-<number>``.
 PR_KEY_PREFIX = "pr-"
 PR_VIEW_TYPE = "pull_request"
-#: Pull-request tabs a channel keeps: five, less Plan, Code and Workers. With
-#: both held, an agent's own tabs may be displaced entirely (they give way first).
-MAX_PR_TABS = 2
+#: Pull-request tabs a channel keeps: Slack's own limit for ``pull_request`` views.
+MAX_PR_TABS = 10
 #: Whose pull request a PR tab shows, recorded when it is written: the channel's
 #: own (its workspace record) or a worker's (the conductor's ledger). A tab keeps
 #: its origin after the channel's own PR moves on, so its removal is fenced by
@@ -138,8 +141,9 @@ def from_ledger(view: dict[str, Any]) -> bool:
     return view.get("origin") != ORIGIN_OWN
 
 
-#: Most view entries remembered per channel (Slack holds five; a margin for churn).
-MAX_RECORDED = 16
+#: Most view entries remembered per channel (Slack holds 10 pull request views
+#: and 10 others; a margin for churn).
+MAX_RECORDED = 24
 
 
 def pr_key(number: int) -> str:
@@ -345,12 +349,20 @@ async def reconcile(client: Any, channel_id: str) -> list[dict[str, str]]:
     return [v for v in kept if v["view_id"] in live_ids]
 
 
-def _candidates(ours: list[dict[str, str]], for_key: str) -> list[dict[str, str]]:
+def _candidates(
+    ours: list[dict[str, str]], for_key: str, spare: Collection[str] | None = None
+) -> list[dict[str, str]]:
     """The views of ours *for_key* may displace, in the order they go (see the module).
+
+    *spare* is given for a pull-request tab's write: the keys of the PR tabs that
+    may give way, and nothing else does. Without it the write is another kind
+    of tab's, and only an agent's view gives way.
 
     The Code tab (:data:`DIFF_KEY`) is not in the view record, so a recorded
     view under that key is another view (an agent's) and may give way to it.
     """
+    if spare is not None:
+        return sorted((v for v in ours if is_pr_tab(v) and v.get("key") in spare), key=pr_number)
     itself = "" if for_key == DIFF_KEY else for_key
     agent = [
         v
@@ -358,11 +370,7 @@ def _candidates(ours: list[dict[str, str]], for_key: str) -> list[dict[str, str]
         if v.get("key") not in PROTECTED_KEYS and not is_pr_tab(v) and v.get("key") != itself
     ]
     agent.sort(key=_stamp)
-    if for_key not in PROTECTED_KEYS and for_key != DIFF_KEY:
-        return agent
-    prs = [v for v in ours if is_pr_tab(v) and v.get("key") != for_key]
-    prs.sort(key=pr_number)
-    return agent + prs
+    return agent
 
 
 async def make_room(
@@ -372,7 +380,7 @@ async def make_room(
     for_key: str,
     admits: Admits | None = None,
 ) -> str:
-    """Remove one view of ours to fit *for_key*; returns its key ("" = none).
+    """Remove one agent's view of ours to fit *for_key*; returns its key ("" = none).
 
     Removes only by the view id this gateway recorded when it opened the view,
     and only while the write gate (*admits*, else the package's own) still
@@ -405,9 +413,11 @@ async def _make_room(
     *,
     for_key: str,
     admits: Admits | None = None,
+    spare: Collection[str] | None = None,
 ) -> str:
-    removed = await _evict(client, channel_id, for_key=for_key, admits=admits)
-    if removed and is_pr_tab({"key": removed, "type": PR_VIEW_TYPE}):
+    """*spare*: the PR tabs that may give way to a PR tab (:func:`_candidates`)."""
+    removed = await _evict(client, channel_id, for_key=for_key, admits=admits, spare=spare)
+    if removed and spare is not None:
         from kiro_crew.slack.code_channels import board
 
         # The board and the Workers tab may link the removed PR tab: they are
@@ -422,13 +432,14 @@ async def _evict(
     *,
     for_key: str,
     admits: Admits | None = None,
+    spare: Collection[str] | None = None,
 ) -> str:
     try:
         ours = await reconcile(client, channel_id)
     except CodeChannelApiError as exc:
         logger.info("code channel %s: views not listed: %s", channel_id, exc.code)
         return ""
-    for view in _candidates(ours, for_key):
+    for view in _candidates(ours, for_key, spare):
         if await _refusal(channel_id, admits):
             return ""  # refused right before the removal: nothing is removed
         try:
@@ -477,7 +488,9 @@ async def remove_ours(
 ) -> bool:
     """Remove the view of ours recorded under *key*, by its recorded id. True when gone.
 
-    A view Slack does not have (``view_not_found``) counts as gone too. Any other refusal,
+    A view Slack does not have (``view_not_found``) counts as gone too, and so does
+    one Slack says another agent bot owns (``not_view_owner``): it is left to its
+    owner and dropped from our record. Any other refusal,
     or a write gate (*admits*, else the package's own) that refuses the write now,
     keeps the record, so the next pass tries again. Slack's refusal is handed to
     *refused* (when given), so the caller's back-off can read its ``retry_after``.
@@ -492,7 +505,7 @@ async def remove_ours(
         with _fenced(channel_id, admits):
             await client.remove_view(channel_id, view["view_id"])
     except CodeChannelApiError as exc:
-        if exc.code != "view_not_found":
+        if exc.code not in {"view_not_found", "not_view_owner"}:
             logger.info("code channel %s: view %s not removed: %s", channel_id, key, exc.code)
             if refused is not None:
                 refused(exc)
@@ -514,6 +527,10 @@ async def remove_unrecorded(
     Slack answered (removed, or there was none); False while the record holds the
     key (removed by its id instead) or the gate refuses. Any other answer of
     Slack's is raised, for the caller's backoff.
+
+    A key is unique only within a view type. When a view of another type shares
+    *key*, Slack removes nothing by it (``ambiguous_view_key``): ours is then
+    removed by the id Slack's own list gives it.
     """
     if recorded(await get_async(channel_id), key) is not None:
         return False
@@ -521,12 +538,31 @@ async def remove_unrecorded(
         return False
     try:
         with _fenced(channel_id, admits):
-            await client.remove_view(channel_id, view_key=key)
+            try:
+                await client.remove_view(channel_id, view_key=key)
+            except CodeChannelApiError as exc:
+                if exc.code != "ambiguous_view_key":
+                    raise
+                await _remove_listed(client, channel_id, key, admits)
     except CodeChannelApiError as exc:
         if exc.code in {"view_not_found", "not_view_owner"}:
             return True
         raise
     return True
+
+
+async def _remove_listed(client: Any, channel_id: str, key: str, admits: Admits | None) -> None:
+    """Remove by its id the view Slack lists under *key* with the type this gateway
+    writes under it (a pull request tab, else the Workers tab). The gate is asked
+    again after the list is read; its refusal is raised."""
+    kind = PR_VIEW_TYPE if _is_pr_key(key) else "block_kit"
+    for view in await client.list_views(channel_id):
+        if view.get("view_key") == key and view.get("type") == kind and view.get("view_id"):
+            refused = await _refusal(channel_id, admits)
+            if refused:
+                raise CodeChannelApiError("agents.conversations.removeView", refused)
+            await client.remove_view(channel_id, str(view["view_id"]))
+            return
 
 
 async def write_view(
@@ -539,12 +575,15 @@ async def write_view(
     admits: Admits | None = None,
     url: str = "",
     origin: str = "",
+    spare: Collection[str] = (),
 ) -> tuple[str, str]:
     """Run the ``setView`` *write* for view *key*, making room once at the cap.
 
     Returns ``(view_id, removed_key)``; *removed_key* is the view of ours that was
-    removed to fit this one ("" when none had to be). A ``too_many_views`` with
-    nothing of ours to remove is raised to the caller. The view is recorded as
+    removed to fit this one ("" when none had to be). A ``too_many_views`` or
+    ``too_many_pull_request_views`` with nothing of ours to remove is raised to
+    the caller. *spare* (a pull request tab's write) names the PR tabs of ours
+    that may give way to it; no other view does. The view is recorded as
     ours once Slack accepted it. *admits* (when given) is asked again before a
     removal and before the resend; a refusal raises :data:`CHANNEL_OFF`.
 
@@ -565,6 +604,7 @@ async def write_view(
                 admits=admits,
                 url=url,
                 origin=origin,
+                spare=spare,
             )
 
 
@@ -578,6 +618,7 @@ async def _write_view(
     admits: Admits | None,
     url: str = "",
     origin: str = "",
+    spare: Collection[str] = (),
 ) -> tuple[str, str]:
     removed = ""
     # Asked again once the lock is held: the wait for it can outlast an Off, a
@@ -588,10 +629,18 @@ async def _write_view(
     try:
         view_id = await write()
     except CodeChannelApiError as exc:
-        if exc.code != TOO_MANY_VIEWS:
+        if exc.code not in (TOO_MANY_VIEWS, TOO_MANY_PR_VIEWS):
             raise
         # Under the channel's view lock already (asyncio locks are not reentrant).
-        removed = await _make_room(client, channel_id, for_key=key, admits=admits)
+        removed = await _make_room(
+            client,
+            channel_id,
+            for_key=key,
+            admits=admits,
+            # A PR tab only ever displaces a PR tab its caller named, whichever
+            # of the two answers Slack gave.
+            spare=spare if type == PR_VIEW_TYPE else None,
+        )
         refused = await _refusal(channel_id, admits)
         if refused:
             # Refused while room was made (or before it): nothing more is sent.

@@ -193,6 +193,13 @@ class WorkerPrs:
             return cached[1] if cached else None
         if lookup.status == "unavailable" and cached is not None:
             return cached[1]  # gh down: keep what was last seen
+        new, last = lookup.pr, cached[1].pr if cached is not None else None
+        if new and last and not new.ci_settled and last.number == new.number:
+            # The checks read did not answer: the PR keeps the checks last read
+            # for it, so failing checks are never shown, or counted into the
+            # channel's status, as gone.
+            kept = replace(new, ci=last.ci, checks=last.checks, ci_settled=last.ci_settled)
+            lookup = replace(lookup, pr=kept)
         if len(self._worker_prs) > 512:
             self._worker_prs.clear()
         self._worker_prs[cache_key] = (now, lookup)

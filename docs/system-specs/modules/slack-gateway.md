@@ -323,7 +323,7 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 | `slack/thread_replies.py` | Thread replies a turn has not seen yet, bounded, redacted and injection-screened, for the fenced `[SLACK THREAD REPLIES — UNTRUSTED DATA]` prompt block (see "Thread replies since the last turn") |
 | `slack/code_channels/workspace/` | A code channel's workspace: per-channel git worktree, the Code-tab diff (`setView type=diff`), the context bar (repo/branch/PR/CI). See [Code-channel workspace](#code-channel-workspace) |
 | `slack/code_channels/board/` | A conductor-led code channel's work board: the pinned, edited-in-place board message, its needs-you replies and the context bar's Workers item. See [Conductor work board](#conductor-work-board) |
-| `slack/code_channels/tabs.py` | The channel's own view tabs: native `pull_request` tabs for its newest open PRs and the interactive Workers `block_kit` tab, inside the five-tab budget of `views.py` |
+| `slack/code_channels/tabs.py` | The channel's own view tabs: native `pull_request` tabs for its newest open PRs and the interactive Workers `block_kit` tab, inside the view budget of `views.py` |
 | `slack/code_channels/worker_stop.py` | The Workers tab's Stop: one helper's turn and its sub-agents (through `stop_helpers.stop_one_helper`), after the channel-button gates, a check that the click came from this channel's own Workers tab, and the channel Stop's authorization |
 
 ## Composition
@@ -2843,7 +2843,8 @@ one coalescing worker. No store is added: the board's pointers (`board_ts`,
   `ciCounts` marker `chip_refresh._fetch_check_status` adds (passed/total/running,
   skipped checks not counted; stripped before the dashboard's chip cache). The
   summary line ends `· N PR(s) open` when any are. A failing forge read leaves the
-  rows without PR and CI; the board still goes out.
+  rows without PR and CI; the board still goes out. A read whose checks part did not
+  answer (`ci_settled` false) keeps the checks last read for that PR.
 - **Combined Code tab (`workspace/worker_diff.py`, `workspace/code_tab.py`).** With a board, the tab is the
   channel's own diff under `Channel branch <branch> (conductor)`, then one group per
   worker with commits of its own under `Helper agent <n> of <total>: <title> · branch
@@ -3300,24 +3301,36 @@ the hooks never fire, and `kirocrew-core` lists none of the tools.
   dropped reads as new; a canvas created before read-back has its existing comments,
   and all older than them, baselined. At most 20 per read, 1,000 chars each.
 - **View tabs (`views.py`).** Every tab this gateway opens is recorded on the surface
-  record; that record is the only proof a view is ours (`listViews` carries no owner).
-  The five-tab budget has three tiers: the channel's own tabs (Plan `plan`, the Code
-  tab's diff, Workers `workers`) are never removed to make room; then the native PR
-  tabs (`pr-<n>`, type `pull_request`, at most two); then the agent's html/block_kit
-  tabs. A `setView` refused `too_many_views` reads `listViews`, drops record entries
-  Slack no longer lists (a vanished Plan tab is re-attached on the next publish),
-  removes ONE listed view of ours -- an agent tab first (least recently written), the
-  oldest PR tab only to fit a channel tab -- and sends the write once more; a PR tab
-  never displaces another PR tab or makes room for an agent tab. With nothing of ours
-  to remove the tool says so. The agent's tool refuses the reserved keys (`plan`,
-  `workers`, `diff`, `pr-*`) and `type=pull_request`.
+  record; that record is the only proof a view is ours. `listViews` is read from its
+  `session_views` list (every view of every type; the older `views` list, html views
+  only, is read only when `session_views` is absent).
+  Slack counts a channel's views in two groups, and the budget follows it: up to 10
+  native PR tabs (`pr-<n>`, type `pull_request`; `views.MAX_PR_TABS`), and the other
+  views -- the channel's own tabs (Plan `plan`, the Code tab's diff, Workers
+  `workers`), never removed to make room, and the agent's html/block_kit tabs. A PR
+  tab is never removed to fit another kind of tab, and no other tab is removed to fit
+  a PR tab. A `setView` refused `too_many_views` reads `listViews`, drops record
+  entries Slack no longer lists (a vanished Plan tab is re-attached on the next
+  publish), removes ONE listed agent tab of ours (least recently written) and sends
+  the write once more. A PR tab's `setView` refused `too_many_pull_request_views`
+  (another app's PR tabs count too) removes ONE listed PR tab of ours that the caller
+  named -- held by no wanted PR, for an older PR, and under the same fence as the tab
+  being written, so a worker's tab never gives way to the channel's own PR -- and
+  sends the write once more. With nothing of ours to remove the tool says so (a PR
+  tab is held for 10 minutes and logged once). The record holds up to 24 entries. The
+  agent's tool refuses the reserved keys (`plan`, `workers`, `diff`, `pr-*`) and
+  `type=pull_request`.
 - **PR tabs and the Workers tab (`tabs.py`).** Published by the workspace refresh on
   its own snapshot, before the board. PR tabs: the channel's own PR and the board's
-  worker PRs, open or draft and forge-confirmed, newest two by number
+  worker PRs, open or draft and forge-confirmed, the newest ten by number
   (`tabs.wanted_prs`); upserted by `pr-<n>` (name `PR #<n>`, `pr_url`), removed by
-  recorded view id only on evidence -- the PR seen merged/closed, or two newer open
+  recorded view id only on evidence -- the PR seen merged/closed, or ten newer open
   PRs seen -- so a pass whose board or forge read failed removes nothing; nothing is
-  sent while the record already holds the wanted set. Recorded tabs are re-checked against `listViews` at most every
+  sent while the record already holds the wanted set. A removal Slack refuses with
+  `not_view_owner` leaves the view to its owner and drops it from the record. A tab
+  the record does not hold is removed by key once its PR settles; when a view of
+  another type shares the key (`ambiguous_view_key`) the PR view is taken from
+  `listViews` and removed by its id. Recorded tabs are re-checked against `listViews` at most every
   15 minutes so a tab someone removed is reopened. The Workers tab: a `block_kit` view
   (`render.workers_view_blocks`) from the board's own snapshot (so its text is the
   board's redacted, de-pinged, host-scrubbed set), per worker the title, a status line
@@ -3332,9 +3345,14 @@ the hooks never fire, and `kirocrew-core` lists none of the tools.
   does every removal the tab paths make (a stale PR tab, or a view removed to make
   room). A refusal is logged once per channel/tab/code
   and never breaks the channel: `invalid_view_type` is not asked again in the process
-  for that channel and view type, `invalid_pr_url` for that PR, `too_many_views` with
-  nothing of ours to remove after 10 minutes. A diff publish that displaced a PR tab
-  runs one more refresh so the board drops the link.
+  for that channel and view type, `invalid_pr_url`, `unsupported_pr_host` (a PR not on
+  github.com) and `not_view_owner` for that PR, `too_many_views` or
+  `too_many_pull_request_views` with nothing of ours to remove after 10 minutes.
+  `pr_link_failed` (the view is saved; Slack asks for the same call again) is repeated
+  on the back-off five times, then not again in the process. The
+  `github_not_connected` warning comes on an `ok` answer: the tab is recorded and not
+  sent again, and the Code tab's diff is published beside it as always. A PR tab
+  removed to fit a newer PR runs one more refresh so the board drops the link.
 - **Tab deep links.** A `rich_text` `channel` element with `tab_id` = the `setView`
   `view_id` (the Code tab's static `code`), only ever from ids recorded as ours and
   shaped like Slack ids. The board (plan look) gets a `Tabs: Plan · Workers · Code` line and
@@ -3384,7 +3402,20 @@ the hooks never fire, and `kirocrew-core` lists none of the tools.
   `Done: <title> · PR #N · CI x/y` lines, the PR linking its tab.
 - **Resource and live summary.** A channel PR sets `agent_resource`
   (`pull_request`, `github`, `<title> (#N[, merged|closed|draft])`, redacted, within
-  Slack's limits), resent only when it changes. The work board message is recorded as
+  Slack's limits), resent only when it changes. The channel-wide
+  `code_channel.pr_status` (`publishing.publish_pr_status`, a `setProperties` call of
+  its own) is Slack's rollup (`context_bar.pr_status_rollup`: `blocked`, `open`,
+  `draft`, `merged`, `closed`, first match) over the channel's own PR and the worker
+  PRs on the pass's board. A worker's PR counts by its state and checks, and only
+  while the board's scope admits the channel: a value it is part of asks that scope
+  again right before the send, and a channel with no board (none kept, or the scope
+  refuses it for good) follows the own PR alone. A pass that could not read the board
+  while the scope still admits it, or refuses it only in passing, leaves a status a
+  worker's PR was part of as it is (`pr_status_hash` ends `+workers:<session key>`
+  for such a value, so a channel bound to another session since holds nothing for
+  the old session's workers). A worker PR whose checks read did not answer keeps the checks last read for
+  it (`worker_prs._worker_pr`; `pull_request_by_number` reports `ci_settled`), on the
+  board's row and in the rollup alike. The work board message is recorded as
   `code_channel.summary_message` when it is posted (once per message), unless a current
   wrap-up is the summary.
 - **Refusal notices (`notices.py`).** `not_agent_channel` / `not_authorized`, which
