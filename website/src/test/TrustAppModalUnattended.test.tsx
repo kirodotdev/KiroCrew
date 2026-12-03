@@ -2,7 +2,7 @@
  * The trust gate names `permissions.unattended` before the owner says yes.
  *
  * An app that declares it runs tasks of its own agents with nobody watching (App Kit
- * seam level 43): a call is approved without a prompt only inside the task's
+ * seam level 44): a call is approved without a prompt only inside the task's
  * allowlist and the app's own folder, and every other one is refused. The prompt says
  * so in its own box. Every entry point builds the gate's target through `trustGrants`,
  * which reads only the manifest's literal `true`. An install approves what the prompt
