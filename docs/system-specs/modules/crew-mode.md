@@ -1354,7 +1354,15 @@ resolves to no crew and is unaffected.
 
 A member agent file that changed since its last review (its digest no longer
 matches the stamped `materialized`) makes `prepare_member_capabilities` raise
-`materialization_changed`. The chat error row carries that code and the
+`materialization_changed`. That check runs before the governance-generation
+check: only a save stamps the generation, and the fork refresh never saves a
+changed file, so a changed file with a stale generation still reads
+`materialization_changed`, never `governance_reconciliation_pending`. An outside
+edit that adds an approval leaves the `permissions` block Crew derived for the
+reviewed approvals; `_align_permissions` accepts a block equal to the one the
+review is about to write, and still refuses one that is neither derivation
+(`alternate_permissions_require_review`). The chat error row carries
+`materialization_changed` and the
 member, withholds Resume (a retry repeats the same check), and offers a fix
 that opens `/capabilities?tab=crews&crew=<member>&pane=capabilities`, which
 opens that Bot's editor on its **Approvals** section
