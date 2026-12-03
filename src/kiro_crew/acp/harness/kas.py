@@ -97,6 +97,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     include_mcp_json,
     stamp_settings_mcp,
 )
+from kiro_crew.acp.kas_shell_refused import shell_refused_notice
 from kiro_crew.acp.kas_spec_carry import use_aws_notice
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, with_start_agent
 from kiro_crew.acp.kas_steering import inheritance_off_notice, with_kas_steering
@@ -1056,6 +1057,10 @@ class KasHarness(MembershipHarness):
                     else:
                         reason = _missing_agent_reason(agent, session_key)
                     raise AcpAgentUnavailable(reason, agent=agent) from exc
+                # Read from a file in ``prompt_dir``, so the line can name that file.
+                spec_notices.extend(
+                    n for n in (shell_refused_notice(agent, spec, prompt_dir),) if n
+                )
             # Preview on, a sub-agent run: approved as the chat that founded it is.
             spec, founding = founding_grants_spec(
                 spec, agent, session_key, spec_notices, session_cwd or work_dir
