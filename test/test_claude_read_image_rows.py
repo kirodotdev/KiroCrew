@@ -49,6 +49,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
@@ -146,8 +147,8 @@ async def test_the_mark_rides_the_tool_call_alone() -> None:
 # ── 2. The gate ────────────────────────────────────────────────────────────────
 
 
-def test_the_read_path_set_names_claude_alone() -> None:
-    assert ACP_BACKENDS_READ_PATH_ARG == frozenset({ACP_BACKEND_CLAUDE})
+def test_the_read_path_set_names_claude_and_antigravity() -> None:
+    assert ACP_BACKENDS_READ_PATH_ARG == frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_ANTIGRAVITY})
 
 
 @pytest.mark.asyncio
@@ -176,6 +177,7 @@ async def test_a_call_of_another_kind_is_not_marked(kind: str) -> None:
         (ACP_BACKEND_CLAUDE, "Read"),
         (ACP_BACKEND_CLAUDE, None),
         (ACP_BACKEND_CLAUDE, ["read"]),
+        (ACP_BACKEND_ANTIGRAVITY, "edit"),
         ("not-a-backend", "read"),
         (None, "read"),
         (["claude"], "read"),
@@ -187,6 +189,34 @@ def test_anything_but_a_member_and_a_read_answers_empty(backend: Any, kind: Any)
 
 def test_the_answer_is_the_harness_argument_and_nothing_else() -> None:
     assert read_path_arg(ACP_BACKEND_CLAUDE, "read") == "file_path"
+    assert read_path_arg(ACP_BACKEND_ANTIGRAVITY, "read") == "file_path"
+
+
+@pytest.mark.asyncio
+async def test_antigravity_live_view_file_read_marks_file_path() -> None:
+    """Antigravity 1.4.4's ``view_file`` sends ``kind="read"`` and ``rawInput.file_path``
+    (``antigravity/turn-live-tools.jsonl``), so its read rows carry ``meta.read_path_arg``."""
+    _meta, frames = read_fixture(CORPUS / "antigravity" / "turn-live-tools.jsonl")
+    # Slice the unasked view_file call through its completion (calls index 21..23).
+    view_frames = [f for f in frames if (f.get("params") or {}).get("update", {}).get("toolCallId") == "call-2"]
+    assert len(view_frames) == 2
+    events = await _turn(_client(ACP_BACKEND_ANTIGRAVITY), view_frames)
+    [call] = _of(events, EVENT_TOOL_CALL)
+    assert (call.tool_call_id, call.tool_kind, call.read_path_arg) == (
+        "call-2",
+        "read",
+        "file_path",
+    )
+    assert json.loads(call.tool_input)["file_path"] == "<workspace>/decoy.txt"
+
+    class _AntigravityProvider(ScriptedProvider):
+        capabilities = capabilities_for(ACP_BACKEND_ANTIGRAVITY)
+
+    record = await run_turn(TurnScript(events=_turn_events(events), provider=_AntigravityProvider))
+    [row] = record.rows("tool")
+    assert row["meta"]["read_path_arg"] == "file_path"
+    assert json.loads(row["meta"]["input"])["file_path"] == "<workspace>/decoy.txt"
+
 
 
 # ── 3. A dashboard turn keeps the mark on the row ──────────────────────────────
