@@ -1084,7 +1084,14 @@ def _hold_back_executables(
         "unrunnable": [],
         "hooks": [],
         "kept_crons": [],
+        "script_files": [],
+        "script_paused": [],
+        "script_pause_failed": [],
     }
+    if _want(components, "cron-scripts"):
+        # The live jobs that run these are paused before the restore installs them
+        # (`_pause_jobs_on_restored_scripts`): the same consent the bundle's own jobs get.
+        held["script_files"] = _cron_scripts_restored(snap, mc, mode)
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
         # replace validates it), so only the vet and the pause are applied here.
@@ -1103,6 +1110,108 @@ def _hold_back_executables(
         if installs_hooks:
             held["hooks"] = hooks
     return held
+
+
+def _cron_scripts_restored(snap: Path, mc: Path, mode: str) -> list[str]:
+    """The ``crons/``-relative scripts this restore installs or changes.
+
+    Replace installs every file the bundle carries, so a file counts when this host has
+    none or its bytes differ; merge installs only where this host has none.
+    """
+    root = snap / "crons"
+    if not root.is_dir() or platform_compat.is_link_or_junction(root):
+        return []
+    changed: list[str] = []
+    for src in sorted(root.rglob("*")):
+        rel = src.relative_to(root)
+        if not src.is_file() or src.is_symlink() or _is_host_local(("crons", *rel.parts)):
+            continue
+        live = mc / "crons" / rel
+        if not os.path.lexists(live):
+            changed.append(rel.as_posix())
+        elif mode == "replace" and (
+            not live.is_file() or live.is_symlink() or live.read_bytes() != src.read_bytes()
+        ):
+            changed.append(rel.as_posix())
+    return changed
+
+
+def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> None:
+    """Pause every enabled script job that runs code this restore will install or change.
+
+    Run BEFORE anything is installed, so a restore that fails partway can never leave
+    an installed script under an enabled job. A job counts when a listed file sits in
+    its script's directory or below it: the script's own directory is on its import
+    path, so a changed helper module changes what the job runs. Uses the cron store's
+    own locked pause, the one ``kirocrew cron pause`` writes, so the job stays paused
+    until a person resumes it. A pause that cannot be saved, or a store that cannot
+    be read, lands in ``script_pause_failed`` and the caller refuses the restore.
+    """
+    if not held["script_files"]:
+        return
+    # Imported here: the cron service is not on the snapshot module's load path.
+    from kiro_crew.cron import CronService, CronStoreBusy, CronStoreUnreadable
+    from kiro_crew.cron_script import _data_home_spec, _split_script_spec, resolve_script_path
+
+    targets = [os.path.realpath(mc / "crons" / rel) for rel in held["script_files"]]
+    try:
+        svc = CronService(base_dir=mc)
+        # A store that does not parse loads as empty rather than raising.
+        svc.raise_if_store_unreadable()
+        jobs = svc.list_jobs(include_disabled=False)
+    except (CronStoreBusy, CronStoreUnreadable, OSError):
+        held["script_pause_failed"] = ["(the cron store could not be read)"]
+        return
+    for job in jobs:
+        if not job.script:
+            continue
+        try:
+            path, _func = resolve_script_path(job.script)
+        except FileNotFoundError:
+            # Not there yet: this restore may be about to supply it. The path the
+            # resolver would run, through its own spelling rules but without the
+            # existence check; the target match below keeps it to `crons/`.
+            try:
+                module = _data_home_spec(_split_script_spec(job.script)[0])
+            except ValueError:
+                continue
+            path = str(Path(os.path.expanduser(module)).resolve())
+        except (OSError, ValueError):
+            continue  # a script that does not resolve cannot run either
+        job_dir = os.path.dirname(os.path.realpath(path)) + os.sep
+        if not any(t.startswith(job_dir) for t in targets):
+            continue
+        try:
+            paused = svc.enable_job(job.id, enabled=False)
+        except (CronStoreBusy, CronStoreUnreadable, OSError):
+            paused = False
+        held["script_paused" if paused else "script_pause_failed"].append(job.name)
+
+
+def _report_script_pauses(held: dict[str, list[str]]) -> None:
+    """Name the jobs `_pause_jobs_on_restored_scripts` paused, or failed to.
+
+    Called by :func:`_report_held_back`, and by any refusal after the pause, so a
+    restore never ends with jobs paused that it did not name.
+    """
+    if held.get("script_paused"):
+        print("⏸  PAUSED: these cron jobs run a script this restore installed or replaced:")
+        for name in held["script_paused"]:
+            print(f"     {_safe_name(_terminal_safe(name))}")
+        print(
+            "   Check each script in crons/, then resume the job on the dashboard's "
+            "Schedules page."
+        )
+    if held.get("script_pause_failed"):
+        print(
+            "⚠  NOT paused: these cron jobs run a script this restore installed or "
+            "replaced, and pausing them failed:"
+        )
+        for name in held["script_pause_failed"]:
+            print(f"     {_safe_name(_terminal_safe(name))}")
+        print("   Pause them with `kirocrew cron pause <id>` before restarting the gateway.")
+    # Printed once: a refusal and the final summary both call this.
+    held["script_paused"], held["script_pause_failed"] = [], []
 
 
 def _cron_names(path: Path) -> set[str]:
@@ -1150,6 +1259,7 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
         for name in held["unrunnable"]:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print("   Recreate each one as a script cron or a message cron.")
+    _report_script_pauses(held)
     if held["hooks"]:
         print("⏸  Restored DISABLED: these hooks run a shell command:")
         for name in held["hooks"]:
@@ -1623,6 +1733,15 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ Could not prepare the bundle's crons, hooks and agent config: {exc}")
             print("   Nothing was restored; your current state is unchanged.")
             return 1
+        # Before anything is installed, so no outcome of the install below can leave a
+        # script it wrote under an enabled job. Every return from here on names them.
+        _pause_jobs_on_restored_scripts(mc, held_back)
+        if held_back["script_pause_failed"]:
+            _audit("state_restore_rejected", "reason=script_job_pause_failed")
+            print("❌ Could not pause the cron jobs that run the scripts this bundle carries.")
+            _report_script_pauses(held_back)
+            print("   No file was restored.")
+            return 1
         # Contained here rather than allowed to propagate: a refusal is a decision
         # this command made on purpose, and a traceback would read like a crash and
         # bury the one sentence saying what to do about it.
@@ -1636,12 +1755,14 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # already established for a declined restore rather than inventing a second.
             _audit("state_restore_rejected", f"reason=unpinnable_staging detail={exc}")
             print(f"❌ {exc}")
+            _report_script_pauses(held_back)
             return 1
         except UnsafeComponentRoot as e:
             # Raised before anything was written, so this is a clean refusal. Report it
             # as one rather than letting a traceback out -- the same contract every other
             # refusal on this path already follows.
             print(f"❌ {e}")
+            _report_script_pauses(held_back)
             return 1
         except ComponentRefused as e:
             # A mode that cannot restore what was asked for, raised at the top of the merge
@@ -1649,6 +1770,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # message names the mode that can.
             _audit("state_restore_rejected", f"reason=mode_unsupported detail={e}")
             print(f"❌ {e}")
+            _report_script_pauses(held_back)
             return 1
         except NamedStoresInUse as e:
             # Also before any mutation: a store open elsewhere would keep writing into an
@@ -1656,6 +1778,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # ordinary case; this is the one `--force` and a second process can reach.
             _audit("state_restore_rejected", f"reason=named_store_in_use from={snap_path.name}")
             print(f"❌ {e}")
+            _report_script_pauses(held_back)
             return 1
         except UnreadableRecord as exc:
             # The notification merge aborts on a record it cannot deliver intact, so
@@ -1669,6 +1792,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # record would be a wrong message rather than a missing one.
             _audit("state_restore_rejected", f"reason=unreadable_notification_record detail={exc}")
             print(f"❌ {exc}")
+            _report_script_pauses(held_back)
             return 1
         except SourceComponentUnsound as e:
             # `_allocate_rollback_dir` raises this when every candidate name for the current
@@ -1682,6 +1806,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 f"reason=rollback_dir_unavailable from={snap_path.name}",
             )
             print(f"❌ {e}")
+            _report_script_pauses(held_back)
             return 1
         except RollbackIncomplete as e:
             # Said first and said plainly: the operator's next action depends on it.
@@ -1705,6 +1830,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 "state_restore_rejected",
                 f"reason=rollback_incomplete from={snap_path.name}: {e.cause}",
             )
+            _report_script_pauses(held_back)
             return 1
         except (OSError, DatabaseCopyFailed) as e:
             # A full disk, a read-only filesystem, or a file another process holds open
@@ -1719,7 +1845,12 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 "state_restore_rejected",
                 f"reason=io_failure from={snap_path.name}: {e}",
             )
+            _report_script_pauses(held_back)
             return 1
+        except BaseException:
+            # Anything unhandled still names the jobs the pause above switched off.
+            _report_script_pauses(held_back)
+            raise
 
     # Integrity check
     if _want(components, "memory") and (mc / "memory.db").is_file():
@@ -1738,6 +1869,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         else:
             print(f"⚠️  memory.db integrity check failed: {result}")
             _audit("state_restore_rejected", f"reason=integrity_check_failed from={snap_path.name}")
+            _report_script_pauses(held_back)
             return 1
         if not (mc / "memory_index.db").is_file():
             print(
