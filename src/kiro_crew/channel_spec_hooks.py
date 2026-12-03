@@ -29,15 +29,17 @@ if TYPE_CHECKING:
 async def turn_spec(client: Any, agent_name: str) -> TurnSpecHooks:
     """The spec hooks a member's turn on *client* gates on.
 
-    The agent the live session runs wins over the member's configured one, as on a
-    channel bot's turn (:func:`kiro_crew.agent_sdk.spec_hooks.running_agent`). A
-    member that names none runs the agent its session started with.
+    The agent the live session runs wins over *agent_name*: the one its session was
+    started with, else *agent_name*, and a KAS mode switch over both
+    (:func:`kiro_crew.agent_sdk.spec_hooks.running_agent`). A Crew Bot member's
+    session runs its template, and a Slack thread's keeps its agent after a default
+    switch, so the name a turn resolves can be another agent's.
     """
     # Deferred, as in messaging.tool_hooks: the agent_sdk package reaches acp.client.
     from kiro_crew.agent_sdk import spec_hooks
     from kiro_crew.dashboard.handlers.usage import read_effective_agent
 
-    named = agent_name or read_effective_agent(client)
+    named = read_effective_agent(client) or agent_name
     return await spec_hooks.turn_spec_hooks(client, spec_hooks.running_agent(client, named))
 
 

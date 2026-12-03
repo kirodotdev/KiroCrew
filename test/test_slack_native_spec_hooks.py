@@ -28,6 +28,8 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, ScriptHookResult, ToolHookResult
@@ -80,21 +82,23 @@ def sel_rows(monkeypatch) -> MagicMock:
     return sel_mock
 
 
-def _write_spec(command: str, *, raw: str | None = None, matcher: str = "execute_bash") -> None:
+def _write_spec(
+    command: str, *, raw: str | None = None, matcher: str = "execute_bash", name: str = _AGENT
+) -> None:
     agents = paths_mod.kiro_agents_dir()
     agents.mkdir(parents=True, exist_ok=True)
     hook = {"matcher": matcher, "command": command} if matcher else {"command": command}
-    spec = {"name": _AGENT, "prompt": "p", "tools": ["*"], "hooks": {"preToolUse": [hook]}}
-    (agents / f"{_AGENT}.json").write_text(raw or json.dumps(spec), encoding="utf-8")
+    spec = {"name": name, "prompt": "p", "tools": ["*"], "hooks": {"preToolUse": [hook]}}
+    (agents / f"{name}.json").write_text(raw or json.dumps(spec), encoding="utf-8")
 
 
-def _client(tmp_path, backend: str) -> SimpleNamespace:
+def _client(tmp_path, backend: str, started: str = _AGENT) -> SimpleNamespace:
     return SimpleNamespace(
         capabilities=capabilities_for(backend),
         cwd=str(tmp_path),
         # Only a KAS session records the agent it runs.
         kas_projected_agent=_AGENT if backend == ACP_BACKEND_KAS else "",
-        _agent=_AGENT,
+        _agent=started,
         approve_tool=AsyncMock(),
         reject_tool=AsyncMock(),
     )
@@ -106,9 +110,10 @@ async def _answer(
     *,
     agent: str = _AGENT,
     context_builder: Any = None,
+    started: str = _AGENT,
 ) -> SimpleNamespace:
     """One permission request on an auto-approving native turn running *agent*'s spec."""
-    client = _client(tmp_path, backend)
+    client = _client(tmp_path, backend, started)
     turn = SimpleNamespace(
         slack=MagicMock(),
         channel="D1",
@@ -227,9 +232,33 @@ async def test_an_unreadable_spec_refuses_every_request(tmp_path, runs, sel_rows
 async def test_a_goose_turn_is_gated_by_its_template_agent_not_its_record_name(
     tmp_path, runs, sel_rows
 ):
-    """A turn's ``_agent`` may be a Crew record's name, which has no spec."""
+    """A turn's ``_agent`` may be a Crew record's name, which has no spec; a session
+    that records no started agent is gated by the turn's template."""
     _write_spec("guard", matcher="")
-    client = await _answer(tmp_path, ACP_BACKEND_GOOSE)
+    client = await _answer(tmp_path, ACP_BACKEND_GOOSE, started="")
+    assert runs == ["guard"]
+    client.reject_tool.assert_awaited_once_with("r1")
+    client.approve_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backend,started",
+    [
+        (ACP_BACKEND_GOOSE, _AGENT),
+        (ACP_BACKEND_OPENCODE, _AGENT),
+        (ACP_BACKEND_STRANDS, _AGENT),
+        # A KAS mode switch the session recorded still wins over the started agent.
+        (ACP_BACKEND_KAS, "started-before-switch"),
+    ],
+)
+async def test_a_turn_is_gated_by_the_agent_its_session_runs_after_a_default_switch(
+    tmp_path, runs, sel_rows, backend, started
+):
+    """``/agent`` changes the default without a reset: the thread's session keeps its agent."""
+    _write_spec("guard", matcher="")
+    _write_spec("allow", matcher="", name="new-default")
+    client = await _answer(tmp_path, backend, agent="new-default", started=started)
     assert runs == ["guard"]
     client.reject_tool.assert_awaited_once_with("r1")
     client.approve_tool.assert_not_awaited()
