@@ -3545,6 +3545,11 @@ modules, and of the helper modules under `test/` they import, when the worker le
 group (`test/conftest_tree_scan.py`). Measured: 361 -> 51 MiB retained after
 `test_facade_mirror_guards.py` (`-n0`, tracemalloc after `gc.collect()`). Outside a
 `tree_scan` group, stream the read or clear the memo from a module-scoped fixture.
+It leaves filled the memos its `KEPT_ACROSS_GROUPS` names, which hold no text and no
+tree and give every group the same answer: `source_corpus._repo_files_under`, the
+checkout's file list behind `repo_files`, is one, and refilling it runs a `git ls-files`
+of 1.2-1.5 s. It is keyed on the checkout root, so a test that points `repo_root` at a
+temporary checkout gets that checkout's files.
 
 A helper module stays in `sys.modules` for the whole worker, so a memo of parsed `ast`
 trees in one is never released unless every test module that imports it is in a
