@@ -476,6 +476,7 @@ _EXPORTS: dict[str, str] = {
     "sensitive_path_refusal": "paths",
     "sensitive_write_path_refusal": "paths",
     "write_protected_home_paths": "paths",
+    "write_protected_home_targets": "paths",
     # redaction
     "CREDENTIAL_REDACTION_TAGS": "redaction",
     "REDACTED_CREDENTIAL_TAG": "redaction",
@@ -1151,6 +1152,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         sensitive_path_refusal,
         sensitive_write_path_refusal,
         write_protected_home_paths,
+        write_protected_home_targets,
     )
     from kiro_crew.security.redaction import (  # noqa: F401
         _B64_CHUNK_RE,
