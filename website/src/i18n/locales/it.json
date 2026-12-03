@@ -12240,7 +12240,8 @@
         "ack_failed": "Impossibile salvare la conferma. Riprova.",
         "ack_job_gone": "Questo job non esiste più, quindi non c'è nulla da confermare. Puoi eliminare questa notifica.",
         "delete": "Elimina",
-        "delete_failed": "Impossibile eliminare questa notifica. Riprova."
+        "delete_failed": "Impossibile eliminare questa notifica. Riprova.",
+        "done": "Fatto"
       },
       "errorCard": {
         "kiro_cli_signed_out": "Non hai effettuato l’accesso a Kiro. Esegui uno di questi comandi nel terminale.",
