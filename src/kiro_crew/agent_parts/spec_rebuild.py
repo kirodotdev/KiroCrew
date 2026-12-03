@@ -772,8 +772,8 @@ def rebuild_agent_config(
         is :func:`spec_env_path` instead, which omits the contributed
         directories: an emitted PATH is persisted and read back as an authored
         entry, so a contributed directory written there could never be removed
-        again. augmented_path
-        covers AIM's mcp-servers directory and ~/.toolbox/bin and appends the running
+        again. mcp_search_path appends AIM's mcp-servers directory when it
+        exists and is not already listed; augmented_path covers ~/.toolbox/bin and appends the running
         interpreter's console-scripts dir
         (venv ``Scripts\\`` on Windows, ``bin/`` on POSIX) as a last-resort
         fallback for pip-generated wrappers like ``kirocrew``.

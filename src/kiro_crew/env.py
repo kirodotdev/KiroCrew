@@ -65,6 +65,17 @@ _EXTRA_PATH_DIRS = (
     "{home}/.n/bin",
 )
 
+#: Where a package manager writes MCP server launchers that its agents name by bare
+#: command, but that it puts on PATH only in shell startup files: ``aim mcp install``
+#: writes ``~/.aim/mcp-servers/<id>``. A dir that does not exist adds nothing, so
+#: this is inert on a host without AIM (as the ``~/.aim/skills`` scan in
+#: ``agent.py`` is) and bundles no AIM integration. Kept out of :data:`_EXTRA_PATH_DIRS`, which
+#: :func:`augmented_path` PREPENDS for every caller, the trusted runtime resolvers
+#: included. These are added only to the MCP compositions, after every entry already
+#: there (:func:`_builtin_mcp_launcher_dirs`), so they supply names found nowhere
+#: else; an entry a spec, the config or the inherited PATH already lists keeps its place.
+_BUILTIN_MCP_LAUNCHER_DIRS = ("{home}/.aim/mcp-servers",)
+
 
 # --- extending the MCP binary search path -------------------------------------
 #
@@ -213,6 +224,23 @@ def _extra_mcp_path_dirs() -> list[str]:
     return [
         *_validated_bin_dirs(_config_path_dirs, "mcp.extra_path_dirs"),
         *_registered_path_dirs,
+    ]
+
+
+def _builtin_mcp_launcher_dirs() -> list[str]:
+    """Each :data:`_BUILTIN_MCP_LAUNCHER_DIRS` entry that exists, for this user's home.
+
+    The three MCP compositions (:func:`mcp_search_path`, :func:`mcp_runtime_path`,
+    :func:`append_mcp_path_dirs`) put these LAST, after every other entry. Only an
+    existing dir counts, so a host without that package manager resolves exactly as
+    before; one ``isdir`` per entry, far cheaper than the directory scans
+    :func:`augmented_path` already does on the same calls.
+    """
+    home = os.path.expanduser("~")
+    return [
+        d
+        for t in _BUILTIN_MCP_LAUNCHER_DIRS
+        if (d := _validated_bin_dir(os.path.normpath(t.format(home=home)))) and os.path.isdir(d)
     ]
 
 
@@ -1192,12 +1220,16 @@ def mcp_search_path(env_path: str) -> str:
     Contributed dirs sit BETWEEN the spec's own entries and the generic
     augmentation: a spec's pinned toolchain still wins, while an explicitly
     named dir outranks the built-in guesses. ``dedup_path`` collapses overlap.
+    The :func:`_builtin_mcp_launcher_dirs` come last, after every other entry.
     """
     extra = _extra_mcp_path_dirs()
+    builtin = _builtin_mcp_launcher_dirs()
     if not extra:
         # Byte-identical to the unextended path when nothing is contributed, so
-        # an install that never uses the setting cannot be perturbed by it.
-        return spec_env_path(env_path)
+        # an install that never uses the setting cannot be perturbed by it. A
+        # built-in dir only trails it, keeping the pinned gateway part as is.
+        base = spec_env_path(env_path)
+        return dedup_path(os.pathsep.join(filter(None, [base, *builtin]))) if builtin else base
     if not isinstance(env_path, str):
         logger.debug("ignoring non-string MCP spec PATH: %s", type(env_path).__name__)
         env_path = ""
@@ -1205,6 +1237,7 @@ def mcp_search_path(env_path: str) -> str:
         *_spec_path_entries(env_path),
         *extra,
         augmented_path(os.environ.get("PATH", "")),
+        *builtin,
     ]
     return dedup_path(os.pathsep.join(filter(None, parts)))
 
@@ -1283,6 +1316,7 @@ def mcp_runtime_path(base_path: str = "") -> str:
     a duplicate of a built-in guess appears once, at the front.
     :func:`augmented_path` follows as one block in its own order. With nothing
     contributed the result is byte-identical to ``augmented_path(base_path)``.
+    The :func:`_builtin_mcp_launcher_dirs` trail, after every other entry.
 
     Read at spawn time: an edited ``mcp.extra_path_dirs`` governs the next
     daemon, not the running one (the section comment above says why an adopted
@@ -1291,8 +1325,11 @@ def mcp_runtime_path(base_path: str = "") -> str:
     path = augmented_path(base_path)
     extra = _dedup_dirs(_extra_mcp_path_dirs())
     if not extra:
-        return path
-    return os.pathsep.join(_dedup_dirs([*extra, *path.split(os.pathsep)]))
+        # A built-in dir trails a verbatim PATH, an empty (cwd) entry included.
+        return _append_missing_dirs(path, _builtin_mcp_launcher_dirs())
+    return os.pathsep.join(
+        _dedup_dirs([*extra, *path.split(os.pathsep), *_builtin_mcp_launcher_dirs()])
+    )
 
 
 def append_mcp_path_dirs(path: str) -> str:
@@ -1305,12 +1342,18 @@ def append_mcp_path_dirs(path: str) -> str:
     shell resolves against this PATH too: they only supply names found nowhere
     else. Every existing entry, an empty (cwd) one too, is kept verbatim. Computed
     per spawn, stored nowhere. A ``~user`` entry may block on lookup: run off-loop.
+    The :func:`_builtin_mcp_launcher_dirs` come after the contributed ones.
     """
+    return _append_missing_dirs(
+        path, _dedup_dirs([*_extra_mcp_path_dirs(), *_builtin_mcp_launcher_dirs()])
+    )
+
+
+def _append_missing_dirs(path: str, dirs: list[str]) -> str:
+    """*path* verbatim, then each of *dirs* it does not already list."""
     present = {os.path.normcase(os.path.normpath(p)) for p in path.split(os.pathsep) if p}
     norm = os.path.normcase
-    added = [
-        d for d in _dedup_dirs(_extra_mcp_path_dirs()) if norm(os.path.normpath(d)) not in present
-    ]
+    added = [d for d in dirs if norm(os.path.normpath(d)) not in present]
     return os.pathsep.join([p for p in (path, *added) if p]) if added else path
 
 

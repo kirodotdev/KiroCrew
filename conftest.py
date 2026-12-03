@@ -351,6 +351,7 @@ from conftest_floor_home import (  # noqa: E402,F401 -- bound for pytest and for
     _agent_spec_seam_modules,
     _breadcrumb_guard,
     _hide_the_operators_kiro_cli,
+    _hide_the_operators_mcp_launcher_dirs,
     _isolate_agent_spec_home,
     _isolate_kiro_sessions_dir,
     _isolate_kirocrew_home,

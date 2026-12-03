@@ -959,6 +959,33 @@ def _hide_the_operators_kiro_cli(_floor_monkeypatch):
             _floor_monkeypatch.setattr(module, "known_kiro_cli_dirs", known_kiro_cli_dirs)
 
 
+@floor_guard
+def _hide_the_operators_mcp_launcher_dirs(_floor_monkeypatch):
+    """Keep the operator's own ``~/.aim/mcp-servers`` off every MCP search path.
+
+    ``env._builtin_mcp_launcher_dirs`` adds that dir to the MCP compositions when it
+    exists, and most tests run with the real ``HOME``. On a developer host with AIM
+    installed, every test that pins an exact child or daemon ``PATH`` would see one
+    more entry than CI does. Only the dir under the REAL account home is dropped, so
+    a test that points ``HOME`` at its own tree still finds the dir it planted.
+    """
+    env_mod = sys.modules.get("kiro_crew.env")
+    real = getattr(env_mod, "_builtin_mcp_launcher_dirs", None)
+    if real is None or getattr(real, "_floor_hides_the_operators", False):
+        return
+    # Resolved, as the kiro-cli guard compares: one home can have two spellings.
+    operators = {
+        os.path.realpath(t.format(home=str(_REAL_USER_HOME)))
+        for t in env_mod._BUILTIN_MCP_LAUNCHER_DIRS
+    }
+
+    def builtin_mcp_launcher_dirs():
+        return [d for d in real() if os.path.realpath(d) not in operators]
+
+    builtin_mcp_launcher_dirs._floor_hides_the_operators = True  # type: ignore[attr-defined]
+    _floor_monkeypatch.setattr(env_mod, "_builtin_mcp_launcher_dirs", builtin_mcp_launcher_dirs)
+
+
 # ── other real host paths a test must not reach ───────────────────────
 #
 # Same test as the data home above: each of these protects something on the
