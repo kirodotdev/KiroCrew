@@ -59,7 +59,7 @@ import { makeSidebarSearchView, SearchFailedNotice, SearchFolderHits, SearchPend
 import { openCrewWindow, useCrewWindow } from './chat/crew-window/crewWindowStore'
 import { useStableCallbackProps } from './chat/useStableCallbackProps'
 import { isPeerRow, sessionRowIdentity } from './chat-sidebar/rowIdentity'
-import { buildSidebarRows, guideStepOnRowControl, type RowScene, type RowShell, type SidebarRows } from './chat-sidebar/rows'
+import { buildSidebarRows, guideStepOnRowControl, OPEN_CHAT_CHIPS, type RowScene, type RowShell, type SidebarRows } from './chat-sidebar/rows'
 import { useSessionSources } from './chat-sidebar/sessionSources'
 import { crewSpaceChain, useCollapsedCrews, useCollapsedCrewSpaces, useCrewEnable } from './chat-sidebar/CrewGroups'
 import { crewOf, type CrewGroup } from '../hooks/useInstanceSessions'
@@ -565,14 +565,14 @@ function ChatSidebarBody({
   // model's origin check. Rebuilt every render from the previous result: each
   // memoized output keeps its identity while the inputs it reads hold still; the
   // result, its `lanes`, `staleSplit` and `views` are fresh per build.
-  // Read only while Unread is on, so a chat switch does not re-render the body otherwise.
-  const unreadOpenSlot = useRowStatusSelect(activeFilters.has('unread') ? selectActiveSlot : selectNoSlot)
+  // Read only while one of `OPEN_CHAT_CHIPS` is on, so a chat switch does not re-render the body otherwise.
+  const chipOpenSlot = useRowStatusSelect([...OPEN_CHAT_CHIPS].some(key => activeFilters.has(key)) ? selectActiveSlot : selectNoSlot)
   const previousRowsRef = useRef<SidebarRows | null>(null)
   const sidebarRows = buildSidebarRows({
     rows: allRows,
     local: {
       folderOf: slotFolders, pinned, pinnedRank, unread: unreadSet, running: runningSet, recent: recentSet,
-      searchRanks: searchRanked, manualRank, drawnIndex, openKey: unreadOpenSlot ?? null,
+      searchRanks: searchRanked, manualRank, drawnIndex, openKey: chipOpenSlot ?? null,
     },
     filters: {
       tags: { resolved: activeTagIds, raw: filterTagIds },

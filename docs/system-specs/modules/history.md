@@ -939,6 +939,12 @@ the pinned band stays on screen under them; the search and a folder hide still a
 to it, and a peer row is never exempt. A paused Pinned chip withdraws the status
 dimension's row-pin exemption, so the other status chips narrow pinned rows too and
 no longer bring up the band caption; the tag exemption and the folder-pin exemption stay.
+The Unread, In progress and Recent chips (`OPEN_CHAT_CHIPS`) also pass the open local
+chat (`LocalRowIndex.openKey`) until another chat is opened, because it can stop
+matching them while it is open: opening it marks it read, its turn ends, or its last
+turn leaves the Recent window. Pinned and Conductor mode do not; the search, a folder
+hide, the status hides and the tag, model and creator filters still drop it; and the
+chip counts still count only matches.
 The divider under the pinned band is one line; it is drawn doubled only in the root
 lanes while that caption shows, where it closes the band the caption labels.
 Three reads outside the model still take the raw key: the conductor lane's collapsed
