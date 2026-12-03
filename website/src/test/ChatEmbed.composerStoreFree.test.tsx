@@ -120,6 +120,7 @@ describe('ChatEmbed composer is store-free (static)', () => {
     'chat-core/composer/pasteEditor.ts',
     'chat-core/composer/undoHistory.ts',
     'chat-core/composer/composerPastes.ts',
+    'app-sdk/useEmbedSlotDraft.ts',
     'components/PasteHighlightLayer.tsx',
     'components/PasteHoverLayer.tsx',
     'components/BusySendButton.tsx',

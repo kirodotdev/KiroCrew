@@ -76,6 +76,7 @@ import EmbedQuestionCard, { useEmbedPendingQuestion } from './EmbedQuestionCard'
 import ChatFooter from '../pages/chat/ChatFooter'
 import { deriveFollowUpOptions } from './protocol'
 import { useComposerDraft } from './useComposerDraft'
+import { loadEmbedSlotDraft, useEmbedSlotDraft, type EmbedSlotDraft } from './useEmbedSlotDraft'
 import { useStopPress, type StopPhase } from '../chat-core/stop/useStopPress'
 import { sendEmbedStop } from './embedStopTransport'
 import { StopControls } from '../components/chat-input/StopControls'
@@ -777,9 +778,11 @@ function ChatEmbed({
 
   /** The composer's draft behaviour, owned by the chat SDK rather than by this file —
    *  see useComposerDraft's own docs. Picking a follow-up option edits the draft
-   *  (matching every other surface) instead of sending immediately. */
+   *  (matching every other surface) instead of sending immediately. Seeded from
+   *  the slot's stored draft, which the full chat shares (`useEmbedSlotDraft`). */
+  const [storedDraft] = useState(() => loadEmbedSlotDraft(slotKey))
   const { draft, setDraft, textareaRef, picked, toggleOption, composition, submitOnEnter, isComposing } =
-    useComposerDraft({ followUpOptions, multi: followUpMulti, sourceKey: followUpSourceKey, maxHeight: composerMaxHeight })
+    useComposerDraft({ followUpOptions, multi: followUpMulti, sourceKey: followUpSourceKey, maxHeight: composerMaxHeight, initialDraft: storedDraft.text })
 
   /** What recent sends left behind on the transcript's tail, if anything:
    *  an `error` row for a send that never went out (the same role ChatPage and
@@ -858,7 +861,14 @@ function ChatEmbed({
    *  ride the `Composer` root (`pastes`). Respects the user's "Show pasted
    *  text in full" chat setting (`showFullPastes`, read above), as the main
    *  composer does. */
-  const pastes = useComposerPastes()
+  const pastes = useComposerPastes(storedDraft.pastes)
+  const { install: installPastes } = pastes
+  const restoreSlotDraft = useCallback((stored: EmbedSlotDraft) => {
+    draftRef.current = stored.text
+    setDraft(stored.text)
+    installPastes(stored.pastes)
+  }, [setDraft, installPastes])
+  useEmbedSlotDraft(slotKey, draft, pastes.blocks, restoreSlotDraft)
   const noteCaret = useCallback(() => {}, [])
   const ime = useMemo(() => ({ isComposing }), [isComposing])
   const pasteEditor = usePasteTokens({
@@ -1451,7 +1461,7 @@ function ChatEmbed({
           onFileOpen={onFileOpen}
           onArtifactOpen={onArtifactOpen}
           renderers={renderers}
-          // No hand-off: the embed's composer draft is unsaved local state that
+          // No hand-off: the embed's staged files are unsaved local state that
           // the hand-off's navigation to the main chat would discard.
           handOff={false}
           transcript={{

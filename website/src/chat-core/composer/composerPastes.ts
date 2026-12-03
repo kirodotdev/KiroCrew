@@ -57,9 +57,10 @@ export interface ComposerPastes extends ComposerPasteSlice {
 }
 
 /** The composer's paste blocks. Member functions are stable; the object
- *  changes identity only when `blocks` does. */
-export function useComposerPastes(): ComposerPastes {
-  const [blocks, set] = useState<PasteBlock[]>([])
+ *  changes identity only when `blocks` does. `initial` seeds the blocks on the
+ *  first render (a host restoring a stored draft) and is ignored after. */
+export function useComposerPastes(initial: PasteBlock[] = []): ComposerPastes {
+  const [blocks, set] = useState<PasteBlock[]>(initial)
   const latest = useRef(blocks)
   latest.current = blocks
   const read = useCallback(() => latest.current, [])

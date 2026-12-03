@@ -287,7 +287,19 @@ token without its block. Every user change to the draft (typing, a chip
 delete or expand, a picker insert) goes through `setDraftFromUser`, which
 marks it as the user's own, so the history records even the first edit after
 a slot switch instead of reseeding at it as if the parent had restored that
-slot's draft. `ChatEmbed.longPaste.test.tsx` covers collapse, the
+slot's draft. The draft text and its blocks are parked per slot in the
+stores the full chat uses (`chatDrafts`, `chatPasteDrafts`), through
+`app-sdk/useEmbedSlotDraft.ts`: the embed seeds from them, reads them again on
+mount (a surface leaving the slot in the same commit saves on unmount, after
+the embed's first render), and writes each change at once, without the full
+chat's debounce, because the full chat reads them while it renders. So
+`ChatPanel`, or the embed mounted again, shows the same draft and live chips.
+Text and blocks are written together, so a text-only edit refreshes the
+blocks' retention too. A send's cleared draft removes the slot from both. A
+`slotKey` change to a slot that holds a draft shows that draft, so the embed
+never writes over it; to an empty slot it keeps the embed's draft: the
+previous slot keeps what it held and the next edit is the new slot's. `ChatEmbed.slotDraft.test.tsx` covers these.
+`ChatEmbed.longPaste.test.tsx` covers collapse, the
 wire shape, the optimistic row, the refused-send hand-back, atomic delete,
 undo after a delete (also as the first edit after a slot switch) and the
 setting; the import-graph test pins
