@@ -114,9 +114,6 @@ _LINT_GATE = "lint-gate"
 _BARRIER_PASSED = "needs.await-fast-gate.result == 'success'"
 #: The two jobs the lint gate aggregates.
 _LINT_JOBS = ("backend-lint", "frontend-lint")
-#: The opt-in AI review hold. It runs after the lint jobs and the gate reads its
-#: `hold` output, so it feeds the gate and cannot wait for it.
-_AI_HOLD = "ai-block-hold"
 #: Cheap jobs that deliberately do NOT wait for lint: lint-first saves the minutes
 #: of heavy jobs, and holding a 10-minute check behind an 8-minute lint adds
 #: latency to its own verdict for no saving.
@@ -144,6 +141,25 @@ _RATCHET_SIBLINGS: dict[str, str] = {
     "backend-ratchets": "backend-lint",
     "frontend-ratchets": "frontend-lint",
 }
+
+#: A lint job that needs no job decides its surface in its first step, so its
+#: sibling's `if:` is held to the condition that step mirrors.
+#: backend_lint_scope.py says `lint=false` on exactly these two outputs' diffs;
+#: test_backend_lint_scope.py holds it to `changes`' filters.
+_IN_STEP_SURFACE: dict[str, str] = {
+    "backend-lint": (
+        "needs.changes.outputs.only_frontend != 'true' "
+        "&& needs.changes.outputs.docs_only != 'true'"
+    ),
+}
+
+
+def _source_surface_if(ci: dict, source: str) -> str:
+    if source in _IN_STEP_SURFACE:
+        assert "needs" not in ci["jobs"][source], source
+        return _IN_STEP_SURFACE[source]
+    return ci["jobs"][source]["if"]
+
 
 _STATUS_FUNCTION = re.compile(r"\b(?:always|cancelled|failure|success)\(\)")
 
@@ -411,6 +427,8 @@ def _assert_push_to_main_reaches_exactly_the_macos_boot_leg(ci: dict) -> None:
     assert skipped_on_push == {
         "changes",
         "await-fast-gate",
+        # Needs no job, so it carries the skip itself (test_backend_lint_scope.py).
+        "backend-lint",
         "coverage-gate",
         "frontend-coverage-merge",
     }
@@ -1303,7 +1321,6 @@ class TestLintRunsBeforeTheHeavyJobs:
             "changes",
             "await-fast-gate",
             *_LINT_JOBS,
-            _AI_HOLD,
         }
         for lint in _LINT_JOBS:
             assert _LINT_GATE not in self._needs(ci, lint), "a lint job cannot wait on its gate"
@@ -1318,9 +1335,12 @@ class TestLintRunsBeforeTheHeavyJobs:
                 f"""contains(fromJSON('["success","skipped"]'), needs.{lint}.result)""" in guard
             ), (lint, guard)
         # A failed or cancelled lint job SKIPS the gate (one red: the lint job),
-        # it never turns the gate itself red.
+        # it never turns the gate itself red. The gate's one `exit 1` is the AI
+        # review hold's, in the last step, keyed on the hold it read.
         assert "failure" not in guard
-        assert "exit 1" not in json.dumps(ci["jobs"][_LINT_GATE]["steps"])
+        steps = ci["jobs"][_LINT_GATE]["steps"]
+        assert "exit 1" not in json.dumps(steps[:-1])
+        assert steps[-1]["env"] == {"HOLD": "${{ steps.read.outputs.hold }}"}
 
     def test_every_heavy_job_waits_for_the_gate(self, ci: dict) -> None:
         # Jobs that must NOT wait: the barrier and surface detection feed the gate,
@@ -1331,7 +1351,6 @@ class TestLintRunsBeforeTheHeavyJobs:
             "await-fast-gate",
             "cancel-superseded-run",
             *_LINT_JOBS,
-            _AI_HOLD,
             *_NOT_BEHIND_LINT,
         }
         # Reporters that consume the shards reach the gate through them.
@@ -1374,7 +1393,7 @@ class TestLintRunsBeforeTheHeavyJobs:
             "transitively and moving its gates bought nothing"
         )
         assert sibling not in self._needs(ci, _LINT_GATE)
-        assert ci["jobs"][sibling]["if"] == ci["jobs"][source]["if"], (
+        assert ci["jobs"][sibling]["if"] == _source_surface_if(ci, source), (
             f"{sibling} no longer carries {source}'s surface condition; its gates "
             "would run on a diff they cannot apply to, or stop running on the "
             "diff they exist for"
@@ -1440,7 +1459,6 @@ class TestLintRunsBeforeTheHeavyJobs:
                     "frontend-ratchets",
                 },
                 {
-                    "backend-lint",
                     "backend-ratchets",
                     "coverage-combine",
                     "real-adapter-contract",
@@ -1470,6 +1488,9 @@ class TestLintRunsBeforeTheHeavyJobs:
         results = _simulate_pull_request(ci, surface)
         shared = {
             _LINT_GATE,
+            # Runs on every surface: on a frontend-only diff its scope step ends it
+            # green with no lint step run (test_backend_lint_scope.py).
+            "backend-lint",
             "backend-test-windows",
             "backend-test-ipv6",
             "e2e",
