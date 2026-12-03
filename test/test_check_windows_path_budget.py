@@ -52,6 +52,51 @@ def test_budget_arithmetic() -> None:
     assert MODULE.TEMP_ALLOWANCE == 48
     assert MODULE.MOVE_DIRECTORY == 25
     assert MODULE.RELATIVE_PATH_BUDGET == 186
+    # A directory: 247 (CreateDirectoryW's 248 less the NUL, KIRO_MAX_MOVE_DIR),
+    # less the same 48 and 25.
+    assert MODULE.MAX_USABLE_DIRECTORY == 247
+    assert MODULE.DIRECTORY_BUDGET == 174
+
+
+def _directory_of_length(length: int) -> str:
+    """A directory below PREFIX whose full install-relative length is ``length``."""
+
+    head = "Lib\\site-packages\\"
+    stem_length = length - len(PREFIX) - 1 - len(head)
+    assert stem_length > 0
+    return head + "d" * stem_length
+
+
+def test_a_file_in_a_directory_over_the_directory_budget_fails_and_is_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = _directory_of_length(MODULE.DIRECTORY_BUDGET + 1)
+    deep = directory + "\\m.py"
+    assert len(f"{PREFIX}\\{deep}") <= MODULE.RELATIVE_PATH_BUDGET
+    _file_at(tmp_path, deep)
+    assert MODULE.main(["--root", str(tmp_path), "--prefix", PREFIX]) == 1
+    err = capsys.readouterr().err
+    assert "1 path(s) exceed" in err
+    assert f"{len(PREFIX) + 1 + len(deep)}: {PREFIX}\\{deep}" in err
+
+
+def test_a_file_in_a_directory_at_the_directory_budget_passes(tmp_path: Path) -> None:
+    _file_at(tmp_path, _directory_of_length(MODULE.DIRECTORY_BUDGET) + "\\m.py")
+    assert MODULE.main(["--root", str(tmp_path), "--prefix", PREFIX]) == 0
+
+
+def test_prune_caches_drops_a_cache_in_a_directory_over_the_directory_budget(
+    tmp_path: Path,
+) -> None:
+    # The cache's own path is within the file budget; its directory is not, so
+    # the uninstaller cannot create it and the installer deletes the cache.
+    cache_dir = _directory_of_length(MODULE.DIRECTORY_BUDGET + 1 - len("\\__pycache__"))
+    cache = _file_at(tmp_path, cache_dir + "\\__pycache__\\m.pyc")
+    source = _file_at(tmp_path, cache_dir + "\\m.py")
+    assert len(f"{PREFIX}\\{cache_dir}\\__pycache__\\m.pyc") <= MODULE.RELATIVE_PATH_BUDGET
+    assert MODULE.main(["--root", str(tmp_path), "--prefix", PREFIX, "--prune-caches"]) == 0
+    assert not cache.exists()
+    assert source.exists()
 
 
 def test_a_path_at_the_budget_passes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -164,6 +209,23 @@ def test_the_release_build_prunes_and_checks_after_precompiling() -> None:
         "    --root \"$out\" --prefix 'resources\\backend-dist\\kirocrew-backend' --prune-caches"
     )
     assert release.index("precompile_windows.py") < check
+
+
+def test_the_windows_kas_stage_is_trimmed_and_checked() -> None:
+    # Every Windows release before this one shipped Node's whole distribution,
+    # and npm's deepest file there refused an update under a 53-character %TEMP%.
+    release = BUILD_DESKTOP.read_text(encoding="utf-8")
+    start = release.index("stage_kas_bundle() {")
+    stage = release[start : release.index("\n}\n", start)]
+    assert (
+        'if universal or system == "Windows":\n'
+        "    freed = kas_bundle.trim_for_shipping(installed)"
+    ) in stage
+    windows = stage.index('if [ "$system" = "Windows" ]; then')
+    check = stage.index(
+        'check_windows_path_budget.py" --root "$dest" --prefix \'resources\\backend-dist\\kas\''
+    )
+    assert stage.index("kas_notices.py") < windows < check
 
 
 def test_the_windows_jobs_run_the_gate() -> None:

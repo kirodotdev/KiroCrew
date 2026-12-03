@@ -1183,15 +1183,45 @@ describe("first-download installer design contract", () => {
     assert.match(atomic, /^CreateDirectory "\$PLUGINSDIR\\old-install\$R0\\\$R2"$/m);
     assert.match(atomic, /^Rename "\$INSTDIR\$R0\\\$R2" "\$PLUGINSDIR\\old-install\$R0\\\$R2"$/m);
 
-    // The walk deletes only a .pyc inside __pycache__, and only one over a limit.
+    // The walk deletes only a .pyc inside __pycache__ or a file of the bundled
+    // engine's Node distribution other than node.exe and the LICENSE beside it,
+    // and only one over a limit.
     const clear = code.match(/Function KiroClearUnmovableFiles\n[\s\S]*?FunctionEnd/)[0];
     assert.match(clear, /\$\{If\} \$R3 > \$\{KIRO_MAX_MOVE_DIR\}\nStrCpy \$R5 1/);
     assert.match(clear, /StrCpy \$R4 \$R0 "" -12\n\$\{If\} \$R4 == "\\__pycache__"/);
-    const deletes = [...clear.matchAll(/^Delete .*$/gm)];
-    assert.equal(deletes.length, 1);
+    // $R6: the segment right after \resources\backend-dist\kas\<version> is node.
+    assert.match(clear, /^Push \$R6$[\s\S]*^Pop \$R6\nPop \$R5$/m);
     assert.match(
       clear,
-      /\$\{If\} \$R3 > \$\{KIRO_MAX_MOVE_PATH\}\n\$\{OrIf\} \$R5 == 1\nStrCpy \$R3 \$R2 "" -4\n\$\{If\} \$R4 == 1\n\$\{AndIf\} \$R3 == "\.pyc"\nDelete "\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}/
+      /StrCpy \$R6 0\nStrCpy \$R3 \$R0 28\n\$\{If\} \$R3 == "\\resources\\backend-dist\\kas\\"\nStrCpy \$R3 27\n\$\{Do\}\nIntOp \$R3 \$R3 \+ 1\nStrCpy \$R2 "\$R0\\" 1 \$R3\n\$\{LoopUntil\} \$R2 == "\\"\nStrCpy \$R2 "\$R0\\" 6 \$R3\n\$\{If\} \$R2 == "\\node\\"\nStrCpy \$R6 1\n\$\{EndIf\}\n\$\{EndIf\}/
+    );
+    // The same scan in JS (StrCpy past the end yields ""; LogicLib == ignores
+    // case): only the node directory and what is below it are flagged.
+    const kasPrefix = "\\resources\\backend-dist\\kas\\";
+    assert.equal(kasPrefix.length, 28);
+    const nodeFlag = dir => {
+      if (dir.slice(0, 28).toLowerCase() !== kasPrefix) return 0;
+      const padded = `${dir}\\`;
+      let at = 27;
+      do at += 1; while (padded.substr(at, 1) !== "\\");
+      return padded.substr(at, 6).toLowerCase() === "\\node\\" ? 1 : 0;
+    };
+    const kasDir = `${kasPrefix}0.66.117-node22.23.4`;
+    assert.equal(nodeFlag(`${kasDir}\\node`), 1);
+    assert.equal(nodeFlag(`${kasDir}\\NODE\\node-v22.23.4-win-x64\\node_modules\\npm\\lib`), 1);
+    assert.equal(nodeFlag(kasDir), 0);
+    assert.equal(nodeFlag(`${kasDir}\\nodes`), 0);
+    assert.equal(nodeFlag(`${kasDir}\\bundle`), 0);
+    assert.equal(nodeFlag(`${kasDir}\\bundle\\node`), 0);
+    assert.equal(nodeFlag(`${kasPrefix}node`), 0);
+    assert.equal(nodeFlag(`${kasPrefix}node\\node`), 1);
+    assert.equal(nodeFlag("\\resources\\backend-dist\\kirocrew-backend\\Lib\\node"), 0);
+    assert.equal(nodeFlag(""), 0);
+    const deletes = [...clear.matchAll(/^Delete .*$/gm)];
+    assert.equal(deletes.length, 2);
+    assert.match(
+      clear,
+      /\$\{If\} \$R3 > \$\{KIRO_MAX_MOVE_PATH\}\n\$\{OrIf\} \$R5 == 1\nStrCpy \$R3 \$R2 "" -4\n\$\{If\} \$R4 == 1\n\$\{AndIf\} \$R3 == "\.pyc"\nDelete "\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}\n\$\{If\} \$R6 == 1\n\$\{AndIf\} \$R2 != "node\.exe"\n\$\{IfNot\} \$\{FileExists\} "\$KiroWalkRoot\$R0\\node\.exe"\n\$\{OrIf\} \$R2 != "LICENSE"\nDelete "\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}\n\$\{EndIf\}\n\$\{If\} \$\{FileExists\} "\$KiroWalkRoot\$R0\\\$R2"/
     );
     // A root is walked only when it holds this app's executable.
     const root = code.match(/Function KiroClearUnmovableRoot\n[\s\S]*?FunctionEnd/)[0];

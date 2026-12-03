@@ -118,12 +118,17 @@ Current status:
   installed one. Before it runs, `KiroClearUnmovableFiles` in
   `website/electron/build/installer.nsh` measures every installed file against
   that limit. A too-deep bytecode cache (a `.pyc` in `__pycache__`) is deleted,
-  since Python compiles the module from its source. Any other too-deep file stops
+  since Python compiles the module from its source, and so is a too-deep file of
+  the bundled engine's Node distribution (`resources\backend-dist\kas\<version>\node`),
+  since the engine runs only its `node.exe` (never deleted, nor the `LICENSE`
+  beside it). Any other too-deep file stops
   the installer with exit code 2 before anything moves, naming the file: the
   installed version keeps working, and uninstalling then installing again (which
   keeps your sessions and settings) gets the update. The release build also drops
   over-budget caches and fails on any other over-budget file
-  (`packaging/check_windows_path_budget.py --prune-caches`).
+  (`packaging/check_windows_path_budget.py --prune-caches`), and measures the
+  staged engine the same way; a file also counts as over budget when its
+  directory is.
 - **Uninstall removes the app and its caches, and keeps your data.** Removed:
   the install directory, the Start Menu shortcut, the uninstall registry key,
   and any “start with Windows” Run entry left by an earlier custom installer,
