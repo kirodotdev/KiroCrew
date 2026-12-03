@@ -22,7 +22,7 @@ export function AskedBySubagent({ name }: { name: string }) {
 export function ApprovalSubagentTask({ task }: { task: string }) {
   if (!task) return null
   return (
-    <p className="m-0 px-3.5 pt-2 text-[12px] leading-5 text-muted min-w-0 break-words whitespace-pre-wrap line-clamp-3" data-testid="approval-subagent-task">
+    <p className="m-0 shrink-0 px-3.5 pt-2 text-[12px] leading-5 text-muted min-w-0 break-words whitespace-pre-wrap line-clamp-3" data-testid="approval-subagent-task">
       {i18nT('components.approvalSubagent.task_line', { task })}
     </p>
   )

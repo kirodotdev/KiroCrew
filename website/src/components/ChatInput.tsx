@@ -1123,10 +1123,13 @@ function ChatInput({
             exit={{ opacity: 0, y: 8 }}
             transition={{ type: 'spring', damping: 25, stiffness: 300, mass: 0.8 }}
           >
-          {/* The mirror and warning scroll so the buttons fit in a short pane.
-              shortcut: a sub-agent's task line gives way with them and is cut, not
-              scrolled; make it scroll if a cut line is ever reported. */}
-          <div data-testid="approval-card" {...{ [DOCK_CARD_ATTR]: '' }} className={`bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] ${showGhost ? 'rounded-2xl' : 'rounded-t-2xl border-b border-[color:var(--glass-edge)]'} ${approvalDenyRule ? `flex flex-col ${DOCK_CARD_MAX_H}` : ''} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`}>
+          {/* An override card carries the command twice (the mirror and the
+              refused command), so it is capped as a whole: the buttons row keeps
+              its height and the two command views shrink and scroll instead. The
+              cap is the smaller of half the window and the pane cap of
+              `DOCK_CARD_MAX_H`, whose arbitrary value the inline style reuses. */}
+          <div data-testid="approval-card" {...{ [DOCK_CARD_ATTR]: '' }} className={`bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] ${showGhost ? 'rounded-2xl' : 'rounded-t-2xl border-b border-[color:var(--glass-edge)]'} ${approvalDenyRule ? `flex flex-col ${DOCK_CARD_MAX_H}` : ''} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`} style={approvalDenyRule ? { maxHeight: `min(50svh, ${DOCK_CARD_MAX_H.slice('max-h-['.length, -1).replace(/_/g, ' ')})` } : undefined}>
+
               <AnimatePresence initial={false}>
                   {showGhost && (
                       <motion.div
