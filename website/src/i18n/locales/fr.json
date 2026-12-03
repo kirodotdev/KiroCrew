@@ -12244,7 +12244,8 @@
         "ack_failed": "Impossible d'enregistrer l'accusé de réception. Réessaie.",
         "ack_job_gone": "Cette tâche n'existe plus, il n'y a donc rien à confirmer. Tu peux supprimer cette notification.",
         "delete": "Supprimer",
-        "delete_failed": "Impossible de supprimer cette notification. Réessaie."
+        "delete_failed": "Impossible de supprimer cette notification. Réessaie.",
+        "done": "Terminé"
       },
       "errorCard": {
         "kiro_cli_signed_out": "Aucune connexion à Kiro. Exécute l’une de ces commandes dans ton terminal.",

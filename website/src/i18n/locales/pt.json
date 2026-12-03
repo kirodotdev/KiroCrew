@@ -12244,7 +12244,8 @@
         "ack_failed": "Não foi possível salvar a confirmação. Tente novamente.",
         "ack_job_gone": "Esta tarefa não existe mais, então não há nada para confirmar. Você pode excluir esta notificação.",
         "delete": "Excluir",
-        "delete_failed": "Não foi possível excluir esta notificação. Tente novamente."
+        "delete_failed": "Não foi possível excluir esta notificação. Tente novamente.",
+        "done": "Concluído"
       },
       "errorCard": {
         "kiro_cli_signed_out": "Você não entrou no Kiro. Execute um destes comandos no seu terminal.",

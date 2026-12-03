@@ -11965,7 +11965,8 @@
         "ack_failed": "Die Bestätigung konnte nicht gespeichert werden. Versuche es erneut.",
         "ack_job_gone": "Dieser Job existiert nicht mehr, daher gibt es nichts zu bestätigen. Du kannst diese Benachrichtigung löschen.",
         "delete": "Löschen",
-        "delete_failed": "Diese Benachrichtigung konnte nicht gelöscht werden. Versuche es erneut."
+        "delete_failed": "Diese Benachrichtigung konnte nicht gelöscht werden. Versuche es erneut.",
+        "done": "Erledigt"
       },
       "errorCard": {
         "kiro_cli_signed_out": "Du bist nicht bei Kiro angemeldet. Führe einen dieser Befehle in deinem Terminal aus.",

@@ -11686,7 +11686,8 @@
         "ack_failed": "无法保存此确认。请重试。",
         "ack_job_gone": "此任务已不存在，因此无需确认。你可以删除此通知。",
         "delete": "删除",
-        "delete_failed": "无法删除此通知。请重试。"
+        "delete_failed": "无法删除此通知。请重试。",
+        "done": "完成"
       },
       "errorCard": {
         "kiro_cli_signed_out": "你尚未登录 Kiro。请在终端中运行以下任一命令。",
