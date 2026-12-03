@@ -797,7 +797,7 @@ class TestEffortControl:
         )
         # Must not raise, and must not walk down the ladder: an unknown option
         # is not a value rejection.
-        assert await provider._set_effort_config_option("max") is None
+        assert await provider._set_effort_config_option("max") is False
         assert provider._client.set_config_option.await_args_list == [call("effort", "max")]
 
     @pytest.mark.asyncio

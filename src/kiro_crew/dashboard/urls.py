@@ -28,6 +28,11 @@ from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
 logger = logging.getLogger(__name__)
 
+# Marker phrase in the dashboard's "static files not found" fallback page. It lives in
+# this stdlib-only leaf so the CLI's stale-dashboard probe can read it without importing
+# the handler tree; ``handlers.core`` builds the page from it and re-exports the name.
+DASHBOARD_HTML_NOT_FOUND_MARKER = "Dashboard HTML not found"
+
 _DEFAULT_PORT = 5476
 
 _BIND_LOCAL = "127.0.0.1"
@@ -114,8 +119,8 @@ def is_ssm_session() -> bool:
     higher in the chain.
 
     Linux-only (``parent_pid`` and ``linux_process_name`` answer ``None`` off
-    Linux). The hint it feeds is cosmetic, so an unreadable ``/proc`` means "not
-    detected", never an exception on the boot path.
+    Linux). An unreadable ``/proc`` means "not detected", never an exception on
+    the boot path.
     """
     from kiro_crew.platform_compat import linux_process_name, parent_pid
 
@@ -131,6 +136,19 @@ def is_ssm_session() -> bool:
     except Exception:
         return False
     return False
+
+
+def is_ssh_session() -> bool:
+    """Return ``True`` when this shell was reached over SSH."""
+    return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+
+
+def is_remote_session() -> bool:
+    """Return ``True`` for an SSH or a Session Manager shell, whose user's browser is elsewhere.
+
+    The SSH variables alone are not enough: a Session Manager shell sets neither.
+    """
+    return is_ssh_session() or is_ssm_session()
 
 
 #: Ceiling on the startup hostname lookup. The hint it feeds is cosmetic; the
@@ -644,7 +662,7 @@ def format_dashboard_urls(
     if not with_token:
         authed_url = parsed._replace(query="").geturl()
     _qs = f"?{parsed.query}" if parsed.query and with_token else ""
-    _is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+    _is_ssh = is_ssh_session()
     _is_ssm = is_ssm_session()
     _is_remote = _is_ssh or _is_ssm
 

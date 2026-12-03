@@ -28,6 +28,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from kiro_crew.instances.constants import MINT_TIMEOUT_CEILING_SECS
+from kiro_crew.update_next_start import APPLY_BOUND_SECS
 from kiro_crew.work_holders import read_payload
 
 logger = logging.getLogger(__name__)
@@ -55,13 +56,18 @@ _RESTART_READY_TIMEOUT_MAX_SECS = 180.0
 #: margin, and their timeout reads as a failed restart of a crew that did come
 #: back. A busy answer returns at once whatever the budget. The margin absorbs
 #: the command's short loopback asks (the idle check, the in-place ask, the
-#: token print) and the service path, whose stop budget is shorter. The one
-#: boot the budget does not reach is a gateway applying an update the crew's
-#: own operator armed on it (``update_next_start.APPLY_BOUND_SECS``, 900 s):
-#: that restart reports failed as before, and the crew still comes back.
+#: token print) and the service path, whose stop budget is shorter. A crew
+#: that reports an update armed on it gets
+#: :data:`REMOTE_RESTART_APPLY_TIMEOUT_SECS` instead.
 REMOTE_RESTART_TIMEOUT_SECS = (
     MINT_TIMEOUT_CEILING_SECS + _RESTART_STOP_TIMEOUT_SECS + _RESTART_READY_TIMEOUT_MAX_SECS
 )
+
+#: Budget for a restart of a crew that reports an update armed on it: its new
+#: gateway applies that update before it serves, so a foreground or in-place
+#: restart there waits the apply bound and then its ready window again
+#: (``cli_server_restart._poll_until_serving``).
+REMOTE_RESTART_APPLY_TIMEOUT_SECS = REMOTE_RESTART_TIMEOUT_SECS + APPLY_BOUND_SECS
 
 #: How long the job waits for the restarted crew to answer with its version,
 #: and how often it asks. The tunnel self-heals after the restart, which takes

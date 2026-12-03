@@ -5,6 +5,9 @@ import { renderWithProviders } from './helpers'
 import { FilterPanel, RANGE_SETTLE_MS } from '../pages/overview/memoryPage/MemoryListParts'
 import { DEFAULT_VIEW, setConfidenceBound, type ListView } from '../pages/overview/memoryPage/memoryListView'
 
+/** The sheet mounts its sliders in the frame after it opens. */
+const sliders = () => { act(() => { vi.advanceTimersToNextFrame() }); return screen.getAllByRole('slider') }
+
 /** The confidence sliders reload the list once per resting value, not once per step. */
 describe('FilterPanel confidence range', () => {
   beforeEach(() => { vi.useFakeTimers() })
@@ -13,7 +16,7 @@ describe('FilterPanel confidence range', () => {
   it('reports a run of steps as one range change once the slider rests', () => {
     const onRange = vi.fn()
     renderWithProviders(<FilterPanel view={DEFAULT_VIEW} onToggle={() => {}} onRange={onRange} />)
-    const lowest = screen.getAllByRole('slider')[0]
+    const lowest = sliders()[0]
     for (let i = 0; i < 5; i++) fireEvent.keyDown(lowest, { key: 'ArrowRight' })
     // Each step shows at once, for sight and for a screen reader.
     expect(lowest).toHaveAttribute('aria-valuenow', '0.25')
@@ -27,7 +30,7 @@ describe('FilterPanel confidence range', () => {
   it('reports a value still pending when the panel closes', () => {
     const onRange = vi.fn()
     const { unmount } = renderWithProviders(<FilterPanel view={DEFAULT_VIEW} onToggle={() => {}} onRange={onRange} />)
-    fireEvent.keyDown(screen.getAllByRole('slider')[1], { key: 'ArrowLeft' })
+    fireEvent.keyDown(sliders()[1], { key: 'ArrowLeft' })
     unmount()
     expect(onRange).toHaveBeenCalledTimes(1)
     expect(onRange).toHaveBeenCalledWith('conf_max', 0.95)
@@ -47,7 +50,7 @@ describe('FilterPanel confidence range', () => {
   it('drops a value still settling when Clear all is pressed', () => {
     let last = DEFAULT_VIEW
     renderWithProviders(<Page seen={view => { last = view }} />)
-    const lowest = screen.getAllByRole('slider')[0]
+    const lowest = sliders()[0]
     fireEvent.keyDown(lowest, { key: 'ArrowRight' })
     fireEvent.keyDown(lowest, { key: 'ArrowRight' })
     fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
@@ -59,7 +62,7 @@ describe('FilterPanel confidence range', () => {
   it('never leaves the lowest bound above the highest when both settle in one window', () => {
     let last = DEFAULT_VIEW
     renderWithProviders(<Page seen={view => { last = view }} />)
-    const [lowest, highest] = screen.getAllByRole('slider')
+    const [lowest, highest] = sliders()
     fireEvent.keyDown(lowest, { key: 'End' })
     fireEvent.keyDown(highest, { key: 'Home' })
     act(() => { vi.advanceTimersByTime(RANGE_SETTLE_MS * 2) })

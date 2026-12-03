@@ -1666,6 +1666,17 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.paste-code-as-a-code-block",
+    "label": "Paste Code as a Code Block",
+    "labelKey": "pages.settings.chatPanel.paste_code_as_code_block",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "composer"
+    }
+  },
+  {
     "id": "chat.pin-forks-of-pinned-sessions",
     "label": "Pin forks of pinned sessions",
     "labelKey": "pages.settings.chatPanel.pin_forks_of_pinned_sessions",
@@ -3519,7 +3530,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Approvals and questions",
-    "description": "When the agent needs a tool approval or an answer"
+    "description": "When the agent needs a tool approval or an answer, or a turn stops on an error"
   },
   {
     "id": "notifications.sound-category-turn",
@@ -3531,7 +3542,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Conversation handoffs",
-    "description": "When a conversation finishes and hands control back to you. Agent questions use the “Approvals and questions” sound instead."
+    "description": "When a conversation finishes and hands control back to you. A turn that stops on a question or an error uses the “Approvals and questions” sound instead."
   },
   {
     "id": "notifications.sound-category-cron",

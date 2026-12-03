@@ -31,15 +31,12 @@ const VIEWPORT = { width: 1280, height: 800 }
 const SEEDED_CAPTURES = {
   'auto-improvement': fileURLToPath(new URL('../../temp-screenshots/auto-improvement/01-dashboard.png', import.meta.url)),
   'command-bar': fileURLToPath(new URL('../../temp-screenshots/command-bar/2-command-bar-root.png', import.meta.url)),
-  'crew-companion': fileURLToPath(new URL('../../temp-screenshots/crew-companion/dashboard-app-page.png', import.meta.url)),
 }
 
 const APPS = [
   ['auto-improvement', 'auto_improvement', 'auto-improvement', '/auto-improvement'],
-  ['auto-research', 'auto_research', 'auto-research', '/auto-research'],
   ['code-review-sage', 'code_review_sage', 'code-review-sage', '/code-review-sage'],
   ['command-bar', 'command_bar', 'command-bar', '/chat'],
-  ['crew-companion', 'crew_companion', 'crew-companion', '/crew-companion'],
   ['dev-fleet', 'dev_fleet', 'dev-fleet', '/dev-fleet'],
   ['file-explorer', 'file_explorer', 'file-explorer', '/file-explorer'],
   ['issue-radar', 'issue_radar', 'issue-radar', '/issue-radar'],
@@ -81,7 +78,6 @@ const installed = APPS.map(([name]) => {
 const FIXTURES = {
   '/api/apps/auto-improvement/config': { configured: false, target_url: '', branch: '' },
   '/api/apps/auto-improvement/status': { status: 'idle', findings: [], history: [] },
-  '/api/apps/auto-research/questions': { questions: [], sessions: [] },
   '/api/apps/code-review-sage/runs': { runs: [], pool: null, reviewer: null },
   '/api/apps/code-review-sage/repos': { repos: [] },
   '/api/apps/code-review-sage/settings': { settings: {}, models: [], efforts: [], namespaces: [] },

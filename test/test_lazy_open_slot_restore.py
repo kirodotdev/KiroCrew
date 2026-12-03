@@ -32,6 +32,7 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import state as dashboard_state
 from kiro_crew.dashboard.chat_utils import _history_key_for
 from kiro_crew.dashboard.state import load_window_off_loop
+from kiro_crew.history import transcript_sort_key
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 _KEYS = ["chat-1-alpha", "chat-2-beta", "chat-3-gamma"]
@@ -1035,6 +1036,58 @@ async def test_a_file_sent_to_a_pending_row_loads_it_off_the_loop(seeded, outbox
     roles = [m["role"] for m in state._slots[key].messages]
     assert roles[-1] == "file" and roles[0] == "user"
     assert not _loads_on_loop(caplog)
+
+
+def test_a_pending_rows_tail_keeps_a_legacy_trust_rows_mode():
+    # A kept row an earlier release wrote carries `approval_mode` and no `kind`;
+    # the tail keeps the mode so the sidebar row classifies it as the window does.
+    from kiro_crew.dashboard.system_notices import is_restart_notice
+
+    (row,) = cp._display_tail(
+        [
+            {
+                "role": "system",
+                "content": "Trust mode is still on",
+                "meta": {"approval_mode": "trust"},
+            }
+        ]
+    )
+    assert row["meta"] == {"approval_mode": "trust"}
+    assert is_restart_notice(row["role"], row["meta"])
+
+
+def test_a_pending_row_with_a_legacy_trust_row_keeps_its_times(seeded):
+    # The transcript's newest rows are a boot's: one legacy kept row (no `kind`)
+    # and one tagged. The sidebar row, built from the tail alone, keeps the times
+    # of the reply before them, exactly as the loaded window would.
+    seed_state = _make_state(seeded / "sessions")
+    log = seed_state.conversation_log
+    for key in _KEYS:
+        history_key = _history_key_for(key)
+        log.append(
+            history_key, "system", "Trust mode is still on", extra_meta={"approval_mode": "trust"}
+        )
+        log.append(
+            history_key,
+            "system",
+            "Trust mode is still on",
+            extra_meta={"kind": "trust_kept_notice", "approval_mode": "trust"},
+        )
+    state, _ = _restore(seeded)
+    key = _pending_key(state)
+    slot = state._slots[key]
+    rows = log.read_messages_chained(_history_key_for(key))
+    reply_ts = [r["ts"] for r in rows if r.get("role") == "assistant"][-1]
+    last_row_ts = rows[-1]["ts"]
+    assert transcript_sort_key(last_row_ts) > transcript_sort_key(reply_ts)
+    d = slot.to_dict()
+    assert slot.window_pending
+    assert (d["last_turn_ts"], d["last_activity_ts"], d["unread_ts"]) == (
+        reply_ts,
+        reply_ts,
+        reply_ts,
+    )
+    assert d["last_ts"] == last_row_ts
 
 
 def test_a_pending_rows_tail_keeps_only_bounded_summary_fields():

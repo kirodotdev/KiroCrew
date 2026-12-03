@@ -21,11 +21,14 @@ from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
 from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 from kiro_crew.apps.app_storage import AppStorage
 from kiro_crew.apps.appearance_packs_sdk import AppearancePacks
+from kiro_crew.apps.artifact_library_sdk import ArtifactLibrarySDK
 from kiro_crew.apps.audit_sdk import AuditSDK
 from kiro_crew.apps.aws_cli_operations import declared_aws_operations
 from kiro_crew.apps.aws_cli_sdk import AwsCliSDK
+from kiro_crew.apps.aws_profiles_sdk import AwsProfilesSDK
 from kiro_crew.apps.browser_sdk import BrowserSDK, browser_sdk_for
 from kiro_crew.apps.browser_sdk import preview_on as browser_preview_on
+from kiro_crew.apps.chat_launch_sdk import ChatLaunchSDK
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
 from kiro_crew.apps.crewmate_sdk import CrewmateSDK
 from kiro_crew.apps.cron_sdk import CronSDK
@@ -33,6 +36,14 @@ from kiro_crew.apps.embed_sdk import EmbedSDK
 from kiro_crew.apps.entry_point_admission_sdk import EntryPointAdmission
 from kiro_crew.apps.event_bus import EventBus
 from kiro_crew.apps.gateway_origin import loopback_gateway_origin
+from kiro_crew.apps.host_data_grants import (
+    ARTIFACTS_READ,
+    AWS_PROFILES_EDIT,
+    AWS_PROFILES_READ,
+    EXPORT_ENTRIES,
+    declared_host_data,
+)
+from kiro_crew.apps.host_exports_sdk import HostExportsSDK
 from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
@@ -192,6 +203,20 @@ class AppContext:
     # and the gateway's Application was wired in; every call re-reads that declaration,
     # the owner's approval and the owner's enable.
     members: AppMembersSDK | None = None
+    # The deploy profile registry, read and edited under its own lock (``aws_profiles_sdk``),
+    # and the person's artifact library, read-only (``artifact_library_sdk``). Each is
+    # None unless the manifest declares its ``permissions.hostData`` entry; every call
+    # re-reads that declaration, the approved set and the owner's enable.
+    aws_profiles: AwsProfilesSDK | None = None
+    artifact_library: ArtifactLibrarySDK | None = None
+    # The person's chat this app's page is about to open, made ready on the backend: the
+    # declared folder, and the check of a transcript the gateway recorded as this app's
+    # own pooled turn (seam level 40, ``chat_launch_sdk``). None unless the manifest
+    # declares a well-formed ``permissions.chatLaunch``.
+    chat_launch: ChatLaunchSDK | None = None
+    # Redacted copies of the person's data the gateway makes into ``data_dir/exports``
+    # (``host_exports_sdk``). None unless the manifest declares an ``export.*`` entry.
+    host_exports: HostExportsSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -643,6 +668,24 @@ def build_app_context(
         from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
         workflows = AppWorkflowsSDK(app_name, turn_host)
+    # The hook contexts hand ``permissions.hostData`` as declared
+    # (``approved_manifest_permissions`` keeps it), so an entry the owner approves after
+    # an update reaches this context; each call reads the approval again.
+    host_data = set(declared_host_data(perms.get("hostData")))
+    profile_entries = {AWS_PROFILES_READ, AWS_PROFILES_EDIT}
+    aws_profiles = AwsProfilesSDK(app_name) if host_data & profile_entries else None
+    artifact_library = ArtifactLibrarySDK(app_name) if ARTIFACTS_READ in host_data else None
+    # Deferred like the manifest's own reader: the parser stays off an MCP server's
+    # pre-list import budget. The gateway's Application is the one ``ctx.turns`` reads.
+    from kiro_crew.apps.chat_launch import parse_chat_launch
+
+    chat_launch = (
+        ChatLaunchSDK(app_name, http_app=turn_host or http_app)
+        if parse_chat_launch(perms.get("chatLaunch")) is not None
+        else None
+    )
+    exporting = host_data & set(EXPORT_ENTRIES)
+    host_exports = HostExportsSDK(app_name, Path(data_dir)) if exporting else None
 
     members = None
     if perms.get("members") is True and turn_host is not None:
@@ -677,4 +720,8 @@ def build_app_context(
         aws_cli=aws_cli,
         workflows=workflows,
         members=members,
+        aws_profiles=aws_profiles,
+        artifact_library=artifact_library,
+        chat_launch=chat_launch,
+        host_exports=host_exports,
     )

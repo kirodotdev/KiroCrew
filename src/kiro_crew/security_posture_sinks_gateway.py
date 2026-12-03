@@ -355,6 +355,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "chain (inside URLs too) before reaching the browser.",
     ),
     (
+        "Memory graph activity frames",
+        "memory_graph_activity.py",
+        "The memory_activity frame sent to owner dashboard sockets when memories "
+        "are read: store, kind, time and up to 64 memory ids, never memory text. "
+        "Each id passes through the graph routes' own id redaction before the frame "
+        "is broadcast.",
+    ),
+    (
         "Member memory recall and copy responses",
         "dashboard/handlers/memory_member.py",
         "Selected facts, experiences, corrections, and owner-selected copy results "
@@ -1205,6 +1213,26 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "app pass the replies take (`redact_via_context`, both scanners, under `always_scan`), and "
         "only then is it cut to 200 characters, so a credential the cut would split is "
         "still masked. The tool's input and output never reach the callback.",
+    ),
+    (
+        "An app's host export archives",
+        "apps/host_exports_sdk.py",
+        "The archives the gateway builds for an app through `ctx.host_exports` (App Kit seam "
+        "level 41) and writes into the app's own `exports` folder. The data-home snapshot "
+        "goes through the snapshot format's own egress pass (`snapshot.redacted_bundle_copy`) "
+        "under the app's credential policy; each chat or kiro-cli session file is read as "
+        "UTF-8 and passed through `redacted_for_app` before it is archived, and a member name "
+        "that pass would change is left out. A pass that cannot complete refuses the export, "
+        "and a refusal's message is masked the same way before the app reads it.",
+    ),
+    (
+        "An app's copy of kiro-cli's conversation tables",
+        "apps/host_export_conversations.py",
+        "kiro-cli's conversation tables the gateway adds to an app's sessions export through "
+        "`ctx.host_exports` (App Kit seam level 41): two allowlisted tables read read-only "
+        "into a fresh database, every text cell passed through `redacted_for_app` and bounded "
+        "before it is written, under core's own credential-read audit row. A cell the pass "
+        "cannot redact, or an audit row that cannot be recorded, drops the tables.",
     ),
     (
         "A Bot's held limits on its Profile tab",

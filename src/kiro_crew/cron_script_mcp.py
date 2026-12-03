@@ -123,6 +123,10 @@ class _AnswerLines(io.BytesIO):
 #: ``_READ_TIMEOUT_SECS``, so this bound only names a call that nothing answers.
 _REMOTE_ANSWER_SECS = 630.0
 
+#: How long a stopped server, and on POSIX its descendants, get to exit on SIGTERM
+#: before SIGKILL.
+_STOP_GRACE_SECS = 5.0
+
 
 class McpToolClient:
     """Minimal MCP JSON-RPC client: one server per client, a tool call at a time.
@@ -472,9 +476,12 @@ class McpToolClient:
             if platform_compat.IS_WINDOWS:
                 # A server behind a ``.cmd`` wrapper is a grandchild terminate() misses.
                 platform_compat.kill_popen_tree(self._proc)
+                self._proc.wait(timeout=_STOP_GRACE_SECS)
             else:
-                self._proc.terminate()
-            self._proc.wait(timeout=5)
+                # A launcher script without ``exec`` runs the server as a grandchild;
+                # the server stays in the run's process group, which the run's cancel
+                # and timeout stops signal, so only its own tree is read and signalled.
+                platform_compat.terminate_popen_tree_pinned(self._proc, grace_secs=_STOP_GRACE_SECS)
         except subprocess.TimeoutExpired:
             self._proc.kill()
             self._proc.wait()

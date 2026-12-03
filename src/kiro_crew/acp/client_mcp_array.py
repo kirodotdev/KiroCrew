@@ -1078,7 +1078,20 @@ def _member_mount_withheld(
 
     *capability* is the phrase the log uses for what the session loses, because
     that is the only part that differs between the two mounts.
+
+    A spec that declares ``"tools": []`` (``_spec_zero_tools``, which this
+    composition recorded before any append runs) withholds every member mount
+    first: such a session gets no tools, so a claude envelope carrying one is
+    refused (``refuse_claude_zero_tool_mounts``), and on a backend that refuses each
+    call instead the mount would only teach tools that never run.
     """
+    if getattr(self, "_spec_zero_tools", False):
+        logger.info(
+            'member session %s: the agent spec declares "tools": [], so %s is not mounted',
+            self._session_key,
+            capability,
+        )
+        return True
     if server_name in disabled:
         logger.warning(
             "member session %s: %s is switched off for this session (disabled), so "

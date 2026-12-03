@@ -1284,14 +1284,17 @@ def build_message(
 
     # Widget instructions live in the bundled `widgets` skill.
 
-    final = "".join(parts).translate(ctx._MULTIBYTE_TABLE)
+    # str.translate is per-character, so it distributes over concatenation: the
+    # prefix (everything before the turn) is folded once, `final` is that fold
+    # plus the fold of the rest, and the folded prefix's length IS the turn's
+    # offset in `final`. That makes the reported span exact even though the
+    # fold changes lengths (em dash -> "--", "..." etc.).
+    _folded_prefix = "".join(parts[:_turn_part_index]).translate(ctx._MULTIBYTE_TABLE)
+    final = _folded_prefix + "".join(parts[_turn_part_index:]).translate(ctx._MULTIBYTE_TABLE)
     measured_span = (0, 0)
     if _user_bounds is not None and _user_part_index is not None:
-        # str.translate is per-character, so it distributes over
-        # concatenation: the translated length of everything before the turn
-        # IS the turn's offset in `final`. That makes the reported span exact
-        # even though the fold changes lengths (em dash -> "--", "..." etc.).
-        head = len("".join(parts[:_user_part_index]).translate(ctx._MULTIBYTE_TABLE))
+        # The user's part is the turn part (both are `len(parts)` at the same step).
+        head = len(_folded_prefix)
         seg = parts[_user_part_index]
         start = head + len(seg[: _user_bounds[0]].translate(ctx._MULTIBYTE_TABLE))
         end = head + len(seg[: _user_bounds[1]].translate(ctx._MULTIBYTE_TABLE))
@@ -1301,7 +1304,7 @@ def build_message(
     # Provenance for the prompt builder: only the user's own text may be upgraded
     # into extra content blocks (kiro_crew.prompt_segments). Without measured
     # bounds the whole turn part is the user's, as a channel's turn is.
-    _turn_start = len("".join(parts[:_turn_part_index]).translate(ctx._MULTIBYTE_TABLE))
+    _turn_start = len(_folded_prefix)
     _turn_end = _turn_start + len(parts[_turn_part_index].translate(ctx._MULTIBYTE_TABLE))
     if _user_bounds is not None and _user_part_index is not None:
         _seg_start, _seg_end = measured_span

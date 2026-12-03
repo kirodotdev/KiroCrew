@@ -49,6 +49,13 @@ export const toLayout = (view: View, size: Size, s: Point): Point => ({
   y: view.cy - (s.y - size.height / 2) / view.k,
 })
 
+/** How far a name placed at screen point `at` under camera `from` moves to stay on
+ *  its layout point under camera `to`. The name keeps its own size. */
+export function followOffset(from: View, to: View, size: Size, at: Point): Point {
+  const s = toScreen(to, size, toLayout(from, size, at))
+  return { x: s.x - at.x, y: s.y - at.y }
+}
+
 /** The layout box the screen shows, grown by `margin` of its size on each side. */
 export function visibleBox(view: View, size: Size, margin = 0): GraphBbox {
   const w = size.width / view.k, h = size.height / view.k
@@ -104,6 +111,22 @@ export function showsNodes(view: View, size: Size, clusters: GraphCluster[]): bo
   return true
 }
 
+/** Layout kept around the view for the memories the canvas holds, as a share of
+ *  the view's size on each side: a pan or a zoom out by one step stays inside it. */
+export const DRAW_MARGIN = 1
+
+/**
+ * The memories the canvas draws for `box` (the view with DRAW_MARGIN): whole
+ * clusters whose disc touches it, and any memory whose own position lies in it.
+ * Returns `items` itself when nothing is left out, so a view of the
+ * whole store keeps every index.
+ */
+export function drawnInBox<T extends { x: number; y: number; cluster: number }>(items: T[], clusters: GraphCluster[], box: GraphBbox): T[] {
+  const touches = new Map(clusters.map(c => [c.id, c.x + c.r >= box[0] && c.x - c.r <= box[2] && c.y + c.r >= box[1] && c.y - c.r <= box[3]]))
+  const kept = items.filter(n => touches.get(n.cluster) === true || (n.x >= box[0] && n.x <= box[2] && n.y >= box[1] && n.y <= box[3]))
+  return kept.length === items.length ? items : kept
+}
+
 /** True when `inner` lies wholly inside `outer`. */
 export const contains = (outer: GraphBbox, inner: GraphBbox) => inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
 
@@ -114,8 +137,12 @@ export const contains = (outer: GraphBbox, inner: GraphBbox) => inner[0] >= oute
  * (the mark's size in px) puts it beside its memory's mark instead.
  */
 export type LabelCandidate = { id: string; at: Point; text: string; rank: number; px?: number; color?: string; centred?: boolean; mark?: number
+  /** Already on screen: kept wherever its grid cell is, so a settle never swaps it for a neighbour. */
+  kept?: boolean
   /** The label's lines when it wraps (a topic's name, topicLines); one line when unset. */
   lines?: string[]
+  /** A topic's disc, its diameter on screen in px: a name the disc can hold is always shown. */
+  room?: number
  }
 export type PlacedLabel = LabelCandidate & { box: { x: number; y: number; width: number; height: number } }
 
@@ -234,8 +261,33 @@ export const labelGrid = (size: Size, nameWidth: number, nameHeight: number): La
   rows: Math.max(2, Math.round(size.height / (3 * nameHeight))),
 })
 
+/** How much of its disc's diameter a topic's name may take: its width and most
+ *  of its height, so the name sits on the disc's own dots and two neighbouring
+ *  discs' names never meet. */
+export const ROOM_WIDTH_SHARE = 1
+export const ROOM_HEIGHT_SHARE = 0.8
+/** True when a disc `diameter` px wide on screen holds a name `width` by `height` px. */
+export const holdsName = (diameter: number, width: number, height: number) =>
+  width <= diameter * ROOM_WIDTH_SHARE && height <= diameter * ROOM_HEIGHT_SHARE
+
+/**
+ * A topic's name as `topicLines` wraps it, or, when that is wider than a disc
+ * `room` px across can hold, the same words wrapped narrower to fit it. The
+ * narrower wrap is used only when it keeps every word on at most TOPIC_LINES
+ * lines, so a name is never shortened to fit its disc.
+ */
+export function topicLinesFor(text: string, widthOf: (line: string) => number, maxPx: number, room: number): string[] {
+  const lines = topicLines(text, widthOf, maxPx)
+  const narrow = Math.floor(room * ROOM_WIDTH_SHARE)
+  if (narrow >= maxPx || Math.max(...lines.map(widthOf)) <= narrow) return lines
+  const wrapped = topicLines(text, widthOf, narrow)
+  return wrapped.join(' ') === lines.join(' ') && Math.max(...wrapped.map(widthOf)) <= narrow ? wrapped : lines
+}
+
 /** Clear space kept around every label, so no two ever touch. */
 export const LABEL_GAP = 8
+/** Between two names that each sit inside their own disc: the discs already keep them apart. */
+export const ROOMY_GAP = 2
 export const LABEL_PX = 12
 
 /** A label's horizontal padding (the overlay's `px-1.5`), inside its box. */
@@ -270,6 +322,10 @@ function marksUnder(box: LabelBox, marks: ScreenMark[], own: string): number {
  * vertically centred, `MARK_GAP` px from its edge: on the right, or on the
  * left when that side covers fewer of the other `marks`; a label that would
  * still cover more than `MAX_COVERED_MARKS` of them is left out.
+ *
+ * A centred candidate whose name its disc can hold (`holdsName`) is placed
+ * before the rest, outside the grid and the `max` count: zoomed in far enough,
+ * every topic on screen is named, and only smaller ones compete for room.
  */
 export function placeLabels(cands: LabelCandidate[], size: Size, max: number, widthOf: (text: string, px: number, bold?: boolean) => number, marks: ScreenMark[] = [], grid?: LabelGrid, avoid: LabelBox[] = []): PlacedLabel[] {
   const out: PlacedLabel[] = []
@@ -279,41 +335,51 @@ export function placeLabels(cands: LabelCandidate[], size: Size, max: number, wi
   // One topic name per grid cell (by its anchor), so names cover the whole view.
   const taken = new Set<number>()
   const cellOf = (at: Point) => grid ? Math.floor(at.y / (size.height / grid.rows)) * grid.cols + Math.floor(at.x / (size.width / grid.cols)) : -1
-  const sorted = [...cands].sort((a, b) => b.rank - a.rank || (a.id < b.id ? -1 : 1))
-  const g = LABEL_GAP
-  const fits = (box: LabelBox) => box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height
-    && ![...held, ...out].some(o => box.x < o.box.x + o.box.width + g && o.box.x < box.x + box.width + g && box.y < o.box.y + o.box.height + g && o.box.y < box.y + box.height + g)
-  for (const c of sorted) {
-    if (out.length >= max) break
-    if (seen.has(c.text) || c.text.includes('…')) continue
+  const sized = (c: LabelCandidate) => {
     const px = c.px ?? LABEL_PX
     const lines = c.lines ?? [c.text]
-    if (!lines.length || lines.some(line => line.includes('…'))) continue
     // A topic's name (centred) is semibold, a memory's regular.
-    const width = Math.max(...lines.map(line => widthOf(line, px, c.centred)))
+    const width = lines.length ? Math.max(...lines.map(line => widthOf(line, px, c.centred))) : 0
     const height = lines.length === 1 ? Math.round(px * 1.5) : Math.round(px * TOPIC_LINE_HEIGHT * lines.length + px * 0.5)
+    return { c, lines, width, height, roomy: !!c.centred && c.room !== undefined && holdsName(c.room, width, height) }
+  }
+  const sorted = cands.map(sized).sort((a, b) => Number(b.roomy) - Number(a.roomy) || b.c.rank - a.c.rank || (a.c.id < b.c.id ? -1 : 1))
+  let counted = 0
+  const g = LABEL_GAP
+  const roomyIds = new Set<string>()
+  const fits = (box: LabelBox, roomy = false) => box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height
+    && ![...held, ...out].some(o => {
+      const gap = roomy && 'id' in o && roomyIds.has((o as PlacedLabel).id) ? ROOMY_GAP : g
+      return box.x < o.box.x + o.box.width + gap && o.box.x < box.x + box.width + gap && box.y < o.box.y + o.box.height + gap && o.box.y < box.y + box.height + gap
+    })
+  for (const { c, lines, width, height, roomy } of sorted) {
+    if (!roomy && counted >= max) break
+    if (seen.has(c.text) || c.text.includes('…')) continue
+    if (!lines.length || lines.some(line => line.includes('…'))) continue
     let box: LabelBox | undefined
     if (c.mark !== undefined) {
       const y = c.at.y - height / 2, reach = c.mark / 2 + MARK_GAP - LABEL_PAD
       const sides = [{ x: c.at.x + reach, y, width, height }, { x: c.at.x - reach - width, y, width, height }]
-        .filter(fits).map(b => ({ b, covered: marksUnder(b, marks, c.id) }))
+        .filter(b => fits(b)).map(b => ({ b, covered: marksUnder(b, marks, c.id) }))
         .sort((p, q) => p.covered - q.covered)
       if (sides.length && sides[0].covered <= MAX_COVERED_MARKS) box = sides[0].b
     } else if (c.centred) {
       // A topic's name is centred on its disc; one whose disc centre is on
       // screen but near an edge slides in just far enough to show whole.
       if (c.at.x < 0 || c.at.y < 0 || c.at.x > size.width || c.at.y > size.height) continue
-      if (grid && taken.has(cellOf(c.at))) continue
+      if (grid && !c.kept && !roomy && taken.has(cellOf(c.at))) continue
       const x = Math.min(Math.max(c.at.x - width / 2, 0), size.width - width)
       const y = Math.min(Math.max(c.at.y - height / 2, 0), size.height - height)
       const b = { x, y, width, height }
-      if (fits(b)) box = b
+      if (fits(b, roomy)) box = b
     } else {
       const b = { x: c.at.x - width / 2, y: c.at.y - height - 6, width, height }
       if (fits(b)) box = b
     }
     if (!box) continue
     if (grid && c.centred) taken.add(cellOf(c.at))
+    if (roomy) roomyIds.add(c.id)
+    else counted++
     seen.add(c.text)
     out.push({ ...c, box })
   }

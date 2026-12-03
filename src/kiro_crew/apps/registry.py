@@ -750,6 +750,7 @@ if _typing.TYPE_CHECKING:
         _names_a_missing_ref,
         _resolved_clone_commit,
         _rmtree_force_settled,
+        _rmtree_force_waiting,
         _strict_ssh_route_failure,
         _with_network_hint,
     )

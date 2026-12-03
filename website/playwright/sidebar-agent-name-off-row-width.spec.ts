@@ -58,7 +58,11 @@ const ATTRIBUTION = { creator: principal('p_spec_max', 'Maximiliana Featherstone
 
 const seeded: string[] = []
 
-test.afterEach(async ({ request }) => {
+test.afterEach(async ({ page, context, request }) => {
+  // A slots or Shared Crew read still inside route.fetch when the test ends
+  // throws once the page closes; drop the handlers so it cannot fail the test.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+  await context.unrouteAll({ behavior: 'ignoreErrors' })
   for (const key of seeded.splice(0)) await request.delete(`/api/chat/slots/${key}`)
 })
 

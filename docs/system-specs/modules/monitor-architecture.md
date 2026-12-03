@@ -252,6 +252,11 @@ set in the
 gate's terminal recheck cannot spend the loop's own wake), bounded by
 `_MAX_REMEMBERED_TOKENS` and `_MAX_WATCHERS_PER_ITEM`, and dropped when the item
 closes. A newer stall token replaces older ones, since only the newest can recur.
+A `done` item whose `pending` verdict named a `pending_wake_at` raises one more
+wake once that time has come (`work_ledger.is_recheck_due`): the token
+`recheck:<pending_wake_at>` in the same seen set, replacing an older recheck token,
+on the item's own budget, with the brief `reason=recheck_due status=done`
+(`ledger_wake.recheck_brief`). A verdict still wakes nobody; it records a time.
 The probe also raises host wakes that belong to no report
 (`_posture_observations`): a change of the host's memory-and-disk posture, a
 further fall at the same `tight` or `critical` level

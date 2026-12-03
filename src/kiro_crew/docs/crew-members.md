@@ -141,6 +141,25 @@ removes the Bot with its picture and goal check-ins, and keeps its memory and
 past chats. The default Bot has no Delete bot button, because it cannot be
 deleted.
 
+### Pause a Bot
+
+**Pause** in the Bot's profile card head (beside **Fresh start**) stops what it is
+doing now: its current turn and every worker it started. A turn waiting on you (an
+approval or a question card) is left as it is. Until you press **Resume** nothing
+it owns starts on its own: its Heartbeat and goal check-ins skip, every schedule
+that runs as this Bot alone skips (a schedule due only once is set aside, and
+you can run it again from **Schedule**), and messages you send and
+worker reports wait. The card head shows **Paused**, the Bots page row shows a
+**Paused** chip, and its **Schedules** tab says what skips and shows each schedule
+that skips as **Paused**. The pause survives a reload and a restart (a restart
+drops the worker reports that were waiting) and deletes nothing. **Resume**
+continues exactly what Pause stopped and sends what waited; skipped runs are not
+made up.
+
+A pause does not hold a scheduled run already going, a schedule that runs several
+agents in turn, or chats that run the Bot elsewhere (the agent picker, a folder
+default, a channel thread run as the Bot). The confirm says so before you pause.
+
 ## Creating and editing
 
 **New Bot** — the hero button on an empty roster, or the **+** menu in the
@@ -301,15 +320,18 @@ A Bot's **Goals** tab (Profile card) holds what it works toward:
   **At least** when part of the count was dropped, and **Still counting**
   while the count is being read.
 - **Usage.** What the Bot used over **Today**, **7 days** (the default) or
-  **30 days**: its own chat, with its heartbeat and check-ins, plus the
-  sessions doing its tasks. It shows credits (or the dollar cost, on an agent
+  **30 days**: its own chat, with its heartbeat and check-ins, the sessions
+  doing its tasks, and its scheduled jobs' runs and the replies typed in their
+  chats. A schedule counts under the Bot it runs as, which is fixed when the
+  schedule is made. It shows credits (or the dollar cost, on an agent
   that bills in dollars), model calls and input and output tokens. Credits
   read 0.00 for a period with no charge, as on the Daily History; any other
   figure no agent reported reads **Not reported**, never 0. **At least** means
-  some task sessions may be missing, and **Still counting** shows while the
-  count is read the first time or another period is being read. Scheduled job
-  runs, channel threads and sub-agent turns are not counted yet, and the count
-  starts again when the Bot's chat moves to a new memory store.
+  some task sessions may be missing or the schedules could not be read, and
+  **Still counting** shows while the count is read the first time or another
+  period is being read. Not counted: a removed job's runs, workers its
+  scheduled runs start, channel threads and sub-agent turns. The count starts
+  again when the Bot's chat moves to a new memory store.
 - **Milestones.** Key results that show how far it is from its goals, one
   shared set, each showing the numbers of the goals it serves. The Bot
   works them out, links each to its goals, and proposes them on one card

@@ -128,10 +128,27 @@
  * Level 36 adds `permissions.members` with the backend's `ctx.members` (Bots of the app's
  * own, created, run and retired, never anyone else's), shown at the trust prompt and held
  * on the app's page when an update adds it; a page gains nothing at that level.
+ *
  * Level 37 adds the backend's pause and revival of its own AutoNudge loops and the read
  * of its worker's auto-approve grant. The dashboard gains nothing at that level.
  * Level 38 adds the backend's bounded turn pool (`ctx.turns.pool()`): one session per
  * task, in a work dir inside the app's data, at its own model and effort, with a
  * redacted tool feed. The dashboard gains nothing at that level.
+ *
+ * Level 39 adds the backend's `ctx.aws_profiles` (the deploy profile registry, read and
+ * edited under its own lock) and `ctx.artifact_library` (the person's artifact library,
+ * read-only), granted by `permissions.hostData`. The dashboard lists the entries at the
+ * trust prompt and holds an added one on the app's page; a page gains nothing at that
+ * level.
+ *
+ * Level 40 adds the backend's `ctx.chat_launch.prepare`, which readies the chat a
+ * page's `createChat` then opens: its declared folder, and the check of a pooled turn
+ * the gateway recorded as the app's own. `createChat` gains `resume`, that checked
+ * record's id, which the create alone applies to the new chat it makes.
+ *
+ * Level 41 adds the backend's `ctx.host_exports`: redacted copies of the person's data
+ * (the snapshot, the chat sessions, kiro-cli's conversations) the gateway makes into the
+ * app's own folder, granted by three more `permissions.hostData` entries the trust prompt
+ * lists; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 38
+export const APP_SDK_LEVEL = 41

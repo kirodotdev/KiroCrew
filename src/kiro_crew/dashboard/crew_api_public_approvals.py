@@ -32,8 +32,10 @@ What these routes serve:
   it, through ``POST /v1/crew/owner/approvals/{approval_id}/decision``. No route of
   this pair answers one.
 * ``decided_by`` carries ``kind`` alone. ``expires_at`` and ``approval_url`` are not
-  given: the gateway sets no time at which it answers by itself, and there is no
-  approval page.
+  given, and there is no approval page.
+* An approval nobody answers is refused after the approval window, at most
+  ``agent.tool_approval_timeout_secs`` (600 seconds unless set), and then reads
+  ``expired`` with reason ``timeout``.
 
 A query value outside what the contract allows is ``400 invalid_request``, and so is
 an ``after`` that names no approval of the list.

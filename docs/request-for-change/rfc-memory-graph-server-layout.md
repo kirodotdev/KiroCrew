@@ -187,7 +187,7 @@ scoping as today's graph route, and none of it is tied to a renderer:
 
 | Route | Returns |
 |---|---|
-| `GET /api/memory/graph/overview?store=` | clusters with position, radius and count, plus totals |
+| `GET /api/memory/graph/overview?store=` | clusters with position, radius and count, plus totals, bounds, `layout` and `revision` (moves whenever a node page could differ, so the browser reads nodes again only then) |
 | `GET /api/memory/graph/nodes?store=&bbox=&kinds=&cursor=&limit=` | nodes in the box, heaviest first, at most 2,000 per page, with a cursor |
 | `GET /api/memory/graph/search?store=&q=&mode=&kind=` | id and position of every record the Memories list lists for the same words |
 | `GET /api/memory/graph/select?store=&bbox=&kind=` | how many nodes the box holds, loaded or not |

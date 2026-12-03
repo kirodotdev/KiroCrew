@@ -615,6 +615,11 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
 
     if workflows := declared_workflows(permissions.get(WORKFLOWS_KEY)):
         disclosed[WORKFLOWS_KEY] = workflows
+    from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY
+    from kiro_crew.apps.host_data_grants import declared_host_data
+
+    if host_data := declared_host_data(permissions.get(HOST_DATA_KEY)):
+        disclosed[HOST_DATA_KEY] = host_data
     from kiro_crew.apps.browser_recipes import GRANT_FAMILY as BROWSER_RECIPES_KEY
     from kiro_crew.apps.browser_recipes import browser_recipe_grant_entries
 

@@ -86,9 +86,6 @@ vi.mock('../pages/chat/SidePanel', () => ({
   CHAT_PANE_MIN_W: 320,
   sidePanelFillWidth: () => undefined,
 }))
-// The on-screen check closes a panel whose box has no size, and nothing here
-// is laid out: a slow run would see it close the panel mid-test.
-vi.mock('../hooks/useSidePanelHealth', () => ({ useSidePanelHealth: () => {} }))
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
 vi.mock('../hooks/useAgents', () => {
   const AGENTS = { agents: [], defaultAgent: null }

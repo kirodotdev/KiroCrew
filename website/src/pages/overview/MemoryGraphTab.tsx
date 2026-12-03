@@ -22,12 +22,14 @@ import { KindPills } from './memoryPage/KindPills'
 import type { KindTab } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
-  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLines, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, screenRectToBox, showsNodes,
+  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, screenRectToBox, showsNodes, drawnInBox, DRAW_MARGIN, followOffset,
   morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, PAGE_ROWS, gridStep, tilesFor } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
+import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
+import { easeOut, lerp, litFrom, litLinkAlpha, litMark, litScale, litTopic, mixMarks, type Fade, type Lit, type Mark } from './memoryGraph/graphLight'
 
 // Bundle shape, not runtime: cosmos.gl's d3 modules sit in the `vendor-d3`
 // chunk, which stays a lazy chunk of its own only while a page reaches it
@@ -40,16 +42,20 @@ export const loadD3 = () => import('d3')
 /** Smallest canvas height; otherwise it fills the window below its toolbar. */
 const MIN_CANVAS = 420
 /** The dashboard's standard motion: a cluster opening into its nodes, a camera move. */
-const MOTION_MS = 250
-const easeOut = (t: number) => 1 - (1 - t) ** 3
+export const MOTION_MS = 250
+export const SEARCH_DEBOUNCE_MS = 300
 /** Past this many nodes on screen, labels name clusters rather than memories. */
 const DENSE_LABELS = 300
+/** A topic name stays through a settle while its disc is at least this wide on screen (CSS px). */
+const KEEP_TOPIC_PX = 24
+/** Rank added to a name already shown, so a settle keeps it before it adds others. */
+const KEEP_RANK = 1e6
 /** A faded experience never drops below this opacity, so it stays findable. */
 const MIN_ALPHA = 0.45
-const DIMMED_ALPHA = 0.1
 /** A cluster's soft disc is never smaller than this, in CSS pixels. */
 const CLUSTER_MIN_PX = 7
-const MATCH_EXTRA_PX = 3
+/** Nor larger than this, lit or not. */
+const CLUSTER_MAX_PX = 56
 /** Place replacement labels this long after the view stops moving. */
 const SETTLE_MS = 120
 /** A zoom resizes the marks at most this often; the settle sizes them exactly. */
@@ -57,9 +63,18 @@ const PAINT_MS = 100
 /** Tiles that arrive within this long of each other join the drawing together. */
 const SWAP_MS = 250
 /** A re-read store moves its marks to their new places over this long. */
-const MORPH_MS = 900
+export const MORPH_MS = 900
+/** A motion whose end cosmos.gl has not reported this long after its own length is ended by the tab. */
+export const MOTION_GRACE_MS = 250
+/** Which change of the shown set wins while one waits for a motion. */
+const REFRESH_RANK = { camera: 0, tiles: 1, reset: 2 } as const
 /** Longest the last picture is kept while a re-read's tiles come in. */
 const HOLD_MAX_MS = 15_000
+/** About how often the tab reads all its memories again whatever the `revision`
+ *  says, checked at each poll on the tab's own clock, which runs only while the
+ *  tab does. That read asks the server to reconcile first, so a write that
+ *  bypasses Kiro Crew's own memory writers shows within it. */
+const REREAD_AFTER_MS = 10 * 60_000
 /** Tile reads in flight at once. */
 const FETCH_LANES = 4
 /** The zoom controls' corner (bottom-3 right-3, Fit above a vertical +/− group),
@@ -142,11 +157,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const colorsRef = useRef<GraphColors | null>(null)
   const hoveredRef = useRef<number | null>(null)
   const reduced = useReducedMotion()
+  /** The light a memory read spreads (graphActivityRunner). */
+  const activityRef = useRef<ActivityRunner | null>(null)
+  /** Whether the canvas is on screen at all (scrolled to, its tab shown). */
+  const onScreenRef = useRef(true)
+  /** The layout box and zoom of the last node pick, including picks that keep every node. */
+  const drawnBoxRef = useRef<{ box: GraphBbox; k: number } | null>(null)
   const phone = useIsMobile()
   // A touch screen has no Space key: one finger pans there.
   const touch = useIsTouchDevice()
   const touchRef = useRef(touch)
   touchRef.current = touch
+  /** Whether the last pointer on the canvas was a finger (a touch laptop has both). */
+  const touchInputRef = useRef(false)
   const reducedRef = useRef(reduced)
   reducedRef.current = reduced
   const jump = useJumpToMemories()
@@ -162,9 +185,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const [search, setSearch] = useState('')
   const searchRef = useRef(search)
   searchRef.current = search
-  const [matches, setMatches] = useState<Set<string> | null>(null)
-  const matchesRef = useRef(matches)
-  matchesRef.current = matches
+  /** What a search lit, and how many memories that is. */
+  const [lit, setLit] = useState<{ set: Lit; total: number } | null>(null)
+  /** The lighting on the canvas: fading from one lit set (or none) to the next. */
+  const fadeRef = useRef<Fade>({ from: null, to: null, t: 1 })
   const [box, setBox] = useState<Box | null>(null)
   const [picked, setPicked] = useState<GraphBoxPick | null>(null)
   const [selectPending, setSelectPending] = useState(false)
@@ -184,25 +208,57 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    *  re-renders only that layer, not the whole tab, which cost a settle 100+ ms. */
   const labelsRef = useRef<PlacedLabel[]>([])
   const labelSink = useRef<(labels: PlacedLabel[]) => void>(() => {})
+  /** The camera each name was placed under, and its element: between placements a
+   *  name rides the live camera, so it stays on its cluster in the frame the marks move. */
+  const labelViews = useRef(new WeakMap<PlacedLabel, View>())
+  const labelEls = useRef(new Map<PlacedLabel, HTMLElement>())
+  const followLabel = useCallback((l: PlacedLabel, el: HTMLElement) => {
+    const from = labelViews.current.get(l)
+    if (!from) return
+    // The name rides its point: a title beside its mark keeps its screen gap from it.
+    const size = sizeRef.current
+    const d = followOffset(from, viewRef.current, size, l.at)
+    el.style.translate = `${d.x}px ${d.y}px`
+    // A name the move carries past the canvas edge fades out instead of showing
+    // cut; the settle places it whole again. A name the last placement dropped
+    // is hidden too, whether or not its own fade-out has run.
+    const x = l.box.x + d.x, y = l.box.y + d.y
+    const out = x < 0 || y < 0 || x + l.box.width > size.width || y + l.box.height > size.height
+    el.style.filter = out || !labelsRef.current.includes(l) ? 'opacity(0)' : ''
+  }, [])
+  const trackLabel = useCallback((l: PlacedLabel, el: HTMLElement | null) => {
+    if (!el) { labelEls.current.delete(l); return }
+    labelEls.current.set(l, el); followLabel(l, el)
+  }, [followLabel])
+  const followLabels = useCallback(() => { for (const [l, el] of labelEls.current) followLabel(l, el) }, [followLabel])
   const setLabels = useCallback((next: PlacedLabel[]) => {
     if (next.length === 0 && labelsRef.current.length === 0) return
+    for (const l of next) labelViews.current.set(l, { ...viewRef.current })
     labelsRef.current = next; labelSink.current(next)
-  }, [])
+    for (const [l, el] of labelEls.current) if (!next.includes(l)) followLabel(l, el)
+  }, [followLabel])
   const [hover, setHover] = useState<PlacedLabel | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   const focusRef = useRef(focusId)
   focusRef.current = focusId
   const [tick, setTick] = useState(0)
   /** A node, search or box read that failed, with the step that tries it again. */
-  const [liveError, setLiveError] = useState<{ error: unknown; retry: () => void } | null>(null)
+  const [liveError, setLiveError] = useState<{ error: unknown; retry: () => void; tiles?: true } | null>(null)
   /** The canvas could not load or start (no WebGL, a failed chunk). */
   const [canvasError, setCanvasError] = useState<unknown>(null)
   /** Bumped by Refresh, so the search runs again too. */
   const [reloads, setReloads] = useState(0)
 
+  /** The next overview read asks the server to reconcile first: set by Refresh
+   *  and the periodic full re-read, never by a plain poll. */
+  const reconcileRef = useRef(false)
   const overviewRead = useQuery({
     queryKey: ['memory-graph', 'overview', store],
-    queryFn: () => api.memoryGraphOverview(store),
+    queryFn: () => {
+      if (!reconcileRef.current) return api.memoryGraphOverview(store)
+      // Cleared once answered, so a read that was cancelled and asked again still asks.
+      return api.memoryGraphOverview(store, { reconcile: true }).then(r => { reconcileRef.current = false; return r })
+    },
     // The first open of a store starts its layout build: check again until it is in.
     refetchInterval: q => (q.state.data?.status === 'building' ? 1000 : false),
   })
@@ -223,8 +279,44 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   totalRef.current = selectedTotal
   /** The full build the drawn positions came from; a reply from another one means it moved. */
   const layoutRef = useRef(overview?.layout)
+  /** The overview `revision` the cached nodes were read under; cleared to read them again. */
+  const revisionRef = useRef(overview?.revision)
+  /** When the tab last started reading all its memories (the tab's one clock). */
+  const readAtRef = useRef(0)
+  /** A tile read failed: its notice shows only while a tile in view is missing.
+   *  `nodes` says the view draws memories; over clusters no tile is missing. */
+  const settleTileNotice = useCallback((nodes: boolean) => {
+    const visible = neededTiles(viewRef.current, sizeRef.current, kindsRef.current, boundsRef.current, totalRef.current, true)
+    if (!nodes || visible.tiles.every(t => cacheRef.current.has(`${visible.kindKey}|${t.key}`))) setLiveError(e => (e?.tiles ? null : e))
+  }, [])
 
   // ---- drawing -------------------------------------------------------------
+
+  /** The position motion the current graph runs (an opening or a relayout morph):
+   *  whether one runs, the draw and the change of the shown set that wait for its
+   *  end, the places it moves to and how long it takes, and its two timers. Set
+   *  from cosmos.gl's onTransitionStart/End; reset with the graph (resetMotion). */
+  const motionRef = useRef<{ running: boolean; waiting: boolean; refresh: 'camera' | 'tiles' | 'reset' | null; final: Float32Array | null; ms: number; deadline: number | null; release: number | null }>(
+    { running: false, waiting: false, refresh: null, final: null, ms: 0, deadline: null, release: null })
+  const resetMotion = useCallback(() => {
+    const m = motionRef.current
+    if (m.deadline !== null) clearTimeout(m.deadline)
+    if (m.release !== null) clearTimeout(m.release)
+    motionRef.current = { running: false, waiting: false, refresh: null, final: null, ms: 0, deadline: null, release: null }
+  }, [])
+  /**
+   * Draw what the setters staged. cosmos.gl's render() starts the staged
+   * transitions and so ends a running position motion where it is, which leaves
+   * the memories part way, a clump at their topic's centre. During a motion the
+   * draw waits for its end; the motion's frames keep drawing meanwhile.
+   */
+  const draw = useCallback(() => {
+    const g = cosmosRef.current, motion = motionRef.current
+    if (!g) return
+    if (motion.running) { motion.waiting = true; return }
+    motion.waiting = false
+    g.render(0, 0)
+  }, [])
 
   /** Push the view to cosmos.gl: its transform puts layout point (cx, cy) mid-screen. */
   const applyView = useCallback(() => {
@@ -256,16 +348,24 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // A topic is named over its cluster in a deeper shade of the cluster's colour, as data maps do.
     const tint = topicColors(clusters, boundsRef.current, colorsRef.current?.dark ?? false).text
     // Topic names are placed in spiral order (topicOrder), one size for the view,
-    // each on its own disc, skipped when its grid cell already has a name or it
-    // would touch one already placed.
+    // each on its own disc. A disc big enough to hold its name always shows it;
+    // a smaller one is skipped when its grid cell already has a name or it would
+    // touch one already placed. While a set is lit, only the topics
+    // holding hits keep their names, each with its hit count.
     const zoom = zoomFromFit(view, size, boundsRef.current)
+    const lit = fadeRef.current.to
+    // The names on screen now: a settle keeps them first and adds others only where there is room.
+    const shownIds = new Set(labelsRef.current.map(l => l.id))
     const topics = () => {
-      const named = clusters.filter(c => c.label && c.count > 0)
+      const named = clusters.filter(c => c.label && c.count > 0 && (!lit || lit.clusters.has(c.id)))
       const order = topicOrder(named, view, size, boundsRef.current, zoom)
       const px = topicPx(size.width)
       return named.map((c, i) => {
-        const lines = topicLines(c.label!, line => widthOf(line, px, true), topicLinePx(size.width))
-        return { id: `c${c.id}`, at: toScreen(view, size, c), text: lines.join(' '), lines, rank: -order[i], px, color: tint.get(c.id), centred: true }
+        const hits = lit?.clusters.get(c.id)
+        const lines = topicLinesFor(hits ? litTopic(c.label!, fmtNumber(hits)) : c.label!, line => widthOf(line, px, true), topicLinePx(size.width), 2 * c.r * view.k)
+        // A name already shown keeps its place while its cluster stays in view and big enough.
+        const keep = shownIds.has(`c${c.id}`) && 2 * c.r * view.k >= KEEP_TOPIC_PX
+        return { id: `c${c.id}`, at: toScreen(view, size, c), text: lines.join(' '), lines, rank: -order[i] + (keep ? KEEP_RANK : 0), kept: keep, px, color: tint.get(c.id), centred: true, room: 2 * c.r * view.k }
       })
     }
     let cands: LabelCandidate[]
@@ -275,8 +375,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       const markPx = dotPx(view, size, boundsRef.current)
       // Only what is on screen is counted and named: cutting a label for each of
       // tens of thousands of memories cost a settle hundreds of ms on a phone.
+      // While a set is lit, only its hits are named.
       const seen: { n: GraphNodeRow; at: { x: number; y: number } }[] = []
       for (const n of shown.items) {
+        if (lit && !lit.glow.has(n.id)) continue
         const at = toScreen(view, size, n)
         if (at.x >= 0 && at.y >= 0 && at.x <= size.width && at.y <= size.height) seen.push({ n, at })
         if (seen.length > DENSE_LABELS) break
@@ -288,7 +390,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         // cut: one that does not fit, or would cover others, is left unnamed.
         cands = seen.flatMap(({ n, at }) => {
           const lines = memoryLines(canvasLabel(n), line => widthOf(line, LABEL_PX))
-          return lines ? [{ id: n.id, at, text: lines.join(' '), lines, rank: n.weight + (matchesRef.current?.has(n.id) ? 10 : 0), mark: markPx }] : []
+          return lines ? [{ id: n.id, at, text: lines.join(' '), lines, rank: n.weight + (lit?.glow.has(n.id) ? 10 : 0) + (shownIds.has(n.id) ? KEEP_RANK : 0), mark: markPx }] : []
         })
         marks = cands.map(n => ({ id: n.id, at: n.at, px: markPx }))
       }
@@ -320,12 +422,22 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const topic = topicColors(clustersRef.current, boundsRef.current, colors.dark).dot
     const focusIndex = shown.mode === 'nodes' && focusRef.current ? shown.items.findIndex(x => (x as GraphNodeRow).id === focusRef.current) : -1
     const at = hoveredRef.current ?? (focusIndex >= 0 ? focusIndex : null)
+    const { from, to, t } = fadeRef.current, e = easeOut(t)
     const rgba = new Float32Array(links.length * 4)
     links.forEach((l, i) => {
       const rgb = topic.get(l.cluster) ?? colors.unclustered
-      const focus = at === null ? 'none' : l.a === at || l.b === at ? 'lit' : 'dim'
+      let alpha: number
+      if (at !== null) alpha = linkAlpha(zoom, l.sim, l.a === at || l.b === at ? 'lit' : 'dim')
+      else {
+        // A lit set strengthens the links between its hits, topic links too, from each
+        // link's own baseline; one memory's own links outrank it.
+        const base = l.hub ? hubLinkAlpha(zoom, l.sim) : linkAlpha(zoom, l.sim, 'none')
+        const a = (shown.items[l.a] as GraphNodeRow).id, b = (shown.items[l.b] as GraphNodeRow).id
+        const next = litLinkAlpha(base, to, a, b)
+        alpha = e >= 1 ? next : lerp(litLinkAlpha(base, from, a, b), next, e)
+      }
       // Written in place: a temporary array per link fed the garbage collector.
-      rgba[i * 4] = rgb[0]; rgba[i * 4 + 1] = rgb[1]; rgba[i * 4 + 2] = rgb[2]; rgba[i * 4 + 3] = l.hub ? hubLinkAlpha(zoom, l.sim) : linkAlpha(zoom, l.sim, focus)
+      rgba[i * 4] = rgb[0]; rgba[i * 4 + 1] = rgb[1]; rgba[i * 4 + 2] = rgb[2]; rgba[i * 4 + 3] = alpha
     })
     g.setLinkColors(rgba)
   }, [])
@@ -365,33 +477,41 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    *  search match larger), a cluster about as wide on screen as it is. */
   const sizesRef = useRef(new Float32Array())
   const markSizes = useCallback((nodePx: number) => {
-    const shown = shownRef.current, m = matchesRef.current, k = viewRef.current.k
+    const shown = shownRef.current, k = viewRef.current.k
+    const { from, to, t } = fadeRef.current, e = easeOut(t)
+    /** How much larger the fade draws a mark now: from the old set's size toward the new one's. */
+    const scale = (glow: (set: Lit) => number | undefined) => {
+      const next = litScale(to, to ? glow(to) : undefined)
+      return e >= 1 ? next : lerp(litScale(from, from ? glow(from) : undefined), next, e)
+    }
     // One buffer per shown set: a zoom asks ten times a second, and a new array
     // each time fed the garbage collector pauses of 100 ms and more.
     if (sizesRef.current.length !== shown.items.length) sizesRef.current = new Float32Array(shown.items.length)
     const sizes = sizesRef.current
     shown.items.forEach((item, i) => {
       if (shown.mode === 'clusters') {
-        // A soft disc about as wide on screen as the cluster, never a blob.
-        sizes[i] = Math.max(CLUSTER_MIN_PX, Math.min(48, 2 * (item as GraphCluster).r * k))
+        // A soft disc about as wide on screen as the cluster, never a blob; larger while it holds a hit.
+        const c = item as GraphCluster
+        sizes[i] = Math.min(CLUSTER_MAX_PX, Math.max(CLUSTER_MIN_PX, Math.min(48, 2 * c.r * k)) * scale(set => (set.clusters.has(c.id) ? 1 : undefined)))
       } else {
         const node = item as GraphNodeRow
-        sizes[i] = (m?.has(node.id) ? nodePx + MATCH_EXTRA_PX : nodePx) * KIND_SIZE[node.kind]
+        sizes[i] = nodePx * KIND_SIZE[node.kind] * scale(set => set.glow.get(node.id))
       }
     })
     return sizes
   }, [])
 
-  /** Sizes alone, for the frames of a zoom: a full paint at every step costs the frame. */
-  const resize = useCallback(() => {
-    cosmosRef.current?.setPointSizes(markSizes(dotPx(viewRef.current, sizeRef.current, boundsRef.current)))
-  }, [markSizes])
-
   /** Colours and sizes of what is shown, for the current search and focus. */
   const paint = useCallback(() => {
     const g = cosmosRef.current, colors = colorsRef.current
     if (!g || !colors) return
-    const shown = shownRef.current, m = matchesRef.current, n = shown.items.length
+    const shown = shownRef.current, n = shown.items.length
+    const { from, to, t } = fadeRef.current, e = easeOut(t)
+    /** A mark as the fade shows it now: from the old set's look toward the new one's. */
+    const lighted = (base: Mark, glow: (set: Lit) => number | undefined) => {
+      const next = litMark(base, to, to ? glow(to) : undefined)
+      return e >= 1 ? next : mixMarks(litMark(base, from, from ? glow(from) : undefined), next, e)
+    }
     const nodePx = dotPx(viewRef.current, sizeRef.current, boundsRef.current), k = viewRef.current.k
     const topic = topicColors(clustersRef.current, boundsRef.current, colors.dark).dot
     const byId = new Map(clustersRef.current.map(c => [c.id, c]))
@@ -399,21 +519,23 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const ink = new Map(clustersRef.current.map(c => [c.id, inkAlpha(c.count, nodePx, c.r * k)]))
     const rgba = new Float32Array(n * 4), shapes = new Float32Array(n)
     shown.items.forEach((item, i) => {
-      let rgb: [number, number, number], alpha: number
+      let mark: Mark
       if (shown.mode === 'clusters') {
         const c = item as GraphCluster
-        rgb = topic.get(c.id) ?? colors.unclustered; alpha = 0.35
+        // Lit while it holds a hit; markSizes sizes it.
+        mark = lighted({ rgb: topic.get(c.id) ?? colors.unclustered, alpha: 0.35, px: 0 }, set => (set.clusters.has(c.id) ? 1 : undefined))
       } else {
         const node = item as GraphNodeRow
-        // Colour is the topic; kind is the shape.
-        rgb = topic.get(node.cluster) ?? colors.unclustered
         shapes[i] = KIND_SHAPE[node.kind]
         const share = byId.has(node.cluster) ? ink.get(node.cluster)! : 1
         // An experience fades with recall's weight for it; facts and lessons do not.
-        alpha = share * (node.kind === 'episode' ? Math.max(MIN_ALPHA, Math.min(1, node.weight)) : 1)
-        if (m) alpha = m.has(node.id) ? 1 : DIMMED_ALPHA
+        mark = lighted({
+          rgb: topic.get(node.cluster) ?? colors.unclustered,
+          alpha: share * (node.kind === 'episode' ? Math.max(MIN_ALPHA, Math.min(1, node.weight)) : 1),
+          px: 0,
+        }, set => set.glow.get(node.id))
       }
-      rgba[i * 4] = rgb[0]; rgba[i * 4 + 1] = rgb[1]; rgba[i * 4 + 2] = rgb[2]; rgba[i * 4 + 3] = alpha
+      rgba[i * 4] = mark.rgb[0]; rgba[i * 4 + 1] = mark.rgb[1]; rgba[i * 4 + 2] = mark.rgb[2]; rgba[i * 4 + 3] = mark.alpha
     })
     g.setPointColors(rgba)
     g.setPointSizes(markSizes(nodePx))
@@ -426,12 +548,22 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /**
    * Show clusters or nodes for the current view. Entering the node view opens
    * each cluster: its nodes start at the cluster's centre and move to their own
-   * places (instant with reduced motion).
+   * places (instant with reduced motion). False when a running motion made it wait:
+   * it then runs at the motion's end, and its caller must not act as if it had run.
    */
-  const refreshShown = useCallback(() => {
+  const refreshShown = useCallback((reason: 'camera' | 'tiles' | 'reset' = 'reset'): boolean => {
     const g = cosmosRef.current
-    if (!g) return
+    if (!g) return true
     const before = shownRef.current
+    // While a motion runs the canvas holds its points, so the shown set stays the one it
+    // holds: hover, click, the lights and the names read it by index. A change of the set
+    // is made whole when the motion ends; only a change that starts a motion of its own
+    // (a re-read's morph) goes at once.
+    const motion = motionRef.current
+    // The strongest change waits: a reset redraws all, a tile swap redraws, a camera pick may keep the set.
+    const defer = () => { if (!motion.refresh || REFRESH_RANK[reason] > REFRESH_RANK[motion.refresh]) motion.refresh = reason }
+    if (motion.running && !holdRef.current) { defer(); return false }
+    const wasDrawn = { layout: drawnLayoutRef.current, box: drawnBoxRef.current }
     // Clusters stay until the view's tiles are in, so a cold open never blanks the
     // canvas and the nodes open out of their cluster when they arrive. Zoomed in past
     // the clusters, the first tile in view is enough: the rest join as they come, so
@@ -444,34 +576,70 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // picture stays until every tile in view is back, so the graph never shows
     // a few tiles of the whole; then each mark moves from where it was.
     const hold = holdRef.current
-    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return
+    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return true
     holdRef.current = null
+    // Lights index the drawn memories of one build: another build's marks start dark.
+    const newBuild = drawnLayoutRef.current !== undefined && drawnLayoutRef.current !== layoutRef.current
     drawnLayoutRef.current = layoutRef.current
-    const wantNodes = nodeLevel
+    let wantNodes = nodeLevel
       && (before.mode === 'nodes' || tiles.tiles.every(cached) || (zoomedIn && tiles.tiles.some(cached)))
+    // While a pan or zoom by hand goes on, the level of detail holds in both
+    // directions: clusters only scale and memories stay memories, and the level is
+    // decided once after the settle, so the picture never flips under the finger.
+    const moving = handHeld.current || performance.now() - handMovedAt.current < SETTLE_MS
+    if (moving && before.items.length > 0) {
+      if (before.mode === 'clusters' && wantNodes) return true
+      if (before.mode === 'nodes') wantNodes = true
+    }
     let next: Shown
     if (wantNodes) {
       const want = kindsRef.current
-      next = { mode: 'nodes', items: cacheRef.current.all().filter(n => !want || want.includes(n.kind)) }
+      const all = cacheRef.current.all().filter(n => !want || want.includes(n.kind))
+      // Only the clusters around the view go to the canvas: each frame costs per memory drawn.
+      const box = visibleBox(viewRef.current, sizeRef.current, DRAW_MARGIN)
+      const items = drawnInBox(all, clusters, box)
+      drawnBoxRef.current = { box, k: viewRef.current.k }
+      next = { mode: 'nodes', items }
     } else {
+      drawnBoxRef.current = null
       // shortcut: overview clusters include every kind; filter them when replies carry per-kind counts.
       next = { mode: 'clusters', items: clusters.filter(c => c.count > 0) }
     }
-    shownRef.current = next
-    // Links join the memories drawn now; clusters have none.
-    allLinksRef.current = next.mode === 'nodes' ? drawnLinks(next.items as GraphNodeRow[]) : []
-    topicLinksRef.current = next.mode === 'nodes' ? topicLinks(allLinksRef.current, next.items as GraphNodeRow[], clusters) : []
-    pickLinks()
+    // Camera picks and arriving tiles keep the layout and kind filter.
+    const keepActivity = !newBuild && reason !== 'reset' && before.mode === 'nodes' && next.mode === 'nodes'
+    // A released hold always redraws: the re-read rows may carry new labels under the same ids.
+    if (reason === 'camera' && !hold && keepActivity && next.items.length === before.items.length && next.items.every((n, i) => n.id === before.items[i].id)) {
+      // Keep the array, link tables and GPU positions for an unchanged camera pick.
+      if (lastK.current !== viewRef.current.k || zoomDirty.current) { paint(); draw() }
+      return true
+    }
     const pos = new Float32Array(next.items.length * 2)
     next.items.forEach((it, i) => { pos[i * 2] = it.x; pos[i * 2 + 1] = it.y })
     const opening = before.mode === 'clusters' && next.mode === 'nodes' && next.items.length > 0
     const from = hold && next.mode === 'nodes' ? hold.from : null
     const start = from ? morphStart(next.items as GraphNodeRow[], from, pos) : null
+    if (motion.running && (reducedRef.current || (!start && !opening))) {
+      holdRef.current = hold; drawnLayoutRef.current = wasDrawn.layout; drawnBoxRef.current = wasDrawn.box
+      defer(); return false
+    }
+    shownRef.current = next
+    // A re-read that brings back the same discs in the same order keeps their lights.
+    const sameDiscs = !newBuild && before.mode === 'clusters' && next.mode === 'clusters'
+      && next.items.length === before.items.length && next.items.every((c, i) => c.id === before.items[i].id)
+    if (!keepActivity && !sameDiscs && (newBuild || next.items !== before.items)) activityRef.current?.reset()
+    // Links join the memories drawn now; clusters have none.
+    allLinksRef.current = next.mode === 'nodes' ? drawnLinks(next.items as GraphNodeRow[]) : []
+    topicLinksRef.current = next.mode === 'nodes' ? topicLinks(allLinksRef.current, next.items as GraphNodeRow[], clusters) : []
+    pickLinks()
     if (start && !reducedRef.current) {
       g.setPointPositions(start, true)
+      // Lights kept through the move follow their memories to the new indices.
+      if (keepActivity) activityRef.current?.remap(before.items as GraphNodeRow[])
       paint()
       g.render(0, 0)
       g.setPointPositions(pos, true)
+      // The places it moves to are the array cosmos.gl holds: kept for the deadline, not copied.
+      motionRef.current.final = pos; motionRef.current.ms = MORPH_MS
       g.render(0, MORPH_MS)
     } else if (opening && !reducedRef.current) {
       const at = new Map(clusters.map(c => [c.id, c]))
@@ -484,15 +652,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       paint()
       g.render(0, 0)
       g.setPointPositions(pos, true)
+      motionRef.current.final = pos; motionRef.current.ms = MOTION_MS
       g.render(0, MOTION_MS)
     } else {
       // Nodes that arrived since the last draw join at their places, with no motion.
       g.setPointPositions(pos, true)
+      if (keepActivity) activityRef.current?.remap(before.items as GraphNodeRow[])
       paint()
-      g.render(0, 0)
+      draw()
     }
-    placeOverlay()
-  }, [clusters, paint, pickLinks, placeOverlay])
+    // The names are picked again at the settle; until then they ride the camera.
+    if (!moving) placeOverlay()
+    return true
+  }, [clusters, draw, paint, pickLinks, placeOverlay])
 
   // ---- fetching nodes for the view -------------------------------------------
 
@@ -509,6 +681,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const swappedAt = useRef(0)
   /** When the view last moved (syncView). */
   const movedAt = useRef(0)
+  /** The last pan or zoom by hand (finger, wheel, keys), not a camera flight. */
+  const handMovedAt = useRef(-Infinity)
+  /** A finger or a pan drag is down: the view counts as moving until it lifts. */
+  const handHeld = useRef(false)
   const swapIn = useCallback(() => {
     if (swapFrame.current !== null) return
     // Each swap re-uploads every drawn mark: tiles arriving together join in one.
@@ -520,14 +696,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (still > 0 && shownRef.current.mode === 'nodes') { swapFrame.current = window.setTimeout(swap, still); return }
       swapFrame.current = null
       swappedAt.current = performance.now()
-      liveFns.current.refreshShown()
+      liveFns.current.refreshShown('tiles')
     }
     swapFrame.current = window.setTimeout(swap, wait)
   }, [])
   const fetchVisible = useCallback(() => {
+    const nodes = wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters)
+    // Every view change asks the notice rule first, even while a pass is in flight.
+    settleTileNotice(nodes)
     const pass = passRef.current
     if (pass.running) { pass.again = true; return }
-    if (!wholeRef.current && !showsNodes(viewRef.current, sizeRef.current, clusters)) return
+    if (!nodes) return
     const gen = fetchGen.current
     // One filter per tile read: a reply is stored under the filter it was asked for.
     const askKinds = kindsRef.current
@@ -559,6 +738,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const visible = neededTiles(viewRef.current, sizeRef.current, kindsRef.current, boundsRef.current, totalRef.current, true)
         const keep = new Set(visible.tiles.map(t => `${visible.kindKey}|${t.key}`))
         cacheRef.current.add(key, rows, keep)
+        settleTileNotice(true)
         swapIn()
       } finally {
         inflight.current.delete(key)
@@ -568,12 +748,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       for (let tile = queue.shift(); tile; tile = queue.shift()) await readTile(tile)
     })
     void Promise.all(lanes).catch(error => {
-      if (gen === fetchGen.current) setLiveError({ error, retry: fetchVisible })
+      if (gen === fetchGen.current) setLiveError({ error, retry: fetchVisible, tiles: true })
     }).finally(() => {
       pass.running = false
       if (pass.again) { pass.again = false; liveFns.current.fetchVisible() }
     })
-  }, [clusters, store, swapIn])
+  }, [clusters, settleTileNotice, store, swapIn])
 
   /**
    * Every view change, at most once a frame: move the camera, swap clusters and
@@ -587,20 +767,35 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const paintedAt = useRef(0)
   /** A zoom moved past the last repaint: the settle repaints. */
   const zoomDirty = useRef(false)
+  /** The canvas holds clusters far outside the view: all of them with the view
+   *  zoomed in past the store's edge, or a set picked two zoom steps further out. */
+  const drawsTooMuch = useCallback(() => {
+    const d = drawnBoxRef.current, b = boundsRef.current, view = viewRef.current
+    if (d) return view.k / d.k > 2
+    return !!b && !contains(visibleBox(view, sizeRef.current, DRAW_MARGIN), b)
+  }, [])
   /** Draw the current view now: camera, dot sizes, clusters or memories, and labels after it settles. */
   const syncView = useCallback(() => {
     movedAt.current = performance.now()
+    // The names follow in kcAfterDraw, in the frame cosmos.gl draws this view.
     applyView()
     const nodesNow = wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters)
-    if ((shownRef.current.mode === 'nodes') !== nodesNow) refreshShown()
-    else if (lastK.current !== viewRef.current.k) {
-      // Dots and cluster discs are sized by zoom, so a zoom resizes them; a pan does
-      // not. Repainting tens of thousands of marks every frame of a zoom costs the
-      // frame on a phone, so a zoom repaints at most every PAINT_MS and once more
-      // when it settles; between repaints the camera still moves every frame.
-      // Mid-zoom only the sizes follow; colours and links catch up at the settle.
+    const drawnBox = drawnBoxRef.current
+    // A pan or zoom by hand keeps the level it started on (refreshShown); the settle decides it.
+    const handMoving = handHeld.current || performance.now() - handMovedAt.current < SETTLE_MS
+    const nodesShown = shownRef.current.mode === 'nodes'
+    // A view that left the memories handed to the canvas picks them again at once.
+    const outgrown = (nodesNow || (handMoving && nodesShown)) && drawnBox !== null && !contains(drawnBox.box, visibleBox(viewRef.current, sizeRef.current))
+    // A pick that waits for a motion leaves this zoom frame to the repaint below.
+    const picked = ((!handMoving && nodesShown !== nodesNow) || outgrown) && refreshShown('camera')
+    if (!picked && lastK.current !== viewRef.current.k) {
+      // Dots and cluster discs are sized and inked by zoom, so a zoom repaints them; a
+      // pan does not. Repainting tens of thousands of marks every frame of a zoom
+      // costs the frame on a phone, so a zoom repaints at most every PAINT_MS and once
+      // more when it settles; between repaints the camera still moves every frame.
+      // Sizes and ink change together, so the look never jumps when the zoom stops.
       const now = performance.now()
-      if (now - paintedAt.current >= PAINT_MS) { paintedAt.current = now; resize(); cosmosRef.current?.render(0, 0) }
+      if (now - paintedAt.current >= PAINT_MS) { paintedAt.current = now; paint(); draw() }
       zoomDirty.current = true
     }
     lastK.current = viewRef.current.k
@@ -610,14 +805,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // Each step is its own task, so a settle never holds one frame for all of them;
     // a new move cancels the steps not yet run.
     const steps = [
-      () => { if (zoomDirty.current) { zoomDirty.current = false; paint(); cosmosRef.current?.render(0, 0) } },
+      // The level a hand pan or zoom held is decided now: clusters open, or memories close.
+      () => { if ((shownRef.current.mode === 'nodes') !== (wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters))) refreshShown() },
+      // Zoomed in well past the drawn set: hand the canvas fewer memories.
+      () => { if (shownRef.current.mode === 'nodes' && drawsTooMuch() && refreshShown('camera')) zoomDirty.current = false },
+      () => { if (zoomDirty.current) { zoomDirty.current = false; paint(); draw() } },
       () => placeOverlay(true),
-      () => { pickLinks(true); cosmosRef.current?.render(0, 0) },
+      () => { pickLinks(true); draw() },
     ]
     const next = () => { const step = steps.shift(); if (!step) return; step(); settleRef.current = setTimeout(next, 0) }
-    settleRef.current = setTimeout(next, SETTLE_MS)
+    // A hand still down holds the names where they are: lifting it settles the view.
+    settleRef.current = setTimeout(() => { if (!handHeld.current) next() }, SETTLE_MS)
     fetchVisible()
-  }, [applyView, clusters, fetchVisible, paint, pickLinks, placeOverlay, refreshShown, resize])
+  }, [applyView, clusters, draw, drawsTooMuch, fetchVisible, paint, pickLinks, placeOverlay, refreshShown])
   const viewChanged = useCallback(() => {
     if (frameRef.current !== null) return
     frameRef.current = requestAnimationFrame(() => { frameRef.current = null; syncView() })
@@ -650,35 +850,101 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    *  overview (Refresh, a store write) gives them new clusters. */
   /** Positions moved on the server (a rebuilt layout was adopted): drop every
    *  cached node and count, read the overview again, then the nodes in view. */
+  /** A relayout's view is read by the overview effect once React commits the new
+   *  overview: before that, this render's callbacks still hold the old clusters. */
+  const relayoutPending = useRef(false)
   const relayout = useCallback(() => {
+    relayoutPending.current = true
     fetchGen.current++; clearSelection()
     cacheRef.current.clear()
     void refetch().then(r => {
-      // Read again against the build the overview now names, before any effect runs.
-      layoutRef.current = r.data?.layout
-      if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
+      // A failed read runs no overview effect, so none would clear the flag.
+      if (!r.isSuccess) relayoutPending.current = false
     })
   }, [clearSelection, refetch])
-  const liveFns = useRef({ viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay })
-  liveFns.current = { viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay }
-  // Every successful overview refresh can change node text or membership without
+  /** Light reads only with motion allowed and the tab in view. */
+  const syncActivity = useCallback(() => {
+    activityRef.current?.setRunning(!reducedRef.current && document.visibilityState !== 'hidden' && onScreenRef.current)
+  }, [])
+  const liveFns = useRef({ viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay, syncActivity, followLabels })
+  liveFns.current = { viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, placeOverlay, syncActivity, followLabels }
+  useEffect(() => { syncActivity() }, [reduced, syncActivity])
+  useEffect(() => {
+    document.addEventListener('visibilitychange', syncActivity)
+    return () => document.removeEventListener('visibilitychange', syncActivity)
+  }, [syncActivity])
+  // Scrolled away or its tab hidden (display: none), the canvas stops too.
+  useEffect(() => {
+    const el = canvasRef.current
+    if (!ready || !el || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(entries => {
+      onScreenRef.current = entries[entries.length - 1].isIntersecting
+      syncActivity()
+    })
+    observer.observe(el)
+    return () => { observer.disconnect(); onScreenRef.current = true }
+  }, [ready, syncActivity])
+  // The gateway reports each memory read on the dashboard socket (useWebSocket):
+  // only this store's light up here.
+  useEffect(() => {
+    const onRead = (e: Event) => {
+      const frame = (e as CustomEvent<ActivityFrame>).detail
+      if (frame && (frame.store || '') === store) activityRef.current?.push(frame)
+    }
+    window.addEventListener(MEMORY_ACTIVITY_EVENT, onRead)
+    return () => window.removeEventListener(MEMORY_ACTIVITY_EVENT, onRead)
+  }, [store])
+  // A successful overview refresh can change node text or membership without
   // moving the layout. React Query may share an identical overview object.
+  // The server's `revision` moves with every change made through Kiro Crew's own
+  // memory writers that the server's cheap check sees (the store's file stamp,
+  // then its revision counter), so an answer at the revision the cache was read
+  // under keeps everything drawn. About every REREAD_AFTER_MS while the tab runs
+  // (checked at each poll), and on Refresh, the overview is asked again with
+  // `reconcile`, so the server reconciles whatever the stamps say, and that
+  // answer reads every memory again. An answer without a revision (an older
+  // gateway) reads the nodes again.
   useEffect(() => {
     const was = layoutRef.current
+    const wasRevision = revisionRef.current
     layoutRef.current = overview?.layout
+    revisionRef.current = overview?.revision
+    if (relayoutPending.current) {
+      // The relayout already dropped the cache and the selection; draw the new build.
+      relayoutPending.current = false
+      readAtRef.current = performance.now()
+      if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
+      return
+    }
+    const fresh = performance.now() - readAtRef.current < REREAD_AFTER_MS
+    if (!fresh && wasRevision !== undefined && overview?.revision !== undefined && was === overview?.layout) {
+      // The backstop: reconcile first, then read under the answer that brings.
+      revisionRef.current = undefined
+      reconcileRef.current = true
+      void refetch()
+      return
+    }
+    if (wasRevision !== undefined && wasRevision === overview?.revision && was === overview?.layout) {
+      // Only a tile that never arrived (a failed read) is asked for again.
+      if (cosmosRef.current) liveFns.current.fetchVisible()
+      return
+    }
+    readAtRef.current = performance.now()
     if (was !== undefined) {
       fetchGen.current++
       if (was !== overview?.layout) clearSelection()
       const shown = shownRef.current
       if (shown.mode === 'nodes' && shown.items.length) {
-        holdRef.current = { at: performance.now(), from: new Map((shown.items as GraphNodeRow[]).map(n => [n.id, [n.x, n.y] as const])) }
-        // A tile that never comes back still ends the hold.
-        window.setTimeout(() => { if (cosmosRef.current) liveFns.current.refreshShown() }, HOLD_MAX_MS + 50)
+        const hold = { at: performance.now(), from: new Map((shown.items as GraphNodeRow[]).map(n => [n.id, [n.x, n.y] as const])) }
+        holdRef.current = hold
+        // A tile that never comes back still ends the hold: only this hold, as a tile
+        // swap would, so the lights of the memories it keeps stay on them.
+        window.setTimeout(() => { if (cosmosRef.current && holdRef.current === hold) liveFns.current.refreshShown('tiles') }, HOLD_MAX_MS + 50)
       }
       cacheRef.current.clear()
       if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
     }
-  }, [clearSelection, overview, overviewRead.dataUpdatedAt])
+  }, [clearSelection, overview, overviewRead.dataUpdatedAt, refetch])
 
   // ---- the canvas ---------------------------------------------------------
 
@@ -698,9 +964,21 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (el.clientWidth > 0) sizeRef.current = { width: el.clientWidth, height: el.clientHeight }
     colorsRef.current = readGraphColors()
     let g: CosmosGraph
+    const activity = new ActivityRunner({
+      graph: () => cosmosRef.current,
+      shown: () => shownRef.current,
+      layout: () => layoutRef.current,
+      dark: () => colorsRef.current?.dark ?? false,
+      movedAt: () => movedAt.current,
+      draw,
+    })
     try {
+    // `kcActivity` is this repo's own key: only the patched shader reads it.
     g = new Graph(el, {
       enableSimulation: false,
+      // Culling draws every mark twice (a depth pass, then colour); side by side
+      // on the 23k store, both themes, it changed no pixel by more than 2 levels.
+      pointOcclusionCulling: false,
       enableZoom: false,
       enableDrag: false,
       rescalePositions: false,
@@ -719,7 +997,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // A slight bow, so two links that meet at a memory read apart.
       curvedLinks: true,
       curvedLinkSegments: 9,
-      curvedLinkControlPointDistance: 0.15,
+      curvedLinkControlPointDistance: LINK_BOW,
       backgroundColor: colorsRef.current.background,
       focusedPointRingColor: colorsRef.current.ring,
       hoveredPointRingColor: colorsRef.current.ring,
@@ -727,10 +1005,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       pixelRatio: window.devicePixelRatio || 1,
       transitionDuration: MOTION_MS,
       attribution: '',
+      // Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs).
+      kcActivity: activity.uniforms,
+      kcAfterDraw: () => {
+        // The names move with the marks in the same frame, not one frame ahead of them.
+        liveFns.current.followLabels()
+      },
       onPointMouseOver: (index) => {
         const item = shownRef.current.items[index]
         hoveredRef.current = index
-        if (!item) return
+        // A finger has no hover: a mark under it while panning names nothing.
+        if (!item || touchInputRef.current) return
         const at = toScreen(viewRef.current, sizeRef.current, item)
         const text = shownRef.current.mode === 'nodes' ? (item as GraphNodeRow).label : (item as GraphCluster).label ?? fmtNumber((item as GraphCluster).count)
         const size = sizeRef.current
@@ -740,9 +1025,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         hoverShownRef.current = !!placed
         setHover(placed ?? null)
         // Its own links light up and the rest dim.
-        liveFns.current.paintLinks(); g.render(0, 0)
+        liveFns.current.paintLinks(); draw()
       },
-      onPointMouseOut: () => { hoveredRef.current = null; hoverShownRef.current = false; setHover(null); liveFns.current.paintLinks(); g.render(0, 0) },
+      onTransitionStart: () => {
+        const m = motionRef.current
+        m.running = true
+        // cosmos.gl ends a motion silently when it aborts one: past its length the tab ends it.
+        if (m.deadline !== null) clearTimeout(m.deadline)
+        m.deadline = window.setTimeout(() => endMotion(m.final), m.ms + MOTION_GRACE_MS)
+      },
+      onTransitionEnd: () => endMotion(null),
+      onPointMouseOut: () => { hoveredRef.current = null; hoverShownRef.current = false; setHover(null); liveFns.current.paintLinks(); draw() },
       onPointClick: (index) => {
         const shown = shownRef.current
         const item = shown.items[index]
@@ -755,7 +1048,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const node = item as GraphNodeRow
         setOpened({ ref: node.ref, record: node.record })
       },
-    })
+    } as ConstructorParameters<typeof Graph>[1])
     } catch (err) {
       // No WebGL here (an old browser, a locked-down VM): say so; search and filters stay usable.
       // eslint-disable-next-line no-console -- intentional init-failure diagnostic
@@ -764,12 +1057,38 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       return
     }
     cosmosRef.current = g
+    /** The motion ended: by cosmos.gl's signal, or at its deadline with `final`, its own
+     *  places, put first so the memories end there. What waited runs in a task of its own,
+     *  after any motion started in the same call, and waits again for that one. */
+    const endMotion = (final: Float32Array | null) => {
+      const m = motionRef.current
+      // A callback of an older graph never touches the current graph's record.
+      if (cosmosRef.current !== g) return
+      if (m.deadline !== null) { clearTimeout(m.deadline); m.deadline = null }
+      if (!m.running) return
+      m.running = false
+      if (final) { g.setPointPositions(final, true); m.waiting = false; g.render(0, 0) }
+      if ((m.waiting || m.refresh) && m.release === null) m.release = window.setTimeout(() => {
+        m.release = null
+        if (m.running || cosmosRef.current !== g) return
+        const refresh = m.refresh
+        m.refresh = null
+        if (refresh) liveFns.current.refreshShown(refresh)
+        if (m.waiting) draw()
+      }, 0)
+    }
     // The tab's gestures are the camera's only owner; cosmos.gl's own d3-zoom
     // would pan from a stale transform on a touch or a press over a point.
     silenceCosmosZoom(g)
+    activityRef.current = activity
+    liveFns.current.syncActivity()
     // The WebGL device starts after the constructor returns, so a browser without
     // WebGL fails here rather than in the try above.
-    g.ready.catch(err => { if (!disposed) setCanvasError(err) })
+    g.ready.catch(err => {
+      if (disposed) return
+      activity.dispose(); activityRef.current = null
+      setCanvasError(err)
+    })
     // cosmos.gl's world origin: the centre of its `spaceSize` square (default 4096).
     originRef.current = { ox: COSMOS_SPACE / 2, oy: COSMOS_SPACE / 2 }
     if (overview?.bounds) viewRef.current = fitBox(overview.bounds, sizeRef.current)
@@ -779,8 +1098,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
 
     const { detach, cancel } = attachGraphGestures(el, {
       // A pan or zoom by hand stops a camera move in flight, where it is.
-      panBy: d => { liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); liveFns.current.viewChanged() },
-      zoomAt: (at, f) => { liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); liveFns.current.viewChanged() },
+      panBy: d => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); liveFns.current.viewChanged() },
+      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); liveFns.current.viewChanged() },
+      hold: down => {
+        handHeld.current = down; handMovedAt.current = performance.now()
+        // A hand that lands stops a settle under way; lifting it starts the one
+        // settle that places the names again.
+        if (down) { if (settleRef.current) clearTimeout(settleRef.current) }
+        else liveFns.current.viewChanged()
+      },
     }, {
       overNode: () => hoveredRef.current !== null,
       onBox: setBox,
@@ -807,16 +1133,23 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       },
     })
     cancelGesture.current = cancel
+    const notePointer = (e: PointerEvent) => { touchInputRef.current = e.pointerType === 'touch' }
+    el.addEventListener('pointerdown', notePointer, true)
+    el.addEventListener('pointermove', notePointer, true)
     // Recolour live when the user switches light/dark (`<html data-theme>`).
     const themeObserver = new MutationObserver(() => {
       colorsRef.current = readGraphColors()
       g.setConfigPartial({ backgroundColor: colorsRef.current.background, focusedPointRingColor: colorsRef.current.ring, hoveredPointRingColor: colorsRef.current.ring })
-      liveFns.current.paint(); g.render(0, 0); liveFns.current.placeOverlay()
+      liveFns.current.paint(); draw(); liveFns.current.placeOverlay()
     })
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     teardown = () => {
+      activity.dispose(); activityRef.current = null
       detach(); cancelGesture.current = null; themeObserver.disconnect()
+      el.removeEventListener('pointerdown', notePointer, true); el.removeEventListener('pointermove', notePointer, true)
       g.destroy(); cosmosRef.current = null
+      // destroy() ends a running motion with no signal: nothing waits on this graph.
+      resetMotion()
     }
     }).catch(err => { if (!disposed) setCanvasError(err) })
     return () => {
@@ -837,8 +1170,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
 
   // A new kind filter fetches its own nodes; the cache is kept per kind set.
   useEffect(() => {
-    // Answers still in flight were asked for the old filter.
-    fetchGen.current++; clearSelection()
+    // Answers still in flight were asked for the old filter, and so were its lights,
+    // even where the same clusters stay drawn.
+    fetchGen.current++; clearSelection(); activityRef.current?.reset()
     if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
   }, [clearSelection, kinds])
 
@@ -867,23 +1201,58 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // ---- search over every node, on the server -----------------------------------
 
   useEffect(() => { clearSelection() }, [clearSelection, searchInput, search])
-  useEffect(() => { const t = setTimeout(() => setSearch(searchInput.trim()), 300); return () => clearTimeout(t) }, [searchInput])
+  useEffect(() => { const t = setTimeout(() => setSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS); return () => clearTimeout(t) }, [searchInput])
   useEffect(() => {
     if (!ready) return
-    if (!search) { setMatches(null); return }
+    if (!search) { setLit(null); return }
     let live = true
     void api.memoryGraphSearch(store, search, { kinds }).then(r => {
       if (!live) return
       if (r.layout !== layoutRef.current) { liveFns.current.relayout(); return }
-      setMatches(new Set(r.matches.map(m => m.id)))
+      setLit({ set: litFrom(r.matches), total: r.total })
+      // The camera fits what lit up, wherever in the store it is.
       if (r.matches.length) {
-        const xs = r.matches.map(m => m.x), ys = r.matches.map(m => m.y)
-        flyTo(fitBox([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], sizeRef.current, 64))
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+        for (const m of r.matches) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x); y1 = Math.max(y1, m.y) }
+        flyTo(fitBox([x0, y0, x1, y1], sizeRef.current, 64))
       }
-    }).catch(error => { if (live) { setMatches(null); setLiveError({ error, retry: () => setReloads(n => n + 1) }) } })
+    }).catch(error => { if (live) { setLit(null); setLiveError({ error, retry: () => setReloads(n => n + 1) }) } })
     return () => { live = false }
   }, [search, kinds, ready, store, flyTo, reloads, overview?.layout])
-  useEffect(() => { matchesRef.current = matches; if (cosmosRef.current) { paint(); cosmosRef.current.render(0, 0); placeOverlay() } }, [matches, paint, placeOverlay])
+
+  /** Fade the canvas to the new lit set (or back to none) over one camera move's
+   *  ease; at once with reduced motion. Names hide while it fades and come back
+   *  for the new set. */
+  const fadeFrame = useRef<number | null>(null)
+  useEffect(() => {
+    const next = lit?.set ?? null
+    if (fadeFrame.current !== null) { cancelAnimationFrame(fadeFrame.current); fadeFrame.current = null }
+    // shortcut: a set that lands mid-fade starts from the one it was fading to;
+    // blend from the drawn colours if that step ever shows.
+    fadeRef.current = { from: fadeRef.current.to, to: next, t: reducedRef.current || !cosmosRef.current ? 1 : 0 }
+    const repaint = () => { liveFns.current.paint(); draw() }
+    if (fadeRef.current.t >= 1) { repaint(); liveFns.current.placeOverlay(); return }
+    setLabels([])
+    const t0 = performance.now()
+    const step = (now: number) => {
+      const t = Math.min(1, (now - t0) / MOTION_MS)
+      fadeRef.current = { ...fadeRef.current, t }
+      repaint()
+      if (t < 1) fadeFrame.current = requestAnimationFrame(step)
+      else { fadeFrame.current = null; liveFns.current.placeOverlay() }
+    }
+    fadeFrame.current = requestAnimationFrame(step)
+  }, [draw, lit, setLabels])
+  useEffect(() => () => { if (fadeFrame.current !== null) cancelAnimationFrame(fadeFrame.current) }, [])
+  // A face the page loads only once a label uses it (the semibold topic names)
+  // measures as its fallback until then, which cuts those names short: measure
+  // again once it is in.
+  useEffect(() => {
+    const fonts = typeof document === 'undefined' ? undefined : document.fonts
+    const remeasure = () => { measureRef.current?.widths.clear(); liveFns.current.placeOverlay() }
+    fonts?.addEventListener?.('loadingdone', remeasure)
+    return () => fonts?.removeEventListener?.('loadingdone', remeasure)
+  }, [])
 
   // ---- zoom controls: + and − about the centre, and fit the whole store ---------
 
@@ -922,7 +1291,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(ZOOM_STEP) }
     else if (e.key === '0') { e.preventDefault(); fitAll() }
   }
-  useEffect(() => { focusRef.current = focusId; if (cosmosRef.current) { paint(); cosmosRef.current.render(0, 0) } }, [focusId, paint])
+  useEffect(() => { focusRef.current = focusId; if (cosmosRef.current) { paint(); draw() } }, [draw, focusId, paint])
   const focusedText = useMemo(() => {
     if (!focusId) return ''
     const shown = shownRef.current
@@ -939,6 +1308,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const reload = () => {
     setLiveError(null)
     fetchGen.current++; clearSelection()
+    // The user asked: the server reconciles first, and the nodes are read again
+    // whatever revision comes back.
+    revisionRef.current = undefined
+    reconcileRef.current = true
     setReloads(n => n + 1)
     void refetch()
   }
@@ -959,7 +1332,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   return <Card className="mb-0 max-w-none">
     {title}
     <div className="mb-3 flex flex-wrap items-center gap-2">
-      <input aria-label={i18nT('pages.overview.memoryGraphTab.search_memory_nodes')}
+      {/* type=search: the browser's own clear button and Escape empty it, and the graph fades back. */}
+      <input type="search" aria-label={i18nT('pages.overview.memoryGraphTab.search_memory_nodes')}
         className="bg-bg-elevated border border-border rounded-md px-3 py-1.5 text-text text-sm font-body outline-hidden transition-colors focus-ring min-w-[200px] flex-1"
         placeholder={i18nT('pages.overview.memoryGraphTab.search_nodes')} value={searchInput} onChange={e => setSearchInput(e.target.value)} />
       <KindPills wrap={!phone} kind={kind} counts={counts} marks={KIND_MARKS} onChange={k => { setKind(k); setPicked(null) }} />
@@ -975,7 +1349,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       <div ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
         aria-label={i18nT('pages.overview.memoryGraphTab.memory_graph')} aria-describedby="memory-graph-keys"
         onKeyDown={onKey} onBlur={() => setFocusId(null)} data-testid="memory-graph-canvas"
-        className="w-full overflow-hidden rounded-md border border-border bg-bg-elevated focus-ring" style={{ height }} />
+        className="relative w-full overflow-hidden rounded-md border border-border bg-bg-elevated focus-ring" style={{ height }} />
       {canvasError != null && <div className="absolute inset-x-3 top-3">
         <ErrorNotice askAgent testId="memory-graph-canvas-error" messagePlacement="below"
           title={i18nT('pages.overview.memoryGraphTab.canvas_unavailable')} message={errMessage(canvasError) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} />
@@ -984,7 +1358,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       <p className="sr-only" aria-live="polite">{focusedText}</p>
       {/* inset-px: the canvas's border, so the overlay's origin is the drawing's. */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-px overflow-hidden">
-        {canvasError == null && <GraphLabels sink={labelSink} initial={labelsRef} />}
+        {canvasError == null && <GraphLabels sink={labelSink} initial={labelsRef} track={trackLabel} />}
         {hover && <GraphLabel label={hover} reduced testId="memory-graph-hover" />}
         {box && <div data-testid="memory-graph-box" className="absolute rounded-sm border border-accent bg-[color-mix(in_srgb,var(--accent)_12%,transparent)]" style={{ left: box.x, top: box.y, width: box.width, height: box.height }} />}
       </div>
@@ -999,29 +1373,45 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         </IconButtonGroup>
       </div>}
       {opened && <MemoryGraphDetail store={store} record={opened.record} nodeRef={opened.ref} phone={phone} onClose={() => setOpened(null)} onRefresh={reload} />}
-      {picked && <div role="status" className="absolute left-3 top-3 flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text shadow-sm">
-        <span className="tabular-nums">{i18nT('memoryPage.graph_selected', { count: picked.count, formatted: fmtNumber(picked.count) })}</span>
-        {jump && <Btn primary className="min-h-8 whitespace-nowrap" onClick={() => jump([], undefined, picked)}>{i18nT('memoryPage.show_in_memories')}</Btn>}
-      </div>}
+      <div className="absolute left-3 top-3 flex flex-col items-start gap-2">
+        {/* How many memories are lit, said once, where the box count is. */}
+        {lit && !picked && <div role="status" data-testid="memory-graph-lit" className="rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">
+          {i18nT('memoryPage.graph_found', { count: lit.total, formatted: fmtNumber(lit.total) })}
+        </div>}
+        {picked && <div role="status" className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text shadow-sm">
+          <span className="tabular-nums">{i18nT('memoryPage.graph_selected', { count: picked.count, formatted: fmtNumber(picked.count) })}</span>
+          {jump && <Btn primary className="min-h-8 whitespace-nowrap" onClick={() => jump([], undefined, picked)}>{i18nT('memoryPage.show_in_memories')}</Btn>}
+        </div>}
+      </div>
     </div>
   </Card>
 }
 
 /** The names drawn over the canvas, re-rendered on their own when they move. */
-function GraphLabels({ sink, initial }: { sink: React.MutableRefObject<(labels: PlacedLabel[]) => void>; initial: React.MutableRefObject<PlacedLabel[]> }) {
+function GraphLabels({ sink, initial, track }: { sink: React.MutableRefObject<(labels: PlacedLabel[]) => void>; initial: React.MutableRefObject<PlacedLabel[]>; track: (l: PlacedLabel, el: HTMLElement | null) => void }) {
   const [labels, setLabels] = useState(initial.current)
   const reduced = useReducedMotion()
   useLayoutEffect(() => { sink.current = setLabels; return () => { sink.current = () => {} } }, [sink])
   return <div data-testid="memory-graph-labels"><AnimatePresence initial={false}>
-    {labels.map(l => <GraphLabel key={`${l.id}:${l.text}`} label={l} reduced={reduced} />)}
+    {labels.map(l => <GraphLabel key={`${l.id}:${l.text}`} label={l} reduced={reduced} track={track} />)}
   </AnimatePresence></div>
 }
 
 /** Placement and rendering use the same padded box, including hover names. */
-function GraphLabel({ label: l, reduced, testId }: { label: PlacedLabel; reduced: boolean; testId?: string }) {
-  return <motion.span data-testid={testId} initial={{ opacity: reduced ? 1 : 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+function GraphLabel({ label: l, reduced, testId, track }: { label: PlacedLabel; reduced: boolean; testId?: string; track?: (l: PlacedLabel, el: HTMLElement | null) => void }) {
+  // The element follows the label it shows now, bound after each render. Through a
+  // ref callback on the motion element, a name kept across placements went on riding
+  // its first placement's box and camera in Chromium, beside its disc.
+  const ref = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!track || !el) return
+    track(l, el)
+    return () => track(l, null)
+  }, [l, track])
+  return <motion.span ref={ref} data-testid={testId} initial={{ opacity: reduced ? 1 : 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
     transition={{ duration: reduced ? 0 : MOTION_MS / 1000, ease: easeOut }}
-    className={`absolute box-border px-1.5 text-text [text-shadow:0_0_3px_var(--bg-elevated),0_0_3px_var(--bg-elevated),0_0_6px_var(--bg-elevated)] flex flex-col justify-center whitespace-nowrap ${l.centred ? 'font-semibold items-center text-center' : 'items-start text-left'}`}
+    className={`absolute box-border px-1.5 text-text transition-[filter] duration-150 motion-reduce:transition-none [text-shadow:0_0_3px_var(--bg-elevated),0_0_3px_var(--bg-elevated),0_0_6px_var(--bg-elevated)] flex flex-col justify-center whitespace-nowrap ${l.centred ? 'font-semibold items-center text-center' : 'items-start text-left'}`}
     style={{ left: l.box.x, top: l.box.y, width: l.box.width, height: l.box.height, fontSize: l.px ?? LABEL_PX, lineHeight: TOPIC_LINE_HEIGHT, color: l.color }}>
     {(l.lines ?? [l.text]).map((line, i) => <span key={i}>{line}</span>)}
   </motion.span>

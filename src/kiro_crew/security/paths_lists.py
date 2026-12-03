@@ -35,7 +35,16 @@ def _leaf_segments(spec: str) -> list[str]:
     return spec.split(_LEAF_SEPARATOR)
 
 
+#: KAS's key store under the Kiro home. ``keys/gateway.json`` holds the gateway key a
+#: user enters for KAS, and an agent that read it could call that gateway as the user.
+#: This is the ``$HOME``-rooted default: ``KIRO_HOME`` moves the folder with the rest
+#: of the Kiro home, so ``_home_dir_targets_uncached`` and
+#: ``sandbox_credential_targets`` re-anchor it under the override too.
+_KAS_KEYS_DIR = ".kiro/keys"
+
+
 _SENSITIVE_HOME_DIRS: list[str] = [
+    _KAS_KEYS_DIR,
     # Gateway-owned Kiro auth staging. Owner-only filesystem mode does not
     # isolate another process running as the same UID, so every agent sandbox
     # and the shared read/write hook floor hide this fixed parent.

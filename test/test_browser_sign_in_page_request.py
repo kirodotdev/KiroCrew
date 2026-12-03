@@ -265,3 +265,34 @@ async def test_an_ops_settle_sees_the_page_request_sign_and_its_end_cuts_it() ->
     finally:
         release.set()
     assert relay.methods("Storage.setCookies") == []
+
+
+@pytest.mark.asyncio
+async def test_two_requests_for_one_origin_ask_once_when_one_finishes_while_the_other_waits() -> (
+    None
+):
+    relay, provider = Relay(), PageProvider()
+    guard = _page_guard(relay, provider)
+    entered, go = asyncio.Event(), asyncio.Event()
+    calls = {"n": 0}
+
+    async def denied(_keys: list[str]) -> bool:
+        calls["n"] += 1
+        if calls["n"] == 1:  # the first request waits here, past its cooldown check
+            entered.set()
+            await asyncio.wait_for(go.wait(), _HANG)
+        return False
+
+    guard.browse_denied = denied
+    first = asyncio.ensure_future(guard.on_event(TAB, SID, _fetch(API)))
+    try:
+        await asyncio.wait_for(entered.wait(), _HANG)
+        await asyncio.wait_for(guard.on_event(TAB, SID, _fetch(API)), _HANG)
+        assert len(provider.asked) == 1
+        go.set()
+        await asyncio.wait_for(first, _HANG)
+    finally:
+        go.set()
+        await asyncio.wait_for(asyncio.gather(first, return_exceptions=True), _HANG)
+    assert len(provider.asked) == 1, "the host was asked again within its window"
+    assert len(relay.methods("Storage.setCookies")) == 1

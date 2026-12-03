@@ -443,8 +443,13 @@ def _merge_candidates(
         if _is_steer_row(row) and row["meta"].get("steerState") == _STEER_STATE_RETRACTED:
             continue
         role = row.get("role")
-        kind = "inject" if role == "inject" else "conv" if role in RECALL_ROLES else None
-        if kind is None or not limits[kind]:
+        if role == "inject":
+            kind = "inject"
+        elif role in RECALL_ROLES:
+            kind = "conv"
+        else:
+            continue
+        if not limits[kind]:
             continue
         newest_by_pos[kind].append((None, pos, row))
         if order is not None:
@@ -787,9 +792,9 @@ def cancelled_turn_preamble(
         stop_idx = -1
     # Find the most recent user message. If a stop_event was found, the user
     # message must precede it; otherwise just take the latest user entry.
-    search_end = stop_idx if stop_idx >= 0 else len(recent)
+    boundary = stop_idx if stop_idx >= 0 else len(recent)
     user_idx = -1
-    for i in range(search_end - 1, -1, -1):
+    for i in range(boundary - 1, -1, -1):
         row = recent[i]
         if row.get("role") != "user":
             continue
@@ -823,7 +828,6 @@ def cancelled_turn_preamble(
         return ""
     # Collect the partial output between user_idx and the boundary: the assistant
     # text and the steers the turn took, by the same rule as the Resume restore.
-    boundary = stop_idx if stop_idx >= 0 else len(recent)
     user_text = (recent[user_idx].get("content") or "").strip()
     assistant_text = _partial_turn_output(
         recent[user_idx + 1 : boundary], user_cap=user_cap, assist_cap=assist_cap

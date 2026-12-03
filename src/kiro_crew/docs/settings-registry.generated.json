@@ -955,6 +955,12 @@
       "hint": "The model “Optimize prompt” runs on. 'Same as Background' runs it on the model your background work uses; pick a model to run only Optimize prompt on it."
     },
     {
+      "id": "chat.paste-code-as-a-code-block",
+      "label": "Paste Code as a Code Block",
+      "tab": "chat",
+      "route": "/settings/chat/composer?highlight=chat.paste-code-as-a-code-block"
+    },
+    {
       "id": "chat.pin-forks-of-pinned-sessions",
       "label": "Pin forks of pinned sessions",
       "tab": "chat",
@@ -2072,14 +2078,14 @@
       "label": "Approvals and questions",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-approval",
-      "description": "When the agent needs a tool approval or an answer"
+      "description": "When the agent needs a tool approval or an answer, or a turn stops on an error"
     },
     {
       "id": "notifications.sound-category-turn",
       "label": "Conversation handoffs",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-turn",
-      "description": "When a conversation finishes and hands control back to you. Agent questions use the “Approvals and questions” sound instead."
+      "description": "When a conversation finishes and hands control back to you. A turn that stops on a question or an error uses the “Approvals and questions” sound instead."
     },
     {
       "id": "notifications.sound-category-cron",

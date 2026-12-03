@@ -17,6 +17,8 @@
  *   required — mandatory update (feed floor): no dismissal affordances
  *   required-command — mandatory update on a wheel install
  *   pill / pill-downloading / pill-downloaded — the top-bar pill states
+ *   ready[-armed][-norestart][-noarm][-fail][-low] — the "update ready" dialog
+ *     of a desktop app below the minimum version, one flag per dialog state
  * Plus ?theme=dark|light and ?lang=en|zh-CN.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -31,6 +33,7 @@ import chatReducer from '../src/store/chatSlice'
 import notificationsReducer from '../src/store/notificationsSlice'
 import instancesReducer from '../src/store/instancesSlice'
 import UpdateFoundModal from '../src/components/UpdateFoundModal'
+import UpdateModal from '../src/components/UpdateModal'
 import UpdatePill from '../src/components/UpdatePill'
 import type { StatusData } from '../src/types'
 import '../src/index.css'
@@ -135,6 +138,21 @@ if (scene === 'desktop') {
     ...(required ? { update_required: true, update_min_version: '0.6.0' } : {}),
     update_command: 'curl -fsSL https://download.crew.kiro.dev/cli.sh | sh',
   } as StatusData))
+} else if (scene.startsWith('ready')) {
+  // A desktop app below the minimum version whose build is downloaded.
+  // `-armed`: the update is armed. `-norestart` / `-noarm`: a shell that cannot
+  // restart, or cannot arm. `-fail`: the shell refuses what the button asks.
+  // `-low`: the downloaded build is itself below the minimum.
+  const has = (flag: string) => scene.includes(flag)
+  ;(window as unknown as { updateAPI?: object }).updateAPI = {
+    armsOnQuit: !has('-noarm'),
+    install: async () => { if (has('-fail')) throw new Error('refused') },
+    ...(has('-norestart') ? {} : { relaunch: async () => ({ ok: !has('-fail') }) }),
+  }
+  store.dispatch(sseStatus({ update_required: true, update_min_version: '0.6.0' } as StatusData))
+  queryClient.setQueryData(['update-state'], {
+    state: 'downloaded', version: has('-low') ? '0.5.0' : '0.6.0', armed: has('-armed'),
+  })
 } else if (scene.startsWith('pill')) {
   store.dispatch(setDesktopUpdateAvailable(true))
   if (scene === 'pill-downloading') {
@@ -157,7 +175,7 @@ createRoot(document.getElementById('root')!).render(
           </div>
         ) : (
           <div style={{ width: '100vw', height: '100vh' }} className="bg-bg">
-            <UpdateFoundModal />
+            {scene.startsWith('ready') ? <UpdateModal /> : <UpdateFoundModal />}
           </div>
         )}
       </MemoryRouter>

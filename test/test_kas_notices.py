@@ -59,13 +59,17 @@ def _engine(home: Path) -> Path:
 
 
 def _staged(tmp_path: Path) -> tuple[Path, list[str]]:
-    """A staged engine with a package that ships only a NOTICE, its kept license text, and
-    the generator's argv."""
+    """A staged engine with a package that ships only a NOTICE, its kept license text, the
+    kept texts of code compiled into two packages' binaries, and the generator's argv."""
     home = tmp_path / "kas" / "1.0.0-node22.0.0"
     modules = _engine(home)
     _package(modules, "@scope/kept", "5.0.0", {"NOTICE": "kept notice\n"})
     kept = tmp_path / "kas-licenses"
     _write(kept / "@scope" / "kept-5.0.0" / "LICENSE", "MIT License\n")
+    _write(kept / "@scope" / "kept-5.0.0" / "grammar-1.0.0" / "LICENSE", "grammar license")
+    linked = kept / "alpha-1.0.0" / "@org" / "lib-2.0.0" / "COPYING"
+    linked.parent.mkdir(parents=True)
+    linked.write_bytes(b"\xef\xbb\xbflib license\r\n")
     argv = ["--output", str(home / "THIRD-PARTY-NOTICES.txt"), "--extra-licenses", str(kept)]
     return modules, argv
 
@@ -86,8 +90,14 @@ def test_lists_node_and_every_package_with_its_license_files(tmp_path: Path) -> 
         "  bundle/node_modules/@scope/kept/NOTICE\n"
         "  Its package ships no license file; the license text kept for it follows.\n\n"
         "MIT License\n"
+        "\n  Its binaries compile in code from other projects; their texts follow.\n"
+        "\n  grammar-1.0.0/LICENSE\n\n"
+        "grammar license\n"
         "\nalpha 1.0.0\n"
         "  bundle/node_modules/alpha/LICENSE\n"
+        "\n  Its binaries compile in code from other projects; their texts follow.\n"
+        "\n  @org/lib-2.0.0/COPYING\n\n"
+        "lib license\n"
         "\nbeta 2.0.0\n"
         "  bundle/node_modules/beta/LICENSE-MIT.txt\n"
         "  bundle/node_modules/beta/NOTICE.md\n"
@@ -110,6 +120,66 @@ def test_a_component_with_no_license_text_fails_and_writes_nothing(tmp_path: Pat
     assert "Node.js 22.0.0: no LICENSE in its distribution directory" in err
     assert "omega 9.0.0: add its license text under kas-licenses/omega-9.0.0/" in err
     assert not Path(argv[1]).exists()
+
+
+def test_the_pinned_engine_ships_the_texts_of_code_compiled_into_two_packages(
+    tmp_path: Path,
+) -> None:
+    # onnxruntime-node 1.21.0 links what upstream's ThirdPartyNotices.txt lists, ships
+    # DirectML.dll on Windows and compiles node-addon-api into its addon; the 23
+    # WebAssembly files of @unit-mesh/treesitter-artifacts 1.7.7 come from 22 grammars.
+    notices = _load(NOTICES, "kas_notices")
+    kept = ROOT / "packaging" / "kas-licenses"
+    onnx = kept / "onnxruntime-node-1.21.0"
+    grammars = kept / "@unit-mesh" / "treesitter-artifacts-1.7.7"
+    assert sorted(p.relative_to(onnx).as_posix() for p in onnx.rglob("*") if p.is_file()) == [
+        "DirectML-1.15.4/LICENSE-CODE.txt",
+        "DirectML-1.15.4/LICENSE.txt",
+        "DirectML-1.15.4/ThirdPartyNotices.txt",
+        "LICENSE",
+        "node-addon-api-6.0.0/LICENSE.md",
+        "onnxruntime-1.21.0/ThirdPartyNotices.txt",
+    ]
+    assert sorted(
+        p.parent.relative_to(grammars).as_posix()
+        for p in grammars.rglob("*")
+        if p.is_file() and p.parent != grammars
+    ) == [
+        "@derekstride/tree-sitter-sql-0.3.8",
+        "@tlaplus/tree-sitter-tlaplus-1.5.0",
+        "tree-sitter-bash-0.20.5",
+        "tree-sitter-c-0.20.6",
+        "tree-sitter-c-sharp-0.20.0",
+        "tree-sitter-cobol-0.0.1",
+        "tree-sitter-cpp-0.20.5",
+        "tree-sitter-go-0.19.1",
+        "tree-sitter-java-0.21.0",
+        "tree-sitter-javascript-0.20.1",
+        "tree-sitter-kotlin-0.3.8",
+        "tree-sitter-lua-2.1.3",
+        "tree-sitter-php-0.22.8",
+        "tree-sitter-python-0.20.4",
+        "tree-sitter-ruby-0.20.1",
+        "tree-sitter-rust-0.20.4",
+        "tree-sitter-scala-0.19.0",
+        "tree-sitter-swift-0.4.3",
+        "tree-sitter-toml-0.5.1",
+        "tree-sitter-typescript-0.20.4",
+        "tree-sitter-vue-0.2.1",
+        "tree-sitter-zig-0.2.0",
+    ]
+    home = tmp_path / "kas" / "1.0.0-node22.0.0"
+    modules = _engine(home)
+    _package(modules, "onnxruntime-node", "1.21.0", {})
+    _package(modules, "@unit-mesh/treesitter-artifacts", "1.7.7", {})
+    output = home / "THIRD-PARTY-NOTICES.txt"
+
+    assert notices.main(["--output", str(output), "--extra-licenses", str(kept)]) == 0
+
+    text = output.read_text(encoding="utf-8")
+    for path in [*onnx.rglob("*"), *grammars.rglob("*")]:
+        if path.is_file():
+            assert path.read_text(encoding="utf-8-sig").rstrip() in text, path
 
 
 def test_the_desktop_staging_writes_the_notices_after_the_tree_is_staged() -> None:

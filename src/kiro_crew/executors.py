@@ -76,6 +76,7 @@ __all__ = [
     "cron_queue_depth",
     "discovery_executor",
     "local_auth_executor",
+    "system_metrics_executor",
     "relay_viewer_executor",
     "embed_executor",
     "memory_background_executor",
@@ -154,6 +155,10 @@ _MAX_STATIC_ASSET_WORKERS = 4
 # The token mint's local-owner check is one short ``/proc`` peer lookup, run only
 # after the local secret matched, so two threads cover every legitimate caller.
 _MAX_LOCAL_AUTH_WORKERS = 2
+
+# ``/api/system`` coalesces its collections behind one lock, so only one runs at a
+# time and a second thread would never be used.
+_MAX_SYSTEM_METRICS_WORKERS = 1
 
 # Four workers let the relay viewer's short file reads and control-plane DNS
 # overlap while keeping externally paced requests bounded.
@@ -386,6 +391,7 @@ _cron_pool: ThreadPoolExecutor | None = None
 _discovery_pool: ThreadPoolExecutor | None = None
 _static_asset_pool: ThreadPoolExecutor | None = None
 _local_auth_pool: ThreadPoolExecutor | None = None
+_system_metrics_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _relay_viewer_pool: ThreadPoolExecutor | None = None
 _embed_pool: ThreadPoolExecutor | None = None
 _memory_background_pool: ThreadPoolExecutor | None = None
@@ -592,6 +598,28 @@ def local_auth_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _local_auth_pool
+
+
+def system_metrics_executor() -> ThreadPoolExecutor:
+    """Return the pool for ``/api/system``'s metrics collection, creating it on first use.
+
+    Threads are named ``mc-sysmetrics``. Kept off :func:`subprocess_executor`: every
+    spawn and PTY teardown in the gateway queues there, and on a busy host that queue
+    can hold a collection past a proxy's upstream timeout, though on Linux the
+    collection reads ``/proc`` and starts no subprocess. Off
+    the default executor too, so the subprocesses the collection does start on a host
+    without ``/proc`` cannot delay the getaddrinfo calls the event loop files there.
+    """
+    global _system_metrics_pool
+    if _system_metrics_pool is None:
+        with _lock:
+            if _system_metrics_pool is None:
+                _system_metrics_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_SYSTEM_METRICS_WORKERS,
+                    thread_name_prefix="mc-sysmetrics",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _system_metrics_pool
 
 
 def relay_viewer_executor() -> ThreadPoolExecutor:
@@ -1526,7 +1554,7 @@ def shutdown_maintenance_executor() -> None:
     """
     global _pool, _subprocess_pool, _cron_pool, _discovery_pool, _embed_pool, _recall_pool
     global _memory_background_pool
-    global _static_asset_pool, _local_auth_pool, _relay_viewer_pool
+    global _static_asset_pool, _local_auth_pool, _system_metrics_pool, _relay_viewer_pool
     global _governance_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
@@ -1540,6 +1568,7 @@ def shutdown_maintenance_executor() -> None:
         discovery_pool, _discovery_pool = _discovery_pool, None
         static_asset_pool, _static_asset_pool = _static_asset_pool, None
         local_auth_pool, _local_auth_pool = _local_auth_pool, None
+        system_metrics_pool, _system_metrics_pool = _system_metrics_pool, None
         relay_viewer_pool, _relay_viewer_pool = _relay_viewer_pool, None
         embed_pool, _embed_pool = _embed_pool, None
         memory_background_pool, _memory_background_pool = _memory_background_pool, None
@@ -1570,6 +1599,8 @@ def shutdown_maintenance_executor() -> None:
         static_asset_pool.shutdown(wait=False, cancel_futures=True)
     if local_auth_pool is not None:
         local_auth_pool.shutdown(wait=False, cancel_futures=True)
+    if system_metrics_pool is not None:
+        system_metrics_pool.shutdown(wait=False, cancel_futures=True)
     if relay_viewer_pool is not None:
         relay_viewer_pool.shutdown(wait=False, cancel_futures=True)
     if embed_pool is not None:

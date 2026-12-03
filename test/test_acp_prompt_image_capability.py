@@ -110,7 +110,7 @@ async def test_a_harness_that_advertises_image_still_gets_the_block(tmp_path) ->
     prompt = await _handshake_then_prompt(_client(tmp_path), init, f"look at {p}")
 
     assert [b["type"] for b in prompt] == ["text", "image"]
-    assert prompt[0]["text"] == "look at [image: shot.png]"
+    assert prompt[0]["text"] == f"look at [image: shot.png] {p}"
     assert base64.b64decode(prompt[1]["data"])
 
 

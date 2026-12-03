@@ -409,7 +409,12 @@ every wheel apply checks the pin again under the update lock before downloading
     not apply from the backend; a container needs a newer image. The app's own
     updater does not act on the floor: with the app's update switch off, the
     floor only makes the update-found prompt undismissable, and with it on (the
-    default) the floor has no effect.
+    default) the app downloads the build itself. Either way, once a build that
+    reaches the floor is downloaded, the floor also makes the "Update ready"
+    dialog (`UpdateModal`) undismissable, on a shell that can set an install
+    on quit and only until the person sets it with "Install when I quit".
+    After that the dialog can be closed and the build installs on quit. The
+    app restarts only when the person presses the restart button.
   - No floor forces a restart, however long the update has been waiting.
 - **`check_command`** / **`apply_command`** — select the command update
   provider (`platform/update_provider.py` `CommandProvider`), which then owns
@@ -481,12 +486,16 @@ cannot drift. It resolves the remote git would *actually* fetch from — reading
 `branch.<name>.remote` rather than assuming `origin`, via `ls-remote --get-url`
 so `url.<base>.insteadOf` rewriting is applied — and returns a blocking reason or
 `""`. Host git run through `git_command_env()` does not read the user's global
-or system config or attributes files (a sandboxed agent can write them), so a
-`~/.gitconfig` rewrite reaches some fetches and not others. Each path therefore
-judges the URL ITS OWN fetch will connect to: `resolve_remote_url(proj,
-fetch_env=...)` takes the environment that fetch runs with, and each caller passes
-one variable to both the pin check and the fetch, so the two cannot drift. The
-gateway auto-update (and the route check that decides it) passes its
+config or attributes files, or the system ones outside Windows (a sandboxed
+agent can write them), so a `~/.gitconfig` rewrite reaches some fetches and not
+others. Each path therefore judges the URL ITS OWN fetch will connect to:
+`resolve_remote_url(proj, fetch_env=...)` takes the environment that fetch runs
+with, and each caller passes one variable to both the pin check and the fetch,
+so the two cannot drift. On Windows the env also sets `core.longpaths=true` as
+command-scope config: a user who sets that key in global config would lose it
+here, and a checkout path past 260 characters fails without it. That config
+entry overrides a deliberate `false`. The gateway auto-update (and the route
+check that decides it) passes its
 `git_command_env()` result, so an agent-planted `url.<x>.insteadOf` can neither
 redirect that fetch nor dress up an unapproved origin for it. `kirocrew update`
 and the dashboard update pass `None`: their fetch inherits the process
@@ -2426,17 +2435,24 @@ working surface over a narrowing that was never in effect. Boot differs precisel
 because no prior state proves the fleet is within its ceiling, so boot aborts.
 
 Fingerprint + recovery: the dir fingerprint is `st_mtime_ns + st_size +
-st_ctime_ns` per file (ctime included so a `chmod` that fixes perms — which
+st_ctime_ns` per file (ctime included so a POSIX `chmod` that fixes perms — which
 changes ctime, not mtime/size — busts the cache). The store **always commits**
 the fingerprint after a reload, even one that produced a deny-all for an
 unreadable file, so a persistently-unreadable profile does NOT re-run
 `iterdir`+`read_text` on every synchronous `resolve_active_scope` (a slow-FS
 event-loop wedge). Recovery is the **normal hot-reload path**: because an
 unreadable/malformed profile fails CLOSED (a deny-all — there is nothing STALE
-being served), the only transition needed is "file fixed", and every realistic fix
-(edit, `chmod`, delete, atomic-rename) changes `mtime`/`size`/`ctime` and busts
-the fingerprint, so the next resolve reloads. There is **no** same-metadata bounded
-retry: with fail-closed there is no *preserved* (stale) entry to re-read.
+being served), the only transition needed is "file fixed". An edit, delete,
+atomic-rename or POSIX `chmod` changes `mtime`/`size`/`ctime` and busts the
+fingerprint, so the next resolve reloads. A Windows ACL fix changes none of them
+(`st_ctime_ns` is the creation time there), so the snapshot also records the files
+whose read raised `OSError` (`unreadable_files`), and once every
+`_UNREADABLE_PROBE_S` (5 s) a warm resolve tries to `open` each of them; one that
+opens forces the reload. That is the only same-metadata retry: a folder with no
+such file opens nothing, a file that still fails to open costs one failed `open`
+per interval, one that opens but still fails to read costs one reload per
+interval, and a file that failed only on its encoding (`UnicodeError`) is not
+recorded and not retried.
 
 Freshness picks its reload discipline from **one** condition — has this store ever
 loaded? — not from which thread is calling. `_Snapshot.loaded` records that

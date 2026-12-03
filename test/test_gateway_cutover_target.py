@@ -1,11 +1,12 @@
 """The cutover's target check (``gateway_cutover.target.verify_cutover_target``).
 
 A cutover target is a path the gateway verifies itself: (a) a worktree that ``git
-worktree list`` names for the repository of the checkout the gateway runs from, with
-git run by the gateway; (b) a real directory the operator owns, opened with no link
-followed at its name; (c) holding ``src/kiro_crew/__init__.py`` with no link on the
-way. Each refusal has its own code, the cheap local checks run before git, and every
-state that cannot be read refuses.
+worktree list`` names for the repository the path itself belongs to, whatever checkout
+the gateway runs from (a packaged install runs from none, and the page that offers the
+cutover may manage another clone), with git run by the gateway; (b) a real directory
+the operator owns, opened with no link followed at its name; (c) holding
+``src/kiro_crew/__init__.py`` with no link on the way. Each refusal has its own code,
+the cheap local checks run before git, and every state that cannot be read refuses.
 """
 
 from __future__ import annotations
@@ -78,7 +79,7 @@ async def test_a_worktree_git_does_not_list_is_unknown(tmp_path, running, listed
     listed.append(str(running))
     found, code, error = await target.verify_cutover_target(str(stranger))
     assert (found, code) == (None, "unknown_path")
-    assert "not a worktree of the repository the gateway runs from" in error
+    assert "not a worktree of its repository" in error
 
 
 @pytest.mark.asyncio
@@ -146,15 +147,22 @@ async def test_a_package_reached_through_a_link_is_refused(tmp_path, running, li
 
 
 @pytest.mark.asyncio
-async def test_a_gateway_running_from_no_checkout_has_no_target(
-    tmp_path, listed, monkeypatch
+@pytest.mark.parametrize("packaged", [False, True])
+async def test_the_paths_own_repository_is_asked_whatever_the_gateway_runs_from(
+    packaged: bool, tmp_path, running, listed, monkeypatch
 ) -> None:
+    """A gateway on a packaged install runs from no checkout, and one that runs from a
+    checkout may be asked onto another clone's worktree, so the listing is always the
+    one of the repository the path belongs to, with the same git and the same match."""
     wt = _checkout(tmp_path / "wt-feat")
+    if packaged:
+        monkeypatch.setattr(service, "_running_checkout", lambda: None)
+    found, code, error = await target.verify_cutover_target(str(wt))
+    assert (found, code) == (None, "unknown_path")
+    assert "its repository" in error
     listed.append(str(wt))
-    monkeypatch.setattr(service, "_running_checkout", lambda: None)
-    found, code, _error = await target.verify_cutover_target(str(wt))
-    assert (found, code) == (None, "no_live_checkout")
-    target._listed_worktrees.assert_not_awaited()
+    assert await target.verify_cutover_target(str(wt)) == (wt.resolve(), "", "")
+    target._listed_worktrees.assert_awaited_with(wt)
 
 
 @pytest.mark.asyncio
@@ -225,6 +233,41 @@ async def test_the_listing_runs_the_trusted_git_with_hooks_off_and_no_location_o
     assert kwargs["env"]["PATH"].split(os.pathsep)[0] == "/usr/bin"
 
 
+@pytest.mark.asyncio
+async def test_the_repository_is_read_with_the_same_trusted_git(tmp_path, monkeypatch) -> None:
+    """The record's repository is asked the one way the check asks git, and a path that
+    is no real directory runs no git at all."""
+    monkeypatch.setattr(platform_compat, "trusted_git_bin", lambda: "/usr/bin/git")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+    monkeypatch.setattr(
+        git_config_hooks,
+        "config_hook_disable_args_sandboxed_async",
+        AsyncMock(return_value=["-c", "hook.pre-x.enabled=false"]),
+    )
+    wt = _checkout(tmp_path / "wt")
+    run = AsyncMock(return_value=(0, f"{tmp_path / 'main' / '.git'}\n", ""))
+    monkeypatch.setattr(host_tools, "run_tool", run)
+    assert await target.repository_of(str(wt)) == str(tmp_path / "main" / ".git")
+    (argv,), kwargs = run.await_args
+    assert argv == [
+        "/usr/bin/git",
+        "-C",
+        str(wt),
+        "-c",
+        "hook.pre-x.enabled=false",
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+    ]
+    assert "GIT_DIR" not in kwargs["env"]
+    run.reset_mock()
+    assert await target.repository_of(str(tmp_path / "missing")) == ""
+    assert await target.repository_of("relative/wt") == ""
+    run.assert_not_awaited()
+    run.return_value = (128, "", "fatal: not a git repository")
+    assert await target.repository_of(str(wt)) == ""
+
+
 # ── with a real repository ────────────────────────────────────────────────────
 
 
@@ -252,7 +295,7 @@ async def _run_unsandboxed(cmd, *, timeout=30, env=None):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-async def test_a_real_worktree_of_the_running_repository_is_accepted_and_another_is_not(
+async def test_a_real_worktree_root_of_its_own_repository_is_accepted_and_nothing_else(
     tmp_path, monkeypatch
 ) -> None:
     main = tmp_path / "main"
@@ -278,6 +321,24 @@ async def test_a_real_worktree_of_the_running_repository_is_accepted_and_another
     )
 
     wt = (tmp_path / "wt-feat").resolve()
-    assert await target.verify_cutover_target(str(tmp_path / "wt-feat")) == (wt, "", "")
-    found, code, _error = await target.verify_cutover_target(str(tmp_path / "wt-other"))
-    assert (found, code) == (None, "unknown_path")
+    other_wt = (tmp_path / "wt-other").resolve()
+    inside = _checkout(tmp_path / "wt-other" / "nested")
+    # From a checkout and from a packaged install alike: a worktree of the running
+    # repository and one of another clone are targets, a directory inside one is not.
+    for running in (main, None):
+        monkeypatch.setattr(service, "_running_checkout", lambda running=running: running)
+        assert await target.verify_cutover_target(str(tmp_path / "wt-feat")) == (wt, "", "")
+        assert await target.verify_cutover_target(str(tmp_path / "wt-other")) == (
+            other_wt,
+            "",
+            "",
+        )
+        found, code, _error = await target.verify_cutover_target(str(inside))
+        assert (found, code) == (None, "unknown_path")
+    # The record names each target's own repository.
+    assert Path(await target.repository_of(str(tmp_path / "wt-other"))).resolve() == (
+        (other / ".git").resolve()
+    )
+    assert Path(await target.repository_of(str(tmp_path / "wt-feat"))).resolve() == (
+        (main / ".git").resolve()
+    )

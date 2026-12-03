@@ -1481,6 +1481,11 @@ manager (`crew_removal._destroy_member_thread_sessions`),
 which also ends a live process for the thread, unless another live crew still
 derives the slug. `kirocrew agent delete` leaves them: it has no session manager,
 and the map is the gateway's to rewrite.
+The same deletes drop a paused Bot's pause record for those thread keys under the same
+conditions (`crew_removal._remove_member_leftovers`, `crew_pause.forget_root`),
+continuing nothing, so a Bot re-made under that slug does not start paused;
+`kirocrew agent delete` leaves it, as it leaves the map, since the gateway holds the
+pause state in memory.
 A template has no workspace of its own, so a worker template a crew opens with
 `session_create` (`agent="kirocrew-worker"`) inherits the crew's workspace along
 with its store; naming another crew bound elsewhere stays refused
@@ -1914,17 +1919,87 @@ not retried for that fault: the conversation is already cleared and only the rec
 missing. A refused press shows a notice by cause:
 `slot_queue_pending` says to wait, `turn_in_flight` says to stop the turn first.
 
+**Pause.** A Bot's pause IS conductor mode's Pause all with the Bot's own pinned
+thread as the root: one record in `crew_pause.py`, no store of its own
+(decision 2026-12-01). A quiet **Pause** pill sits beside Fresh start in the
+Profile card head (`CrewBotPauseControl.tsx`), in the same pill grammar, for a Bot
+this gateway holds (none while the slug's thread belongs to another crew), shown to
+the owner only, as Make a copy is: the routes are owner-only, so a teammate's card
+draws no pill or paused line and its pause read does not start (the Sessions tab's
+worker list still reads the same route). Pressing
+it opens the page's themed confirm, which says it stops the Bot's current turn and
+the N running workers now (N from the worker-list read for the thread), that its
+Heartbeat, check-ins and own schedules skip and messages wait until Resume, and
+what is not held: a scheduled run already going, a schedule that runs several agents
+in turn, and chats that run the Bot elsewhere. A thread not open yet is opened first
+with `POST /api/members/{slug}/thread`; the pill then calls
+`POST /api/chat/slots/{key}/crew-workers/pause` for the returned key. While paused
+the head reads **Paused** with a **Resume** pill (`.../resume`), one pill whose word
+changes; the state is the worker-list query's `paused`, re-read after each press,
+and a failure renders through `ErrorNotice` under the pills. A failed read whose last
+answer did not say paused offers no pill and says the state could not be checked;
+the read polls again on its own. The Schedules tab shows one muted line above its lists while
+the root's own pause stands (`useBotPaused`: the answer's `paused` less one with
+`root_released`, as `crew_pause.root_paused` reads it; the head keeps Resume while
+a resumed Bot still holds a worker), and each schedule the pause skips
+(`CrewScheduleList`'s `botPaused`: a listed job whose agent sequence does not run
+several agents; a script or command job ignores its sequence) reads **Paused**
+with no next run and is never Up next; a running one keeps **Running**.
+The Bots page row (`CrewmateRowBody`, roster and switcher) shows a **Paused** chip
+where the Stopped chip sits, from the row's `paused: true` (`GET /api/members`, in
+memory, omitted otherwise). The notice row Pause writes on the thread carries
+`meta.bot`, and its fallback text (for a linked channel's mirror and SSE readers)
+says "You paused this bot ... Resume from its profile."; `CrewPausedNoticeCard`
+draws the Bot string from that meta wherever notice rows are drawn. The Bot's own
+chat draws none (`isCrewmateChatRow`, decision 2026-10-09 "the crewmate chat draws messages
+only"), so there the card head and the roster chip say it is paused. Each
+`crew_paused` refusal on a Bot's chat or one of its workers names the Bot's profile
+instead of the Board (`bot_pause.paused_text`).
+
+What it holds, beyond the conductor mode hold (the turn and every running worker at
+every depth stopped with the Stop mechanism, a turn waiting on the person left as it
+is, sends queued, no new session): the Bot's thread is held by its own slot mode
+(`crew_pause.slot_is_pause_root`, the `mode == "member"` rule of
+`crew_mode._row_is_mate_root`), never by the memory-only `known_mate_roots()`, so a
+restart does not free it -- in `crew_pause.holds_slot`, the session-create refusal
+and the paused-root Continue refusal. Hidden wakes wait: `mate_thread_wakes._flush`
+takes nothing while the thread is held (`wake_held`), a goal-setup nudge waits on
+the same hold (`goal_setup`), `mate_welcome.dispatch_hidden_turn` starts nothing, an
+app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. Its
+Heartbeat and goal check-ins record `skipped: the Bot is paused`
+(`goal_reminder.fire`), and a schedule that runs as this Bot alone skips too,
+leaving its last outcome and failure count as they were (`learn-cron-dashboard`);
+nothing skipped is run on Resume. When the thread open rebinds a paused Bot to a
+new thread key, the pause record moves to the new key in the same step
+(`crew_pause.rename_root`), and the old
+thread's stopped turn is not continued there. A move that fails writes the old
+binding back and fails the open (`member_binding_write_failed`), so the pause still
+stands on the bound thread and the next open retries the move. A Fresh start on a paused
+Bot's thread saves the drop of the Bot's own stopped turn from what Resume continues
+(`crew_pause.release`) before it clears, so Resume starts no turn on the cleared
+conversation; its stopped workers are still continued. A drop that cannot be saved
+refuses the Fresh start with nothing cleared (`pause_file_unsaved`), and a clear that
+stays queued puts the turn back (`crew_pause.rehold`). A restart keeps the
+record, the queued messages and the owed turns, and drops the worker reports, app
+wakes and notes that waited in memory, as after a Stop.
+
 A Bot created on the New Bot card owes a goal welcome (`kind: "goal"`).
 Its first turn runs the same once-only claim, emptiness and busy checks and the
 same "no transcript row" dispatch, with the hidden kickoff
 `mate_welcome.goal_kickoff` (`GOAL_WELCOME`): the Bot's first message is
-two short sentences of everyday words, a hello with its name and then a question
-asking what its goal is, with no plan until they answer. The user chose a name
+short and in everyday words, a hello with its name and then a question
+asking what its goal is, with no plan until they answer. The kickoff tells the
+Bot to read its name: a name that points at work ("Release Watcher") gets two or
+three goal guesses, and the user may pick one or give a goal of their own; a
+name that points at no work ("Alex") gets no guess, only the question. The first
+Bot never runs this kickoff: its welcome kind is Mate's, whatever it has been
+renamed to, so its hello asks what to call it and guesses nothing. The user chose a name
 and a look, not a template, so the kickoff also keeps its template, role and
 agent type out of that message. When the record carries a `description`, or
 failing that the Bot's goal record already holds goals (what a
 `crewmate.create` card writes), the kickoff appends it as a first draft of the
-goal, which the Bot restates and asks the user to confirm or change. An
+goal, which the Bot restates first and asks the user to confirm or change;
+guesses from the name follow that draft and never replace it. An
 unreadable goal record only means the kickoff asks for the goal. Once the user
 states or confirms the goal, the Bot proposes it with `set_goal` (a
 `crewmate.goal` card) rather than offering a schedule: follow-up on a goal is
@@ -2217,7 +2292,7 @@ the provider template. A legacy schedule carrying only `agent_id` stays in Globa
 Memory V1 even when that string matches a member alias. The editor lists private
 member jobs by exact `member_id`, and an existing job's member is immutable.
 Legacy jobs retain their previous template/sequence display attribution and show
-Global Memory V1 in the member's Profile Schedules pane. Displaying an old schedule there
+"Uses Global memory" in the member's Profile Schedules pane. Displaying an old schedule there
 does not migrate it or grant access to that member's member store.
 
 `resolve_effective_model` is the single source of truth for what model a new
@@ -2528,9 +2603,20 @@ edge it overlaps by 4px. The chip holds the name and the activity line,
 centred. The whole stack is the one button. In the phone shell bar it leaves
 the bar's grid (`fixed`, centred on the viewport, an empty cell holding the
 middle column), keeps its face inside the 42px bar and hangs its chip below it.
-There it is capped to the viewport's width less 6rem a side
-(`max-w-[calc(100vw-12rem)]`), so a long name or activity line truncates
-instead of reaching the side controls, and the button passes input through
+There its width is capped by what the bar's two side groups leave either side
+of the viewport's centre (`useBarStackCap.ts`): the nearer side's innermost
+control, counted at its 44px touch target, sets the room on both sides, less
+4px. The side groups are not equal: a remote crew puts the crew switcher before
+the drawer toggle, and the trail holds the search and panel openers. The cap
+never goes below the chip's 7rem floor. The lead gives way to that floor
+instead: the same measurement publishes a budget for the crew switcher's pinned
+chips, which keep only the whole chips that leave the drawer toggle's touch
+target 4px short of the floor, and list the rest in the switcher menu as
+*no room* ([instances](instances.md), Pinned crew chips). The cap is measured again when the bar or a
+control in it changes size, when a control comes or goes, and on a resize, and
+`max-w-[calc(100vw-12rem)]` holds only until the first measurement. A long name
+or activity line truncates instead of reaching the side controls, and the button
+passes input through
 (`pointer-events-none`) with only the face and the chip catching it. The bar's
 two side cells (the drawer toggle; the channel chip and panel opener) sit above
 the stack (`relative z-40`, passing input through to their controls only), so
@@ -2720,7 +2806,8 @@ once per live slot and before the provider is claimed
 the conductor) and each worker (a `template` record on `kirocrew-mate-worker`
 carrying the Bot's `member_id`), so a session restored, revived or resumed
 after a restart runs under the Bot's Permissions instead of asking for
-every tool. A worker opened by the conductor takes the record's mode at birth,
+every tool. A session that belongs to a local grant
+(`crew_api_app_turn.grant_of`) is not seeded. A worker opened by the conductor takes the record's mode at birth,
 not the thread's live grant, read once its own record is on disk
 (`crewmate_approval.seed_new_worker`), so a Profile change saved while the
 worker was being created still reaches it. The governance ceiling still decides each call
@@ -3182,7 +3269,31 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   whose `spender` aliases exist so no reader sees a session key); both sides are
   compared without the `dashboard_` / `dashboard:` layer prefix
   (`members._slot_part`), since a token row carries the bare slot key and a bind
-  may carry the prefixed one. Only rows inside the period AND at or after the
+  may carry the prefixed one. It also sums the rows of the Bot's scheduled jobs:
+  every job in the job store whose stored `member_id` is non-empty and equals
+  the Bot's roster `member_id`, read off the raw records by
+  `cron_service.readers.member_job_ids_from_disk` (read-only, off the event loop,
+  a record without a non-empty string `id` skipped). That id is the Bot a
+  schedule runs as, fixed when the schedule is made (`bind_cron_memory`, a Bot's
+  own `cron_add` and a Schedule-page pick alike; an update that changes it is
+  refused), never `owner_member_id`, which names who made the job and would
+  count one job under two Bots; a Bot with no roster `member_id` counts no job
+  rows. A job J's row is one whose bare `slot` is `cron:J` or starts with
+  `cron:J:` (a persistent run, a stateless run `cron:J:<run>`, a persistent
+  sequence step `cron:J:<agent>`; every step of a multi-agent job counts under
+  the job's Bot), or a reply typed in a tab linked to the job's session, whose
+  `transcript` (the tab's linked key) is `cron:J` or starts with `cron:J:`. A
+  tab merely NAMED like a job (`cron-J`, `cron_J_…`) is not matched, since a
+  person may name their own tab that way, and replies written before rows
+  carried `transcript` (2026-11-13) are not counted. A row matching a thread,
+  a worker and a job counts once. Not counted: the runs of a removed job (no
+  record names its Bot any more, and run history keeps no Bot; a one-time job
+  removes itself after a run that succeeds, while a failed one is kept paused,
+  so its runs count), and the workers a scheduled run starts, which are filed
+  under the job's own slot rather than the Bot's thread fold. Check-ins and
+  the heartbeat are already counted once, as hidden turns in the Bot's thread
+  that write no `cron:` row. Job ids and names never leave the server. Only
+  rows inside the period AND at or after the
   thread binding's `created_ts` count, and only while the binding names this
   Bot and this slot (otherwise the answer has no figures and the card is
   hidden), so a memory-store change (a new slot key, a rewritten binding)
@@ -3193,17 +3304,20 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   shown reads **Not reported**, never 0, and units are never converted or
   estimated. A fold that dropped units, boards or tasks (`omitted`,
   `units_omitted`, a board's `tasks_omitted`) reads **At least**, since a
-  worker may be missing; a fold that is not warm reads **Still counting** for
+  worker may be missing, and so does a job store that is present but unusable
+  (`_read_job_records`' `loadable` is False), since a job may be missing; a
+  missing store is no jobs; a fold that is not warm reads **Still counting** for
   the whole card and asks one background prime. A failed read keeps the
   period control and shows an `ErrorNotice` with the ask-an-agent hand-off in
   place of the figures, so another period can be tried; an answer with no
   figures (an unreadable fold, a binding that does not match) hides the card,
   as does the first read until it answers. While another period is read the
   card reads **Still counting**, never the last period's figures. The credits
-  row is labelled **Chat and task credits**, since unlike **Credits used** it
-  counts the Bot's own chat too. Worker session keys never leave the server.
-  Not counted yet: scheduled job runs (`cron:<job id>` slots), the Bot's
-  channel threads and sub-agent turns; a muted line under the figures says so.
+  row is labelled **Chat, task and schedule credits**, since unlike **Credits
+  used** it counts the Bot's own chat and its scheduled jobs too. Worker session
+  keys never leave the server. Not counted: a removed job's runs, the workers
+  its scheduled runs start, the Bot's channel threads and sub-agent turns; a
+  muted line under the figures says so.
   The card reads again on each open of the tab and each period change;
 - the tab has **two pages**. The first only shows state, in four sections
   (six with **Credits used** and **Usage**),
@@ -3286,7 +3400,8 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   (`ACP_BACKENDS_MEMBER_PANEL`) the session array gains a
   `members.member_mate_session_server` element (`acp/member_goal_mount.py`),
   withheld like the panel when the server or one of its tools is switched
-  off, and when the spec excludes the server whole
+  off, when the spec declares `"tools": []` (then every member mount is
+  withheld, and the Bot cannot set goals by chat), and when the spec excludes the server whole
   (`default_crew_servers.withheld_whole`: `excludedTools` naming
   `@kirocrew-mate`, `managedToolPolicy.excludeServers`, a whole-server deny),
   where the Bot's wording names no goal tool either. Kiro Crew's own default agent, the conductor and a Bot's own file are
@@ -3342,7 +3457,8 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   minutes; a newer save, of that goal or another, replaces a waiting nudge).
   After a person's Stop in the thread it waits for the next turn that starts in
   the thread to end (`mate_thread_wakes.stop_held`), like the thread's other
-  wakes, and the ten minutes start again when that turn ends the hold.
+  wakes, and the ten minutes start again when that turn ends the hold. While
+  the Bot is paused it waits the same way until Resume (`wake_held`).
   It names the goal that changed by number and id, lists every goal, and asks
   the Bot to say back that goal in a sentence. A goal set on a `crewmate.goal`
   card already answered the Heartbeat on its checkbox (the record's
@@ -3669,12 +3785,23 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   the cron timer itself stops firing once the event is set) starts no turn and
   logs `skipped: the gateway is stopping`. A wake whose thread a monitor loop
   drives (`goal_reminder._monitor_loop_drives`, the work ledger's own
-  `ledger_wake.worker_looping` over `autonudge.get_instance()`: the bare,
-  `dashboard_` and channel keys, an active bounded loop with budget left; any
-  failure reads as no loop) starts no turn either and logs
-  `skipped: a monitor loop is running`, since between two loop cycles the
-  thread is idle. While a `crewmate.key_results` card the Bot proposed is
-  pending or applying in the thread (`goal_reminder.milestones_card_waiting`;
+  `ledger_wake.worker_loop_will_fire` over `autonudge.get_instance()`: the
+  bare, `dashboard_` and channel keys, an active bounded loop with budget left
+  and not in its person-wait hold; any failure reads as no loop) starts no turn
+  either and logs `skipped: a monitor loop is running`, since between two loop
+  cycles the thread is idle. A loop in its person-wait hold (`waiting_on_person`,
+  set by `_holds_for_person_wait` while every open work-ledger item waits on a
+  person with a current ask record and nothing moved since the loop's last
+  turn) does not count: a held tick fires no turn and the hold has no bound, so
+  the wake runs as it would with no loop until the patrol's next tick finds the
+  hold released (a report, a `decide` or a `close`). The loops are judged one by
+  one, so a held patrol under one key spelling does not hide a loop that will
+  fire under another. `ledger_wake.worker_looping` still counts the held loop,
+  because the work ledger's stale check, the crew row and session activity read
+  that answer. The stale-fields wake (`dashboard/stale_wake.py`) reads the same
+  `_monitor_loop_drives`, so it skips and runs by the same rule. While a
+  `crewmate.key_results` card the Bot proposed is pending or applying in the
+  thread (`goal_reminder.milestones_card_waiting`;
   an unreadable card store counts as no card), the prompt drops new milestones
   from its next steps and says the card already waits on the user, so a wake
   does not propose a second card.
@@ -5218,7 +5345,9 @@ compaction, and the long-task and
 team rules every turn needs: the item budget, no split by default, one owner per
 artifact and one integrator per output, merging two lines, reusing a finished
 worker only for the next step of its own line, the plan reviewer, the `pr_merged` bar,
-the hourly check on a quiet wake, routine incidents, and reporting before a park) are written once,
+the hourly check on a quiet wake, routine incidents, reporting before a park, and
+writing every time the person reads in the zone `[CURRENT DATE]` names, since the
+`work_brief`, work-ledger, GitHub and log stamps a conductor reads are UTC) are written once,
 in `agent_parts/spec_prompts.py` `_LEDGER_CONDUCTOR_RULES`: the root charter is
 assembled from them (`_CONDUCTOR_PROMPT_SECTIONS`) and `conductor.patrol` names
 each as a placeholder (`context_assembly.member.ledger_rules_block`).
@@ -6251,8 +6380,24 @@ then a count, listed whole or counted (`skills_unlisted`), never a description,
 a path or a body, and no skill is loaded into the caller
 (`mate_capability_catalog.lookup_skills`). A scope that cannot be resolved, or a
 catalog still building, answers `skills_unread` instead of a "no"
-(`test/test_worker_capabilities_skills.py`). No
-prompt names it; its description is deferred like every tool's. The gateway
+(`test/test_worker_capabilities_skills.py`). One
+rule names it, for a skill the user names that the conductor cannot load
+itself: the conductor asks with the skill's name as the `query`, then with one
+word of it when nothing matches. It passes the same `agent` and `backend` it
+will dispatch with: with no `agent` a caller that is not a Bot is answered
+about its own agent, and with no `backend` a Bot is answered for its own
+harness (`worker_capabilities._answer`). When the
+answer shows the worker can load that skill, it writes the name the answer
+lists in the brief (the user's wording when the answer shows no name), passes
+on unchanged what the user said about how to use the skill, and writes none
+of the skill's content. When the skills could not be
+read it asks again once. Otherwise it tells the user what the answer says. It
+never writes a substitute. A Bot's chat carries the rule in
+`conductor.operating_mode`, and both conductors read the same rule, word for
+word, in goal-conductor's `references/dispatch.md`
+(`test/test_crewmate_prompts.py`). The reference adds that there the brief is
+the seed. Its description is deferred like every
+tool's. The gateway
 adds nothing to a reply that says something is unavailable; the hand-off note
 above already shows the catalog. Once the catalog
 names the addition the work needs, the conductor raises the card straight away

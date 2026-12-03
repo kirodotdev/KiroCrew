@@ -72,7 +72,7 @@ only its registry entry (`_FOLDS`, in `crew_log/projection_registry.py`) beside 
 | `crew_log/projection_kernel.py` | `Checkpoint` and the pure fold API (`require_name`, `fold_state_version`, `initial`, `advance`, `projection_of`, `fold`) |
 | `crew_log/projection_budget.py` | the warm memo's byte budget: each fold's measured row cost and the operator ceiling |
 | `crew_log/projection_session.py` | folding one session's log on the projection kernel (`SessionProjections`, `fold_session`) and its savepoint |
-| `crew_log/projection_unit_mark_cache.py` | an older unit's `_UnitMark`, reused while one `lstat` of its directory and of each segment still match |
+| `crew_log/projection_unit_mark_cache.py` | a quiet unit's `_UnitMark`, the newest included, reused while one `lstat` of its directory and of each segment still match |
 | `crew_log/projection_slot_memo.py` | a slot's folds kept warm: the memo, its locks, the revision counter, resume and persist |
 | `crew_log/projection_slot_share.py` | one walk of a slot's units for every cold or stale cell the prime has queued for that slot (`prime_slot_projections`) |
 | `crew_log/projection_readers.py` | reading a slot's and a tree's folds (`fold_slot_checkpoint`, `read_slot_projection`, `units_in_succession`, `read_tree_projection`) |
@@ -492,7 +492,11 @@ an `lstat` of its directory and of each segment match the ones taken before that
 read, so an idle older unit costs two calls rather than an open, a realpath, two header
 reads and a listing; a unit touched within the last 2 s is never reused, and any
 difference, a missing file or a link reads the full mark again
-(`projection_unit_mark_cache.py`). A unit list that only GAINED units at its end -- a
+(`projection_unit_mark_cache.py`). The NEWEST unit's mark is reused the same way, but it
+is stamped only when a full read shows its newest segment unmoved for longer than those
+2 s, so an idle slot costs two calls per unit while a unit being written costs its full
+mark and no stamp pass, and a cached mark the unit has outgrown is dropped on the read
+that finds it changed. A unit list that only GAINED units at its end -- a
 session rollover -- is continued too: the held newest unit is read from above what the
 cell folded and each new unit from its first record, in the order a cold fold reads
 them, with the same ordinal bases, so a long-lived slot does not refold its whole
@@ -1019,7 +1023,10 @@ pass over its one file. Slot folds go first and drop before they advance on a cl
 session folds advance first and drop after, because they READ the closer -- `status`
 reports the session closed -- so the closing value is one a dashboard must be handed.
 The session cell is dropped only when no entry of that unit in the batch came after the
-closer.
+closer. A reader that runs on every growth of a unit and needs no revision (a root card's
+numbers) continues from the cell without storing into it (`fold_session_from_memo`): a
+store or a mint there would leave the worker's pass with nothing moved to publish. With no
+cell held it resumes from the savepoint, as any other read does, and leaves no cell.
 
 **The session memo keeps the slot memo's discipline.** A cell is continued only from a
 bundle `fold_session` itself accepts as `since=` (same file, same origin, not ahead of the

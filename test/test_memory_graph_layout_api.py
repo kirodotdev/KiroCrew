@@ -96,6 +96,22 @@ async def test_overview_counts_every_memory_in_the_store(env, name):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["", *STORES])
+async def test_activity_locates_ids_in_the_overview_without_reading_node_tiles(env, name):
+    from kiro_crew import memory_graph_activity
+
+    _seed(_tier(env, name), 30)
+    overview = await _ready(env, name)
+    frame = await asyncio.to_thread(
+        memory_graph_activity._located_frame, name, "recall", ["user.n0", "user.n29"]
+    )
+    assert frame["layout"] == overview["layout"]
+    assert set(frame["clusters"]) == {"user.n0", "user.n29"}
+    assert set(frame["clusters"].values()) <= {c["id"] for c in overview["clusters"]}
+    assert frame["store"] == ("" if name == "default" else name)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", STORES)
 async def test_search_finds_every_match_none_of_them_loaded(env, name):
     _seed(_tier(env, name), 300, every=6)
@@ -106,6 +122,40 @@ async def test_search_finds_every_match_none_of_them_loaded(env, name):
     assert body["total"] == 50
     assert {m["id"] for m in body["matches"]} == {f"user.n{i}" for i in range(0, 300, 6)}
     assert all(isinstance(m["x"], float) and isinstance(m["y"], float) for m in body["matches"])
+    # Every match names its cluster, so the page counts hits per topic unloaded.
+    overview = await _get(env, api.api_memory_graph_overview, name)
+    assert {m["cluster"] for m in body["matches"]} <= {c["id"] for c in overview["clusters"]}
+    assert all(m["score"] == 1.0 for m in body["matches"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", STORES)
+async def test_graph_search_set_and_count_equal_the_list_with_word_and_meaning_hits(env, name):
+    from kiro_crew import memory_edit as records
+
+    tier = _tier(env, name)
+    tier.embed_fn = lambda text: (
+        [1.0, 0.0] if "checkout" in text or text == "worktree" else [0.0, 1.0]
+    )
+    for key, text in (
+        ("user.word", "worktree keyword"),
+        ("user.meaning", "checkout notes"),
+        ("user.both", "worktree checkout"),
+    ):
+        assert tier.set_semantic(key, text, 0.9, "user_explicit") is None
+    await _ready(env, name)
+    semantic = await asyncio.to_thread(records.list_records, tier, {"q": "worktree"}, meaning=True)
+    assert {row["id"] for row in semantic["entries"]} == {"user.meaning", "user.both"}
+    listed = await memory_edit.api_memory_records(
+        request(env, query={"store": name, "q": "worktree"}, owner=True)
+    )
+    assert listed.status == 200
+    words = json.loads(listed.text)
+    graph = await _get(env, api.api_memory_graph_search, name, q="worktree")
+    assert {m["id"] for m in graph["matches"]} == {row["id"] for row in words["entries"]}
+    assert {m["id"] for m in graph["matches"]} == {"user.word", "user.both"}
+    assert graph["total"] == words["total"] == 2
+    assert graph["meaning"] is False
 
 
 @pytest.mark.asyncio
@@ -301,6 +351,399 @@ async def test_every_reply_names_the_layout_and_a_rebuild_changes_it(env, monkey
     adopted = await _get(env, api.api_memory_graph_overview, name)
 
     assert adopted["layout"] not in ("", first)
+
+
+#: One memory of each kind, each with a six-letter word an edit swaps for another
+#: six-letter word, so the edited text keeps its byte length.
+_EDITABLE = {"fact": "ocelot", "lesson": "walrus", "episode": "wombat"}
+
+
+def _seed_kinds(tier) -> None:
+    _seed(tier, 30)
+    assert tier_write(tier, "user.pet", "the pet is an ocelot")
+    assert tier_write(tier, "lesson.feed", "Feed the walrus first.")
+    # No vector, so the edit cannot move the row's vector fingerprint either.
+    assert tier.write_episodic("We met a wombat today", defer_embedding=True)
+
+
+def _edit(tier, find: str, replacement: str) -> None:
+    """The Memory page's own record editor (``memory_edit``), in place."""
+    from kiro_crew import memory_edit as edits
+
+    body = {
+        "selection": {"query": {"q": find}},
+        "operation": {"type": "replace_text", "find": find, "replacement": replacement},
+    }
+    preview = edits.preview_edit(tier, "graph", b"secret", body)
+    assert edits.apply_edit(tier, "graph", b"secret", preview["preview_id"])["changed_count"] == 1
+
+
+async def _revision(env, name) -> str:
+    return (await _get(env, api.api_memory_graph_overview, name))["revision"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", STORES)
+@pytest.mark.parametrize(
+    "change", ["add", "remove", "retire", "edit-fact", "edit-lesson", "edit-episode", "rebuild"]
+)
+async def test_the_overview_revision_moves_when_a_node_page_can_differ(
+    env, monkeypatch, name, change
+):
+    tier = _tier(env, name)
+    _seed_kinds(tier)
+    first = (await _ready(env, name))["revision"]
+    assert first and await _revision(env, name) == first
+
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    if change == "add":
+        assert tier_write(tier, "user.late", "arrived after the build")
+    elif change == "remove":
+        tier.delete_semantic("user.n3", "user_explicit")
+    elif change == "retire":
+        # Conflict retirement tombstones an experience with no revision row.
+        table = "memory_items" if tier.algorithm_version == "v2" else "episodic_memories"
+        with tier._db_lock:
+            tier.db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE text LIKE '%wombat%'")
+            tier.db.commit()
+    elif change.startswith("edit-"):
+        word = _EDITABLE[change.removeprefix("edit-")]
+        _edit(tier, word, "marmot")
+        page = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
+        labels = " ".join(n["label"] for n in page["nodes"])
+        assert "marmot" in labels and word not in labels
+    else:
+        monkeypatch.setattr(memory_graph_service.gl, "REBUILD_DRIFT", -1.0)
+        await _get(env, api.api_memory_graph_overview, name)  # starts a full rebuild
+        await asyncio.to_thread(graph.wait_for_build, 50)
+        monkeypatch.setattr(memory_graph_service.gl, "REBUILD_DRIFT", 0.2)
+    moved = await _revision(env, name)
+
+    assert moved not in ("", first)
+    assert await _revision(env, name) == moved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", STORES)
+@pytest.mark.parametrize("change", ["exemption", "process"])
+async def test_the_overview_revision_moves_when_redaction_or_the_process_changes(
+    env, monkeypatch, name, change
+):
+    from kiro_crew.security import exfil
+
+    tier = _tier(env, name)
+    _seed_kinds(tier)
+    first = (await _ready(env, name))["revision"]
+    assert await _revision(env, name) == first
+
+    if change == "exemption":
+        # A companion that trusts one more host: the chain answers differently.
+        monkeypatch.setattr(exfil, "_exempt_exact_hosts", lambda: frozenset({"tenant.example"}))
+    else:
+        monkeypatch.setattr(api, "_PROCESS", "another")
+    moved = await _revision(env, name)
+
+    assert moved != first
+    assert await _revision(env, name) == moved
+
+
+def _retire_around_the_writers(tier, word: str) -> None:
+    """Tombstone a row the way foreign code would: no revision row."""
+    table = "memory_items" if tier.algorithm_version == "v2" else "episodic_memories"
+    with tier._db_lock:
+        tier.db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE text LIKE ?", (f"%{word}%",))
+        tier.db.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", STORES)
+async def test_refresh_reconciles_a_write_that_moves_no_stamp_and_a_poll_does_not(
+    env, monkeypatch, name
+):
+    tier = _tier(env, name)
+    _seed_kinds(tier)
+    await _ready(env, name)
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    (wombat,) = graph.sidecar.ids_in_box((-1e9, -1e9, 1e9, 1e9), ["episode"])
+    # Neither the file stamp nor the revision counter moves for this write.
+    monkeypatch.setattr(memory_graph_service, "_files_stamp", lambda _path: ("held",))
+    await _revision(env, name)
+    _retire_around_the_writers(tier, "wombat")
+    calls = []
+    real = graph._reconcile
+    monkeypatch.setattr(graph, "_reconcile", lambda *a: (calls.append(1), real(*a)))
+
+    await _get(env, api.api_memory_graph_overview, name)
+    await _get(env, api.api_memory_graph_overview, name, reconcile="yes")
+    assert calls == []
+    assert wombat in graph.sidecar.ids_in_box((-1e9, -1e9, 1e9, 1e9))
+
+    await _get(env, api.api_memory_graph_overview, name, reconcile="1")
+    assert calls == [1]
+    assert wombat not in graph.sidecar.ids_in_box((-1e9, -1e9, 1e9, 1e9))
+
+
+@pytest.mark.asyncio
+async def test_forced_reconciles_are_rate_limited_per_store(env, monkeypatch):
+    name = "member-alice"
+    tier = _tier(env, name)
+    _seed(tier, 5)
+    await _ready(env, name)
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    monkeypatch.setattr(memory_graph_service, "_files_stamp", lambda _path: ("held",))
+    await _revision(env, name)
+    clock = [1000.0]
+    monkeypatch.setattr(memory_graph_service, "_embedding_clock", lambda: clock[0])
+    calls = []
+    real = graph._reconcile
+    monkeypatch.setattr(graph, "_reconcile", lambda *a: (calls.append(clock[0]), real(*a)))
+
+    await _get(env, api.api_memory_graph_overview, name, reconcile="1")
+    clock[0] += memory_graph_service.FORCED_RECONCILE_SECS - 0.5
+    await _get(env, api.api_memory_graph_overview, name, reconcile="1")
+    assert len(calls) == 1
+    clock[0] += 0.5
+    await _get(env, api.api_memory_graph_overview, name, reconcile="1")
+    assert len(calls) == 2
+
+
+def test_a_failed_counter_read_keeps_the_last_known_value():
+    """A busy store must not read as a change, nor as a counter of 0."""
+
+    class Busy:
+        def execute(self, *_args):
+            raise memory_graph_service.sqlite3.OperationalError("database is locked")
+
+    assert memory_graph_service._revision_seq(Busy(), 7) == 7
+    assert memory_graph_service._revision_seq(Busy()) is None
+
+
+def test_a_store_with_no_autoincrement_row_yet_counts_zero(tmp_path):
+    db = memory_graph_service.sqlite3.connect(tmp_path / "s.db")
+    db.execute("CREATE TABLE memory_revisions (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+    assert memory_graph_service._revision_seq(db, 7) == 0
+    db.execute("INSERT INTO memory_revisions DEFAULT VALUES")
+    assert memory_graph_service._revision_seq(db, 7) == 1
+    db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", STORES)
+async def test_a_commit_the_file_stamp_misses_still_moves_the_overview_revision(
+    env, monkeypatch, name
+):
+    tier = _tier(env, name)
+    _seed_kinds(tier)
+    await _ready(env, name)
+    # A commit in the same mtime tick with a WAL of the same size: the stamp holds.
+    monkeypatch.setattr(memory_graph_service, "_files_stamp", lambda _path: ("held",))
+    first = await _revision(env, name)
+    assert await _revision(env, name) == first
+
+    _edit(tier, "ocelot", "marmot")
+
+    assert await _revision(env, name) != first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", STORES)
+@pytest.mark.parametrize("write", ["access", "event", "meta"])
+async def test_a_write_that_changes_no_memory_leaves_the_overview_revision(env, name, write):
+    tier = _tier(env, name)
+    _seed_kinds(tier)
+    first = (await _ready(env, name))["revision"]
+    db_path = Path(tier._db_path)
+    stamp = memory_graph_service._files_stamp(db_path)
+    now = datetime.now(timezone.utc).isoformat()
+    table = "memory_items" if tier.algorithm_version == "v2" else "episodic_memories"
+    sql = {
+        "access": (f"UPDATE {table} SET last_accessed_at = ?", (now,)),
+        "event": (
+            "INSERT INTO memory_events (event_type, memory_type, memory_key, source, created_at) "
+            "VALUES ('recall', 'episodic', 'k', 'test', ?)",
+            (now,),
+        ),
+        "meta": (
+            "INSERT INTO memory_meta (key, value, updated_at) VALUES ('graph.test', '1', ?)",
+            (now,),
+        ),
+    }[write]
+    with tier._db_lock:
+        tier.db.execute(*sql)
+        tier.db.commit()
+    # The store's files moved, so the read below reconciles.
+    assert memory_graph_service._files_stamp(db_path) != stamp
+
+    assert await _revision(env, name) == first
+    assert await _revision(env, name) == first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", STORES)
+async def test_a_new_day_moves_the_overview_revision_only_when_a_weight_changed(
+    env, monkeypatch, manual_clock, name
+):
+    from kiro_crew import memory_decay
+
+    manual_clock.install(monkeypatch, memory_graph_service, time=False, datetime=True)
+    tier = _tier(env, name)
+    _seed(tier, 5)
+    assert tier.write_episodic("aged memory", tags=["t"], defer_embedding=True)
+    created = (manual_clock.now(timezone.utc) - timedelta(days=30)).isoformat()
+    table = "memory_items" if tier.algorithm_version == "v2" else "episodic_memories"
+    with tier._db_lock:
+        tier.db.execute(f"UPDATE {table} SET created_at = ? WHERE text = 'aged memory'", (created,))
+        tier.db.commit()
+    first = (await _ready(env, name))["revision"]
+    assert await _revision(env, name) == first
+
+    manual_clock.advance(timedelta(days=1).total_seconds())
+    after = await _revision(env, name)
+
+    # Facts never fade, and a V2 store fades nothing: their weights stay 1.
+    assert (after != first) == memory_decay.applies(tier)
+
+
+def _clock_at(monkeypatch, when: datetime):
+    """A frozen clock for the graph service, reading *when* (UTC)."""
+    from kiro_crew.testing.clock import ManualClock
+
+    clock = ManualClock(start=when.timestamp())
+    clock.install(monkeypatch, memory_graph_service, time=False, datetime=True)
+    return clock
+
+
+def _fading_store(env, created: datetime):
+    """Global memory (a store that fades) with one experience written at *created*."""
+    tier = _tier(env, "default")
+    _seed(tier, 5)
+    assert tier.write_episodic("aged memory", tags=["t"], defer_embedding=True)
+    with tier._db_lock:
+        tier.db.execute(
+            "UPDATE episodic_memories SET created_at = ? WHERE text = 'aged memory'",
+            (created.isoformat(),),
+        )
+        tier.db.commit()
+    return tier
+
+
+def _stamp_access(tier, when: datetime) -> None:
+    """What a recall writes: the access stamp, nothing else."""
+    with tier._db_lock:
+        tier.db.execute("UPDATE episodic_memories SET last_accessed_at = ?", (when.isoformat(),))
+        tier.db.commit()
+
+
+@pytest.mark.asyncio
+async def test_an_access_stamp_inside_one_utc_day_leaves_the_revision(env, monkeypatch):
+    morning = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    clock = _clock_at(monkeypatch, morning)
+    # The row's own day line (13:00) falls inside this UTC day.
+    tier = _fading_store(env, morning - timedelta(days=30) + timedelta(hours=3))
+    first = (await _ready(env, "default"))["revision"]
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    calls = []
+    real = graph._reconcile
+    monkeypatch.setattr(graph, "_reconcile", lambda *a: (calls.append(1), real(*a)))
+
+    clock.advance(timedelta(hours=5).total_seconds())
+    _stamp_access(tier, clock.now(timezone.utc))
+
+    assert await _revision(env, "default") == first
+    assert calls == [1]
+
+
+@pytest.mark.asyncio
+async def test_the_weights_and_their_key_turn_over_together_at_utc_midnight(
+    env, monkeypatch, local_tz
+):
+    # A host far from UTC: at UTC+14 its local midnight falls at 10:00 UTC.
+    local_tz("Pacific/Kiritimati")
+    before = datetime(2026, 12, 1, 23, 59, tzinfo=timezone.utc)
+    clock = _clock_at(monkeypatch, before)
+    tier = _fading_store(env, before - timedelta(days=30, hours=11))
+    first = (await _ready(env, "default"))["revision"]
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    day = graph._weights_key[0]
+
+    clock.advance(30)
+    _stamp_access(tier, clock.now(timezone.utc))
+    assert await _revision(env, "default") == first
+    assert graph._weights_key[0] == day
+
+    clock.advance(60)  # 00:00:30 UTC
+    _stamp_access(tier, clock.now(timezone.utc))
+    moved = await _revision(env, "default")
+    assert moved != first
+    assert graph._weights_key[0] == "2026-12-02"
+
+    clock.advance(timedelta(hours=1).total_seconds())
+    _stamp_access(tier, clock.now(timezone.utc))
+    assert await _revision(env, "default") == moved
+
+
+@pytest.mark.asyncio
+async def test_refresh_reads_its_clock_while_it_holds_the_store_lock(env, monkeypatch):
+    tier = _fading_store(env, datetime(2026, 11, 1, tzinfo=timezone.utc))
+    await _ready(env, "default")
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    held: list[bool] = []
+    real = memory_graph_service.datetime
+
+    class Watched(real):  # type: ignore[misc, valid-type]
+        @classmethod
+        def now(cls, tz=None):
+            held.append(graph._lock.locked())
+            return real.now(tz)
+
+    monkeypatch.setattr(memory_graph_service, "datetime", Watched)
+    assert await asyncio.to_thread(graph.refresh, tier) == memory_graph_service.STATUS_READY
+    assert held == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_store_without_a_revision_counter_is_read_again_once_per_reconcile(
+    env, monkeypatch
+):
+    clock = _clock_at(monkeypatch, datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc))
+    tier = _fading_store(env, datetime(2026, 11, 1, tzinfo=timezone.utc))
+    # The read the product makes when the store has no memory_revisions table.
+    monkeypatch.setattr(memory_graph_service, "_revision_seq", lambda _db, last=None: None)
+    await _ready(env, "default")
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    forced_clock = [1000.0]
+    monkeypatch.setattr(memory_graph_service, "_embedding_clock", lambda: forced_clock[0])
+    builds: list[int] = []
+    monkeypatch.setattr(
+        memory_graph_service.gl, "spawn_rebuild", lambda *_a: builds.append(1) or _HeldBuild()
+    )
+    reconciles: list[int] = []
+    real = graph._reconcile
+    monkeypatch.setattr(graph, "_reconcile", lambda *a: (reconciles.append(1), real(*a)))
+
+    async def overview(**query) -> str:
+        body = await _get(env, api.api_memory_graph_overview, "default", **query)
+        assert body["status"] == memory_graph_service.STATUS_READY
+        return body["revision"]
+
+    seen = [await overview()]
+    triggers = ["file", "file", "forced", "file"]
+    for n, trigger in enumerate(triggers, start=1):
+        clock.advance(60)
+        forced_clock[0] += memory_graph_service.FORCED_RECONCILE_SECS
+        if trigger == "file":
+            _stamp_access(tier, clock.now(timezone.utc))
+            seen.append(await overview())
+        else:
+            seen.append(await overview(reconcile="1"))
+        assert len(reconciles) == n
+        # Plain polls in between change nothing and reconcile nothing.
+        for _ in range(3):
+            assert await overview() == seen[-1]
+        assert len(reconciles) == n
+
+    assert len(set(seen)) == len(triggers) + 1
+    assert builds == []
 
 
 @pytest.mark.asyncio

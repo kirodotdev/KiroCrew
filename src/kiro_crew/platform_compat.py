@@ -264,6 +264,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WindowsTreeOverflow,
         attributed_descendants,
         created_after,
+        pinned_descendants,
         process_descendant_identities,
         process_descendants,
     )
@@ -365,6 +366,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _raise_taskkill_error,
         _run_cleanup_shielded,
         _shares_own_process_group,
+        _signal_pinned_pid,
         kill_and_reap,
         kill_pid_async,
         kill_pid_pinned,
@@ -380,12 +382,15 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         terminate_and_reap,
         terminate_and_reap_sync,
         terminate_pids_pinned,
+        terminate_popen_tree_pinned,
     )
     from kiro_crew.platform_compat_links import (  # noqa: F401
         _FILE_ATTRIBUTE_REPARSE_POINT,
         _IO_REPARSE_TAG_MOUNT_POINT,
         _IO_REPARSE_TAG_NAME_SURROGATE,
         _ISJUNCTION,
+        _PROBE_ABSENT_ERRNOS,
+        _PROBE_ABSENT_WINERRORS,
         _RESOLVE_RETURNS_LOOPS,
         _WIN_DELETE,
         _WIN_FILE_APPEND_DATA,
@@ -431,6 +436,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         pinned_dir_flags,
         pinned_directory,
         resolve_refusing_loops,
+        stat_unless_absent,
         strip_extended_length_prefix,
         symlink_or_junction,
         unlink_path_if_identity,
@@ -869,8 +875,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         open_kill_on_close_job,
         open_process_termination_handle,
         resume_process_main_thread,
+        windows_lineage_tree_pids,
     )
     from kiro_crew.platform_compat_wintree import (  # noqa: F401
+        _ERROR_MORE_DATA,
+        _JOB_MEMBER_READ_CAPACITY,
+        _JOB_OBJECT_BASIC_PROCESS_ID_LIST,
         _PENDING_WINDOWS_TREE_CLEANUPS,
         _PENDING_WINDOWS_TREE_CLEANUPS_LOCK,
         _PENDING_WINDOWS_TREE_RETRY_LIMIT,
@@ -886,6 +896,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _drain_windows_process_tree,
         _manual_windows_tree,
         _PendingWindowsTreeCleanup,
+        _query_job_member_pids,
         _terminate_windows_tree_job,
         adopt_windows_tree_job,
         create_windows_cleanup_owned_process,
@@ -898,6 +909,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         terminate_windows_asyncio_tree,
         terminate_windows_process_tree_owned,
         windows_tree_cleanup_pending,
+        windows_tree_job_member_pids,
     )
     from kiro_crew.platform_lock_compat import (  # noqa: F401
         _LOCK_POLL_MAX_SECS,

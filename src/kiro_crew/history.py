@@ -906,6 +906,23 @@ class ConversationLog:
             self._read_projection.forget_page_index(transcript)
         return deleted
 
+    def delete_if_metadata_only(self, key: str, guard: Callable[[dict], bool]) -> bool:
+        """Delete *key*'s transcript only while it is one metadata line *guard* accepts.
+
+        For a create withdrawing the record line it wrote: a plain :meth:`delete_session`
+        could remove a conversation another writer started on the file meanwhile. Under
+        the transcript lock, a file that holds any message row, a line that cannot be
+        read, and a line *guard* refuses are all kept. True when the file was deleted.
+        Blocking; an unreadable file raises ``OSError``.
+        """
+        with self._locked(key):
+            if not self._path(key).exists() or self.has_messages(key):
+                return False
+            metadata, readable = self.get_metadata_status(key)
+            if not readable or not guard(metadata):
+                return False
+            return bool(self.delete_session(key))
+
     def delete_memory_consolidation_session(self, key: str, expected_store: str) -> bool:
         """Delete every artifact of one retired generated consolidation turn."""
         from kiro_crew.member_memory_auth import (

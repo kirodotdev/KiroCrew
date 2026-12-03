@@ -31,6 +31,7 @@ import sys
 import sys as _sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -773,13 +774,24 @@ def _resolve_command_shell() -> str | None:
     return None
 
 
-# Per-shell-path memoization for the POSIX-strict probe. The probe itself
-# spawns a child, so caching it means each candidate is fingerprinted at most
-# once per gateway process; a subsequent command cron with the same resolved
-# shell does no extra work.
-_POSIX_STRICT_CACHE: dict[str, bool] = {}
+# Per-shell-path memoization for the POSIX-strict probe: ``True`` for a shell
+# that passed, kept for the life of the gateway process, or the ``_now()`` at
+# which its last probe failed. The probe itself spawns a child, so a passing
+# candidate is fingerprinted at most once per process and a subsequent command
+# cron with the same resolved shell does no extra work. A failure is believed
+# only for ``_POSIX_STRICT_RETRY_SECS``: the probe fails for reasons that pass
+# on their own (its timeout on a busy host, a fork refused with EAGAIN, a sandbox
+# launch that fails once, an interpreter ENOENT outliving run_limited's retry
+# budget), and a failure kept for the process life refused every later command
+# cron until a restart, each refusal counting toward the job's auto-pause limit.
+_POSIX_STRICT_CACHE: dict[str, bool | float] = {}
+# How long a failed probe is believed before the shell is probed again. Each
+# round costs up to two sandboxed children per shell, so a host whose probe
+# always fails pays one round per shell per interval, not one per cron run.
+_POSIX_STRICT_RETRY_SECS = 300.0
+_now = time.monotonic
 # Shells that need `+B` to stop brace-expanding, recorded BY THE PROBE so the
-# executor runs the form the probe proved. Separate from the boolean cache above
+# executor runs the form the probe proved. Separate from the verdict cache above
 # because "is this shell usable" and "how must it be invoked" are two answers,
 # and collapsing them is what let the probe and the executor drift apart.
 _BRACE_OFF_SHELLS: dict[str, bool] = {}
@@ -794,7 +806,10 @@ _BRACE_OFF_FLAG = "+B"
 # cache and then failed transiently would pop the brace-off record a first probe
 # had just proved, and the first caller's executor would read the plain form and
 # run with brace expansion ON. A cache hit is the steady state, so the lock is
-# contended only on each shell's first probe.
+# contended only on each shell's first probe and, while a shell keeps failing,
+# on one re-probe round per ``_POSIX_STRICT_RETRY_SECS``; a round can hold it
+# for two children's timeouts and ENOENT backoffs, which concurrent command
+# crons wait out.
 _SHELL_PROBE_LOCK = threading.Lock()
 
 
@@ -848,12 +863,19 @@ def _shell_is_posix_strict(shell: str) -> bool:
     trusted-path lookup in ``_resolve_command_shell``. If a future change ever
     widens that resolver to consult PATH again, the sandbox wrap here still
     denies an agent-planted shim the un-isolated execution it would need.
+
+    A pass is cached for the life of the process. A failure is cached for
+    ``_POSIX_STRICT_RETRY_SECS`` and then probed again, under the same lock, so
+    a failure that passes on its own does not refuse command crons until a
+    gateway restart.
     """
 
     with _SHELL_PROBE_LOCK:
         cached = _POSIX_STRICT_CACHE.get(shell)
-        if cached is not None:
-            return cached
+        if cached is True:
+            return True
+        if cached is not None and _now() - cached < _POSIX_STRICT_RETRY_SECS:
+            return False
         for brace_off in (False, True):
             if _probe_one_form(shell, brace_off):
                 # Record the form only once it has PASSED, and record nothing on the
@@ -865,7 +887,7 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
-        _POSIX_STRICT_CACHE[shell] = False
+        _POSIX_STRICT_CACHE[shell] = _now()
         return False
 
 
@@ -951,9 +973,9 @@ def _no_command_shell_message() -> str:
         "command past what the storage-time vet gate checked). Neither passed on "
         "this host: the shell is missing, expands braces even with `+B`, or the "
         "OS sandbox refused to start the probe. Use a script cron or an LLM "
-        "`message` cron until that is fixed. The probe result is kept for the "
-        "life of the gateway process, so restart the gateway after fixing the "
-        "shell."
+        "`message` cron until that is fixed. A failed probe is believed for "
+        f"{int(_POSIX_STRICT_RETRY_SECS // 60)} minutes and then run again by the "
+        "next command cron, so no gateway restart is needed once the shell works."
     )
 
 
@@ -1270,6 +1292,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _HEADER_NAME_CHARS,
         _REMOTE_ANSWER_SECS,
         _STDERR_TAIL_READ_SPAN,
+        _STOP_GRACE_SECS,
         KeptMcpServers,
         McpToolClient,
         McpToolError,

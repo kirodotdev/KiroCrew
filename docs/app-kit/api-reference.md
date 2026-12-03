@@ -152,6 +152,12 @@ with a `403` whose body carries `app_chat_launch_refused`:
   only when you create one.
 - `folderId`: the id of a folder named your declared `folder`, to file the chat in.
 - `memoryMode`: one of your declared `memoryModes`; `'persistent'` when omitted.
+- `resume` (level 40): the id your backend's
+  [`ctx.chat_launch.prepare`](#chat-launch-ctxchat_launch) answered, so the NEW chat
+  starts from that pooled turn of your app's. It is applied only to a chat this create
+  makes, in persistent memory, and a key that holds anything (a chat, a saved
+  conversation, a running session) is refused; send it only when your backend got one,
+  since an older host refuses the field.
 
 The chat is the person's: it records no owning app and runs under their own approval
 rules, exactly like one they opened. `createChat` does not navigate; pass the key to
@@ -2662,6 +2668,79 @@ its roster record names your app as its source, so keep the `member_id`s you get
 uninstall leaves your Bots in the crew under your app's name, and a reinstall of your app
 finds them again.
 
+### Profile registry (`ctx.aws_profiles`)
+
+Level 39. The person's deploy profile registry, the list of AWS profiles they work with
+(names, regions, the account each last resolved to, and the default; never a key), read and
+edited by the Gateway. Declare `"awsProfiles.read"` and, to edit, `"awsProfiles.edit"` in
+[`permissions.hostData`](manifest-reference.md); `ctx.aws_profiles` is `None` without either.
+Every member is blocking: call it through `asyncio.to_thread`.
+
+| Member | Description |
+|---|---|
+| `registry()` | The registry as the trust prompt names it: `{"profiles": [{"name", "region", "account"}], "default"}`, `account` being the AWS account id the profile was last verified against; a stored note is not handed over, and an unreadable file reads as empty. Needs `awsProfiles.read` |
+| `resolve(name="")` | `(name, region)` of a registered profile, the default's for `""`, or `None`. Needs `awsProfiles.read` |
+| `discover()` | The profile names `aws configure list-profiles` reports (never a file read), or `None` when the Gateway cannot ask (AWS CLI v1, Windows). Needs `awsProfiles.read` |
+| `drive_policy()` | The drive-tier IAM policy JSON the person pastes into their account. Needs `awsProfiles.read`. To ask whether the Gateway's `aws` is AWS CLI v1, run `--version` through [`ctx.aws_cli`](#aws-cli-ctxaws_cli) |
+| `add(names, regions=None)` | Registers each name, with its region from *regions* (`""` for the default region), inside the registry's lock, and answers `{"added", "skipped"}`. Each name must be one the AWS CLI reports on this machine; a registered name, or one past 50 entries, is skipped. Needs `awsProfiles.edit` |
+| `remove(names)` | Drops each name, inside the registry's lock, after withdrawing every paid-service confirmation that names it, and answers `{"removed", "skipped", "consentWithdrawn"}`. `~/.aws` is never touched. Needs `awsProfiles.edit` |
+
+A refusal raises `HostDataRefused` (`reason`) having read or written nothing:
+`not_declared`, `not_approved` (an update added the entry and the owner has not approved
+it yet), `not_enabled`, `invalid_names`, `invalid_region`, `unknown_profile`,
+`profiles_unavailable`, `registry_unreadable`, `registry_unwritable` or
+`consent_unwritable`. Every call writes one Security Event Log row under your app, naming a
+count and never a profile name.
+
+### Artifact library (`ctx.artifact_library`)
+
+Level 39. The person's whole artifact library, every artifact in it and not only ones your
+app made, listed and read, never written; the trust prompt tells the person so. Declare
+`"artifacts.read"` in [`permissions.hostData`](manifest-reference.md); `ctx.artifact_library`
+is `None` without it. Every read goes through a pinned, no-follow open of the store's own
+files, and only the current version is read. Blocking: call it through `asyncio.to_thread`.
+
+| Member | Description |
+|---|---|
+| `list()` | Every artifact's record (`slug`, `name`, `kind`, `version`, `description`, `tags`, `createdAt`, `updatedAt`), newest first, without content |
+| `read(slug)` | One record with its current `content` (for a file-backed artifact, its live source file when that read is allowed, else the stored snapshot with `sourceMissing: true`); an image's binary asset is not read |
+| `is_slug(slug)` | Whether *slug* has a shape the store could have produced; reads nothing |
+| `NotFound`, `Invalid` | The store's `ArtifactNotFoundError` and `ArtifactValidationError`, which `read` raises for a missing artifact and a malformed slug |
+
+A refusal raises `HostDataRefused`: `not_declared`, `not_approved`, `not_enabled`,
+`link_refused` (a link or junction at the slug) or `unreadable`. Every call writes one
+Security Event Log row under your app, a read of a missing artifact included. The content
+is the person's own, handed over as the store holds it, so scan it yourself before it
+leaves the machine.
+
+### Host exports (`ctx.host_exports`)
+
+Level 41. Redacted copies of the person's data, made by the Gateway and written into your
+app's own `exports` folder under `ctx.data_dir`. Declare `"export.snapshot"`,
+`"export.sessions"` and, for kiro-cli's conversations, `"export.conversations"` in
+[`permissions.hostData`](manifest-reference.md); `ctx.host_exports` is `None` without one.
+You name no path: the Gateway builds each archive in its own masked staging folder, redacts
+it with the same credential pass every text your app is handed goes through (a credential
+policy the person runs is applied too), and creates the file in `exports/` itself. Every member is blocking and can take minutes:
+call it through `asyncio.to_thread`.
+
+| Member | Description |
+|---|---|
+| `snapshot()` | A redacted data-home snapshot (`kirocrew snapshot`, then the snapshot format's own egress redaction, always). Answers `{"name", "path", "size", "sha256", "redactions"}`. Needs `export.snapshot` |
+| `sessions(cli=False, conversations=False)` | A redacted sessions archive: `crew/` (the Gateway's chat transcripts), `cli/` with *cli* (kiro-cli's session files) and `conversations/` with *conversations* (kiro-cli's conversation tables, which needs `export.conversations`). Every file is redacted; a link, a hard link, a file that is not UTF-8 text or past 64 MiB (when looked at or when read), and a folder that cannot be opened or listed are left out and counted in `leftOut`. Answers `{"name", "path", "size", "sha256", "files", "leftOut", "conversationRows", "conversationsSkipped"}`. Needs `export.sessions` |
+
+A refusal raises `HostDataRefused` having written nothing: `not_declared`, `not_approved`,
+`not_enabled`, `snapshot_failed` (the snapshot build failed; on Windows it always does, since
+it will not stage without descriptor-relative opens), `redaction_failed` (a file in the
+snapshot cannot be shown free of credentials; its message names the files and nothing
+else), `unsupported_platform` (the sessions walk needs descriptor-relative opens, which
+Windows does not have), `build_failed` (the sessions archive could not be built),
+`nothing_to_export` or `write_failed`. `conversationsSkipped` is not a refusal: it names why the conversation tables
+were not carried (`store_absent`, `store_relocated_outside_fence`, `store_rejected_link`,
+`store_unreadable`, `no_conversation_table`, `credential_audit_unavailable` and the like) so
+you can record it. Every call writes one Security Event Log row under your app. Delete an
+export once you have used it; the Gateway does not.
+
 ### Data home (`ctx.data_home`)
 
 Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
@@ -2942,10 +3021,44 @@ print(done.reply)
 | `model` | `""` (the session's default) or a model id the person chose, in the shape every spawn surface accepts; never pick a model id yourself |
 | `effort` | `""` (the default) or one of `low`, `medium`, `high`, `xhigh`, `max` |
 | `on_event` | Called with a `TurnEvent(kind="tool", title, step)` for each tool the agent calls: the title through the credential redactor and cut to 200 characters, never the tool's input or output. An awaitable it returns is awaited for at most 5 seconds; an exception it raises is ignored |
+| `keep_transcript` | Level 40. `True` keeps the task's transcript when it answers, and the gateway records it as your app's own turn: `PooledTurn.resume` is that record's id, for [`ctx.chat_launch.prepare`](#chat-launch-ctxchat_launch). Only a persistent Kiro CLI session is kept; anything else, or a failed record write, answers `resume=""` and never fails the task |
 
-It returns a `PooledTurn(reply)`. A malformed `label`, `model` or `effort`
+It returns a `PooledTurn(reply, resume)`, `resume` being `""` unless the task kept its
+transcript. A malformed `label`, `model` or `effort`
 raises `ValueError`, and a refused `work_dir` or agent `AgentTurnRefused`; each refusal
 leaves a Security Event Log row.
+
+### Chat launch (`ctx.chat_launch`)
+
+Present (level 40) when your manifest declares a well-formed `permissions.chatLaunch`, and
+`None` otherwise; read it with `getattr(ctx, "chat_launch", None)`. `await
+ctx.chat_launch.prepare(key, resume="")` readies the chat your page's
+[`createChat`](#app-sdk-hooks-dashboard-ui) is about to open, and writes nothing to any
+conversation:
+
+```python
+done = await pool.run(prompt, agent="reviewer", keep_transcript=True)
+...
+prepared = await ctx.chat_launch.prepare(f"notes-followup-{run_id}", resume=done.resume)
+# Hand prepared.key, prepared.agent, prepared.folder_id and prepared.resume to the page,
+# which sends them to createChat({ slotKey, agent, folderId, resume }).
+```
+
+It checks the key as the create does (your `keyPrefix`, slot-key form, held by no other
+app), finds or makes your declared `folder` (never one in a Bot's home), and with `resume`
+checks that the id names a turn the gateway recorded for your app, of one of your declared
+agents, whose transcript is still on disk, and that the key holds nothing: no chat, saved
+conversation or running session. It returns `PreparedLaunch(key, folder_id, agent,
+resume)`, `agent` and `resume` the recorded turn's (empty without a resume). A refusal
+raises `ChatLaunchRefused` (a `PermissionError` whose `code` is `not_declared`,
+`prefix_shared`, `bad_key`, `key_taken`, `gateway_unavailable`, `agent_not_declared`,
+`transcript_gone`, `not_recorded`, `ownership_unreadable` or `ownership_corrupt`) and
+leaves a Security Event Log row. The create checks it all again and is the only step that
+seeds the new chat, saved before the chat's first message can read it. A record resumes
+one chat: the create that applies it uses it up, and a create that fails gives it back, so
+to reopen that chat later send `createChat` with the same key and no `resume`. A session
+id you or your agent name is never a resume: only the gateway's record of your own pooled
+turn is.
 
 ### Chat slots (`ctx.chat_slots`)
 
@@ -3240,8 +3353,8 @@ workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) inst
 
 #### Live-target routes
 
-Level 34. The Gateway runs from one checkout of its repository, and can be pointed at
-another of that repository's worktrees and restarted into it: the cutover. Three routes
+Level 34. The Gateway runs from one checkout, and can be pointed at a worktree of any
+operator-owned Kiro Crew repository and restarted into it: the cutover. Three routes
 expose it, and only through exact entries (an entry that starts with `=`): a broader
 entry that matches the path admits your token past the scope check and is refused by the
 route all the same.
@@ -3264,8 +3377,9 @@ route all the same.
   page calls it with the person's session through a declared
   `=/api/gateway/live-target/cutover`, and your app's token, a Shared Crew teammate and
   every other caller are refused `403 owner_only`. The Gateway checks the target itself:
-  a worktree its own `git worktree list` names for the repository it runs from, a real
-  directory the operator owns, holding the package. Refusals come back as `ok: false`
+  a worktree root its own `git worktree list` names for the repository the path belongs
+  to, a real directory the operator owns, holding the package. Show the person the full
+  path before they confirm: any operator-owned checkout's worktree can be a target. Refusals come back as `ok: false`
   with a `code`; `dry_run` answers the `plan` without changing anything.
 
 ### Verified download (`ctx.verified_download`)
@@ -3538,7 +3652,12 @@ level 35 adds `permissions.workflows` with your app's own
 [Bots of your own](#bots-of-your-own-ctxmembers) (`ctx.members`), and level 37 adds the pause and revival of your own
 loops (`update` on the [chat slots'](#chat-slots-ctxchat_slots) `nudges()` view) and
 [`ctx.auto_approve.holds`](#worker-auto-approve-ctxauto_approve), and level 38 adds
-[`ctx.turns.pool`](#a-bounded-pool-of-tasks-ctxturnspool-level-38); each level
+[`ctx.turns.pool`](#a-bounded-pool-of-tasks-ctxturnspool-level-38), and level 39 adds the
+[profile registry](#profile-registry-ctxaws_profiles) and the
+[artifact library](#artifact-library-ctxartifact_library) behind `permissions.hostData`, and level 40 adds
+[`ctx.chat_launch`](#chat-launch-ctxchat_launch), the pool's `keep_transcript` and
+`createChat`'s `resume`, and level 41 the [host exports](#host-exports-ctxhost_exports);
+each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one

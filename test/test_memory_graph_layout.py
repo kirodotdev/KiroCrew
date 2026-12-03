@@ -447,6 +447,86 @@ def test_a_forgotten_row_takes_its_filed_redactions_with_it(two_topics) -> None:
     assert filed("a0") == 0
 
 
+def test_forgetting_the_memory_a_topic_is_named_after_drops_that_name(two_topics) -> None:
+    side, *_ = two_topics
+    db = sqlite3.connect(side.path)
+    try:
+        (cid,) = db.execute("SELECT cluster FROM nodes WHERE id = 'a0'").fetchone()
+        # A weak topic takes the short title of its most typical memory (_label_clusters).
+        db.execute("UPDATE clusters SET label = 'Dentist on Tuesday' WHERE id = ?", (cid,))
+        db.commit()
+    finally:
+        db.close()
+    before = {c["id"]: c for c in side.clusters()}
+    assert before[cid]["label"] == "Dentist on Tuesday"
+    incr = side.meta()["incr_count"]
+
+    side.remove(["a0"])
+
+    after = {c["id"]: c for c in side.clusters()}
+    assert after[cid]["label"] is None
+    assert "Dentist on Tuesday" not in [c["label"] for c in after.values()]
+    # The topic stays, one memory smaller, and the forget counts toward the next build.
+    assert after[cid]["count"] == before[cid]["count"] - 1
+    assert side.meta()["incr_count"] == incr + 1
+    # Every topic the forget did not touch keeps its name.
+    assert {i: c["label"] for i, c in after.items() if i != cid} == {
+        i: c["label"] for i, c in before.items() if i != cid
+    }
+
+
+def test_a_memory_that_moves_topic_takes_the_old_topics_name_with_it(two_topics) -> None:
+    side, rng, _ = two_topics
+
+    def cluster_of(rid: str) -> int:
+        db = sqlite3.connect(side.path)
+        try:
+            return db.execute("SELECT cluster FROM nodes WHERE id = ?", (rid,)).fetchone()[0]
+        finally:
+            db.close()
+
+    old = cluster_of("a0")
+    db = sqlite3.connect(side.path)
+    try:
+        db.execute("UPDATE clusters SET label = 'Dentist on Tuesday' WHERE id = ?", (old,))
+        db.commit()
+    finally:
+        db.close()
+    # Its vector changed: it now belongs with topic B.
+    side.place([PlaceItem("a0", "episode", _topic(rng, 1, 1)[0].tobytes())])
+    assert cluster_of("a0") != old
+    side.remove(["a0"])
+    assert "Dentist on Tuesday" not in [c["label"] for c in side.clusters()]
+
+
+def test_a_file_from_before_forgets_cleared_names_is_rebuilt_once(two_topics) -> None:
+    side, *_ = two_topics
+    assert side.meta()[gl.FORGET_CLEARS_NAMES] == 1
+    assert not side.needs_rebuild(DIM)
+    db = sqlite3.connect(side.path)
+    try:
+        db.execute("UPDATE clusters SET label = 'Dentist on Tuesday' WHERE id >= 0")
+        db.commit()
+    finally:
+        db.close()
+    named = side.clusters()
+    assert all(c["label"] == "Dentist on Tuesday" for c in named if c["id"] >= 0)
+    db = sqlite3.connect(side.path)
+    try:
+        db.execute("DELETE FROM meta WHERE key = ?", (gl.FORGET_CLEARS_NAMES,))
+        db.commit()
+    finally:
+        db.close()
+    # It may name a topic after a memory forgotten since; it still serves meanwhile,
+    # with its topics unnamed until the rebuild lands.
+    assert side.meta() is not None
+    assert side.needs_rebuild(DIM)
+    assert side.needs_rebuild(DIM, hold_drift=True)
+    served = side.clusters()
+    assert served and all(c["label"] is None for c in served if c["id"] >= 0)
+    assert [c["count"] for c in served] == [c["count"] for c in named]
+
+
 def test_drift_waits_while_the_store_is_still_embedding(two_topics) -> None:
     side, rng, _ = two_topics
     batch = int(120 * gl.REBUILD_DRIFT) + 1

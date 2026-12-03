@@ -34,13 +34,18 @@ from kiro_crew.agent_discovery import (
     spec_is_toolless,
 )
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING
 from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_listing_relay import built_for_a_tool_server
 from kiro_crew.mcp_tools.catalog import loaded_binding
 from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS
-from kiro_crew.validation import MAX_LONG_STRING
+from kiro_crew.validation import (
+    MAX_LONG_STRING,
+    SPAWN_STATUS_LIMIT_MAX,
+    SPAWN_STATUS_OFFSET_MAX,
+)
 
 # Roster carried in the spawn_run parameter descriptions. Kept small on purpose:
 # a tool description is always-on context in every session, so this buys
@@ -479,9 +484,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "max_turns": {
                         "type": "integer",
+                        "minimum": 0,
+                        "maximum": SUBAGENT_MAX_TURNS_CEILING,
                         "description": (
                             "Override tool-call budget for this spawn "
-                            f"(default: config or {DEFAULT_SUBAGENT_MAX_TURNS})"
+                            f"(0-{SUBAGENT_MAX_TURNS_CEILING}; 0 or omitted uses the "
+                            f"config default, {DEFAULT_SUBAGENT_MAX_TURNS} when unset)"
                         ),
                     },
                     "cwd": {
@@ -625,7 +633,13 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "agent": {"type": "string", "description": "Agent name override"},
                     "max_turns": {
                         "type": "integer",
-                        "description": "Override tool-call budget for this turn",
+                        "minimum": 0,
+                        "maximum": SUBAGENT_MAX_TURNS_CEILING,
+                        "description": (
+                            "Override tool-call budget for this turn "
+                            f"(0-{SUBAGENT_MAX_TURNS_CEILING}; 0 or omitted uses the "
+                            "config default)"
+                        ),
                     },
                     "model": {"type": "string", "description": "Model override"},
                 },
@@ -738,13 +752,22 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "offset": {
                         "type": "integer",
-                        "description": "0-based start line for a paged read (default 0)",
+                        "minimum": 0,
+                        "maximum": SPAWN_STATUS_OFFSET_MAX,
+                        "description": (
+                            "0-based start line for a paged read "
+                            f"(0-{SPAWN_STATUS_OFFSET_MAX}, default 0)"
+                        ),
                     },
                     "limit": {
                         "type": "integer",
+                        "minimum": 0,
+                        "maximum": SPAWN_STATUS_LIMIT_MAX,
                         "description": (
-                            "Max lines to return (1-2000). Omit for the full transcript; "
-                            "use with offset to page through a large result."
+                            f"Max lines to return (0-{SPAWN_STATUS_LIMIT_MAX}). 0 or "
+                            "omitted returns the full transcript when offset and grep "
+                            f"are unset, else up to {SPAWN_STATUS_LIMIT_MAX} lines; use "
+                            "with offset to page through a large result."
                         ),
                     },
                     "grep": {

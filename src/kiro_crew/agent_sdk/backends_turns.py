@@ -1020,9 +1020,9 @@ ACP_BACKENDS_REPORT_USAGE = frozenset(
 # on its own (a background task finished) is seen when it happens rather than by
 # the next prompt. A member must stream such a turn while no prompt is in flight
 # AND mark where it ends: claude-agent-acp puts ``_meta["_claude/origin"]`` on the
-# cycle's closing ``usage_update``. A harness without that marker would hold its
-# slot until the stale-turn gate or the prompt timeout, so it stays out until its
-# end signal is known.
+# cycle's closing ``usage_update``, or only ``cost`` after a scheduler fire. A
+# harness without that marker would hold its slot until the stale-turn gate or the
+# prompt timeout, so it stays out until its end signal is known.
 # See docs/request-for-change/rfc-agent-started-turns.md.
 ACP_BACKENDS_AGENT_STARTED_TURNS = frozenset({ACP_BACKEND_CLAUDE})
 

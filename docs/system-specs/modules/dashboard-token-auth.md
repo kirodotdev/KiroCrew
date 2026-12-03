@@ -665,7 +665,41 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    is `app:<grant id>`, `request["app"]` is `local-grant:<grant id>` and
    `request["is_dashboard_user"]` is `False`. Both values are built from the grant id
    the gateway made. An installed app's name holds no `:`, so neither can be one, and
-   any non-empty `request["app"]` fails every owner gate. The `client_id` is the calling
+   any non-empty `request["app"]` fails every owner gate. A session whose owner is that
+   `local-grant:<grant id>` claim is the grant's (`crew_api_app_turn.grant_of`); no route
+   creates one yet. Its turn is run as a Dashboard card's turn is (`_card_origin`, see
+   `common/injected-messages.md`), so a tool call takes no auto-approval from session
+   trust, trust-reads, a trusted pattern or YOLO and reaches the approval prompt. The
+   session is not seeded with a Bot's Profile Permissions (`crewmate_approval.seed_for_turn`),
+   stores an empty session approval policy, and waits for an approval for the attended
+   window (`approval_timeout_for`), since its owner answers from another client. Like an
+   installed app's session, it is refused a turn that would run as a Bot
+   (`chat_turn.app_agent_binding`). The approval prompt sees only the calls the engine
+   asks about, and an agent spec can pre-approve a tool on the engine's side
+   (`allowedTools`, a server's `autoApprove`, `toolsSettings` grants, a `permissions`
+   block). So the grant's session starts only where Kiro Crew can keep the engine from
+   running a tool unasked (`crew_api_grant_engine`). The turn binds its session key
+   before the claim. On KAS, where Kiro Crew projects the spec for each session
+   (`acp.harness.kas`), the finished batch of a bound key loses every `allow` rule and
+   every record of what Kiro Crew answers by itself, and gains an unscoped `ask` on
+   every tool capability (each one KAS's `all` stands for), on the session's
+   agent and on each agent its sub-agent tool may name, an entry with no `permissions`
+   included. No rule is not "every call asks": a KAS default, a saved session answer or
+   a user-scope rule can decide a call without a request, and an explicit `ask`
+   outranks all three. A batch
+   that would still decide a call by itself refuses the session. The spec is not
+   rewritten: the agent
+   keeps its name, tools, servers and hooks. No pre-approval is kept, a read-only one
+   included. What the spec refuses stays: a `deny` or `ask` rule, its deny lists, and
+   the lists a `denyByDefault` shell and a `fallbackAction: "deny"` write tool refuse
+   everything outside of. The session is asked for on KAS by name
+   (`_slot_backend_allocation_kwargs`), so its claim is never a pooled session, whose
+   agents were sent before any key was bound. The turn is refused, before the claim and again on
+   the session it claimed, on any engine other than KAS, on a session that was started
+   before its key was bound, and while a permission rule file the engine reads by
+   itself (`permissions.yaml` or `permissions.json` under `<kiro home>/settings` or a
+   `<kiro home>/workspace-roots` folder) holds an `allow` rule or cannot be read: Kiro
+   Crew cannot change such a rule for one session. The `client_id` is the calling
    program's own choice: it is written to the audit row only, as printable ASCII of at
    most 64 characters, and never becomes part of an identity. Each refusal writes one
    `crew_api.app_credential` row (`denied`, with `not-direct-local` or the audit

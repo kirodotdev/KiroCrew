@@ -986,15 +986,22 @@ export default function DevFleetPage() {
         : cancellingStage
           ? i18nT('pages.devFleetPage.cancel_staged_cutover_2')
           : i18nT('pages.devFleetPage.make_name_live', { name: w.name }),
-      undoing
-        ? canRestart
-          ? i18nT('pages.devFleetPage.switches_the_live_dashboard_back_to_name_and_restarts', { name: w.name })
-          : i18nT('pages.devFleetPage.stages_name_as_the_live_target_to_finish_the_undo', { name: w.name, cmd: fleet?.manual_restart || 'kirocrew restart' })
-        : cancellingStage
-          ? i18nT('pages.devFleetPage.keeps_name_the_live_target_and_discards_the_stag', { name: w.name, staged: stagedWorktree?.name ?? '' })
-          : canRestart
-            ? i18nT('pages.devFleetPage.swaps_the_code_behind_the_live_dashboard_to_this')
-            : i18nT('pages.devFleetPage.stages_the_code_behind_the_live_dashboard_manual', { cmd: fleet?.manual_restart || 'kirocrew restart' }),
+      cancellingStage
+        ? i18nT('pages.devFleetPage.keeps_name_the_live_target_and_discards_the_stag', { name: w.name, staged: stagedWorktree?.name ?? '' })
+        // The gateway accepts any operator-owned worktree root, so the person confirms
+        // the full path it will run, not only the row's name.
+        : <>
+            {undoing
+              ? canRestart
+                ? i18nT('pages.devFleetPage.switches_the_live_dashboard_back_to_name_and_restarts', { name: w.name })
+                : i18nT('pages.devFleetPage.stages_name_as_the_live_target_to_finish_the_undo', { name: w.name, cmd: fleet?.manual_restart || 'kirocrew restart' })
+              : canRestart
+                ? i18nT('pages.devFleetPage.swaps_the_code_behind_the_live_dashboard_to_this')
+                : i18nT('pages.devFleetPage.stages_the_code_behind_the_live_dashboard_manual', { cmd: fleet?.manual_restart || 'kirocrew restart' })}
+            <div className="mt-2 break-all select-text" data-testid="make-live-target-path">
+              {i18nT('pages.devFleetPage.make_live_runs_path', { path: w.path })}
+            </div>
+          </>,
       undoing
         ? { confirmLabel: i18nT('pages.devFleetPage.undo_to_name', { name: w.name }) }
         : cancellingStage
