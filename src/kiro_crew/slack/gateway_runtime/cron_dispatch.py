@@ -474,12 +474,16 @@ async def _cron_stream_with_posttoken_resume(
     result with (``person_only_directive_refuser``, shared with workflow agent
     steps).
     """
+    from kiro_crew.cron_turn_agents import note_cron_turn_agent
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.session_directive import strip_quoted_markers
 
     _refuse_person_only = person_only_directive_refuser(
         stream_kwargs.get("session_key", ""), directive_refusals
     )
+    # A spawn from this turn is judged as the agent its tool gate judges it as,
+    # so one task profile decides both (``cron_turn_agents``).
+    note_cron_turn_agent(stream_kwargs.get("session_key"), stream_kwargs.get("agent"))
 
     parts: list[str] = []
     preserved = ""
