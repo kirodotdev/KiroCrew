@@ -64,6 +64,69 @@ _PATHLESS_TOOLS = frozenset({"thinking"})
 _FILE_KINDS = frozenset({"read", "edit", "delete", "move", "search"})
 
 
+def _asks_every_call() -> dict[str, frozenset[str]]:
+    """Per harness, the built-ins it raises a permission request for on every call.
+
+    As captured live (``test/fixtures/acp_frames/{kiro,kas}/*-live.jsonl``): kiro-cli
+    runs its reads and searches inside the session's folder (``fs_read``, ``grep``,
+    ``glob``, ``code``, ``introspect``, ``todo_list``, ``goal``) with no request, KAS
+    asks for a read, a grep, a write and a shell command. Only a tool here can be
+    judged by an unattended task's floor; a built-in not captured asking is not here.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+
+    return {
+        ACP_BACKEND_KIRO: frozenset(
+            {
+                "execute_bash",
+                "fs_write",
+                "knowledge",
+                "use_aws",
+                "web_fetch",
+                "web_search",
+                "use_subagent",
+            }
+        ),
+        ACP_BACKEND_KAS: frozenset({"fs_read", "grep", "fs_write", "execute_bash"}),
+    }
+
+
+def unasked_tools_refusal(declared: object, harness: str | None) -> str:
+    """Why an unattended task's agent could make a call its floor never sees, or ``""``.
+
+    A call that raises no permission request runs with no allowlist, work-dir, grant or
+    gate check and no SEL row, so the agent may declare only built-ins *harness* asks
+    about on every call (:func:`_asks_every_call`), and no MCP tool, which a harness
+    can run unasked and an unattended task never approves. A harness that is not a
+    known one, by its positive identity, refuses; so does a spec declaring every
+    built-in, or a name that is no built-in's.
+    """
+    from kiro_crew.apps.agent_turn_limits import _ALL, _ALL_BUILTINS, _builtin, _server_ref
+
+    asking = _asks_every_call().get(harness) if isinstance(harness, str) else None
+    if asking is None:
+        return "an unattended task runs only on a harness whose permission requests are known"
+    if declared == _ALL:
+        return "the agent declares every tool, and some run without a permission request"
+    unasked: list[str] = []
+    for raw in declared if isinstance(declared, list) else ():
+        if not isinstance(raw, str):
+            continue
+        if raw == _ALL or raw in _ALL_BUILTINS:
+            return "the agent declares every built-in, and some run without a permission request"
+        if _server_ref(raw) is not None:
+            return "the agent declares an MCP tool, which an unattended task never approves"
+        name = _builtin(raw) or raw[:64]
+        if name not in asking and name not in unasked:
+            unasked.append(name)
+    if unasked:
+        return (
+            f"the agent's {', '.join(unasked)} run without a permission request on this "
+            "harness, so an unattended task could not judge them: take them out of the agent"
+        )
+    return ""
+
+
 def _is_shell(event: Any, names: tuple[str, ...]) -> bool:
     from kiro_crew.platform.tool_names import policy_aliases
 
@@ -311,6 +374,7 @@ __all__ = [
     "MECHANISM_WORK_DIR",
     "grant_ended",
     "hold_task_grant",
+    "unasked_tools_refusal",
     "unattended_refusal",
     "work_dir_refusal_for_call",
     "work_dir_root_refusal",

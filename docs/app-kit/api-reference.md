@@ -3135,10 +3135,14 @@ person may approve, and a call whose task grant ended before its approval was se
 the gateway's tool gate, and an agent whose spec approves no call itself; a task the
 declaration, the owner's approval and enable, or the approval-mode policy does not back
 raises `AgentTurnRefused` before its session opens. Every approval and refusal is written
-to the Security Event Log, an approval before the call runs. An unattended agent works
-with the built-in file tools in `work_dir` (`fs_read`, `fs_write`, `grep`, `glob`) and
-`thinking`. A `gh` command, a fetch, a script or any other effect outside them runs from
-your app's own code: `gh` through
+to the Security Event Log, an approval before the call runs. A call that raises no
+permission request would skip all of that, so the agent you run unattended may declare
+only built-ins its harness asks about on every call, and no MCP tool: on KAS (the
+default) `fs_read`, `grep`, `fs_write` and `execute_bash`, of which the shell is refused
+unattended; on Kiro CLI, which reads and searches inside the session's folder without
+asking, `fs_write` and the tools that always ask, so no reads. Anything else raises
+`AgentTurnRefused` before the session opens. A `gh` command, a fetch, a script or any
+other effect outside them runs from your app's own code: `gh` through
 [`ctx.github_cli`](#github-cli-ctxgithub_cli), never as an agent's shell or MCP call.
 
 ### Chat launch (`ctx.chat_launch`)

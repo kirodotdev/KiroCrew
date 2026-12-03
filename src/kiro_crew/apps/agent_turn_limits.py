@@ -427,7 +427,9 @@ class TaskControls:
         """Whether every permission request is asked of :meth:`floor`."""
         return self.needs_spec or self._max_turns is not None or self._max_credits is not None
 
-    def spec_refusal(self, agent: str, launch: str = "") -> str:
+    def spec_refusal(
+        self, agent: str, launch: str = "", *, harness: str | None = None, at_launch: bool = False
+    ) -> str:
         """Why the app's own *agent* cannot run under these controls, or ``""``. Blocking.
 
         Reads the spec the task launches by its path: the launch copy *launch* kiro-cli
@@ -476,6 +478,11 @@ class TaskControls:
                     "this task's allowlist cannot leave them out: name them in tools, or take "
                     "them out of the agent"
                 )
+        if self.unattended and at_launch:
+            # Judged once the harness the claim lands on is known (``_gated_turn``).
+            from kiro_crew.apps.agent_turn_unattended import unasked_tools_refusal
+
+            return unasked_tools_refusal(spec.get("tools"), harness)
         return ""
 
     def spec_moved(self) -> str:

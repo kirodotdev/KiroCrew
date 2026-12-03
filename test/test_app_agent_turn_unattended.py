@@ -259,6 +259,45 @@ def test_a_work_dir_swapped_for_a_link_while_the_task_waits_is_refused(
     assert waa._held == {}
 
 
+def test_an_unattended_agent_has_only_tools_its_harness_asks_about() -> None:
+    """A call with no permission request would run past every unattended check."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+
+    refusal = una.unasked_tools_refusal
+    assert refusal(["write", "shell"], ACP_BACKEND_KIRO) == ""
+    assert refusal(["fs_read", "grep", "fs_write", "execute_bash"], ACP_BACKEND_KAS) == ""
+    # kiro-cli reads and searches inside the session's folder without asking.
+    for unasked in (["fs_read"], ["grep"], ["glob"], ["code"], ["introspect"], ["todo_list"]):
+        assert "fs_read" in refusal(["fs_read"], ACP_BACKEND_KIRO)
+        assert refusal(unasked, ACP_BACKEND_KIRO), unasked
+    assert refusal(["glob"], ACP_BACKEND_KAS)
+    for declared in (["@gh/post"], ["@sample:api"], ["@builtin"], "*", ["*"], ["a tool"]):
+        assert refusal(declared, ACP_BACKEND_KAS), declared
+    for harness in (None, "claude", "goose"):
+        assert refusal(["fs_write"], harness), harness
+
+
+def test_an_unattended_task_on_kiro_with_a_read_is_refused_before_a_session_opens(
+    monkeypatch, work: Path, spec, declared, denials
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+    from kiro_crew.apps import agent_turn_sdk
+
+    streaming(monkeypatch, [])
+    monkeypatch.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=ACP_BACKEND_KIRO))
+    manager = Manager()
+    with pytest.raises(AgentTurnRefused, match="without a permission request"):
+        run(
+            sdk(manager, work.parent, Gate())
+            .pool()
+            .run("x", agent=AGENT, unattended=True, work_dir=work)
+        )
+    assert manager.opened == [] and len(denials) == 1
+    assert waa._held == {}
+
+
 def test_only_a_flag_asks_for_an_unattended_run() -> None:
     with pytest.raises(ValueError):
         limits.TaskControls.build(APP, unattended="yes")

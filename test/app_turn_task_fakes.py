@@ -16,6 +16,7 @@ import pytest
 
 from kiro_crew import llm_helpers, name_grant
 from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, EVENT_TOOL_CALL, AcpEvent
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.apps import agent_turn_limits, agent_turn_sdk
 from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
 from kiro_crew.hooks import ToolHookResult
@@ -32,7 +33,8 @@ def pass_turn_checks(mp: pytest.MonkeyPatch) -> None:
     mp.setattr(agent_turn_sdk, "_default_agent", lambda: "host-default")
     mp.setattr(agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None)
     mp.setattr(agent_turn_sdk, "_launch_plan", lambda _app, _agent, _backend: (None, ""))
-    mp.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=None))
+    # Every claim lands on KAS, which asks for each read, grep, write and shell call.
+    mp.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=ACP_BACKEND_KAS))
     mp.setattr(agent_turn_sdk, "_claim_refusal", lambda _app, _provider, _copy: None)
     mp.setattr(agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None)
     mp.setattr(agent_turn_sdk, "_turn_approver", None, raising=False)

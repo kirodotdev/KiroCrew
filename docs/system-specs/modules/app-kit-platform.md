@@ -9242,6 +9242,17 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   approval-mode policy change during the gate's awaits refuses the call
   (`unattended_grant`) and nothing is written for it. No prompt is shown on any path. With
   no hook manager at drive time every call is refused.
+* **Only calls that ask.** A call the harness runs without a permission request would
+  skip the floor, the gate and its SEL row, so once the claim's harness is known
+  (`_gated_turn`, under the key's claim lock) the agent's spec may declare only built-ins
+  that harness asks about on every call, as captured live, and no MCP tool
+  (`agent_turn_unattended.unasked_tools_refusal`): on KAS `fs_read`, `grep`, `fs_write`
+  and `execute_bash`; on kiro-cli, which runs `fs_read`, `grep`, `glob`, `code`,
+  `introspect`, `todo_list` and `goal` inside the session's folder unasked,
+  `execute_bash`, `fs_write`, `knowledge`, `use_aws`, `web_fetch`, `web_search` and
+  `use_subagent`. Any other harness, by its positive identity, refuses, as does a spec
+  that declares every built-in; the refusal is one "refused by task limits" row before a
+  session opens.
 
 `ctx.turns.run`, `run_oneshot` and `run_member_turn` are unchanged. Writers:
 `apps/agent_turn_unattended.py`, `apps/flag_grant.py`, `apps/unattended_grant.py`,

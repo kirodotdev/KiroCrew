@@ -716,7 +716,10 @@ class AgentTurnSDK:
             if controls is not None and controls.needs_spec:
                 # The spec a task's limits are judged by is the one this turn launches,
                 # read once its copy is published and while the key's claim is held.
-                over_limits = await asyncio.to_thread(controls.spec_refusal, asked, launch)
+                harness = await _turn_backend(sessions, key) if controls.unattended else None
+                over_limits = await asyncio.to_thread(
+                    controls.spec_refusal, asked, launch, harness=harness, at_launch=True
+                )
                 if over_limits:
                     raise self._refuse(asked, over_limits, by="task limits")
             # On kiro-cli the process runs the app's launch copy, from the empty launch
