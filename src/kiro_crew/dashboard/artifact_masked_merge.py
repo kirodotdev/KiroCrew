@@ -190,6 +190,28 @@ def _dump(doc: Any) -> str:
     return _LONE_SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
 
 
+def _resembles_another(text: str, path: _Path, hidden: dict[_Path, tuple[str, str]]) -> bool:
+    """Whether masked *text* is as close to another hidden leaf's masked form as to its own.
+
+    Closeness is the Dice score of character pairs, linear in the text length, so a
+    long note costs a request no more than reading it. A tie is refused.
+    """
+    pairs = _pairs(text)
+    own = _dice(pairs, _pairs(hidden[path][0]))
+    return any(
+        _dice(pairs, _pairs(masked)) >= own for p, (masked, _value) in hidden.items() if p != path
+    )
+
+
+def _pairs(text: str) -> Counter[str]:
+    return Counter(text[i : i + 2] for i in range(len(text) - 1))
+
+
+def _dice(a: Counter[str], b: Counter[str]) -> float:
+    total = sum(a.values()) + sum(b.values())
+    return 2 * sum((a & b).values()) / total if total else 1.0
+
+
 def restore_masked_values(stored: str, incoming: str, read_filter: Callable[[str], str]) -> str:
     """*incoming* with each value the masked read hid put back under its placeholder.
 
@@ -233,12 +255,13 @@ def restore_masked_values(stored: str, incoming: str, read_filter: Callable[[str
         if not carries_placeholder(text):
             continue
         if path in hidden:
-            # A text that is exactly another hidden text's masked form was pasted or
-            # swapped in from it: placeholders carry no identity, so the value of this
-            # shape would end up under the other's words.
-            if text != hidden[path][0] and any(
-                text == other[0] for p, other in hidden.items() if p != path
-            ):
+            # A text that reads at least as much like another hidden text's masked
+            # form as like its own was pasted or swapped in from it, edited or not:
+            # placeholders carry no identity, so the value of this shape would end up
+            # under the other's words. shortcut: an owner who rewrites a note to look
+            # like another masked note is refused too; upgrade with placeholder
+            # identity.
+            if text != hidden[path][0] and _resembles_another(read_filter(text), path, hidden):
                 raise MaskedMergeError(_UNBACKED)
             restored[path] = _restore_leaf(*hidden[path], text, read_filter)
         elif path in stored_leaves:

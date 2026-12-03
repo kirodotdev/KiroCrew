@@ -2269,9 +2269,11 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   page still holds takes its stored value and each credential the page holds
   stays as typed, and must equal the value already stored in its slot: a typed
   credential that was reordered, or typed after the last save, is refused rather
-  than allowed to take another value's place (the page reloads). A text that
-  becomes exactly another hidden text's masked form (a paste or swap between two
-  hidden shapes) is refused too: the placeholders carry no identity. A text with no
+  than allowed to take another value's place (the page reloads). A text whose
+  masked form reads at least as much like another hidden text's masked form as
+  like its own (a paste or swap between two hidden shapes, edited afterwards or
+  not; closeness is the Dice score of character pairs, a tie refused) is refused
+  too: the placeholders carry no identity. A text with no
   placeholder left deletes its values. Anything
   else is refused, never guessed: one of several removed, a placeholder moved,
   copied or pasted into another shape, an edit between two placeholders, or an

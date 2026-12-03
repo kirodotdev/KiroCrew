@@ -710,3 +710,61 @@ class TestMergeScope:
         )
         assert resp.status == 200
         assert isolated_store.get("board").content == save
+
+
+class TestPastedThenEditedNote:
+    """A note whose words were replaced never keeps another note's credential."""
+
+    PAIR = _doc(_node("a", f"prod key {ONE}"), _node("b", f"staging key {TWO}"))
+
+    @staticmethod
+    def _pasted_over_b(suffix: str) -> str:
+        # The page copies a's shown text over b's and then types after it.
+        return _edit(_redact_text(TestPastedThenEditedNote.PAIR), b=f"prod key {TAG}{suffix}")
+
+    def test_a_pasted_then_edited_note_is_refused_and_writes_no_value(self) -> None:
+        with pytest.raises(MaskedMergeError):
+            restore_masked_values(self.PAIR, self._pasted_over_b("!"))
+
+    def test_the_words_around_a_placeholder_replaced_on_one_side_are_refused(self) -> None:
+        save = _edit(_redact_text(self.PAIR), b=f"prod key {TAG}")
+        with pytest.raises(MaskedMergeError):
+            restore_masked_values(self.PAIR, save)
+
+    @pytest.mark.parametrize(
+        ("a", "b"),
+        [
+            (f"prod key {TAG} more", f"staging key {TAG}"),
+            (f"prod key {TAG}", f"new staging key {TAG}"),
+            (f"prod {TAG}", f"staging key {TAG}"),
+            (f"prod key {TAG}", f"staging {TAG}"),
+        ],
+    )
+    def test_typing_around_a_placeholder_still_saves(self, a: str, b: str) -> None:
+        out = restore_masked_values(self.PAIR, _edit(_redact_text(self.PAIR), a=a, b=b))
+        assert _texts(out) == {"a": a.replace(TAG, ONE), "b": b.replace(TAG, TWO)}
+
+    @pytest.mark.asyncio
+    async def test_the_route_refuses_it_with_the_masked_merge_reply_and_writes_nothing(
+        self, isolated_store, patch_restricted
+    ) -> None:
+        isolated_store.create(name="board", content=self.PAIR, slug="board", kind="canvas")
+        detail = _json_body(await api_artifact_detail(_request(match={"slug": "board"})))
+        token = detail["content_token"]
+        resp = await api_artifact_update(
+            _request(
+                body={
+                    "content": self._pasted_over_b("!"),
+                    "snapshot": False,
+                    "expected_token": token,
+                    "placeholders_token": token,
+                },
+                match={"slug": "board"},
+            )
+        )
+        assert resp.status == 400
+        body = _json_body(resp)
+        assert body["code"] == "masked_merge_refused"
+        assert "nothing was written" in body["error"]
+        assert ONE.encode() not in resp.body and TWO.encode() not in resp.body
+        assert isolated_store.get("board").content == self.PAIR
