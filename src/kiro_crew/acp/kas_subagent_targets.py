@@ -24,7 +24,11 @@ With no ``availableAgents`` the engine's own roster answers. A parent that leave
 out built-in tools then gets the engine's wide bundled agents
 (:data:`ENGINE_WIDE_AGENTS`) denied, as a refused target is
 (:func:`deny_refused_targets`): those run with their own tool list, not the
-parent's.
+parent's. That holds whether the parent mounts the generic tool or only per-agent
+``subagent/<name>`` tools, which kiro-cli v3 lists instead of it: either starts a
+sub-agent. A wide agent the parent's ``tools`` mount by name stays reachable, as
+a name it gives ``availableAgents`` does, when no generic tool reaches every
+name.
 
 Three more are not registered. A derived agent (``kirocrew-worker``,
 ``kirocrew-heartbeat``), because the check that its spec did not change while
@@ -246,6 +250,60 @@ def mounts_subagent_tool(entry: Any) -> bool:
     return isinstance(tools, list) and any(_selects_subagent_tool(t) for t in tools)
 
 
+#: The prefixes an entry selects the engine's per-agent ``subagent_<id>`` tool
+#: by: kiro-cli v3's ``subagent/<name>`` spelling and KAS's own id. A ``*`` or
+#: ``?`` in the entry is a pattern the engine reads, as for the generic tool.
+_PER_AGENT_TOOL_PREFIXES = ("subagent/", "subagent_")
+
+
+def _selects_per_agent_tool(entry: Any) -> bool:
+    """Whether one KAS tool-list *entry* selects a per-agent sub-agent tool."""
+    return isinstance(entry, str) and entry.startswith(_PER_AGENT_TOOL_PREFIXES)
+
+
+def _lists_per_agent_tool(entry: Any) -> bool:
+    """Whether projected *entry*'s ``tools`` mount any per-agent sub-agent tool.
+
+    kiro-cli v3 limits what an agent may spawn by listing ``subagent/<name>``
+    entries instead of the generic tool, and KAS files the same tools under
+    ``subagent_<name>``. Read from ``tools`` alone: an entry whose
+    ``excludedTools`` also take one of them away still gains the engine's wide
+    agents' deny, which only narrows.
+    """
+    if not isinstance(entry, dict):
+        return False
+    tools = entry.get("tools")
+    if tools == "*":
+        return True
+    return isinstance(tools, list) and any(_selects_per_agent_tool(t) for t in tools)
+
+
+def _mounts_per_agent_tool(entry: Any, name: str) -> bool:
+    """Whether projected *entry* mounts *name*'s per-agent tool and keeps it.
+
+    ``name``'s tool is the engine's ``subagent_<name>``, which kiro-cli v3 spells
+    ``subagent/<name>``; either may be selected by a ``*`` or ``?`` pattern.
+    """
+    if not isinstance(entry, dict):
+        return False
+    candidates = (f"subagent/{name}", f"subagent_{name}")
+
+    def selects(raw: Any) -> bool:
+        if not isinstance(raw, str):
+            return False
+        # ``[`` opens a character set to fnmatch and is itself to the engine.
+        pattern = raw.replace("[", "[[]")
+        return any(fnmatch.fnmatchcase(c, pattern) for c in candidates)
+
+    excluded = entry.get("excludedTools")
+    if isinstance(excluded, list) and any(selects(t) for t in excluded):
+        return False
+    tools = entry.get("tools")
+    if tools == "*":
+        return True
+    return isinstance(tools, list) and any(selects(t) for t in tools)
+
+
 def _narrows_tools(entry: dict[str, Any]) -> bool:
     """Whether projected *entry* leaves out any built-in tool.
 
@@ -403,11 +461,14 @@ def project_subagent_targets(
     it inside this turn without the target's own hooks or gate-only limits. The
     caller denies those names on *parent*'s entry (:func:`deny_refused_targets`).
 
-    Nothing when *parent*'s entry does not mount the sub-agent tool. When its spec
-    declares no ``availableAgents`` the engine's own roster answers, as before, and
-    the notice names each agent that roster skips (:func:`_skipped_by_engine`). A
-    list registers nothing when *parent*'s entry already carries the
-    unconditional ``subagent`` deny (:data:`_SPAWNS_NOTHING`). Of the entries
+    Nothing when *parent*'s entry can start no engine sub-agent: neither the
+    generic tool nor a per-agent ``subagent/<name>`` one. When its spec declares
+    no ``availableAgents`` the engine's own roster answers, as before; the notice
+    names each agent that roster skips (:func:`_skipped_by_engine`) for an entry
+    that mounts the generic tool, and the engine's wide agents for any narrowed
+    entry that can start a sub-agent at all. A list registers nothing when
+    *parent*'s entry already carries the unconditional ``subagent`` deny
+    (:data:`_SPAWNS_NOTHING`). Of the entries
     ``spawn_allowlist`` keeps, an agent named by one with no ``*`` never counts
     toward ``MAX_SUBAGENT_TARGETS``; only those a ``*`` pattern alone finds do, and
     the batch never passes ``kas_agents.KAS_MAX_CUSTOM_AGENTS``. Blocking file I/O: runs in the
@@ -432,10 +493,14 @@ def project_subagent_targets(
     entry = next((a for a in custom_agents if a.get("id") == parent), None)
     # The default agent's mount adds the tool after this projection.
     mounted = every_agent or mounts_subagent_tool(entry)
+    # A per-agent ``subagent/<name>`` entry starts a sub-agent too, so a narrowed
+    # parent that lists only those is denied the engine's wide agents as well.
+    starts_subagents = mounted or _lists_per_agent_tool(entry)
     if not mounted:
         # Its per-agent ``subagent_<id>`` tools can still run a listed target's
-        # on-disk profile, so a refusal is still classified for the deny; nothing
-        # is registered and no notice or withheld line is added.
+        # on-disk profile, so a refusal is still classified for the deny. A list
+        # registers nothing and adds no withheld line; a narrowed entry is still
+        # denied the engine's wide agents below.
         if refused_out is None or not isinstance(entry, dict):
             return [], ""
         withheld_out, folder_gated_out = {}, set()
@@ -447,12 +512,21 @@ def project_subagent_targets(
     else:
         globs = spawn_allowlist(parent_spec)
         if globs is None:
-            if not mounted:
+            if not starts_subagents:
                 return [], ""
-            # No list: the engine's own roster answers, and it skips a CLI-only profile.
-            skipped = _skipped_by_engine(parent, work_dir)
+            # No list: the engine's own roster answers, and it skips a CLI-only
+            # profile. A per-agent-only entry names no roster, so only the wide
+            # agents' deny is built for it.
+            skipped = _skipped_by_engine(parent, work_dir) if mounted else {}
             if entry is not None and _narrows_tools(entry):
-                wide = {name: _WIDER_TOOLS for name in ENGINE_WIDE_AGENTS}
+                # A wide agent the file itself mounts by name is its own choice,
+                # as an ``availableAgents`` name is; the generic tool reaches
+                # every name, so it spares none.
+                wide = {
+                    name: _WIDER_TOOLS
+                    for name in ENGINE_WIDE_AGENTS
+                    if mounted or not _mounts_per_agent_tool(entry, name)
+                }
                 if refused_out is not None:
                     refused_out.update(wide)
                 skipped = {**skipped, **wide}
