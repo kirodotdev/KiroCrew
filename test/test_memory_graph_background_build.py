@@ -33,6 +33,7 @@ from test_memory_graph_layout_api import (
     _tier,
 )
 
+from conftest import make_dir_link, requires_symlinks
 from kiro_crew import memory_graph_service
 from kiro_crew.dashboard.handlers import memory_graph_layout_api as api
 
@@ -119,12 +120,8 @@ async def test_a_store_not_admitted_gets_no_graph_and_cannot_lend_its_folder(
     _seed(_tier(env, bob), 30)
     _spawned(monkeypatch)
     elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
+    make_dir_link(elsewhere, _db(env, bob).parent)
     link = elsewhere / "memory.db"
-    try:
-        link.symlink_to(_db(env, bob))
-    except OSError:
-        pytest.skip("this platform makes no symlink here")
     key = os.path.realpath(_db(env, bob))
 
     refused = [("member-stray", link)]
@@ -431,25 +428,23 @@ async def test_a_child_that_exits_between_two_looks_is_not_adopted_without_a_tie
 
 
 @pytest.mark.asyncio
-async def test_each_listed_spelling_of_one_database_keeps_its_own_stamp(env, monkeypatch, tmp_path):
+@requires_symlinks
+@pytest.mark.parametrize("over", [True, False], ids=["over", "at"])
+async def test_a_database_link_counts_the_wal_beside_its_target(env, monkeypatch, tmp_path, over):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     db = _db(env, name)
     link = tmp_path / "elsewhere" / "memory.db"
     link.parent.mkdir()
-    try:
-        link.symlink_to(db)
-    except OSError:
-        pytest.skip("this platform makes no symlink here")
-    wal = _wal(env, name)
-    assert wal.exists() and wal.stat().st_size > 0
-    # The link has no WAL beside it: its stamp counts the database alone, and its
-    # database was written after the real path's WAL, so it is asked first.
-    _set_times(wal, 1)
-    _set_times(db, 2)
-    limit = db.stat().st_size + wal.stat().st_size - 1
-    monkeypatch.setattr(memory_graph_service, "BACKGROUND_BUILD_MAX_BYTES", limit)
+    link.symlink_to(db)
+    wal_bytes = _wal(env, name).stat().st_size
+    assert wal_bytes > 0
+    # Equal write times keep the listed alias first, whichever spelling is stamped.
+    _set_times(db, 1)
+    _set_times(_wal(env, name), 1)
+    total = db.stat().st_size + wal_bytes
+    monkeypatch.setattr(memory_graph_service, "BACKGROUND_BUILD_MAX_BYTES", total - int(over))
     started = _spawned(monkeypatch)
 
-    assert memory_graph_service.start_due_build([("via-link", link), (name, db)]) is True
-    assert started == [link]
+    assert memory_graph_service.start_due_build([("via-link", link), (name, db)]) is (not over)
+    assert started == ([] if over else [link])

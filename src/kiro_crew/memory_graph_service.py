@@ -769,8 +769,8 @@ def start_due_build(
     # Only the stores still to ask are stat'ed and sorted: a store already asked
     # costs no stat. A store refused below, and one with no database yet, stay
     # to ask, so they are stat'ed again on the next pass.
-    # Each stamp stays with the entry (the path spelling) it was taken for.
-    due = [(*entry, _files_stamp(entry[2])) for entry in entries if _due(entry[3])]
+    # SQLite opens the resolved database, so count the WAL beside its target.
+    due = [(*entry, _files_stamp(Path(entry[3]))) for entry in entries if _due(entry[3])]
     due.sort(key=lambda entry: _last_write(entry[4]), reverse=True)
     for name, tier, db_path, key, stamp in due:
         # No database yet: not asked, so a database made later is built.
