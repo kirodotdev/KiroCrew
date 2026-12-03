@@ -148,6 +148,7 @@ from kiro_crew.kiro_cli import (
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 from kiro_crew.platform.tool_names import kas_verified_releases, kas_vocabulary_drift
+from kiro_crew.platform_compat_metrics import engine_malloc_arena_env
 
 logger = logging.getLogger(__name__)
 
@@ -763,6 +764,11 @@ class KasHarness(MembershipHarness):
         (``apply_node_system_ca_env`` in its ``launch.rs``), so the relay needs
         nothing from Crew.
 
+        Crew's own engine bundle also gets ``MALLOC_ARENA_MAX=2`` on Linux, unless
+        the operator already set it or a ``glibc.malloc.arena_max`` tunable
+        (:func:`kiro_crew.platform_compat_metrics.engine_malloc_arena_env`). The
+        relay is a kiro-cli, so its route is left to it.
+
         Both routes get ``KIRO_DISABLE_SESSION_TITLE_LLM=true`` unless the
         inherited env already sets it (``false`` included): it stops the engine's
         own title request at a session's first prompt, a title Crew never reads
@@ -809,6 +815,9 @@ class KasHarness(MembershipHarness):
         # person opted in (``kas_approve_for_me.apply_runtime_env``).
         kas_approve_for_me.force_off(env)
         apply_child_env_defaults(env)
+        if engine_bundle:
+            # After the operator's child_env_defaults, so a configured value wins.
+            engine_malloc_arena_env(env)
         env.setdefault("KIRO_DISABLE_SESSION_TITLE_LLM", "true")
         apply_node_compile_cache(env, engine_bundle=engine_bundle)
 
