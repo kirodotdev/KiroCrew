@@ -156,6 +156,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cacheRef = useRef(new NodeCache())
   const colorsRef = useRef<GraphColors | null>(null)
   const hoveredRef = useRef<number | null>(null)
+  /** The shown set cosmos.gl last picked a point against: at a press, and at each new
+   *  hover. Its click passes that pick's index, so a set that changes between the
+   *  press and the click must not be read with it. */
+  const pickedShownRef = useRef<Shown | null>(null)
   const reduced = useReducedMotion()
   /** The light a memory read spreads (graphActivityRunner). */
   const activityRef = useRef<ActivityRunner | null>(null)
@@ -1014,6 +1018,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       onPointMouseOver: (index) => {
         const item = shownRef.current.items[index]
         hoveredRef.current = index
+        pickedShownRef.current = shownRef.current
         // A finger has no hover: a mark under it while panning names nothing.
         if (!item || touchInputRef.current) return
         const at = toScreen(viewRef.current, sizeRef.current, item)
@@ -1037,7 +1042,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       onTransitionEnd: () => endMotion(null),
       onPointMouseOut: () => { hoveredRef.current = null; hoverShownRef.current = false; setHover(null); liveFns.current.paintLinks(); draw() },
       onPointClick: (index) => {
-        const shown = shownRef.current
+        // The index is cosmos.gl's pick at the press (or a later hover), so it names a
+        // memory of the set shown then, even when the set changed before the click.
+        const shown = pickedShownRef.current ?? shownRef.current
         const item = shown.items[index]
         if (!item) return
         if (shown.mode === 'clusters') {
@@ -1134,7 +1141,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     })
     cancelGesture.current = cancel
     const notePointer = (e: PointerEvent) => { touchInputRef.current = e.pointerType === 'touch' }
-    el.addEventListener('pointerdown', notePointer, true)
+    // Capture runs before cosmos.gl's own pointerdown, which picks against the set shown now.
+    const notePress = (e: PointerEvent) => { notePointer(e); pickedShownRef.current = shownRef.current }
+    el.addEventListener('pointerdown', notePress, true)
     el.addEventListener('pointermove', notePointer, true)
     // Recolour live when the user switches light/dark (`<html data-theme>`).
     const themeObserver = new MutationObserver(() => {
@@ -1146,7 +1155,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     teardown = () => {
       activity.dispose(); activityRef.current = null
       detach(); cancelGesture.current = null; themeObserver.disconnect()
-      el.removeEventListener('pointerdown', notePointer, true); el.removeEventListener('pointermove', notePointer, true)
+      el.removeEventListener('pointerdown', notePress, true); el.removeEventListener('pointermove', notePointer, true)
+      pickedShownRef.current = null
       g.destroy(); cosmosRef.current = null
       // destroy() ends a running motion with no signal: nothing waits on this graph.
       resetMotion()

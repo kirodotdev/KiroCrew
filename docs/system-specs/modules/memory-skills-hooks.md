@@ -2159,7 +2159,8 @@ missing revision with 400 and a changed revision with 409 `stale_memory_box`,
 before resolving any rows; the list shows the error and asks for a new box.
 The Graph tab's hand-off carries the box and layout revision. Each node carries its
 `record` and `ref`; a tap or click on one, or Enter on a focused one, opens that
-memory on the Graph tab itself, in the Memories tab's own detail view
+memory (the one pressed, even when the shown set changes before the click lands,
+because cosmos.gl's click index names the set it picked against) on the Graph tab itself, in the Memories tab's own detail view
 (`MemoryRecordDetail`, hosted by `memoryPage/MemoryGraphDetail.tsx`, which reads the
 record by `ref` and runs the same edit, forget, restore and history actions through
 `useMemoryRecordEdit`): a 360 px side panel over the graph's right edge on a wide
