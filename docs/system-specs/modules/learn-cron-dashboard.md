@@ -1453,6 +1453,18 @@ reads it as `false` (`bridges_crons._LATE_KEY_DEFAULTS`), so the first pass
 after an upgrade does not reset a value a person set on the Schedule page. The
 published `add_job` / `add_job_async` signatures are unchanged.
 
+`auto_pause_after_failures` is threaded the same way, for
+`add_job_if_absent_async` only. An `app.json` cron entry may carry it so an app
+can name the failure limit of a job it cannot recover without: a job that
+resumes the app's other jobs sets 0, the scheduler's "never pause" value. The
+value is checked at manifest validation by the scheduler's own
+`validate_auto_pause_after_failures`. An entry that omits it creates the job
+with the scheduler default. It is manifest-owned on re-registration: an author
+adding or changing it updates the installed job, and an author removing it puts
+the default back. A stamp written before the key existed reads it as unset, so
+the first pass after an upgrade keeps a limit a person set. Pinned by
+`test/test_app_cron_auto_pause_manifest.py`.
+
 Still absent from the allowlist, and deliberately not widened here: `model`,
 `member_id`, `minimal_context`, `hide_in_chat`,
 `delete_after_run`, `at_ts` and `chat_folder_id`. `at_ts` with
