@@ -37,6 +37,7 @@
  */
 import { isEmbeddedPane } from './embedded'
 import { parseLoopbackOriginPort } from './tunnelOrigin'
+import { isRelayParentOrigin } from './hostRelay'
 
 export const PANE_CLIPBOARD_IMAGE_TYPE = 'mc-clipboard-image'
 export const PANE_CLIPBOARD_RESULT_TYPE = 'mc-clipboard-image-result'
@@ -93,7 +94,10 @@ let requestSeq = 0
  * origin (the only shape an Instances host has). Anything else clears it.
  */
 export function noteClipboardRelayHost(origin: string | null, advertised: boolean): void {
-  relayHostOrigin = advertised && typeof origin === 'string' && parseLoopbackOriginPort(origin) !== null
+  // A relayed pane's hub is on its tunnel origin, accepted by the same rule the
+  // host model's own origin is (hostRelay.isRelayParentOrigin).
+  relayHostOrigin = advertised && typeof origin === 'string'
+    && (parseLoopbackOriginPort(origin) !== null || isRelayParentOrigin(origin))
     ? origin
     : null
 }

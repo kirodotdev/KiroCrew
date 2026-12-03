@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Maximize2, Minimize2, Shrink, Expand } from 'lucide-react'
 import { IconButton, IconButtonGroup } from './ui'
 import { RemountOnHostMove } from './AdoptPaneHost'
@@ -9,12 +9,19 @@ import { i18nT } from '../i18n/t'
 import {
   buildMcpAppSrcdoc,
   buildAllowAttribute,
+  mcpAppStashPolicy,
   type McpAppRenderPayload,
 } from '../lib/mcpAppSrcdoc'
 import { readMcpAppStyleVariables, themeContextKey } from '../lib/mcpAppTheme'
 import { planReveal, prefersReducedMotion, hasRevealed, markRevealed } from './mcpAppReveal'
 import { noteStaleOwnerResponse } from '../api/staleOwnerSignal'
 import { apiTransport } from '../api/apiTransport'
+import { useSandboxDoc } from '../hooks/useSandboxDoc'
+import { useFrameSrc } from '../hooks/useFrameSrc'
+import { isRelayedPane } from '../lib/basePath'
+
+// Only a relayed pane renders it, so it stays out of the first-load chunk.
+const McpAppRelayLoadNotice = lazy(() => import('./McpAppRelayLoadNotice'))
 
 /** Inline height for a rendered MCP App before it reports its own size. */
 const DEFAULT_HEIGHT = 480
@@ -506,6 +513,23 @@ function McpAppBridgeFrame({ payload }: { payload: McpAppRenderPayload }) {
   }, [presentation])
 
   const srcDoc = useMemo(() => buildMcpAppSrcdoc(payload), [payload])
+  // In a relayed remote pane an inline (srcdoc) document inherits the PANE's URL,
+  // which carries the pane's bearer capability, so the app's own script could
+  // read it. There the document is stashed and loaded by URL instead, which the
+  // relay serves under a one-document capability. Until that URL lands no frame
+  // is mounted, so the first `load` the bridge counts is still the app's own.
+  const relayed = isRelayedPane()
+  // The stashed document's CSP header keeps what this frame grants (the app's
+  // connect and base-uri origins, form submission); the generic header would
+  // send `connect-src 'none'` and `base-uri 'none'`, which the app's own meta
+  // policy cannot widen.
+  const stashPolicy = useMemo(() => mcpAppStashPolicy(payload.csp), [payload.csp])
+  const stashed = useSandboxDoc(relayed ? srcDoc : null, stashPolicy)
+  // A stashed document URL is single-use, so the frame takes it through
+  // useFrameSrc: the first lands on the `src` attribute and a re-mint navigates
+  // in place, leaving no spent URL in history (see the hook). A direct pane
+  // keeps the inline `srcDoc`, so there is no URL to pin.
+  const frameSrc = useFrameSrc(iframeRef, relayed ? stashed.url : null)
   const allow = useMemo(() => buildAllowAttribute(payload.permissions), [payload.permissions])
 
   // Keep the latest structured content available to the (stable) message
@@ -1143,7 +1167,16 @@ function McpAppBridgeFrame({ payload }: { payload: McpAppRenderPayload }) {
             </IconButton>
           </IconButtonGroup>
         </div>
-        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onLoad is a document-load lifecycle hook (it is how the bridge learns the app navigated away from our trusted srcdoc), not a user interaction; the keyboard reaches the app THROUGH the frame, not by activating it */}
+        {/* The stash refused, or a first stash never settled: say so and offer a
+            fresh mint, since a spent document URL recovers nothing. A frame
+            already showing stays in place beside the notice. */}
+        {relayed && (stashed.failed || (stashed.stalled && !stashed.url)) && (
+          <Suspense fallback={null}>
+            <McpAppRelayLoadNotice onRetry={stashed.retry} pending={stashed.pending} />
+          </Suspense>
+        )}
+        {(!relayed || stashed.url) && (
+        /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onLoad is a document-load lifecycle hook (it is how the bridge learns the app navigated away from our trusted srcdoc), not a user interaction; the keyboard reaches the app THROUGH the frame, not by activating it */
         <iframe
           ref={iframeRef}
           onLoad={() => {
@@ -1154,7 +1187,8 @@ function McpAppBridgeFrame({ payload }: { payload: McpAppRenderPayload }) {
           }}
           // NO allow-same-origin — see component doc comment (origin isolation).
           sandbox="allow-scripts allow-forms"
-          srcDoc={srcDoc}
+          srcDoc={relayed ? undefined : srcDoc}
+          src={frameSrc}
           // Explicit tab stop so the app itself is keyboard-reachable. Without
           // it the overlay's focus trap has nothing but the header button in its
           // focusable set — `useDialogFocusTrap`'s FOCUSABLE selector matches
@@ -1175,6 +1209,7 @@ function McpAppBridgeFrame({ payload }: { payload: McpAppRenderPayload }) {
           style={{ height: displayHeight, transform: 'translateZ(0)' }}
           title={appTitle}
         />
+        )}
       </div>
     </>
   )

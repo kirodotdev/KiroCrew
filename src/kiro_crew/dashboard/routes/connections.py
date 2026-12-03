@@ -40,6 +40,45 @@ from kiro_crew.dashboard.handlers.relay_viewer import (
 from kiro_crew.platform import current_context, safe_context_call
 
 
+async def _lazy_pane_relay(request: web.Request) -> web.StreamResponse:
+    """Serve the pane relay, importing its implementation on the FIRST request.
+
+    The relay module (``instance_pane_relay_route``) pulls in the generated
+    500-entry route allowlist, the classifier and compiled regexes. Importing that
+    at route-registration time would pay its cost on EVERY gateway boot, including
+    the common case where ``instances.pane_relay`` is off and the relay answers a
+    plain 404 -- work on the boot path for a disabled subsystem, which the repo's
+    boot-path rule forbids. Deferring the import to the first request keeps the
+    disabled path free of the module graph entirely; the handler itself returns a
+    404 at once when the setting is off, so an unused relay is never imported.
+    """
+    from kiro_crew.dashboard import instance_pane_relay_route
+
+    return await instance_pane_relay_route.api_instance_pane_relay(request)
+
+
+async def _lazy_pane_relay_mint(request: web.Request) -> web.StreamResponse:
+    """The capability mint, imported on its first request like the relay itself."""
+    from kiro_crew.dashboard import instance_pane_relay
+
+    return await instance_pane_relay.api_instances_pane_relay(request)
+
+
+async def _lazy_pane_relay_renew(request: web.Request) -> web.StreamResponse:
+    """The capability renewal, imported on its first request like the relay itself."""
+    from kiro_crew.dashboard import instance_pane_relay
+
+    return await instance_pane_relay.api_instances_pane_relay_renew(request)
+
+
+async def _lazy_pane_doc_relay(request: web.Request) -> web.StreamResponse:
+    """Serve one relayed document, importing its module on the first request
+    (same reason as :func:`_lazy_pane_relay`)."""
+    from kiro_crew.dashboard import instance_pane_doc_relay
+
+    return await instance_pane_doc_relay.api_instance_doc_relay(request)
+
+
 def register(app: web.Application) -> None:
     """Register the connections routes on *app*."""
     # SSO login WS: an edition may supply the real login handler (CPP
@@ -130,6 +169,25 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/instances/{id}/refresh-token", handlers_instances.api_instances_refresh_token
     )
+    # Mint a pane-relay capability (RFC rfc-remote-crew-pane-relay, Phase 1a):
+    # owner-only, refused while instances.pane_relay is off and unless the
+    # forward is up. Registered BEFORE the catch-all proxy route so `{path:.*}`
+    # cannot swallow it.
+    app.router.add_post("/api/instances/{id}/pane-relay", _lazy_pane_relay_mint)
+    # Renew a live capability, carrying its ORIGINAL one-hour hard deadline forward
+    # so a long-open pane cannot extend relay authority past it by renewing.
+    app.router.add_post("/api/instances/{id}/pane-relay/renew", _lazy_pane_relay_renew)
+    # The pane relay itself: ANY method under /instance-pane/<capability>/...,
+    # on the hub's own origin, forwarded to one instance's loopback forward. The
+    # capability (first path segment) is the only proof; the auth middleware
+    # exempts the exact "/instance-pane/" prefix, and this route validates the
+    # capability and answers a plain 404 for any that does not. Dark until
+    # instances.pane_relay is on. Registered here with the other instance routes.
+    app.router.add_route("*", "/instance-pane/{tail:.*}", _lazy_pane_relay)
+    # One model-written document a relayed pane loads, under a per-document
+    # capability bound to that path (the pane relay redirects here), so the
+    # document never sees the pane capability. GET only; same prefix exemption.
+    app.router.add_get("/instance-doc/{tail:.*}", _lazy_pane_doc_relay)
     # Chained-crew mint: a hub that reaches this crew by riding one of OUR
     # forwards has no key for it, so it asks us to mint with its own dashboard
     # port as the token's embed-parent claim. Registered here, before the

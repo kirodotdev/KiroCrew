@@ -136,6 +136,13 @@ export default [
       // Stated as a false-negative class, per this file's convention: any copy
       // added to this module will not be reported. Keep it effect-only.
       'src/components/ui/liquid-glass.tsx',
+      // The opaque-origin stand-ins of a relayed remote pane: every string is a
+      // Web API name it installs (`'Worker'`, `'BroadcastChannel'`), a worker
+      // loader's JavaScript source, or a DOMException message a caller's own
+      // error path handles, never copy put on screen. Stated as a false-negative
+      // class, per this file's convention: copy added here will not be reported,
+      // so keep the module effect-only.
+      'src/lib/opaqueOriginShim.ts',
       // Synthesizes the `diff --git` / `---` / `+++` headers Pierre needs to
       // identify a file in a bare patch body: git wire format handed to Pierre's
       // parser, never read as words. Extracted from `PullRequestPanel.tsx` so that

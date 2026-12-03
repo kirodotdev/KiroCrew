@@ -123,6 +123,7 @@ READONLY_REASONS: dict[str, str] = {
     # Which direct messages share one session: one person's DM could read another's.
     "messaging.dm_scope": WHY_REACH,
     "instances.crew_reads_enabled": WHY_REACH,
+    "instances.pane_relay": WHY_REACH,
     "mcp_gateway.enabled": WHY_REACH,
     "mcp_gateway.forward_declared_env": WHY_REACH,
     "tunnel.enabled": WHY_REACH,

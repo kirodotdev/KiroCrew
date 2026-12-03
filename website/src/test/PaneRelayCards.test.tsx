@@ -1,0 +1,63 @@
+/**
+ * The remote-crew viewport's two pane cards: the non-loopback card names the
+ * crew and says why the pane cannot load, and the reconnect bar leaves the pane
+ * in place and starts it over only when the person presses Reconnect.
+ */
+import { describe, it, expect, vi } from 'vitest'
+import { fireEvent, screen } from '@testing-library/react'
+
+import { renderWithProviders } from './helpers'
+import { NonLoopbackCard, RelayMintErrorCard, RelayReconnectBar } from '../components/PaneRelayCards'
+import { i18nT } from '../i18n/t'
+
+describe('PaneRelayCards', () => {
+  it('names the crew and why its pane needs a local address', () => {
+    renderWithProviders(<NonLoopbackCard name="devbox" dragStrip={null} />)
+    expect(screen.getByText('devbox')).toBeInTheDocument()
+    expect(screen.getByText(i18nT('components.instancesViewport.pane_needs_loopback_origin'))).toBeInTheDocument()
+    // The card shows the command that turns the relay on, ready to copy.
+    expect(screen.getByText('kirocrew config set instances.pane_relay true')).toBeInTheDocument()
+  })
+
+  it('shows a refused mint with its reason and a Retry', () => {
+    const onRetry = vi.fn()
+    renderWithProviders(
+      <RelayMintErrorCard name="devbox" error="the remote crew runs another version" onRetry={onRetry} onHandoff={() => {}} dragStrip={null} />,
+    )
+    expect(screen.getByText(i18nT('components.instancesViewport.relay_pane_unavailable'))).toBeInTheDocument()
+    expect(screen.getByTestId('instances-viewport-relay-mint-error')).toHaveTextContent('the remote crew runs another version')
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.instancesViewport.relay_pane_retry') }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(i18nT('components.askAgent.ask_the_agent'))).toBeInTheDocument()
+  })
+
+  it('reconnects only on the button', () => {
+    const onReconnect = vi.fn()
+    renderWithProviders(<RelayReconnectBar onReconnect={onReconnect} />)
+    expect(screen.getByRole('status')).toHaveTextContent(i18nT('components.instancesViewport.relay_pane_expired'))
+    // A card at the top, never a bar over the pane's composer and rail at the bottom.
+    expect(screen.getByRole('status').className).not.toMatch(/\bbottom-0\b|\bleft-0\b/)
+    expect(onReconnect).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.instancesViewport.relay_pane_reconnect') }))
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('folds the reconnect card to its title and Reconnect, and opens it again', () => {
+    const onReconnect = vi.fn()
+    renderWithProviders(<RelayReconnectBar onReconnect={onReconnect} />)
+    const hide = screen.getByRole('button', { name: i18nT('components.instancesViewport.relay_pane_expired_hide') })
+    expect(hide).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(hide)
+    // Still one card: its title and Reconnect stay, the explanation is only hidden.
+    expect(screen.getByRole('status')).toHaveTextContent(i18nT('components.instancesViewport.relay_pane_expired'))
+    expect(screen.getByText(i18nT('components.instancesViewport.relay_pane_expired_how')).closest('[aria-hidden]'))
+      .toHaveAttribute('aria-hidden', 'true')
+    const show = screen.getByRole('button', { name: i18nT('components.instancesViewport.relay_pane_expired_show') })
+    expect(show).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.instancesViewport.relay_pane_reconnect') }))
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    fireEvent.click(show)
+    expect(screen.getByText(i18nT('components.instancesViewport.relay_pane_expired_how')).closest('[aria-hidden]'))
+      .toHaveAttribute('aria-hidden', 'false')
+  })
+})
