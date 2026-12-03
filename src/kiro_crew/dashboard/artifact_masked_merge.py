@@ -48,8 +48,24 @@ _UNBACKED = (
 )
 
 
+#: The refusal codes the route answers with, one per cause the owner can undo.
+CODE_REFUSED = "masked_merge_refused"
+CODE_COPIED = "masked_merge_copied"
+CODE_RESTORED = "masked_merge_restored"
+CODE_EDITED = "masked_merge_edited"
+
+
 class MaskedMergeError(ValueError):
-    """The save cannot keep the masked values without showing one or losing one."""
+    """The save cannot keep the masked values without showing one or losing one.
+
+    ``code`` names the cause when it is one the owner can undo: a hidden credential
+    copied or moved to another note, one brought back after its deletion was saved,
+    or an edit among several in one note.
+    """
+
+    def __init__(self, message: str, code: str = CODE_REFUSED) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def carries_placeholder(content: str) -> bool:
@@ -139,7 +155,7 @@ def _restore_beside_typed(
     """
     runs, shown = _TAG_RE.split(masked), _TAG_RE.split(read_filter(incoming))
     if len(shown) != len(runs) or shown[1:-1] != runs[1:-1] or not incoming.startswith(shown[0]):
-        raise MaskedMergeError(_UNBACKED)
+        raise MaskedMergeError(_UNBACKED, CODE_EDITED)
     out, pos = [shown[0]], len(shown[0])
     for i, (value, run) in enumerate(zip(values, shown[1:])):
         placeholder = _TAG_RE.match(incoming, pos)
@@ -149,21 +165,21 @@ def _restore_beside_typed(
         else:
             last = i == len(values) - 1
             if last and not incoming.endswith(run):
-                raise MaskedMergeError(_UNBACKED)
+                raise MaskedMergeError(_UNBACKED, CODE_EDITED)
             end = len(incoming) - len(run) if last else incoming.find(run, pos) if run else -1
             # The typed credential must be the value already stored in its slot: a
             # reordered or newly typed one cannot be told from a value that would
             # silently take another's place.
             if end < pos or incoming[pos:end] != value:
-                raise MaskedMergeError(_UNBACKED)
+                raise MaskedMergeError(_UNBACKED, CODE_EDITED)
             out.append(incoming[pos:end])
             pos = end
         if not incoming.startswith(run, pos):
-            raise MaskedMergeError(_UNBACKED)
+            raise MaskedMergeError(_UNBACKED, CODE_EDITED)
         out.append(run)
         pos += len(run)
     if pos != len(incoming):
-        raise MaskedMergeError(_UNBACKED)
+        raise MaskedMergeError(_UNBACKED, CODE_EDITED)
     return "".join(out)
 
 
@@ -194,13 +210,37 @@ def _resembles_another(text: str, path: _Path, hidden: dict[_Path, tuple[str, st
     """Whether masked *text* is as close to another hidden leaf's masked form as to its own.
 
     Closeness is the Dice score of character pairs, linear in the text length, so a
-    long note costs a request no more than reading it. A tie is refused.
+    long note costs a request no more than reading it. A tie is refused, except against
+    a leaf whose masked form is this leaf's own: two such notes cannot be told apart, so
+    no value could end up under the other's words.
     """
     pairs = _pairs(text)
-    own = _dice(pairs, _pairs(hidden[path][0]))
+    own_masked = hidden[path][0]
+    own = _dice(pairs, _pairs(own_masked))
     return any(
-        _dice(pairs, _pairs(masked)) >= own for p, (masked, _value) in hidden.items() if p != path
+        _dice(pairs, _pairs(masked)) >= own
+        for p, (masked, _value) in hidden.items()
+        if p != path and masked != own_masked
     )
+
+
+#: How close a new note must be to a hidden one to read as a copy of it.
+_COPY_SCORE = 0.6
+
+
+def _new_note_cause(text: str, hidden: dict[_Path, tuple[str, str]]) -> str:
+    """Why a placeholder sits in a note the stored canvas does not have.
+
+    A note that reads like a hidden one is a copy of it; any other is one brought back
+    after a saved deletion removed it (an undo).
+    """
+    # The placeholders are the same in every note, so only the words around them tell.
+    pairs = _pairs(_TAG_RE.sub(" ", text))
+    close = any(
+        _dice(pairs, _pairs(_TAG_RE.sub(" ", masked))) >= _COPY_SCORE
+        for masked, _value in hidden.values()
+    )
+    return CODE_COPIED if close else CODE_RESTORED
 
 
 def _pairs(text: str) -> Counter[str]:
@@ -262,14 +302,14 @@ def restore_masked_values(stored: str, incoming: str, read_filter: Callable[[str
             # like another masked note is refused too; upgrade with placeholder
             # identity.
             if text != hidden[path][0] and _resembles_another(read_filter(text), path, hidden):
-                raise MaskedMergeError(_UNBACKED)
+                raise MaskedMergeError(_UNBACKED, CODE_COPIED)
             restored[path] = _restore_leaf(*hidden[path], text, read_filter)
         elif path in stored_leaves:
             # Plain text the store already held, placeholder look-alike included.
             if len(_TAG_RE.findall(text)) > len(_TAG_RE.findall(stored_leaves[path])):
-                raise MaskedMergeError(_UNBACKED)
+                raise MaskedMergeError(_UNBACKED, CODE_COPIED)
         else:
-            raise MaskedMergeError(_UNBACKED)
+            raise MaskedMergeError(_UNBACKED, _new_note_cause(read_filter(text), hidden))
     for path, text in restored.items():
         merged = _set_leaf(merged, path, text)
     out = _dump(merged)

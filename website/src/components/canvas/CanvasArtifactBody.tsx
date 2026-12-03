@@ -46,12 +46,23 @@ type SaveState = 'saved' | 'pending' | 'saving' | 'conflict' | 'failed'
 
 const isConflict = (err: unknown) => err instanceof ApiError && err.status === 409
 
+type Refusal = 'stale' | 'refused' | 'copied' | 'restored' | 'edited'
+
+/** The route's refusal `code` for each masked-merge refusal a 400 can be. */
+const REFUSAL_BY_CODE: Record<string, Refusal> = {
+  masked_merge_stale: 'stale',
+  masked_merge_refused: 'refused',
+  masked_merge_copied: 'copied',
+  masked_merge_restored: 'restored',
+  masked_merge_edited: 'edited',
+}
+
 /** Which masked-merge refusal a 400 is, from the route's `code`; `null` for any other error. */
-function maskedRefusal(err: unknown): 'stale' | 'refused' | null {
+function maskedRefusal(err: unknown): Refusal | null {
   if (!(err instanceof ApiError) || err.status !== 400) return null
   try {
     const code = (JSON.parse(err.body) as { code?: unknown }).code
-    return code === 'masked_merge_stale' ? 'stale' : code === 'masked_merge_refused' ? 'refused' : null
+    return typeof code === 'string' ? REFUSAL_BY_CODE[code] ?? null : null
   } catch {
     return null
   }
@@ -101,7 +112,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   const [error, setError] = useState<string | null>(null)
   // A refused masked merge fails the same way on every retry, so its notice
   // offers a reload instead.
-  const [refusal, setRefusal] = useState<'stale' | 'refused' | null>(null)
+  const [refusal, setRefusal] = useState<Refusal | null>(null)
   // Whether the text on screen came from a masked read, so it holds placeholders
   // for values the server keeps. A credential the owner types stays as typed on
   // this page: the save's reply is never taken over the page's own copy.
@@ -431,10 +442,17 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     </div>
   )
 
+  // A failed copy reads as a failure: only an untried or successful copy is the green primary button.
+  const copyButton = (
+    <Btn primary={copied !== 'failed'} danger={copied === 'failed'} onClick={() => { void copyMine() }}>
+      {t(copied === 'ok' ? 'components.canvas.conflict_copied' : copied === 'failed' ? 'components.canvas.conflict_copy_failed' : 'components.canvas.conflict_copy_mine')}
+    </Btn>
+  )
+
   const notices = (
     <>
       {editable && maskedRead && state !== 'conflict' && state !== 'failed' && (
-        <div data-testid="canvas-masked-note" className="text-[11px] text-muted">
+        <div data-testid="canvas-masked-note" className="text-xs text-text">
           {t('components.canvas.masked_saved_note')}
         </div>
       )}
@@ -449,7 +467,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
             <div className="mt-2 flex gap-2">
               <Btn disabled={resolving} onClick={() => { void reload() }}>{t('components.canvas.conflict_reload')}</Btn>
               {maskedRead
-                ? <Btn primary onClick={() => { void copyMine() }}>{t(copied === 'ok' ? 'components.canvas.conflict_copied' : copied === 'failed' ? 'components.canvas.conflict_copy_failed' : 'components.canvas.conflict_copy_mine')}</Btn>
+                ? copyButton
                 : <Btn primary disabled={resolving} onClick={() => { void overwrite() }}>{t('components.canvas.conflict_keep_mine')}</Btn>}
             </div>
           )}
@@ -459,13 +477,17 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
         <ErrorNotice
           title={t('components.canvas.save_failed_title')}
           message={refusal === 'stale' ? t('components.canvas.masked_stale_message')
-            : refusal === 'refused' ? t('components.canvas.masked_refused_message') : error}
+            : refusal === 'copied' ? t('components.canvas.masked_copied_message')
+              : refusal === 'restored' ? t('components.canvas.masked_restored_message')
+                : refusal === 'edited' ? t('components.canvas.masked_edited_message')
+                  : refusal === 'refused' ? t('components.canvas.masked_refused_message') : error}
           // No hand-off: the failed save is still only on this page, and the hand-off navigates away.
           footer={(
-            <div className="mt-2">
+            <div className="mt-2 flex gap-2">
               {refusal
                 ? <Btn disabled={resolving} onClick={() => { void reload() }}>{t('components.canvas.conflict_reload')}</Btn>
                 : <Btn onClick={retry}>{t('components.canvas.save_retry')}</Btn>}
+              {refusal === 'stale' && copyButton}
             </div>
           )}
         />

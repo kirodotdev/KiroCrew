@@ -606,7 +606,7 @@ class TestMarkedSaveOverACanvasThatHidesNothing:
         # Undo brings the masked document back; the page still sends its marker.
         resp = await self._patch(token, masked, token)
         assert resp.status == 400
-        assert _json_body(resp)["code"] == "masked_merge_refused"
+        assert _json_body(resp)["code"] == "masked_merge_restored"
         assert isolated_store.get("board").content == only_plain
         assert TAG not in isolated_store.get("board").content
 
@@ -764,7 +764,43 @@ class TestPastedThenEditedNote:
         )
         assert resp.status == 400
         body = _json_body(resp)
-        assert body["code"] == "masked_merge_refused"
+        assert body["code"] == "masked_merge_copied"
         assert "nothing was written" in body["error"]
         assert ONE.encode() not in resp.body and TWO.encode() not in resp.body
         assert isolated_store.get("board").content == self.PAIR
+
+
+class TestRefusalCauses:
+    """Each refusal the owner can undo names its own cause, so the page says which edit."""
+
+    @staticmethod
+    def _code(stored: str, save: str) -> str:
+        with pytest.raises(MaskedMergeError) as caught:
+            restore_masked_values(stored, save)
+        return caught.value.code
+
+    def test_a_copied_note_is_a_copy(self) -> None:
+        stored = _doc(_node("a", f"token {ONE}"), _node("b", "plain"))
+        save = _edit(_redact_text(stored), c=f"token {TAG}")
+        assert self._code(stored, save) == "masked_merge_copied"
+
+    def test_a_note_unlike_any_hidden_one_is_a_restored_one(self) -> None:
+        stored = _doc(_node("a", f"token {ONE}"), _node("b", "plain"))
+        save = _edit(_redact_text(stored), c=f"something else entirely {TAG}")
+        assert self._code(stored, save) == "masked_merge_restored"
+
+    def test_an_edit_among_several_is_an_edit(self) -> None:
+        stored = _doc(_node("a", f"one {ONE} two {TWO} three"))
+        save = _edit(_redact_text(stored), a=f"one {TAG} changed {TAG} three")
+        assert self._code(stored, save) == "masked_merge_edited"
+
+    def test_a_removed_one_of_several_is_an_edit(self) -> None:
+        stored = _doc(_node("a", f"one {ONE} two {TWO} three"))
+        save = _edit(_redact_text(stored), a=f"one {TAG} two three")
+        assert self._code(stored, save) == "masked_merge_edited"
+
+    def test_two_notes_that_mask_alike_can_each_be_edited(self) -> None:
+        stored = _doc(_node("a", ONE), _node("c", TWO))
+        save = _edit(_redact_text(stored), a=f"{TAG} rotated")
+        out = restore_masked_values(stored, save)
+        assert _texts(out) == {"a": f"{ONE} rotated", "c": TWO}

@@ -153,7 +153,7 @@ describe('a canvas artifact', () => {
     expect(screen.queryByText('This canvas changed somewhere else')).toBeNull()
   })
 
-  it('a masked canvas changed elsewhere offers Copy my text and Reload, never Keep my version', async () => {
+  it('a masked canvas changed elsewhere offers Copy my edited notes and Reload, never Keep my version', async () => {
     updateArtifact.mockRejectedValueOnce(new ApiError(409, 'stale', JSON.stringify({ current_token: 'tX' })))
     const masked = { ...withShapes(1), shapes: withShapes(1).shapes.map(s => ({ ...s, text: 'token [REDACTED: credential]' })) }
     render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(masked), { content_redacted: true })} isCurrent />))
@@ -166,7 +166,7 @@ describe('a canvas artifact', () => {
     expect(screen.getByText('Reload the canvas')).toBeTruthy()
 
     // The page's unsaved text goes to the clipboard: only the sticky it added differs from the read.
-    await act(async () => { fireEvent.click(screen.getByText('Copy my text')); await vi.advanceTimersByTimeAsync(0) })
+    await act(async () => { fireEvent.click(screen.getByText('Copy my edited notes')); await vi.advanceTimersByTimeAsync(0) })
     expect(copyToClipboard).toHaveBeenCalledWith('Note')
     expect(screen.getByText('Copied')).toBeTruthy()
     expect(updateArtifact).toHaveBeenCalledTimes(1)
@@ -184,6 +184,32 @@ describe('a canvas artifact', () => {
     artifact.mockResolvedValueOnce({ ...art(serializeCanvas(withShapes(3))), content_token: 'tLive' })
     await act(async () => { fireEvent.click(screen.getByText('Reload the canvas')); await vi.advanceTimersByTimeAsync(0) })
     expect(screen.queryByText('The canvas could not be saved')).toBeNull()
+  })
+
+  it.each([
+    ['masked_merge_copied', /copies or moves a hidden credential to another note/],
+    ['masked_merge_restored', /brings back a note whose hidden credential was already deleted/],
+    ['masked_merge_edited', /only be edited before the first one or after the last one/],
+    ['masked_merge_refused', /touches a hidden credential in a way that can't be saved/],
+  ])('a refusal with code %s names its own cause and offers Reload, not a retry', async (code, message) => {
+    updateArtifact.mockRejectedValueOnce(new ApiError(400, 'raw server text', JSON.stringify({ code })))
+    render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(emptyCanvas()))} isCurrent />))
+    addSticky()
+    await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+    expect(screen.getByText(message)).toBeTruthy()
+    expect(screen.queryByText('Try saving again')).toBeNull()
+    expect(screen.getByText('Reload the canvas')).toBeTruthy()
+    expect(screen.queryByText('Copy my edited notes')).toBeNull()
+  })
+
+  it('a stale refusal also offers to copy the edited notes before the reload that drops them', async () => {
+    updateArtifact.mockRejectedValueOnce(new ApiError(400, 'raw', JSON.stringify({ code: 'masked_merge_stale' })))
+    render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(emptyCanvas()), { content_redacted: true })} isCurrent />))
+    addSticky()
+    await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+    await act(async () => { fireEvent.click(screen.getByText('Copy my edited notes')); await vi.advanceTimersByTimeAsync(0) })
+    expect(copyToClipboard).toHaveBeenCalledWith('Note')
+    expect(screen.getByText('Reload the canvas')).toBeTruthy()
   })
 
   it('serializes Keep mine then Reload until the overwrite PATCH settles', async () => {
@@ -266,7 +292,7 @@ describe('a canvas artifact', () => {
     render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(masked), { content_redacted: true })} isCurrent />))
     expect(screen.getByTestId('canvas-dock')).toBeTruthy()
     expect(screen.queryByTestId('canvas-readonly-note')).toBeNull()
-    expect(screen.getByTestId('canvas-masked-note')).toHaveTextContent('A hidden credential shows as [REDACTED: credential]. Typing around it keeps it, and deleting it removes it.')
+    expect(screen.getByTestId('canvas-masked-note')).toHaveTextContent('A hidden credential shows as [REDACTED: credential]. Type around it and it is kept, delete it and its value is gone. Copying it to another note isn\'t saved.')
     addSticky()
     await act(async () => { await vi.advanceTimersByTimeAsync(800) })
     expect(updateArtifact).toHaveBeenCalledTimes(1)

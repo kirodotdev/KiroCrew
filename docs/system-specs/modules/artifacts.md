@@ -2253,12 +2253,18 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   saves the old draft against the live token) the route answers 400 and writes
   nothing, because the old placeholders would pair with the newer version's
   values. The page therefore never offers that save on a masked canvas: its 409
-  notice offers "Copy my text" (the text of the shapes the owner edited) and
-  "Reload the canvas" in place of "Keep my version", which an unmasked canvas
-  keeps. Both masked-merge refusals carry a `code`
-  (`masked_merge_stale` for this one, `masked_merge_refused` for an edit the merge
-  cannot pair); the page shows its own message for each and offers "Reload the
-  canvas" instead of a retry that would be refused again. Identical placeholders carry no identity, so a value goes
+  notice offers "Copy my edited notes" (the text of the shapes the owner edited)
+  and "Reload the canvas" in place of "Keep my version", which an unmasked canvas
+  keeps; a copy the browser refuses shows in the error style, not the green
+  primary one. Every masked-merge refusal carries a `code` that names its cause,
+  so the page says which edit to undo: `masked_merge_stale` (placeholders from an
+  older read), `masked_merge_copied` (a hidden credential copied or moved to
+  another note), `masked_merge_restored` (a note brought back after a saved
+  deletion; redo the deletion), `masked_merge_edited` (an edit among several in
+  one note) and `masked_merge_refused` for any other cause. The page shows its own
+  message for each and offers "Reload the canvas" instead of a retry that would be
+  refused again; the stale one also offers "Copy my edited notes", since the
+  reload drops the edits. Identical placeholders carry no identity, so a value goes
   back only where the pairing is certain: a text (a shape's field, by node `id`)
   that still carries placeholders must carry as many as it held, with the text
   between each two of them unchanged; only the text before the first and after

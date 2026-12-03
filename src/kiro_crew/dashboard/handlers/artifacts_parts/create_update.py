@@ -797,16 +797,15 @@ async def api_artifact_update(request: web.Request) -> web.Response:
             # save built from another read (a "Keep mine" over a newer version)
             # could pair a placeholder with another writer's value, so it is refused
             # when the stored canvas hides a value; literal text pairs nothing.
-            # The code tells the page which way out to offer: a stale save can
-            # only reload, a refused edit can also be undone.
-            code = "masked_merge_refused"
+            # The code names the cause, so the page says which edit to undo: a stale
+            # save can only reload.
             try:
                 if placeholders_token != expected_token and await _run_off_loop(
                     lambda: _redact_text(stored_content) != stored_content
                 ):
-                    code = "masked_merge_stale"
                     raise MaskedMergeError(
-                        "this save's hidden-text placeholders come from an older version"
+                        "this save's hidden-text placeholders come from an older version",
+                        "masked_merge_stale",
                     )
                 content = await _run_off_loop(
                     lambda: _keep_masked_canvas_values(slug, stored_content, content)
@@ -820,7 +819,7 @@ async def api_artifact_update(request: web.Request) -> web.Response:
                     extra={"slug": slug},
                 )
                 return web.json_response(
-                    {"error": f"{exc}; nothing was written", "code": code}, status=400
+                    {"error": f"{exc}; nothing was written", "code": exc.code}, status=400
                 )
         # OFF the event loop: update() writes current.html, a version snapshot
         # and -- for a linked artifact -- the source file itself, so running it
