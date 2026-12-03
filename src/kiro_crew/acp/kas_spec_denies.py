@@ -339,23 +339,19 @@ def _checkable(tools_settings: Any, keys: tuple[str, ...], field: str, read: Any
 def _refusable_deny(raw: object) -> bool:
     """Whether the ``spec-denies`` row can refuse what the ``deniedCommands`` entry
     *raw* names: Crew reads it as wide as kiro-cli (``allowed_commands.parse_deny``)
-    and, with an optional ``^`` / ``\\A`` and ``$`` / ``\\z`` anchor taken off, it
-    holds no character a command the row judges never holds
-    (``allowed_commands.UNGRANTABLE_COMMAND_CHARS``: a redirect, a separator, a
-    substitution), written as itself or as a ``\\x`` escape (``\\x3b``:
-    ``Pattern.spelled``). The row judges a plain command and each command of a
-    chain, so an entry naming one of those characters could never match. One reader
-    for the record and the notice, so they cannot disagree."""
+    and it writes none of ``allowed_commands.UNGRANTABLE_COMMAND_CHARS`` (a
+    redirect, a separator, a substitution) in any branch: as itself, escaped, as a
+    ``\\x`` escape such as ``\\x3b``, or as a character or range end a class lists
+    such as ``[;a]`` (``Pattern.writes_ungrantable``, read from the parsed entry).
+    The row judges a plain command and each command of a chain on its own, and none
+    holds such a character, so an entry that writes one can name a chain as a whole
+    that no command of it matches (``(yes|rm .*;.*)`` names ``rm a; b``,
+    ``x[;a]y`` names ``x;y``): it is not refusable, however plain its other
+    branches. A grouped alternation's own ``|`` writes no character, so
+    ``(echo|printf) y`` is refusable. One reader for the record and the notice, so
+    they cannot disagree."""
     pattern = allowed_commands.parse_deny(raw)
-    if not isinstance(raw, str) or pattern is None:
-        return False
-    body = raw.removeprefix("\\A") if raw.startswith("\\A") else raw.removeprefix("^")
-    if body.endswith("\\z") and not body.endswith("\\\\z"):
-        body = body[:-2]
-    elif body.endswith("$") and not body.endswith("\\$"):
-        body = body[:-1]
-    ungrantable = allowed_commands.UNGRANTABLE_COMMAND_CHARS
-    return ungrantable.isdisjoint(body) and ungrantable.isdisjoint(pattern.spelled)
+    return pattern is not None and not pattern.writes_ungrantable
 
 
 def uncarried_denied_commands(tools_settings: Any, policy: Any) -> list[str]:
@@ -731,8 +727,11 @@ def with_unjudged_denies(
 ) -> list[dict[str, Any]]:
     """Record structured denies for the Bot worker, never on the KAS wire.
 
-    Conditional entries use the refusal row's shared judge; other entries hold
-    every non-read-only command. Authored text never carries classification. A
+    Conditional entries use the refusal row's shared judge, and one holding an
+    ungrantable character as regex syntax (a grouped alternation, a ``$``
+    assertion, a named group) also holds a command it may name whole
+    (``kas_tool_view.unjudged_denies_for_command``); other entries hold every
+    non-read-only command. Authored text never carries classification. A
     top-level ``a|b`` holds even though its branches travel: their globs are
     narrower than the entry's own regex, which anchors only its outer ends.
     """

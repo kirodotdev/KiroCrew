@@ -354,7 +354,16 @@ def worker_deny_records(value: Any) -> tuple[dict[str, Any] | str, ...]:
 def unjudged_denies_for_command(
     entries: tuple[dict[str, Any] | str, ...], command: str | None
 ) -> tuple[str, ...]:
-    """Worker denies without a definite no-match, using structured classification."""
+    """Worker denies without a definite no-match, using structured classification.
+
+    The shared judge reads each command of a chain on its own, so an entry whose
+    text holds an ungrantable character as regex syntax (a grouped alternation's
+    ``|``, a ``$`` assertion, a named group: ``Pattern.syntax_ungrantable``) can
+    name a chain as a whole that no command of it matches (``(fetch|grab) [a-z]+
+    .*run`` names ``fetch x | run``, ``touch [a-z]+ .*done($)`` names ``touch x |
+    touch done``). Such a conditional entry also holds the command unless the whole
+    of it and every leading piece are a definite no-match
+    (``allowed_commands.denied_text_match``)."""
     from kiro_crew.acp.kas_spec_denies import deny_entry_text
     from kiro_crew.platform.spec_denied_gate import shell_denies_match
 
@@ -364,7 +373,20 @@ def unjudged_denies_for_command(
         if not isinstance(item, dict)
         or not item["conditional"]
         or shell_denies_match((item["entry"],), command) is not False
+        or _may_name_whole(item["entry"], command)
     )
+
+
+def _may_name_whole(entry: Any, command: str | None) -> bool:
+    """Whether *entry*, holding an ungrantable character as regex syntax, may name
+    *command* as a whole or by a leading piece: an unknown answer (a spent match
+    budget, an ASCII read against a non-ASCII command) counts as naming it."""
+    from kiro_crew.platform import allowed_commands
+
+    pattern = allowed_commands.parse_deny(entry)
+    if pattern is None or not pattern.syntax_ungrantable:
+        return False
+    return allowed_commands.denied_text_match((entry,), command) is not False
 
 
 def split_deny_notices(keys: list[str]) -> tuple[list[str], list[str], list[str]]:
@@ -414,8 +436,8 @@ def deny_sentences(
             "receive. Kiro Crew's own approval gate refuses a plain command they name, "
             "and each command of a plain chain (&&, ||, ;, |). It does not judge any "
             "other command, such as one with $(...), a backtick, a redirect, a newline, "
-            "a trailing &, a tab, a ( ) group, or a quote, a backslash, a non-ASCII "
-            "character, PowerShell's --%, # or [[ in a chain"
+            "a trailing &, a tab, a ( ) group, or a chain holding a quote, a backslash, "
+            "a non-ASCII character, PowerShell's --%, # or [["
             + (
                 "."
                 if shell_refused

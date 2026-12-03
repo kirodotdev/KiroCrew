@@ -6268,16 +6268,29 @@ file, a key Crew does not know). A shell
 cannot read, since that entry grants nothing and the call asks. A
 `deniedCommands` list is carried whole too. When an entry of it is one neither
 KAS (a glob in the entry's `permissions`) nor the gate (`kas_spec_denies._refusable_deny`)
-can judge, such as a repeated group `(a|b)+` (a group alternation KAS receives one
-glob per branch, `kas_deny_alternatives`, so it is judged; a top-level `a|b` travels
-as one glob per branch too but still counts here, since those globs are narrower
-than its regex), the worker's projection
+can judge, such as a top-level `a|b` (it reaches KAS as one glob per branch,
+`kas_deny_alternatives`, but those globs are narrower than the entry's own regex,
+which anchors only its outer ends) or an entry in syntax Crew does not read
+(`\p{L}`), the worker's projection
 records those entries under the Crew-only `_crewShellUnjudgedDenies` key
 (`kas_spec_denies.with_unjudged_denies`, set for `kirocrew-mate-worker` only),
 the session handle stamps them on its own agent's requests
 (`AcpEvent.spec_unjudged_denies`), and the gate's `spec-unjudged-denies` row,
 placed with the deny rows, refuses every shell call of that agent that is not
-read-only (`gate_tiers._command_is_read_only`). The row refuses rather than asks
+read-only (`gate_tiers._command_is_read_only`). A grouped alternation such as
+`(a|b) .*` or a repeated group `(a|b)+` reads alike in Rust and in Crew's reader,
+so the gate judges it per command (`spec-denies`); because that judge reads each
+command of a chain on its own, the row still holds a command such an entry matches
+whole or by any leading piece, or cannot tell, unless `spec-denies` refused it
+(`kas_tool_view.unjudged_denies_for_command`, `allowed_commands.denied_text_match`).
+The same holds for any judged entry whose text holds one of
+`UNGRANTABLE_COMMAND_CHARS` as regex syntax: a `$` assertion past the end anchor
+(`touch [a-z]+ .*done($)`) or a named group's `<` and `>`
+(`Pattern.syntax_ungrantable`, which a branch's `|` sets too).
+An entry that writes one of `UNGRANTABLE_COMMAND_CHARS` in any branch or class
+(`(yes|rm [a-z]+;.*)`, `x[;a]y`, `rm .*;.*`) is not judged
+(`Pattern.writes_ungrantable`), however plain its other branches, and holds every
+such call. The row refuses rather than asks
 because a worker runs under its Bot's Permissions, and under Trust an ask is
 answered for the person; no gate result forces a person's answer
 (`hooks.confirm_tools` only withholds a grant). An ordinary session with the
