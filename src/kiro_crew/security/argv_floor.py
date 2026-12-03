@@ -87,6 +87,7 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_ssh_bodies`` -- the ssh floor's reading of substitution bodies
 #   ``argv_floor_tar`` -- the tar grammar the git/tar floor reads a tar argv with
 #   ``argv_floor_git_grammar`` -- the git grammar the git/tar floor reads a git argv with
+#   ``argv_floor_git_tar_carried`` -- the git/tar floor's reads of a command git or tar carries
 #   ``argv_floor_git_tar`` -- the git/tar self-target floor
 #   ``argv_floor_git`` -- release detection and the protected-branch push target
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
@@ -103,6 +104,7 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_tar",
     "kiro_crew.security.argv_floor_git_tar_parallel",
     "kiro_crew.security.argv_floor_git_grammar",
+    "kiro_crew.security.argv_floor_git_tar_carried",
     "kiro_crew.security.argv_floor_git_tar",
     "kiro_crew.security.argv_floor_git",
 )  # the loop below imports them in this order
@@ -174,23 +176,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_transport_url_key,
     )
     from kiro_crew.security.argv_floor_git_tar import (  # noqa: F401
-        _CARRIED_READ_CHAR_BUDGET,
         _ESCAPED_TICK_END_RE,
         _EXACT_VARS,
         _FRAME_ESCAPE_RE,
         _FRAME_EXPANSION_RE,
         _FRAME_VERB_WORD_RE,
-        _GIT_COMMAND_ENV_NAMES,
-        _GIT_SSH_ENV_NAMES,
-        _GIT_SSHCOMMAND_CONFIG_PREFIX,
         _GIT_TAR_REPLAY_WORK_CAP,
         _GLUE_SPLIT,
-        _REENTRY_CHAIN,
-        _VALUE_WORD_SUFFIX_CAP,
-        _child_config_parameters,
         _command_value_dials_self,
         _config_parameters_dial_self,
-        _env_for_reentry,
         _frame_cannot_run_git_tar,
         _frame_commands,
         _git_alias_dials_self,
@@ -204,15 +198,25 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_git_tar_to_self,
         _is_parallel,
         _observe_words,
-        _reenter_floors,
         _script_commands,
         _shell_read_views,
         _sshcommand_config_dials_self,
         _tar_command_targets_self,
         _tar_words_target_self,
         _url_rewrite_base_dials_self,
-        _value_names_literal_self,
         _value_runs_git_or_tar,
+    )
+    from kiro_crew.security.argv_floor_git_tar_carried import (  # noqa: F401
+        _CARRIED_READ_CHAR_BUDGET,
+        _GIT_COMMAND_ENV_NAMES,
+        _GIT_SSH_ENV_NAMES,
+        _GIT_SSHCOMMAND_CONFIG_PREFIX,
+        _REENTRY_CHAIN,
+        _VALUE_WORD_SUFFIX_CAP,
+        _child_config_parameters,
+        _env_for_reentry,
+        _reenter_floors,
+        _value_names_literal_self,
         _value_word_names_literal_self,
     )
     from kiro_crew.security.argv_floor_git_tar_parallel import (  # noqa: F401
