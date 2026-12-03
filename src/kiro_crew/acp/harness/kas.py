@@ -69,6 +69,7 @@ from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_servers
 from kiro_crew.acp.kas_app_identity import resolve_app_identity_launches
 from kiro_crew.acp.kas_endpoints import CLOUD_CONFIG_ENDPOINT_ENV
+from kiro_crew.acp.kas_engine_prompt import engine_applies_agent_prompt
 from kiro_crew.acp.kas_host_auth import (
     answer_get_access_token,
     api_key_sign_in_applies_off_loop,
@@ -333,9 +334,13 @@ class KasHarness(MembershipHarness):
     #: set at each spawn, so it describes the engine running, not the one on disk.
     agent_prompt_notice = ""
     #: Whether that process is known to apply a custom agent's prompt: a relay
-    #: kiro-cli at or above the floor. Crew's bundled engine and an unknown release
-    #: are not: no capture shows either applying it.
+    #: kiro-cli at or above the floor, or Crew's own engine at or above the engine
+    #: release that floor ships (``kas_engine_prompt``). An unknown release is not.
     agent_prompt_applied = False
+    #: Whether that process is sent the session head (``session_head.py``): a relay
+    #: kiro-cli at or above the floor, the route the head was measured on. Crew's
+    #: own engine keeps those blocks in the first message.
+    session_head_sent = False
     #: The sandbox tier the process this harness last spawned was asked for, so
     #: the launch's SSH forward verdict is re-judged on the engine's own tier, never
     #: on a later config. None until a spawn: then no socket is relayed.
@@ -554,6 +559,7 @@ class KasHarness(MembershipHarness):
         self.agent_prompt_applied = (
             kiro_cli_version is not None and kiro_cli_version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI
         )
+        self.session_head_sent = self.agent_prompt_applied
 
         if host_auth is None:
             # Reads the vault off the loop and never raises.
@@ -685,9 +691,10 @@ class KasHarness(MembershipHarness):
             bundle.node_version or "?",
             ctx.agent or "<none>",
         )
-        # Crew's own engine: kiro-cli's release says nothing about it.
+        # Crew's own engine: kiro-cli's release says nothing about it, its own does.
         self.agent_prompt_notice = ""
-        self.agent_prompt_applied = False
+        self.agent_prompt_applied = engine_applies_agent_prompt(bundle.version)
+        self.session_head_sent = False
         self.untested_version_notice = ""
         self.bundle_engine_version = bundle.version
         if getattr(self, "_sharing_preview_on", False):
@@ -1338,8 +1345,8 @@ class KasHarness(MembershipHarness):
                 )
                 if n
             )
-            # Only an engine known to apply a client prompt carries the session head.
-            if self.agent_prompt_applied:
+            # Only the route the session head was measured on carries it.
+            if self.session_head_sent:
                 head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
                 custom_agents = session_head.with_head(custom_agents, head)
             folder = session_cwd or work_dir

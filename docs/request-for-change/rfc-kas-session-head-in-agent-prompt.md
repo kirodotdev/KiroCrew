@@ -100,7 +100,7 @@ not have had. The three blocks above qualify. These stay in the first message:
 
 All four hold, each a positive test (harness-parity H5, H6):
 
-1. The harness is KAS and `KasHarness.agent_prompt_applied` is true (the relay at
+1. The harness is KAS and `KasHarness.session_head_sent` is true (the relay at
    or above `KAS_AGENT_PROMPT_MIN_KIRO_CLI`). Kiro Crew's own engine and an
    unknown release keep today's path.
 2. The agent is the default `kirocrew`.

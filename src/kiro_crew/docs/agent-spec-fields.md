@@ -739,13 +739,15 @@ stub text as a custom persona. A retired spelling therefore joins
 `_SUPERSEDED_NATIVE_PROMPT_STUBS`: the readers still treat it as the managed
 contract and the fork heal rewrites it to the current stub. An agent that sets its
 OWN persona (inline, or a `file://` naming its own file) receives it once at session
-start on KAS through kiro-cli 2.33.1 or later: the runtime records the prompt it put
-on the wire definition (`template://<agent>#prompt`), and the session-start block is
-left out when it is that text word for word. Any other text keeps the block: a
-persona with Crew's placeholders, a remote-workspace session (whose wire prompt
-carries an added notice), an older or unreadable kiro-cli, and Crew's bundled
-engine, where no capture shows the prompt applied. The default agent's managed
-stub is the one prompt Crew replaces on the wire: on that same KAS a dashboard chat
+start on KAS through kiro-cli 2.33.1 or later, and on Crew's bundled engine from KAS
+0.66.58 (the engine release that kiro-cli ships): the runtime records the prompt it
+put on the wire definition (`template://<agent>#prompt`), and the session-start block
+is left out when it is that text word for word. A Bot's essentials then keep only the
+header of the `#prompt` document that would repeat it. Any other text keeps the
+block: a persona with Crew's placeholders, a remote-workspace session (whose wire
+prompt carries an added notice), and an older or unreadable kiro-cli or engine. The
+default agent's managed stub is the one prompt Crew replaces on the wire: through
+kiro-cli 2.33.1 or later (not on Crew's bundled engine) a dashboard chat
 sends its session head there instead (`[AGENT SYSTEM PROMPT]`, the dashboard
 `[CRITICAL RULES]` and `[TOOL NAMES]`), so the engine's prompt cache serves them on
 later chats (`session_head.py`); a remote-workspace notice after the head does not
