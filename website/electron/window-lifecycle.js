@@ -87,6 +87,7 @@ const { createSessionSecurity } = require("./runtime/window/session-security");
 const { injectLinuxCaptionControls } = require("./runtime/window/linux-captions");
 const { wireWillDownloadOnce } = require("./download-handler");
 const { attachBrowserPanels } = require("./runtime/window/browser-panels");
+const { createConnectionWindowRecord } = require("./runtime/window/connection-windows");
 
 const BROWSER_PARTITION = "persist:kirocrew-browser";
 const FULLSCREEN_SETTLE_MS = [250, 1500];
@@ -292,6 +293,13 @@ function createWindowLifecycle(options) {
     shell,
     isMac: IS_MAC,
     partition: BROWSER_PARTITION,
+  });
+  const connectionWindows = createConnectionWindowRecord({
+    store, isQuitting, log: glog,
+    displays: () => screen.getAllDisplays().map((display) => ({ workArea: display.workArea })),
+    reopen: ({ backendUrl: url, port: windowPort, path: route, bounds }) => connectWindow(
+      createConnectionWindow(url, windowPort, route, bounds), url, { initialPath: route },
+    ),
   });
 
   // BaseWindow.fromWebContents does not exist. Match the dashboard view
@@ -1439,10 +1447,12 @@ function createWindowLifecycle(options) {
     connectionBackendUrl,
     connectionPort,
     initialPath = "",
+    bounds = null,
   ) {
     const connOpts = applyDashboardChrome({
       width: 1280,
       height: 860,
+      ...bounds, // a reopened window's own size and place
       minWidth: 550,
       minHeight: 600,
       backgroundColor: "#0f1117",
@@ -1452,6 +1462,7 @@ function createWindowLifecycle(options) {
       connWin.setMenuBarVisibility(false);
     }
     setupWindowContents(connWin, connectionBackendUrl);
+    connectionWindows.track(connWin, { backendUrl: connectionBackendUrl, port: connectionPort, path: initialPath });
 
     // initialPath can carry a one-shot intent (/chat?new=1). The retry target
     // must follow the URL that actually failed before token retry runs, or a 403
@@ -1894,6 +1905,7 @@ function createWindowLifecycle(options) {
     createConnectionWindow,
     openNewSessionWindow,
     openNewConnectionWindow,
+    restoreConnectionWindows: connectionWindows.restore, forgetConnectionWindows: connectionWindows.forget,
     promptRemoteHost,
     refreshToken,
     renameCurrentWindow,

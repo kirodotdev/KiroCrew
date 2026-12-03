@@ -183,6 +183,7 @@
       "runtime/window/session-security.js",
       "runtime/window/linux-captions.js",
       "runtime/window/browser-panels.js",
+      "runtime/window/connection-windows.js",
       "ipc-registrar.js",
       "app-window-error-latch.js",
       "app-menu.js",

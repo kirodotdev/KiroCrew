@@ -324,6 +324,10 @@ let osSessionEnding = false;
 // A relaunch (GPU fallback, update Restart now, the dashboard relaunch, a managed
 // apply) is a restart, not a user stop: every `app.relaunch()` is noted.
 watchRelaunch(app);
+// Whether the quit under way is one the user chose. The gateway's kept trust
+// (read at before-quit) and the connection windows the next launch reopens
+// (read at will-quit) both end only on such a quit.
+const quitIsUserStop = () => !quittingForUpdate && !osSessionEnding && !isRelaunching();
 let desktopMetricsRecorder = null;
 let windows = null;
 // The kirocrew:// deep-link handler (armed by the single-instance winner below).
@@ -952,6 +956,9 @@ app.whenReady().then(async () => {
     log: glog,
   });
   if (cleared && !mainWindow.isDestroyed()) await gateway.connect(mainWindow);
+  // The connection windows open when the app last quit come back now, after
+  // the cache clear above, each on its own gateway.
+  windows.restoreConnectionWindows();
 
   // Each app's shortcut bindings, apart from the shell's own settings. A store that
   // cannot open leaves the host on an in-memory one.
@@ -1043,13 +1050,16 @@ app.on("before-quit", () => {
   } catch {
     // Best effort during quit.
   }
-  gateway.stopOnQuit({ userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching() });
+  gateway.stopOnQuit({ userStop: quitIsUserStop() });
 });
 
 // Release only the shell summon accelerator. Mochi owns and removes its own
 // shortcuts on the before-quit path above.
 app.on("will-quit", () => {
   ipcRegistrar.unregisterGlobalHotkey();
+  // Every window has closed by now. After a quit the user chose, the next
+  // launch opens only the main window.
+  if (quitIsUserStop()) windows.forgetConnectionWindows();
 });
 
 app.on("window-all-closed", () => {
