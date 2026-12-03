@@ -144,6 +144,13 @@ export interface CrewProfilePanelProps {
   /** Fresh start: stop any turn and start a clean conversation on the same
    *  thread. Absent while the thread is unbound or a reset runs. */
   onFreshStart?: () => void
+  /** The Bot's Pause / Resume pill (CrewBotPauseControl), beside Fresh start.
+   *  Absent for a Bot this gateway does not hold. */
+  pauseControl?: ReactNode
+  /** The Schedules tab's one line above its lists while the Bot is paused. */
+  schedulesNotice?: ReactNode
+  /** The Bot is paused: the schedule list reads the schedules it skips as Paused. */
+  botPaused?: boolean
 }
 
 function Tile({ icon, tone, label, value, title, onClick, testId }: {
@@ -453,16 +460,21 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                 colour over Btn's defaults. `hover:border-border` is spelled
                 out to hold Btn's brighter hover border back: this control
                 stays quiet, and only its fill and label move on hover. */}
-            {p.onFreshStart && (
-              <Btn
-                type="button"
-                onClick={p.onFreshStart}
-                className="gap-1.5 h-7 px-3 mt-1 rounded-full bg-bg text-[12px] text-muted hover:border-border hover:bg-bg-hover hover:text-text focus-ring"
-                data-testid="crew-profile-fresh-start"
-              >
-                <RotateCcw size={12} aria-hidden="true" />
-                <span>{t('pages.membersPage.fresh_start')}</span>
-              </Btn>
+            {(p.onFreshStart || p.pauseControl) && (
+              <div className="flex flex-wrap items-start justify-center gap-2" data-testid="crew-profile-head-pills">
+                {p.onFreshStart && (
+                  <Btn
+                    type="button"
+                    onClick={p.onFreshStart}
+                    className="gap-1.5 h-7 px-3 mt-1 rounded-full bg-bg text-[12px] text-muted hover:border-border hover:bg-bg-hover hover:text-text focus-ring"
+                    data-testid="crew-profile-fresh-start"
+                  >
+                    <RotateCcw size={12} aria-hidden="true" />
+                    <span>{t('pages.membersPage.fresh_start')}</span>
+                  </Btn>
+                )}
+                {p.pauseControl}
+              </div>
             )}
             <button
               type="button"
@@ -566,6 +578,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
             )}
             {tab === 'schedule' && (
               <div className="flex flex-col gap-3">
+                {p.schedulesNotice}
                 {/* "On its own" is what wakes the mate without a schedule a
                     person wrote: its Heartbeat first (`heartbeatBody`, the
                     first row by the 2026-10-22 decision), then its patrol over
@@ -581,7 +594,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                     <h3 className="text-[11px] font-semibold tracking-wide uppercase text-muted px-0.5 mt-1" data-testid="crew-schedule-heading-yours">{t('pages.membersPage.your_schedules')}</h3>
                   </>
                 )}
-                <CrewScheduleList jobs={p.schedules} loading={p.schedulesLoading} error={p.schedulesError} nowTs={p.nowTs} onOpenAll={p.onOpenSchedule} onOpenJob={p.onOpenScheduleJob} onCreate={() => push('new-schedule')} selfWaking={p.heartbeatOn || !!p.selfBody} checkInsOn={p.checkInsOn} />
+                <CrewScheduleList jobs={p.schedules} loading={p.schedulesLoading} error={p.schedulesError} nowTs={p.nowTs} onOpenAll={p.onOpenSchedule} onOpenJob={p.onOpenScheduleJob} onCreate={() => push('new-schedule')} selfWaking={p.heartbeatOn || !!p.selfBody} checkInsOn={p.checkInsOn} botPaused={p.botPaused} />
               </div>
             )}
             {tab === 'sessions' && p.sessionsBody}

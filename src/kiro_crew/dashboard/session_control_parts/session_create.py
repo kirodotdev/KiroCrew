@@ -129,11 +129,11 @@ def _refuse_if_crew_paused(caller_key: str, caller_slot: Any) -> None:
     Every verb that opens a session (create, fork) asks it: a paused crew starts
     no new member until Resume all, from its root or from any member of its crew.
     """
-    from kiro_crew import crew_mode, crew_pause
+    from kiro_crew import bot_pause, crew_pause
 
-    if crew_pause.blocks_create(caller_key, lambda: crew_mode.slot_is_crew_mode_root(caller_slot)):
+    if crew_pause.blocks_create(caller_key, lambda: crew_pause.slot_is_pause_root(caller_slot)):
         raise SessionControlError(
-            "the person paused this crew; nothing new starts until they resume it",
+            bot_pause.paused_text(caller_slot, "create"),
             code="crew_paused",
             status=409,
         )

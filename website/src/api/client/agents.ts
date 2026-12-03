@@ -92,6 +92,9 @@ export interface MemberRosterRow {
    *  the newest event is not a stop, and absent again once a newer
    *  conversational row lands. */
   last_message_stopped?: boolean
+  /** The Bot is paused from its Profile card: its thread is a paused root
+   *  (the conductor mode pause record). Omitted (not `false`) otherwise. */
+  paused?: boolean
   /** The agent file this bot runs on is gone (its package was uninstalled, or
    *  the file was deleted), so its chats and schedules fail until the file is
    *  back. The row is kept, because the bot still holds its memory and chats;

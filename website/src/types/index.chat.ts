@@ -990,6 +990,8 @@ export interface SessionInfo {
 export interface CrewPause {
   stopped: string[]
   paused_at: string
+  /** The root itself runs again while the pause still holds a worker. */
+  root_released?: boolean
 }
 
 /** One row of a Crew Mode root's worker list (`GET /api/chat/slots/{root}/crew-workers`). */

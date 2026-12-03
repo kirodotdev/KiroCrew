@@ -809,6 +809,12 @@ async def fire(state: Any, job: Any) -> str:
     if not rec["schedules"].get(cadence) or not member_goals.has_goal(rec):
         return "skipped: switch off or no goal"
     slot_key = binding.get("slot_key", "")
+    from kiro_crew import bot_pause, crew_pause
+
+    await crew_pause.ensure_loaded()
+    if crew_pause.root_paused(slot_key):
+        # Recorded as the run's result; nothing is owed, so Resume runs nothing.
+        return bot_pause.PAUSED_SKIP
     skip = await _load_thread(state, slot_key)
     if skip:
         return skip
@@ -883,6 +889,8 @@ async def fire(state: Any, job: Any) -> str:
         return skip
     if again is not slot:
         return "skipped: the Bot's thread is not open"
+    if crew_pause.holds_slot(slot):
+        return bot_pause.PAUSED_SKIP  # a Pause that landed during the reads above
     dispatch_hidden_turn(
         state,
         slot,

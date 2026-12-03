@@ -223,6 +223,29 @@ describe('CrewScheduleList rows', () => {
     setup([job({ id: 'p', name: 'paused', enabled: false, next_run_ts: NOW + 60 })])
     expect(screen.queryByTestId('crew-schedule-next')).toBeNull()
   })
+
+  it('reads a schedule a paused Bot skips as Paused, while one that runs several agents still runs', () => {
+    render(<CrewScheduleList botPaused nowTs={NOW} loading={false} onOpenAll={vi.fn()} onOpenJob={vi.fn()} onCreate={vi.fn()} jobs={[
+      job({ id: 'own', name: 'own', member_id: 'ada', next_run_ts: NOW + 600 }),
+      job({ id: 'seq', name: 'seq', agent_sequence: ['ada', 'bo'], next_run_ts: NOW + 7200 }),
+    ]} />)
+    expect(rowByName('own')).toHaveAttribute('data-state', 'paused')
+    expect(within(rowByName('own')).getByTestId('crew-schedule-state')).toHaveTextContent('Paused')
+    expect(rowByName('own')).not.toHaveTextContent(/Next in/)
+    expect(within(rowByName('seq')).getByTestId('crew-schedule-state')).toHaveTextContent('Active')
+    expect(screen.getByTestId('crew-schedule-next')).toHaveTextContent('seq')
+    expect(screen.getByTestId('crew-schedule-next')).not.toHaveTextContent('own')
+  })
+
+  it('keeps a member-bound schedule that runs several agents running while its Bot is paused', () => {
+    render(<CrewScheduleList botPaused nowTs={NOW} loading={false} onOpenAll={vi.fn()} onOpenJob={vi.fn()} onCreate={vi.fn()} jobs={[
+      job({ id: 'bound', name: 'bound', member_id: 'ada', agent_sequence: ['ada', 'bo'], next_run_ts: NOW + 600 }),
+    ]} />)
+    expect(rowByName('bound')).toHaveAttribute('data-state', 'on')
+    expect(within(rowByName('bound')).getByTestId('crew-schedule-state')).toHaveTextContent('Active')
+    expect(rowByName('bound')).toHaveTextContent(/Next in/)
+    expect(screen.getByTestId('crew-schedule-next')).toHaveTextContent('bound')
+  })
 })
 
 describe('CrewScheduleList states and doors', () => {

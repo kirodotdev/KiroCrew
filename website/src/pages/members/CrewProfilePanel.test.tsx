@@ -707,3 +707,22 @@ describe('CrewProfilePanel tab pages', () => {
     await waitFor(() => expect(screen.queryByTestId('crew-profile-pushed-title')).toBeNull())
   })
 })
+
+describe('CrewProfilePanel pause control', () => {
+  afterEach(() => cleanup())
+
+  it("puts the Bot's Pause control in the head beside Fresh start", () => {
+    setup({ onFreshStart: vi.fn(), pauseControl: <button type="button" data-testid="host-pause">Pause</button> })
+    const pills = screen.getByTestId('crew-profile-head-pills')
+    expect(within(pills).getByTestId('crew-profile-fresh-start')).toBeTruthy()
+    expect(within(pills).getByTestId('host-pause')).toBeTruthy()
+  })
+
+  it('shows the Schedules notice above the lists on the Schedules tab only', () => {
+    setup({ initialTab: 'schedule', schedulesNotice: <p data-testid="host-paused-line">paused</p> })
+    expect(screen.getByTestId('host-paused-line')).toBeTruthy()
+    cleanup()
+    setup({ initialTab: 'profile', schedulesNotice: <p data-testid="host-paused-line">paused</p> })
+    expect(screen.queryByTestId('host-paused-line')).toBeNull()
+  })
+})

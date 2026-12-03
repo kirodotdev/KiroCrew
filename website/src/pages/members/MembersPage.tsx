@@ -932,6 +932,8 @@ export default function MembersPage() {
           // The copy lands through the import card, so it is offered exactly
           // where both Import from file doors are.
           copyOpen={createHeld === null && !importHeld}
+          // The pause routes and their read are the owner's, as Import is.
+          pauseOpen={!importHeld}
         />
         <MembersPageSidePanel
           layout={layout} profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}
