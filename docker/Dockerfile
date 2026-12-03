@@ -106,7 +106,7 @@ LABEL org.opencontainers.image.source="${SOURCE_REPO_URL}" \
 # AL2023 additions: python3.12 + pip (the base python3 is 3.9, so python3,
 # python and pip are linked to 3.12 for the layers below and the entrypoint),
 # shadow-utils (useradd), util-linux (runuser in the KAS step), and
-# findutils/procps-ng/tar/gzip, which Debian slim carried and the AL2023 base
+# findutils/procps-ng/tar/gzip/openssl, which Debian slim carried and the AL2023 base
 # does not. curl-minimal is already in the base and is named to keep this list
 # the whole runtime toolset.
 RUN dnf install -y --setopt=install_weak_deps=False \
@@ -117,6 +117,7 @@ RUN dnf install -y --setopt=install_weak_deps=False \
         findutils \
         git \
         gzip \
+        openssl \
         procps-ng \
         ripgrep \
         shadow-utils \

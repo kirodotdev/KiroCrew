@@ -84,7 +84,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "message/chunk": "c73c95c95944935a63a56f660df57444",
     "message/queued": "6180274d3d30cd59a97b4d0c201a1aed",
     "request/configured": "994852b3f44c8bbf3a64e1dd89d1298d",
-    "context/composed": "62ed63072024699617c932b98cfe6cc7",
+    "context/composed": "e5058fa859bd58fc2c4aa78b2f622ac3",
     "context/measured": "e45ef38bb8c2fb8f5a20289daba2f7e2",
     "step/started": "fab7519e4fc65ffab0a6b4206e48b580",
     "step/completed": "36a041f74224ac4dcfadcc5a861aa0ef",

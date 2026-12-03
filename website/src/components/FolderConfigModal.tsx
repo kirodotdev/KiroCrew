@@ -5,6 +5,7 @@ import ErrorNotice from './ErrorNotice'
 import { Input, Btn } from './ui'
 import FolderGlyph from './FolderGlyph'
 import ProjectPicker from './ProjectPicker'
+import TruncatedText from './TruncatedText'
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect'
 import { FOLDER_COLOR_PALETTE } from './folderColorCatalog'
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -813,7 +814,7 @@ export default function FolderConfigModal({
                     className="flex items-center gap-2 bg-bg-elevated border border-border rounded-lg px-2.5 py-1.5"
                   >
                     <FolderOpen size={12} className="text-accent shrink-0" />
-                    <span className="flex-1 min-w-0 font-mono text-[12px] text-text truncate" title={dir}>{dir}</span>
+                    <TruncatedText full={dir} className="flex-1 min-w-0 font-mono text-[12px] text-text" />
                     <button
                       type="button"
                       data-testid={`folder-config-steering-dir-remove-${i}`}
@@ -838,7 +839,7 @@ export default function FolderConfigModal({
                 {inheritedSteeringDirs.map((dir, i) => (
                   <div key={`inh-${dir}-${i}`} className="flex items-center gap-2 opacity-60 px-2.5 py-1">
                     <FolderOpen size={12} className="text-muted shrink-0" />
-                    <span className="flex-1 min-w-0 font-mono text-[12px] text-muted truncate" title={dir}>{dir}</span>
+                    <TruncatedText full={dir} className="flex-1 min-w-0 font-mono text-[12px] text-muted" />
                   </div>
                 ))}
               </div>

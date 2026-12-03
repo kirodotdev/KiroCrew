@@ -224,6 +224,27 @@ async def test_box_search_counts_and_lists_only_matching_memories(env, name):
 
 
 @pytest.mark.asyncio
+async def test_a_box_over_a_capped_search_counts_only_the_lit_matches(env, monkeypatch):
+    _seed(_tier(env, "default"), 6, every=3)
+    await _ready(env, "default")
+    cap = api.SEARCH_CAP
+    monkeypatch.setattr(api, "SEARCH_CAP", 1)
+    searched = await _get(env, api.api_memory_graph_search, "default", q="zebra")
+    assert searched["total"] == 2
+    assert len(searched["matches"]) == 1
+    selected = await _get(env, api.api_memory_graph_select, "default", bbox=EVERYWHERE, q="zebra")
+    assert selected["count"] == 1
+    spec = Path(__file__).parents[1] / "docs/system-specs/modules/memory-skills-hooks.md"
+    (row,) = [
+        line
+        for line in spec.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| GET | `/api/memory/graph/select` |")
+    ]
+    assert f"first {cap:,}" in row
+    assert "all matches" not in row and "every match" not in row
+
+
+@pytest.mark.asyncio
 async def test_a_box_lists_only_the_records_inside_it(env):
     name = "member-alice"
     _seed(_tier(env, name), 40)

@@ -23,7 +23,7 @@ vi.mock('../../api/client', async (importOriginal) => {
 const touch = vi.hoisted(() => ({ on: false }))
 vi.mock('../../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => touch.on }))
 
-import CrewGoalsPane, { GOAL_COLORS, goalColor, keyResultProgress } from './CrewGoals'
+import CrewGoalsPane, { CrewSpendSections, GOAL_COLORS, goalColor, keyResultProgress } from './CrewGoals'
 import CrewHeartbeatRow from './CrewHeartbeat'
 import { ProfilePagePushContext } from './CrewProfilePanel'
 
@@ -790,30 +790,47 @@ describe('CrewGoalsPane', () => {
   })
 })
 
-describe('CrewGoalsPane credits used', () => {
-  const spendCard = async () => screen.findByTestId('crew-goals-spend')
-
-  it('shows the credits the work used next to the goals', async () => {
+describe('CrewGoalsPane without spend', () => {
+  it('carries no Credits used or Usage card: the Profile tab has them', async () => {
     memberGoals.get.mockResolvedValue(record({ spend: { status: 'reported', credits: 3.75, partial: false } }))
     renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    await screen.findByTestId('crew-goals-key-results')
+    expect(screen.queryByTestId('crew-goals-spend')).toBeNull()
+    expect(screen.queryByTestId('crew-goals-usage')).toBeNull()
+    expect(memberGoals.usage).not.toHaveBeenCalled()
+  })
+})
+
+describe('CrewSpendSections credits used', () => {
+  const spendCard = async () => screen.findByTestId('crew-goals-spend')
+
+  it('shows the credits the work used, before the usage', async () => {
+    memberGoals.get.mockResolvedValue(record({ spend: { status: 'reported', credits: 3.75, partial: false } }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await spendCard()
     expect(within(card).getByRole('heading', { name: 'Credits used' })).toBeInTheDocument()
     expect(within(card).getByTestId('crew-goals-spend-value')).toHaveTextContent('3.75 credits')
     expect(card).toHaveTextContent("Credits reported by the sessions doing Scout's tasks.")
-    // Right after the Goals card, before the milestones.
-    const sections = screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)
-    expect(sections.slice(0, 3)).toEqual(['Goals', 'Credits used', 'Milestones'])
+    expect(screen.getAllByRole('heading', { level: 3 })[0]).toHaveTextContent('Credits used')
+  })
+
+  it('says the credits could not be loaded when the goal read fails, and keeps Usage', async () => {
+    memberGoals.get.mockRejectedValue(new Error('boom'))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    expect(await screen.findByTestId('crew-spend-error')).toHaveTextContent("Couldn't load the credits used.")
+    expect(screen.queryByTestId('crew-goals-spend')).toBeNull()
+    await waitFor(() => expect(memberGoals.usage).toHaveBeenCalled())
   })
 
   it('says "at least" when the fold could not carry all the work', async () => {
     memberGoals.get.mockResolvedValue(record({ spend: { status: 'reported', credits: 12.5, partial: true } }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     expect(within(await spendCard()).getByTestId('crew-goals-spend-value')).toHaveTextContent('At least 12.5 credits')
   })
 
   it('says not reported, never zero, when nothing was metered', async () => {
     memberGoals.get.mockResolvedValue(record({ spend: { status: 'not_reported', partial: false } }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const value = within(await spendCard()).getByTestId('crew-goals-spend-value')
     expect(value).toHaveTextContent('Not reported')
     expect(value).not.toHaveTextContent('0')
@@ -821,14 +838,15 @@ describe('CrewGoalsPane credits used', () => {
 
   it('says it is still counting while the gateway reads the work for the first time', async () => {
     memberGoals.get.mockResolvedValue(record({ spend: { status: 'pending' } }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     expect(within(await spendCard()).getByTestId('crew-goals-spend-value')).toHaveTextContent('Still counting')
   })
 
   it('shows no spend card when the gateway could not read it', async () => {
     memberGoals.get.mockResolvedValue(record({ spend: null }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
-    await screen.findByTestId('crew-goals-key-results')
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    await waitFor(() => expect(memberGoals.get).toHaveBeenCalled())
+    await act(async () => {})
     expect(screen.queryByTestId('crew-goals-spend')).toBeNull()
   })
 
@@ -839,7 +857,7 @@ describe('CrewGoalsPane credits used', () => {
       key_results: full.key_results.slice(1),
       removed_key_result: { id: 'k00000001', text: 'PRs with a description', at: NOW },
     }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<><CrewGoalsPane slug="scout" member="scout" name="Scout" /><CrewSpendSections slug="scout" member="scout" name="Scout" /></>)
     fireEvent.click((await screen.findAllByTestId('goal-key-result-open'))[0])
     fireEvent.click(screen.getByTestId('crew-goals-kr-remove'))
     const section = await screen.findByTestId('crew-goals-key-results')
@@ -851,7 +869,7 @@ describe('CrewGoalsPane credits used', () => {
     const full = record({ spend: { status: 'reported', credits: 3.75, partial: false } })
     memberGoals.get.mockResolvedValue(full)
     memberGoals.setSchedules.mockResolvedValue(record({ schedules: { ...full.schedules, heartbeat: true } }))
-    renderWithProviders(<><CrewGoalsPane slug="scout" member="scout" name="Scout" /><CrewHeartbeatRow slug="scout" member="scout" /></>)
+    renderWithProviders(<><CrewSpendSections slug="scout" member="scout" name="Scout" /><CrewHeartbeatRow slug="scout" member="scout" /></>)
     const row = await screen.findByTestId('crew-heartbeat-row')
     await spendCard()
     fireEvent.click(within(row).getByRole('switch', { name: 'Heartbeat' }))
@@ -860,7 +878,7 @@ describe('CrewGoalsPane credits used', () => {
   })
 })
 
-describe('CrewGoalsPane usage', () => {
+describe('CrewSpendSections usage', () => {
   const kiroStyle: MemberUsage = { status: 'reported', partial: false, credits: 3.75, cost: null, model_calls: null, input_tokens: null, output_tokens: null }
   const answer = (usage: MemberUsage | null, days = 7) => ({ slug: 'scout', member: 'scout', days, usage })
   const usageCard = async () => screen.findByTestId('crew-goals-usage')
@@ -869,14 +887,16 @@ describe('CrewGoalsPane usage', () => {
   it('shows the 7-day usage right after Credits used, which keeps its own line', async () => {
     memberGoals.get.mockResolvedValue(record({ spend: { status: 'reported', credits: 3.75, partial: false } }))
     memberGoals.usage.mockResolvedValue(answer(kiroStyle))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await usageCard()
     expect(memberGoals.usage).toHaveBeenCalledWith('scout', 'scout', 7)
     expect(within(card).getByRole('heading', { name: 'Usage' })).toBeInTheDocument()
     expect(within(card).getByRole('radio', { name: '7 days' })).toHaveAttribute('aria-checked', 'true')
     expect(within(card).getByTestId('crew-goals-usage-body')).toContainElement(within(card).getByRole('radiogroup', { name: 'Usage period' }))
+    await screen.findByTestId('crew-goals-spend')
     const sections = screen.getAllByRole('heading', { level: 3 }).map(h => h.textContent)
-    expect(sections.slice(0, 4)).toEqual(['Goals', 'Credits used', 'Usage', 'Milestones'])
+    expect(sections.indexOf('Credits used')).toBeGreaterThanOrEqual(0)
+    expect(sections.indexOf('Credits used')).toBeLessThan(sections.indexOf('Usage'))
     expect(within(screen.getByTestId('crew-goals-spend')).getByTestId('crew-goals-spend-value')).toHaveTextContent('3.75 credits')
     expect(screen.getByTestId('crew-goals-spend')).toHaveTextContent("Credits reported by the sessions doing Scout's tasks.")
     expect(figure(card, 'credits')).toHaveTextContent(/^Chat, task and schedule credits3\.75$/)
@@ -890,7 +910,7 @@ describe('CrewGoalsPane usage', () => {
   it('says not reported, never zero, for a figure no harness reported', async () => {
     memberGoals.get.mockResolvedValue(record())
     memberGoals.usage.mockResolvedValue(answer(kiroStyle))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await usageCard()
     for (const key of ['cost', 'model-calls', 'input-tokens', 'output-tokens']) {
       expect(figure(card, key)).toHaveTextContent(/Not reported$/)
@@ -901,7 +921,7 @@ describe('CrewGoalsPane usage', () => {
   it('shows a dollar-billed period in dollars, with its credits not reported', async () => {
     memberGoals.get.mockResolvedValue(record())
     memberGoals.usage.mockResolvedValue(answer({ status: 'reported', partial: false, credits: null, cost: 0.42, model_calls: 3, input_tokens: 1200, output_tokens: 300 }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await usageCard()
     expect(figure(card, 'credits')).toHaveTextContent(/Not reported$/)
     expect(figure(card, 'cost')).toHaveTextContent(/\$0\.42$/)
@@ -914,7 +934,7 @@ describe('CrewGoalsPane usage', () => {
     memberGoals.get.mockResolvedValue(record())
     memberGoals.usage.mockImplementation(async (_slug: string, _member: string, days: number) =>
       answer({ ...kiroStyle, credits: days === 1 ? 1.25 : days === 30 ? 3.25 : 1.75 }, days))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await usageCard()
     await waitFor(() => expect(figure(card, 'credits')).toHaveTextContent('1.75'))
     fireEvent.click(within(card).getByRole('radio', { name: 'Today' }))
@@ -928,7 +948,7 @@ describe('CrewGoalsPane usage', () => {
   it('says "at least" when some worker sessions may be missing', async () => {
     memberGoals.get.mockResolvedValue(record())
     memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, partial: true }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await usageCard()
     expect(figure(card, 'credits')).toHaveTextContent(/At least 3\.75$/)
     expect(figure(card, 'cost')).toHaveTextContent(/Not reported$/)
@@ -937,7 +957,7 @@ describe('CrewGoalsPane usage', () => {
   it('says it is still counting while the gateway reads the work for the first time', async () => {
     memberGoals.get.mockResolvedValue(record())
     memberGoals.usage.mockResolvedValue(answer({ status: 'pending' }))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     expect(within(await usageCard()).getByTestId('crew-goals-usage-pending')).toHaveTextContent('Still counting')
   })
 
@@ -947,7 +967,7 @@ describe('CrewGoalsPane usage', () => {
     memberGoals.usage.mockImplementation((_slug: string, _member: string, days: number) => days === 1
       ? new Promise<ReturnType<typeof answer>>(resolve => { finishToday = resolve })
       : Promise.resolve(answer({ ...kiroStyle, credits: 1.75 }, days)))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await usageCard()
     await waitFor(() => expect(figure(card, 'credits')).toHaveTextContent('1.75'))
     fireEvent.click(within(card).getByRole('radio', { name: 'Today' }))
@@ -964,7 +984,7 @@ describe('CrewGoalsPane usage', () => {
   it('shows no usage section when the route answers no figures', async () => {
     memberGoals.get.mockResolvedValue(record({ spend: { status: 'reported', credits: 3.75, partial: false } }))
     memberGoals.usage.mockResolvedValue(answer(null))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     await screen.findByTestId('crew-goals-spend')
     await waitFor(() => expect(memberGoals.usage).toHaveBeenCalled())
     await act(async () => {})
@@ -975,7 +995,7 @@ describe('CrewGoalsPane usage', () => {
   it('reports a failed read in the card, under the period control', async () => {
     memberGoals.get.mockResolvedValue(record({ spend: { status: 'reported', credits: 3.75, partial: false } }))
     memberGoals.usage.mockRejectedValue(new Error('boom'))
-    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await usageCard()
     expect(within(card).getByTestId('crew-goals-usage-error')).toHaveTextContent("Couldn't load the usage.")
     expect(within(card).getByRole('radiogroup', { name: 'Usage period' })).toBeInTheDocument()

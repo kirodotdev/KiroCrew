@@ -6228,7 +6228,8 @@
         "ack_failed": "Couldn't save this acknowledgement. Try again.",
         "ack_job_gone": "This job no longer exists, so there is nothing to acknowledge. You can delete this notification.",
         "delete": "Delete",
-        "delete_failed": "Couldn't delete this notification. Try again."
+        "delete_failed": "Couldn't delete this notification. Try again.",
+        "done": "Done"
       },
       "errorCard": {
         "resume": "Resume",
@@ -8456,6 +8457,7 @@
       "goals_usage_at_least": "At least {{value}}",
       "goals_usage_hint": "Over this period: {{name}}'s chat, with its heartbeat and check-ins, the sessions doing its tasks, and its scheduled jobs' runs and chats. Tokens and model calls count only turns whose agent reports them. Not counted: a removed job's runs (a one-time job removes itself after a run that succeeds), workers its scheduled runs start, channel threads and sub-agent turns.",
       "goals_usage_load_failed": "Couldn't load the usage.",
+      "goals_spend_load_failed": "Couldn't load the credits used.",
       "goals_add": "Create a goal",
       "goals_new_goal": "New goal",
       "goals_new_goal_lead": "A goal is the big thing you want {{name}} to make happen.",

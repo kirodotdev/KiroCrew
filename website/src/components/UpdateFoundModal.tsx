@@ -21,7 +21,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { updateAffordance } from '../utils/updateAffordance'
 import { shouldNudge, snoozeRecord, skipRecord, type UpdateNudgeRecord, type UpdateNudgeVerdict } from '../utils/updateNudge'
 import { foldStableStamp } from '../utils/displayVersion'
-import { stagedConsumesOffer } from '../utils/releaseVersion'
+import { belowFloor, containerImagePromptDue, stagedConsumesOffer } from '../utils/releaseVersion'
 import { editionOwnsUpdatePrompts, type UpdateState } from '../hooks/useUpdateSubscription'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { reportForError } from '../utils/errorReport'
@@ -46,7 +46,9 @@ import { reportForError } from '../utils/errorReport'
  * - Gateway: `update_available === true` on the status frame. The primary
  *   action follows `updateAffordance`: in-process apply for a checkout,
  *   host-local arm/approve for a managed venv, and the installer command only
- *   where neither in-app path is available.
+ *   where neither in-app path is available. A container never reports an
+ *   update; below the minimum version it is offered the command that pulls
+ *   the newer image.
  *
  * Download consent stays with the user in every path: nothing downloads or
  * installs from merely showing this modal.
@@ -88,6 +90,9 @@ type Candidate = {
    *  is already installed beside the running one, and only a restart is left. */
   affordance?: 'apply' | 'arm' | 'command' | 'restart'
   command?: string
+  /** Gateway only: a container image to pull. `command` is the pull command,
+   *  and there are no notes to fetch. */
+  image?: boolean
 }
 
 /**
@@ -133,6 +138,15 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // A policy `updates` provider owns this install's update (its own command).
   const gwManagedByCommand = useAppSelector(s => s.dashboard.status?.update_managed_by === 'command')
   const gwMinVersion = useAppSelector(s => s.dashboard.status?.update_min_version) || ''
+  // Only the release feed's floor requires the update. Absent reads as false:
+  // a gateway that does not say so may be under the administrator's floor.
+  const gwFeedFloorOnly = useAppSelector(s => s.dashboard.status?.update_required_by_policy === false)
+  const gwBundledByApp = useAppSelector(s => s.dashboard.status?.update_bundled_by_app === true)
+  // A container's gateway defers its check, so it never offers a build. It
+  // names the newer image it confirmed can be pulled, and the command for it.
+  const gwImagePromptDue = useAppSelector(s => containerImagePromptDue(s.dashboard.status))
+  const gwImageVersion = useAppSelector(s => s.dashboard.status?.update_image_version) || ''
+  const gwImageCommand = useAppSelector(s => s.dashboard.status?.update_image_command) || ''
   // True when the policy provider governs this bundled install.
   // Read from the main-process-confirmed update-state (useIsPolicyGoverned).
   const gwPolicyManaged = useIsPolicyGoverned()
@@ -175,8 +189,8 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   const preferenceUnread = failedWithNoData(infoQ)
     || (infoQ.data !== undefined && infoQ.errorUpdatedAt > infoQ.dataUpdatedAt)
 
-  // Desktop first: when the dashboard runs inside the desktop app the gateway
-  // defers its own check (`managed_by_app`), so the two cannot both report.
+  // A required container image takes priority: a local desktop update cannot
+  // satisfy the connected container's floor.
   // When a security policy provider governs the install, the Electron feed lane
   // stands down (feed-lane.js), so the desktop candidate is skipped here too.
   // It is skipped as well when the edition's own update widget owns the prompts
@@ -186,7 +200,14 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // then vanishes when the current one lands.
   const preferenceSettled = foundKey !== null && readForKey === foundKey && (bridgeInfo !== undefined || preferenceUnread)
   let candidate: Candidate | null = null
-  if (!gwPolicyManaged && !editionOwnsUpdatePrompts(desktop) && desktop && buildFound && !desktop.replayed && desktop.version && desktopCanDownload() && preferenceSettled && (preferenceUnread || bridgeInfo?.autoDownload !== true)) {
+  if (gwImagePromptDue) {
+    // Only with an image that reaches the minimum version: a prompt that
+    // cannot be closed must name something that ends it.
+    candidate = {
+      source: 'gateway', version: gwImageVersion, displayVersion: gwImageVersion,
+      affordance: 'command', command: gwImageCommand, image: true,
+    }
+  } else if (!gwPolicyManaged && !editionOwnsUpdatePrompts(desktop) && desktop && buildFound && !desktop.replayed && desktop.version && desktopCanDownload() && preferenceSettled && (preferenceUnread || bridgeInfo?.autoDownload !== true)) {
     // Desktop-reported version never crosses the gateway, so the fold is
     // computed locally, keyed on the followed channel like the backend's.
     candidate = {
@@ -249,7 +270,13 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // waiting for the per-version verdict record, because no verdict can
   // apply. It never blocks the gateway itself; the enforcement surface is
   // this prompt staying up.
+  // The desktop app's feed is published apart from the one that declares the
+  // release feed's floor, so its build can still be below it. Installing that
+  // build would not end the prompt, so it stays an ordinary one that can be
+  // closed. Only for the app's own bundled gateway: one it does not bundle,
+  // and the administrator's floor, lock as they always did.
   const required = !!candidate && gwRequired
+    && !(gwFeedFloorOnly && gwBundledByApp && candidate.source === 'desktop' && belowFloor(candidate.displayVersion, gwMinVersion))
 
   // Waiting for the record before opening is what makes "skip 0.5.0" hold
   // across reloads: opening optimistically would flash the modal at every
@@ -279,7 +306,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   const { data: gwCheck } = useQuery({
     queryKey: ['update-found-notes', candidate?.version ?? ''],
     queryFn: () => api.checkUpdate(),
-    enabled: open && candidate?.source === 'gateway',
+    enabled: open && candidate?.source === 'gateway' && !candidate.image,
     staleTime: Infinity,
   })
 
@@ -645,6 +672,11 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
                 askAgent={!required}
               />
             </div>
+          )}
+          {candidate.image && (
+            <p data-testid="update-found-image-note" className="mt-2 text-[12px] text-muted">
+              {i18nT('components.updateFoundModal.this_container_pull_then_recreate')}
+            </p>
           )}
           {candidate.source === 'gateway' && candidate.affordance === 'command' && (
             <code data-testid="update-found-command" className="block mt-2 text-[12px] bg-bg border border-border rounded-md px-2 py-1.5 overflow-x-auto whitespace-nowrap">

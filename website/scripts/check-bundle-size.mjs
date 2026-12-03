@@ -201,7 +201,10 @@ export const CHUNK_BUDGETS = {
   // growth spread across many features; the other parts were still under.
   // Re-measured over main @ 5bfaa5f4a9 with 2% headroom, not 5%: moving the status-row checks
   // into `lib/` shifted the size cut, +18,077 B here while the four parts grew 280 B together.
-  'first-load-1': 1164 * KB, // measured 1,134,732 B
+  // Re-measured over main @ 3cdd5c7393 plus #46216 with 2% headroom: it was 811 B over its
+  // 1164 KB ceiling, its headroom spent by first-load growth across many features since
+  // 5bfaa5f4a9; the Profile tab's Credits used row and page added the last part.
+  'first-load-1': 1189 * KB, // measured 1,192,747 B
   'first-load-2': 1273 * KB, // measured 1,277,803 B
   //
   // `main` re-measured on an analyze build of main @ d95060b87c, same 5% rule

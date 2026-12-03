@@ -1001,6 +1001,9 @@ describe('UpdateFoundModal — mandatory update (update_required)', () => {
     update_can_apply: true,
     update_required: true,
     update_min_version: '8.0.0',
+    // The feed floor alone: only a desktop build below it may be closed, and
+    // this offer is the gateway's own, so every case here stays locked.
+    update_required_by_policy: false,
   }
 
   it('opens past a persisted skip and drops every dismissal affordance', async () => {
@@ -1089,5 +1092,143 @@ describe('UpdateFoundModal — mandatory update (update_required)', () => {
       update_min_version: '8.0.0',
     }))
     expect(container.firstChild).toBeNull()
+  })
+})
+
+describe('UpdateFoundModal — a container below the minimum version', () => {
+  // A container's gateway defers its check: the status frame carries the
+  // verdict and the image it confirmed can be pulled, never an update on offer.
+  const pull = 'docker pull ghcr.io/kirodotdev/kirocrew:8.1.0'
+  const containerBelowFloor = {
+    update_available: null, update_latest_version: '', update_managed_by: 'container',
+    update_required: true, update_min_version: '8.0.0',
+    update_image_version: '8.1.0', update_image_command: pull,
+  }
+
+  it('docker below the floor shows the locked prompt with the image to pull', async () => {
+    await mount(undefined, gatewayStore(containerBelowFloor))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+
+    expect(dialog()).toHaveAccessibleName(i18nT('components.updateFoundModal.update_required'))
+    expect(screen.getByText('8.1.0')).toBeInTheDocument()
+    expect(screen.getByTestId('update-required-note').textContent).toContain('8.0.0')
+    expect(screen.getByTestId('update-found-image-note')).toHaveTextContent(
+      i18nT('components.updateFoundModal.this_container_pull_then_recreate'),
+    )
+    expect(screen.getByTestId('update-found-command')).toHaveTextContent(pull)
+    // Locked: no close, no snooze, no skip.
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.dismiss') })).toBeNull()
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.remind_me_tomorrow') })).toBeNull()
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.skip_this_version') })).toBeNull()
+
+    fireEvent.click(byName('components.updateFoundModal.copy_command'))
+    await waitFor(() => expect(mockedCopyToClipboard).toHaveBeenCalledWith(pull))
+    // The status frame names the image, and it has no notes: nothing is fetched.
+    expect(mockedApi.checkUpdate).not.toHaveBeenCalled()
+  })
+
+  it('a required container image takes priority over a desktop update that reaches the floor', async () => {
+    ;(window as unknown as { updateAPI?: object }).updateAPI = {
+      download: downloadBridge,
+      getInfo: vi.fn().mockResolvedValue({ autoDownload: false }),
+    }
+    await mount(found, gatewayStore(containerBelowFloor))
+
+    expect(dialog()).toHaveAccessibleName(i18nT('components.updateFoundModal.update_required'))
+    expect(screen.getByTestId('update-found-command')).toHaveTextContent(pull)
+    expect(screen.getByTestId('update-found-image-note')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.download') })).toBeNull()
+  })
+
+  it('docker below the floor with no image to pull stays closed', async () => {
+    const { container } = await mount(undefined, gatewayStore({
+      ...containerBelowFloor, update_image_version: '', update_image_command: '',
+    }))
+    expect(container.firstChild).toBeNull()
+  })
+
+  it('docker below a floor its newest image does not reach stays closed', async () => {
+    // A policy minimum can sit above everything published: pulling 8.1.0
+    // would not end the prompt, so no prompt that cannot be closed opens.
+    const { container } = await mount(undefined, gatewayStore({
+      ...containerBelowFloor, update_min_version: '8.2.0',
+    }))
+    expect(container.firstChild).toBeNull()
+  })
+
+  it('a container at or above the floor is not prompted for its newer image', async () => {
+    const { container } = await mount(undefined, gatewayStore({
+      ...containerBelowFloor, update_required: false, update_min_version: '',
+    }))
+    expect(container.firstChild).toBeNull()
+  })
+})
+
+describe('UpdateFoundModal — a desktop build against the minimum version', () => {
+  // The desktop app's own feed names the build; the gateway names the floor.
+  const floor = { update_required: true, update_min_version: '9.0.0' }
+  // The app's own bundled gateway, the one the feed-floor exemption is for.
+  const feedFloor = { ...floor, update_required_by_policy: false, update_bundled_by_app: true }
+  const expectLocked = async () => {
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(dialog()).toHaveAccessibleName(i18nT('components.updateFoundModal.update_required'))
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.dismiss') })).toBeNull()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(dialog()).toBeInTheDocument()
+  }
+
+  it('feed floor only: a desktop build that reaches it cannot be dismissed', async () => {
+    await mount({ ...found, version: '9.9.9' }, gatewayStore(feedFloor))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(dialog()).toHaveAccessibleName(i18nT('components.updateFoundModal.update_required'))
+    expect(screen.getByTestId('update-required-note').textContent).toContain('9.0.0')
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.dismiss') })).toBeNull()
+    expect(byName('components.updateFoundModal.download')).toBeInTheDocument()
+  })
+
+  it('a promoted stable build with an insider stamp reaches its own floor', async () => {
+    // Promotion never re-stamps: on the stable lane 9.0.0-insider.13 IS 9.0.0.
+    ;(window as unknown as { updateAPI?: object }).updateAPI = {
+      download: downloadBridge,
+      getInfo: vi.fn().mockResolvedValue({ autoDownload: false, channel: 'stable' }),
+    }
+    await mount({ ...found, version: '9.0.0-insider.13' }, gatewayStore(feedFloor))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(dialog()).toHaveAccessibleName(i18nT('components.updateFoundModal.update_required'))
+    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.dismiss') })).toBeNull()
+  })
+
+  // One frame for both cases, which is the point: it says the policy floor
+  // binds, not which floor it shows. Policy only: policy 9.0.0. Both floors:
+  // policy 8.5.0 and feed 9.0.0 (the one shown), with 8.9.0 between them.
+  it('policy floor binds, alone or beside a higher feed floor with the offer between them: a desktop build below the shown floor stays locked', async () => {
+    await mount({ ...found, version: '8.9.0' }, gatewayStore({ ...floor, update_required_by_policy: true, update_bundled_by_app: true }))
+    await expectLocked()
+  })
+
+  it('feed floor only, on a gateway the app does not bundle: a desktop build below it stays locked', async () => {
+    // A desktop window attached to a cli.sh or forwarded gateway: the app's
+    // build cannot update that gateway, so its floor locks as on main.
+    await mount({ ...found, version: '8.9.0' }, gatewayStore({
+      ...feedFloor, update_bundled_by_app: false,
+      update_available: true, update_latest_version: '9.1.0', update_command: 'kirocrew update',
+    }))
+    await expectLocked()
+  })
+
+  it('a gateway that does not say which floor binds stays locked', async () => {
+    await mount({ ...found, version: '8.9.0' }, gatewayStore({ ...floor, update_bundled_by_app: true }))
+    await expectLocked()
+  })
+
+  it('feed floor only: a desktop build still below it stays an ordinary prompt', async () => {
+    // The app's feed lags the feed that declared the floor: installing 8.9.0
+    // would leave the install below 9.0.0, so the prompt can be closed.
+    await mount({ ...found, version: '8.9.0' }, gatewayStore(feedFloor))
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(dialog()).toHaveAccessibleName(i18nT('components.updateFoundModal.update_available'))
+    expect(screen.queryByTestId('update-required-note')).toBeNull()
+    expect(byName('components.updateFoundModal.dismiss')).toBeInTheDocument()
+    expect(byName('components.updateFoundModal.remind_me_tomorrow')).toBeInTheDocument()
   })
 })

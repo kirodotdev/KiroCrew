@@ -8208,6 +8208,7 @@
       "restart_cancelled": "已取消重启。",
       "restart_to_update": "重启以更新",
       "skip_this_version": "跳过此版本",
+      "this_container_pull_then_recreate": "先拉取新镜像，然后重新创建此容器，使其从新镜像启动。",
       "this_version_is_below_minimum": "此更新为必需更新——低于 {{version}} 的版本已不再受支持。",
       "update_apply_failed": "上次更新未能安装，仍在运行旧版本：{{error}}",
       "update_armed_note": "更新已设定。下次重启 {{productName}} 时安装；现在不会重启任何内容。",
@@ -11686,7 +11687,8 @@
         "ack_failed": "无法保存此确认。请重试。",
         "ack_job_gone": "此任务已不存在，因此无需确认。你可以删除此通知。",
         "delete": "删除",
-        "delete_failed": "无法删除此通知。请重试。"
+        "delete_failed": "无法删除此通知。请重试。",
+        "done": "完成"
       },
       "errorCard": {
         "kiro_cli_signed_out": "你尚未登录 Kiro。请在终端中运行以下任一命令。",
@@ -17952,7 +17954,7 @@
         "credentials_error": "无法让 Kiro 的 Chromium 登录。",
         "credentials_error_reason": "无法让 Kiro 的 Chromium 登录（{{reason}}）。",
         "cred_domains_label": "登录网站",
-        "cred_domains_hint": "{{provider}} 的登录可以用在哪些网站。example.com 包括它的子域名。只有 {{provider}} 也服务的网站才会使用。",
+        "cred_domains_hint": "限制 {{provider}} 在浏览器启动时设置的登录。example.com 包括它的子域名。浏览器中的页面跳转到或调用的网站，仍可单独为它登录。",
         "cred_domains_empty": "沿用 {{provider}} 的默认设置",
         "cred_domain_invalid": "请输入像 example.com 这样的域名，不带端口、通配符或 IP 地址。",
         "cred_domains_full": "最多 {{count}} 个网站。删掉一个才能再添加。",
@@ -21734,6 +21736,7 @@
       "goals_usage_at_least": "至少 {{value}}",
       "goals_usage_hint": "统计时段内：{{name}} 的聊天（含心跳和定期检查）、为它做任务的会话；还有它定时任务的运行和聊天。令牌和模型调用只计入其代理有上报的轮次。不计入：已删除定时任务的运行（一次性任务成功运行一次后会自行删除）；它定时运行启动的帮手；频道会话和子代理轮次。",
       "goals_usage_load_failed": "无法加载用量。",
+      "goals_spend_load_failed": "无法加载已用积分。",
       "goals_add": "创建目标",
       "goals_new_goal": "新目标",
       "goals_new_goal_lead": "目标是你希望 {{name}} 做成的那件大事。",

@@ -910,7 +910,10 @@ restart first proves again that the same pid is still the orphan on the port
 through this decision), then runs `kirocrew stop --port <port>`, the command
 the other warning names. It has no `--expect-pid`, which needs a pidfd macOS
 does not have; the CLI still signals only a Kiro Crew listener on that port
-and refuses a gateway the desktop app runs. The shell then waits for the port
+and refuses a gateway the desktop app runs. While that gateway reports a worktree
+removal or a cutover's writes in progress, the CLI stops nothing and exits 75
+([cli](../system-specs/modules/cli.md) → Stop Command), which the shell treats as a
+stop that left the orphan on the port. The shell then waits for the port
 to clear and for the old process to exit, and starts the bundled backend. A
 stop that leaves the orphan on the port surfaces the start-failure dialog,
 naming its pid. Unknown owners, remote tunnels, separate CLI installs, same or
@@ -1729,6 +1732,17 @@ and the reveal before them and the token prompt), `shutdown.js` (the
 graceful, pre-update and tree-kill stops), `reconnect.js` (the liveness
 recoveries that reconnect to an external or adopted gateway instead of killing
 it), and `user-restart.js` (Settings → About's Restart gateway).
+
+The incumbent snapshot (`snapshotGatewayPortPids`) names the port's listener
+pids, or `null` when it cannot. Its callers refuse on `null`, among them the
+proven Windows home-gateway check in `holder-decision.js` and the manual-quit
+takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
+through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
+or failed run does not decide; a run that names no listener is not retried, and
+two failed runs still give `null`. The local-token mint in `token-sources.js`
+reads the port through `mintPortPids`: on Windows that is its own two attempts
+of 5 s, which reject with how the last one failed, and on macOS and Linux it is
+this snapshot.
 
 - Ensures `KIROCREW_HOME` (default `~/.kiro/crew`, overridable via the
   `KIROCREW_HOME` env var) exists, then spawns the backend with

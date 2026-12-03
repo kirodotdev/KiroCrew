@@ -8411,6 +8411,7 @@
       "restart_cancelled": "Neustart abgebrochen.",
       "restart_to_update": "Zum Aktualisieren neu starten",
       "skip_this_version": "Diese Version überspringen",
+      "this_container_pull_then_recreate": "Lade das neue Image herunter und erstelle diesen Container dann neu, damit er mit dem neuen Image startet.",
       "this_version_is_below_minimum": "Dieses Update ist erforderlich – Versionen unter {{version}} werden nicht mehr unterstützt.",
       "update_apply_failed": "Das letzte Update wurde nicht installiert, die alte Version läuft weiter: {{error}}",
       "update_armed_note": "Das Update ist vorgemerkt. Es wird beim nächsten Neustart von {{productName}} installiert; jetzt wird nichts neu gestartet.",
@@ -11965,7 +11966,8 @@
         "ack_failed": "Die Bestätigung konnte nicht gespeichert werden. Versuche es erneut.",
         "ack_job_gone": "Dieser Job existiert nicht mehr, daher gibt es nichts zu bestätigen. Du kannst diese Benachrichtigung löschen.",
         "delete": "Löschen",
-        "delete_failed": "Diese Benachrichtigung konnte nicht gelöscht werden. Versuche es erneut."
+        "delete_failed": "Diese Benachrichtigung konnte nicht gelöscht werden. Versuche es erneut.",
+        "done": "Erledigt"
       },
       "errorCard": {
         "kiro_cli_signed_out": "Du bist nicht bei Kiro angemeldet. Führe einen dieser Befehle in deinem Terminal aus.",
@@ -18472,7 +18474,7 @@
         "credentials_error": "Das Chromium von Kiro konnte nicht angemeldet werden.",
         "credentials_error_reason": "Das Chromium von Kiro konnte nicht angemeldet werden ({{reason}}).",
         "cred_domains_label": "Websites für die Anmeldung",
-        "cred_domains_hint": "Wo die Anmeldung von {{provider}} verwendet werden darf. example.com umfasst seine Subdomains. Verwendet werden nur Websites, die {{provider}} auch bedient.",
+        "cred_domains_hint": "Begrenzt die Anmeldung, die {{provider}} beim Start des Browsers setzt. example.com umfasst seine Subdomains. Eine Website, zu der eine Seite im Browser wechselt oder die sie aufruft, kann trotzdem für sich angemeldet werden.",
         "cred_domains_empty": "Folgt den Standardwerten von {{provider}}",
         "cred_domain_invalid": "Verwende eine Domain wie example.com, ohne Port, Platzhalter oder IP-Adresse.",
         "cred_domains_full": "Höchstens {{count}} Websites. Entferne eine, um eine weitere hinzuzufügen.",
@@ -22307,6 +22309,7 @@
       "goals_usage_at_least": "Mindestens {{value}}",
       "goals_usage_hint": "In diesem Zeitraum: der Chat von {{name}} mit Herzschlag und Check-ins, die Sitzungen für seine Aufgaben sowie Läufe und Chats seiner geplanten Jobs. Tokens und Modellaufrufe zählen nur in Durchläufen, deren Agent sie meldet. Nicht gezählt: Läufe eines entfernten Jobs (ein einmaliger Job entfernt sich nach einem erfolgreichen Lauf selbst), Helfer, die seine geplanten Läufe starten, Kanal-Threads und Durchläufe von Sub-Agenten.",
       "goals_usage_load_failed": "Der Verbrauch konnte nicht geladen werden.",
+      "goals_spend_load_failed": "Die verbrauchten Credits konnten nicht geladen werden.",
       "goals_add": "Ziel anlegen",
       "goals_new_goal": "Neues Ziel",
       "goals_new_goal_lead": "Ein Ziel ist die große Sache, die {{name}} für dich erreichen soll.",

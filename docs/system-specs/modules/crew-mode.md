@@ -2910,7 +2910,9 @@ Workspace sit side by side, but Memory is a flat readout — a solid `border-bor
 hairline, transparent background, no hover and no pointer; never dashed, which is
 this card's empty language (Sessions empty) and would make a
 set binding read as not set up — while Workspace keeps the filled clickable-card
-treatment with its hover. Notes, Permissions, and Model follow.
+treatment with its hover. Under the tiles, in its own box, one **Credits used**
+row pushes the spend page (Credits used and Usage, described with the Goals
+record below). Notes, Permissions, and Model follow.
 The pencil, Permissions, and Model entries open `CrewEditorModal`;
 the card introduces no configuration writer. Memory is a non-interactive binding
 readout — it never opens the unrelated generated Dashboard. The Workspace tile's
@@ -3252,16 +3254,19 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   `set_key_results` descriptions, the goal-setup nudge and its own context say
   that a few goals and milestones are easier to track, and to suggest merging
   as the list grows), and the whole record stays inside its 64 KiB byte bound;
-- **Credits used**, a card right after **Goals**: the credits the sessions
-  bound to the Bot's work items reported, read by the GET route only
+- **Credits used**, the first card on the Profile tab's spend page (below):
+  the credits the sessions
+  bound to the Bot's work items reported, read by the goals GET route only
   (`handlers.member_goals.work_spend` over the `workstreams` fold of the Bot's
-  thread slot) and kept by the tab across a write, whose answer carries none.
+  thread slot) and kept across a write (a Goals-tab or Heartbeat save), whose
+  answer carries none: every goals writer merges the cached `spend` into its
+  answer under the one goals query key the spend page reads.
   Each worker session counts once however many tasks it served. No metered
   charge reads **Not reported**, never zero; a fold that dropped boards, tasks,
   units or spenders reads **At least**; a slot fold that is not warm reads
   **Still counting** and asks one background prime; an unreadable fold hides
   the card. The Bot's own chat turns are not in the number;
-- **Usage**, a card right after **Credits used**: what the Bot used over a
+- **Usage**, the spend page's card right after **Credits used**: what the Bot used over a
   period, **Today** (since local midnight, the day the usage shards are cut
   by), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
   a choice held in the section's own state and never stored. Read by
@@ -3326,9 +3331,18 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   keys never leave the server. Not counted: a removed job's runs, the workers
   its scheduled runs start, the Bot's channel threads and sub-agent turns; a
   muted line under the figures says so.
-  The card reads again on each open of the tab and each period change;
-- the tab has **two pages**. The first only shows state, in four sections
-  (six with **Credits used** and **Usage**),
+  The card reads again on each open of the spend page and each period change;
+- **where they show**: neither card is on the Goals tab. The Profile tab has
+  ONE **Credits used** row (`CrewProfilePanel`'s `spendBody` / `spendValue`,
+  test id `crew-profile-spend`), in its own box under the Memory and Workspace
+  tiles, reading the Credits used figure (`CrewGoals.spendSummary`: the card's
+  own words, empty while the goals read has no `spend`) before its chevron.
+  Tapping it pushes the spend page (`pushed === 'spend'`, titled **Credits
+  used**) holding `CrewSpendSections`: the Credits used card, then Usage. A
+  failed goals read shows an `ErrorNotice` with the ask-an-agent hand-off in
+  the Credits used card's place (no figure kept from an earlier read, and the
+  row's figure is empty), while Usage keeps its own read;
+- the Goals tab has **two pages**. The first only shows state, in four sections,
   each card opening with its header as the FIRST row, a hairline under it
   (`SectionHeader`: the icon on a tinted tile at the Profile tab's `Tile`
   size, 36px, then the title in sentence case; a count or an action rides at

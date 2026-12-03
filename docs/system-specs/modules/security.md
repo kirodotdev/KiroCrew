@@ -1514,8 +1514,8 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   literals, and asks whether the payload names a Kiro Crew credential-mint surface.
   It is a heuristic, never an interpreter or the OS credential boundary.
 - `argv_floor.py` — the always-on argv-structural floor, as a mirror facade
-  (`kiro_crew._facade_mirror`) over five owner modules beside it. It is the import path
-  of every name they define and serves each from the owner that defines it, so a write
+  (`kiro_crew._facade_mirror`) over the owner modules `_OWNERS` lists beside it. It is the
+  import path of every name they define and serves each from the owner that defines it, so a write
   through `kiro_crew.security.argv_floor` reaches every owner that binds the name. The
   package re-exports only the argv floor names its `_EXPORTS` table lists, each naming
   `argv_floor`, so a write of one of those through `kiro_crew.security` lands here too;
@@ -1540,6 +1540,15 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     line into words (also at the sentinels that stand for a quoted separator) and
     decides whether a glob word can expand to an ssh-family program. It holds the
     ssh-family verb set, the quoted-separator sentinels and `_cannot_name_ssh_verb`.
+  - `argv_floor_ssh_words.py` — the separator unmask the ssh and git/tar floors read, and
+    the word helpers only the git/tar floor reads: the outer-quote strip, git's config
+    option reader, the active-glob word spellings, the sq-quote apostrophe mask, the
+    `%HH` decoding of a URL or scp-style host, and the environment assignment readers.
+  - `argv_floor_ssh_options.py` — the ssh-family option grammar: which option letters
+    take a value per verb, which `-o` keys route the connection or run a local command,
+    the ProxyJump, remote-forward and ProxyCommand-style value readers, and the two rsync
+    environment variables whose value rsync runs as a command. `argv_floor_ssh.py`
+    re-exports the names of both modules.
   - `argv_floor_ssh.py` — the ssh self-target floor (`_is_ssh_to_self`), which reads
     the gate, the frame walk and the host verdicts below it. `_judge_ssh_to_self` first
     reads the line through the self floor's `_heredoc_data_view`, which blanks each

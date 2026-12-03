@@ -3494,6 +3494,23 @@ spec the same way kiro-cli v2 does where the wire allows it:
   unreadable or empty (`KasPromptFileUnreadable`) is sent as `"prompt": ""` by
   `build_kas_custom_agents`, as kiro-cli runs it with no prompt, and the
   session-start notice names it; every other reader of the prompt still refuses.
+- An authored `permissions` shell `deny` that no command escapes (a `*` in
+  `match`, or no `match`, and no `exclude`) travels as written, like every
+  authored deny. kiro-cli's agent upgrade writes one when it cannot convert a
+  `deniedCommands` entry, and the engine names the rule to the model but not the
+  file. So the session-start notice says the agent refuses every shell command
+  and names the file the session's own agent was read from
+  (`acp/kas_shell_refused.py` `shell_refused_notice`, called where
+  `KasHarness.session_extras` resolves that file), with what to change when the
+  file carries the upgrade's `kiroUpgrade` stamp. The file is found by name
+  after the spec was read, so it is read again and named only when its
+  document is the one the session's reader returns for that agent and its own
+  block holds the rule; a spec that is a link gets no line. A block the projection refuses
+  whole sends no rule and gets no line. The `deniedCommands` sentences of
+  `spec_hooks.spec_keys_notice` then leave off "a command only they name is not
+  refused" and "such a command runs without a refusal" (`shell_refused_mark` on
+  the deny records, read by `kas_tool_view.deny_sentences` too). Not covered: a Bot's
+  worker, whose rules are layered from its Bot's files, and an app's own agent.
 - `toolsSettings.subagent` becomes `subagent` rules
   (`kas_permissions.tools_settings_to_permissions`), the capability whose
   resource is the sub-agent's name (a KAS consent names it as such, and KAS writes
@@ -4197,6 +4214,8 @@ Three `initialize` flags under `agentCapabilities._meta.kiro` are read; `mcpRegi
 - `mcpServerOAuth`: read, gates nothing. KAS 0.66.104 (kiro-agent #4599) keeps a `customAgents` entry's `oauth` block and announces no flag; engines before it drop the block and still start the server and the agent (measured on 0.66.33 and 0.66.91). So every remote entry's block is narrowed to `clientId` and `redirectUri` (`carry_oauth`, through `mcp_oauth_projection.wire_oauth`) and sent, whatever the engine announces, and a nested `oauth.oauthScopes` moves to the entry's own `oauthScopes`. `clientMetadataUrl` is not sent: without a `clientId` the engine would key that grant `<url>||cimd:<metadata url>`, and `mcp_grant_kas` reads only `<url>|`. `clientSecret` is never sent in the block: KAS strips it from config on purpose (kiro-agent's client wire rules), and engines before 0.66.104 write the raw `customAgents` payload into their session file. On an engine without `mcpOAuthClientSecret` a block that carries one names a confidential client the engine cannot complete (it exchanges with PKCE and no secret), and that block is withheld whole, with one log line naming the field; its `clientId` would otherwise stop the engine's own registration for a server that offers it. The session-start "oauth discarded" notice (`turn_spec_hooks`, `discards_mcp_oauth`) is on only where Crew knows the engine is older than 0.66.104 (`kas_engine_features.engine_discards_oauth`): the bundle route, whose engine version the harness records on the session handle (`KasHarness.bundle_engine_version` -> `kas_bundle_engine_version`). The relay's `initialize` carries no `agentInfo`, so there the spawn reads the engine version from kiro-cli's unpacked engine extract (`chat_runtime_sharing.relay_engine_version`, off the loop; a failed read is unknown and never fails the spawn) and records it the same way (`KasHarness.relay_engine_version` -> `kas_relay_engine_version`), judged by the same `engine_discards_oauth`; the bundle version wins when both are set. With the relay's engine version unread the notice stays off, except for a block Crew sends nothing from (`mcp_oauth_projection.oauth_withheld`: it names a `clientSecret`, or keeps no `clientId`, `redirectUri` or nested `oauthScopes`, such as a `clientMetadataUrl`-only block): that one is withheld on every engine, so every KAS session names its server (`withholds_oauth_secret`). The projection and the notice read the same `mcp_oauth_projection.wire_oauth`. The dashboard reads it through `agent_sdk.kas_engine.discards_mcp_oauth`, its side of the agent-SDK boundary. No session-level element needs `_meta.kiro.oauth`: on KAS the session array carries only stdio servers (`hoist_servers_for_session`), never a remote one.
 - `mcpRegistryPointers`: a user entry carrying the registry marker is sent to `customAgents` as a pointer instead of withheld, with `agent.mcp_registry_mode` on or off. The pointer (`kas_engine_features.registry_pointer`) is `{"type": "registry"}` plus the entry's launch `command` and `args`, because an engine that drops a marker with no command would drop the server; its `env`, `headers` and other fields stay out, and carrying `env` is a follow-up. Crew's own servers are never pointers, in either mode: they stay `stdio` so `hoist_servers_for_session` moves them to the session-level array and stamps the session token, which a pointer has no slot for. In registry mode they therefore keep the "no slot for the marker" warning and the session notice exactly as without the flag. Carrying the session token on a pointer is a follow-up.
 - `mcpOAuthClientSecret`: KAS 0.66.135 (kiro-agent #5160) announces it, and serves `_kiro/mcp/oauth/setClientSecret`, only to a client that declared `secretStorage` (`agent.kas_persist_mcp_sign_in`). Then the session's own agent gets each confidential block that keeps a `clientId` without its `clientSecret` (`carry_oauth` with `prereg_out`; `mcp_oauth_projection.sends_with_secret`), the harness hands the secrets out as `SessionExtras.mcp_prereg_clients` (only servers the final entry still declares with a url and `oauth.clientId`; never in `repr`), and `kas_client_secret.deliver_prereg_clients` sends `{sessionId, serverName, clientSecret}` per server after `session/new` or `session/load`, once the session's queue exists and before anything holds the session: `_finish_create_session` sends them before it claims the session, on a late-start adoption too, and `load_session` sends them after `set_mode` activates the session's own agent (a re-open parked in the server-less start agent declares none of its servers before that) and evicts a resumed session whose send is cancelled, keeping its stored record. Both run after the mode is activated (`TestDeliveryOrder`). The engine stores the secret in Crew's vault (`kiro.mcp.client-secret.<hash>`) and reconnects the servers that use it, so a client's secret is not sent again while it is the last one that engine process took (`_mcp_prereg_sent` keeps one digest per url and client id, never a value, and is reset at each handshake); a secret restored after a change is sent again. A refused or failed send logs the server name and the error class or JSON-RPC code, never a message or value, and the session goes on. A sub-agent target's confidential block stays withheld: the request names a server of the session. The session notice reads the same flag (`agent_sdk.kas_engine.sends_mcp_client_secret` -> `sends_oauth_secret`), so a block the engine now receives is not named. The Connections page and `ACP_BACKENDS_REMOTE_MCP_OAUTH` do not change: they are read before any engine runs, so they cannot tell whether a chat's engine announces the flag.
+
+One floor is by engine version, not by flag: `engine_shell_loads_no_profile` is True for a readable engine version at or above `NO_PROFILE_SHELL_MIN_ENGINE_VERSION` (0.66.33). Measured on Windows Server 2022 through each engine's own spawn builder: 0.66.33, 0.66.104 and 0.66.117 start their shell tool's PowerShell (pwsh 7 when installed, else Windows PowerShell 5.1) with `-NoProfile`, and no per-user profile ran. `_build_permission_event` stamps it on a KAS handle's requests as `AcpEvent.shell_loads_no_profile` (bundle version, else relay version); an unread version, an older one and every other backend stay False, so the name-grant check keeps refusing while a profile exists there.
 
 ### KAS MCP OAuth sign-in
 
@@ -5143,6 +5162,41 @@ whose transport behaviour this module owns.
   `context_overflow`: nothing is too large), classified `malformed_request` by
   `classify_provider_error`, and worded to start a fresh session.
 - `AcpPromptBusy` — a prompt is already in progress on the session, classified via `_PROMPT_BUSY_RE` from kiro-cli's "already in progress" text or goose's "session already has active run" (its -32602 answer to a `session/prompt` sent while its own run is live), and raised at prompt-dispatch sites. `slack/handler_runtime/turn.py` catches it and auto-resets the wedged session (`sessions.reset`) before recording the failure, so the next message cold-starts cleanly.
+
+### KAS model-gateway errors
+
+An organization can send Kiro's model calls through its own model gateway. When the
+gateway, the path to it, or the user's gateway key fails, KAS answers the model call
+with an error frame whose `data.errorType` is one of
+`acp/kas_gateway_errors.KAS_GATEWAY_ERROR_TYPES` (`GatewayError`,
+`GatewayNoReplyError`, `GatewayKeyMissingError`, `GatewayKeyRejectedError`,
+`GatewayKeySwitchedError`, `GatewayConfigurationError`,
+`GatewayKeyFileUnreadableError`, `GatewayKeyFileUnwritableError` and
+`GatewayAttestationError`, the types kiro-agent's `acp-type-covenant` exports), and
+whose `message` KAS wrote for the user, with the gateway's own text where it sent any.
+The core's text rules misread that message: `_RE_AUTH_STATUS` reads the `HTTP 401` or
+`HTTP 403` a gateway answered as an expired Kiro sign-in, and the 5xx and throttle
+patterns retry a call KAS already retried against the gateway.
+
+So `_raise_acp_error` first asks `acp/kas_gateway_errors.py` about the frame. For a
+gateway type, compared exactly and on any backend, it raises a plain `AcpError` with
+KAS's `message`, scrubbed (exfiltration URLs, then credentials, as
+`error_frames._scrub` does), with control, format (bidi, zero-width) and
+line-separator characters turned into spaces and cut to 500 characters, or the type
+itself when the message is empty. `raw_detail` keeps the redacted frame, `requestId`
+included, for the log line. The error is `user_worded`, not transient, and carries no sign-in, throttle,
+server-error, connection, model, usage-limit or structural tag, so no retry ladder
+resends the turn and model fallback does not start. `AcpError.kas_gateway_error`
+names the type. The text fallbacks in `llm_helpers_parts/backend_errors.py`
+(`is_prompt_busy`, `is_context_overflow_error`, `acp_error_is_session_not_found`,
+`acp_error_needs_sign_in`), the knowledge worker's sign-in checks
+(`knowledge/llm_pool_session.py::_kas_signed_out`,
+`knowledge/llm_pool.py::_kiro_cli_signed_out`), the task queue's dependency classifier
+(`taskq/dependency.py::classify_exception`, which returns no signal, so no adapter
+reads the gateway's status) and the machine-mode token refusal (`agent_sdk/kas_machine.py::raise_turn_error`) skip an
+error that carries it, and the dashboard runner's reset-and-requeue gate reads a busy
+prompt through `is_prompt_busy`. Untyped frames and KAS's other types take the formatter as
+before.
 
 ### `AcpProcessDied` on a stalled stdin write
 

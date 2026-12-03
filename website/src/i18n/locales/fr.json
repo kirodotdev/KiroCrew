@@ -8614,6 +8614,7 @@
       "restart_cancelled": "Redémarrage annulé.",
       "restart_to_update": "Redémarrer pour mettre à jour",
       "skip_this_version": "Ignorer cette version",
+      "this_container_pull_then_recreate": "Récupère la nouvelle image, puis recrée ce conteneur pour qu'il démarre avec elle.",
       "this_version_is_below_minimum": "Cette mise à jour est requise : les versions antérieures à {{version}} ne sont plus prises en charge.",
       "update_apply_failed": "La dernière mise à jour ne s'est pas installée et l'ancienne version tourne toujours : {{error}}",
       "update_armed_note": "La mise à jour est programmée. Elle s'installe au prochain redémarrage de {{productName}} ; rien ne redémarre maintenant.",
@@ -12244,7 +12245,8 @@
         "ack_failed": "Impossible d'enregistrer l'accusé de réception. Réessaie.",
         "ack_job_gone": "Cette tâche n'existe plus, il n'y a donc rien à confirmer. Tu peux supprimer cette notification.",
         "delete": "Supprimer",
-        "delete_failed": "Impossible de supprimer cette notification. Réessaie."
+        "delete_failed": "Impossible de supprimer cette notification. Réessaie.",
+        "done": "Terminé"
       },
       "errorCard": {
         "kiro_cli_signed_out": "Aucune connexion à Kiro. Exécute l’une de ces commandes dans ton terminal.",
@@ -18992,7 +18994,7 @@
         "credentials_error": "Impossible de connecter le Chromium de Kiro.",
         "credentials_error_reason": "Impossible de connecter le Chromium de Kiro ({{reason}}).",
         "cred_domains_label": "Sites de connexion",
-        "cred_domains_hint": "Où la connexion de {{provider}} peut servir. example.com couvre ses sous-domaines. Seuls les sites que {{provider}} dessert aussi sont utilisés.",
+        "cred_domains_hint": "Limite la connexion que {{provider}} définit au démarrage du navigateur. example.com couvre ses sous-domaines. Un site vers lequel une page du navigateur se déplace, ou qu’elle appelle, peut tout de même être connecté pour lui-même.",
         "cred_domains_empty": "Suit les réglages par défaut de {{provider}}",
         "cred_domain_invalid": "Utilise un domaine comme example.com, sans port, joker ni adresse IP.",
         "cred_domains_full": "{{count}} sites au maximum. Retires-en un pour en ajouter un autre.",
@@ -22880,6 +22882,7 @@
       "goals_usage_at_least": "Au moins {{value}}",
       "goals_usage_hint": "Sur cette période : le chat de {{name}}, avec son battement et ses points réguliers, les sessions qui font ses tâches, et les exécutions et les chats de ses tâches planifiées. Les tokens et les appels au modèle ne comptent que les tours dont l’agent les communique. Non comptés : les exécutions d’une tâche planifiée supprimée (une tâche ponctuelle se supprime après une exécution réussie), les assistants lancés par ses exécutions planifiées, les fils de canal et les tours de sous-agents.",
       "goals_usage_load_failed": "Impossible de charger l’utilisation.",
+      "goals_spend_load_failed": "Impossible de charger les crédits utilisés.",
       "goals_add": "Créer un objectif",
       "goals_new_goal": "Nouvel objectif",
       "goals_new_goal_lead": "Un objectif, c’est la grande chose que tu veux que {{name}} réalise.",

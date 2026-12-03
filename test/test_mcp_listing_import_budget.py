@@ -175,11 +175,15 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: own pool, ``kiro_crew.mcp_gateway.claim_pool`` (so busy teardown work cannot hold a
 #: claim), which it imports at its top; every module that pool imports was loaded
 #: already, so that one file is the whole rise.
+#: Raised by 2 for each server: the line-cap split of ``security.argv_floor_ssh`` moved its
+#: word helpers into the owner ``security.argv_floor_ssh_words`` and its option grammar
+#: into the owner ``security.argv_floor_ssh_options``, which the facade imports with the
+#: rest of its owners; the module count rose by those two files and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 514,
-    "mcp-cron": 378,
-    "mcp-guide": 372,
-    "mcp-mate": 375,
+    "mcp-core": 516,
+    "mcp-cron": 380,
+    "mcp-guide": 374,
+    "mcp-mate": 377,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

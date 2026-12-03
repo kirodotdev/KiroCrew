@@ -8614,6 +8614,7 @@
       "restart_cancelled": "Reinicio cancelado.",
       "restart_to_update": "Reiniciar para actualizar",
       "skip_this_version": "Omitir esta versión",
+      "this_container_pull_then_recreate": "Descarga la imagen nueva y después vuelve a crear este contenedor para que arranque con ella.",
       "this_version_is_below_minimum": "Esta actualización es obligatoria: las versiones anteriores a {{version}} ya no son compatibles.",
       "update_apply_failed": "La última actualización no se instaló y sigue en ejecución la versión anterior: {{error}}",
       "update_armed_note": "La actualización está programada. Se instala la próxima vez que reinicies {{productName}}; ahora no se reinicia nada.",
@@ -12244,7 +12245,8 @@
         "ack_failed": "No se pudo guardar la confirmación. Inténtalo de nuevo.",
         "ack_job_gone": "Esta tarea ya no existe, así que no hay nada que confirmar. Puedes eliminar esta notificación.",
         "delete": "Eliminar",
-        "delete_failed": "No se pudo eliminar esta notificación. Inténtalo de nuevo."
+        "delete_failed": "No se pudo eliminar esta notificación. Inténtalo de nuevo.",
+        "done": "Hecho"
       },
       "errorCard": {
         "kiro_cli_signed_out": "No has iniciado sesión en Kiro. Ejecuta uno de estos comandos en tu terminal.",
@@ -18992,7 +18994,7 @@
         "credentials_error": "No se pudo iniciar sesión en el Chromium de Kiro.",
         "credentials_error_reason": "No se pudo iniciar sesión en el Chromium de Kiro ({{reason}}).",
         "cred_domains_label": "Sitios de inicio de sesión",
-        "cred_domains_hint": "Dónde se puede usar el inicio de sesión de {{provider}}. example.com incluye sus subdominios. Solo se usan los sitios que {{provider}} también sirve.",
+        "cred_domains_hint": "Limita el inicio de sesión que {{provider}} configura al abrirse el navegador. example.com incluye sus subdominios. Un sitio al que una página del navegador se mueve o al que llama puede seguir iniciando sesión por sí solo.",
         "cred_domains_empty": "Sigue los valores predeterminados de {{provider}}",
         "cred_domain_invalid": "Usa un dominio como example.com, sin puerto, comodín ni dirección IP.",
         "cred_domains_full": "Como máximo {{count}} sitios. Quita uno para añadir otro.",
@@ -22880,6 +22882,7 @@
       "goals_usage_at_least": "Al menos {{value}}",
       "goals_usage_hint": "En este periodo: el chat de {{name}}, con su latido y sus seguimientos, las sesiones que hacen sus tareas, y las ejecuciones y los chats de sus tareas programadas. Los tokens y las llamadas al modelo solo cuentan los turnos cuyo agente los informa. No se cuentan: las ejecuciones de una tarea programada eliminada (una tarea de una sola vez se elimina tras una ejecución correcta), los ayudantes que inician sus ejecuciones programadas, los hilos de canal ni los turnos de subagentes.",
       "goals_usage_load_failed": "No se pudo cargar el uso.",
+      "goals_spend_load_failed": "No se pudieron cargar los créditos usados.",
       "goals_add": "Crear un objetivo",
       "goals_new_goal": "Nuevo objetivo",
       "goals_new_goal_lead": "Un objetivo es lo grande que quieres que {{name}} haga realidad.",

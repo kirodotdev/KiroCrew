@@ -450,6 +450,9 @@ from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for py
     _cutover_spawns_through_dev_fleet_seam,
     _fresh_dev_fleet_service_reads,
 )
+from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_history_archive_segment_memo,
+)
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
 )
