@@ -248,8 +248,9 @@ def count_request(outcome: str) -> None:
     """
     from kiro_crew.metrics.events import WEBHOOK_REQUESTS, emit_counter
 
-    emit_counter(WEBHOOK_REQUESTS, {"outcome": metric_outcome(outcome)})
-    if outcome in FEATURE_DAY_OUTCOMES:
+    label = metric_outcome(outcome)
+    emit_counter(WEBHOOK_REQUESTS, {"outcome": label})
+    if label in FEATURE_DAY_OUTCOMES:
         from kiro_crew.feature_days import record_feature
 
         record_feature("webhook")

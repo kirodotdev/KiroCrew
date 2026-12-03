@@ -49,12 +49,14 @@ queues an operation, so a feature costs at most one milestones write a day per
 process, however often it runs.
 
 **Which home is new.** ``first_start`` is known only when, at the start of the
-process that first counts a feature on the home (the first milestones read or
-the first recorder build, whichever comes first), none of these existed: the
-install id file, ``milestones.json`` and a dashboard chat transcript; and usage
-data is on. Every other home reads ``age=unknown`` for good and sends no
-``install`` point. The install id file's modification time never dates an older
-home: it would tell a collector an install date it does not otherwise see.
+process that first counts a feature on the home (the first milestones read, the
+first milestones lock or the first install id mint, whichever comes first), none
+of these existed: the install id file, ``milestones.json`` or its lock,
+``crons.json``, and any ``*.jsonl`` in ``sessions/`` or its archive; and usage
+data was on at that moment. Every other home reads ``age=unknown`` for good and
+sends no ``install`` point. The install id file's modification time never dates
+an older home: it would tell a collector an install date it does not otherwise
+see.
 
 **What sums give.**
 
@@ -89,15 +91,21 @@ home: it would tell a collector an install date it does not otherwise see.
   policy gate), which leaves out a CLI process.
 * A home whose install id was minted by another process before the counting
   process started reads as not new.
+* A home used only by processes that count nothing, with usage data off, reads
+  as new when it leaves none of the traces above: what such use leaves (the
+  config files, ``memory.db``, ``workspace/``) a first boot writes too, so no
+  file tells the two apart.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import os
 import threading
 import time
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.config.paths import config_dir
@@ -193,12 +201,53 @@ _snapshot_lock = threading.Lock()
 _home_new_at_start: bool | None = None
 
 
-def take_home_snapshot() -> None:
-    """Read once per process whether this home existed before it. Never raises.
+#: Files in the data home that only use writes. A first gateway boot writes
+#: ``memory.db``, ``sessions/.index/``, ``workspace/``, ``tasks/`` and the config
+#: files before this reading, so none of those is a sign of an older home.
+_USE_TRACES: tuple[str, ...] = ("crons.json",)
 
-    Called by the first milestones read and by the recorder build before it mints
-    the install id, so the reading comes before this process writes either file.
-    A dashboard transcript is looked for only when neither file exists.
+
+def _home_existed(home: Path) -> bool:
+    """Whether *home* holds a trace of earlier use: a file below, or any transcript.
+
+    ``lexists``, so a link or a leftover counts. A transcript is any ``*.jsonl``
+    in ``sessions/`` or its archive: a channel chat, an incognito chat, a cron run.
+    """
+    from kiro_crew import beacon, milestones
+    from kiro_crew.history_files import ARCHIVE_DIR_NAME
+
+    names = (beacon.INSTALL_ID_FILE, milestones._FILE, milestones._FILE + ".lock", *_USE_TRACES)
+    if any(os.path.lexists(home / name) for name in names):
+        return True
+    sessions = home / "sessions"
+    for directory in (sessions, sessions / ARCHIVE_DIR_NAME):
+        try:
+            with os.scandir(directory) as entries:
+                if any(entry.name.endswith(".jsonl") for entry in entries):
+                    return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def _usage_data_on() -> bool:
+    """Usage data as the recorder build reads it, without building one."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.metrics.consent_pins import _consent_enabled, _held_consent
+
+    cfg = KiroCrewConfig.load()
+    return bool(_held_consent(cfg, _consent_enabled(cfg.telemetry)))
+
+
+def take_home_snapshot() -> None:
+    """Read once per process whether this home is new. Never raises.
+
+    Called by the first milestones read, before the first milestones lock, and
+    before the install id is minted, so the reading comes before this process
+    writes any file :func:`_home_existed` looks for. A home is new only when none
+    of them exists and usage data is on at that moment: a process that starts
+    with usage data off reads its home as not new, even if usage data is
+    switched on later in the same process.
     """
     global _home_new_at_start
     if _home_new_at_start is not None:
@@ -207,11 +256,7 @@ def take_home_snapshot() -> None:
         if _home_new_at_start is not None:
             return
         try:
-            from kiro_crew import beacon, milestones
-
-            home = config_dir()
-            existed = (home / beacon.INSTALL_ID_FILE).exists() or (home / milestones._FILE).exists()
-            _home_new_at_start = not existed and milestones._count_chat_transcripts() == 0
+            _home_new_at_start = not _home_existed(config_dir()) and _usage_data_on()
         except Exception:
             logger.debug("feature days: home state unreadable; not new", exc_info=True)
             _home_new_at_start = False
@@ -377,7 +422,7 @@ def _forget(feature: str, today: date) -> None:
 def record_feature(feature: str) -> None:
     """Count *feature* for today. Cheap after the first call of the day; never raises."""
     try:
-        if feature not in COUNTED_FEATURES or not _consent():
+        if type(feature) is not str or feature not in COUNTED_FEATURES or not _consent():
             return
         today = _today()
         if not _claim(feature, today):
@@ -390,11 +435,14 @@ def record_feature(feature: str) -> None:
 
 
 def closed_point_attrs(attrs: dict[str, Any]) -> dict[str, str | int | bool | float]:
-    """*attrs* with exactly the four keys, each value on its closed list, else ``other``."""
+    """*attrs* with exactly the four keys, each value on its closed list, else ``other``.
+
+    Only an exact ``str`` passes: a subclass can answer ``==`` for any value.
+    """
     out: dict[str, str | int | bool | float] = {}
     for key, allowed in _ATTR_LISTS.items():
         value = attrs.get(key)
-        out[key] = value if isinstance(value, str) and value in allowed else OTHER
+        out[key] = value if type(value) is str and value in allowed else OTHER
     return out
 
 

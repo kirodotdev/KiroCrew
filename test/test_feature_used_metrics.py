@@ -25,6 +25,7 @@ import gzip
 import http.server
 import json
 import socketserver
+import sqlite3
 import threading
 from contextlib import contextmanager
 from datetime import date, timedelta
@@ -268,8 +269,123 @@ def test_a_new_home_sends_install_once_and_ages_from_its_start(home, points, clo
     ]
 
 
+def _crons_file(home: Path) -> None:
+    (home / "crons.json").write_text("[]", encoding="utf-8")
+
+
+def _channel_chat(home: Path) -> None:
+    (home / "sessions").mkdir(exist_ok=True)
+    (home / "sessions" / "slack_C0123.jsonl").write_text('{"role":"user"}\n', encoding="utf-8")
+
+
+def _incognito_chat(home: Path) -> None:
+    (home / "sessions").mkdir(exist_ok=True)
+    header = json.dumps({"_type": "metadata", "memory_mode": "incognito"}) + "\n"
+    (home / "sessions" / "dashboard_chat-2-2.jsonl").write_text(header, encoding="utf-8")
+
+
+def _archived_segment(home: Path) -> None:
+    archive = home / "sessions" / "archive"
+    archive.mkdir(parents=True)
+    (archive / "cron_daily.1.jsonl").write_text('{"role":"user"}\n', encoding="utf-8")
+
+
+def _milestones_lock_only(home: Path) -> None:
+    (home / "milestones.json.lock").write_bytes(b"")
+
+
+def _dangling_install_id(home: Path) -> None:
+    try:
+        (home / beacon.INSTALL_ID_FILE).symlink_to(home / "gone")
+    except (OSError, NotImplementedError):
+        pytest.skip("this host cannot create a symlink")
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(_crons_file, id="schedules"),
+        pytest.param(_channel_chat, id="channel_chat"),
+        pytest.param(_incognito_chat, id="incognito_chat"),
+        pytest.param(_archived_segment, id="archived_transcript"),
+        pytest.param(_milestones_lock_only, id="milestones_lock_left_behind"),
+        pytest.param(_dangling_install_id, id="dangling_install_id_link"),
+    ],
+)
+def test_a_trace_of_earlier_use_marks_the_home_as_not_new(home, points, make):
+    make(home)
+    _use("chat")
+    assert _features(points) == [("chat", "first")]
+    assert _state(home)["first_start"] == {"known": False}
+
+
+def test_a_home_used_with_usage_data_off_before_milestones_existed_is_not_new(home, points):
+    """Memory, schedules, a channel chat and an incognito chat; no install id."""
+    sqlite3.connect(home / "memory.db").close()
+    _crons_file(home)
+    _channel_chat(home)
+    _incognito_chat(home)
+    (home / "workspace" / "memory").mkdir(parents=True)
+    (home / "workspace" / "memory" / "preferences.md").write_text("x\n", encoding="utf-8")
+    _use("chat")
+    assert _state(home)["first_start"] == {"known": False}
+    assert ("install", "first") not in _features(points)
+
+
+def test_a_process_that_started_with_usage_data_off_reads_its_home_as_not_new(
+    home, points, consent
+):
+    _write_config(home, telemetry={"enabled": False})
+    consent.on = False
+    milestones.load()  # this process's first read takes the reading
+    milestones.record_user_turn(mate_thread=False, crew_mode=False)
+    assert (home / "milestones.json").exists()
+    # Switched on later, in the same process.
+    _write_config(home, telemetry={"enabled": True})
+    consent.on = True
+    _use("chat")
+    assert _state(home)["first_start"] == {"known": False}
+    assert ("install", "first") not in _features(points)
+
+
+def test_what_a_first_boot_writes_leaves_a_new_home_new(home, points):
+    """The files a first gateway boot writes before the reading are no sign of use."""
+    sqlite3.connect(home / "memory.db").close()
+    (home / "sessions" / ".index").mkdir(parents=True)
+    sqlite3.connect(home / "sessions" / ".index" / "session_index.db").close()
+    (home / "tasks").mkdir()
+    sqlite3.connect(home / "tasks" / "tasks.db").close()
+    (home / "workspace" / "memory").mkdir(parents=True)
+    (home / "workspace" / "memory" / "preferences.md").write_text("x\n", encoding="utf-8")
+    (home / "config.json.bak").write_text("{}", encoding="utf-8")
+    (home / "config.json.lock").write_bytes(b"")
+    (home / "config-provenance").mkdir()
+    _use("chat")
+    _new_process()
+    _use("chat")
+    assert _features(points) == [("install", "first"), ("chat", "first")]
+
+
+def test_a_home_that_left_only_config_files_reads_as_new(home, points):
+    """The named limit: config load writes these on a new home too."""
+    (home / "config.json.bak").write_text("{}", encoding="utf-8")
+    (home / "config.json.lock").write_bytes(b"")
+    (home / "config-provenance").mkdir()
+    (home / "connections_ui_migrated.json").write_text("{}", encoding="utf-8")
+    _use("chat")
+    assert _features(points)[0] == ("install", "first")
+
+
+def test_a_new_home_is_still_new_when_the_beacon_mints_the_id_first(home, points):
+    """Whoever mints the install id reads the home first."""
+    assert beacon.install_id(create=True)
+    assert (home / beacon.INSTALL_ID_FILE).exists()
+    _use("chat")
+    assert _features(points) == [("install", "first"), ("chat", "first")]
+
+
 def test_the_install_id_is_read_before_the_recorder_mints_it(home, consent):
-    """The recorder build reads the home before ``beacon.install_id`` creates the file."""
+    """The recorder build's mint reads the home before ``beacon.install_id`` creates the file."""
     with patch.object(pm, "_default_metrics_dir", return_value=home / "metrics"):
         with patch("kiro_crew.sel.sel"), patch.object(pm, "_policy_ceiling", lambda: None):
             with patch.object(pm, "_telemetry_provider", DefaultTelemetryProvider):
@@ -388,6 +504,37 @@ def test_an_unchecked_value_is_closed_at_the_emit_site():
         {"feature": "chat", "use": "first", "age": "1700000000", "days_28": 5, "path": "/x"}
     )
     assert closed == {"feature": "chat", "use": "first", "age": "other", "days_28": "other"}
+
+
+class _EqualsAnything(str):
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = str.__hash__
+
+
+def test_only_an_exact_str_passes_a_closed_check(home, points):
+    sly = _EqualsAnything("private-project-name")
+    closed = feature_days.closed_point_attrs(
+        {"feature": sly, "use": sly, "age": sly, "days_28": sly}
+    )
+    assert closed == {"feature": "other", "use": "other", "age": "other", "days_28": "other"}
+    _use(sly)
+    assert points == []
+    assert not (home / "milestones.json").exists()
+
+
+@pytest.mark.parametrize("value", [["completed"], {"outcome": "completed"}, {"completed"}])
+def test_the_webhook_and_milestone_hooks_never_raise_on_an_unhashable_value(home, points, value):
+    webhooks.count_request(value)
+    milestones.record(value)
+    assert points == []
+
+
+def test_every_outcome_that_counts_a_webhook_day_survives_the_outcome_fold():
+    assert {webhooks.metric_outcome(o) for o in webhooks.FEATURE_DAY_OUTCOMES} == set(
+        webhooks.FEATURE_DAY_OUTCOMES
+    )
 
 
 def test_a_hand_edited_state_file_is_read_back_closed(home):

@@ -460,6 +460,8 @@ def _file_lock() -> Iterator[None]:
     ``file_lock`` covers POSIX and Windows and fails closed (raises) rather
     than entering the read-modify-write unserialized.
     """
+    # Before this process creates the lock file, which marks a home as used.
+    feature_days.take_home_snapshot()
     lock_path = _path().with_name(_FILE + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open_lock_file(lock_path) as fd, file_lock(fd):
@@ -840,7 +842,8 @@ _FEATURE_OF_MILESTONE: dict[str, str] = {
 def record(milestone_id: str) -> None:
     """Count one event for *milestone_id*. Call only after the action succeeded."""
     _submit(_op_count(milestone_id))
-    feature = _FEATURE_OF_MILESTONE.get(milestone_id)
+    # A non-string id is not a dict key; this helper never raises.
+    feature = _FEATURE_OF_MILESTONE.get(milestone_id) if isinstance(milestone_id, str) else None
     if feature is not None:
         feature_days.record_feature(feature)
 

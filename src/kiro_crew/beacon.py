@@ -446,6 +446,10 @@ def install_id(*, create: bool = True) -> str:
             path.unlink(missing_ok=True)
         if not create:
             return ""
+        # Before the id exists: whether the home is new is read without it.
+        from kiro_crew import feature_days
+
+        feature_days.take_home_snapshot()
         path.parent.mkdir(parents=True, exist_ok=True)
         fresh = uuid.uuid4().hex
         tmp_fd, tmp_path = tempfile.mkstemp(dir=str(path.parent))
