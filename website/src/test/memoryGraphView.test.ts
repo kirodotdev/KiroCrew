@@ -21,18 +21,21 @@ describe('memory graph labels', () => {
     // An identity camera on an 800 x 600 canvas: layout (x, y) is screen (400 + x, 300 - y).
     const view = { cx: 0, cy: 0, k: 1 }
     const mem = (id: string, cluster: number, p: { x: number; y: number }) => ({ id, cluster, x: p.x - 400, y: 300 - p.y })
-    const items = [mem('a', 0, at(130, 100)), mem('b', 0, at(110, 100)), mem('c', 1, at(400, 300)), mem('off', 2, at(-5, 300))]
+    // Topic 2's memories lie just past each edge; topic 9 has a memory on screen but no centre.
+    const off = [at(-5, 300), at(805, 300), at(400, -5), at(400, 605)].map((p, i) => mem(`off${i}`, 2, p))
+    const items = [mem('a', 0, at(130, 100)), mem('b', 0, at(110, 100)), mem('c', 1, at(400, 300)), ...off, mem('lone', 9, at(500, 500))]
     const centres = new Map([[0, at(100, 100)], [1, at(390, 300)], [2, at(600, 300)]])
     const fresh = scanOnScreen(items, view, size, centres, new Map(), 10)
     expect([...fresh.anchors.keys()].sort()).toEqual([0, 1])
     expect(fresh.anchors.get(0)).toEqual({ id: 'b', at: at(110, 100) })
-    expect(fresh.count).toBe(3)
-    expect(fresh.seen.map(s => s.n.id)).toEqual(['a', 'b', 'c'])
+    expect(fresh.count).toBe(4)
+    expect(fresh.seen.map(s => s.n.id)).toEqual(['a', 'b', 'c', 'lone'])
+    for (const p of [at(0, 0), at(800, 600)]) expect(scanOnScreen([mem('edge', 0, p)], view, size, centres, new Map(), 10).count).toBe(1)
     expect(scanOnScreen(items, view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toEqual({ id: 'a', at: at(130, 100) })
     expect(scanOnScreen(items.slice(1), view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toMatchObject({ id: 'b' })
     // Only the first `keep` are listed; all are counted and anchored; a skipped one is neither.
     const few = scanOnScreen(items, view, size, centres, new Map(), 1, n => n.id === 'b')
-    expect([few.count, few.seen.map(s => s.n.id), few.anchors.get(0)?.id, few.anchors.get(1)?.id]).toEqual([2, ['a'], 'a', 'c'])
+    expect([few.count, few.seen.map(s => s.n.id), few.anchors.get(0)?.id, few.anchors.get(1)?.id]).toEqual([3, ['a'], 'a', 'c'])
   })
 
   const width = () => 120

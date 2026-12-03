@@ -246,27 +246,53 @@ const under = (g: FakeGraph, el: HTMLElement, nodes: Row[]) => nodes.filter(n =>
 }).map(n => n.id)
 
 const topic = (id: number, x: number, y: number, label: string, count = 1, r = 20) => ({ id, x, y, r, count, label })
-/** Runs 30 frames: a name fades part way in some frame, or under reduced motion in none. */
-async function fades(clock: ReturnType<typeof cameraClock>, reduced: boolean) {
-  let partWay = false
+const opacityOf = (el: Element) => Number((el as HTMLElement).style.opacity || 1)
+/**
+ * Runs 30 frames after the names changed. `old` is the element of the name before
+ * the change. With motion, some frame shows `old` fading out (lower than the frame
+ * before, still above 0, in the layer) while another element fades in (higher than
+ * the frame before, below 1): a cross-fade, not an incoming fade alone. Under
+ * reduced motion the first frame already shows the end state: `old` gone, the
+ * others whole. `onScreenDeparture: false` is for an `old` the edge guard already
+ * hid, so only the incoming fade can show.
+ */
+async function crossFade(clock: ReturnType<typeof cameraClock>, old: HTMLElement, reduced: boolean, onScreenDeparture = true) {
+  const layer = screen.getByTestId('memory-graph-labels')
+  let last = new Map<Element, number>([...layer.children].map(el => [el, opacityOf(el)]))
+  let both = false, incoming = false
   for (let i = 0; i < 30; i++) {
     await clock.frame(16)
-    for (const el of screen.getByTestId('memory-graph-labels').children) if (!['', '0', '1'].includes((el as HTMLElement).style.opacity)) partWay = true
+    const now = new Map<Element, number>([...layer.children].map(el => [el, opacityOf(el)]))
+    if (reduced) {
+      expect(now.get(old) ?? 0).toBe(0)
+      expect([...now].every(([el, o]) => el === old || o === 1)).toBe(true)
+    }
+    const rising = [...now].some(([el, o]) => el !== old && o < 1 && o > (last.get(el) ?? 0))
+    // A departure past the canvas edge cannot be seen, whatever its opacity does.
+    const s = standsAt(old)
+    const falling = now.has(old) && s.x >= 0 && s.x <= W && s.y >= 0 && s.y <= H && now.get(old)! > 0 && now.get(old)! < (last.get(old) ?? 1)
+    if (rising) incoming = true
+    if (rising && falling) both = true
+    last = now
   }
-  expect(partWay).toBe(!reduced)
+  expect(incoming).toBe(!reduced)
+  expect(both).toBe(!reduced && onScreenDeparture)
 }
 
 describe('topic names in the memories view', () => {
   it('names in a dense view only the topics with a memory on screen, each on a drawn memory of its own', async () => {
     // alpha: 320 memories left of its centre; beta: its centre on screen, its one memory far off; gamma: two memories beside its centre.
+    // g1 alone has a short title that would fit, and comes first so a title pass would see it:
+    // a dense view still names topics only.
     const alpha = Array.from({ length: 320 }, (_, i) => mem(`a${i}`, 0, -60 + (i % 20), -8 + Math.floor(i / 20)))
-    const nodes = [...alpha, mem('b0', 1, 3000, 0), mem('g0', 2, 50, -20), mem('g1', 2, 60, -25)]
+    const nodes = [{ ...mem('g1', 2, 60, -25), label: 'Short' }, ...alpha, mem('b0', 1, 3000, 0), mem('g0', 2, 50, -20)]
     serve(nodes, [topic(0, 0, 0, 'alpha', 320), topic(1, 40, 30, 'beta'), topic(2, 80, -40, 'gamma', 2)])
     renderTab()
     const g = await drawn(nodes.length)
     const clock = cameraClock()
     for (let i = 0; i < 30; i++) await clock.frame(16)
     const shown = names()
+    expect(screen.getByTestId('memory-graph-labels').children).toHaveLength(2)
     expect(shown.map(el => el.textContent).sort()).toEqual(['alpha', 'gamma'])
     const cluster = new Map(nodes.map(n => [n.id, n.cluster]))
     for (const el of shown) {
@@ -296,9 +322,44 @@ describe('topic names in the memories view', () => {
     for (let i = 0; i < 30; i++) await clock.frame(16)
     expect(onScreen(g, nodes[1]).x).toBeGreaterThan(W)
     expect(names().map(el => under(g, el, nodes))).toEqual([['old']])
+    const [kept] = names()
     await pan(clock, -40, 0)
     expect(onScreen(g, nodes[1]).x).toBeLessThan(W - 20)
+    expect(names()).toHaveLength(1)
+    expect(names()[0]).toBe(kept)
+    expect(under(g, kept, nodes)).toEqual(['old'])
+  })
+
+  it('keeps that memory through a settle that held the names with none of the topic on screen', async () => {
+    const nodes = [mem('old', 0, 100, 0), mem('near', 0, 138, 0)]
+    serve(nodes, [topic(0, 120, 0, 'topic', 2)])
+    renderTab()
+    const g = await drawn(2)
+    const clock = cameraClock()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
     expect(names().map(el => under(g, el, nodes))).toEqual([['old']])
+    // Carry both memories off the right edge: the settle names nothing and holds the old name.
+    await pan(clock, 200, 0)
+    expect(nodes.every(n => onScreen(g, n).x > W)).toBe(true)
+    await pan(clock, -240, 0)
+    // Back to where both are on screen, the nearer one included.
+    expect(nodes.every(n => { const p = onScreen(g, n); return p.x > 0 && p.x < W - 20 })).toBe(true)
+    expect(names().map(el => under(g, el, nodes))).toEqual([['old']])
+  })
+
+  it('stands a lit topic name on one of the topic\'s lit memories, not on its nearest memory', async () => {
+    // The camera fits the two hits, so 'near', unlit and nearest the centre, stays on screen between them.
+    const nodes = [mem('near', 0, 0, 5), mem('lit', 0, -40, 0), mem('other', 0, 50, 0)]
+    serve(nodes, [topic(0, 0, 0, 'topic', 3, 60)])
+    const hit = (n: Row) => ({ id: n.id, x: n.x, y: n.y, cluster: 0, score: 1 })
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [hit(nodes[1]), hit(nodes[2])], total: 2 } as never)
+    renderTab()
+    const g = await drawn(3)
+    await waitFor(() => expect(names().map(el => under(g, el, nodes))).toEqual([['near']]), LAZY_INIT)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+    await waitFor(() => expect(names().map(el => under(g, el, nodes))).toEqual([['lit']]), { timeout: 3000 })
+    const p = onScreen(g, nodes[0])
+    expect(p.x > 0 && p.x < W && p.y > 0 && p.y < H).toBe(true)
   })
 
   it.each([false, true])('moves a name whose memory leaves the screen to another one as a new element, and keeps its element otherwise (reduced %s)', async reduced => {
@@ -313,15 +374,18 @@ describe('topic names in the memories view', () => {
     expect(under(g, first, nodes)).toEqual(['aa'])
     // A small pan keeps the memory on screen: the same element, still on it.
     await pan(clock, 15, 0)
-    expect(names()).toEqual([first])
+    expect(names()).toHaveLength(1)
+    expect(names()[0]).toBe(first)
     expect(under(g, first, nodes)).toEqual(['aa'])
     // A long one carries it off: the name stands on the other memory, in a new element.
+    // The old place is off screen, hidden by the edge guard: only the incoming fade shows.
     finger('pointerdown', screen.getByTestId('memory-graph-canvas'), 400, 210)
     for (let i = 1; i <= 6; i++) { finger('pointermove', window, 400 - (130 * i) / 6, 210); await clock.frame(16) }
     finger('pointerup', window, 270, 210)
     await clock.settle()
-    await fades(clock, reduced)
+    await crossFade(clock, first, reduced, false)
     expect(onScreen(g, nodes[0]).x).toBeLessThan(0)
+    expect(names()).toHaveLength(1)
     const [moved] = names()
     expect(moved).not.toBe(first)
     expect(under(g, moved, nodes)).toEqual(['dd'])
@@ -337,17 +401,27 @@ describe('topic names in the memories view', () => {
     renderTab()
     await waitFor(() => expect(names()).toHaveLength(1), LAZY_INIT)
     const [atCentre] = names()
-    expect(graph().positions.length).toBe(2)
-    release()
-    const g = await drawn(3)
+    const g = graph()
+    expect(g.positions.length).toBe(2)
+    // The test's clock is in control before the memories arrive, so no fade has begun.
     const clock = cameraClock()
-    await fades(clock, reduced)
+    await act(async () => { release() })
+    for (let i = 0; i < 20 && g.positions.length !== 6; i++) await clock.frame(16)
+    expect(g.positions.length).toBe(6)
+    // With motion the old name is still whole when the memories are drawn; under reduced
+    // motion that same frame already shows the end state.
+    if (reduced) {
+      expect(atCentre.isConnected ? opacityOf(atCentre) : 0).toBe(0)
+      expect(names()).toHaveLength(1)
+    } else expect([atCentre.isConnected, opacityOf(atCentre)]).toEqual([true, 1])
+    await crossFade(clock, atCentre, reduced)
+    expect(names()).toHaveLength(1)
     const [onMemory] = names()
     expect(onMemory).not.toBe(atCentre)
     expect(under(g, onMemory, nodes)).toEqual(['cc'])
   })
 
-  it('stands each topic name on a drawn memory of that topic when no title fits, and keeps it there on a small pan', async () => {
+  it('stands each topic name on a drawn memory of that topic when no title fits, and carries it with that memory on a small pan', async () => {
     // Topic 0's memories lie around its centre, none on it; topic 1's centre is on screen, its one memory far off.
     const nodes = [mem('aa', 0, -50, 0), mem('bb', 0, 50, 0), mem('cc', 0, 0, 40), mem('dd', 1, 3000, 0)]
     serve(nodes, [topic(0, 0, 0, 'topic', 3, 60), topic(1, 40, -40, 'far', 1, 10)])
