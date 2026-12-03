@@ -9,6 +9,7 @@ import Clickable from '../../components/Clickable'
 import { useDocumentImeLatch } from '../../hooks/useImeGuard'
 import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
 import { handleMenuKeydown } from '../../hooks/useMenuKeyboard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { Ellipsis } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 
@@ -50,6 +51,17 @@ export function MenuBtn({ items }: { items: (MenuItemDef | null)[] }) {
   // onScrollOrResize below.
   const close = useCallback(() => { setOpen(false); triggerRef.current?.focus() }, [])
 
+  // Escape closes the open menu through the page-wide Escape stack (#25202),
+  // so one press closes this menu and nothing under it. An Escape the IME owns
+  // is cancelling a candidate, not the menu (and close() also yanks focus back
+  // to the trigger), so it is left alone. Same claim, same reason as the
+  // dialog contract's own Escape branch.
+  useEscapeLayer(open, e => {
+    if (!imeLatch.claimKey(e)) return 'yield'
+    close()
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
+
   // Enabled item elements, index-aligned filter over itemRefs/visible.
   const focusableItems = useCallback(
     () => itemRefs.current.filter((el, i) => !visible[i]?.disabled && el) as HTMLDivElement[],
@@ -71,14 +83,8 @@ export function MenuBtn({ items }: { items: (MenuItemDef | null)[] }) {
       if (!triggerRef.current?.contains(t) && !menuRef.current?.contains(t)) setOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        // An Escape the IME owns is cancelling a candidate, not the menu —
-        // and close() also yanks focus back to the trigger. Same claim, same
-        // reason as the dialog contract's own Escape branch.
-        if (!imeLatch.claimKey(e)) return
-        close()
-        return
-      }
+      // Escape is the menu's Escape layer (above).
+      if (e.key === 'Escape') return
       // Arrow/Home/End navigation and Tab containment live in the shared
       // menu contract (useMenuKeyboard.ts) — extracted from here (#6231) so
       // the sibling role="menu" surfaces honour the same keyboard promise

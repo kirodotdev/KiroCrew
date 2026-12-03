@@ -6,6 +6,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 
 import { useMenuKeyboard } from '../../../../hooks/useMenuKeyboard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../../hooks/useEscapeLayer'
 import { api } from '../mochiApi'
 
 export interface ContextMenuItem {
@@ -178,12 +179,15 @@ export function ContextMenu({ x, y, items, reportHitbox, onAction, onClose }: Pr
     return () => { api?.setMenuHitbox?.(null) }
   }, [clampedX, clampedY, reportHitbox])
 
-  // Close on click outside, Escape, or window losing focus
+  // Escape closes the menu through the page-wide Escape stack (#25202): the
+  // menu is the newest layer, so one press closes it and nothing under it.
+  useEscapeLayer(true, () => { onClose(); return 'take' }, ESCAPE_PRIORITY.menu)
+
+  // Close on click outside, or window losing focus
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose()
     }
-    const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     const handleBlur = () => onClose()
 
     // Tell main process to capture clicks on all overlays (like drag does)
@@ -196,13 +200,11 @@ export function ContextMenu({ x, y, items, reportHitbox, onAction, onClose }: Pr
 
     const timer = setTimeout(() => {
       window.addEventListener('mousedown', handleClick, true)
-      window.addEventListener('keydown', handleKey, true)
       window.addEventListener('blur', handleBlur)
     }, 50)
     return () => {
       clearTimeout(timer)
       window.removeEventListener('mousedown', handleClick, true)
-      window.removeEventListener('keydown', handleKey, true)
       window.removeEventListener('blur', handleBlur)
       if (reportHitbox) {
         api?.menuClosed?.()

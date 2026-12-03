@@ -38,15 +38,9 @@ const OFF_STACK: Record<string, string> = {
  *  (#25202); this list may only shrink. */
 const PREDATES_STACK = [
   'api/qrScan.ts',
-  'apps/crew-companion/BreathingOverlay.tsx',
-  'apps/crew-companion/ContextMenu.tsx',
-  'apps/crew-companion/GalleryPanel.tsx',
   'apps/crew-companion/panel.tsx',
-  'apps/dev-fleet/DevFleetPageMenus.tsx',
   'apps/file-explorer/FileExplorerPage.tsx',
   'apps/issue-radar/components/PrList.tsx',
-  'apps/mochi/src/renderer/ContextMenu.tsx',
-  'apps/mochi/src/renderer/PackEditor.tsx',
   'apps/mochi/src/renderer/WatchlistPanel.tsx',
   'components/AgentSelector.tsx',
   'components/AgentSkillsEditor.tsx',
@@ -84,7 +78,6 @@ const PREDATES_STACK = [
   'pages/chat-sidebar/NeedsMeHoverCard.tsx',
   'pages/chat-sidebar/rename.ts',
   'pages/chat/page/welcomeState.ts',
-  'pages/connections/ConnectionsPageCard.tsx',
   'pages/knowledge/index.tsx',
   'pages/members/BotSessionsPanelTab.tsx',
   'pages/members/CrewProfilePanel.tsx',
