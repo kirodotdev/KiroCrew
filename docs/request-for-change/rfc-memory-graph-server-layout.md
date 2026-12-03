@@ -204,8 +204,8 @@ scoping as today's graph route, and none of it is tied to a renderer:
 |---|---|
 | `GET /api/memory/graph/overview?store=` | clusters with position, radius and count (the topic names and rounds, the dots' colour and ink), plus totals, bounds, `layout` and `revision` (moves whenever a node page could differ, so the browser reads nodes again only then) |
 | `GET /api/memory/graph/nodes?store=&bbox=&kinds=&cursor=&limit=` | nodes in the box, heaviest first, at most 2,000 per page, with a cursor |
-| `GET /api/memory/graph/search?store=&q=&mode=&kind=` | id and position of every record the Memories list lists for the same words |
-| `GET /api/memory/graph/select?store=&bbox=&kind=` | how many nodes the box holds, loaded or not |
+| `GET /api/memory/graph/search?store=&q=&mode=&kind=` | id and position of every record the Memories list lists for the same words in the same mode (`words` or `meaning`) |
+| `GET /api/memory/graph/select?store=&bbox=&kind=&q=&mode=` | how many nodes the box holds, loaded or not; with `q` and `mode`, how many of the lit search's hits it holds |
 
 "View in Memories" for a box selection sends the box itself to the list
 (`GET /api/memory/records?box=…&box_kinds=…`). The list resolves it against the
@@ -397,6 +397,15 @@ decisions were made while building it, in
   has no hover, so a tapped memory's detail names its topic and that topic's
   count. A memory forgotten from the Graph tab leaves the canvas when the
   forget succeeds, before any read.
+- **Search by words or by meaning**, with the Memories list's own switch, so the
+  graph lights exactly the rows the list lists. Without an embedding model the
+  graph shows the list's notice and offers words.
+- **Search hits light on their dots, by rank, in the point shader.** The best hit
+  lights first and the rest follow by rank while every other dot dims and greys;
+  a hit keeps its own size and shape. Nothing is repainted on the CPU per frame.
+- **One ink for the view, set every frame of a zoom.** The zoom's dot size and ink
+  are two uniforms, not a per-dot buffer repainted every 100 ms, which stepped the
+  canvas's brightness during a zoom.
 - **What it shows:** facts, lessons and experiences only (§5.7).
 - **V2 stores do not fade.** V2 recall is age-neutral by default
   (`memory_v2.rank_score`: no decay; an opt-in recency boost only lifts recent

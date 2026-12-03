@@ -576,6 +576,28 @@ export function inkAlpha(count: number, dotPx: number, radiusPx: number): number
   return Math.min(1, Math.max(MIN_INK_ALPHA, (INK_TARGET * Math.PI * radiusPx ** 2) / ink))
 }
 
+/**
+ * The one dot opacity of every topic at this dot size and camera scale `k`.
+ * The server draws each topic's round at a radius proportional to sqrt(count),
+ * so r²/count is the same for every topic right after a build and `inkAlpha`
+ * gives each the same value. The shared r²/count is the median over the
+ * topics with memories, so among three or more topics no single one moves
+ * it. It reads every cluster the overview lists, not the ones in view, so a
+ * pan never changes it.
+ * shortcut: between full builds a topic's count moves and its round does not,
+ * so a topic that grew draws its dots a little darker than its own round would
+ * give them and one that shrank a little lighter, until the next build; ink per
+ * topic again if topics drift far between builds.
+ */
+export function viewInk(clusters: readonly { r: number; count: number }[], dotPx: number, k: number): number {
+  // At most one value per topic, sorted on each zoom frame.
+  const units = clusters.filter(c => c.count > 0).map(c => (c.r * c.r) / c.count).sort((a, b) => a - b)
+  if (!units.length) return 1
+  const mid = units.length >> 1
+  const unit = units.length % 2 ? units[mid] : (units[mid - 1] + units[mid]) / 2
+  return inkAlpha(1, dotPx, Math.sqrt(unit) * k)
+}
+
 /** Labels with the whole store in view; one more each time the view zooms in
  *  PHI times (half a level), up to the most, so the overview stays calm. */
 export const OVERVIEW_LABELS = 6
