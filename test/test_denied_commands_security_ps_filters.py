@@ -31,6 +31,10 @@ _ALLOWED = (
     r"Remove-Item -Recurse -Force ~ -Filter *.tmp",
     r"Remove-Item -Recurse -Force C:\ -Filter *.tmp ",
     r"Remove-Item -Path $HOME\*, $HOME -Recurse -Include *.tmp",
+    r"Remove-Item -Recurse -Force C:/ -Include 'a*', 'b*'",
+    # a comma inside quotes is part of one pattern, not an array separator
+    r"Remove-Item -Recurse -Force ~/* -Include '*.tmp','*.log'",
+    r'Remove-Item -Recurse -Force ~/* -Include "*.tmp,*.log"',
     # GNU rm refuses a word it cannot read as its own options, so the f in ``-filter`` or
     # ``-fo`` is no force for a drive root; PowerShell's reading sees the narrowing filter
     r"rm -Recurse -Force C:/ -filter *.tmp",
@@ -91,11 +95,16 @@ _REFUSED = (
     r'Remove-Item -Recurse -Force -Exclude "*.tmp," C:/',
     r'Remove-Item -Recurse -Force -Exclude:"*.tmp," C:/',
     r"Remove-Item -Recurse -Force -Exclude '*.tmp,' ~",
-    # with a quote-adjacent comma the filter's array is not known, so it narrows nothing
+    # an unquoted comma between quoted elements goes on with the filter's array
     r'Remove-Item -Recurse -Force ~ -Include "*.tmp", "*"',
     r"Remove-Item -Path ~ -Recurse -Force -Include '*.tmp', '*'",
     r'Remove-Item -Path C:\ -Recurse -Force -Filter "*.tmp", "*"',
-    r"Remove-Item -Recurse -Force C:/ -Include 'a*', 'b*'",  # over-refused, the safe way
+    r"Remove-Item -Path ~ -Recurse -Force -Include '*.tmp','*'",
+    # quoting PowerShell and the reader may split apart: no array is read, no filter narrows
+    r"Remove-Item -Path ~ -Recurse -Force -Include 'it''s', '*'",
+    r'Remove-Item -Path ~ -Recurse -Force -Include "a\", "*"',
+    r'Remove-Item -Path ~ -Recurse -Force -Include "a`", "*"',
+    r"Remove-Item -Path ~ -Recurse -Force -Include 'a*, '*'",
     # a comma list on the positional or -Path value is all targets
     r"Remove-Item -Recurse -Force ./build, ~",
     r"Remove-Item -Recurse -Force ./build,~",

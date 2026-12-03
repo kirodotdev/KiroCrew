@@ -144,9 +144,9 @@ _ROOT_BACKSLASH_RE = re.compile(r"(?<![\w\\])([A-Za-z]:|~|(?i:\$HOME|\$\{HOME\})
 #: Windows only. PowerShell's line continuation: a backtick right before a newline (LF or
 #: CRLF), which joins the two lines into one command.
 _PS_CONTINUATION_RE = re.compile(r"`\r?\n")
-#: Windows only. A comma next to a quote: whether it was inside the quotes is lost once the
-#: words are read, so array continuation is not trusted on such a line.
-_QUOTED_COMMA_RE = re.compile(r"[\"'],|,[\"']")
+#: Windows only. What a comma inside quotes becomes before the words are read: data, which
+#: neither splits nor continues a PowerShell array.
+_QUOTED_COMMA = "\2"
 #: A word GNU rm reads as short options only: every letter one of its own (``-rf``,
 #: ``-Rfv``). Any other letter makes it refuse the whole command (``-filter``, ``-fo``).
 _GNU_RM_SHORT_RE = re.compile(r"-[dfiIrRv]+")
@@ -317,8 +317,14 @@ def _rm_wipe_targets(command: str) -> "set[str]":
             break
         name = _shell._program_basename(words[0]) if words else ""
         if platform_compat.IS_WINDOWS:
-            quoted_comma = _QUOTED_COMMA_RE.search(segment) is not None
-            kinds |= _windows_wipe_targets(name.lower(), words[1:], quoted_comma=quoted_comma)
+            # The same words with each quoted comma kept as data, so only an unquoted
+            # comma splits or continues an array; a line whose quoting PowerShell and
+            # the reader might split apart is read with no array at all.
+            ps_args = _ps_args_with_quoted_commas(segment, len(words))
+            quoted_comma = ps_args is None
+            kinds |= _windows_wipe_targets(
+                name.lower(), words[1:] if ps_args is None else ps_args, quoted_comma=quoted_comma
+            )
         if not rm_reads:
             continue
         if name not in _RM_WORDS and name.lower() not in _RM_WORDS - {"rm"}:  # Windows: any case
@@ -376,15 +382,55 @@ def _ps_narrows(value: str) -> bool:
     return bool(names) and not any(_PS_MATCH_ALL_RE.fullmatch(p) for p in names)
 
 
+def _mark_quoted_commas(segment: str) -> "str | None":
+    """*segment* with every comma inside quotes replaced by :data:`_QUOTED_COMMA`, or
+    ``None`` when bash and PowerShell could disagree on where its quotes end: a
+    backslash or backtick inside double quotes (an escape in one shell, a character in
+    the other), two quotes side by side (``''`` is an escaped quote in PowerShell), or
+    a quote left open."""
+    if "," not in segment:
+        return segment
+    out: list[str] = []
+    quote = ""
+    for i, char in enumerate(segment):
+        if quote:
+            if char == quote:
+                quote = ""
+            elif quote == '"' and char in "\\`":
+                return None
+            out.append(_QUOTED_COMMA if char == "," else char)
+            continue
+        if char in "'\"":
+            if segment[i + 1 : i + 2] in ("'", '"'):
+                return None
+            quote = char
+        out.append(char)
+    return None if quote else "".join(out)
+
+
+def _ps_args_with_quoted_commas(segment: str, kept: int) -> "list[str] | None":
+    """The last *kept* words of *segment* bar the program word, read with
+    :func:`_mark_quoted_commas`; ``None`` when that reading is unsure or splits the
+    segment into other words than the plain one."""
+    marked = _mark_quoted_commas(segment)
+    if marked is None:
+        return None
+    plain, quoted = _shell._shell_tokens(segment), _shell._shell_tokens(marked)
+    if len(plain) != len(quoted) or kept < 1 or kept > len(quoted):
+        return None
+    return quoted[len(quoted) - kept + 1 :]
+
+
 def _windows_wipe_targets(
     name: str, args: "list[str]", *, quoted_comma: bool = False
 ) -> "set[str]":
     """The targets a PowerShell ``Remove-Item -Recurse`` (or an alias) or a cmd
     ``rd``/``rmdir``/``del``/``erase /s`` wipes. Both readings are tried; each only adds.
 
-    *quoted_comma*: the command has a comma next to a quote, and the words here do not
-    say whether that comma was quoted (``-Exclude "*.tmp," C:/`` binds ``C:/`` as the
-    target), so no word goes on with the array before it."""
+    *args* keep a quoted comma as :data:`_QUOTED_COMMA`, so a comma here is an unquoted
+    one. *quoted_comma*: the line's quoting could not be read that way
+    (:func:`_mark_quoted_commas`), so no word goes on with the array before it and no
+    filter narrows."""
     kinds: set[str] = set()
     # PowerShell's ``rm`` alias shares its name with GNU rm: it is read here only when
     # both ``-Recurse`` and ``-Force`` bind, so a partial ``rm -r ~`` stays allowed
@@ -445,8 +491,8 @@ def _windows_wipe_targets(
             # a target that an ``-Include`` / ``-Filter`` narrows (``$HOME\*``, ``~``, ``C:\``)
             # loses only the matches; ``-Exclude`` alone, or a filter that matches
             # everything, narrows nothing
-            # With a quote-adjacent comma the array a filter holds is not known (``-Include
-            # '*.tmp', '*'`` holds ``*``), so a filter on that line narrows nothing.
+            # Unsure quoting leaves the array a filter holds unknown (``-Include 'it''s',
+            # '*'`` holds ``*``), so a filter on that line narrows nothing.
             if quoted_comma or not any(narrows.values()):
                 kinds |= {kind for arg in operands if (kind := _ps_target_kind(arg))}
     if name in _CMD_REMOVE_WORDS:
