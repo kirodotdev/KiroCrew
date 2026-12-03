@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -18,6 +17,10 @@ from kiro_crew.lesson_validation import (
 from kiro_crew.vector_memory import LessonWriteOutcome, VectorMemoryStore, _lesson_key
 
 _EXTRA = 5
+#: An automated writer's source: the rows eviction may remove.
+_AUTO = "consolidation"
+#: A fixed ``lessons.jsonl`` stamp, never the host clock.
+_STAMP = "2026-01-01T00:00:00+00:00"
 _ALPHABET = "abcdefghijklmnopqrstuvwxy"
 
 
@@ -48,7 +51,9 @@ def _active_rules(store: VectorMemoryStore) -> set[str]:
     return {json.loads(row["value_json"])["rule"] for row in store.get_lessons()}
 
 
-def _seed(store: VectorMemoryStore, tiers: list[str | None], start: int = 0) -> list[str]:
+def _seed(
+    store: VectorMemoryStore, tiers: list[str | None], start: int = 0, source: str = _AUTO
+) -> list[str]:
     """Store one lesson per tier, oldest first, with set creation stamps; return the rules."""
     rules = _rules(len(tiers), start)
     for index, (rule, tier) in enumerate(zip(rules, tiers)):
@@ -56,10 +61,10 @@ def _seed(store: VectorMemoryStore, tiers: list[str | None], start: int = 0) -> 
         if tier:
             value["applies"] = tier
         key = _lesson_key(rule)
-        assert store.set_semantic(key, value, 1.0, "user_explicit") is None
+        assert store.set_semantic(key, value, 1.0, source) is None
         with store._db_lock, store.db:
             store.db.execute(
-                "UPDATE semantic_memory SET created_at = ? WHERE key = ?",
+                f"UPDATE {store._sem_rel} SET created_at = ? WHERE key = ?",
                 (f"2026-01-01T00:00:00.{index:06d}+00:00", key),
             )
     return rules
@@ -86,17 +91,56 @@ def store(tmp_path: Path):
         vector.close()
 
 
-@pytest.mark.parametrize("source", ["user_explicit", "consolidation"])
-def test_vector_lesson_store_stays_within_the_lesson_total(
-    store: VectorMemoryStore, source: str
-) -> None:
+def test_vector_lesson_store_stays_within_the_lesson_total(store: VectorMemoryStore) -> None:
     outcomes = [
-        store.write_lesson(rule, "knowledge", source=source).outcome
+        store.write_lesson(rule, "knowledge", source=_AUTO).outcome
         for rule in _rules(_MAX_LESSONS_TOTAL + _EXTRA)
     ]
     assert set(outcomes) == {LessonWriteOutcome.INSERTED}, "every rule is distinct"
     assert _active_lesson_rows(store) == _MAX_LESSONS_TOTAL
     assert store.count_lessons() == _MAX_LESSONS_TOTAL
+
+
+@pytest.mark.parametrize("protected", ["user_explicit", "user_seed", ""])
+def test_an_automated_write_never_evicts_a_row_a_person_wrote(
+    store: VectorMemoryStore, protected: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    rules = _seed(store, [LESSON_APPLIES_ON_TOPIC] * _MAX_LESSONS_TOTAL, source=protected)
+    new = _rules(1, start=500)[0]
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.vector_memory"):
+        result = store.write_lesson(new, "knowledge", source=_AUTO, applies=LESSON_APPLIES_ALWAYS)
+
+    # No row may be evicted, so the write lands and the store passes the total.
+    assert result.outcome is LessonWriteOutcome.INSERTED
+    assert _active_rules(store) == set(rules) | {new}
+    assert any("none may be evicted" in record.getMessage() for record in caplog.records)
+    with store._db_lock:
+        tombstones = store.db.execute(
+            "SELECT COUNT(*) FROM semantic_memory WHERE is_deleted = 1 AND key LIKE 'lesson.%'"
+        ).fetchone()
+    assert tombstones[0] == 0
+
+
+def test_a_persons_write_lands_and_evicts_only_an_automated_row(
+    store: VectorMemoryStore,
+) -> None:
+    people = _seed(store, [LESSON_APPLIES_ON_TOPIC] * 150, source="user_explicit")
+    automated = _seed(store, [LESSON_APPLIES_ALWAYS] * 50, start=150)
+    new = _rules(1, start=500)[0]
+
+    assert store.write_lesson(new, "knowledge").outcome is LessonWriteOutcome.INSERTED
+
+    assert _active_rules(store) == set(people) | set(automated[1:]) | {new}
+
+
+def test_a_persons_write_lands_when_every_row_is_protected(store: VectorMemoryStore) -> None:
+    rules = _seed(store, [None] * _MAX_LESSONS_TOTAL, source="user_explicit")
+    new = _rules(1, start=500)[0]
+
+    assert store.write_lesson(new, "knowledge").outcome is LessonWriteOutcome.INSERTED
+
+    assert _active_rules(store) == set(rules) | {new}
 
 
 def test_bot_store_stays_within_the_lesson_total(
@@ -115,7 +159,7 @@ def test_bot_store_stays_within_the_lesson_total(
     try:
         assert bot.algorithm_version == "v2"
         outcomes = [
-            bot.write_lesson(rule, "knowledge").outcome
+            bot.write_lesson(rule, "knowledge", source=_AUTO).outcome
             for rule in _rules(_MAX_LESSONS_TOTAL + _EXTRA)
         ]
         assert set(outcomes) == {LessonWriteOutcome.INSERTED}, "every rule is distinct"
@@ -126,7 +170,7 @@ def test_bot_store_stays_within_the_lesson_total(
 
 def test_file_lesson_store_control_stops_at_the_lesson_total(tmp_path: Path) -> None:
     lessons = LessonStore(base_dir=tmp_path)
-    stamp = datetime.now(timezone.utc).isoformat()
+    stamp = _STAMP
     for rule in _rules(_MAX_LESSONS_TOTAL + _EXTRA):
         lessons.save(Lesson(ts=stamp, rule=rule, category="knowledge"))
     assert len(lessons.load_all()) == _MAX_LESSONS_TOTAL
@@ -137,10 +181,10 @@ def test_both_stores_evict_the_same_rows(store: VectorMemoryStore, tmp_path: Pat
     tiers = [cycle[index % 3] for index in range(_MAX_LESSONS_TOTAL + 70)]
     rules = _rules(len(tiers))
     file_store = LessonStore(base_dir=tmp_path / "file")
-    stamp = datetime.now(timezone.utc).isoformat()
+    stamp = _STAMP
     for rule, tier in zip(rules, tiers):
         file_store.save(Lesson(ts=stamp, rule=rule, category="knowledge", applies=tier))
-        store.write_lesson(rule, "knowledge", applies=tier)
+        store.write_lesson(rule, "knowledge", source=_AUTO, applies=tier)
     kept = {lesson.rule for lesson in file_store.load_all()}
     assert len(kept) == _MAX_LESSONS_TOTAL
     assert _active_rules(store) == kept
@@ -172,7 +216,7 @@ def test_a_write_every_stored_row_outranks_is_refused(store: VectorMemoryStore) 
     rules = _seed(store, [LESSON_APPLIES_ALWAYS] * _MAX_LESSONS_TOTAL)
     finding = _rules(1, start=500)[0]
 
-    result = store.write_lesson(finding, "knowledge", applies=LESSON_APPLIES_ON_TOPIC)
+    result = store.write_lesson(finding, "knowledge", source=_AUTO, applies=LESSON_APPLIES_ON_TOPIC)
 
     assert result.outcome is LessonWriteOutcome.REFUSED
     assert result.reason == LESSON_REFUSED_AT_CAPACITY
@@ -189,10 +233,14 @@ def test_an_enrich_at_the_total_evicts_nothing(store: VectorMemoryStore) -> None
     assert _active_rules(store) == set(rules)
 
 
-def test_a_supersede_at_the_total_evicts_nothing_extra(store: VectorMemoryStore) -> None:
-    rules = _seed(store, [None] * _MAX_LESSONS_TOTAL)
+@pytest.mark.parametrize("stored", [_MAX_LESSONS_TOTAL, _MAX_LESSONS_TOTAL + 10])
+def test_a_supersede_at_the_total_evicts_nothing_extra(
+    store: VectorMemoryStore, stored: int
+) -> None:
+    rules = _seed(store, [None] * stored)
     wider = f"{rules[-1]} qextraz"
 
+    # A person's write: an automated one does not outrank the stored rows it covers.
     result = store.write_lesson(wider, "knowledge")
 
     assert result.outcome is LessonWriteOutcome.INSERTED
@@ -200,20 +248,19 @@ def test_a_supersede_at_the_total_evicts_nothing_extra(store: VectorMemoryStore)
     assert _active_rules(store) == set(rules[:-1]) | {wider}
 
 
-def test_one_write_trims_a_large_store_and_logs_the_count(
+def test_a_store_past_the_total_is_never_trimmed_in_bulk(
     store: VectorMemoryStore, caplog: pytest.LogCaptureFixture
 ) -> None:
     rules = _seed(store, [None] * 2000)
+    new = _rules(1, start=5000)[0]
 
     with caplog.at_level(logging.WARNING, logger="kiro_crew.vector_memory"):
-        result = store.write_lesson(_rules(1, start=5000)[0], "knowledge")
+        result = store.write_lesson(new, "knowledge")
 
     assert result.outcome is LessonWriteOutcome.INSERTED
-    assert store.count_lessons() == _MAX_LESSONS_TOTAL
-    assert _active_rules(store) == set(rules[-(_MAX_LESSONS_TOTAL - 1) :]) | {
-        _rules(1, start=5000)[0]
-    }
-    assert any("evicted 1801 of 2001" in record.getMessage() for record in caplog.records)
+    assert store.count_lessons() == 2000
+    assert _active_rules(store) == set(rules[1:]) | {new}
+    assert any("evicted 1 of 2001" in record.getMessage() for record in caplog.records)
 
 
 def test_the_import_stops_at_the_lesson_total(store: VectorMemoryStore) -> None:
@@ -242,7 +289,7 @@ def test_a_bot_store_consolidation_holds_the_lesson_total(
     )
     try:
         for rule in _rules(_MAX_LESSONS_TOTAL):
-            bot.write_lesson(rule, "knowledge")
+            bot.write_lesson(rule, "knowledge", source=_AUTO)
         new = _rules(3, start=500)
         receipt = bot.apply_consolidation(
             source_id="span-1",
@@ -259,13 +306,16 @@ def test_a_bot_store_consolidation_holds_the_lesson_total(
         bot.close()
 
 
-def test_an_enrich_on_a_store_past_the_total_trims_it(store: VectorMemoryStore) -> None:
+@pytest.mark.parametrize("enriched", [0, -1])
+def test_an_enrich_on_a_store_past_the_total_evicts_nothing(
+    store: VectorMemoryStore, enriched: int
+) -> None:
     rules = _seed(store, [None] * (_MAX_LESSONS_TOTAL + 10))
 
-    result = store.write_lesson(rules[-1], "knowledge", negative="never on a weekend")
+    result = store.write_lesson(rules[enriched], "knowledge", negative="never on a weekend")
 
     assert result.outcome is LessonWriteOutcome.ENRICHED
-    assert _active_rules(store) == set(rules[10:])
+    assert _active_rules(store) == set(rules)
 
 
 def test_the_absent_only_writer_refuses_a_new_lesson_at_the_total(
@@ -301,15 +351,6 @@ def test_an_eviction_that_loses_its_compare_is_retried(
     assert _active_rules(store) == set(rules[1:]) | {new}
 
 
-def test_an_enrich_of_the_oldest_row_past_the_total_keeps_it(store: VectorMemoryStore) -> None:
-    rules = _seed(store, [None] * (_MAX_LESSONS_TOTAL + 1))
-
-    result = store.write_lesson(rules[0], "knowledge", negative="never on a weekend")
-
-    assert result.outcome is LessonWriteOutcome.ENRICHED
-    assert _active_rules(store) == set(rules) - {rules[1]}
-
-
 def test_overlapping_evictions_never_take_the_store_below_the_total(
     store: VectorMemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -323,8 +364,9 @@ def test_overlapping_evictions_never_take_the_store_below_the_total(
     monkeypatch.setattr(lesson_total, "_rows_oldest_first", lambda _store: list(stale))
     monkeypatch.setattr(lesson_total, "live_lesson_count", lambda _store: len(stale))
 
-    lesson_total.hold(store, "user_explicit", written=first)
-    lesson_total.hold(store, "user_explicit", written=second)
+    # Each pass may evict two rows, so each alone would take the store to the total.
+    lesson_total.hold(store, "user_explicit", written=(first,), budget=2)
+    lesson_total.hold(store, "user_explicit", written=(second,), budget=2)
 
     assert store.count_lessons() == _MAX_LESSONS_TOTAL
 
@@ -351,8 +393,9 @@ def test_a_re_added_rule_ranks_as_the_newest_row(
     try:
         rules = _rules(_MAX_LESSONS_TOTAL)
         for rule in rules:
-            target.write_lesson(rule, "knowledge", applies=LESSON_APPLIES_ON_TOPIC)
+            target.write_lesson(rule, "knowledge", source=_AUTO, applies=LESSON_APPLIES_ON_TOPIC)
         assert target.delete_lesson(rules[0], exact=True)
+        # A person re-adds it: a lesson they removed is theirs to bring back.
         target.write_lesson(rules[0], "knowledge", applies=LESSON_APPLIES_ON_TOPIC)
         new = _rules(1, start=500)[0]
 
@@ -380,7 +423,7 @@ def test_a_consolidation_finding_never_displaces_a_standing_rule(
     try:
         rules = _rules(_MAX_LESSONS_TOTAL)
         for rule in rules:
-            bot.write_lesson(rule, "knowledge", applies=LESSON_APPLIES_ALWAYS)
+            bot.write_lesson(rule, "knowledge", source=_AUTO, applies=LESSON_APPLIES_ALWAYS)
         finding = _rules(1, start=500)[0]
         receipt = bot.apply_consolidation(
             source_id="span-1",
@@ -394,3 +437,94 @@ def test_a_consolidation_finding_never_displaces_a_standing_rule(
         assert _active_rules(bot) == set(rules)
     finally:
         bot.close()
+
+
+@pytest.mark.parametrize("protected", ["user_explicit", "user_seed"])
+def test_a_bot_consolidation_never_evicts_an_owner_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected: str
+) -> None:
+    from member_memory_helpers import declare_v2_store
+
+    from kiro_crew import memory_stores
+    from kiro_crew.vector_memory import open_member_database
+
+    monkeypatch.setattr(memory_stores, "memory_stores_root", lambda: tmp_path / "memory_stores")
+    directory = declare_v2_store(tmp_path, "member-alice")
+    bot = open_member_database(
+        directory / "memory.db", member_id="alice", store_id="member-alice", embedding_dim=32
+    )
+    try:
+        rules = _seed(bot, [LESSON_APPLIES_ON_TOPIC] * _MAX_LESSONS_TOTAL, source=protected)
+        receipt = bot.apply_consolidation(
+            source_id="span-1",
+            session_key="chat:alice",
+            source_total=0,
+            snapshot={},
+            messages=[],
+            result={
+                "lessons": [
+                    {"rule": rule, "applies": LESSON_APPLIES_ALWAYS}
+                    for rule in _rules(3, start=500)
+                ]
+            },
+        )
+        # No row may be evicted, so all three land and the store passes the total.
+        assert receipt["lessons"] == 3
+        assert set(rules) <= _active_rules(bot)
+        assert bot.count_lessons() == _MAX_LESSONS_TOTAL + 3
+    finally:
+        bot.close()
+
+
+def _consolidate(bot: VectorMemoryStore, lessons: list[dict]) -> dict:
+    return bot.apply_consolidation(
+        source_id="span-1",
+        session_key="chat:alice",
+        source_total=0,
+        snapshot={},
+        messages=[],
+        result={"lessons": lessons},
+    )
+
+
+@pytest.fixture
+def bot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from member_memory_helpers import declare_v2_store
+
+    from kiro_crew import memory_stores
+    from kiro_crew.vector_memory import open_member_database
+
+    monkeypatch.setattr(memory_stores, "memory_stores_root", lambda: tmp_path / "memory_stores")
+    directory = declare_v2_store(tmp_path, "member-alice")
+    member = open_member_database(
+        directory / "memory.db", member_id="alice", store_id="member-alice", embedding_dim=32
+    )
+    try:
+        yield member
+    finally:
+        member.close()
+
+
+def test_a_bot_pass_evicts_only_the_automated_rows_there_are(bot: VectorMemoryStore) -> None:
+    people = _seed(bot, [LESSON_APPLIES_ON_TOPIC] * 198, source="user_explicit")
+    findings = _seed(bot, [LESSON_APPLIES_ON_TOPIC] * 2, start=198)
+    new = _rules(3, start=500)
+
+    receipt = _consolidate(bot, [{"rule": rule, "applies": LESSON_APPLIES_ALWAYS} for rule in new])
+
+    assert receipt["lessons"] == 3
+    assert _active_rules(bot) == set(people) | set(new)
+    assert not set(findings) & _active_rules(bot)
+
+
+def test_a_bot_pass_on_a_store_past_the_total_evicts_what_it_adds(
+    bot: VectorMemoryStore,
+) -> None:
+    rules = _seed(bot, [LESSON_APPLIES_ON_TOPIC] * (_MAX_LESSONS_TOTAL + 10))
+    new = _rules(3, start=500)
+
+    receipt = _consolidate(bot, [{"rule": rule, "applies": LESSON_APPLIES_ALWAYS} for rule in new])
+
+    assert receipt["lessons"] == 3
+    assert bot.count_lessons() == _MAX_LESSONS_TOTAL + 10
+    assert _active_rules(bot) == set(rules[3:]) | set(new)

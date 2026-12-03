@@ -122,8 +122,11 @@ def write_lesson(
     row and report an empty ``superseded``.
 
     **The lesson total.** The store keeps at most ``MAX_LESSONS_TOTAL`` lessons, as
-    ``lessons.jsonl`` does (``lesson_total``). A new row the total would evict at once
-    is ``refused`` with ``store_at_capacity``; a write that lands evicts the excess.
+    ``lessons.jsonl`` does (``lesson_total``). A new automated row an evictable row
+    outranks, so the total would evict it at once, is ``refused`` with
+    ``store_at_capacity``; a new row that lands evicts at most one automated row. A
+    row a person wrote or seeded, or whose writer is unknown, is never evicted, so a
+    write that finds no evictable row lands and the store passes the total.
 
     **Which rows it compares against.** Not every lesson: the rows that could trip a
     containment, keyword-overlap or cosine check, nominated by a resident index and
@@ -596,7 +599,11 @@ def write_lesson(
     # A new row the lesson total would evict at once is refused before anything is
     # written or superseded, as ``LessonStore`` refuses it.
     if not matched and not _lesson_total.admits(
-        self, key, effective_applies, leaving={queued[0] for queued in deferred_supersedes}
+        self,
+        key,
+        effective_applies,
+        source,
+        leaving={queued[0] for queued in deferred_supersedes},
     ):
         logger.info("Refused lesson %s: every retained row outranks it at the lesson total", key)
         return LessonWriteResult(LessonWriteOutcome.REFUSED, LESSON_REFUSED_AT_CAPACITY)
@@ -673,13 +680,15 @@ def write_lesson(
         if d_key in queued_cosines:
             landed_cosines.append(queued_cosines[d_key])
     _lesson_dedup.record_default_merges(self, landed_cosines)
-    # After the drain, so a supersede or an enrichment at the total evicts nothing.
+    # After the drain: the new row adds one, each landed supersede takes one away, and
+    # only what is left may be evicted, so a supersede or an enrichment evicts nothing.
     # The write has landed, so a failed eviction is logged rather than raised; the
     # next write retries it.
-    try:
-        _lesson_total.hold(self, source, written=key)
-    except vm.sqlite3.Error:
-        logger.warning("Lesson total: eviction after %s failed", key, exc_info=True)
+    if not matched and not superseded:
+        try:
+            _lesson_total.hold(self, source, written=(key,))
+        except vm.sqlite3.Error:
+            logger.warning("Lesson total: eviction after %s failed", key, exc_info=True)
 
     if rule_emb:
         emb_blob = struct.pack(f"{len(rule_emb)}f", *rule_emb)

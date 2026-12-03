@@ -124,7 +124,8 @@ def test_verdicts_equal_a_full_scan_over_a_mixed_store(
         seed_rows.append((text, "org/repo" if i % 5 == 0 else "", None if i % 11 == 0 else vec))
     base = tmp_path / "base.db"
     seeded = _open(base)
-    _insert(seeded, seed_rows)
+    # Half automated, so an automated probe past the lesson total has rows it may evict.
+    _insert(seeded, seed_rows, automated=frozenset(range(0, len(seed_rows), 2)))
     seeded.close()
     probes = [_text_and_vector(shorter=i % 3 == 0) for i in range(80)]
     # Probes that copy, contain and re-submit stored rules.

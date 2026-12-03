@@ -721,8 +721,13 @@ def insert_if_absent(
         ).fetchone()
         if existing is not None:
             return "existing"
-        # A merge never evicts: a new lesson is refused once the store holds the total.
-        if key.startswith("lesson.") and _lesson_total.is_full(store.db):
+        # A merge never evicts: a new automated lesson is refused once the store holds
+        # the total. The owner's own (a Bot seed) lands, as their direct write does.
+        if (
+            key.startswith("lesson.")
+            and source not in _lesson_total.PROTECTED_SOURCES
+            and _lesson_total.is_full(store.db)
+        ):
             logger.info("Refused %s: the store holds the lesson total", key)
             return "rejected"
         now = vm._now_iso()
@@ -828,8 +833,9 @@ def delete_semantic(
     * the audit event records ``superseded_by`` / ``supersede_reason`` as its
       ``new_value`` instead of a bare ``None``.
 
-    Pass *while_lessons_over* to tombstone the row only while the store holds more
-    than that many active lessons, decided in the same UPDATE (``lesson_total``).
+    Pass *while_lessons_over* for a lesson-total eviction: the row is tombstoned only
+    while the store holds more than that many active lessons and only when an
+    automated writer wrote it, both decided in the same UPDATE (``lesson_total``).
 
     IDENTITIES only -- ``superseded_by`` is the winner's ``lesson.<digest>`` row
     id, never its text. A lesson can hold whatever the user tells the agent, and
