@@ -58,6 +58,11 @@ def with_record_metadata(self: VectorMemoryStore, rows: list[dict]) -> list[dict
         return result
 
 
+#: The ``memory_record_meta`` rows that can make a record ineligible; a record with
+#: no such row is eligible at every instant. SQL over that table's columns.
+MAY_BLOCK = "status != 'active' OR valid_from != '' OR valid_until != ''"
+
+
 def _ineligible_ids(self: VectorMemoryStore, record_ids: list[str] | None = None) -> set[str]:
     """Filter before rank/cap; validity is evaluated again on every recall."""
 
@@ -65,7 +70,7 @@ def _ineligible_ids(self: VectorMemoryStore, record_ids: list[str] | None = None
 
     _MAX_SQL_PARAMS = vm._MAX_SQL_PARAMS
 
-    predicate = "status != 'active' OR valid_from != '' OR valid_until != ''"
+    predicate = MAY_BLOCK
     if record_ids is None:
         rows = self._fetch_all_locked(
             "SELECT record_id, status, valid_from, valid_until "
