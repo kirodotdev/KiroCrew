@@ -560,3 +560,240 @@ class TestATurnThatIsTold:
         builder.build_message("use github", is_new_session=True, session_key=SESSION)
 
         assert session.report.turn_told == ("", frozenset())
+
+
+def _report_states(session: _Session, **servers: str) -> None:
+    """The host reports each of *servers* in a state, after the block was built."""
+    session.report.fold_frame(
+        JsonRpcMessage(
+            method=METHOD_KAS_MCP_STATUS,
+            params={
+                "sessionId": "s",
+                "servers": [{"name": n, "status": s} for n, s in servers.items()],
+            },
+        )
+    )
+
+
+def _starting_row(block: str) -> str:
+    """The fenced row a turn acts on by waiting: the first one, when the block has it."""
+    rows = block.splitlines()[2:]
+    return rows[0] if rows and rows[0].startswith("still starting: ") else ""
+
+
+class TestTheBlockIsBuiltAgainWhenThePromptIsWritten:
+    """A turn's context is built first and its prompt is written later.
+
+    The session is handed the block and the call that builds it again
+    (``McpSessionReport.turn_block``). What that call answers is what the
+    prompt's writer sends (``acp.mcp_block_refresh``): the block for the states
+    as they are then, against what the window was told before this turn.
+    """
+
+    @staticmethod
+    def _built(tmp_path: Path, session: _Session, *, first: bool = True):
+        builder = ContextBuilder(memory=MemoryStore(workspace=tmp_path / "ws"))
+        builder.mcp_states_for_session = TurnMcpStatesReader(session)
+        message, _ = builder.build_message("use it", is_new_session=first, session_key=SESSION)
+        block, again = session.report.turn_block
+        return builder, message, block, again
+
+    def test_the_session_is_handed_the_block_its_prompt_carries(self, tmp_path: Path):
+        session = _Session()
+
+        _, message, block, again = self._built(tmp_path, session)
+
+        assert block and message.count(block) == 1
+        assert _starting_row(block).endswith("github")
+        assert again is not None
+
+    def test_states_that_did_not_change_say_the_same_again(self, tmp_path: Path):
+        session = _Session()
+        _, _, block, again = self._built(tmp_path, session)
+
+        fresh = again()
+
+        assert fresh and _starting_row(fresh) == _starting_row(block)
+        assert session.report.turn_block == (block, again)
+
+    def test_a_server_that_connected_since_is_no_longer_named(self, tmp_path: Path):
+        """The first prompt of a chat: the only server it named has connected, so
+        no block is the whole truth, and no wait is offered for it."""
+        session = _Session()
+        _, _, _, again = self._built(tmp_path, session)
+        _report_states(session, github="connected")
+
+        assert again() == ""
+
+    def test_the_window_was_never_told_of_it_so_no_later_turn_calls_it_connected(
+        self, tmp_path: Path
+    ):
+        session = _Session()
+        builder, _, _, again = self._built(tmp_path, session)
+        _report_states(session, github="connected")
+        again()
+
+        later, _ = builder.build_message("next", is_new_session=False, session_key=SESSION)
+
+        assert MCP_SERVERS_HEADER not in later
+
+    def test_only_the_server_that_connected_leaves_the_starting_row(self, tmp_path: Path):
+        session = _Session(github="connecting", jira="connecting")
+        _, _, _, again = self._built(tmp_path, session)
+        _report_states(session, github="connected", jira="connecting")
+
+        fresh = again()
+
+        assert fresh
+        assert _starting_row(fresh).endswith("jira")
+        assert "github" not in fresh
+
+    def test_the_session_keeps_the_block_the_message_carries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The block built again is told to the turn under its own mark, and the
+        session still holds the text of the message, so the same message written
+        a second time is brought up to date as well."""
+        _fixed_nonces(monkeypatch, "0a1b2c3d", "4e5f6a7b", "8c9d0e1f")
+        session = _Session(github="connecting", jira="connecting")
+        _, _, block, again = self._built(tmp_path, session)
+        _report_states(session, github="connected", jira="connecting")
+
+        fresh = again()
+
+        assert session.report.turn_block == (block, again)
+        mark, named = session.report.turn_told
+        assert mark in fresh and mark not in block
+        assert named == {"jira"}
+        second = again()
+        assert second and _starting_row(second).endswith("jira")
+        assert "github" not in second
+
+    def test_a_block_that_only_says_connected_is_handed_over_too(self, tmp_path: Path):
+        """A later turn tells the window a server has connected. If that server is
+        starting again when the prompt is written, the prompt says so and offers
+        the wait."""
+        session = _Session()
+        builder, _, _, _ = self._built(tmp_path, session)
+        _report_states(session, github="connected")
+        message, _ = builder.build_message("second", is_new_session=False, session_key=SESSION)
+        block, again = session.report.turn_block
+        assert block and message.count(block) == 1
+        assert "github" in block and _starting_row(block) == ""
+        _report_states(session, github="connecting")
+
+        fresh = again()
+
+        assert fresh and _starting_row(fresh).endswith("github")
+        assert mcp_servers.MCP_SERVER_WAIT_TOOL in fresh
+
+    def test_a_server_that_failed_since_is_named_as_it_is_now(self, tmp_path: Path):
+        """Not dropped: a server the block stops naming reads as usable."""
+        session = _Session()
+        _, _, _, again = self._built(tmp_path, session)
+        _report_states(session, github="failed")
+
+        fresh = again()
+
+        assert fresh and "github" in fresh
+        assert _starting_row(fresh) == ""
+        assert mcp_servers.MCP_SERVER_WAIT_TOOL not in fresh
+
+    def test_a_server_an_earlier_turn_named_is_called_connected(self, tmp_path: Path):
+        """A later turn of the same window: the window was told the server was
+        starting, so the block built again says it has connected, once."""
+        session = _Session()
+        builder, _, _, _ = self._built(tmp_path, session)
+        builder.build_message("second", is_new_session=False, session_key=SESSION)
+        _, again = session.report.turn_block
+        _report_states(session, github="connected")
+
+        fresh = again()
+
+        assert fresh and "github" in fresh
+        assert _starting_row(fresh) == ""
+        assert mcp_servers.MCP_SERVER_WAIT_TOOL not in fresh
+        later, _ = builder.build_message("third", is_new_session=False, session_key=SESSION)
+        assert MCP_SERVERS_HEADER not in later
+
+    def test_a_message_written_again_after_the_states_went_back_is_one_build_too(
+        self, tmp_path: Path
+    ):
+        """A retry: the first write found the server failed, the second finds it
+        starting again, as the message was built. The second write still records
+        what it told, so when the server then fails for good the next turn says so."""
+        session = _Session()
+        builder, _, block, again = self._built(tmp_path, session)
+        _report_states(session, github="failed")
+        assert _starting_row(again()) == ""
+        _report_states(session, github="connecting")
+
+        second = again()
+
+        assert _starting_row(second) == _starting_row(block)
+        mark, named = session.report.turn_told
+        assert mark in second and named == {"github"}
+        _report_states(session, github="failed")
+        later, _ = builder.build_message("next", is_new_session=False, session_key=SESSION)
+        told = later[later.index(MCP_SERVERS_HEADER) :]
+        assert "github" in told and _starting_row(told) == ""
+
+    def test_building_it_again_twice_is_one_build_from_the_latest_states(self, tmp_path: Path):
+        """The record is written against what the window was told BEFORE the turn,
+        never against what the turn's own first build left."""
+        session = _Session(github="connecting", jira="connecting")
+        builder, _, _, again = self._built(tmp_path, session)
+        _report_states(session, github="connected", jira="connecting")
+        again()
+        _report_states(session, github="connected", jira="connected")
+
+        assert session.report.turn_block[1]() == ""
+        later, _ = builder.build_message("next", is_new_session=False, session_key=SESSION)
+        assert MCP_SERVERS_HEADER not in later
+
+    def test_states_that_cannot_be_read_say_what_the_message_was_built_from(self, tmp_path: Path):
+        session = _Session()
+        builder, _, block, again = self._built(tmp_path, session)
+        builder.mcp_states_for_session = lambda key: None
+
+        assert _starting_row(again()) == _starting_row(block)
+
+    def test_a_retry_that_cannot_read_the_states_still_records_what_it_says(self, tmp_path: Path):
+        """The first write found the server failed and recorded that. The same
+        message is written again and the states cannot be read: the prompt says
+        "starting", as built, and the record says so too. So when the server is
+        read as failed on the next turn, that turn names the failure."""
+        session = _Session()
+        builder, _, block, again = self._built(tmp_path, session)
+        reader = builder.mcp_states_for_session
+        _report_states(session, github="failed")
+        assert _starting_row(again()) == ""
+        builder.mcp_states_for_session = lambda key: None
+
+        retried = again()
+
+        assert _starting_row(retried) == _starting_row(block)
+        builder.mcp_states_for_session = reader
+        later, _ = builder.build_message("next", is_new_session=False, session_key=SESSION)
+        assert MCP_SERVERS_HEADER in later
+        told = later[later.index(MCP_SERVERS_HEADER) :]
+        assert "github" in told and _starting_row(told) == ""
+
+    def test_a_reader_that_keeps_no_block_does_not_fail_the_build(self, tmp_path: Path):
+        session = _Session()
+        session.report.note_turn_block = None  # type: ignore[method-assign]
+        builder = ContextBuilder(memory=MemoryStore(workspace=tmp_path / "ws"))
+        builder.mcp_states_for_session = TurnMcpStatesReader(session)
+
+        message, _ = builder.build_message("use it", is_new_session=True, session_key=SESSION)
+
+        assert _starting_row(message[message.index(MCP_SERVERS_HEADER) :]).endswith("github")
+        assert session.report.turn_block == ("", None)
+
+    def test_a_new_session_attempt_forgets_the_block(self, tmp_path: Path):
+        session = _Session()
+        self._built(tmp_path, session)
+
+        session.report.begin_session([])
+
+        assert session.report.turn_block == ("", None)

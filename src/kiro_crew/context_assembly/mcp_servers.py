@@ -27,6 +27,13 @@ Rules the block is held to:
 * **Part of the turn's context, never of the user's words.** Like
   ``[RESOURCES]`` it is built into the prompt and stored nowhere: no transcript
   row, no chat message.
+* **True when the prompt is written.** The block is built with the rest of the
+  turn's context and the prompt is written later, after the turn's gates and its
+  picture encoding. A server that connects in between would still be named as
+  starting, and the model would announce a wait for a server it can already use.
+  So the session is handed the block together with the call that builds it again
+  (:func:`_again`), and the prompt's writer sends what is true then
+  (``acp.mcp_block_refresh``).
 
 Builder state read and written: ``mcp_states_for_session`` is read;
 ``_mcp_states_told`` and ``_mcp_states_told_lock``.
@@ -34,12 +41,18 @@ Builder state read and written: ``mcp_states_for_session`` is read;
 
 from __future__ import annotations
 
+import functools
 import logging
 import secrets
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
+
+    #: What a window was last told: its not-ready servers by state.
+    _Told = dict[str, tuple[str, ...]]
+    #: One read of a session: its servers by state, and its not-tracked count.
+    _Seen = tuple[dict[str, tuple[str, ...]], int]
 
 logger = logging.getLogger("kiro_crew.context")
 
@@ -270,50 +283,86 @@ def turn_block(self: ContextBuilder, session_key: str | None, *, rebuilt: bool =
     or the read fails (a block is never worth a failed turn). A sub-agent child
     is told about its servers by its spawn (``_spawn_mcp_notice``), not here.
     What the block spells out as still starting is handed to the session
-    through the reader's ``told``, when it has one, under the block's own mark.
+    through the reader's ``told``, when it has one, under the block's own mark,
+    and the block itself through its ``block_built``, with the call that builds
+    it again each time the prompt is written (:func:`_again`).
     """
-    read = self.mcp_states_for_session
-    if not session_key or read is None or session_key.startswith("subagent:"):
+    if not session_key or self.mcp_states_for_session is None:
         return ""
+    if session_key.startswith("subagent:"):
+        return ""
+    seen = _read(self, session_key)
+    if seen is None:
+        return ""
+    key = self._cap_memo_key(session_key)
+    with self._mcp_states_told_lock:
+        if rebuilt:
+            self._mcp_states_told.pop(key, None)
+        before = self._mcp_states_told.get(key)
+    block = _block(self, session_key, key, before, seen)
+    # The session keeps the block as this message carries it, with the call that
+    # builds it again: the prompt is written later, and its writer sends what is
+    # true of the servers then. Every block is handed over, the one that only
+    # says a server has connected too. Handed over here and not when it is built
+    # again, so the text kept is the text of the message however often it is written.
+    built = getattr(self.mcp_states_for_session, "block_built", None)
+    if block and built is not None:
+        built(session_key, block, functools.partial(_again, self, session_key, key, before, seen))
+    return block
+
+
+def _read(self: ContextBuilder, session_key: str) -> _Seen | None:
+    """*session_key*'s servers by state and its not-tracked count; ``None`` when unreadable."""
+    read = self.mcp_states_for_session
+    if read is None:
+        return None
     count_not_tracked = getattr(read, "not_tracked", None)
     try:
         states = read(session_key)
         not_tracked = count_not_tracked(session_key) if count_not_tracked is not None else 0
     except Exception:  # noqa: BLE001 - read off the event loop, best-effort
         logger.debug("MCP states unreadable for %s", session_key, exc_info=True)
-        return ""
+        return None
     if states is None:
-        return ""
+        return None
+    return {state: tuple(names) for state, names in states.items()}, not_tracked
+
+
+def _block(
+    self: ContextBuilder, session_key: str, key: str, before: _Told | None, seen: _Seen
+) -> str:
+    """The block for the states *seen*, against what the window was told *before* this turn.
+
+    *before* is the record as the turn found it, never the one an earlier build
+    of the same turn left. So building the block again (:func:`_again`) names a
+    server as connected only when an earlier turn named it, and leaves the
+    record exactly as one build from the later states would, whatever the
+    builds before it read.
+    """
+    states, not_tracked = seen
     connected = set(states.get(CONNECTED) or ())
-    current = {
-        state: tuple(names) for state, names in states.items() if names and state != CONNECTED
-    }
+    current = {state: names for state, names in states.items() if names and state != CONNECTED}
     if not_tracked > 0:
         current[_NOT_TRACKED] = (str(not_tracked),)
-    key = self._cap_memo_key(session_key)
+    # Named earlier, not listed now, and the report holds it as connected.
+    # Absence alone says nothing: a removed server is absent too.
+    still = {n for state, names in current.items() if state != _NOT_TRACKED for n in names}
+    arrived = tuple(
+        name
+        for state, names in (before or {}).items()
+        if state != _NOT_TRACKED
+        for name in names
+        if name not in still and name in connected
+    )
+    # The count is said once: again only when it is another count.
+    if current.get(_NOT_TRACKED) == (before or {}).get(_NOT_TRACKED):
+        not_tracked = 0
     with self._mcp_states_told_lock:
-        if rebuilt:
-            self._mcp_states_told.pop(key, None)
-        told = self._mcp_states_told.get(key)
-        # Named earlier, not listed now, and the report holds it as connected.
-        # Absence alone says nothing: a removed server is absent too.
-        still = {n for state, names in current.items() if state != _NOT_TRACKED for n in names}
-        arrived = tuple(
-            name
-            for state, names in (told or {}).items()
-            if state != _NOT_TRACKED
-            for name in names
-            if name not in still and name in connected
-        )
-        # The count is said once: again only when it is another count.
-        if current.get(_NOT_TRACKED) == (told or {}).get(_NOT_TRACKED):
-            not_tracked = 0
         if not current:
-            if told is None:
-                return ""
-            del self._mcp_states_told[key]
+            self._mcp_states_told.pop(key, None)
             return render({}, arrived)
-        if current == told and "connecting" not in current:
+        if current == before and "connecting" not in current:
+            self._mcp_states_told[key] = current
             return ""
         # shortcut: recorded when built, not when the prompt is written, so a turn
         # cancelled before it is sent can cost a settled state its one mention.
@@ -327,8 +376,27 @@ def turn_block(self: ContextBuilder, session_key: str | None, *, rebuilt: bool =
     # mark. It decides whether that tells the turn: a server it still waits on
     # that the row left out or printed changed leaves the turn untold, and its
     # session then holds the prompt briefly instead (``TurnMcpStatesReader``).
+    read = self.mcp_states_for_session
     told = getattr(read, "told", None)
     mark = _mark(block)
     if mark and told is not None:
         told(session_key, mark, _named(current.get("connecting", ())))
     return block
+
+
+def _again(
+    self: ContextBuilder, session_key: str, key: str, before: _Told | None, seen: _Seen
+) -> str:
+    """The turn's block from the states as they are now.
+
+    Called each time the prompt that carries the block is written, and each
+    call is one whole build against *before*: it keeps nothing of an earlier
+    call. So however often a message is written, the block it carries, the
+    record of what the window was told and the mark the turn is told under all
+    come from the same read of the states. When they cannot be read, the build
+    is from *seen*, the states the message's own text was built from: the
+    prompt then says what it said when it was built, and the record and the
+    mark say the same. The answer may be ``""``: every server the block named
+    has connected, and no block is the whole truth.
+    """
+    return _block(self, session_key, key, before, _read(self, session_key) or seen)

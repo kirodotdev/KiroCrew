@@ -42,7 +42,13 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import batch_guard, kas_approve_for_me, kas_profile, kas_wire
+from kiro_crew.acp import (
+    batch_guard,
+    kas_approve_for_me,
+    kas_profile,
+    kas_wire,
+    mcp_block_refresh,
+)
 from kiro_crew.acp._dispatch import (
     classify_notification,
     is_unattributed_error_candidate,
@@ -304,6 +310,10 @@ async def prompt(
         # What the model is told is seen by the batch guard (``acp.batch_guard``),
         # which reads its setting off the event loop first.
         await batch_guard.refresh_feeding(getattr(self, "_batch_window", None))
+        # The [MCP SERVERS] block was built with the turn's context: a server
+        # that connected since must not be named as still starting. Last, so
+        # the servers are read as close to the write as the build allows.
+        await mcp_block_refresh.refresh(self, prompt_blocks)
         batch_guard.note_prompt(getattr(self, "_batch_window", None), prompt_blocks)
         params: dict[str, Any] = {
             "sessionId": self._session_id,
