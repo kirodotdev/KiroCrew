@@ -5060,8 +5060,10 @@ composition instead of saying no entry matches. The note decides nothing.
 or write `deniedPaths` beside a grant does not keep that grant at the prompt
 when Crew can read every entry of the deny list itself
 (`allowed_commands.parse_deny`, `allowed_paths.parse`). `parse_deny` refuses an
-entry holding `\<`, `\>` or `\b{`, or alternation (`Pattern.alternates`; a `|` in a
-class or escaped is a literal and reads alike), which the grant-side reader takes narrower
+entry holding `\<`, `\>` or `\b{`, or a top-level alternation
+(`Pattern.top_level_alternates`: Rust reads `\Aa|b\z` as "starts with a or ends
+with b"; a `|` inside a group, `(a|b) .*`, reads alike in both and is read, and
+one in a class or escaped is a literal), which the grant-side reader takes narrower
 than kiro-cli's Rust engine, so such a deny keeps its grant at the prompt, and
 `denied_match` answers unknown for an ASCII-read entry against a command holding
 a non-ASCII character, which grants nothing. It still tries every other entry, so
@@ -5132,8 +5134,9 @@ every command that is not read-only stays, stricter than kiro-cli. A split entry
 `autoAllowReadonly` (`shell_denies_carried(..., splits=False)`): kiro-cli keeps the
 allowlist as its own engine rule (`deny shell ["*"] exclude [<allowedCommands>]`)
 beside the split deny, so a command outside `allowedCommands` stays refused at the
-gate. Crew's gate still cannot read alternation (`allowed_commands.parse_deny`), so
-no grant beside it is lifted.
+gate. Crew's gate still cannot read a top-level alternation
+(`allowed_commands.parse_deny`), so no grant beside it is lifted; a grouped one
+(`(touch|mkdir) .*`) it reads, judges and lifts like any other entry.
 
 With the `kas_subagents` feature preview on, three entries travel as kiro-cli
 3.5.0 wrote them into the agent files it upgraded, which is not what their regex
@@ -5160,10 +5163,13 @@ A `deniedCommands` entry KAS receives no rule for (no glob spelling, a redirect
 character, a merge dropped it: `kas_permissions.shell_denies_carried` is false)
 is refused by the same row with no grant beside it
 (`kas_spec_denies.uncarried_denied_commands`) when the row can judge it
-(`kas_spec_denies._refusable_deny`: `parse_deny` reads it and it holds none of
-`allowed_commands.UNGRANTABLE_COMMAND_CHARS`, as itself or as a `\x` escape such as `\x3b`
-(`Pattern.spelled`), once an optional `^`/`\A` and
-`$`/`\z` anchor is taken off, so not a redirect, separator or substitution): the record then holds those entries and no grant, so on KAS an
+(`kas_spec_denies._refusable_deny`: `parse_deny` reads it, and some command it
+matches holds none of `allowed_commands.UNGRANTABLE_COMMAND_CHARS`; the parsed
+entry answers that, never its text, through `Pattern.forces_ungrantable`, set when
+every match holds one by a literal, a `\x` escape such as `\x3b`, or a class of
+only such characters, `[;|]`, so `rm .*;.*` and `x[;|]y` can never match the
+plain command or chain piece the row judges, while `x[;a]y` and `(yes|rm .*;.*)`
+can): the record then holds those entries and no grant, so on KAS an
 auto-approved call (a cron job with `approval_mode: auto`, a workflow, a spawned
 run) cannot run a plain command, or a plain chain, that such an entry names. Any other entry,
 a redirect deny such as `echo .* > /etc/hosts` included, refuses nothing, as

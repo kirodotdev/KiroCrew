@@ -50,7 +50,9 @@ below Rust's, so it also refuses some entries Rust compiles and kiro-cli runs
 (``a***``, ``\\w{100}``): such an entry is named, never granted. A whole entry
 is matched against the whole command, so a top-level ``a|b`` grants exactly
 ``a`` or ``b``, never the wider prefix-or-suffix reading the Rust anchoring would
-give it.
+give it; as a deny, which must never read narrower than kiro-cli, such an entry
+is refused (:func:`parse_deny`, ``Pattern.top_level_alternates``), while a ``|``
+inside a group (``(a|b) .*``) reads alike in both and is read.
 
 Matching is a Thompson automaton walked one character at a time: linear in the
 command's length times the pattern's size, with a hard step budget on top, so no
@@ -192,9 +194,12 @@ class Pattern:
     automaton :func:`matches` walks. ``ascii_only`` marks an entry using a
     construct Rust reads by Unicode (``\\d \\w \\s \\b``, ``(?i)``): it matches only
     an all-ASCII command. ``alternates`` marks an entry using alternation
-    (``a|b``, ``(a|b)``); a ``|`` in a class or escaped is a literal. ``spelled``
-    holds each character a ``\\x`` escape names (``\\x3b`` is ``;``), so a check
-    over the entry's text can count it as if written as itself.
+    (``a|b``, ``(a|b)``), ``top_level_alternates`` one with a ``|`` outside every
+    group (``a|b``, not ``(a|b)``); a ``|`` in a class or escaped is a literal.
+    ``forces_ungrantable`` marks an entry every match of which holds one of
+    :data:`UNGRANTABLE_COMMAND_CHARS`, written as itself, as a ``\\x`` escape or as
+    a class (``rm .*;.*``, ``\\x3b``, ``x[;|]y``): it matches no
+    :func:`plain_command`.
     """
 
     segments: tuple[str, ...] | None = None
@@ -202,7 +207,8 @@ class Pattern:
     start: int = 0
     ascii_only: bool = False
     alternates: bool = False
-    spelled: frozenset[str] = frozenset()
+    top_level_alternates: bool = False
+    forces_ungrantable: bool = False
 
 
 def parse(raw: object) -> Pattern | None:
@@ -288,7 +294,9 @@ def _read_text(raw: str) -> Pattern | str:
     if segments is not None:
         if not any(segments) and len(segments) == 1:
             return "it matches only an empty command"
-        return Pattern(segments=segments)
+        # Every literal piece is in every match.
+        forces = any(not UNGRANTABLE_COMMAND_CHARS.isdisjoint(seg) for seg in segments)
+        return Pattern(segments=segments, forces_ungrantable=forces)
     parser = _Parser(body)
     try:
         tree = parser.parse()
@@ -302,7 +310,8 @@ def _read_text(raw: str) -> Pattern | str:
         start=start,
         ascii_only=parser.ascii_only,
         alternates=parser.alternates,
-        spelled=frozenset(parser.spelled),
+        top_level_alternates=parser.top_level_alternates,
+        forces_ungrantable=_forces_one_of(tree, UNGRANTABLE_COMMAND_CHARS),
     )
 
 
@@ -366,8 +375,8 @@ class _Parser:
         self.dot_newline = False
         self.ascii_only = False
         self.alternates = False
+        self.top_level_alternates = False
         self.group_names: set[str] = set()
-        self.spelled: set[str] = set()
 
     def parse(self) -> tuple:
         node = self._alternation()
@@ -385,6 +394,8 @@ class _Parser:
             self.pos += 1
             branches.append(self._concat())
             self.alternates = True
+            if self.depth == 0:
+                self.top_level_alternates = True
         return branches[0] if len(branches) == 1 else ("alt", branches)
 
     def _concat(self) -> tuple:
@@ -582,7 +593,6 @@ class _Parser:
         code = self.text[self.pos + 2 : self.pos + 4]
         if nxt == "x" and len(code) == 2 and set(code) <= _HEX_DIGITS and int(code, 16) < 0x80:
             self.pos += 4
-            self.spelled.add(chr(int(code, 16)))
             return chr(int(code, 16))
         if not nxt.isascii() or not nxt.isprintable() or nxt.isalnum() or nxt in "<>":
             raise _Refused(f"the escape \\{nxt}")
@@ -739,6 +749,39 @@ def _complement(
     if nxt <= ord(_MAX_CHAR):
         out.append((chr(nxt), _MAX_CHAR))
     return tuple(out)
+
+
+def _forces_one_of(node: tuple, chars: frozenset[str]) -> bool:
+    """Whether every text *node* matches holds a character of *chars*.
+
+    A set forces one when it is not negated and every character it holds is one
+    (``[;|]``, a ``\\x3b`` escape, a literal); a negated set, ``.`` and an assertion
+    never do. A concatenation forces one when any item does, an alternation when
+    every branch does, a repeat when its body does and it runs at least once
+    (``+``, ``{1,}``), so ``?`` and ``*`` never do.
+    """
+    kind = node[0]
+    if kind == "set":
+        negated, members, ranges = node[1]
+        return (
+            not negated
+            and members <= chars
+            and all(
+                ord(hi) - ord(lo) < len(chars)
+                and all(chr(code) in chars for code in range(ord(lo), ord(hi) + 1))
+                for lo, hi in ranges
+            )
+        )
+    if kind == "cat":
+        return any(_forces_one_of(child, chars) for child in node[1])
+    if kind == "alt":
+        return all(_forces_one_of(child, chars) for child in node[1])
+    if kind == "plus":
+        return _forces_one_of(node[1], chars)
+    if kind == "repeat":
+        return node[2] >= 1 and _forces_one_of(node[1], chars)
+    # An assertion matches no character; ``?`` and ``*`` may match none.
+    return False
 
 
 def _compile(tree: tuple) -> tuple[tuple[tuple, ...], int]:
@@ -1222,22 +1265,24 @@ def _run(program: tuple[tuple, ...], start: int, command: str, end: int, budget:
 
 #: Spellings :func:`parse` reads narrower than kiro-cli's Rust engine does, which is
 #: safe for a grant and unsafe for a deny: the word boundaries ``\\<``, ``\\>`` and
-#: ``\\b{`` (literal text here). Plain substring tests, never a pattern. Alternation
-#: is the third (``Pattern.alternates``: ``\\Aa|b\\z`` is "starts with a or ends with
-#: b" in Rust, exactly ``a`` or ``b`` here); a ``|`` in a class or escaped is a
-#: literal in both. An ``ascii_only`` entry, the other narrower reading, is unknown
-#: for a command holding a non-ASCII character (:func:`denied_match`).
+#: ``\\b{`` (literal text here). Plain substring tests, never a pattern. Top-level
+#: alternation is the third (``Pattern.top_level_alternates``: ``\\Aa|b\\z`` is
+#: "starts with a or ends with b" in Rust, exactly ``a`` or ``b`` here); a ``|``
+#: inside a group (``(a|b) .*``) reads alike in both, as does one in a class or
+#: escaped, a literal. An ``ascii_only`` entry, the other narrower reading, is
+#: unknown for a command holding a non-ASCII character (:func:`denied_match`).
 _DENY_UNSAFE = ("\\<", "\\>", "\\b{")
 
 
 def parse_deny(raw: object) -> Pattern | None:
     """*raw* as a ``deniedCommands`` entry, or ``None`` when :func:`parse` cannot read
-    it as wide as kiro-cli does (:data:`_DENY_UNSAFE`, ``Pattern.alternates``), so
-    the caller treats it as unknown and grants nothing."""
+    it as wide as kiro-cli does (:data:`_DENY_UNSAFE`,
+    ``Pattern.top_level_alternates``), so the caller treats it as unknown and
+    grants nothing."""
     if not isinstance(raw, str) or any(piece in raw for piece in _DENY_UNSAFE):
         return None
     pattern = parse(raw)
-    return None if pattern is None or pattern.alternates else pattern
+    return None if pattern is None or pattern.top_level_alternates else pattern
 
 
 def denied_match(

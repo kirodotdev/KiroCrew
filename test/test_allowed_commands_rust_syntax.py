@@ -288,15 +288,80 @@ def test_a_deny_read_by_ascii_is_unknown_for_a_non_ascii_command() -> None:
     assert denied_match([r"^make (?i)CLEAN"], "make clean x", word_bounded=True) is True
 
 
-def test_a_deny_reads_a_literal_pipe_but_not_alternation() -> None:
-    """A ``|`` in a class or escaped is a literal, read alike here and in Rust, so
-    such a deny is checked; alternation (``\\Aa|b\\z`` reads wider in Rust) is not."""
+def test_a_deny_reads_a_literal_or_grouped_pipe_but_not_top_level_alternation() -> None:
+    """A ``|`` in a class, escaped or inside a group is read alike here and in Rust,
+    so such a deny is checked; a top-level alternation (``\\Aa|b\\z`` reads wider
+    in Rust) is not."""
     deny = r".*[;&|`$<>(){}\\\n].*"
     assert denied_match([deny], "sleep 5") is False
     assert denied_match([deny], 'git commit -m "fix(x)"') is True
     assert denied_match([r"make \|"], "make build") is False
     assert denied_match([r"make clean|npm publish"], "make build") is None
-    assert denied_match([r"(make|npm) publish"], "make build") is None
+    assert denied_match([r"(make|npm) publish"], "make build") is False
+    assert denied_match([r"(make|npm) publish"], "npm publish x", word_bounded=True) is True
+    assert denied_match([r"^(echo|printf) y$"], "printf y") is True
+
+
+@pytest.mark.parametrize(
+    ("entry", "top_level"),
+    [
+        ("rm .*|shred .*", True),
+        ("^rm .*|shred .*$", True),
+        (r"\Arm .*|shred .*\z", True),
+        ("(a|b)|c", True),
+        ("(rm|shred) .*", False),
+        ("^.*tool (sub|subcommand) (merge|clone)( .*)?$", False),
+        ("rm(| -rf) .*", False),
+        ("((a|b)c)", False),
+        ("(?i:rm|shred) .*", False),
+        (r"rm \| .*", False),
+        ("rm [|] .*", False),
+    ],
+)
+def test_only_a_pipe_outside_every_group_is_top_level_alternation(
+    entry: str, top_level: bool
+) -> None:
+    """``parse_deny`` refuses exactly the entry whose ``|`` sits outside every group:
+    the one Rust anchors branch by branch. A grouped one reads alike and is read."""
+    parsed = parse(entry)
+    assert parsed is not None and parsed.top_level_alternates is top_level
+    assert (allowed_commands.parse_deny(entry) is None) is top_level
+
+
+@pytest.mark.parametrize(
+    ("entry", "forces"),
+    [
+        ("rm .*;.*", True),
+        ("^rm .*;.*$", True),
+        ("x[;|]y", True),
+        ("[;-<]", True),
+        (r"rm \x3b.*", True),
+        (r"rm \| .*", True),
+        ("rm [|] .*", True),
+        ("rm;+", True),
+        ("rm;{1,}", True),
+        ("(;|&)x", True),
+        ("(yes|rm .*;.*)", False),
+        ("(;|a)x", False),
+        ("x[;a]y", False),
+        ("[;-=]", False),
+        ("x[^;]y", False),
+        ("rm;?", False),
+        ("rm;*", False),
+        ("rm;{0,2}", False),
+        ("rm .*", False),
+        (".*", False),
+        ("^(echo|printf) y$", False),
+    ],
+)
+def test_an_entry_every_match_of_which_holds_a_separator_is_marked(
+    entry: str, forces: bool
+) -> None:
+    """``forces_ungrantable`` is read from the parsed entry: a literal, a ``\\x``
+    escape or a class of only such characters, in every match, marks it; a branch
+    or an optional piece without one does not."""
+    parsed = parse(entry)
+    assert parsed is not None and parsed.forces_ungrantable is forces
 
 
 @pytest.mark.parametrize("unjudged", [r"make \w+", r"make \p{L}"])

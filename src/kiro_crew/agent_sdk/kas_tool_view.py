@@ -414,8 +414,8 @@ def deny_sentences(
             "receive. Kiro Crew's own approval gate refuses a plain command they name, "
             "and each command of a plain chain (&&, ||, ;, |). It does not judge any "
             "other command, such as one with $(...), a backtick, a redirect, a newline, "
-            "a trailing &, a tab, a ( ) group, or a quote, a backslash, a non-ASCII "
-            "character, PowerShell's --%, # or [[ in a chain"
+            "a trailing &, a tab, a ( ) group, or a chain holding a quote, a backslash, "
+            "a non-ASCII character, PowerShell's --%, # or [["
             + (
                 "."
                 if shell_refused
