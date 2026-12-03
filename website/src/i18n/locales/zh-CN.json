@@ -22310,6 +22310,8 @@
     "facet_tags": "标签",
     "field_created": "创建时间",
     "field_updated": "更新时间",
+    "field_topic": "主题",
+    "topic_memories_other": "{{formatted}} 条记忆",
     "filters": "筛选",
     "for_experiences": "{{group}} · 经历",
     "for_facts_lessons": "{{group}} · 事实、经验",
