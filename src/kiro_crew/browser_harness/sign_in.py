@@ -148,11 +148,14 @@ async def _reopen(
     }
     outcomes = list(outcomes)
     result: dict[str, Any] = {}
+    landing = _landing(outcomes)
     for count in range(1, REOPENS_MAX + 1):
         guard.restart_chain(target)
         try:
+            # A sign whose result is in the URL opens that URL once (the guard judged
+            # it for this tab); every other re-open opens the URL the agent asked for.
             result = await asyncio.wait_for(
-                harness_ops.navigate_to(ctx, url, label=f"Open {host} signed in"),
+                harness_ops.navigate_to(ctx, landing or url, label=f"Open {host} signed in"),
                 SIGN_IN_NAV_S,
             )
         except asyncio.TimeoutError:
@@ -180,7 +183,17 @@ async def _reopen(
         if not again:
             break
         seen |= fresh
+        landing = _landing(got)
     return result, outcomes
+
+
+def _landing(outcomes: list[dict[str, Any]]) -> str:
+    """The landing of the last sign during the navigate that named one, else ``""``."""
+    for o in reversed(outcomes):
+        if o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN and o.get("during_navigate"):
+            if o.get("landing"):
+                return str(o["landing"])
+    return ""
 
 
 def _not_reopened(outcome: dict[str, Any], capped: Collection[str] = ()) -> dict[str, Any]:
