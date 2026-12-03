@@ -1045,9 +1045,10 @@ ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR = frozenset({ACP_BACKEND_CLAUDE})
 # Live captures, one per member: kiro-cli 2.32.0 bills each turn as a ``_kiro.dev/metadata``
 # meteringUsage unit=credit entry (acp_frames/kiro/compaction-live.jsonl); KAS 0.66.70 as a
 # turn_completion promptTurnSummaries unit=credit entry (acp_frames/kas/turn-usage-live.jsonl);
-# claude, opencode, goose and codex as token counts on the ``session/prompt`` result's ``usage``
-# (acp_frames/claude/session.jsonl, acp_frames/opencode/session-live.jsonl,
-# acp_frames/goose/turn-live.jsonl, acp_frames/codex/session-live.jsonl). codex-acp 2.12.1
+# claude, opencode, goose, codex and antigravity as token counts on the ``session/prompt``
+# result's ``usage`` (acp_frames/claude/session.jsonl, acp_frames/opencode/session-live.jsonl,
+# acp_frames/goose/turn-live.jsonl, acp_frames/codex/session-live.jsonl,
+# acp_frames/antigravity/turn-live-tools.jsonl). codex-acp 2.12.1
 # answers ``usage: null`` on a turn the provider refused (acp_frames/codex/turn-usage-null-live.jsonl,
 # an HTTP 503), which ``parse_prompt_token_usage`` reads as no counts.
 ACP_BACKENDS_REPORT_USAGE = frozenset(
@@ -1058,6 +1059,7 @@ ACP_BACKENDS_REPORT_USAGE = frozenset(
         ACP_BACKEND_OPENCODE,
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_CODEX,
+        ACP_BACKEND_ANTIGRAVITY,
     }
 )
 

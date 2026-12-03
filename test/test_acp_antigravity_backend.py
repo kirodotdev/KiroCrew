@@ -1765,3 +1765,47 @@ def test_other_backends_gain_no_unreadable_mark_from_the_antigravity_channel(
     event = client._build_permission_event(_titled_ask("call-big"))
     assert event is not None
     assert event.mcp_identity_unreadable is False
+
+
+# --- Antigravity turn usage reporting (ACP_BACKENDS_REPORT_USAGE) -----------------------
+
+
+@pytest.mark.asyncio
+async def test_antigravity_reports_turn_usage_from_live_turn_frames() -> None:
+    """Antigravity 1.4.4 sends ``usage_update`` notifications and per-turn ``usage``
+    token counts on prompt completion (``turn-live-tools.jsonl``)."""
+    from unittest.mock import patch
+
+    from kiro_crew.acp.types import ACP_BACKENDS_REPORT_USAGE, EVENT_COMPLETE, TurnUsage
+    from kiro_crew.providers.acp import AcpProvider
+
+    assert ACP_BACKEND_ANTIGRAVITY in ACP_BACKENDS_REPORT_USAGE
+    with patch("kiro_crew.providers.acp.AcpClient"):
+        provider = AcpProvider(acp_backend=ACP_BACKEND_ANTIGRAVITY)
+    provider._client = _mcp_client()
+    assert provider.reports_turn_usage is True
+
+    frames = _live_frames("turn-live-tools.jsonl")
+    # First live turn ends at prompt result id=3 (index 10 in frames after skipping _meta line).
+    turn_updates = frames[2:10]
+    prompt_result = frames[10]
+
+    async def _fake_loop(req_id, timeout):
+        del req_id, timeout
+        for raw in turn_updates:
+            yield ("update", JsonRpcMessage.from_dict(raw))
+        yield ("complete", JsonRpcMessage.from_dict(prompt_result))
+
+    client = _mcp_client()
+    client._prompt_loop = _fake_loop  # type: ignore[assignment]
+    events = [event async for event in client._dispatch_events(req_id=3, timeout=5.0)]
+    complete = next(e for e in events if e.kind == EVENT_COMPLETE)
+    assert isinstance(complete.usage, TurnUsage)
+    assert complete.usage.input_tokens == 32536
+    assert complete.usage.output_tokens == 92
+    assert complete.usage.cache_read_tokens == 14075
+    assert complete.usage.cache_creation_tokens == 0
+    assert client.last_prompt_stats.context_window_tokens == 1048576
+    assert client.last_prompt_stats.context_used_tokens == 30522
+    assert client.last_prompt_stats.context_pct == 2.9
+
