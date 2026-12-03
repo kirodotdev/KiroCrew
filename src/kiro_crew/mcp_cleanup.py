@@ -69,8 +69,11 @@ def mcp_entry_names_launch(entry: Any) -> bool:
     return any(isinstance(entry.get(key), str) and entry.get(key) for key in ("command", "url"))
 
 
-def drop_superseded_registry_marker(entry: dict, spec: dict) -> None:
+def drop_superseded_registry_marker(entry: dict, spec: dict) -> bool:
     """Drop *entry*'s registry marker when *spec* declares a launch without one.
+
+    Returns whether the marker was dropped, so a caller can move the launch's
+    other fields across with it.
 
     A ``"type": "registry"`` entry defers its launch to an admin's catalog
     (:func:`mcp_entry_is_registry_governed`), and the gateway refuses to route
@@ -86,6 +89,8 @@ def drop_superseded_registry_marker(entry: dict, spec: dict) -> None:
         and not mcp_entry_is_registry_governed(spec)
     ):
         entry.pop("type", None)
+        return True
+    return False
 
 
 def mcp_entry_installs_server(entry: Any) -> bool:

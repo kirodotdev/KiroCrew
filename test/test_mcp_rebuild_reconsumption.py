@@ -492,6 +492,46 @@ class TestASupersededRegistryMarkerIsDropped:
         )
         assert out["srv"]["type"] == "registry"
 
+    def test_a_kiro_global_switch_to_a_url_launch_keeps_the_server(self, tmp_path: Path) -> None:
+        """A URL-only launch replaces the pointer with its endpoint, not with nothing.
+
+        A URL entry has no ``command`` for the command-unit merge to copy, so the
+        marker must not be dropped without the transport fields: the entry would
+        name no launch and the server would be removed from the spec.
+        """
+        cfg_dir = _bundled_defaults(tmp_path)
+        _emitted(tmp_path, cfg_dir, {"srv": _POINTER})
+        remote = {"url": "https://mcp.example.test/mcp", "headers": {"X-Key": "k"}}
+        out = _emitted(tmp_path, cfg_dir, {"srv": remote})
+        assert "srv" in out, "the URL launch was dropped with the marker"
+        assert out["srv"]["url"] == remote["url"]
+        assert out["srv"]["headers"] == remote["headers"]
+        assert "type" not in out["srv"]
+
+    def test_a_url_switch_keeps_what_only_the_spec_holds(self, tmp_path: Path) -> None:
+        """A grant the user set on the generated spec survives the switch."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        _emitted(tmp_path, cfg_dir, {"srv": _POINTER})
+        spec_path = tmp_path / "kiro_agents" / "kirocrew.json"
+        cfg = json.loads(spec_path.read_text())
+        cfg["mcpServers"]["srv"]["autoApprove"] = ["some_tool"]
+        spec_path.write_text(json.dumps(cfg))
+        out = _emitted(tmp_path, cfg_dir, {"srv": {"url": "https://mcp.example.test/mcp"}})
+        assert out["srv"]["url"] == "https://mcp.example.test/mcp"
+        assert out["srv"].get("autoApprove") == ["some_tool"]
+
+    def test_a_url_switch_keeps_its_transport_type(self, tmp_path: Path) -> None:
+        """A transport ``type`` the URL entry names is its own, not the marker's."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        _emitted(tmp_path, cfg_dir, {"srv": _POINTER})
+        out = _emitted(
+            tmp_path,
+            cfg_dir,
+            {"srv": {"type": "http", "url": "https://mcp.example.test/mcp"}},
+        )
+        assert out["srv"]["type"] == "http"
+        assert out["srv"]["url"] == "https://mcp.example.test/mcp"
+
     def test_registry_mode_keeps_the_marker_a_store_launch_meets(
         self, tmp_path: Path, monkeypatch
     ) -> None:
