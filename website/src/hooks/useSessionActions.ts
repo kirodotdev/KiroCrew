@@ -118,6 +118,10 @@ export interface SessionActions {
   toggleRead: (slotKey: string) => void
   /** Toggle pinned. */
   togglePin: (slotKey: string) => void
+  /** Pin a session. Settles once the gateway has answered the pin: a caller
+   *  that writes the pinned order after it waits on this, because the gateway
+   *  refuses an order naming a session it has not pinned. */
+  pin: (slotKey: string) => Promise<unknown>
   /** Toggle the "mute sessions it opens" rule on a creating session. */
   toggleMutesOpened: (slotKey: string) => void
   /** Toggle the per-row mute of this session. */
@@ -456,7 +460,7 @@ export function useSessionActions(mode?: string, opts?: {
   // Destructure the stable `mutate` fns so the action callbacks below aren't
   // recreated on every render (the mutation result objects are new each render).
   const { mutate: forkMutate } = forkMutation
-  const { mutate: pinMutate } = pinMutation
+  const { mutate: pinMutate, mutateAsync: pinMutateAsync } = pinMutation
   const { mutate: muteFlagMutate } = muteFlagMutation
   const { mutate: reloadMutate } = reloadMutation
 
@@ -490,6 +494,7 @@ export function useSessionActions(mode?: string, opts?: {
     const isPinned = store.getState().dashboard.slots.find(s => s.key === slotKey)?.pinned ?? false
     pinMutate({ key: slotKey, pinned: !isPinned })
   }, [pinMutate])
+  const pin = useCallback((slotKey: string) => pinMutateAsync({ key: slotKey, pinned: true }), [pinMutateAsync])
 
   const toggleMuteFlag = useCallback((slotKey: string, flag: MuteFlag) => {
     const current = store.getState().dashboard.slots.find(s => s.key === slotKey)?.[flag] ?? false
@@ -512,7 +517,7 @@ export function useSessionActions(mode?: string, opts?: {
 
   const close = useCallback((slotKey: string) => closeSessionAsking(dispatch, slotKey), [dispatch])
 
-  return { duplicate, forkError, clearForkError, toggleRead, togglePin, toggleMutesOpened, toggleMuted, toggleSourceLinksOff, copyLink, move, reload, close }
+  return { duplicate, forkError, clearForkError, toggleRead, togglePin, pin, toggleMutesOpened, toggleMuted, toggleSourceLinksOff, copyLink, move, reload, close }
 }
 
 /** The confirmation a close of *slotKey* would raise now, or `null` when it closes at once.

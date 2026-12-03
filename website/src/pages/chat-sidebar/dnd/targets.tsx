@@ -3,12 +3,14 @@
 import { useDndContext, useDroppable } from '@dnd-kit/core'
 import { createContext, useContext, useRef, useState, useCallback, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { EyeOff, Repeat, MessagesSquare, CornerDownRight, Columns2 } from 'lucide-react'
+import { EyeOff, Repeat, MessagesSquare, CornerDownRight, Columns2, Pin } from 'lucide-react'
+import { AnimatePresence, motion } from 'framer-motion'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import type { SessionRefBlockReason } from '../../../utils/sessionRefs'
 import { i18nT } from '../../../i18n/t'
 import { CHAT_PANE_DROP_TYPE, SPLIT_PANE_DROP_TYPE } from './collision'
+import { dropPinsSession, pinPlaceOf, type RowDropData, type SessionDragData } from './pinDrop'
 import type { ChatFolder } from '../../../types'
 import FolderGlyph from '../../../components/FolderGlyph'
 import type { Slot } from '../types'
@@ -475,7 +477,60 @@ export function SessionDragGhost({ slot, fallbackLabel }: { slot?: Slot; fallbac
   // The ghost reads as the row it lifts: "Untitled session" for an untitled
   // slot, never its key (#22049).
   const label = slot ? sessionDisplayTitle(slot) : fallbackLabel
+  // While a release here would pin the session (drag to pin), a pin badge pops
+  // onto the ghost's top-left corner, where a count badge sits on an icon, and
+  // the ghost takes the accent border the drop targets use. The badge is drawn
+  // outside the label's box, so it sits on a wrapper the truncation cannot clip.
+  // The reads are guarded like the collision layer's: a ghost must never throw
+  // mid-render, even under a context whose active item carries no data ref.
+  const { active, over } = useDndContext()
+  const willPin = dropPinsSession(
+    active?.data?.current as SessionDragData | undefined,
+    over?.data?.current as RowDropData | undefined,
+  )
   return (
-    <div data-testid="session-drag-ghost" className="bg-bg-elevated border border-border rounded-md px-3 py-2 text-[13px] text-text shadow-lg max-w-[240px] truncate pointer-events-none">{label}</div>
+    <div data-testid="session-drag-ghost" data-will-pin={willPin ? 'true' : undefined} className="relative max-w-[240px] pointer-events-none">
+      <div className={`bg-bg-elevated border rounded-md px-3 py-2 text-[13px] text-text shadow-lg truncate transition-colors ${willPin ? 'border-accent' : 'border-border'}`}>{label}</div>
+      <AnimatePresence>
+        {willPin && (
+          <motion.span
+            key="pin"
+            data-testid="session-drag-pin-badge"
+            aria-hidden="true"
+            initial={{ scale: 0, rotate: -45, opacity: 0 }}
+            animate={{ scale: 1, rotate: 0, opacity: 1 }}
+            exit={{ scale: 0, opacity: 0, transition: { duration: 0.12 } }}
+            transition={{ type: 'spring', stiffness: 700, damping: 16 }}
+            className="absolute -top-2 -left-2 size-[18px] rounded-full bg-accent text-accent-fg ring-2 ring-bg-elevated shadow-[0_0_4px_var(--accent-glow)] flex items-center justify-center"
+          >
+            <Pin size={10} strokeWidth={2.5} />
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+const INSERTION_LINE_CLS = 'absolute left-3 right-3 h-0.5 rounded-full bg-accent pointer-events-none z-20'
+
+/** The line a session row draws while a reorder drag hovers it, on the side the
+ *  drop seats the dragged row: `below` from the two rows' places in their order.
+ *  A pinned row hovered by an unpinned session (`joining`, drag to pin) takes
+ *  the side from the collision layer's pointer half instead (`pinPlaceOf`). */
+export function RowInsertionLine({ pinned, joining, below }: { pinned: boolean; joining: boolean; below: boolean }) {
+  if (joining) return <PinJoinInsertionLine />
+  return (
+    <span data-testid={pinned ? 'pinned-session-insertion' : 'manual-session-insertion'} aria-hidden="true"
+      className={`${INSERTION_LINE_CLS} ${below ? '-bottom-[1px]' : '-top-[1px]'}`} />
+  )
+}
+
+/** Its own component so only the hovered row reads the drag context, which
+ *  changes on every pointer move. */
+function PinJoinInsertionLine() {
+  const place = pinPlaceOf(useDndContext().collisions)
+  return (
+    <span data-testid="pinned-session-insertion" data-pin-place={place} aria-hidden="true"
+      className={`${INSERTION_LINE_CLS} ${place === 'after' ? '-bottom-[1px]' : '-top-[1px]'}`} />
   )
 }
