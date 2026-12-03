@@ -23,6 +23,7 @@ from kiro_crew.agent_capabilities import (
     CapabilityError,
     _digest,
     prepare_member_capabilities,
+    reconcile_member_capabilities,
 )
 
 
@@ -319,3 +320,102 @@ def test_permissions_removed_for_a_missing_bundled_engine_is_vouched(
     save(service)
 
     assert agent_state.get_capabilities(target)["materialized"] == _digest(spec)
+
+
+def _move_generation():
+    """What a gateway restart or a ceiling install does to a saved generation."""
+    from kiro_crew.platform.context import current_context, set_context
+
+    set_context(current_context())
+
+
+def _refusal(action):
+    """The code *action* was refused with, or ``None`` when it went through."""
+    try:
+        action()
+    except CapabilityError as exc:
+        return exc.code
+    return None
+
+
+def _add_server(spec):
+    spec["mcpServers"]["extra"] = {"command": "extra", "args": []}
+    spec["allowedTools"] = [*spec["allowedTools"], "@extra"]
+
+
+def _repoint_server(spec):
+    spec["mcpServers"]["search"]["command"] = "/moved/search"
+
+
+@pytest.mark.parametrize("permissions", [False, True])
+@pytest.mark.parametrize("change", [_add_server, _repoint_server])
+def test_outside_edit_is_named_once_the_governance_generation_moved(
+    editor,  # noqa: F811 -- pytest fixture by name
+    change,
+    permissions,
+):
+    """A changed file keeps a stale generation for good, so the check names the change.
+
+    The fork refresh stops at the changed file before it saves, and a save is the
+    one writer of the generation. Naming the stale generation instead leaves the
+    Approvals section with no review to offer.
+
+    With a ``permissions`` block the file is the shape a current kiro-cli gets: an
+    outside writer that adds an approval leaves the block Crew derived for the
+    reviewed approvals, which the repair writes back unchanged.
+    """
+    service, home, specs, parent = editor
+    if permissions:
+        parent["permissions"] = {"rules": []}
+        (specs / "parent.json").write_text(json.dumps(parent), encoding="utf-8")
+    spec, _target, path = _enrolled(service, home, specs)
+    assert ("permissions" in spec) is permissions
+    change(spec)
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    _move_generation()
+
+    with pytest.raises(CapabilityError, match="materialization_changed"):
+        reconcile_member_capabilities("A")
+    with pytest.raises(CapabilityError, match="materialization_changed"):
+        prepare_member_capabilities("A")
+    runtime = service.get("A")["runtime"]
+    assert (runtime["status"], runtime["error_code"]) == ("failed", "materialization_changed")
+
+    # Review change, then Save, on an empty draft.
+    assert _refusal(lambda: save(service)) is None
+
+    assert prepare_member_capabilities("A")["status"] == "unverified"
+    reconcile_member_capabilities("A")
+    assert "error_code" not in service.get("A")["runtime"]
+
+
+def test_unchanged_file_with_a_stale_generation_still_reads_pending(
+    editor,  # noqa: F811 -- pytest fixture by name
+):
+    service, home, specs, _ = editor
+    _enrolled(service, home, specs)
+    _move_generation()
+
+    with pytest.raises(CapabilityError, match="governance_reconciliation_pending"):
+        prepare_member_capabilities("A")
+
+
+def test_hand_edited_permissions_beside_an_outside_approval_still_need_review(
+    editor,  # noqa: F811 -- pytest fixture by name
+):
+    """A block that is neither derivation is a hand edit, changed approvals or not."""
+    service, home, specs, parent = editor
+    parent["permissions"] = {"rules": []}
+    (specs / "parent.json").write_text(json.dumps(parent), encoding="utf-8")
+    spec, target, path = _enrolled(service, home, specs)
+    original_intent = agent_state.get_capabilities(target)
+    _add_server(spec)
+    spec["permissions"] = {"rules": [{"capability": "fsWrite", "effect": "allow"}]}
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    on_disk = path.read_bytes()
+
+    with pytest.raises(CapabilityError, match="alternate_permissions_require_review"):
+        save(service)
+
+    assert agent_state.get_capabilities(target) == original_intent
+    assert path.read_bytes() == on_disk
