@@ -35,6 +35,14 @@ _ALLOWED = (
     # a comma inside quotes is part of one pattern, not an array separator
     r"Remove-Item -Recurse -Force ~/* -Include '*.tmp','*.log'",
     r'Remove-Item -Recurse -Force ~/* -Include "*.tmp,*.log"',
+    r'Remove-Item -Recurse -Force ~/* -Include "*.tmp","*.log"',
+    # an escaped quote with no comma on the line: one pattern in either shell
+    r"Remove-Item -Path ~ -Recurse -Force -Include 'it''s.tmp'",
+    # a doubled single quote: both shells agree on where the quoted text runs
+    r"Remove-Item -Path ~ -Recurse -Force -Include 'it''s.tmp', 'b*'",
+    r"""Remove-Item -Recurse -Force ~/* -Include "*.tmp",'*.log'""",
+    r"""Remove-Item -Recurse -Force C:/ -Filter 'a,b*' """,
+    r"""Remove-Item -Recurse -Force ~/* -Exclude "*.tmp" -Include 'x*', "y*" """,
     # GNU rm refuses a word it cannot read as its own options, so the f in ``-filter`` or
     # ``-fo`` is no force for a drive root; PowerShell's reading sees the narrowing filter
     r"rm -Recurse -Force C:/ -filter *.tmp",
@@ -105,6 +113,14 @@ _REFUSED = (
     r'Remove-Item -Path ~ -Recurse -Force -Include "a\", "*"',
     r'Remove-Item -Path ~ -Recurse -Force -Include "a`", "*"',
     r"Remove-Item -Path ~ -Recurse -Force -Include 'a*, '*'",
+    # an escaped quote is read differently by bash and PowerShell: refused, even when the
+    # array PowerShell would bind narrows
+    r'Remove-Item -Path ~ -Recurse -Force -Include "a`"b.tmp", "c*"',
+    r'Remove-Item -Path ~ -Recurse -Force -Include "a\"b.tmp", "c*"',
+    r"""Remove-Item -Path C:/ -Recurse -Force -Include "*.tmp", 'it''s', "*" """,
+    # mixed quoting with a bare comma still binds the match-all element
+    r"""Remove-Item -Path ~ -Recurse -Force -Include "*.tmp", '*'""",
+    r"""Remove-Item -Path ~ -Recurse -Force -Include '*.tmp',"*" """,
     # a comma list on the positional or -Path value is all targets
     r"Remove-Item -Recurse -Force ./build, ~",
     r"Remove-Item -Recurse -Force ./build,~",
