@@ -1586,10 +1586,19 @@ async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monke
     gateway_log.emit = records.append  # type: ignore[method-assign]
     crew, own = logging.getLogger("kiro_crew"), memory_graph_service.logger
     levels = (crew.level, own.level)
-    crew.addHandler(gateway_log)
-    crew.setLevel(logging.WARNING)
-    own.setLevel(logging.NOTSET)
+    # The line follows the adoption: a file that was not adopted is never named.
+    lines_at_adoption: list[int] = []
+    adopt = memory_graph_service.LayoutSidecar.adopt
+
+    def adopting(sidecar, built_file):
+        lines_at_adoption.append(sum("memory graph" in r.getMessage() for r in records))
+        return adopt(sidecar, built_file)
+
+    monkeypatch.setattr(memory_graph_service.LayoutSidecar, "adopt", adopting)
     try:
+        crew.addHandler(gateway_log)
+        crew.setLevel(logging.WARNING)
+        own.setLevel(logging.NOTSET)
         body = await _get(env, api.api_memory_graph_overview, name)
         assert body["status"] == memory_graph_service.STATUS_BUILDING
         body = await _get(env, api.api_memory_graph_overview, name)
@@ -1607,6 +1616,7 @@ async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monke
         )
     ]
     lines = [line for _level, line in written]
+    assert lines_at_adoption == [0]
     assert str(env.home) not in lines[0]
 
 

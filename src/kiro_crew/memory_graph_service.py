@@ -387,18 +387,22 @@ class StoreGraph:
             # on Windows files none: its file is adopted unopened, with no line.
             tied = memory_graph_files.child_tied_to_gateway()
             built = (LayoutSidecar(build.out).meta() or {}) if tied else {}
-            if gl.BUILD_SECONDS in built:
-                # Written at the default log level too: a build's time is for the
-                # person who runs with ``agent.log_level`` left at WARNING.
+            timed = gl.BUILD_SECONDS in built
+            # The built file's size, read before the adoption renames it.
+            size = build.out.stat().st_size if timed else 0
+            self.sidecar.adopt(build.out)
+            if timed:
+                # After the adoption, so the line never names a file that was not
+                # adopted. Written at the default log level too: a build's time is
+                # for the person who runs with ``agent.log_level`` left at WARNING.
                 info_past_default_gate(
                     logger,
                     "memory graph layout of store %s built: %s rows in %s s, %s bytes",
                     self.name,
                     built.get("n"),
                     built[gl.BUILD_SECONDS],
-                    build.out.stat().st_size,
+                    size,
                 )
-            self.sidecar.adopt(build.out)
             self._failed_at = 0.0
             # Stamp first: a write that lands during the reconcile changes the
             # files after this stamp, so the next read reconciles it.
