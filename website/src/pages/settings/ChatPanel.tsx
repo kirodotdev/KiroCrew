@@ -6,6 +6,7 @@ import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav
 import { Btn } from '../../components/ui'
 import { MessageSquare, PenLine, Layers, PanelRight, Bot, UserRound, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
+import { useIsMobile } from '../../hooks/useIsMobile'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { FOLLOWUP_START_SENDS_KEY } from '../chat/followupStartSends'
 import { loadChatConfig, saveChatConfig, MIN_MESSAGE_FONT_SIZE, MAX_MESSAGE_FONT_SIZE, type ChatConfig, type ContentWidth, type DashboardConfig, type MemoryMode, type SendMode } from '../chat/ChatSettings'
@@ -63,6 +64,10 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   const qc = useQueryClient()
   const provider = useProvider()
   const [chatCfg, setChatCfg] = useState<ChatConfig>(loadChatConfig)
+  // In the phone layout the chat fills the screen whatever Content Width says,
+  // so the row says on one visible line that the choice applies in the desktop
+  // layout (the form useIsMobile reports, not a screen width).
+  const phoneLayout = useIsMobile()
   const [saveError, rawSetSaveError] = useState('')
   // The failure banner is one shared slot written by every save on this panel,
   // so a pick may only auto-clear a failure that came from the SAME picker —
@@ -1076,7 +1081,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               acts on this browser's clipboard. Default off, since it
               overwrites the clipboard on every drag. */}
           <SettingsToggle label={i18nT('pages.settings.chatPanel.copy_on_select')} hint={i18nT('pages.settings.chatPanel.copy_on_select_desc')} checked={copyOnSelect} onChange={setCopyOnSelect} />
-          <SettingsButtonGroup label={i18nT('pages.settings.chatPanel.content_width')} hint={i18nT('pages.settings.chatPanel.compact_is_the_original_view_comfortable_and_ful')} value={chatCfg.contentWidth} options={[{ value: "compact", label: i18nT('pages.settings.chatPanel.compact') }, { value: "comfortable", label: i18nT('pages.settings.chatPanel.comfortable') }, { value: "full", label: i18nT('pages.settings.chatPanel.full') }]} onChange={v => setChat('contentWidth', v as ContentWidth)} />
+          <SettingsButtonGroup label={i18nT('pages.settings.chatPanel.content_width')} description={phoneLayout ? i18nT('pages.settings.chatPanel.content_width_phone_desc') : undefined} hint={phoneLayout ? undefined : i18nT('pages.settings.chatPanel.compact_is_the_original_view_comfortable_and_ful')} value={chatCfg.contentWidth} options={[{ value: "compact", label: i18nT('pages.settings.chatPanel.compact') }, { value: "comfortable", label: i18nT('pages.settings.chatPanel.comfortable') }, { value: "full", label: i18nT('pages.settings.chatPanel.full') }]} onChange={v => setChat('contentWidth', v as ContentWidth)} />
           <SettingsStepper
             label={i18nT('pages.settings.chatPanel.message_font_size')}
             hint={i18nT('pages.settings.chatPanel.message_font_size_desc')}

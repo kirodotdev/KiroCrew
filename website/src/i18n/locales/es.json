@@ -19109,6 +19109,7 @@
         "session_preview_lines": "Líneas de vista previa en las tarjetas de sesión",
         "session_preview_lines_desc": "Cuántas líneas puede ocupar la vista previa del último mensaje antes de recortarse",
         "content_width": "Ancho del contenido",
+        "content_width_phone_desc": "Se aplica en el diseño de escritorio.",
         "context": "Contexto",
         "turns": "Turnos",
         "context_usage_at_which_auto_compaction_triggers": "% de uso del contexto con el que se activa la compactación automática. Más bajo = compactación más frecuente y sesiones más largas. No se aplica a las sesiones de KAS, que compactan por su cuenta.",

@@ -18588,6 +18588,7 @@
         "session_preview_lines": "Vorschauzeilen auf Sitzungskarten",
         "session_preview_lines_desc": "Wie viele Zeilen die Vorschau der letzten Nachricht nutzen darf, bevor sie abgeschnitten wird",
         "content_width": "Inhaltsbreite",
+        "content_width_phone_desc": "Gilt im Desktop-Layout.",
         "context": "Kontext",
         "turns": "Durchläufe",
         "context_usage_at_which_auto_compaction_triggers": "Kontextnutzung in %, bei der die automatische Verdichtung ausgelöst wird. Niedriger = häufigere Verdichtung, längere Sitzungen. Gilt nicht für KAS-Sitzungen, die selbst verdichten.",

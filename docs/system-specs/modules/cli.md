@@ -1346,13 +1346,18 @@ value back.
 
 Once logging is set up, every record at the `kiro_crew` logger's level goes to
 `gateway.log`, and a command run from a terminal echoes it there too.
-`kirocrew chat` without `-v` is the exception, whatever `agent.log_level` says:
-its terminal is the conversation, so it echoes only `kiro_crew` records at ERROR
-and above, `kiro_crew.cli_chat`'s own warnings (they explain a refusal its notice
-tells the user to fix), every `SECURITY:` warning (a lost isolation or ceiling
-stays loud, SEC-009), and third-party warnings, which reach no file
-(`cli_logging._chat_console_filter`). If the log file cannot be opened, chat
-echoes every record.
+`kirocrew chat` and `kirocrew doctor` without `-v` are the exceptions, whatever
+`agent.log_level` says: chat's terminal is the conversation and doctor's is its
+report, so each echoes only `kiro_crew` records at ERROR and above, its own
+logger's records (`kiro_crew.cli_chat`'s warnings explain a refusal its notice
+tells the user to fix; doctor's is `kiro_crew.cli_doctor`), every `SECURITY:`
+warning (a lost isolation or ceiling stays loud, SEC-009), and third-party
+warnings, which reach no file (`cli_logging._kept_on_console`). When doctor kept
+any record off its terminal, its last line, on stdout, says how many and that
+`kirocrew -v doctor` shows them (`-vv` when one was a DEBUG record: `-v` sets
+INFO whatever `agent.log_level` says); the dispatch prints it in a `finally`, so
+it follows a doctor that exits 1 too (`cli_logging.print_doctor_held_back_line`).
+If the log file cannot be opened, both echo every record.
 
 ## Interactive Mode
 
@@ -1936,8 +1941,9 @@ not reconfigured; a stream without `reconfigure` does not raise) and
 different reason: its rows are `print()` calls while its probes log `WARNING`
 records to stderr, which is written at once. Captured (`kirocrew doctor 2>&1 |
 tee`, a file), a block-buffered stdout let a record land inside a half-written
-row; line by line, a record falls only between rows. It does not take records
-off doctor's terminal. Pinned by
+row; line by line, a record falls only between rows. Which records reach that
+terminal at all is the Verbosity rule's (above): without `-v` most internal ones
+go only to `gateway.log`. Pinned by
 `test_cli_main_entry.py::TestSeedDispatch::test_doctor_dispatch_line_buffers_stdout_before_the_first_row`.
 
 ### The startup and restart sign-in links print to a terminal only
