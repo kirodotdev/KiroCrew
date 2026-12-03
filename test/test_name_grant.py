@@ -259,12 +259,13 @@ class TestLoopSafety:
 
         entry = name_grant.refusal_for_command_off_loop
         assert inspect.iscoroutinefunction(entry)
-        assert "asyncio.to_thread(name_grant_refusal" in inspect.getsource(entry)
+        # Whitespace-folded: the call wraps once it carries the shell keyword.
+        assert "asyncio.to_thread(name_grant_refusal," in "".join(inspect.getsource(entry).split())
         # And it is the only thread dispatch in the module and its owners.
         from kiro_crew import name_grant_lookup, name_grant_refusals, name_grant_tables
 
         family = (name_grant, name_grant_refusals, name_grant_tables, name_grant_lookup)
-        source = "".join(inspect.getsource(module) for module in family)
+        source = "".join("".join(inspect.getsource(module).split()) for module in family)
         assert source.count("asyncio.to_thread(name_grant_refusal") == 1
 
     @pytest.mark.usefixtures("gate_world")
