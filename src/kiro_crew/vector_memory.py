@@ -773,6 +773,7 @@ class VectorMemoryStore:
     embed_episodic = _episodic_write.embed_episodic
     write_episodic = _episodic_write.write_episodic
     write_episodic_outcome = _episodic_write.write_episodic_outcome
+    duplicate_episode_id = _episodic_write.duplicate_episode_id
     has_episodic_text = _episodic_write.has_episodic_text
     restore_episodic = _episodic_write.restore_episodic
     delete_episodic = _episodic_write.delete_episodic

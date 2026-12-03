@@ -757,6 +757,29 @@ def build_message(
         if _lang:
             parts.append(_lang)
 
+    # A full session start re-sends none of the session-start parts below, yet a
+    # context rebuild (a context-cap trim) starts one under the same session key,
+    # so the set it pinned goes here. A brand-new session has none.
+    if (
+        is_new_session
+        and not minimal_context
+        and _member_turn.lifecycle is not ctx.MemberLifecycle.SLIM_RESUME
+    ):
+        _pinned = _turn.pinned_memory_part(
+            session_key=session_key, blocks_reads=blocks_reads, context_groups=store_groups
+        )
+        if _pinned:
+            parts.append(_pinned)
+
+    # Whether this turn may carry pinned memory, for a backend that compacts
+    # mid-turn; a turn that re-sends session start carries it there.
+    _turn.note_reminders_gate(
+        session_key=session_key,
+        blocks_reads=blocks_reads,
+        minimal_context=minimal_context,
+        context_groups=store_groups,
+    )
+
     # Post-compaction re-injection: the skills index was lost when the
     # session-start context was compacted. Re-inject it so the model can
     # still discover skills by name/$token/skill_search.
@@ -1003,10 +1026,7 @@ def build_message(
         # `build_message` runs only under `run_in_embed_pool`, so the captured
         # loop runs only the `decide` await.
         def select() -> list[str] | None:
-            from kiro_crew.decisions.points import (
-                HISTORY_ROLES,
-                MAX_HISTORY_MESSAGES,
-            )
+            from kiro_crew.decisions.points import HISTORY_ROLES, MAX_HISTORY_MESSAGES
             from kiro_crew.decisions.points.skills_select import selected_skills
 
             def prior_turns() -> list[dict]:
