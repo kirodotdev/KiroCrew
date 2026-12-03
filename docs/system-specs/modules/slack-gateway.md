@@ -255,7 +255,8 @@ own probe, and says which
 engine the pick runs on by the floor's own rule: KAS only when v3
 is supported and KAS is selectable, kiro-cli's v2 engine otherwise. After `_init_dashboard`,
 `kiro_on_kas_notice.schedule` waits for the floor task, then posts one bell note
-(`system.agent`, linking `/settings/agent`) when the stored pick is Kiro CLI and it
+(`system.agent`, linking `/settings/agent`, in the dashboard's language as
+`kiro_cli_on_kas`) when the stored pick is Kiro CLI and it
 loads as KAS (`kiro_cli_pick_backend`); an `O_EXCL` marker in the data home makes it once per
 install. A defaulted role waits until
 the floor task finishes, including

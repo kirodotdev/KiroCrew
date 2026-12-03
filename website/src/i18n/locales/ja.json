@@ -6894,7 +6894,9 @@
         "skill_set_aside_title": "スキル「{{name}}」のあなたのコピーを別の場所に移しました",
         "skill_set_aside_body": "組み込みスキル「{{name}}」と一致しなかったため、その名前は組み込み版が使うことになりました。あなたのコピーは {{path}} に移動され、読み込まれなくなりました。もう一度使うには、そのフォルダーの名前を、どの組み込みスキルも使っていない名前に変更し、先頭のドットを外してください。",
         "kas_telemetry_unconfirmed_title": "{{productName}} が KAS にテレメトリをオフにするよう依頼しました",
-        "kas_telemetry_unconfirmed_body": "kiro-cli のテレメトリがオフになっているため、{{productName}} は KAS エンジンにも、自身のテレメトリをオフにするよう依頼しました。KAS はこれに対する確認を返さないため、{{productName}} は反映されたかどうかを確かめられません。"
+        "kas_telemetry_unconfirmed_body": "kiro-cli のテレメトリがオフになっているため、{{productName}} は KAS エンジンにも、自身のテレメトリをオフにするよう依頼しました。KAS はこれに対する確認を返さないため、{{productName}} は反映されたかどうかを確かめられません。",
+        "kiro_cli_on_kas_title": "Kiro CLI は Kiro Agent で動くようになりました",
+        "kiro_cli_on_kas_body": "Kiro CLI は現在 Kiro Agent で動くため、新しいセッションはすでに Kiro Agent を使っています。「エージェントハーネス」を開いて、Kiro Agent を設定として保存してください。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",

@@ -7074,7 +7074,9 @@
         "skill_set_aside_title": "Deine Kopie des Skills „{{name}}“ wurde beiseitegelegt",
         "skill_set_aside_body": "Deine Kopie stimmte nicht mit dem integrierten Skill „{{name}}“ überein, daher trägt jetzt die integrierte Version diesen Namen. Deine Kopie wurde nach {{path}} verschoben und wird nicht mehr geladen. Um sie wieder zu nutzen, gib diesem Ordner einen Namen, den kein integrierter Skill verwendet, ohne den führenden Punkt.",
         "kas_telemetry_unconfirmed_title": "{{productName}} hat KAS gebeten, die Telemetrie zu deaktivieren",
-        "kas_telemetry_unconfirmed_body": "Deine kiro-cli-Telemetrie ist deaktiviert, daher hat {{productName}} die KAS-Engine gebeten, ihre Telemetrie ebenfalls zu deaktivieren. KAS bestätigt das nicht, daher kann {{productName}} nicht prüfen, ob es gewirkt hat."
+        "kas_telemetry_unconfirmed_body": "Deine kiro-cli-Telemetrie ist deaktiviert, daher hat {{productName}} die KAS-Engine gebeten, ihre Telemetrie ebenfalls zu deaktivieren. KAS bestätigt das nicht, daher kann {{productName}} nicht prüfen, ob es gewirkt hat.",
+        "kiro_cli_on_kas_title": "Kiro CLI läuft jetzt auf Kiro Agent",
+        "kiro_cli_on_kas_body": "Kiro CLI läuft jetzt auf Kiro Agent, daher nutzen neue Sitzungen bereits Kiro Agent. Öffne Agent-Harness, um Kiro Agent als deine Einstellung zu speichern."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",
