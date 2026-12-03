@@ -224,7 +224,7 @@ def test_import_skips_the_folder_finder_adds_when_it_zips_a_backup(tmp_path, fin
             except ValueError as exc:
                 outcome = f"ValueError: {exc}"
     assert isinstance(outcome, dict), outcome
-    crons = json.loads((target / "crons.json").read_text(encoding="utf-8"))
+    crons = json.loads((target / _CRONS_FILE).read_text(encoding="utf-8"))
     assert [job["name"] for job in crons["jobs"]] == ["daily-check"]
     leftovers = [p for p in target.rglob("*") if "__MACOSX" in p.parts or p.name.startswith("._")]
     assert leftovers == []
@@ -526,7 +526,7 @@ def test_a_command_cron_windows_cannot_run_is_reported_apart(tmp_path, monkeypat
     assert sorted(names) == ["cmd-job", "msg-job", "script-job"]
     assert summary.get("unrunnable_crons") == ["cmd-job"]
     assert summary.get("paused_crons") == ["script-job"]
-    jobs = json.loads((tmp_path / "target_mc" / "crons.json").read_text())["jobs"]
+    jobs = json.loads((tmp_path / "target_mc" / _CRONS_FILE).read_text())["jobs"]
     cmd_job = next(j for j in jobs if j["name"] == "cmd-job")
     assert cmd_job["user_paused"] is True and cmd_job["enabled"] is False
     assert [e["error"] for e in events].count(refusal) == 1, events
