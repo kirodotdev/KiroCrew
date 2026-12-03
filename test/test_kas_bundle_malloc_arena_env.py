@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from kiro_crew import kiro_cli, platform_compat_metrics
+from kiro_crew import kiro_cli, platform_compat
 from kiro_crew.acp import kas_bundle
 from kiro_crew.acp.harness.kas import KasHarness
 
@@ -26,7 +26,7 @@ def quiet_host(tmp_path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
     mp.setattr(kiro_cli, "mandatory_mcps_drop_allowed", lambda _binary: False)
     mp.setattr(kas_bundle, "kas_engines_root", lambda home=None: tmp_path / "kas")
     mp.setattr(kas_bundle, "bundled_kas_root", lambda: None)
-    mp.setattr(platform_compat_metrics, "IS_LINUX", True)
+    mp.setattr(platform_compat, "IS_LINUX", True)
 
 
 def _bundle_node(tmp_path) -> str:
@@ -60,7 +60,7 @@ def test_operator_child_env_default_wins(tmp_path, _floor_monkeypatch) -> None:
 
 
 def test_not_linux_sets_nothing(tmp_path, _floor_monkeypatch) -> None:
-    _floor_monkeypatch.setattr(platform_compat_metrics, "IS_LINUX", False)
+    _floor_monkeypatch.setattr(platform_compat, "IS_LINUX", False)
     env: dict[str, str] = {}
     KasHarness().apply_spawn_env(env, spawned_binary=_bundle_node(tmp_path))
     assert _ARENA not in env

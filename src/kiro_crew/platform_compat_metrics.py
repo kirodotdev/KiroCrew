@@ -18,7 +18,7 @@ import sys
 import time
 from ctypes import wintypes
 from pathlib import Path
-from typing import Callable, Mapping, MutableMapping, NamedTuple, Optional
+from typing import Callable, Mapping, NamedTuple, Optional
 
 from kiro_crew.platform_compat_identity import _windows_process_handle_identity, process_matches
 from kiro_crew.platform_compat_liveness import process_thread_count
@@ -447,7 +447,7 @@ def limit_malloc_arenas(
 ENGINE_MALLOC_ARENA_MAX = 2
 
 
-def engine_malloc_arena_env(env: MutableMapping[str, str]) -> None:
+def engine_malloc_arena_env(env: dict[str, str]) -> None:
     """Cap glibc malloc arenas in a child about to be spawned, through *env*.
 
     The child is another program (Crew's KAS engine, a Node process), so
