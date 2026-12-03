@@ -244,11 +244,11 @@ MIRRORS: dict[str, type[AgentConfigMirror]] = {
 PROJECTIONS: dict[str, McpProjection] = {
     ACP_BACKEND_ANTIGRAVITY: McpProjection(
         kind=ProjectionKind.MIRROR,
-        reason="antigravity.py -- the session/new mcpServers array, with a stdio server "
-        "observed reaching Antigravity 1.4.4 and being asked server/discover and "
-        "tools/list. A completed authenticated tool call was not available on the "
-        "recording host, so no narrower per-call deny claim is made",
-        per_tool_deny=PerToolDeny.WHOLE_SERVER,
+        reason="antigravity.py -- the session/new mcpServers array plus AcpClient "
+        "per-call refusal on Crew's own control plane via _meta.mcp identity "
+        "(captured live in test/fixtures/acp_frames/antigravity/turn-live-mcp.jsonl) "
+        "and _tripwire_spec_disabled_tool; any other narrowed server is withheld whole",
+        per_tool_deny=PerToolDeny.PER_CALL,
     ),
     ACP_BACKEND_KIRO: McpProjection(
         kind=ProjectionKind.NATIVE,
