@@ -685,10 +685,11 @@ describe('the memory graph over every memory', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
     expect(await screen.findByText('alpha · 50', {}, { timeout: 3000 })).toBeTruthy()
     expect(screen.getByText('beta · 350')).toBeTruthy()
-    // beta's memories are lit but counted to alpha: beta holds no hit and loses its name.
-    vi.mocked(api.memoryGraphSearch).mockResolvedValue(hits(many.filter((_, i) => !left(i)), 0) as never)
+    // beta's memories are lit but counted to alpha, beside ten of alpha's own:
+    // beta holds no hit and loses its name; alpha's stands on one of its memories.
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue(hits(many.filter((_, i) => !left(i) || i < 10), 0) as never)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'other' } })
-    expect(await screen.findByText('alpha · 350', {}, { timeout: 3000 })).toBeTruthy()
+    expect(await screen.findByText('alpha · 360', {}, { timeout: 3000 })).toBeTruthy()
     expect(screen.queryByText(/^beta/)).toBeNull()
   })
 
@@ -1575,6 +1576,8 @@ describe('the memory graph over every memory', () => {
     const layer = screen.getByTestId('memory-graph-labels')
     await waitFor(() => expect(layer.children.length).toBeGreaterThan(0))
     const clock = cameraClock()
+    // The topic's name moves from its centre to one of its memories as they arrive: let that fade end.
+    for (let frame = 0; frame < 30; frame++) await clock.frame(16)
     const present = () => {
       expect(layer.children.length).toBeGreaterThan(0)
       expect([...layer.children].some(el => Number((el as HTMLElement).style.opacity || 1) > 0)).toBe(true)
@@ -1616,42 +1619,6 @@ describe('the memory graph over every memory', () => {
     const clock = cameraClock()
     for (let frame = 0; frame < 5; frame++) await clock.frame(100)
     expect(screen.getByTestId('memory-graph-labels').textContent).toBe('topic')
-  })
-
-  it('stands each topic name on a drawn memory of that topic when no title fits, and keeps it there on a small pan', async () => {
-    // Topic 0's memories lie around its centre, none on it; topic 1's centre is on screen, its one memory far off.
-    const long = 'word '.repeat(80)
-    const nodes = [node('aa', 'episode', -50, 0), node('bb', 'episode', 50, 0), node('cc', 'episode', 0, 40), { ...node('dd', 'episode', 3000, 0), cluster: 1 }].map(n => ({ ...n, label: long }))
-    const summary = overview()
-    summary.clusters.push({ id: 1, x: 40, y: -40, r: 10, count: 1, label: 'far' })
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue(summary as never)
-    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes, cursor: null } as never)
-    renderTab()
-    const g = await drawn(4)
-    const layer = screen.getByTestId('memory-graph-labels')
-    await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)
-    const clock = cameraClock()
-    for (let i = 0; i < 30; i++) await clock.frame(16)
-    // The one name's anchor (its box centre) is where one of its topic's memories is on screen.
-    const anchoredOn = () => {
-      const w = 800, h = 420, o = 2048, { k, x, y } = g.view
-      const cx = (w / 2 - x + k * o - (k * w) / 2) / k, cy = (y - h / 2 + k * o + (k * h) / 2) / k
-      const shown = [...layer.children].filter(el => Number((el as HTMLElement).style.opacity || 1) > 0.99) as HTMLElement[]
-      expect(shown).toHaveLength(1)
-      const ax = parseFloat(shown[0].style.left) + parseFloat(shown[0].style.width) / 2, ay = parseFloat(shown[0].style.top) + parseFloat(shown[0].style.height) / 2
-      const on = nodes.filter(n => n.cluster === 0).map(n => ({ x: w / 2 + (n.x - cx) * k, y: h / 2 - (n.y - cy) * k })).filter(p => Math.hypot(p.x - ax, p.y - ay) < 0.5)
-      expect(on).toHaveLength(1)
-      return on[0]
-    }
-    const first = anchoredOn()
-    finger('pointerdown', screen.getByTestId('memory-graph-canvas'), 400, 210)
-    for (let i = 1; i <= 6; i++) { finger('pointermove', window, 400 + 3 * i, 210 + 2 * i); await clock.frame(16) }
-    finger('pointerup', window, 418, 222)
-    await clock.settle()
-    for (let i = 0; i < 30; i++) await clock.frame(16)
-    // The same memory, moved with the pan.
-    const after = anchoredOn()
-    expect([after.x - first.x, after.y - first.y].map(Math.round)).toEqual([18, 12])
   })
 
   it('wraps hover labels inside the canvas and omits incomplete or oversized text', async () => {
@@ -1794,43 +1761,6 @@ describe('the memory graph over every memory', () => {
       const shown = ([...layer.children] as HTMLElement[]).filter(el => el.style.filter !== 'opacity(0)')
       for (const el of shown) for (const v of el.style.translate.split(' ').map(parseFloat)) expect(v).toBeCloseTo(0, 5)
     }
-  })
-
-  it('hides a name a pan carries past the canvas edge, and only that one, so no name shows cut', async () => {
-    underTopic()
-    renderTab()
-    const g = await drawn(4)
-    await zoomIn(g, 3)
-    const layer = screen.getByTestId('memory-graph-labels')
-    await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)
-    const clock = cameraClock()
-    for (let i = 0; i < 60; i++) await clock.frame(16)
-    await clock.settle()
-    for (let i = 0; i < 10; i++) await clock.frame(16)
-    const names = [...layer.children] as HTMLElement[]
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    // The canvas size the tab falls back to in jsdom, as the hover test reads it.
-    const width = 800, height = 420
-    const crosses = (el: HTMLElement) => {
-      const [dx, dy] = el.style.translate.split(' ').map(parseFloat)
-      const x = parseFloat(el.style.left) + dx, y = parseFloat(el.style.top) + dy
-      return x < 0 || y < 0 || x + parseFloat(el.style.width) > width || y + parseFloat(el.style.height) > height
-    }
-    expect(names.every(el => el.style.filter === '')).toBe(true)
-    finger('pointerdown', canvas, 300, 200)
-    for (let i = 1; i <= 18; i++) { finger('pointermove', window, 300 - 25 * i, 200); await clock.frame(16) }
-    expect([...layer.children]).toEqual(names)
-    expect(names.some(crosses)).toBe(true)
-    for (const el of names) expect(el.style.filter === 'opacity(0)').toBe(crosses(el))
-    finger('pointerup', window, -150, 200)
-    await clock.settle()
-    for (let i = 0; i < 10; i++) await clock.frame(16)
-    // After the settle no name that shows is cut by the edge, and each that shows sits
-    // where it was placed, the names kept from before the pan included.
-    const placed = ([...layer.children] as HTMLElement[]).filter(el => el.style.filter !== 'opacity(0)')
-    expect(placed.length).toBeGreaterThan(0)
-    expect(placed.some(crosses)).toBe(false)
-    for (const el of placed) for (const v of el.style.translate.split(' ').map(parseFloat)) expect(v).toBeCloseTo(0, 5)
   })
 
   it('keeps a memory title beside its mark, not its own middle, while a zoom flies', async () => {

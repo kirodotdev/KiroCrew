@@ -2439,10 +2439,13 @@ reduced motion. If no memory title fits a sparse view, topic names remain its
 fallback. In the memories view, the fallback's and a dense view's topic names
 each stand on a memory of their topic drawn on screen, not on the topic's centre:
 zoomed in, or for a small topic, its memories lie spread around that centre, and a
-name there stood in the space between them (`topicAnchors`). The name takes the
+name there stood in the space between them (`scanOnScreen`). The name takes the
 memory nearest the centre and stays on it while that memory is on screen, so a
-small pan never moves a name being read. In the fallback a topic with no memory
-on screen is not named; a dense view keeps such a name on its centre. When no
+small pan never moves a name being read. A topic with no memory on screen is not
+named. A name that moves to another memory (its memory left the screen, or the
+clusters view opened into memories) fades out where it was and in on the new
+memory, instantly under reduced motion. One pass over the drawn memories counts
+those on screen, keeps the first 301 for titles and picks each topic's memory. When no
 name has an anchor on screen, a camera settle keeps the
 previous names until a nonempty replacement fits; a data or filter refresh may
 still clear obsolete names. The settle runs as separate small tasks (recolour, labels, links);
