@@ -870,6 +870,9 @@ class WorkerRow:
     pr_ci: str = ""
     #: ``(passed, total, running)`` for the PR's checks (``None``: not known).
     pr_checks: tuple[int, int, int] | None = None
+    #: False: the read that filled this row could not settle the PR's checks, so
+    #: ``pr_ci`` says nothing about them. Never rendered.
+    pr_ci_settled: bool = True
     #: Who stopped this worker from the Workers tab (a Slack user id) and when
     #: (``HH:MM`` UTC), until its next turn starts (:mod:`.stops`).
     stopped_by: str = ""
@@ -900,9 +903,17 @@ class WorkerRow:
         state: str,
         ci: str,
         checks: tuple[int, int, int] | None = None,
+        *,
+        ci_settled: bool = True,
     ) -> WorkerRow:
         return replace(
-            self, pr_number=number, pr_url=url, pr_state=state, pr_ci=ci, pr_checks=checks
+            self,
+            pr_number=number,
+            pr_url=url,
+            pr_state=state,
+            pr_ci=ci,
+            pr_checks=checks,
+            pr_ci_settled=ci_settled,
         )
 
 
