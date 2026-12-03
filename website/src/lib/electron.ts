@@ -196,15 +196,18 @@ export type NativeFolderPick =
   | { status: 'failed' }
 
 /**
- * Open the OS-native folder chooser. Resolves the chosen absolute folder, a cancel, or a
- * failure -- no bridge, a refusal from the shell, a dialog that could not open, or a malformed
- * answer -- and never throws. The path is one the USER chose on this machine, not one the
- * gateway vouched for: callers validate it the way they validate a typed path before using it.
+ * Open the OS-native folder chooser, starting in `startFolder` when it is given (the shell starts
+ * in the home folder when it is empty, missing or not a local directory). Resolves the chosen
+ * absolute folder, a cancel, or a failure -- no bridge, a refusal from the shell, a dialog that
+ * could not open, or a malformed answer -- and never throws. The path is one the USER chose on
+ * this machine, not one the gateway vouched for: callers validate it the way they validate a
+ * typed path before using it.
  */
-export async function pickFolderNatively(): Promise<NativeFolderPick> {
+export async function pickFolderNatively(startFolder?: string): Promise<NativeFolderPick> {
   if (!hasNativeFolderPicker()) return { status: 'failed' }
   try {
-    const picked = await window.folderPickAPI!.pick()
+    const start = startFolder?.trim()
+    const picked = await (start ? window.folderPickAPI!.pick(start) : window.folderPickAPI!.pick())
     if (picked === null) return { status: 'cancelled' }
     return typeof picked === 'string' && picked ? { status: 'picked', path: picked } : { status: 'failed' }
   } catch {
