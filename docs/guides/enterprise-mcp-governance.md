@@ -300,8 +300,10 @@ Set `version` to the Kiro Crew version your fleet runs.
 > `kiro-cli mcp list` shows each entry, and kiro-cli starts it as
 > `uvx kirocrew@<version> <subcommand>`. Kiro Crew is not on PyPI, and a
 > different project named `kirocrew` is, so `uvx` does not get Kiro Crew and the
-> session has none of the Kiro Crew tools those entries serve. Configure the
-> index on every client machine before you publish these entries.
+> session has none of the Kiro Crew tools those entries serve. Worse, a client
+> without the index may download and run that third-party package from public
+> PyPI in place of Kiro Crew, which is why the index must be configured on every
+> client machine before you publish these entries.
 
 Point `uvx` at the index through uv's own configuration on every client
 machine, for example in the user's `uv.toml` (`~/.config/uv/uv.toml` on macOS
