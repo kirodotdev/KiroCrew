@@ -23,8 +23,8 @@ empty. It has to: a job object outlives its last handle while members remain,
 but nothing can open it again, by name or otherwise (``pod/_windows_job.py``
 records the same rule for a named job), so a handle closed early would leave a
 job no sweep can read. The job carries only ``BREAKAWAY_OK`` (a helper started with
-``CREATE_BREAKAWAY_FROM_JOB`` still leaves it, as it could before the job
-existed, and the sweep then no longer sees that helper) and no
+``CREATE_BREAKAWAY_FROM_JOB`` can leave it, as a helper could without a
+job, and the sweep does not see that helper) and no
 ``KILL_ON_JOB_CLOSE``,
 matching the agent Job (:func:`kiro_crew.platform_compat.apply_job_limits`): it
 only lists the run's processes, so background work a script started on purpose
