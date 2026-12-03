@@ -1,6 +1,6 @@
 ---
 title: Memory graph -- lay out every memory on the server, draw it with cosmos.gl
-status: accepted
+status: implemented
 author: buluoray
 created: 2026-11-26
 last-audited: 2026-11-26
@@ -14,15 +14,16 @@ superseded-by: []
 
 # RFC: Memory graph, laid out on the server
 
-**Status:** accepted. Accepted at team review, 2026-11-26 (maintainer Ray Xu),
+**Status:** implemented. Accepted at team review, 2026-11-26 (maintainer Ray Xu),
 with the memory page and search redesign it belongs to
 ([#43002](https://github.com/kirodotdev/KiroCrew/pull/43002)). The document
 merged in [#42947](https://github.com/kirodotdev/KiroCrew/pull/42947). It
 accepts two things: a new file on disk next to each memory store, and a new
 frontend dependency (cosmos.gl, §5.6). §5.7 says what the graph shows and what
 it no longer shows, and §12 records the decisions made while building it. The
-build is [#42948](https://github.com/kirodotdev/KiroCrew/pull/42948), stacked
-on the memory page PRs. Every main-side reference below was read at
+build, [#42948](https://github.com/kirodotdev/KiroCrew/pull/42948), merged on
+2026-12-02, and the gateway now builds the layout before the graph is first
+opened. Every main-side reference below was read at
 `3e1a8a99cd`; this revision was checked against `fa33c7d2fd`.
 
 ## 1. Summary
