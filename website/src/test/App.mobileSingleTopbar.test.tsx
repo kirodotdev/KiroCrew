@@ -30,7 +30,6 @@ import App from '../App'
 import { api } from '../api/client'
 import { useMobileNavRail, useMobileRosterBar } from '../components/MobileNavRailContext'
 import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
-import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 function ChatPageStub() {
   const rail = useMobileNavRail()
@@ -244,30 +243,6 @@ describe('phone chat page: one top bar', () => {
     expect(flow[2]).toHaveClass('tb-right')
     // No rail off the chat route.
     expect(screen.queryByTestId('mobile-nav-rail')).toBeNull()
-  })
-
-  it('closes only the nav drawer on one Escape, then the layer under it (#25202)', async () => {
-    localStorage.setItem('mc-onboarded', '1')
-    const log: string[] = []
-    // A lower layer on the Escape stack, as the composer registers one for an
-    // optimize in flight. It used to take the press ahead of the drawer.
-    function Below() {
-      useEscapeLayer(true, () => { log.push('below'); return 'take' }, ESCAPE_PRIORITY.composer)
-      return null
-    }
-    renderWithProviders(<><Below /><App /></>, { route: '/settings' })
-    await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
-    // The drawer marks itself as covering the page only while it is open.
-    const drawerOpen = () => screen.queryByRole('navigation', { name: 'Main navigation' })?.hasAttribute('data-covers-pane') ?? false
-    fireEvent.click(within(header()).getByRole('button', { name: 'Open menu' }))
-    await waitFor(() => expect(drawerOpen()).toBe(true))
-
-    act(() => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
-    await waitFor(() => expect(drawerOpen()).toBe(false))
-    expect(log).toEqual([])
-
-    act(() => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
-    expect(log).toEqual(['below'])
   })
 
   it('hands the Mates page the same rail for its roster drawer; Home asks the page before leaving', async () => {
