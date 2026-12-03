@@ -130,7 +130,7 @@ test('switching memory stores keeps a draft until the owner explicitly discards 
 
   const chooseMember = async () => {
     await picker.click()
-    await page.getByRole('option', { name: `${owner.name} Used only by ${owner.name}`, exact: true }).click()
+    await page.getByRole('option', { name: owner.name, exact: true }).click()
   }
   await chooseMember()
   const guard = page.getByRole('dialog', { name: 'Discard changes', exact: true })
