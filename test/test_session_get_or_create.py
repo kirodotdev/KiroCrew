@@ -1548,6 +1548,7 @@ class TestRealClaimJoinsAnInFlightEagerStart:
             StartPriority.BACKGROUND,
             False,
             object(),
+            None,
         )
 
         real = asyncio.create_task(mgr.get_or_create(key, start_priority=StartPriority.FOREGROUND))
