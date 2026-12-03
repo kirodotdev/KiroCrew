@@ -234,9 +234,7 @@ def _refusal(state: dict[str, Any]) -> str:
     """Why *state*'s run is not resumed, or ``""`` when it may be. Never blocks."""
     from kiro_crew.session_surface import dashboard_surfaced_keys
     from kiro_crew.shared_crew.admission_entry import admission_enforced
-    from kiro_crew.subagent_persistence import result_is_whole
-    from kiro_crew.subagent_persistence_layout import _agent_dir
-    from kiro_crew.subagent_persistence_tombstones import _CLEARED_TOMBSTONE
+    from kiro_crew.subagent_persistence import _CLEARED_TOMBSTONE, _agent_dir, result_is_whole
 
     if result_is_whole(state):
         return "finished before the restart"
@@ -265,7 +263,7 @@ async def resume_orphan(manager: Any, agent_id: str, state: dict[str, Any]) -> s
     import asyncio
 
     from kiro_crew.session_map import session_files_resumable
-    from kiro_crew.subagent_persistence_layout import subagent_id_from_conversation_key
+    from kiro_crew.subagent_persistence import subagent_id_from_conversation_key
 
     # Off the loop: it checks a file in the run folder.
     reason = await asyncio.to_thread(_refusal, state)
