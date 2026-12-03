@@ -7,10 +7,8 @@ import { useKasWorkflowLaunch } from '../workflows/kas/useKasWorkflowLaunch'
 
 /**
  * The copy for each value id of Kiro Agent's `workflowLaunch` option, keyed by the
- * agent's value id as kiro-team/kiro-extension keys its own (main at 5ebd2be669:
- * `packages/kiro-ui-agent-chat/src/session-view/components/SessionView/WorkflowLaunchControl/WorkflowLaunchControl.tsx`
- * line 31 for the title, which writes a colon a menu row drops, and
- * `useWorkflowLaunchControl.ts` lines 9 to 23 for the labels and subtitles). The
+ * agent's value id. The title, labels and subtitles are the Kiro IDE's own wording
+ * for the same option; the IDE's title ends in a colon, which a menu row drops. The
  * English of each is one line of `apps.workflows.kas` in `en.manual.json`. Getters,
  * so a language switch reads the new catalog.
  */
