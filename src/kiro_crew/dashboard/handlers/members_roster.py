@@ -490,6 +490,12 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
                 # Whether the sessions its thread opens stay in the person's own
                 # session list (crew_mode.list_view); its Sessions list's switch.
                 "show_sessions_in_list": bool(agent_cfg.show_sessions_in_list),
+                # The prompts the Bot's empty chat offers as buttons. Masked like the
+                # other free text, but a masked value is left out rather than shown as
+                # the sentinel, because a press sends the text.
+                "starters": [
+                    s for s in getattr(agent_cfg, "starters", None) or [] if _roster_mask(s) == s
+                ],
                 # Whether the PERSON created this crewmate: the crew manager's
                 # own origin (`source == "kirocrew"`) AND a member id, which is
                 # assigned when its member memory is allocated. Both create
