@@ -59,12 +59,12 @@ from kiro_crew.memory_graph_names import (
     mentions,
     name_terms,
 )
-from kiro_crew.security import redact
+from kiro_crew.memory_graph_redact import scrub
 from kiro_crew.sqlite_uri import read_only_uri
 
 #: Bumped when the file's tables or the meaning of a column change; an older
 #: file is rebuilt rather than read.
-LAYOUT_VERSION = 15
+LAYOUT_VERSION = 16
 #: The meta key of a build's own time in seconds, filed by the build child.
 BUILD_SECONDS = "build_seconds"
 #: Principal components each embedding is projected onto.
@@ -159,9 +159,11 @@ def row_tokens(row_id: str, kind: str, tags: object) -> list[str]:
             raw = []
     # Scrub each tag or namespace before case folding removes credential syntax.
     if isinstance(raw, list):
-        out |= {redact(t).strip().lower() for t in raw if isinstance(t, str) and t.strip()}
+        out |= {scrub(t).strip().lower() for t in raw if isinstance(t, str) and t.strip()}
     if kind == "fact":
-        out |= {redact(p).lower() for p in row_id.split(".")[:-1] if len(p) > 2}
+        out |= {scrub(p).lower() for p in row_id.split(".")[:-1] if len(p) > 2}
+    # A tag or namespace the scrub leaves nothing of names nothing.
+    out.discard("")
     return sorted(out)
 
 
@@ -378,7 +380,7 @@ def _read_texts(db: sqlite3.Connection) -> dict[str, str]:
                         value = value.get("rule") or value.get("text") or ""
                     text = value if isinstance(value, str) else ""
                 # Both term extraction and fallback titles consume this scrubbed text.
-                out[str(rid)] = redact(text)
+                out[str(rid)] = scrub(text)
     return out
 
 

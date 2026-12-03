@@ -111,7 +111,9 @@ def _owned_text(text: str) -> str:
     """
     from kiro_crew.security import redact_credentials
 
-    cleaned = safe_terminal_line(redact_credentials(text)[0])
+    # Scanned again as rendered: the renderer drops a carriage return or a NUL, which
+    # the scan reads as content, so what stood on its two sides is one text now.
+    cleaned = redact_credentials(safe_terminal_line(redact_credentials(text)[0]))[0]
     out: list[str] = []
     for ch in cleaned:
         idx = _NOTICE_ALPHABET.find(ch)
