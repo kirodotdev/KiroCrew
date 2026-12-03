@@ -94,6 +94,10 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.memory")
 # loader publishes into an embedder we close, and close() is terminal.
 _MODEL_LOAD_TIMEOUT_SECS = 600.0
 
+# Per-store bound on the apply opening a store no turn has opened yet. A store
+# that misses it is left out of this run and stays reported as deferred.
+_STORE_OPEN_TIMEOUT_SECS = 120.0
+
 
 # Log-line budget for pip/ensurepip stderr in the warnings below.
 _PIP_STDERR_LOG_CHARS = 500
@@ -247,6 +251,33 @@ def _store_progress_adapter(
     return report
 
 
+def _open_unopened_stores(loop: "asyncio.AbstractEventLoop") -> None:
+    """Open every active named store this process has no handle for yet.
+
+    The apply reconciles and re-embeds open handles only, and nothing else in
+    the gateway rebuilds a store no turn has opened, so without this such a
+    store kept its old vectors and the status reported it deferred forever.
+    A store that cannot be opened is logged and left deferred.
+    """
+    from kiro_crew.context import ContextBuilder, cached_vector_store_entries
+    from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, active_store_names
+
+    opened = {name for name, _store in cached_vector_store_entries()}
+    for name in active_store_names():
+        if name == DEFAULT_MEMORY_STORE or name in opened:
+            continue
+        fut = asyncio.run_coroutine_threadsafe(ContextBuilder.ensure_store(name), loop)
+        try:
+            fut.result(timeout=_STORE_OPEN_TIMEOUT_SECS)
+        except Exception:
+            fut.cancel()
+            logger.warning(
+                "Embedding model apply: memory store %r could not be opened; it stays deferred",
+                name,
+                exc_info=True,
+            )
+
+
 def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEventLoop") -> None:
     """Blocking apply of a model change. Runs on a worker thread, never the loop.
 
@@ -343,7 +374,9 @@ def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEvent
         if raw and _read_memory_config().get("embed_model_id") != embedder.model_id:
             raise OSError("model weights changed during apply; retry the model change")
 
-        # Include stores opened while loading or persisting the candidate.
+        # Include stores opened while loading or persisting the candidate, and
+        # open the active ones nothing has opened yet so this run covers them.
+        _open_unopened_stores(loop)
         stores = tuple(dict.fromkeys((*stores, *validated_cached_vector_stores())))
         for target in stores:
             previous_dims.setdefault(target, target._embedding_dim)  # type: ignore[attr-defined]
@@ -638,6 +671,9 @@ def _embedding_repair_status(state: object, generation: str) -> dict[str, object
         global_store = getattr(
             getattr(getattr(state, "context_builder", None), "memory", None), "vector_store", None
         )
+        if global_store is None:
+            # No context builder: the apply used the standalone store instead.
+            global_store = getattr(state, "_standalone_vector", None)
         if global_store is not None:
             handles["default"] = global_store
         pending = remaining = deferred = 0
