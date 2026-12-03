@@ -20,6 +20,7 @@ import pytest
 
 from kiro_crew import platform_compat, session_map
 from kiro_crew.testing import fake_acp_backend as fake
+from kiro_crew.testing import scripted_replies
 from kiro_crew.testing.harness import fake_acp_backend_launcher
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -104,6 +105,25 @@ def test_load_after_the_process_was_replaced_replays_earlier_turns(kiro_home, mo
     assert _prompt(monkeypatch, sid, "follow-up")[-1]["result"]["stopReason"] == "end_turn"
     jsonl = kiro_home / "sessions" / "cli" / f"{sid}.jsonl"
     assert len(jsonl.read_text().splitlines()) == 2
+
+
+def test_load_restores_how_far_an_ordered_script_had_run(kiro_home, monkeypatch, tmp_path):
+    script = tmp_path / "replies.json"
+    script.write_text(
+        json.dumps({"replies": [{"text": "one"}, {"error": "boom"}, {"text": "three"}]})
+    )
+    monkeypatch.setenv(scripted_replies.SCRIPT_ENV, str(script))
+    monkeypatch.setattr(scripted_replies, "_LOADED", {})
+    monkeypatch.setenv(fake.RESUME_ENV, "1")
+    sid = _new(monkeypatch)
+    _prompt(monkeypatch, sid, "a")
+    _prompt(monkeypatch, sid, "b")  # a scripted error still uses up its entry
+    monkeypatch.setattr(fake, "_SESSIONS", {})
+    monkeypatch.setattr(scripted_replies, "_LOADED", {})  # a new process starts at entry 0
+    _call(monkeypatch, 6, "session/load", {"sessionId": sid})
+    frames = _prompt(monkeypatch, sid, "c")
+    texts = [f["params"]["update"]["content"]["text"] for f in frames if "params" in f]
+    assert texts == ["three"]
 
 
 def test_load_of_an_unknown_session_is_an_error(kiro_home, monkeypatch):

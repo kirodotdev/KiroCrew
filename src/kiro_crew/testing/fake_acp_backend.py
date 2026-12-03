@@ -436,6 +436,17 @@ def _resume_new(session_id: str, cwd: str) -> None:
         json.dump({"id": session_id, "cwd": cwd}, fh)
 
 
+def _resume_save_cursor(session_id: str, script: Any) -> None:
+    """Keep how far the ordered script has run in ``<sid>.json``, for a later process."""
+    path = os.path.join(_resume_dir(), f"{session_id}.json")
+    with open(path, encoding="utf-8") as fh:
+        record = json.load(fh)
+    # shortcut: reads the script's private cursor, the one place that knows it.
+    record["cursor"] = script._cursor.get(session_id, 0)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(record, fh)
+
+
 def _resume_turns(session_id: str) -> list[dict[str, str]]:
     try:
         with open(os.path.join(_resume_dir(), f"{session_id}.jsonl"), encoding="utf-8") as fh:
@@ -453,6 +464,10 @@ def _resume_load(req_id: Any, params: dict[str, Any]) -> None:
         return
     _SESSIONS[session_id] = (params.get("mcpServers") or [], params.get("cwd") or "")
     _SESSION_AGENTS[session_id] = _custom_agents(params)
+    script = _script()
+    if script is not None:
+        with open(path, encoding="utf-8") as fh:
+            script._cursor[session_id] = int(json.load(fh).get("cursor", 0))
     replay = {"kiro": {"replay": True}}
     for turn in _resume_turns(session_id):
         for kind, key in (("user_message_chunk", "prompt"), ("agent_message_chunk", "reply")):
@@ -1140,6 +1155,8 @@ def _handle(msg: dict[str, Any]) -> None:
             return
         script = _script()
         scripted = script.reply_for(session_id, text) if script is not None else None
+        if script is not None and _resume_on():
+            _resume_save_cursor(session_id, script)
         if scripted is not None:
             _send_scripted(req_id, session_id, scripted)
             return
