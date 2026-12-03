@@ -9198,7 +9198,7 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   `SafetyOverride.activate_scoped` (refused when the approval-mode policy denies `yolo`,
   SEL-audited fail-closed before it exists, capped at 24h and `yolo_max_seconds`; its TTL
   is the task's `timeout_secs` plus a minute, the 24h cap without one), with the grant
-  reading asked again once it is registered, so a disable in between releases it. It is
+  reading asked again once it is registered, so a disable in between releases it. The grant starts in `worker_auto_approve._mint`, the one owner of a grant's start: under the module lock `revoke_app` holds while it ends an app's grants, the app's stop fence (`sandboxed_child_host.stop_state`) must still be as it was before the declaration was read, with no stop open, and only then is the grant activated and registered, so a teardown's revoke (which runs inside the fence it opened first) either ends it or the mint is refused with a `refused_app_stopping` SEL row before anything is activated. A slot grant's `WorkerAutoApprove.hold` starts through the same `_mint`. It is
   registered under the app, so `worker_auto_approve.revoke_app`, which every teardown runs
   first, ends it, and it is released when the task ends. Each refusal here writes the
   pool's `agent_turn` denial row and opens no session.

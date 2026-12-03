@@ -170,22 +170,69 @@ def _forget(app: str, scope: str) -> None:
 
 
 def revoke_app(app: str) -> int:
-    """Deactivate every grant *app* holds in this process. Returns how many. Never raises."""
+    """Deactivate every grant *app* holds in this process. Returns how many. Never raises.
+
+    Holds :data:`_lock` while it ends them, as :func:`_mint` holds it while a grant is
+    activated and registered, so a mint is wholly before this (and ended here) or wholly
+    after (and refused by the stop fence the teardown opened before calling this).
+    """
     with _lock:
         scopes = sorted(_held.pop(app, set()))
-    if not scopes:
-        return 0
-    try:
-        from kiro_crew.safety_override import safety_override  # noqa: PLC0415
+        if not scopes:
+            return 0
+        try:
+            from kiro_crew.safety_override import safety_override  # noqa: PLC0415
 
-        so = safety_override()
-        for scope in scopes:
-            so.deactivate_scope(scope)
-    except Exception:
-        logger.warning("could not revoke the worker grants of app %s", app, exc_info=True)
-        return 0
+            so = safety_override()
+            for scope in scopes:
+                so.deactivate_scope(scope)
+        except Exception:
+            logger.warning("could not revoke the worker grants of app %s", app, exc_info=True)
+            return 0
     logger.info("app %s: revoked %d worker auto-approve grant(s)", app, len(scopes))
     return len(scopes)
+
+
+def _stop_read(app: str) -> Any:
+    """*app*'s stop fence now (``sandboxed_child_host.stop_state``)."""
+    from kiro_crew.apps.sandboxed_child_host import stop_state  # noqa: PLC0415
+
+    return stop_state(app)
+
+
+#: The SEL ``outcome`` of a grant refused because a stop of its app began.
+OUTCOME_STOPPING = "refused_app_stopping"
+
+
+def _mint(app: str, scope: str, read: Any, activate: Callable[[], bool]) -> bool:
+    """Activate *scope* and register it under *app* as one step; whether it holds. Blocking.
+
+    The one owner of a grant's start, under :data:`_lock`, which :func:`revoke_app` holds
+    while it ends the app's grants: the app's stop fence must still be *read*, taken
+    before the caller's own reading of the declaration, with no stop open, and only then
+    is the grant activated and registered. A teardown opens the fence before it calls
+    :func:`revoke_app`, so a mint either lands in the set that revoke ends or sees the
+    fence moved and is refused, with an SEL row, before anything is activated.
+    """
+    with _lock:
+        if read.stopping or _stop_read(app) != read:
+            try:
+                from kiro_crew.sel import sel  # noqa: PLC0415
+
+                sel().log_api_access(
+                    caller=f"app:{app}",
+                    operation="worker_auto_approve:mint",
+                    outcome=OUTCOME_STOPPING,
+                    source="worker_auto_approve",
+                    resources=f"scope:{scope}",
+                )
+            except Exception:  # noqa: BLE001 - nothing was granted to audit
+                logger.warning("app %s: a refused grant could not be recorded", app)
+            return False
+        if not activate():
+            return False
+        _held.setdefault(app, set()).add(scope)
+    return True
 
 
 def turn_scope(app: str, name: str) -> str:
@@ -208,21 +255,27 @@ def hold_turn_grant(app: str, name: str, *, ttl_secs: float, holds: Callable[[st
     a session of its own (``apps/agent_turn_unattended.py``). *holds* is that seam's own
     reading of its declaration, the owner's approval and enable, asked before the mint
     and again once the scope is registered, so a disable that revoked in between ends
-    it. The grant is ``SafetyOverride.activate_scoped``: refused when the approval-mode
+    it. The grant is started by :func:`_mint`, under the lock :func:`revoke_app` holds,
+    against the app's stop fence as it stood before that first reading, so a stop that
+    began meanwhile refuses it. The grant is ``SafetyOverride.activate_scoped``: refused when the approval-mode
     policy denies ``yolo``, SEL-audited fail-closed before it exists, capped at the 24h
     ceiling. It is registered under the app, so :func:`revoke_app`, which every teardown
     runs first, ends it, and :func:`turn_grant_live` reads it on every approval.
     """
     scope = turn_scope(app, name)
     ttl = _ttl(ttl_secs)
+    read = _stop_read(app)
     if not holds(app):
         return ""
     from kiro_crew.safety_override import safety_override  # noqa: PLC0415
 
-    if not safety_override().activate_scoped(scope, source=f"app:{app}", ttl=ttl).active:
+    def _activate() -> bool:
+        return bool(safety_override().activate_scoped(scope, source=f"app:{app}", ttl=ttl).active)
+
+    if not _mint(app, scope, read, _activate):
         return ""
-    with _lock:
-        _held.setdefault(app, set()).add(scope)
+    # A disable that finished (its record written, its fence closed) before the mint
+    # is told by the declaration's reading; it is asked again now the scope is held.
     if not holds(app):
         release_turn_grant(app, scope)
         return ""
@@ -311,27 +364,32 @@ class WorkerAutoApprove:
         current = str(getattr(slot, "_trust_scope", "") or "")
         if current and current != scope:
             return False
+        read = _stop_read(self._app)
         if not app_holds_worker_auto_approve(self._app):
             self.release(name, slot)
             return False
         from kiro_crew.safety_override import safety_override  # noqa: PLC0415
 
         so = safety_override()
-        granted = False
-        if so.is_scope_active(scope):
-            granted = bool(so.renew_scoped(scope, source=self.source, ttl=ttl).renewed)
-        if not granted:
-            granted = bool(so.activate_scoped(scope, source=self.source, ttl=ttl).active)
-        if not granted:
+
+        def _activate() -> bool:
+            if (
+                so.is_scope_active(scope)
+                and so.renew_scoped(scope, source=self.source, ttl=ttl).renewed
+            ):
+                return True
+            return bool(so.activate_scoped(scope, source=self.source, ttl=ttl).active)
+
+        if not _mint(self._app, scope, read, _activate):
+            # Refused under a stop, or not activated: what the slot carried ends too.
             if current == scope:
-                slot._trust_scope = ""
-            _forget(self._app, scope)
+                self.release(name, slot)
+            else:
+                _forget(self._app, scope)
             return False
-        with _lock:
-            _held.setdefault(self._app, set()).add(scope)
         slot._trust_scope = scope
-        # A disable that revoked between the check above and the mint would otherwise
-        # leave this grant alive; the record is re-read now the scope is registered.
+        # A disable that finished before the mint is told by the record; it is read
+        # again now the scope is registered.
         if not app_holds_worker_auto_approve(self._app):
             self.release(name, slot)
             return False

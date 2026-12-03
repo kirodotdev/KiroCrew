@@ -227,6 +227,61 @@ def test_a_task_grant_minted_while_a_disable_lands_is_released() -> None:
     assert not _live(scope) and waa._held == {}
 
 
+@pytest.mark.parametrize("stop", ["opens_during_the_mint", "is_open_before_it"])
+def test_a_task_grant_is_not_left_behind_by_a_stop_of_the_app(monkeypatch, stop: str) -> None:
+    """A teardown's revoke can run before a racing mint registers its scope."""
+    from kiro_crew.apps import sandboxed_child_host
+
+    states = (
+        [sandboxed_child_host.StopState(0, False), sandboxed_child_host.StopState(1, True)]
+        if stop == "opens_during_the_mint"
+        else [sandboxed_child_host.StopState(1, True)]
+    )
+    reads = iter(states)
+    monkeypatch.setattr(sandboxed_child_host, "stop_state", lambda _app: next(reads))
+    scope = waa.turn_scope(APP, "task-1")
+    assert _hold("task-1", lambda _app: True) == ""
+    assert not _live(scope) and waa._held == {}
+
+
+def test_a_teardown_that_lands_while_a_grant_is_minted_leaves_no_live_scope(monkeypatch) -> None:
+    """The fence opens and the revoke runs while the mint is inside: no scope survives."""
+    import threading
+
+    from kiro_crew.apps import sandboxed_child_host
+
+    bound = 30.0  # names a hang only; every wait below ends on its own signal
+    activating, finish = threading.Event(), threading.Event()
+    override = type(so_mod.safety_override())
+    activate = override.activate_scoped
+
+    def _held_open(self: Any, *args: Any, **kwargs: Any) -> Any:
+        activating.set()
+        assert finish.wait(bound)
+        return activate(self, *args, **kwargs)
+
+    monkeypatch.setattr(override, "activate_scoped", _held_open)
+    stopping = threading.Event()
+    monkeypatch.setattr(
+        sandboxed_child_host,
+        "stop_state",
+        lambda _app: sandboxed_child_host.StopState(int(stopping.is_set()), stopping.is_set()),
+    )
+    minted: dict[str, str] = {}
+    minter = threading.Thread(target=lambda: minted.update(scope=_hold("task-1", lambda _a: True)))
+    minter.start()
+    assert activating.wait(bound)
+    # The teardown opens the app's stop fence, then revokes, while the grant is minting.
+    stopping.set()
+    revoker = threading.Thread(target=waa.revoke_app, args=(APP,))
+    revoker.start()
+    finish.set()
+    minter.join(bound)
+    revoker.join(bound)
+    assert not minter.is_alive() and not revoker.is_alive()
+    assert not _live(waa.turn_scope(APP, "task-1")) and waa._held == {}
+
+
 def test_every_app_teardown_ends_a_live_task_grant() -> None:
     scope = _hold("task-1", lambda _app: True)
     assert scope and _live(scope)

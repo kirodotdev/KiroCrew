@@ -117,7 +117,7 @@ def _search_reach_refusal(names: tuple[str, ...], raw: object) -> str:
     one this cannot read refuses; only grep's content pattern and the stated purpose are
     passed over.
     """
-    from kiro_crew.hook_runtime.tool_identity import _glob_pattern_leaves_root
+    from kiro_crew.hooks import _glob_pattern_leaves_root
     from kiro_crew.platform.tool_paths import TARGET_PATH_KEYS
 
     searches = set(names) & _SEARCH_TOOLS
