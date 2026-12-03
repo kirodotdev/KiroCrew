@@ -265,12 +265,18 @@ async def acquire_session(
     when the shared runtime was unavailable and the run fell back to a dedicated process.
     """
     _sa = _facade()
+    # Each arm judges the backend it is about to start on before the session is
+    # asked for; ``run_turn`` judges the session that came back once more.
+    from kiro_crew import subagent_backend_guards as guards
+
     if use_session_sharing:
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout as _StartTimeout
         from kiro_crew.agent_sdk.drivers.acp_vocab import (
             AcpScopeAdmissionTimeout as _ScopeAdmissionTimeout,
         )
 
+        host = guards.planned_host_backend(self, info)
+        await guards.check_start(self, info, session_key, agent, host)
         try:
             client = await self._manager._create_shared_session(info, session_key, agent)
         except _StartTimeout as exc:
@@ -322,6 +328,8 @@ async def acquire_session(
             # Admitted at the shared price; the process this launches was
             # never reserved. Top up (and re-check the floor) first.
             await self._manager._ensure_dedicated_start_priced(info)
+            planned = await guards.planned_dedicated_backend(info)
+            await guards.check_start(self, info, session_key, agent, planned)
 
             def _fallback_claim():
                 return self._manager._sessions.get_or_create(
@@ -376,6 +384,8 @@ async def acquire_session(
         info._session_sharing = False
         info._shared_slot_reserved = False
         info._shared_provider = None
+        planned = await guards.planned_dedicated_backend(info)
+        await guards.check_start(self, info, session_key, agent, planned)
 
         def _claim():
             return self._manager._sessions.get_or_create(

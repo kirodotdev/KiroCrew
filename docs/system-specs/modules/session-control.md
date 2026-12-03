@@ -1041,6 +1041,25 @@ before any other check, so nothing is created. Only creation is gated: a slot
 already carrying a pick keeps running on it and hands it to its spawns, and
 `spawn_run(backend=...)` and a Bot's own harness pin work either way.
 
+A new chat's backend is also judged against its agent's own file
+(`session_control_parts/session_create_guards.py`, the reader a sub-agent run
+uses: `subagent_backend_guards.start_guards`, which reads a Bot's own worker as
+that Bot's merged worker spec). The agent judged is the one the new chat's turns
+start: `requested_start_agent.requested_start_agent` of the agent its execution record runs
+(`session_agent_selection.chat_record_agent`, a member record mapped as its turns map
+it) and the slot's own agent, the same call its turns make. A record copied from a
+caller with an empty template is judged as the slot's agent. When the backend does
+not run a guard the file sets (a `preToolUse` hook, a tool limit) and
+configuration does not give that backend (what the configured default, the member
+route or a bot's own pin gives the asking chat, or the one the new chat gets when
+the call names none; a backend the asking chat was itself created on is not one),
+the create is
+refused `backend_guards_unapplied` (409) before anything is created; the message
+names the guards and the way forward. This path has no approval card. On a
+configured backend the chat opens and one notice row says which guards do not
+run, once per agent, backend and set of guards: in the asking chat when it has a
+tab, else in the new chat. An agent with no such guard opens as before.
+
 `session_create` and `work_dispatch` also take an optional `skills`: up to 32
 skill keys whose triggers may fire in the new worker
 (`kiro_crew.worker_trigger_skills`). Only `kirocrew-worker` and a Bot's own worker

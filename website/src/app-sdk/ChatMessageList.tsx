@@ -43,6 +43,7 @@ import type { TurnItem, DisplayItem } from '../pages/chat/types'
 import { durableMessageId, type UnreadRun } from '../chat-core/transcript/caughtUpMarker'
 import NewMessagesDivider from './NewMessagesDivider'
 import { isToolRefusedRow } from '../lib/toolRowContract'
+import { spawnHoldReason } from '../utils/spawnApprovalText'
 
 // ── Types ──
 
@@ -496,7 +497,9 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     const batchRows = unresolvedPerms.filter(m => !!m.meta?.approval_id)
     const batchIds = batchRows.map(m => m.meta!.approval_id as string)
     const batchRowMetas = batchRows.map(m => m.meta!)
-    const handleApproveBatch = onApproveBatch && batchIds.length > 1
+    // A spawn prompt that carries a reason is decided on its own, never in a batch.
+    const batchHoldsReason = batchRows.some(m => spawnHoldReason(m.meta?.approval_id, m.content || ''))
+    const handleApproveBatch = onApproveBatch && batchIds.length > 1 && !batchHoldsReason
       ? (decision: string) => onApproveBatch(batchIds, decision, batchRowMetas)
       : undefined
     // Every pending call's meta, so the batch row can preview ALL N commands the

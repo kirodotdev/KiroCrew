@@ -195,17 +195,23 @@ async def take_runtime_hop(info: Any, manager: Any) -> None:
     ``backend`` and ``resolved_model`` are written FIRST, through the run's own off-loop
     writer, so a continuation after a restart resumes on the harness that holds
     the conversation; a write that did not land ends the recovery instead. The raise names the members tried; the recovery's failure
-    path records it.
+    path records it. Nobody is asked at a hop, so a member that would run the run's
+    agent without a guard of its own file is passed over unless it is a backend
+    configuration gives (:func:`~kiro_crew.subagent_backend_guards.failover_members`).
     """
     from kiro_crew.acp_backends import backend_to_stored
+    from kiro_crew.subagent_backend_guards import failover_members
 
     verdict = info._failover_verdict
     current = backend_to_stored(info.backend)
-    available = await asyncio.to_thread(_available_backends)
+    probed = await asyncio.to_thread(_available_backends)
+    available = await asyncio.to_thread(failover_members, info, probed)
     hop, tried = await failover_successor(current, verdict, available)
     if hop is None:
+        guarded = "" if available == probed else " that runs the agent's own guards"
         raise RuntimeError(
-            f"no agent.acp_failover member after {current!r} can start (tried {list(tried)})"
+            f"no agent.acp_failover member after {current!r}{guarded} can start "
+            f"(tried {list(tried)})"
         )
     # Persist before publishing: a continuation after a restart reads
     # ``state.json`` ``backend``, so a hop the record does not hold must not run.

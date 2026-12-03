@@ -237,7 +237,21 @@ backend. Unset (`None` or `""`) passes nothing. A named `session=` is scoped to 
 backend (`<name>@<backend>`), because a live session cannot change harness. With no
 `model=`, the session's model comes from the default-model ladder scoped to that
 backend, which is auto when nothing is pinned for it. The spawn and cwd gates and
-the run's memory scope apply as to any other step.
+the run's memory scope apply as to any other step. A step has nobody to ask, so on a
+backend that runs without a guard of its agent's own file and that configuration does
+not give (what the configured default, the member route or a bot's own pin gives the
+run's chat or the step's own key; a backend the chat was created on is not one) it fails with `WorkflowSpawnRefused`. It is judged on the session it obtained,
+before its first prompt (`judge_step_session`), as the agent that session really runs
+(an unnamed step on a warm pooled process is the pool's agent) and on the planned
+backend when the session names none. A warm pooled worker's fresh conversation for its
+next step is judged the same way, against the configuration as it is then, before that
+conversation's first prompt. A configuration that cannot be read fails no agent that
+loses nothing, and gives no configured backend to one that does. On a refusal the task
+that claimed the session gives back its lease. The step's own session is then closed,
+the close shielded from a cancellation. A named session (`session=`) is never closed
+here: its conversation and resume record stay, and its next step is judged again. On a
+configured backend the step runs and the line the sub-agent rule writes is said once,
+in the run's chat or, with no tab, the run's log (`_on_notice`).
 
 `memory=True` makes the step load the memory group (preferences, stored facts,
 history, episodes, memory index) whatever `agent.subagent_memory` says. Unset, the

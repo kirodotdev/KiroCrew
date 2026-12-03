@@ -872,8 +872,9 @@ async def handle_interaction(
                     if not pending.future.done():
                         pending.future.set_result(_OUTCOME_REJECTED)
                     return _ACTION_REJECT
-                elif not trust_permitted():
-                    # A ``permission_mode`` deny of ``trust``: approve this one tool.
+                elif not trust_permitted() or getattr(pending, "one_time", False):
+                    # A ``permission_mode`` deny of ``trust``, or a start held for a
+                    # backend guard: approve this one call only.
                     action_id = _ACTION_APPROVE
                 elif is_shared_listed(user_id):
                     # A shared user's press covers their own turns in this thread,

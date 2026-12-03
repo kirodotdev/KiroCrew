@@ -29,3 +29,19 @@ def _fresh_decision_provider_error_warnings():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _fresh_telegram_approval_nonces(_floor_monkeypatch):
+    from kiro_crew.telegram.dispatch import spawn_approval
+
+    _floor_monkeypatch.setattr(spawn_approval, "ONE_TIME_NONCES", {})
+
+
+@per_test_guard
+def _fresh_spawn_guard_locks(_floor_monkeypatch):
+    import weakref
+
+    from kiro_crew import subagent_backend_guards
+
+    _floor_monkeypatch.setattr(subagent_backend_guards, "_say_locks", weakref.WeakKeyDictionary())

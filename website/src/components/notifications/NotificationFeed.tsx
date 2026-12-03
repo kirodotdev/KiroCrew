@@ -699,8 +699,11 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // makes the lines wrap, so nothing is clipped, clamped or
                 // hidden. One definition for both variants: the mac card's
                 // own excerpt is a two-line clamp, so it takes this instead.
+                // A spawn's reason, whole, ahead of the body: the title names the task only.
+                const approvalReason = n.kind === 'approval' && typeof n.approval_reason === 'string' ? n.approval_reason : ''
                 const approvalBody = n.kind === 'approval' ? (
                   <div className={`msg-content text-[12px] text-muted break-words ${mac ? 'mt-1 leading-snug' : 'mt-1'}`} data-testid="approval-body">
+                    {approvalReason && <p data-testid="approval-reason" className="text-warn break-words">{approvalReason}</p>}
                     <MessageErrorBoundary rawContent={bodyText}>
                       <MarkdownRenderer content={bodyText} readOnlyCode />
                     </MessageErrorBoundary>

@@ -27,6 +27,7 @@ import {
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { attendArrival, crewWorkerRoot, isSlotOnScreen } from './attention'
 import { recordInBoundedLog, resolvedSince } from './retiredIds'
+import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
 import type { FrameData } from './frames'
 
 type AuthorityApproval = Awaited<ReturnType<typeof api.approvals>>[number]
@@ -40,6 +41,18 @@ function crewApprovalTarget(slot: string): { slot: string; crew_member: string; 
   const member = store.getState().dashboard.slots.find(s => s.key === slot)
   const name = member ? sessionDisplayTitle(member) : slot
   return { slot: root, crew_member: slot, title: i18nT('components.crewMode.approval_title', { name }) }
+}
+
+/** What a note's title names: the prompt, without a spawn approval's reason
+ *  (`spawnPromptLabel`), which the note's body carries. */
+function promptLabel(id: unknown, tool: unknown): string {
+  return typeof tool === 'string' ? spawnPromptLabel(id, tool) : ''
+}
+
+/** A spawn approval's reason for its note, when it carries one (`spawnHoldReason`). */
+function withReason(id: unknown, tool: unknown): { approval_reason?: string } {
+  const reason = spawnHoldReason(id, typeof tool === 'string' ? tool : '')
+  return reason ? { approval_reason: reason } : {}
 }
 
 export interface ApprovalRegistry {
@@ -266,11 +279,12 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           if (!items.some((n: Notification) => sameApprovalTarget(approvalDecideTarget(n), target))) {
             dispatch(addNotification({
               kind: 'approval',
-              title: i18nT('hooks.useWebSocket.tool_approval', { name: a.tool || i18nT('hooks.useWebSocket.unknown') }),
+              title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(a.id, a.tool) || i18nT('hooks.useWebSocket.unknown') }),
               body: approvalNotificationBody(a.source, a.tool_input),
               ts: String(a.ts || Date.now() / 1000),
               approval_id: a.id,
               approval_instance: target.instance,
+              ...withReason(a.id, a.tool),
               _local: true,
               ...(target.slot ? { slot: target.slot } : {}),
               ...crewApprovalTarget(target.slot),
@@ -328,11 +342,12 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         // on another surface" (the banner is the interrupt).
         const approvalNote = {
           kind: 'approval',
-          title: i18nT('hooks.useWebSocket.tool_approval', { name: data.tool || i18nT('hooks.useWebSocket.unknown') }),
+          title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(target.id, data.tool) || i18nT('hooks.useWebSocket.unknown') }),
           body: approvalNotificationBody(data.source, data.tool_input, data.tool_purpose),
           ts: String(data.ts || Date.now() / 1000),
           approval_id: target.id,
           approval_instance: target.instance,
+          ...withReason(target.id, data.tool),
           _local: true,
           ...(approvalSlot ? { slot: approvalSlot } : {}),
           ...crewTarget,
