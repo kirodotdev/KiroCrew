@@ -7,7 +7,6 @@
 # line to its real count and drops files that are gone; it never raises or adds.
  1 _vendor/llama_cpp/llama_grammar.py
  1 acp/_frame_record.py
- 8 acp/kas_bundle.py
  2 acp/node_compile_cache.py
  1 agent_capabilities.py
  5 agent_materialization/kiro_hooks.py
