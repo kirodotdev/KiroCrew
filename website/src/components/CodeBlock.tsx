@@ -257,13 +257,18 @@ function GutterButton(
 }
 
 export const CodeBlock = memo(function CodeBlock(
-  { code, lang, complete, headerActions, sourceStartLine }: {
+  { code, lang, complete, headerActions, sourceStartLine, sourceEndLine, 'data-sourcepos': sourcepos }: {
     code: string; lang?: string; complete: boolean; headerActions?: React.ReactNode
     /** 1-based line (in the enclosing markdown source) of this block's FIRST
      *  CONTENT line — the block assembler's `startLine`. Only set where the
      *  renderer runs with source positions (artifact pages); combined with a
      *  mounted `CodeCommentContext` it enables line-anchored commenting. */
     sourceStartLine?: number
+    /** The block assembler's `endLine`, set beside `sourceStartLine`. */
+    sourceEndLine?: number
+    /** A fence the block assembler leaves to react-markdown has no `sourceStartLine`;
+     *  its block-relative `data-sourcepos` (rehypeSourcepos) places it instead. */
+    'data-sourcepos'?: string
   },
 ) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
@@ -398,7 +403,10 @@ export const CodeBlock = memo(function CodeBlock(
     // `overflow-clip`, not `overflow-hidden`: clip rounds the corners without
     // making the block a scroll container, so the sticky header below sticks to
     // the page's scroller instead of to this box.
-    <div ref={nearRef} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
+    // `data-source-lines`: the fence's own source lines, opening to closing, which
+    // a copy of a preview selection as Markdown reads (markdownPanelSourcePos.ts),
+    // as it reads `data-sourcepos` on a fence without them.
+    <div ref={nearRef} data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
       {/* Sticky, so the header stays in view while any part of a long block is
           on screen. In a chat transcript it stops under the title row and the
           pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt);

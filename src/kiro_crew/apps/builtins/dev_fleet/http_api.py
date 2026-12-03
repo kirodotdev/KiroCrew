@@ -628,10 +628,9 @@ async def api_health(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "start_id": await live._cached_gateway_start_id()})
 
 
-# NOT here: the make-live and restart-gateway handlers. Both reach the live-target
-# pointer (or the cutover latch that guards it), which this sandboxed backend must
-# never touch — see gateway_routes.py, where they run in the gateway process behind
-# the dashboard owner's own request.
+# NOT here: Make live and Restart. Both reach the live-target pointer or the gateway's
+# own process, which this sandboxed backend must never touch: the page calls the
+# gateway's core routes for them with the dashboard owner's own session.
 
 
 __all__ = (

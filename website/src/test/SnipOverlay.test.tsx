@@ -51,7 +51,7 @@ describe('SnipOverlay', () => {
 
   it('cancels on Escape', () => {
     const { onCancel } = setup()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
 

@@ -85,6 +85,18 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.security import redact
 
+#: The most of a script's timeout a local MCP call leaves unused, and the share of
+#: the timeout that most may not pass. After a call is given up on, its server is
+#: stopped with no grace and the script's own ``except`` runs; both, and the child's
+#: start-up before its clock is read, must fit before the parent kills the run.
+_LOCAL_CALL_RESERVE_SECS = 10.0
+_LOCAL_CALL_RESERVE_SHARE = 0.25
+
+
+def _local_call_window(timeout: float) -> float:
+    """Seconds from the child's start in which a local MCP server must answer a call."""
+    return timeout - min(_LOCAL_CALL_RESERVE_SECS, timeout * _LOCAL_CALL_RESERVE_SHARE)
+
 
 def _new_envelope_tag() -> str:
     """A fresh per-run marker for the launcher's status line (see ``_envelope_line``)."""
@@ -277,6 +289,10 @@ def run_script_sandboxed(
             "import base64, json, os, types\n"
         )
     launcher = prelude + (
+        # The child's own clock, read before anything slow: a local MCP call must be
+        # answered within ``_local_call_window`` of here, inside the parent's kill.
+        "import time\n"
+        "_kc_started = time.monotonic()\n"
         # A granted run receives {body_b64, secrets} over STDIN, before any
         # other work: the verified bytes are executed directly (no pathname to
         # swap between verification and exec), and the secrets enter
@@ -329,7 +345,9 @@ def run_script_sandboxed(
         "    _kc_emit({'status': 'error', 'error': 'Function not found'})\n"
         "    sys.exit(0)\n"
         f"job = types.SimpleNamespace(id={job_id!r}, message={job_message!r})\n"
-        "ctx = ScriptContext(job=job)\n"
+        "ctx = ScriptContext(\n"
+        f"    job=job, _mcp_answer_by=_kc_started + {_local_call_window(timeout)!r}\n"
+        ")\n"
         "try:\n"
         "    fn(ctx)\n"
         "    _envelope = {'status': 'ok'}\n"
@@ -867,7 +885,10 @@ def _shell_is_posix_strict(shell: str) -> bool:
     A pass is cached for the life of the process. A failure is cached for
     ``_POSIX_STRICT_RETRY_SECS`` and then probed again, under the same lock, so
     a failure that passes on its own does not refuse command crons until a
-    gateway restart.
+    gateway restart. A sandbox backend ``detect_backend`` cached as ``none`` is
+    not such a failure: unless ``agent.sandbox_allow_unsandboxed_exec`` lets the
+    probe run unconfined, ``wrap_argv`` refuses every re-probe on it until a
+    restart, which is why ``_no_command_shell_message`` says so.
     """
 
     with _SHELL_PROBE_LOCK:
@@ -975,7 +996,11 @@ def _no_command_shell_message() -> str:
         "OS sandbox refused to start the probe. Use a script cron or an LLM "
         "`message` cron until that is fixed. A failed probe is believed for "
         f"{int(_POSIX_STRICT_RETRY_SECS // 60)} minutes and then run again by the "
-        "next command cron, so no gateway restart is needed once the shell works."
+        "next command cron, so a fixed shell or a probe that failed once (a "
+        "timeout on a busy host, a refused fork) needs no gateway restart. A "
+        "sandbox backend that failed its own check is different: that result is "
+        "kept until the gateway restarts, so once the sandbox works, restart Kiro "
+        "Crew (`kirocrew restart`, or quit and reopen the app)."
     )
 
 

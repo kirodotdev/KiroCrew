@@ -150,5 +150,8 @@
  * (the snapshot, the chat sessions, kiro-cli's conversations) the gateway makes into the
  * app's own folder, granted by three more `permissions.hostData` entries the trust prompt
  * lists; a page gains nothing at that level.
+ *
+ * Level 42 adds `ChatPanel`'s `hide` prop, which names the parts of the
+ * panel's chat an app can remove (the follow-up option chips).
  */
-export const APP_SDK_LEVEL = 41
+export const APP_SDK_LEVEL = 42

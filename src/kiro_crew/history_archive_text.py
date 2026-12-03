@@ -16,10 +16,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 
+from kiro_crew.history_cache import _LRUCache
 from kiro_crew.jsonl_util import RECORD_CAP, bounded_records
 
 _LOGGER = logging.getLogger("kiro_crew.history")
@@ -78,6 +80,119 @@ def row_identity(row: dict, line: str) -> str | bytes:
     return hashlib.blake2b(line.strip().encode("utf-8"), digest_size=16).digest()
 
 
+#: A published ``rotate`` segment is never rewritten, so its parsed rows are held by the
+#: segment's stat (path, size, mtime, inode, device). Every append to a long chat invalidates
+#: the chat's fold, and without this each refold re-read and re-parsed every segment
+#: (about 20 MB for a 30 MB chat) to learn about one new live row. The memo holds the
+#: rows' text, so it is charged in retained bytes (``str.__sizeof__``, as the other search
+#: memos are); a segment that does not fit is not kept.
+_SEGMENT_MEMO_MAX_BYTES = 32 * 1024 * 1024
+_SEGMENT_ROW_OVERHEAD = 96
+#: Charged once per kept segment for the row tuple and the cache entry, so an entry's own
+#: container counts toward the byte ceiling and not only its rows.
+_SEGMENT_ENTRY_OVERHEAD = 512
+
+_SegmentRow = tuple["str | bytes", str, str]
+
+
+def _segment_rows_weight(rows: tuple[_SegmentRow, ...]) -> int:
+    """Retained bytes of a cached segment: every row field plus the per-entry overhead."""
+    return _SEGMENT_ENTRY_OVERHEAD + sum(
+        identity.__sizeof__() + text.__sizeof__() + role.__sizeof__() + _SEGMENT_ROW_OVERHEAD
+        for identity, text, role in rows
+    )
+
+
+#: Parsed ``rotate`` segments, keyed by the segment's stat so a rewrite or replacement
+#: misses. Reuses the shared byte-bounded LRU cache: it weighs each value, evicts the
+#: oldest when over the ceiling, refuses a value heavier than the whole budget, and is
+#: thread-safe. Only the byte bound is set (``maxsize=0`` disables the count bound).
+_segment_memo: "_LRUCache[tuple[_SegmentRow, ...]]" = _LRUCache(
+    maxsize=0, max_weight=_SEGMENT_MEMO_MAX_BYTES, weigh=_segment_rows_weight
+)
+
+
+def _segment_key(path: Path) -> str | None:
+    """A stat fingerprint of *path* as the cache key, or ``None`` when it cannot be read."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return f"{path}\x00{st.st_size}\x00{st.st_mtime_ns}\x00{st.st_ino}\x00{st.st_dev}"
+
+
+def _parse_segment(path: Path) -> Iterator[_SegmentRow]:
+    """Yield ``(row_identity, content, lowered role)`` for each searchable row of one segment.
+
+    Nothing role- or segment-order dependent happens here, so the result is a pure
+    function of the file. A segment whose header is damaged, or is not a ``rotate``
+    header, yields nothing.
+    """
+    from kiro_crew.dashboard.host_sandbox_refusal import is_refusal_row
+
+    with open(path, "rb") as handle:
+        # Bounded like the live file: a record past the cap is skipped, so
+        # one oversized line cannot make search hold it in memory.
+        records = bounded_records(
+            handle, path, cap=_SEGMENT_RECORD_CAP, label="history_archive_text"
+        )
+        head = next(records, "")
+        try:
+            header = json.loads(head) if head.strip() else None
+        except (ValueError, RecursionError):
+            return
+        if not isinstance(header, dict) or header.get("reason") != "rotate":
+            return
+        for line in records:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(row, dict) or "_type" in row or is_refusal_row(row):
+                continue
+            content = row.get("content")
+            if isinstance(content, str) and content:
+                yield row_identity(row, line), content, str(row.get("role", "")).lower()
+
+
+def _segment_rows(path: Path) -> Iterator[_SegmentRow]:
+    """:func:`_parse_segment`, from the memo when the segment's stat is unchanged.
+
+    A miss streams the rows as they are parsed, so a caller that stops early still reads
+    only as far as it needs. Rows are held for the memo only while their running cost
+    fits the budget; once it is exceeded the accumulator is dropped, so an over-cap
+    segment streams without ever holding its whole text and is not cached.
+    """
+    key = _segment_key(path)
+    if key is not None:
+        hit = _segment_memo.get(key)
+        if hit is not None:
+            yield from hit
+            return
+    collected: list[_SegmentRow] | None = [] if key is not None else None
+    running = _SEGMENT_ENTRY_OVERHEAD
+    for row in _parse_segment(path):
+        if collected is not None:
+            identity, text, role = row
+            running += (
+                identity.__sizeof__()
+                + text.__sizeof__()
+                + role.__sizeof__()
+                + _SEGMENT_ROW_OVERHEAD
+            )
+            if running > _SEGMENT_MEMO_MAX_BYTES:
+                collected = None  # too big to cache: stop holding rows, keep yielding
+            else:
+                collected.append(row)
+        yield row
+    # Store only when the stat is unchanged after the read (the segment did not change
+    # under us) and rows survived the budget; the cache weighs the value and evicts.
+    if key is not None and collected and _segment_key(path) == key:
+        _segment_memo[key] = tuple(collected)
+
+
 def iter_rotated_texts(
     base_dir: Path, key: str, *, roles: AbstractSet[str] | None = None
 ) -> Iterator[tuple[str | bytes, str]]:
@@ -100,41 +215,15 @@ def iter_rotated_texts(
     segment are never matched against each other; ``read_rotated_messages``
     keeps those too.
     """
-    from kiro_crew.dashboard.host_sandbox_refusal import is_refusal_row
-
     earlier: set[str | bytes] = set()
     for path in rotated_segment_paths(base_dir, key):
         this_segment: set[str | bytes] = set()
-        with open(path, "rb") as handle:
-            # Bounded like the live file: a record past the cap is skipped, so
-            # one oversized line cannot make search hold it in memory.
-            records = bounded_records(
-                handle, path, cap=_SEGMENT_RECORD_CAP, label="history_archive_text"
-            )
-            head = next(records, "")
-            try:
-                header = json.loads(head) if head.strip() else None
-            except (ValueError, RecursionError):
+        for identity, content, role in _segment_rows(path):
+            if roles is not None and role not in roles:
                 continue
-            if not isinstance(header, dict) or header.get("reason") != "rotate":
-                continue
-            for line in records:
-                if not line.strip():
-                    continue
-                try:
-                    row = json.loads(line)
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(row, dict) or "_type" in row or is_refusal_row(row):
-                    continue
-                if roles is not None and str(row.get("role", "")).lower() not in roles:
-                    continue
-                content = row.get("content")
-                if isinstance(content, str) and content:
-                    identity = row_identity(row, line)
-                    this_segment.add(identity)
-                    if identity not in earlier:
-                        yield identity, content
+            this_segment.add(identity)
+            if identity not in earlier:
+                yield identity, content
         earlier |= this_segment
 
 

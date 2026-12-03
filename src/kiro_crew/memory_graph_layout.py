@@ -65,6 +65,8 @@ from kiro_crew.sqlite_uri import read_only_uri
 #: Bumped when the file's tables or the meaning of a column change; an older
 #: file is rebuilt rather than read.
 LAYOUT_VERSION = 15
+#: The meta key of a build's own time in seconds, filed by the build child.
+BUILD_SECONDS = "build_seconds"
 #: Principal components each embedding is projected onto.
 PROJ_DIM = 64
 #: Rows read from the store per fetch; keeps a 100k-row build under 150 MB.
@@ -1062,6 +1064,8 @@ def write_layout(layout: Layout, path: Path) -> None:
             "n": len(layout.nodes),
             "embed_dim": layout.proj.dim if layout.proj else 0,
             "incr_count": 0,
+            # Each disc's sunflower has a slot per row the build gave it.
+            "slots": {str(c.id): c.count for c in layout.clusters},
             FORGET_CLEARS_NAMES: 1,
         }
         db.executemany(
@@ -1089,6 +1093,20 @@ def build_sidecar(db_path: Path, out_path: Path) -> dict:
         "seconds": round(time.perf_counter() - t0, 3),
         "bytes": Path(out_path).stat().st_size,
     }
+
+
+def file_build_seconds(out_path: Path, seconds: float) -> None:
+    """Keep a build's own time in the new file's meta, where the gateway reads it
+    on adoption for its log line: the child's output goes nowhere. Only the child
+    tied to the gateway (:mod:`kiro_crew.memory_graph_build_child`) files it."""
+    db = sqlite3.connect(out_path)
+    try:
+        db.execute(
+            "INSERT OR REPLACE INTO meta VALUES (?, ?)", (BUILD_SECONDS, json.dumps(seconds))
+        )
+        db.commit()
+    finally:
+        db.close()
 
 
 def prefill_redactions(db_path: Path, out_path: Path, layout: Layout) -> None:
@@ -1146,17 +1164,50 @@ def spawn_rebuild(db_path: Path, out_path: Path) -> subprocess.Popen:
 
     Returns at once; the caller polls the process and, once it exits 0, hands
     *out_path* to :meth:`kiro_crew.memory_graph_sidecar.LayoutSidecar.adopt`.
+
+    Where :func:`~kiro_crew.memory_graph_files.child_tied_to_gateway` holds, the
+    child's stdin is a pipe whose write end the caller holds (``proc.stdin``), and
+    the child is given the caller's pid: it exits with ``OWNER_GONE_EXIT`` once the
+    last holder of that end closes it or that pid is gone
+    (:mod:`kiro_crew.memory_graph_build_child`, which states the worst case). The
+    caller keeps ``proc.stdin`` open for as long as it wants the build.
+
+    On Windows the child is the plain one, this module's own :func:`main`, with
+    no tie to the gateway: if the gateway stops or dies during a build,
+    the child finishes that one build and exits, nobody adopts its output, and
+    the next build's start removes its work file.
     """
     from kiro_crew.embeddings_child import _child_creationflags
+    from kiro_crew.memory_graph_files import child_tied_to_gateway
     from kiro_crew.platform_compat import isolated_python_argv
 
     env = {**os.environ, **ONE_THREAD_ENV}
+    if not child_tied_to_gateway():
+        return subprocess.Popen(
+            isolated_python_argv(
+                "-P", "-m", "kiro_crew.memory_graph_layout", "build", str(db_path), str(out_path)
+            ),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=_child_creationflags(),
+        )
     return subprocess.Popen(
         isolated_python_argv(
-            "-P", "-m", "kiro_crew.memory_graph_layout", "build", str(db_path), str(out_path)
+            "-P",
+            "-m",
+            "kiro_crew.memory_graph_build_child",
+            "build",
+            str(db_path),
+            str(out_path),
+            str(os.getpid()),
         ),
         env=env,
-        stdin=subprocess.DEVNULL,
+        # Python creates the caller's end close-on-exec and not inheritable, so
+        # an exec closes it and no spawned child inherits it; only a fork that has
+        # not yet exec'd or closed its descriptors also holds it.
+        stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         # No console window on Windows (a gateway with no console would open one),

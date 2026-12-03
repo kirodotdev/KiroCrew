@@ -811,7 +811,8 @@ jobs:
     # (fast-gate.yml has a push trigger) and this job consumes it.
     if: github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true' || github.actor != 'github-merge-queue[bot]'
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
-    # Covers TOTAL_BUDGET (2100s, await-fast-gate.sh) plus CANCEL_WAIT, so
+    # Covers TOTAL_BUDGET (2100s, await-fast-gate.sh) plus SUPERSEDE_SLACK
+    # and CANCEL_WAIT, so
     # the step reports its own verdict instead of being killed mid-poll. At
     # 40 it is no longer than changes plus backend-lint (15 + 25), so the
     # longest needs chain merge-queue-readiness.yml is sized to is unchanged.
@@ -895,7 +896,8 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !(vars.MERGE_QUEUE_ENABLED == 'true' && github.actor == 'github-merge-queue[bot]')
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     # Covers the probe's TOTAL_BUDGET (2100s, await-fast-gate.sh) plus
-    # LAND_BUDGET, so a gate evicted late in that wait is still cancelled.
+    # SUPERSEDE_SLACK and LAND_BUDGET, so a gate evicted late in that wait is
+    # still cancelled.
     timeout-minutes: 40
     permissions:
       # actions:write is what lets this cancel its own run (it also covers the
@@ -2480,7 +2482,9 @@ jobs:
           ' "$RUNNER_TEMP/mem-peak-mib" > /dev/null 2>&1 &
           MEM_SAMPLER=$!
           trap 'kill "$MEM_SAMPLER" 2>/dev/null || true' EXIT
-          PROGRESS=(-p scripts.ci_pytest_progress --ci-progress-dir "$RUNNER_TEMP/pytest-progress")
+          # An option's path outside the checkout keeps its `=`
+          # (test/test_ci_pytest_path_options.py says why).
+          PROGRESS=(-p scripts.ci_pytest_progress --ci-progress-dir="$RUNNER_TEMP/pytest-progress")
           # Every invocation below also deselects the tests red on main, if any.
           PROGRESS+=(-p scripts.ci_main_red_skip)
           # The shard retry (see CI_SHARD_RETRY above) is loaded by the corpus
@@ -2542,7 +2546,7 @@ jobs:
           fi
           python -m pytest -p scripts.ci_pytest_progress -p scripts.ci_file_shards -p scripts.ci_main_red_skip \
             -p scripts.ci_shard_retry \
-            --ci-progress-dir "$RUNNER_TEMP/pytest-progress" \
+            --ci-progress-dir="$RUNNER_TEMP/pytest-progress" \
             -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv and not static_scan" \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins_windows.txt
@@ -3466,7 +3470,9 @@ jobs:
         id: member-benchmark
         if: github.event_name == 'pull_request'
         run: |
-          CHANGED="$(git diff --name-only HEAD^1 HEAD)"
+          # `-z`, then one name per line: line output C-quotes a name holding a
+          # quote, a backslash, a control character or a non-ASCII byte.
+          CHANGED="$(git diff --name-only -z HEAD^1 HEAD | tr '\0' '\n')"
           if printf '%s\n' "$CHANGED" | grep -Eq '^(src/kiro_crew/(.*memory.*|embeddings(_[a-z_]+)?\.py|context\.py|context_assembly/.*|eval/bench/.*)|scripts/ci-member-memory-benchmark\.py|\.github/workflows/ci\.yml)$'; then
             echo "selected=true" >> "$GITHUB_OUTPUT"
           fi
@@ -4680,9 +4686,7 @@ jobs:
           # traceback in the log, including one printed inside a warning, and
           # never matches a pytest failure.
           echo "::remove-matcher owner=python::"
-          python -m pytest -q -rs --no-cov \
-            test/test_find_ui_auto.py::test_the_generated_auto_tier_is_well_formed \
-            test/test_find_ui_auto.py::test_a_generated_shell_only_control_is_on_every_page
+          python -m pytest -q -rs --no-cov test/test_find_ui_auto.py
 
       - name: Check the color utilities this change touches name real tokens
         # A Tailwind utility naming a token the theme never declared is not an
@@ -5302,6 +5306,15 @@ jobs:
       - name: Install dependencies
         working-directory: website
         run: npm ci --no-audit --no-fund
+
+      # The build below loads the auto stamp plugin, which stamps from the
+      # manifest `npm run build` writes as its first step. This is not
+      # `npm run build`, so it writes its own: without one the plugin stamps
+      # nothing, and the gates would measure a bundle without the stamps and the
+      # auto tier the shipped one carries.
+      - name: Write the auto stamp manifest
+        working-directory: website
+        run: npm run gen:ui:auto
 
       - name: Build in analyze mode
         working-directory: website

@@ -34,8 +34,6 @@ const { api } = vi.hoisted(() => ({ api: {
 vi.mock('../api/client', () => ({ api }))
 vi.mock('../pages/overview/EmbeddingModelCard', () => ({ default: () => <div data-testid="global-embedding-card" /> }))
 
-const withUsers = (name: string) => `${name} ${i18nT('memoryPage.bot_users', { name })}`
-const GLOBAL_ROW = () => `${i18nT('memoryPage.global_memory')} ${i18nT('memoryPage.global_users')}`
 const MEMBER_STORE = 'member-reviewer-abc'
 const OTHER_STORE = 'member-writer-def'
 const LEGACY_STORE = 'shared-legacy-notes'
@@ -140,7 +138,7 @@ async function rowAction(text: string, action: 'Edit' | 'Forget' | 'View details
 
 async function chooseWriter() {
   fireEvent.click(screen.getByRole('combobox', { name: 'Memory store' }))
-  fireEvent.click(await screen.findByRole('option', { name: withUsers('writer') }))
+  fireEvent.click(await screen.findByRole('option', { name: 'writer' }))
 }
 
 describe('private member memory lifecycle', () => {
@@ -304,6 +302,12 @@ describe('private member memory lifecycle', () => {
     expect(api.memberMemoryPage).not.toHaveBeenCalled()
   })
 
+  it('draws the switcher\'s line with the switcher when the identity is unavailable', () => {
+    const summary = { ...stores[2], memory_version: 3, owner_member: 'Review & QA' }
+    renderWithProviders(<MemberMemoryPanel store={MEMBER_STORE} summary={summary} switcher={<div data-testid="the-switcher" />} switcherLine={<p data-testid="the-switcher-line" />} />)
+    expect(screen.getByTestId('the-switcher').nextElementSibling).toBe(screen.getByTestId('the-switcher-line'))
+  })
+
   it('keeps the standalone invalid-identity fallback navigable without exposing records', () => {
     const summary = { ...stores[2], memory_version: 3, owner_member: 'Review & QA' }
     renderWithProviders(<><MemberMemoryPanel store={MEMBER_STORE} summary={summary} /><RouteLocation /></>)
@@ -353,12 +357,13 @@ describe('private member memory lifecycle', () => {
     expect(trigger).toContainElement(switcher.querySelector('img'))
     expect(trigger).toContainElement(within(switcher).getByText('reviewer'))
     expect(within(switcher).queryByText('Bot memory')).toBeNull()
-    expect(within(switcher).getByTestId('memory-store-users')).toHaveTextContent(i18nT('memoryPage.bot_users', { name: 'reviewer' }))
+    // The pill names the store only: no other row reads "reviewer".
+    expect(within(switcher).queryByTestId('memory-store-users')).toBeNull()
     expect(switcher).toHaveClass('cursor-pointer', 'hover:bg-bg-hover')
     for (const part of [switcher.querySelector('img')!, within(switcher).getByText('reviewer')]) {
       fireEvent.pointerDown(part, { button: 0, ctrlKey: false, pointerType: 'mouse' })
       fireEvent.click(part)
-      expect(await screen.findByRole('option', { name: withUsers('writer') })).toBeInTheDocument()
+      expect(await screen.findByRole('option', { name: 'writer' })).toBeInTheDocument()
       fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
       await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
     }
@@ -374,7 +379,7 @@ describe('private member memory lifecycle', () => {
     expect(switcher).toHaveClass('rounded-lg')
     expect(switcher).not.toHaveClass('rounded-xl')
     fireEvent.click(screen.getByRole('combobox', { name: 'Memory store' }))
-    const option = await screen.findByRole('option', { name: withUsers('writer') })
+    const option = await screen.findByRole('option', { name: 'writer' })
     const list = option.closest('.w-max')
     expect(list).not.toBeNull()
     expect(list).toHaveClass('min-w-[var(--radix-select-trigger-width)]')
@@ -549,9 +554,9 @@ describe('private member memory lifecycle', () => {
     const picker = screen.getByRole('combobox', { name: 'Memory store' })
     expect(screen.getByTestId('memory-store-switcher').querySelector('img')).toHaveAttribute('src', '/api/agents/reviewer/avatar?v=17')
     fireEvent.click(picker)
-    const writer = await screen.findByRole('option', { name: withUsers('writer') })
+    const writer = await screen.findByRole('option', { name: 'writer' })
     expect(writer.querySelector('img')).toHaveAttribute('src', writerSrc)
-    expect(screen.getByRole('option', { name: GLOBAL_ROW() }).querySelector('img')).toBeNull()
+    expect(screen.getByRole('option', { name: i18nT('memoryPage.global_memory') }).querySelector('img')).toBeNull()
     fireEvent.click(writer)
     await screen.findByRole('tablist', { name: 'Memory for writer' })
     expect(headerAvatar('writer')).toHaveAttribute('src', writerSrc)

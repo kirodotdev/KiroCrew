@@ -46,6 +46,7 @@ vi.mock('../api/client', () => ({
     dashboardConfig: vi.fn().mockResolvedValue({ quick_send: false }),
     kirocrewConfig: vi.fn().mockResolvedValue({ agent: {} }),
     agentResolvedModel: vi.fn().mockResolvedValue({ pinned: false }),
+    postOptionNote: vi.fn().mockResolvedValue({ ok: true }),
   },
   SEARCH_MIN_CHARS: 2,
   ApiError: class ApiError extends Error {
@@ -71,6 +72,8 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPane from '../components/ChatPane'
+import { ChatPanelHideContext } from '../app-sdk/chatPanelHideContext'
+import type { ChatPanelHideKey } from '../app-sdk/chatEmbedHide'
 import { api } from '../api/client'
 
 /** The marker has to close its own line for OPTION_MARKER_RE to match. */
@@ -103,7 +106,7 @@ function makeStore(slotKey: string, slotExtra: Record<string, unknown> = {}) {
   })
 }
 
-async function renderPane(slotKey: string, slotExtra: Record<string, unknown> = {}, messages = PANE_MESSAGES, detailExtra: Record<string, unknown> = {}) {
+async function renderPane(slotKey: string, slotExtra: Record<string, unknown> = {}, messages = PANE_MESSAGES, detailExtra: Record<string, unknown> = {}, hide?: readonly ChatPanelHideKey[]) {
   ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockResolvedValue({ messages, running: false, has_more: false, total: messages.length, ...detailExtra })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const store = makeStore(slotKey, slotExtra)
@@ -113,7 +116,7 @@ async function renderPane(slotKey: string, slotExtra: Record<string, unknown> = 
         <QueryClientProvider client={qc}>
           <ThemeProvider>
             <MemoryRouter>
-              <ChatPane slotKey={slotKey} />
+              {hide ? <ChatPanelHideContext.Provider value={hide}><ChatPane slotKey={slotKey} /></ChatPanelHideContext.Provider> : <ChatPane slotKey={slotKey} />}
             </MemoryRouter>
           </ThemeProvider>
         </QueryClientProvider>
@@ -143,6 +146,20 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers() })
 
 describe('ChatPane follow-up options (issue #5870)', () => {
+  it('a pane under a ChatPanel that hides followUps, as a Split View cell is, mounts no chips and no Tab suggestion', async () => {
+    await renderPane('pane-hidden', {}, PANE_MESSAGES, {}, ['followUps'])
+    await waitFor(() => expect(composer().placeholder).not.toBe(''))
+    expect(screen.queryByRole('button', { name: 'Alpha' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Beta' })).toBeNull()
+    expect(composer().placeholder).not.toContain('Alpha')
+  })
+
+  it('a pane shows its chips and the Tab suggestion when nothing is hidden', async () => {
+    await renderPane('pane-shown')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Alpha' })).toBeTruthy())
+    expect(composer().placeholder).toContain('Alpha')
+  })
+
   it('renders the last assistant message\'s [OPTIONS:] choices as pills', async () => {
     await renderPane('pane-1')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Alpha' })).toBeTruthy())
@@ -571,5 +588,29 @@ describe('ChatPane discussion-card sends (a deliberate press: sent whatever Quic
     await renderPane('pane-g5')
     expect(cardSend('不用讨论了', 'pane-other')).toBeNull()
     expect(composer().value).toBe('')
+  })
+})
+
+describe('ChatPane note chips', () => {
+  const NOTE_MESSAGES = [
+    { role: 'user', content: 'hi', ts: '2026-08-25T00:00:00Z' },
+    { role: 'assistant', content: 'Ready to proceed.\n\n[OPTIONS: Alpha]\n<!-- option-action:note=Wait for CI -->', ts: '2026-08-25T00:00:01Z' },
+  ]
+
+  it("posts a note chip to the pane's own slot and then offers nothing from that reply", async () => {
+    await renderPane('pane-note', {}, NOTE_MESSAGES)
+    const note = await waitFor(() => screen.getByRole('button', { name: /Add to chat as a note: Wait for CI/ }))
+    await act(async () => { fireEvent.click(note) })
+    expect(api.postOptionNote).toHaveBeenCalledWith('pane-note', 'Wait for CI')
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Add to chat as a note: Wait for CI/ })).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Alpha' })).toBeNull()
+    expect(api.sendChat).not.toHaveBeenCalled()
+  })
+
+  it('a pane under a ChatPanel that hides followUps mounts no note chip either', async () => {
+    await renderPane('pane-note-hidden', {}, NOTE_MESSAGES, {}, ['followUps'])
+    await waitFor(() => expect(composer().placeholder).not.toBe(''))
+    expect(screen.queryByRole('button', { name: /Add to chat as a note: Wait for CI/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Alpha' })).toBeNull()
   })
 })

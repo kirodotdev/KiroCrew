@@ -244,6 +244,10 @@ is the data-home snapshot, always redacted by the snapshot format's own egress p
 ``export.sessions`` the chat sessions (and kiro-cli's session files on request), each file
 redacted; ``export.conversations`` adds kiro-cli's conversation tables, table-scoped and
 redacted, under core's own credential-read audit.
+
+Level 42 adds the dashboard SDK's ``ChatPanel`` ``hide`` prop,
+the parts of the panel's chat an app can remove (the follow-up option chips); the backend
+gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 41
+APP_SDK_LEVEL = 42

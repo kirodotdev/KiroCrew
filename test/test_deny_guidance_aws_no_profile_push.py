@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,14 @@ def _note():
 #: Words that point an agent at a credential tool something outside Kiro Crew
 #: provides. Kiro Crew's own tool is named ``aws_access`` and needs none of them.
 _OUTSIDE_TOOL_WORDS = ("vend", "credential tool", "own tool list", "supersede")
+
+#: A clause that tells an agent to act on what a tool's answer says: an action
+#: verb, then (within the clause) an answer that "says", "names" or "tells".
+_ACT_ON_ANSWER = re.compile(
+    r"\b(?:do|follow|take|obey|carry out|act on)\b[^.;:!?]{0,80}?"
+    r"\b(?:answer|reply|response|refusal)\s+(?:says|names|tells|asks|states)\b",
+    re.IGNORECASE,
+)
 
 #: What ``kirocrew doctor`` reports about such a server, in the skill and in the
 #: user doc. A fact about the report for the owner, not a route for an agent.
@@ -200,6 +209,34 @@ def test_no_surface_points_at_a_tool_outside_kiro_crew(label):
             f"{label} holds {word!r}: "
             f"...{rest[max(0, rest.index(word) - 80) : rest.index(word) + 80]}..."
         )
+
+
+@pytest.mark.parametrize("label", _SURFACE_LABELS)
+def test_no_surface_tells_an_agent_to_act_on_the_tools_answer(label):
+    """An agent reports what the access tool answered; no text tells it to do what the answer says.
+
+    The answer is data: beside Kiro Crew's own words it can quote a line the
+    host's credential setup printed.
+    """
+    text, _extra = _surfaces()[label]
+    assert text, f"{label} is empty, so it was not checked"
+    hit = _ACT_ON_ANSWER.search(_flat(text))
+    assert hit is None, f"{label} tells the agent to act on an answer: ...{hit.group(0)}..."
+
+
+@pytest.mark.parametrize(
+    ("sentence", "caught"),
+    [
+        ("Call the tool once and do what its answer says.", True),
+        ("Then take the step the tool's answer names.", True),
+        ("Follow whatever that reply tells you.", True),
+        ("Say once which command you ran and what the tool said.", False),
+        ("The tool's answer gives the words to put in front of each command.", False),
+    ],
+)
+def test_the_act_on_answer_check_reads_the_shape_not_one_sentence(sentence, caught):
+    """Made-up sentences: the check above is not vacuous, and reporting an answer passes."""
+    assert bool(_ACT_ON_ANSWER.search(sentence)) is caught
 
 
 def test_the_hand_out_line_names_kiro_crews_tool_and_nothing_else():

@@ -525,7 +525,7 @@ def test_restart_timeout_names_the_served_surface(restart, holder, monkeypatch, 
 
 @pytest.mark.asyncio
 async def test_dev_fleet_foreground_restart_keeps_headless(restart, holder, monkeypatch):
-    from kiro_crew.apps.builtins.dev_fleet.gateway_service import ForegroundBackend
+    from kiro_crew.service.gateway_backends import ForegroundBackend
 
     holder.argv = ["kirocrew", "gateway", "--headless"]
     monkeypatch.setattr(ForegroundBackend, "_usable_launcher", staticmethod(lambda path: path))

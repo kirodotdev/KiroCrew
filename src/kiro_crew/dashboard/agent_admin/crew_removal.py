@@ -159,7 +159,7 @@ async def _remove_goal_check_ins(
     """Remove a deleted crewmate's goal check-in schedules. Never raises.
 
     Each check-in is a gateway-owned job keyed ``goal-<cadence>:<slug>``
-    (``goal_reminder.MANAGED_PREFIXES``) and listed nowhere but its Goals tab,
+    (``goal_reminder.MANAGED_PREFIXES``) and switched nowhere but its Schedules tab,
     so with the crewmate gone nothing would ever turn it off. *cfg* is the config
     captured while the record was still in it, which the slug is resolved from;
     a slug another live crew still derives keeps its schedules. The goal record

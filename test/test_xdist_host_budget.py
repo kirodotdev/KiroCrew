@@ -13,6 +13,8 @@ cleanup logic -- the orphaned-run case that caused the incident.
 from __future__ import annotations
 
 import contextlib
+import errno
+import itertools
 import os
 import pathlib
 import socket
@@ -21,7 +23,8 @@ import sys
 import textwrap
 import threading
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import NamedTuple
 
 import pytest
 
@@ -187,6 +190,30 @@ def _holding_slots(slot_dir: pathlib.Path, count: int) -> Iterator[subprocess.Po
         # second ``communicate`` on an exited child with closed pipes returns
         # instead of raising.
         proc.communicate(timeout=_HOLDER_EXIT_SECONDS)
+
+
+@contextlib.contextmanager
+def _holding_slots_here(slot_dir: pathlib.Path, indices: range) -> Iterator[None]:
+    """Hold the slot locks at ``indices`` on this process's own fds for the body.
+
+    A lock taken through one fd refuses the claim's own open of the same file, as
+    ``_claim_worker_slots``'s re-claim comment says, so these stand in for another
+    run's slots without starting an interpreter child per test. The fds are released
+    and closed however the body ends.
+    """
+    fds: list[int] = []
+    try:
+        for index in indices:
+            fd = os.open(str(ct._slot_path(slot_dir, index)), os.O_CREAT | os.O_RDWR, 0o600)
+            if not ct.platform_compat.try_acquire_lock(fd, exclusive=True):
+                os.close(fd)
+                pytest.fail(f"slot {index} under {slot_dir} is already held")
+            fds.append(fd)
+        yield
+    finally:
+        for fd in fds:
+            ct.platform_compat.release_lock(fd)
+            os.close(fd)
 
 
 # ── slot directory resolution ──────────────────────────────────────────
@@ -696,20 +723,407 @@ def test_a_healthy_host_is_silent(
     # the assertion order-dependent — observed red on a 3.12 shard as two
     # "unclosed event loop <_UnixSelectorEventLoop ...>" entries — while saying
     # nothing about the budget, which is the only thing this test is about. Every
-    # message the budget emits carries this prefix (``xdist_budget`` has exactly
-    # three ``warnings.warn`` calls and all three use it).
+    # message the budget emits carries this prefix (every ``warnings.warn`` call in
+    # ``xdist_budget`` uses it).
     narrated = [str(w.message) for w in caught if "xdist worker budget" in str(w.message)]
     assert narrated == []
+
+
+def _budget_warnings(claim: Callable[[], int]) -> tuple[int, list[str]]:
+    """Run *claim* and return what it granted with every budget message, in order.
+
+    Filtered on the prefix every budget message carries, for the reason
+    ``test_a_healthy_host_is_silent`` gives.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        granted = claim()
+    return granted, [str(w.message) for w in caught if "xdist worker budget" in str(w.message)]
+
+
+class _Host(NamedTuple):
+    cores: int
+    total_gib: int
+    available_mib: int
+    cgroup_mib: int = 0
+    xdist_env_cap: str = ""
+
+
+_PER_WORKER = ct._GIB_PER_WORKER_AVAILABLE
+# Installed RAM that backs exactly three workers, with one GiB of it in use, so the
+# free reading backs three as well and is not the tighter bound.
+_THREE_WORKERS_GIB = 3 * ct._GIB_PER_WORKER + 1
+
+
+@pytest.mark.parametrize(
+    ("host", "workers", "said", "unsaid"),
+    [
+        pytest.param(
+            # A local-gate batch on a 192-core host: its 600 GiB cgroup ceiling gives
+            # 120 slots, 465.3 GiB free backs 93 workers, and the gate's own ceiling
+            # is 12, so no memory reading lowers the count.
+            _Host(
+                cores=192,
+                total_gib=740,
+                available_mib=476_467,
+                cgroup_mib=600 * 1024,
+                xdist_env_cap="12",
+            ),
+            12,
+            [(f"12 of {ct._DEFAULT_WORKER_CAP} workers", f"{ct._XDIST_ENV_CAP}=12")],
+            ("GiB free", "cgroup", "free some memory", "other runs"),
+            id="the-gate-ceiling-on-a-big-host",
+        ),
+        pytest.param(
+            _Host(cores=10, total_gib=64, available_mib=2 * _PER_WORKER * 1024, xdist_env_cap="8"),
+            2,
+            [
+                ("8 of 10 workers", f"{ct._XDIST_ENV_CAP}=8"),
+                ("2 of 8 workers", f"{2 * _PER_WORKER:.1f} GiB free", "free some memory"),
+            ],
+            ("other runs",),
+            id="a-ceiling-then-free-memory",
+        ),
+        pytest.param(
+            _Host(cores=10, total_gib=64, available_mib=2 * _PER_WORKER * 1024),
+            2,
+            [("2 of 10 workers", f"{2 * _PER_WORKER:.1f} GiB free", "free some memory")],
+            (ct._XDIST_ENV_CAP, "other runs"),
+            id="free-memory",
+        ),
+        pytest.param(
+            _Host(
+                cores=10,
+                total_gib=_THREE_WORKERS_GIB,
+                available_mib=(_THREE_WORKERS_GIB - 1) * 1024,
+            ),
+            3,
+            [("3 of 10 workers", f"{_THREE_WORKERS_GIB} GiB installed", "-- run a subset")],
+            ("free some memory", "cgroup", ct._XDIST_ENV_CAP),
+            id="installed-ram",
+        ),
+        pytest.param(
+            _Host(
+                cores=10,
+                total_gib=256,
+                available_mib=200 * 1024,
+                cgroup_mib=_PER_WORKER * 1024,
+            ),
+            1,
+            [
+                (
+                    "1 of 10 workers",
+                    f"{_PER_WORKER:.1f} GiB cgroup limit",
+                    "raise the cgroup memory limit",
+                )
+            ],
+            ("free some memory", ct._XDIST_ENV_CAP),
+            id="a-cgroup-limit",
+        ),
+        pytest.param(
+            # A cgroup ceiling a GiB under installed RAM that backs the same three
+            # workers: raising it adds none, so installed RAM is what is named.
+            _Host(
+                cores=10,
+                total_gib=_THREE_WORKERS_GIB,
+                available_mib=(_THREE_WORKERS_GIB - 1) * 1024,
+                cgroup_mib=(_THREE_WORKERS_GIB - 1) * 1024,
+            ),
+            3,
+            [("3 of 10 workers", f"{_THREE_WORKERS_GIB} GiB installed", "-- run a subset")],
+            ("cgroup", "free some memory", ct._XDIST_ENV_CAP),
+            id="a-cgroup-that-backs-as-many-workers-as-installed-ram",
+        ),
+        pytest.param(
+            # A cgroup ceiling and the free memory that each back the same two workers:
+            # raising either alone adds none, so the line asks for both.
+            _Host(
+                cores=10,
+                total_gib=64,
+                available_mib=2 * _PER_WORKER * 1024,
+                cgroup_mib=2 * _PER_WORKER * 1024,
+            ),
+            2,
+            [
+                (
+                    "2 of 10 workers",
+                    f"{2 * _PER_WORKER:.1f} GiB cgroup limit",
+                    "raise the cgroup memory limit and free some memory, or run a subset",
+                )
+            ],
+            (ct._XDIST_ENV_CAP, "other runs"),
+            id="a-cgroup-and-free-memory-that-back-the-same-count",
+        ),
+        pytest.param(
+            _Host(cores=10, total_gib=64, available_mib=60 * 1024, xdist_env_cap="10"),
+            10,
+            [],
+            ("xdist worker budget",),
+            id="a-ceiling-at-the-core-count-lowers-nothing",
+        ),
+    ],
+)
+def test_each_limit_that_lowered_the_count_names_itself(
+    budget_host: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host: _Host,
+    workers: int,
+    said: list[tuple[str, ...]],
+    unsaid: tuple[str, ...],
+) -> None:
+    """One message per limit that lowered the count, each naming that limit.
+
+    A message naming the wrong limit sends its reader to the wrong fix. A run held to
+    12 by the gate's own ``PYTEST_XDIST_AUTO_NUM_WORKERS`` on a host with 465 GiB free
+    must not be told to free memory, and neither must a run bound by a cgroup ceiling
+    or by installed RAM, which no amount of freed memory can raise.
+    """
+    monkeypatch.setattr(os, "cpu_count", lambda: host.cores)
+    monkeypatch.setattr(ct, "_host_total_gib", lambda: host.total_gib)
+    monkeypatch.setattr(ct, "_cgroup_limit_mib", lambda: host.cgroup_mib)
+    monkeypatch.setattr(ct, "_host_available_mib", lambda: host.available_mib)
+    if host.xdist_env_cap:
+        monkeypatch.setenv(ct._XDIST_ENV_CAP, host.xdist_env_cap)
+
+    granted, messages = _budget_warnings(ct.resolve_workers)
+
+    assert granted == workers
+    assert len(messages) == len(said), messages
+    for message, fragments in zip(messages, said):
+        for fragment in fragments:
+            assert fragment in message, (fragment, message)
+    for fragment in unsaid:
+        assert not any(fragment in message for message in messages), (fragment, messages)
+
+
+def test_the_memory_line_names_the_sample_the_grant_used(
+    budget_host: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Free memory that moves while the claim runs cannot change what the line names.
+
+    The first reading, one MiB under three workers, sets the count to 2. A later one
+    backs three, so a line that read memory again would find no reading at 2 and drop
+    "free some memory". The grant and its line share one sample.
+    """
+    three_workers_mib = 3 * _PER_WORKER * 1024
+    later = itertools.chain([three_workers_mib - 1], itertools.repeat(three_workers_mib))
+    monkeypatch.setattr(ct, "_host_available_mib", lambda: next(later))
+
+    granted, messages = _budget_warnings(ct.resolve_workers)
+
+    assert granted == 2
+    assert len(messages) == 1, messages
+    assert "2 of 10 workers" in messages[0] and "free some memory" in messages[0], messages
 
 
 def test_a_contended_host_names_the_other_run_not_memory(
     budget_host: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Different cause, different remedy: this capacity comes back on its own."""
+    """Different cause, different remedy: this capacity comes back on its own.
+
+    The message counts the held slots against the range, because "1 of 10 workers"
+    reads the same beside a busy host as beside a full one.
+    """
     budget_host.mkdir(parents=True, exist_ok=True)
     with _holding_slots(budget_host, 9):
-        with pytest.warns(UserWarning, match="another run on this host"):
-            assert ct.resolve_workers() == 1
+        granted, messages = _budget_warnings(ct.resolve_workers)
+    assert granted == 1
+    assert messages == [
+        "xdist worker budget: 1 of 10 workers -- other runs hold 9 of this host's 10 "
+        "worker slots. Slow, not stuck; capacity returns when they exit."
+    ]
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        pytest.param(ct.resolve_workers, id="auto"),
+        pytest.param(lambda: ct.claim_explicit_workers(4), id="explicit-n"),
+    ],
+)
+def test_an_unwritable_slot_dir_is_not_blamed_on_other_runs(
+    budget_host: pathlib.Path, monkeypatch: pytest.MonkeyPatch, claim: Callable[[], int]
+) -> None:
+    """A claim that cannot create its first slot file names the directory, and only that.
+
+    It stops with no slot found locked, so a second message saying other runs hold the
+    rest would send the reader looking for a run that does not exist.
+    """
+    budget_host.mkdir(parents=True, exist_ok=True)
+    real_open = os.open
+
+    def _deny(path, *args, **kwargs):
+        if "worker-" in str(path):
+            raise PermissionError(13, "read-only", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(ct.os, "open", _deny)
+
+    granted, messages = _budget_warnings(claim)
+
+    assert granted == 1
+    assert len(messages) == 1, messages
+    assert ct._SLOT_DIR_ENV in messages[0]
+
+
+@pytest.mark.parametrize(
+    ("claim", "said"),
+    [
+        pytest.param(ct.resolve_workers, "gets 3 of 10 workers", id="auto"),
+        pytest.param(lambda: ct.claim_explicit_workers(6), "gets 3 of 6 workers", id="explicit-n"),
+    ],
+)
+def test_a_scan_cut_short_by_a_slot_file_counts_no_held_slot(
+    budget_host: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    claim: Callable[[], int],
+    said: str,
+) -> None:
+    """A claim that stops at a slot file it cannot create has seen only part of the host.
+
+    Another run holds slot 2 and slot 4 cannot be created, so this run takes 0, 1 and 3
+    and never looks past 4. The one held slot it saw is not how many other runs hold,
+    so no message counts it: the directory's message names the cause and the workers
+    the run got.
+    """
+    budget_host.mkdir(parents=True, exist_ok=True)
+    real_open = os.open
+    uncreatable = str(ct._slot_path(budget_host, 4))
+
+    def _deny(path, *args, **kwargs):
+        if str(path) == uncreatable:
+            raise PermissionError(13, "quota exhausted", str(path))
+        return real_open(path, *args, **kwargs)
+
+    with _holding_slots_here(budget_host, range(2, 3)):
+        monkeypatch.setattr(ct.os, "open", _deny)
+        granted, messages = _budget_warnings(claim)
+
+    assert granted == 3
+    assert len(messages) == 1, messages
+    assert ct._SLOT_DIR_ENV in messages[0]
+    assert said in messages[0], messages[0]
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        pytest.param(ct.resolve_workers, id="auto"),
+        pytest.param(lambda: ct.claim_explicit_workers(4), id="explicit-n"),
+    ],
+)
+def test_a_slot_dir_that_cannot_lock_is_not_blamed_on_other_runs(
+    budget_host: pathlib.Path, monkeypatch: pytest.MonkeyPatch, claim: Callable[[], int]
+) -> None:
+    """A filesystem that cannot lock at all is not another run holding every slot.
+
+    Both lock helpers answer the way they do on such a mount (``ENOLCK``, ``EINVAL`` on
+    some network filesystems): the plain one folds the error into "busy", the raising
+    one raises it. The run still gets its floor of one, and the one message names the
+    directory, not other runs.
+    """
+    budget_host.mkdir(parents=True, exist_ok=True)
+
+    def _cannot_lock(fd: int, *, exclusive: bool = False) -> bool:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(ct.platform_compat, "try_acquire_lock", lambda fd, *, exclusive=False: False)
+    monkeypatch.setattr(ct.platform_compat, "try_acquire_lock_or_raise", _cannot_lock)
+
+    granted, messages = _budget_warnings(claim)
+
+    assert granted == 1
+    assert len(messages) == 1, messages
+    assert ct._SLOT_DIR_ENV in messages[0]
+    assert "other runs" not in messages[0], messages[0]
+
+
+def test_an_unlockable_slot_the_run_did_not_need_says_nothing(
+    slot_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slot file that cannot be locked lowers nothing when the run still got its cap.
+
+    On a 64-core host the cap of 32 leaves slots to spare, so slot 0 failing to lock
+    still leaves the run its 32 workers, and a run the budget did not narrow stays
+    silent. The failing slot is picked by file identity, not by call order.
+    """
+    monkeypatch.setattr(os, "cpu_count", lambda: 64)
+    monkeypatch.setattr(ct, "_host_total_gib", lambda: 512)
+    monkeypatch.delenv(ct._MAX_WORKERS_ENV, raising=False)
+    first = ct._slot_path(slot_dir, 0)
+    real_lock = ct.platform_compat.try_acquire_lock_or_raise
+
+    def _slot_0_cannot_lock(fd: int, *, exclusive: bool = False) -> bool:
+        if os.path.samestat(os.fstat(fd), os.stat(first)):
+            raise OSError(errno.ENOLCK, "No locks available")
+        return real_lock(fd, exclusive=exclusive)
+
+    monkeypatch.setattr(ct.platform_compat, "try_acquire_lock_or_raise", _slot_0_cannot_lock)
+
+    granted, messages = _budget_warnings(ct.resolve_workers)
+
+    assert granted == ct._DEFAULT_WORKER_CAP
+    assert messages == []
+
+
+@pytest.mark.parametrize("problem", ["cannot-create", "cannot-lock"])
+def test_a_slot_dir_problem_at_a_one_worker_cap_says_nothing(
+    budget_host: pathlib.Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """A run capped at one worker gets that worker on the floor, so it lost nothing.
+
+    The slot directory's problem cost no worker, and a run the budget did not narrow
+    stays silent, however the slot files fail.
+    """
+    monkeypatch.setenv(ct._MAX_WORKERS_ENV, "1")
+    budget_host.mkdir(parents=True, exist_ok=True)
+    if problem == "cannot-create":
+        real_open = os.open
+
+        def _deny(path, *args, **kwargs):
+            if "worker-" in str(path):
+                raise PermissionError(13, "read-only", str(path))
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(ct.os, "open", _deny)
+    else:
+
+        def _cannot_lock(fd: int, *, exclusive: bool = False) -> bool:
+            raise OSError(errno.ENOLCK, "No locks available")
+
+        monkeypatch.setattr(ct.platform_compat, "try_acquire_lock_or_raise", _cannot_lock)
+
+    granted, messages = _budget_warnings(ct.resolve_workers)
+
+    assert granted == 1
+    assert messages == []
+
+
+def test_the_slot_directory_line_comes_after_the_ceiling_it_was_cut_from(
+    budget_host: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lines follow the order the budget applies its limits: the ceiling, then slots.
+
+    The claim runs after the ceiling is set, so its slot-directory line, which counts
+    workers out of that ceiling, prints after the line that names the ceiling.
+    """
+    monkeypatch.setenv(ct._XDIST_ENV_CAP, "8")
+    budget_host.mkdir(parents=True, exist_ok=True)
+    real_open = os.open
+
+    def _deny(path, *args, **kwargs):
+        if "worker-" in str(path):
+            raise PermissionError(13, "read-only", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(ct.os, "open", _deny)
+
+    granted, messages = _budget_warnings(ct.resolve_workers)
+
+    assert granted == 1
+    assert len(messages) == 2, messages
+    assert f"{ct._XDIST_ENV_CAP}=8" in messages[0], messages
+    assert ct._SLOT_DIR_ENV in messages[1] and "1 of 8 workers" in messages[1], messages
 
 
 def test_big_host_still_capped_at_default(
@@ -821,8 +1235,24 @@ def test_an_explicit_n_beside_another_run_stays_inside_the_memory_range(
     monkeypatch.setattr(ct, "_host_total_gib", lambda: 16)
     budget_host.mkdir(parents=True, exist_ok=True)
     with _holding_slots(budget_host, 2):
-        with pytest.warns(UserWarning, match="other runs on this host hold the rest"):
+        with pytest.warns(UserWarning, match="other runs hold 2 of this host's 3 worker slots"):
             assert ct.claim_explicit_workers(4) == 1
+
+
+def test_an_explicit_n_counts_held_slots_in_the_range_it_probed(
+    budget_host: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """16 GiB backs 3 workers; ``-n 6`` probes past them once it holds all 3.
+
+    Another run holds slots 3 and 4, above that memory range, so this run takes 0-2 and
+    5: 4 workers. The 2 held slots are counted against the 6 it probed, not against
+    the 3 below them.
+    """
+    monkeypatch.setattr(ct, "_host_total_gib", lambda: 16)
+    budget_host.mkdir(parents=True, exist_ok=True)
+    with _holding_slots_here(budget_host, range(3, 5)):
+        with pytest.warns(UserWarning, match="other runs hold 2 of this host's 6 worker slots"):
+            assert ct.claim_explicit_workers(6) == 4
 
 
 def test_the_clamp_warning_names_the_real_cause(budget_host: pathlib.Path) -> None:

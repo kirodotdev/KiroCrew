@@ -139,6 +139,14 @@ _STRICT_SSH_ROUTE_ERROR = (
     "not used. If this host is reachable only through your ssh config, clone the "
     "repository from your own shell and run `kirocrew app install <dir>`."
 )
+#: The same refusal for a registry row an operator grant could still lift
+#: (:func:`sources._registry_grantable`). ``install_from_registry`` picks it;
+#: every clone, pull and fetch here returns the sentence above.
+_STRICT_SSH_ROUTE_REGISTRY_ERROR = (
+    f"{_STRICT_SSH_ROUTE_ERROR} Or trust this registry in Settings > Security > "
+    "Registry trust: later installs from it then clone with your own git and ssh "
+    "setup and run their install scripts."
+)
 
 
 def _strict_ssh_route_failure(git_url: str, output: str, name: str) -> dict[str, Any] | None:
@@ -706,7 +714,7 @@ async def _git_fetch_ref(
                 "--quiet",
                 "-B",
                 checkout_branch,
-                f"origin/{checkout_branch}",
+                f"refs/remotes/origin/{checkout_branch}",
             ]
         else:
             checkout_cmd = ["git", "checkout", "--quiet", "--detach", "FETCH_HEAD"]
@@ -728,7 +736,7 @@ async def _git_fetch_ref(
                     "git",
                     "branch",
                     "--set-upstream-to",
-                    f"origin/{checkout_branch}",
+                    f"refs/remotes/origin/{checkout_branch}",
                     checkout_branch,
                 ],
                 cwd=dest,

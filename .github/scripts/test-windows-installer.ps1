@@ -978,6 +978,7 @@ if (-not $uninstaller) {
   throw "The installed application does not contain an uninstaller."
 }
 
+$runningAtUninstall = @(Get-InstallTreeProcesses)
 $uninstallProcess = Start-Process -FilePath $uninstaller.FullName -ArgumentList @("/S", "/currentuser") -PassThru
 if (-not $uninstallProcess.WaitForExit(60000)) {
   Stop-Process -Id $uninstallProcess.Id -Force -ErrorAction SilentlyContinue
@@ -1035,7 +1036,8 @@ if (Test-Path -LiteralPath $installLocation) {
   # sources are the first place to look for the latter. Which it is decides
   # whether the fix belongs in the uninstaller, in this script's teardown, or in
   # what the gateway writes into its own install tree, and the answer is one
-  # listing away.
+  # listing away. What ran from the tree when the uninstall started, and whether
+  # each file can be deleted now, tell a live holder from a file held for a moment.
   $residue = @(
     Get-ChildItem -LiteralPath $installLocation -Recurse -Force -ErrorAction SilentlyContinue
   )
@@ -1054,6 +1056,24 @@ if (Test-Path -LiteralPath $installLocation) {
     Where-Object { $_.FullName -match '__pycache__' } |
     Select-Object -First 20 -ExpandProperty FullName |
     ForEach-Object { Write-Host "  left (bytecode): $_" }
+  if ($runningAtUninstall.Count -eq 0) {
+    Write-Host "  nothing ran from the install tree when the uninstall started"
+  }
+  foreach ($running in $runningAtUninstall) {
+    Write-Host "  running from the install tree when the uninstall started: pid $($running.ProcessId) $($running.ExecutablePath)"
+  }
+  $files |
+    Where-Object { $_.FullName -notmatch '__pycache__' } |
+    Select-Object -First 40 -ExpandProperty FullName |
+    ForEach-Object {
+      $leftFile = $_
+      try {
+        Remove-Item -LiteralPath $leftFile -Force -ErrorAction Stop
+        Write-Host "  deletable now: $leftFile"
+      } catch {
+        Write-Host "  still held: $leftFile ($($_.Exception.Message))"
+      }
+    }
   throw ("Silent uninstall left the install directory behind: $installLocation " +
     "($($files.Count) file(s): $summary)")
 }

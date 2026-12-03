@@ -852,6 +852,10 @@ export interface ContentBlock {
   complete: boolean
   /** 1-based line in the original raw source where this block starts. */
   startLine?: number
+  /** A fence's last 1-based source line: its closing delimiter, or, when it
+   *  never closed, its last line. Counted from the parsed lines, since
+   *  `content` cannot tell one empty line from none. */
+  endLine?: number
   /** Set on a finalized fence whose closing delimiter never appeared. Its
    * content may include the rest of the reply, so it must stay visible. */
   unclosed?: boolean
@@ -873,6 +877,8 @@ export interface Notification {
   acked?: boolean; job_id?: string; task_id?: string; approval_id?: string
   /** On a cron result note: the job's `last_result_ts` for the result the note carries. */
   result_ts?: number
+  /** On a cron note: the job is a one-shot that is not run again, so the note offers Done. */
+  one_shot?: boolean
   /** OS-banner collapse tag the gateway stamps on every delivered note
    *  (`native_notification_tag`). The service worker's Web Push banner carries
    *  the same value, so one event shows one banner. Absent on client-made notes. */

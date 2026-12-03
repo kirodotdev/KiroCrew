@@ -442,8 +442,9 @@ only the live config snapshot, on every wake, so no restart is needed. When the
 agent turns, tokens or runtime have reached that share,
 `decision.monitor_budget_note` builds one `Budget:` line with each bound's used and
 total (the runtime as time left, the tokens as `at least` when a turn's usage went
-unreported), and `format_monitor_wake` places it above the next action. Below the
-share, or with the setting off, the envelope is unchanged. The line format is in
+unreported, or as `not reported` when no turn reported any), and
+`format_monitor_wake` places it above the next action. Below the share, or with
+the setting off, the envelope is unchanged. The line format is in
 [injected-messages](../common/injected-messages.md).
 
 `_timer` stops a prompt loop on a spent runtime budget only when it wakes, so

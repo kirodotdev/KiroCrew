@@ -248,6 +248,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/approvals/{approval_id}"): RouteAccess(
         "crew_api.public_approvals.resolve", PREVIEW
     ),
+    # A verified app credential that holds the route's artifacts scope, or the owner
+    # gate and then the machine owner alone (crew_api_artifacts). An app sees only what
+    # its own grant created. The read is ``.resolve``: ``ArtifactStore.get`` can write
+    # to the artifact's record. Contract test: test_crew_api_artifacts.py.
+    ("POST", "/v1/crew/artifacts"): RouteAccess("crew_api.artifacts.create", PREVIEW),
+    ("GET", "/v1/crew/artifacts"): RouteAccess("crew_api.artifacts.list", PREVIEW),
+    ("GET", "/v1/crew/artifacts/{artifact_id}"): RouteAccess("crew_api.artifacts.resolve", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.

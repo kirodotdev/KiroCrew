@@ -158,6 +158,7 @@ def cost_breakdown(
         HIGH_CONTEXT_TOKENS,
         spend_advice,
     )
+    from kiro_crew.dashboard.handlers.telemetry_subagent_credits import subagent_credit_parts
 
     def _blank() -> dict[str, Any]:
         return {"credits": 0.0, "turns": 0}
@@ -343,9 +344,10 @@ def cost_breakdown(
         global _COST_CACHE, _COST_CACHE_KEY, _COST_CACHE_TS
         if mixed:
             # Built before this view is memoised: the nested call stores its
-            # own result in the same single-entry cache, replaced just below.
+            # own result in the same single-entry cache, replaced just below
+            # unless a prime is pending.
             result["usd"] = cost_breakdown(days, until, spend_field="cost")
-        if cache_key is not None:
+        if cache_key is not None and not priming:
             _COST_CACHE, _COST_CACHE_KEY, _COST_CACHE_TS = result, cache_key, now
         return result
 
@@ -389,6 +391,19 @@ def cost_breakdown(
             }
         )
 
+    # Read for every session of the window, not only the listed ones, so the total
+    # beside the window's credits does not depend on the `_COST_TOP_CONVOS` cut. The
+    # fold bills sub-agents in credits, so a dollar view carries no part: in a mixed
+    # window a session listed in both views then counts its children once.
+    # A pending prime leaves this result uncached, so the next poll reads the part the
+    # prime produced instead of a memo the shard fingerprint cannot invalidate.
+    # Rows that share one crew log give its part to the costliest of them, the row the
+    # session list shows first.
+    ranked = sorted(convos, key=lambda s: -float(convos[s]["credits"]))
+    parts, priming = subagent_credit_parts(ranked) if field == "credits" else ({}, False)
+    reported_parts = [part for part in parts.values() if part is not None]
+    subagent_total = round(sum(reported_parts), places) if reported_parts else None
+
     convo_rows = []
     transcripts: dict[str, str] = {}
     for c in sorted(convos.values(), key=lambda x: -float(x["credits"]))[:_COST_TOP_CONVOS]:
@@ -421,6 +436,7 @@ def cost_breakdown(
                 growth = round(rate, 2)
                 remaining = _COMPACTION_PCT - seg[-1][1]
                 to_90 = math.ceil(remaining / rate) if remaining > 0 else 0
+        part = parts.get(c["slot"])
         convo_rows.append(
             {
                 "slot": c["slot"],
@@ -436,6 +452,9 @@ def cost_breakdown(
                 # instead of becoming an anonymous lump.
                 "channel": telemetry_channel_of(c["slot"]),
                 "credits": round(float(c["credits"]), places),
+                # What the session's sub-agents spent, beside and never inside
+                # `credits`; None is "Not reported", never 0.
+                "credits_subagents": None if part is None else round(part, places),
                 "turns": int(c["turns"]),
                 "peak_pct": round(float(c["peak_pct"]), 1),
                 "span_days": round((float(c["last_ts"]) - float(c["first_ts"])) / 86400, 1),
@@ -458,6 +477,9 @@ def cost_breakdown(
             # `credits` names either way.
             "unit": unit,
             "credits": round(total, places),
+            # Every window session's sub-agent part summed, beside the total above and
+            # never inside it; None when no session's part was reported.
+            "credits_subagents": subagent_total,
             "turns": int(cur_tot["turns"]),
             "per_turn": _per_turn(cur_tot),
             "prior_credits": round(prev_credits, places),

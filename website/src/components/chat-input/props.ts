@@ -529,6 +529,11 @@ export interface ChatInputProps {
   onFollowUpAction?: (action: OfferedAction, armInstead?: () => void) => void
   /** Asked on the first click: true when that click only arms the chip, so a second click runs it. */
   followUpActionNeedsSecondClick?: () => boolean
+  /** The labels the newest reply's `<!-- option-action:note=… -->` tags offer. */
+  followUpNotes?: readonly string[]
+  /** Writes a note chip's label into the session as the person's note. Without it no note
+   *  chip renders. */
+  onFollowUpNote?: (label: string) => Promise<unknown>
   /** Collapsed paste blocks backing `⌜🗒 Pasted …⌟` tokens in `value`. */
   pasteBlocks?: PasteBlock[]
   /** Replace the current list of paste blocks (add/remove). */

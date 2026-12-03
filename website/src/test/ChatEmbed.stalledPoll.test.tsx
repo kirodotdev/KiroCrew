@@ -206,6 +206,19 @@ describe('ChatEmbed stalled poll', () => {
       .toBe('user:hi|assistant:part|user*:are you there')
   })
 
+  it('speaks a send made during a stall, not the half-written reply above it', async () => {
+    const page = { ...RUNNING_PAGE, messages: [...RUNNING_PAGE.messages, { role: 'streaming', content: 'part', ts: 2 }] }
+    mockGet.mockResolvedValueOnce(page).mockRejectedValue(new Error('gateway down'))
+    mockPost.mockReturnValue(new Promise(() => {}))
+    await mount()
+    await advance(EMBED_STALL_MS + 2000)
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: 'are you there' } })
+    })
+    await act(async () => { fireEvent.click(screen.getByLabelText('Send message')) })
+    expect(screen.getByTestId('chat-message-list').dataset.announcement).toBe('You: are you there')
+  })
+
   it('clears the notice when Reconnect succeeds', async () => {
     mockGet.mockResolvedValueOnce(RUNNING_PAGE).mockRejectedValue(new Error('gateway down'))
     await mount()

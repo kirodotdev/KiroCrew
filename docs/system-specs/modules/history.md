@@ -939,6 +939,12 @@ the pinned band stays on screen under them; the search and a folder hide still a
 to it, and a peer row is never exempt. A paused Pinned chip withdraws the status
 dimension's row-pin exemption, so the other status chips narrow pinned rows too and
 no longer bring up the band caption; the tag exemption and the folder-pin exemption stay.
+The Unread, In progress and Recent chips (`OPEN_CHAT_CHIPS`) also pass the open local
+chat (`LocalRowIndex.openKey`) until another chat is opened, because it can stop
+matching them while it is open: opening it marks it read, its turn ends, or its last
+turn leaves the Recent window. Pinned and Conductor mode do not; the search, a folder
+hide, the status hides and the tag, model and creator filters still drop it; and the
+chip counts still count only matches.
 The divider under the pinned band is one line; it is drawn doubled only in the root
 lanes while that caption shows, where it closes the band the caption labels.
 Three reads outside the model still take the raw key: the conductor lane's collapsed
@@ -1149,7 +1155,27 @@ side is the irreversible false positive, which nothing undoes.
 - A REGISTERED source provider contributes its OWN id spellings through the same machinery, so an edition whose reviews are written `REV-987654321` is searchable without any provider vocabulary in core. The seam is one optional plugin hook, `search_ref(token) -> (canonical, alts) | None` on `SourceProviderPlugin`, discovered with `getattr` exactly like `path_markers()`; `source_search_ref()` fans out across the registered plugins (asking each registered plugin until one answers, then handing that answer through unjudged — shape is the normalizer's job, and skipping a malformed answer would only serve the same two-registrant case the merge below is declined for), and `register_source_provider()` publishes that collector DOWNWARD into `history_search.register_search_ref_resolver` at registration time — never from a route handler, because `parse_search_query` is also reached from paths that serve no HTTP (the Discord title-only resume gate, the `kirocrew memory search` CLI) and a process that never ran a route would otherwise answer the same query differently. One slot holds the resolver, not a list: the per-plugin fan-out already lives in the collector. The FIRST plugin to recognize a token WINS, for every token shape: a prefixed id names ONE item, so merging would conflate distinct items, and a cross-plugin merge for a bare number would exist only to serve two registrants holding a real item at the same number — which this repo, registering no provider at all, cannot produce. Cost stays bounded in ONE place: `_MAX_SEARCH_REF_SPELLINGS` (8, sized to the sibling per-plugin `_MAX_PLUGIN_PATH_MARKERS` because it bounds the same kind of thing — what ONE plugin hands core for one lookup) bounds the single answer that arrives, with no collector-side ceiling to drift from it. A bare number is NOT a provider token at all: a provider's ids are prefixed, so a run of digits names nothing it owns and the resolver is not consulted for one. `_provider_search_ref` is the single normalizer — it casefolds every spelling (the query is casefolded before parsing and `count_needle` requires already-folded needles, so a capitalized spelling produces a needle that matches NOTHING, silently), de-duplicates, drops empties, applies the fan-in ceiling, and DROPS an answer none of whose spellings carries the typed token, since such an answer describes some other item and would otherwise rank a query on text it never named. Every way a resolver can fail is contained and costs no more than a debug log — carrying a traceback where an exception was raised, and the offending value where a shape was merely wrong, so none of them is silent: raising when called, returning a malformed answer, and raising while its `alts` are READ — the hook promises a `Sequence`, which cannot do that, but a resolver ignoring the contract can, so the read sits inside the same boundary and the answer is dropped WHOLE rather than half-read, since an exception there would otherwise escape the parse as a 500 on every search. A provider is consulted only for a token no built-in shape recognized (built-ins always win), contributes SPELLINGS ONLY and never lead-in vocabulary (the words a provider would want — "review", "cr" — are common English, so admitting them would trade a real search term for every session mentioning that number), and can never gate a BARE all-digit token, which it is never even asked about — so no number of registered providers can spend the `_SEARCH_MAX_FORGE_REFS` budget on one numeric token. The purity contract — pure, allocation-cheap, no I/O — is documented and not enforced: a resolver is consulted for every term of every query and the parse runs at least twice per search, so a blocking resolver becomes per-keystroke latency in the search box.
 - `_read_messages` — identity-guarded message cache with the same double-checked, miss-only locking `_folded_content` uses for this identical race. A warm hit is served lock-free; only a MISS takes the session's in-process writer lock (`_file_lock`) and re-checks identity + cache under it. The identity `(st_mtime_ns, st_ctime_ns, st_size, st_ino)` changes on the normal atomic rewrite even when housekeeping restores the previous mtime, so a stale cache entry cannot remain current. ON the event loop the lock is acquired non-blockingly and a busy lock falls back to an unlocked fill, so an on-loop read never stalls behind a writer holding the RLock across its cross-process flock wait (`_FLOCK_ACQUIRE_TIMEOUT_S`). An unlocked fill publishes through two witnesses: a per-key invalidation **generation** covering local writers and a cross-process **flock-hold witness** covering external processes (`_flock_hold_witness`: publish only while this process provably held the sidecar flock for the whole fill window). A fill that cannot prove its window clean is discarded. Every transcript memo (`_msg_cache`, `_meta_cache`, `_title_scan_cache`, `_has_messages_cache`, `_recent_cache`, `_folded_cache`, and `_snippet_cache`) records identity and generation; a warm hit requires both, so a write through another `ConversationLog` instance also invalidates it through the process-wide generation table keyed by `(transcript dir, sanitized filename stem)`, with canonical and legacy Slack spellings closed over bidirectionally (`_cache_key_identities`).
 - `_msg_cache` is bounded by weight as well as entry count: each entry weighs its transcript's file size times `_PARSED_BYTES_PER_FILE_BYTE` (2, measured 1.58–2.34 on the five largest real transcripts), and the LRU evicts until the total fits `_TRANSCRIPT_CACHE_MAX_BYTES` (32 MiB). A count bound alone let a few multi-ten-MiB transcripts hold 210 MiB of parsed rows (tracemalloc, live data copy). A transcript heavier than the whole budget is never cached, so a full read of one re-parses it.
-- `delete_session(key)` — permanently removes a session JSONL file. Dashboard
+- `delete_session(key)` — permanently removes a session JSONL file together
+  with every `archive/` segment of its stem, of every reason (`rotate`,
+  `compact`, `foreign-dedup`, `file-changes`). The segments are the deleted
+  conversation's own text; left behind, a later session under the same key
+  (`dashboard:<name>`, a cron tab, a channel thread) read the rotated head as
+  its own older history until the retention sweep removed it. They are renamed
+  aside (`history_files.stage_archive_removal`) in the same step as the
+  transcript unlink, so a refusal of either puts both back, and purged after.
+  Every spelling of the key (`_cache_key_identities`) whose stem names no
+  other transcript is taken, because a legacy Slack file lives under the bare
+  `<ts>` while a rewrite archives under the canonical key's spelling; the
+  per-key lock covers all of them. The staged name is short and independent
+  of the segment's, so a stem near the filename limit still deletes. Segments
+  with no transcript are left to the retention sweep, as the derived-row drops
+  are gated on the transcript existing. An `archive/` that is a link or junction is not
+  followed: its segments are left in place and the delete logs it, so a
+  delete never removes files outside the session store. `keep_archive=True` leaves the
+  segments in place for a caller that moves a conversation instead of
+  deleting it: the channel migration, which merges only the live rows of the
+  copy it retires.
+  Dashboard
   deletion may tear down the exact live slot and idle SessionManager generation
   captured before unlink, but it preserves chat pins, work ledgers, and
   autocompact overrides. Those stores can be claimed by a transcript created or
@@ -2658,7 +2684,13 @@ no longer destroy older turns.
   empty-window merge, which cannot delete a key, writes the cleared values (`0`
   and `null`). Every restore path calls
   `_reconcile_local_turn_marker` once its window is loaded: a copy with no row of
-  its identity anywhere on disk is re-appended, and unless the newest turn already
+  its identity anywhere on disk is re-appended, keeping the row's `mid` and
+  `sendId`, its attachment lists, its `injectKind` and the marks that say whose
+  text it is (`textInjected`, `cardOrigin`, `slackText`, `turnActor`, `appLabel`,
+  `author`), each re-checked, and never the person-typed `human` mark or a
+  directive flag. A Shared Crew restart note finds that row by its `sendId` and
+  adds no second user row, nor a second note when the reconcile's row already
+  follows it. Unless the newest turn already
   ends in an error row or in the user's own Stop card, one `error` row
   (`meta.kind = "gateway_restart_interruption"`) lands past the window boundary
   so the next save writes it. An unanswered opener gets the row too: it proves
@@ -4211,7 +4243,8 @@ Contract:
   equality stays the rule for id-less callers.
 - **`role != "user"`**: an inline image
   is agent output, and a path the user typed names a file of their own.
-  **Ingested channel pictures are the one stored user-row case.** A channel passes
+  **Ingested channel pictures are the one stored user-row case**, apart from a
+  fork's copy of one (below). A channel passes
   the files the gateway itself downloaded for the message (`IngestResult.image_paths`)
   as `ConversationLog.append(ingested_images=...)`. Under the same lock and budgets,
   `store_image_file` copies each one, its bare path line becomes
@@ -4221,13 +4254,24 @@ Contract:
   Teams, Webex, WeCom, Weixin and WhatsApp pass their pictures. A Slack message routed to a linked dashboard slot is stored the same
   way before the hand-off, through `ConversationLog.store_ingested_images(key,
   content, images)` (the slot saves its own window, so this is the store without the
-  append); see [slack-gateway](slack-gateway.md). Telegram calls the same method
-  ahead of its append, because a resumed turn also shows the row in a live dashboard
+  append); see [slack-gateway](slack-gateway.md). A reply in a thread linked to a
+  dashboard chat whose tab is closed runs on Slack's plain route under that chat's key,
+  and its user row passes the message's pictures as `ingested_images` (the native
+  route's main write stores them first, as Telegram does, so a tab reopened
+  mid-turn is shown the same row). Telegram calls
+  the same method ahead of its append, because a resumed turn also shows the row in a live dashboard
   window, which re-serializes its rows on every flush: both of its writers get the
   stored text, and a failed store leaves them the text as it came in. Discord's
   `record` adapter (`DiscordDispatcher._record_turn`) does the same with the
   pictures its turn downloaded, after its restricted-session check. The other
   channels still persist the temp path.
+- **A fork owns its pictures.** `chat_fork.fork_slot` copies each picture a
+  copied user row names in the attachments directory of a transcript the fork
+  copies from (the source's chain) into the fork's own
+  (`persist_source_attachments`), under the fork's session lock and before the
+  birth save, which copies the other rows' pictures. Deleting the parent then
+  leaves each picture the copy stored, within the usual copy budgets. Any other
+  path a user row names, typed or stored by another session, is left as written.
 - **Bounded scan.** A row with more than `MAX_IMAGE_OPENERS_PER_MESSAGE` (256)
   `![` openers is left as written without scanning: the reference scanner is
   quadratic in the opener count and this runs under the session lock on

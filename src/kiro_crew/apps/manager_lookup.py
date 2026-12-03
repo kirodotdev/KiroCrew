@@ -32,6 +32,7 @@ from kiro_crew.apps.manager_records import (
     InstalledRecordShapeError,
     _approved_grants_row,
     _is_sidecar_entry,
+    _manifest_reader,
     _read_installed,
     _recorded_app_names,
     _write_installed,
@@ -466,8 +467,10 @@ def list_apps() -> list[dict[str, Any]]:
     adoption_markers = _adoption_rows_context()
     result: list[dict[str, Any]] = []
     for entry in (root / name for name in names):
+        # The record's consent check and the row share one read of the manifest.
+        read_manifest = _manifest_reader(entry.name)
         try:
-            meta = _read_installed(entry.name)
+            meta = _read_installed(entry.name, manifest=read_manifest)
         except InstalledRecordShapeError as exc:
             # One damaged record must not take the whole listing down; it is left
             # on disk untouched and named in the log.
@@ -475,12 +478,10 @@ def list_apps() -> list[dict[str, Any]]:
             continue
         if not meta:
             continue
-        # Also load manifest for full info
-        manifest_path = entry / APP_MANIFEST_FILENAME
+        manifest = read_manifest()
         manifest_data: dict[str, Any] = {}
-        if manifest_path.is_file():
+        if manifest is not None:
             try:
-                manifest = AppManifest.from_json_file(manifest_path)
                 # A command may only name one of this app's own agents. Re-checked here,
                 # against the files, because a self-managed app's app.json never passes
                 # through install-time validation.
@@ -561,14 +562,15 @@ def get_app(name: str) -> dict[str, Any] | None:
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
 
-    meta = _read_installed(name)
+    # The record's consent check and the row share one read of the manifest.
+    read_manifest = _manifest_reader(name)
+    meta = _read_installed(name, manifest=read_manifest)
     if not meta:
         return None
-    manifest_path = app_dir(name) / APP_MANIFEST_FILENAME
+    manifest = read_manifest()
     manifest_data: dict[str, Any] = {}
-    if manifest_path.is_file():
+    if manifest is not None:
         try:
-            manifest = AppManifest.from_json_file(manifest_path)
             manifest_data = manifest.to_dict()
             # Reflect a self-managed app's own manifest version in the RETURNED
             # row only, as list_apps does. The record here was read before the

@@ -201,6 +201,7 @@
       "stream_ended_without_completion": "Stream ended without completion",
       "token_not_accepted": "That sign-in URL was not accepted. Run kirocrew token again and paste the new sign-in URL below.",
       "sign_in_url_not_verified_here": "This {{productName}} could not verify that sign-in URL. This address may reach a different {{productName}} than the one you meant, for example through a forwarded port, or the URL may not have been copied in full. Make sure this address reaches the {{productName}} you meant, run kirocrew token there, and paste the new sign-in URL below.",
+      "sign_in_page_gateway_id": "This page is served by the {{productName}} with id {{id}}. If kirocrew token printed a different id with your URL, that URL is for another {{productName}}.",
       "token_exchange_unreachable": "Could not reach the gateway, so the sign-in URL was not checked. Make sure it is running, then press Enter again.",
       "unexpected_server_response": "Unexpected server response"
     }
@@ -2126,6 +2127,7 @@
     "chatPane": {
       "crewmate_quiet": "{{name}} hasn't said anything to you yet.",
       "crewmate_quiet_where": "See what it is working on.",
+      "starters_label": "Conversation starters",
       "earlier_messages_load_failed": "Couldn't load earlier messages. Scroll to the top of the session to try again.",
       "earlier_messages_open_session": "Earlier messages — open full session (closes split)",
       "earlier_messages_unavailable": "Earlier messages are no longer available in this session's history.",
@@ -2478,7 +2480,9 @@
       "click_to_replace_selection_double_click_to_send": "Click to replace selection (double-click to send)",
       "send_now_2": "Send now: {{option}}",
       "action_closes_this_session": "Close session — {{label}}",
-      "action_click_again_to_close": "Click again to close — {{label}}"
+      "action_click_again_to_close": "Click again to close — {{label}}",
+      "action_note": "Add to chat as a note: {{label}}",
+      "action_note_failed": "The note was not saved. Try again."
     },
     "followUpCard": {
       "create_worktree_and_open_session": "Create a git worktree (a separate copy of {{path}} on its own branch) and open a new session there",
@@ -3103,7 +3107,9 @@
         "knowledge_reset_title": "Knowledge library was reset",
         "knowledge_reset_body": "Your knowledge library file was damaged, so a new empty library was started. The old file was kept as {{file}}. Add your sources again.",
         "skill_set_aside_title": "Your copy of the skill \"{{name}}\" was set aside",
-        "skill_set_aside_body": "It did not match the built-in skill \"{{name}}\", so the built-in version took that name. Your copy was moved to {{path}} and is no longer loaded. To use it again, rename that folder to a name no built-in skill uses, without the leading dot."
+        "skill_set_aside_body": "It did not match the built-in skill \"{{name}}\", so the built-in version took that name. Your copy was moved to {{path}} and is no longer loaded. To use it again, rename that folder to a name no built-in skill uses, without the leading dot.",
+        "kas_telemetry_unconfirmed_title": "{{productName}} asked KAS to turn telemetry off",
+        "kas_telemetry_unconfirmed_body": "Your kiro-cli telemetry is off, so {{productName}} asked the KAS engine to turn its telemetry off too. KAS does not confirm this, so {{productName}} cannot check that it took effect."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -3347,6 +3353,8 @@
       "comment_post_failed": "Couldn’t save your comment. Your text is still here — try again.",
       "comment_post_failed_closed": "Your comment on “{{quote}}” wasn’t saved. Select that text again to pick it up and try again.",
       "copy_failed": "Copy failed — your browser blocked clipboard access. Select the text and copy it yourself.",
+      "copy_markdown": "Copy as Markdown",
+      "copy_markdown_hint": "Copies the Markdown source of the selected lines",
       "copy_selection_hint": "Copies the selected text — not your comment — to the clipboard",
       "more_actions": "More actions for the selection",
       "press_enter_to_comment": "Press Enter or click to comment…",
@@ -3563,6 +3571,7 @@
       "up": "up {{time}}"
     },
     "updateFoundModal": {
+      "this_container_pull_then_recreate": "Pull the new image, then recreate this container to start on it.",
       "this_version_is_below_minimum": "This update is required — versions below {{version}} are no longer supported.",
       "update_required": "Update required",
       "work_holder_age": "{{kind}} ({{age}})",
@@ -7621,6 +7630,7 @@
       "repoint_the_live_gateway_at_this_worktree_restar": "Repoint the live gateway at this worktree (restarts the gateway)",
       "restart": "Restart",
       "restart_failed": "Restart failed",
+      "restart_waits_for_removal": "Restart waits for a worktree removal. Try again once it finishes.",
       "restart_gateway_2": "Restart gateway?",
       "restart_pod": "Restart pod",
       "restarting_reconnecting": "Restarting — reconnecting…",
@@ -11018,7 +11028,7 @@
         "credentials_error": "Kiro’s Chromium could not be signed in.",
         "credentials_error_reason": "Kiro’s Chromium could not be signed in ({{reason}}).",
         "cred_domains_label": "Sign-in sites",
-        "cred_domains_hint": "Where the sign-in from {{provider}} may be used. example.com covers its subdomains. Only sites {{provider}} also serves are used.",
+        "cred_domains_hint": "Limits the sign-in {{provider}} sets when the browser starts. example.com covers its subdomains. A site a page in the browser moves to or calls can still be signed in for itself.",
         "cred_domains_empty": "Following {{provider}}’s defaults",
         "cred_domain_invalid": "Use a domain such as example.com, with no port, wildcard or IP address.",
         "cred_domains_full": "At most {{count}} sites. Remove one to add another.",
@@ -11463,6 +11473,17 @@
       "profile_worker_conducts_switch": "Let {{name}}'s workers hand parts of a task to further workers",
       "profile_worker_conducts_hint": "On: each worker {{name}} opens can split its task into tracked items, open further workers of {{name}} for them, follow them and check their results. Those workers keep {{name}}'s identity, memory, permissions and limits and count toward Workers at once. While this is on and Workers at once has no limit, at most 4 of {{name}}'s workers are open at once. Off (the default): a worker does its task itself.",
       "profile_worker_conducts_failed": "Could not save this setting. Try again.",
+      "profile_starters_title": "Conversation starters",
+      "profile_starters_hint": "Up to {{max}}, one per line, {{chars}} characters each. A press sends it as the first message in {{name}}'s chat.",
+      "profile_starters_save": "Save",
+      "profile_starters_failed": "Could not save the starters. Try again.",
+      "profile_starters_changed_elsewhere": "The saved starters changed elsewhere. The edits here are kept, and Save replaces the saved list.",
+      "profile_starters_left_out_one": "Saved {{count}} starter. Each line left out is listed with its reason.",
+      "profile_starters_left_out_other": "Saved {{count}} starters. Each line left out is listed with its reason.",
+      "profile_starters_reason_too_long": "Too long, over {{chars}} characters: {{line}}",
+      "profile_starters_reason_repeated": "Repeated: {{line}}",
+      "profile_starters_reason_over_limit": "Over the limit of {{max}}: {{line}}",
+      "profile_starters_reason_credential": "Looks like a password or key: {{line}}",
       "toggle_roster": "Toggle bots",
       "fresh_start": "Fresh start",
       "fresh_start_failed": "Fresh start didn't finish. The conversation was kept.",
@@ -12307,8 +12328,6 @@
     "replaced_on": "Replaced {{date}}",
     "field_value": "{{label}}: {{value}}",
     "global_memory": "Global memory",
-    "global_users": "Used in your normal chats",
-    "global_name_with_users": "<name>Global memory</name> <users>Used in your normal chats</users>",
     "bot_users": "Used only by {{name}}",
     "this_bot_users": "Used only by this bot",
     "embedded_count": "{{embedded}} of {{total}} embedded",

@@ -73,6 +73,7 @@ import { __resetMilestonesRouteMissing, __resetPendingArrival, ARRIVAL_WAIT_MS, 
 import { __resetExploreVideoPick, pickExploreVideo } from './ExploreIntroVideo'
 import type { FeatureVideo } from '../../api/client/featureDiscovery'
 import { BANNER_AUTO_HIDE_MS } from '../../hooks/notificationBanner'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 
@@ -1239,3 +1240,70 @@ describe('copy', () => {
     expect(values).not.toMatch(/\b(milestones?|achievements?|quests?|unlock(ed)?|levels?|trophy|trophies|rewards?|XP)\b/i)
   })
 })
+
+describe('Escape stack (#25202)', () => {
+  /** A layer open before the sheet, as the sidebar flyout is. The sheet ranks
+   *  with the flyouts; a list menu closes on the click that opens the sheet. */
+  function Below({ log, priority }: { log: string[]; priority: number }) {
+    useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+    return null
+  }
+
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+  ])('one Escape closes only the sheet, and the next reaches the $name below', async ({ priority }) => {
+    vi.spyOn(api, 'milestones').mockResolvedValue(payload())
+    const log: string[] = []
+    renderWith(<><Below log={log} priority={priority} /><MilestonesSheet /></>)
+    act(() => openMilestonesPanel())
+    await screen.findByTestId('milestones-sheet')
+
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    await waitFor(() => expect(screen.queryByTestId('milestones-sheet')).toBeNull())
+    expect(log).toEqual([])
+
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(log).toEqual(['below'])
+  })
+
+  it('a flyout that opens after the sheet closes first', async () => {
+    vi.spyOn(api, 'milestones').mockResolvedValue(payload())
+    const log: string[] = []
+    function LateFlyout() {
+      const [on, setOn] = useState(false)
+      useEscapeLayer(on, () => { log.push('flyout'); setOn(false); return 'take' }, ESCAPE_PRIORITY.flyout)
+      return <button type="button" onClick={() => setOn(true)}>hover flyout</button>
+    }
+    renderWith(<><MilestonesSheet /><LateFlyout /></>)
+    act(() => openMilestonesPanel())
+    await screen.findByTestId('milestones-sheet')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'hover flyout' })) })
+
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(log).toEqual(['flyout'])
+    expect(screen.getByTestId('milestones-sheet')).toBeInTheDocument()
+
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    await waitFor(() => expect(screen.queryByTestId('milestones-sheet')).toBeNull())
+  })
+
+  it('leaves a press from inside another dialog in front, such as the command bar, to that dialog', async () => {
+    vi.spyOn(api, 'milestones').mockResolvedValue(payload())
+    const log: string[] = []
+    renderWith(
+      <>
+        <MilestonesSheet />
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only */}
+        <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') log.push('foreign') }}>
+          <input aria-label="foreign field" />
+        </div>
+      </>,
+    )
+    act(() => openMilestonesPanel())
+    await screen.findByTestId('milestones-sheet')
+    await act(async () => { fireEvent.keyDown(screen.getByRole('textbox', { name: 'foreign field' }), { key: 'Escape' }) })
+    expect(log).toEqual(['foreign'])
+    expect(screen.getByTestId('milestones-sheet')).toBeInTheDocument()
+  })
+})
+

@@ -233,6 +233,17 @@ describe('ChatEmbed long-paste collapse', () => {
     expect(body.meta.pastes).toEqual([expect.objectContaining({ lines: 14, content: FENCED_PYTHON })])
   })
 
+  it('turning "Paste code as a code block" off elsewhere applies to the next paste without a remount', async () => {
+    await mount()
+    localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: false }))
+    await act(async () => { window.dispatchEvent(new Event('mc-config-changed')) })
+    await paste(PYTHON_PASTE)
+    await send()
+    const body = mockPost.mock.calls[0][1] as { message: string; meta: { pastes?: Array<{ content: string }> } }
+    expect(body.message).toBe(PYTHON_PASTE)
+    expect(body.meta.pastes).toEqual([expect.objectContaining({ lines: 14, content: PYTHON_PASTE })])
+  })
+
   it('a fenced chip typed around on its line is sent with the fence on lines of its own', async () => {
     await mount()
     await paste(PYTHON_PASTE)

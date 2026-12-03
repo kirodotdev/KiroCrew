@@ -79,12 +79,15 @@ export function isKeyboardRepaste({ last, text, keyDown, now, valueBeforeCaret }
   return valueBeforeCaret.endsWith(last.inserted)
 }
 
-export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange }: {
+export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange }: {
   value: string
   onChange: (v: string) => void
   pasteBlocks: PasteBlock[]
   onPasteBlocksChange?: (next: PasteBlock[]) => void
   showFullPastes: boolean
+  /** Settings > Chat > Paste Code as a Code Block: a code paste becomes a
+   *  fenced block. */
+  fencePastedCode: boolean
   onUploadFiles?: (files: File[]) => void
   inputRef: React.RefObject<HTMLTextAreaElement>
   valueRef: React.MutableRefObject<string>
@@ -371,6 +374,7 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
       before,
       pasteBlocks,
       e.clipboardData.getData('vscode-editor-data'),
+      fencePastedCode,
     )
     const content = fenced ?? cleaned
 
@@ -450,7 +454,7 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
         }
       })
     }
-  }, [onUploadFiles, onPasteBlocksChange, pasteBlocks, value, onChange, showFullPastes, valueFromUserRef, mentionEditRange])
+  }, [onUploadFiles, onPasteBlocksChange, pasteBlocks, value, onChange, showFullPastes, fencePastedCode, valueFromUserRef, mentionEditRange])
 
   /** Replace a collapsed-paste token with its full content in the textarea and
    *  drop the backing block. The caret lands just past the inserted content. */

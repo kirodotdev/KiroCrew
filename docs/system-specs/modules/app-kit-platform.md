@@ -77,6 +77,18 @@ removes:
 No key grants a capability, and voice stays off. `ChatEmbed.hide.test.tsx`
 checks each key both ways and compiles the union against an unknown key.
 
+`ChatPanel` takes `hide` too, as `ChatPanelHideKey` values: the subset of
+`CHAT_EMBED_HIDE_KEYS` the full chat honors (`followUps`). The panel provides them
+through `ChatPanelHideContext`, so only the chat it mounts reads them. Each composer
+that chat can mount, `ComposerDockView` for the single chat and `ChatPane` for a
+Split View cell, passes its options through `useShownFollowUps`, which returns none
+when `followUps` is hidden: `ChatInput` then mounts no `FollowUpBar` and shows no Tab
+suggestion. A side chat (`SideChat`) keeps its chips: it is its own conversation,
+and the app's option bar draws the panel's choices, not the side chat's. An app
+detects a host that honors `hide` by `APP_SDK_LEVEL` 42. `ChatPanel.hide.test.tsx`
+checks the chips and the suggestion both ways on the real chat page, and
+`ChatPane.followUpOptions.test.tsx` checks a Split View cell.
+
 ## Embedded chat `renderers`
 
 `ChatEmbed`'s `renderers` prop (`readonly MessageRenderer[]`) is handed
@@ -122,19 +134,24 @@ and `TrustAppModalHostApi.test.tsx` and `AppDetailPageCoverage.test.tsx` the sen
 
 Dev Fleet's wheel copy is the first to need it (owner ruling of 2026-11-13 on
 #26967, comment 6841699202: an app gets what its built-in already uses, declared in
-the wheel copy first so adoption is no widening). Its page POSTs four routes the
-gateway serves in the app's namespace (`make-live`, `restart-gateway`, `pod-token`,
-`create-release-worktree` under `/api/apps/dev-fleet/`), declared as bare entries
-since none has a child, and its backend-down banner reads the app list, declared as
-`=/api/apps`: a bare `/api/apps` would also cover install, uninstall, enable and
-every other app's routes. Each of the four refuses an app token
-(`_require_owner_human`), and its backend's own calls (`live-target`, its removal
-lease) stay in the namespace the gateway admits without a declaration, so the one
-reach the backend token gains is the read of the list. The app repository declares
-the same list. Pinned by `test/test_builtin_permission_parity.py`, which
+the wheel copy first so adoption is no widening). Its page POSTs two routes the
+gateway serves in the app's namespace (`pod-token`, `create-release-worktree` under
+`/api/apps/dev-fleet/`), declared as bare entries since neither has a child; Make live
+and Restart on the gateway's own routes, declared as `=/api/gateway/live-target/cutover`
+and `=/api/restart`; and its backend-down banner reads the app list, declared as
+`=/api/apps`: a bare `/api/apps` would also cover install, uninstall, enable and every
+other app's routes. Its backend reads the pointer and holds removal leases on core's
+routes (§ 52), declared as `=/api/gateway/live-target` and
+`=/api/gateway/live-target/removal-lease`. The two app routes refuse an app token
+(`_require_owner_human`), and the cutover and the restart refuse it in their handlers,
+so the reach the backend token gains is the read of the list, the pointer read and the
+lease. The wheel copy also keeps the retired `make-live` and `restart-gateway` entries,
+which no route serves, while the adoption pin names a commit that declares them. The app
+repository declares the same list less those two. Pinned by `test/test_builtin_permission_parity.py`, which
 registers the real wheel copy and asks `permission_refusal` of that list (None), and
 `test/test_dev_fleet_permission_parity.py`, which asks it of the list with a bare
-`/api/apps` (`permission_widening`).
+`/api/apps` (`permission_widening`), of the repository's list without the two retired
+entries and of the pinned commit's (None both).
 
 `raw` returns a successful `Response` without reading it, preserving binary
 bytes, headers and streams. The caller owns consumption and cancellation;
@@ -3330,7 +3347,11 @@ that ignored `permissions.sessionApproval` and never had a consent moment.
 `_read_installed` reads such a record as pending when the live manifest
 declares the grant, so `app_can_manage_session_approvals` refuses it; that
 check decides from one manifest read and one record read, and also refuses a
-record it cannot read. `_write_installed` judges the record on disk, not the
+record it cannot read. `list_apps`, `get_app` and the frame-sources scan hand
+`_read_installed` a reader of the app's manifest (`_manifest_reader`), so the
+consent check and their own use share one read of a manifest that parses, made
+after the record is read; nothing is kept between calls.
+`_write_installed` judges the record on disk, not the
 caller's copy: it never turns one that is key-less or already pending into
 "no consent needed" unless the write is `enable_app`'s consent write or the
 live manifest is readable and does not declare the grant, so no save path (a
@@ -4205,8 +4226,15 @@ the install clone, the pinned-commit fetch and the fast-forward pull
 `git_clone_failed_strict_ssh_route` with a fixed sentence: the install ran in the
 strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the
 ssh-agent applied, and the operator can clone the repository from their own
-shell and run `kirocrew app install <dir>`. The posture is unchanged; only the
-refusal names it.
+shell and run `kirocrew app install <dir>`. When the row came from a registry an
+operator grant could still lift (`sources._registry_grantable`: a hand-added,
+served registry that is not granted yet and is not build-pinned by name or
+repository), `install_from_registry` swaps in `_STRICT_SSH_ROUTE_REGISTRY_ERROR`,
+which adds one fixed sentence: trusting the registry in Settings > Security >
+Registry trust lets later installs from it clone with the operator's own git and
+ssh setup and run their install scripts. A catalog row, a build-pinned or already
+granted registry, and the builtin adoption fetch keep the plain sentence. The
+posture is unchanged; only the refusal names it.
 
 **The tier is not readable from a cached row, and that is the whole difficulty.**
 By the time a credential decision is made, the row was read from
@@ -6804,10 +6832,13 @@ and dispatches the row; no app markup or code runs in the menu.
   host creates the session through `createSlot({ project, projectAtCreate: true,
   title })`, which sends `project` on `POST /api/chat/slots` itself. The server judges
   it as the project route judges a pick (`probe_project_dir`: real path, a directory,
-  not sensitive; then not inside the data home) and applies it before the session is
-  first published, so a refused directory never makes a session. On Windows a share
-  outside the gateway's own roots (`hooks.unc_probe_allowed`) is refused before any
-  probe, because the text can come from an app. The create runs with
+  not sensitive; then not inside the data home), the overlap judged for the backend
+  the new chat will launch on (`slot_birth_project._birth_spawn_backend`), so a
+  directory a Claude chat's launch accepts is not refused on the create, and applies
+  it before the session is first published, so a refused directory never makes a
+  session. On Windows a share outside the gateway's own roots
+  (`hooks.unc_probe_allowed`) is refused before any probe, because the text can come
+  from an app. The create runs with
   `activate: false`; once it settles the session opens (`switchSlot`) only if the
   person is still where they clicked, crew windows included.
 - **No session on failure.** An endpoint error, an unusable answer or a refused bind
@@ -8682,7 +8713,8 @@ resume of a transcript the gateway recorded as the app's own pooled turn
 (`keep_transcript`), and the `resume` the page's create carries, which the create alone
 applies to the new chat it makes (§44);
 level 41 adds `ctx.host_exports`, redacted copies of the person's data the gateway makes into
-the app's own `exports` folder, behind three more `permissions.hostData` entries (§55).
+the app's own `exports` folder, behind three more `permissions.hostData` entries (§55);
+level 42 adds `ChatPanel`'s `hide` (Embedded chat `hide`).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -10983,8 +11015,13 @@ refuses a manifest with a bad entry, `signing_payload` covers a non-empty declar
 (sorted; absent when empty, so an older signature still verifies), and `to_dict` and the
 built-in snapshot (`discovery._manifest_to_builtin_dict`) keep it.
 
-**Where it is read.** Per spawn, cached on each manifest's device, inode, size and mtime:
-every shipped package's `apps/builtins/<package>/app.json` whose `name` is the package
+**Where it is read.** Per spawn, cached on each manifest's device, inode, size and mtime.
+A namespace spawn reads it once: `wrap_argv` opens `credential_masks.read_once_per_spawn`
+around the spawn, so every pre-spawn pass and the plan judge the same reading, a recorded
+install, update or uninstall retires it at once, and the next spawn reads again. A reading
+that a failed read was part of is not kept, so the next pass reads again, as it would
+outside a spawn. The files
+read are every shipped package's `apps/builtins/<package>/app.json` whose `name` is the package
 name hyphenated (and, for a pinned app whose package has no `app.json` left, the entries
 its pin row froze from the deleted copy, section 33, which no backend lift reads; the
 package listing is kept while the `apps/builtins/` directory's inode and mtime stay the
@@ -13942,18 +13979,14 @@ trusted system directories, the child's `PATH` pinned to them, the sandbox choke
 at the standard tier, the process tree killed on a timeout or a cancel); `leases` the
 removal-lease and checkout-start registries; `service` which checkout and unit the gateway runs as, its
 probes and the drop-in; `plan` the dry-run plan, the operator's text and the undo
-binding; `target` the target check; `cutover` the single-flight cutover and its
-restart, the committed latch, staged cancel, undo and the pointer state. The systemd,
+binding; `target` the target check; `cutover` the single-flight cutover (its restart a
+step of it), the committed latch, staged cancel, undo and the pointer state. The systemd,
 launchd and foreground restart backends it drives are `service/gateway_backends.py`,
 beside the installer that writes their units. The pointer stays hidden from every
 sandboxed process, as before: a process that is not the
 gateway installs a pointer provider and reads the state from the gateway, and
-`cutover.make_live` refuses there with `wrong_process`. Dev Fleet's built-in copy
-delegates: its `live` is a facade over the six `gateway_cutover` modules (its
-`gateway_service`, `live_service`, `live_plan` and `live_leases` paths are aliases of
-`gateway_backends`, `service`, `plan` and `leases`), and its own
-in-gateway routes run the same cutover with its own target check until its wheel copy
-moves onto these routes.
+`cutover.make_live` refuses there with `wrong_process`. `make_live` takes no caller's
+target check: the target is always the gateway's own to judge.
 
 **The routes** (`dashboard/handlers/gateway_cutover.py`):
 
@@ -13999,8 +14032,81 @@ Windows checkout), the built dashboard, and `live_target.validate`.
 
 **The restart is a step of the cutover.** It runs under the cutover's lock and latch,
 and only after the pointer and the service definition are staged; there is no public
-restart route here. `POST /api/restart` is unchanged: it refuses an app token in its
-handler (the owner gate) whatever the app declares, and a teammate keeps it.
+restart route here, and no restart of the cutover's own outside it. `POST /api/restart`
+is unchanged: it refuses an app token in its handler (the owner gate) whatever the app
+declares, and a teammate keeps it. An app's page reaches it with the owner's session
+through `=/api/restart`; the entry is for the scoped client alone, and the handler reads
+no app grant, so the owner's restart from Settings → About works on a host with no app
+installed.
+
+**A restart never overlaps a cutover or a removal, either way round.** A restart
+re-execs the gateway and its successor reaps every app backend, so it must not land
+between a cutover's writes or mid `git worktree remove`. The shared state is
+`kiro_crew/restart_pending.py`: every in-gateway restart (`POST /api/restart`, which Dev
+Fleet's Restart calls, the restart mode of `POST /api/restart/when-idle`,
+`updates_apply._restart_gateway`'s own claim, which the bind-address refresh reaches,
+and Slack's `/kirocrew restart`) reads `restart_pending.refusal()`
+after its last await: `removal_in_progress` while a removal lease is live or inside its
+grace barrier, `cutover_in_progress` while `_MAKE_LIVE_LOCK` is held or
+`_MAKE_LIVE_COMMITTED` is set. The lock and the latch stay the cutover's own;
+`refusal()` reads them, and the lease registry, off the modules already loaded, so a
+restart after an update apply imports nothing from the replaced tree. A restart it lets
+through is held (`restart_pending.hold`) with no await since that read, from the moment
+it is accepted until it execs or gives up (the route's restart task, the claim, Slack's
+teardown). While one is held the removal-lease grant (`cutover.acquire_removal_lease`)
+answers `granted: false`, and the cutover refuses `restart_pending` at entry and again
+right after it takes `_MAKE_LIVE_LOCK`, as it reads the committed latch. Everything runs
+on the gateway's event loop, so each check and its claim are one step; a hold belongs to
+the loop it was taken on, and a closed loop holds nothing. `POST /api/restart` answers
+the refusal as `409 {ok: false, code, error}` with a denied `update.restart` row; Slack
+answers it with a denied row. A process holding the lease route's app token can so delay
+a dashboard restart, as it could already delay a cutover. `kirocrew restart` meets the
+same refusal where it asks the gateway first: a supervised POSIX gateway's in-place
+restart answers `409 removal_in_progress` or `409 cutover_in_progress`, and the CLI
+prints the gateway's sentence, writes a denied `gateway_restart` row and exits 75 with
+the gateway still running. It never turns those two codes into its stop and spawn, and
+it does not wait for the work to finish. A stop from outside reads the work a stop
+would cut: the plain `POST /api/restart/when-idle` read names it as `held_off`
+(`restart_pending.refusal(committed=False)`: a live removal lease or a held
+`_MAKE_LIVE_LOCK`, never the committed latch, since a committed cutover has finished
+its writes). `kirocrew stop`, the stop and spawn of a `kirocrew restart` whose gateway
+does not restart in place (an unsupervised or a Windows gateway) and the desktop app's
+"Stop and restart" of an orphaned gateway ask it right before they signal the gateway
+or request `/api/shutdown`, then exit 75 with nothing stopped while it names one, and
+name the manual stop command. A gateway that does not answer is stopped as before.
+The gateway's own foreground restart spawns `kirocrew restart --port N` under
+`_MAKE_LIVE_LOCK` and releases the lock as soon as the spawn returns, long before that
+command reaches its stop, so the stop finds nothing named. Not
+held: the `/api/shutdown` route itself (the desktop app's quit), the desktop app's
+pinned stop (`kirocrew stop --expect-pid`, a pidfd SIGTERM) and the service manager's
+stop or restart.
+
+**Dev Fleet on the routes** (owner ruling D9 = A, row F8b-2). Its page calls Make live,
+its staged cancel and Switch back on `POST /api/gateway/live-target/cutover` and
+Restart on `POST /api/restart`, with the owner's session; for the restart, which names
+no start identity, it reads the backend's `start_id` first. The restart never lands on a
+removal or a cutover, and none starts during it ("A restart never overlaps a cutover or a
+removal" above): `POST /api/restart` answers `409 removal_in_progress` or `409
+cutover_in_progress`, and the page shows its own sentence for the removal
+(`pages.devFleetPage.restart_waits_for_removal`). Its backend reads the
+pointer and takes, renews and releases removal leases on the pointer and lease routes
+with its app token (`pointer_broker.POINTER_ROUTE`, `LEASE_ROUTE`). Its `app.json`
+declares the four exact entries; a built-in approves what it ships, and the app
+repository declares the same. Its own in-gateway `make-live`, `restart-gateway`,
+`live-target` and `live-target/removal-lease` routes are gone, and so are its four
+alias modules of the core ones. The wheel
+copy keeps declaring the retired `make-live` and `restart-gateway` entries while the
+adoption pin names a commit that declares them, since dropping them first would make that
+commit's adoption a widening (E9). Three transitional pieces stay because the copy
+itself still needs them, and go with it: its `live` facade (its backend and tests read
+the core names through it), the pointer-provider hook (its sandboxed backend's pointer
+reads reach the route through it instead of the hidden file), and the test floor's
+`_cutover_spawns_through_dev_fleet_seam` (its tests stub every spawn through
+`runtime._run_cmd`). `test/test_dev_fleet_core_routes.py` pins it: the client's paths are
+the routes', the manifest declares each by its exact entry, a registered copy's token
+reads the pointer and takes and releases a lease and holds no other `/api/gateway/`
+path, the same token is refused the cutover and the restart with a denial row each, and
+the owner restarts with no app installed.
 
 **Unreachable from an agent.** A sandboxed agent holds no owner session (the dashboard
 token files are hidden from it), an internal-secret or agent-socket caller is no host
@@ -14034,12 +14140,15 @@ it, and every caller without an app token; each exact entry admits no other
 server-side and a teammate keeps it; and the pin tool counts the entries at level 34.
 `test/test_gateway_cutover_target.py` pins the target check against stubbed and real
 repositories, another clone's worktree and a packaged gateway's included, `test/test_gateway_cutover_host_tools.py`
-the spawn path, and `test/test_gateway_cutover_engine.py` the entry point's own refusals.
-Dev Fleet's cutover tests run through its facade onto the same code.
+the spawn path, and `test/test_gateway_cutover_engine.py` the entry point's own refusals
+and that it takes no caller's check. Dev Fleet's cutover tests run `make_live` itself, with
+the target check answered from the fleet's discovery stubs
+(`dev_fleet_app_helpers._cutover_targets_the_fleet`).
 
 Writers: `gateway_cutover/`, `service/gateway_backends.py`, `dashboard/handlers/gateway_cutover.py`,
 `dashboard/route_access.py`, `shared_crew/teammate_access.py`,
-`apps/core_route_grants.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`.
+`apps/core_route_grants.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`,
+`apps/builtins/dev_fleet/` (the copy's client of the routes).
 
 ## 53. An app runs the Dynamic Workflows it ships, as itself (seam level 35)
 

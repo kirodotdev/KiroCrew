@@ -111,6 +111,37 @@ with four tabs: **Profile**, **Schedules**, **Sessions** (the ones it is driving
 and **Goals**. **Notes** — what it learned, its own standing notes — opens from
 the Profile tab as a read-only page pushed over the card.
 
+What a Bot spends is one **Credits used** row on the Profile tab, in its own
+box under the Memory and Workspace tiles, with the figure before its arrow.
+Tapping it opens a page with two cards:
+
+- **Credits used.** The credits reported by the sessions doing the Bot's
+  tasks, each session counted once. The Bot's own chat turns are not in the
+  number. It reads **Not reported** when no session reported a charge,
+  **At least** when part of the count was dropped, and **Still counting**
+  while the count is being read. Saving on the Goals tab or the Heartbeat row
+  keeps the figure shown.
+- **Usage.** What the Bot used over **Today**, **7 days** (the default) or
+  **30 days**: its own chat, with its heartbeat and check-ins, the sessions
+  doing its tasks, and its scheduled jobs' runs and the replies typed in their
+  chats. A schedule counts under the Bot it runs as, which is fixed when the
+  schedule is made. It shows credits (or the dollar cost, on an agent
+  that bills in dollars), model calls and input and output tokens. Credits
+  read 0.00 for a period with no charge, as on the Daily History; any other
+  figure no agent reported reads **Not reported**, never 0. **At least** means
+  some task sessions may be missing or the schedules could not be read, and
+  **Still counting** shows while the count is read the first time or another
+  period is being read. Not counted: a removed job's runs, workers its
+  scheduled runs start, channel threads and sub-agent turns. The count starts
+  again when the Bot's chat moves to a new memory store. **Last used** shows
+  when the newest counted turn of the period was recorded; it is left out
+  when the period has none and while the figures read **At least**. While you
+  have paused the Bot, you (its owner) also see **Paused since**, when the
+  current pause began (a Resume that could not hand the Bot's own turn back
+  starts it again). A turn the pause stops records its usage as it stops, so
+  Last used can fall just after Paused since, and what the card does not count
+  can run without moving Last used.
+
 The sessions a Bot opens are listed in its **Sessions** tab and, by default,
 in your own Sessions list too. Two switches at the top of that tab decide:
 **Show {name} in my Sessions** (the Bot's `show_sessions_in_list`, on by
@@ -280,6 +311,23 @@ may ask you for tools its worker needs. Turning it on only lets it ask: each too
 still needs your approval on its own card. If you decline, it does not ask again,
 and you add what its worker needs in its advanced settings.
 
+### Conversation starters
+
+A Bot's empty chat can offer up to four prompts as buttons, so a new person sees
+what the Bot is for. Open the Bot's **Profile**, then **Settings**, and type
+one prompt per line under **Conversation starters**. Pressing a button sends
+that prompt as the first message. They show only while the chat has nothing in
+it, and a Bot with none shows the empty chat as before.
+
+Each starter is one line of at most 120 characters. A line that is blank, too
+long, repeated, past the fourth, or shaped like a credential is left out, and
+the rest are saved. After the save the box shows only the saved starters, and a
+note under **Save** says how many were saved and lists each line that was left
+out with its reason.
+In `config.json` the same list is `agents.<name>.starters`, and a value there
+that is not a list of text is ignored with a warning in the log. A Bot cannot
+change its own starters, and a `.kirobot` file does not carry them.
+
 ### Its worker
 
 A Bot hands longer work to a **worker** from its own thread: a session it
@@ -303,7 +351,8 @@ profile. **Add abilities** appears for a Bot that owns its own config.
 
 ### Goals
 
-A Bot's **Goals** tab (Profile card) holds what it works toward:
+A Bot's **Goals** tab (Profile card) holds what it works toward. Its
+check-ins and Heartbeat are on its Schedules tab ([Proactive](#proactive)).
 
 - **Goals.** As many as you like, each one paragraph, numbered and coloured on
   the tab. A new goal starts as a conversation: **Create a goal** (the last
@@ -314,24 +363,6 @@ A Bot's **Goals** tab (Profile card) holds what it works toward:
   remove its text. The Bot is
   encouraged to keep the list short and to suggest merging goals that overlap;
   you decide.
-- **Credits used.** The credits reported by the sessions doing the Bot's
-  tasks, each session counted once. The Bot's own chat turns are not in the
-  number. It reads **Not reported** when no session reported a charge,
-  **At least** when part of the count was dropped, and **Still counting**
-  while the count is being read.
-- **Usage.** What the Bot used over **Today**, **7 days** (the default) or
-  **30 days**: its own chat, with its heartbeat and check-ins, the sessions
-  doing its tasks, and its scheduled jobs' runs and the replies typed in their
-  chats. A schedule counts under the Bot it runs as, which is fixed when the
-  schedule is made. It shows credits (or the dollar cost, on an agent
-  that bills in dollars), model calls and input and output tokens. Credits
-  read 0.00 for a period with no charge, as on the Daily History; any other
-  figure no agent reported reads **Not reported**, never 0. **At least** means
-  some task sessions may be missing or the schedules could not be read, and
-  **Still counting** shows while the count is read the first time or another
-  period is being read. Not counted: a removed job's runs, workers its
-  scheduled runs start, channel threads and sub-agent turns. The count starts
-  again when the Bot's chat moves to a new memory store.
 - **Milestones.** Key results that show how far it is from its goals, one
   shared set, each showing the numbers of the goals it serves. The Bot
   works them out, links each to its goals, and proposes them on one card
@@ -339,39 +370,9 @@ A Bot's **Goals** tab (Profile card) holds what it works toward:
   (`key_result_progress`). A reading is a number or a short note of up to 120
   characters. A goal that cannot be measured has none. You can edit or remove
   any of them; a removal can be undone right after, readings included.
-- **Check-ins.** Three switches, each off by default and only available once a
-  goal is set, sharing one time of day: **Daily Goal Reminder** (the Bot
-  takes fresh readings, then carries on with its next task), **Weekly report** (on
-  a weekday you pick) and **Monthly review** (on a day of the month you pick).
-  These check-ins do not appear on the Schedule page or the Bot's Schedules
-  tab; the switches are their only control.
-  The weekly report and the monthly review cover the readings and the tasks the
-  Bot finished in the period, and are saved as reports under
-  `Crewmates/<name>/Reports` in Artifacts, with a notification linking each.
-  A report reads like a printed document: A4 pages with a header, numbered
-  sections and a footer, the conclusion first, and charts drawn from the
-  readings. To keep a PDF, choose **Download** in the report's **More actions**
-  menu, open the file in your browser and print it.
-- **Heartbeat.** A fourth switch, off by default and only available once a goal
-  is set. It lives on the Bot's **Schedules** tab, the first row there, since
-  it is what wakes the Bot on its own rather than a goal check-in. While it is on,
-  the Bot wakes in its own chat every 30 minutes, hour (the default),
-  2 hours or 4 hours, looks for what it can move forward toward its goals,
-  and does it. Under the interval, **Only between** limits the wakes to a
-  window of whole hours (for example 08:00 to 20:00), in the zone the
-  schedule runs in, so the Bot does not wake all night. The
-  whole day is the default; the window does not cross midnight and has no
-  weekdays, and it is set only on this tab, not by the Bot's card. It works quietly: what it did shows on its **Dashboard** tab and
-  its task list, and it writes in the chat only when it needs your decision,
-  when something you asked for is done, or when something needs your attention
-  now. When it has nothing to move, it ends the wake without a word. Anything
-  it does write during a wake shows in the chat. A wake is skipped while the chat is busy or a monitor loop is running in it. Each run uses credits. The
-  Bot can suggest turning it on with a card; only you can press it.
-  A wake cannot reset the bot's conversation, because no person sent it; to keep
-  a long chat small, set **Summarize old messages at** under **Settings** on the
-  bot's **Profile** tab.
 - **Reports.** The newest weekly reports and monthly reviews, each linking its
-  artifact.
+  artifact. With none yet, a link to **Schedules** shows where to turn them on;
+  the Check-ins card there links back here.
   When the monthly review finds the goal or its key results no longer fit the
   work, it puts a card in the chat proposing new ones; nothing changes until you
   press it.
@@ -393,6 +394,45 @@ Deleting a Bot removes it, along with its picture and its goal check-ins. Its
 workspace, its memory and its past chats are kept. A new Bot can take that
 memory over: pick it under **Memory** in the New Bot dialog's **Advanced
 settings**, and the new Bot owns that store and its past chats.
+
+### Proactive
+
+The first section of a Bot's **Schedules** tab (Profile card), **Proactive**,
+holds what wakes the Bot on its own rather than a schedule you wrote. With no
+goal set, its switches are off and it says **Set a goal to turn these on.**
+
+- **Heartbeat.** The first switch, off by default and only available once a goal
+  is set. While it is on,
+  the Bot wakes in its own chat every 30 minutes, hour (the default),
+  2 hours or 4 hours, looks for what it can move forward toward its goals,
+  and does it. Under the interval, **Only between** limits the wakes to a
+  window of whole hours (for example 08:00 to 20:00), in the zone the
+  schedule runs in, so the Bot does not wake all night. The
+  whole day is the default; the window does not cross midnight and has no
+  weekdays, and it is set only here, not by the Bot's card. It works quietly: what it did shows on its **Dashboard** tab and
+  its task list, and it writes in the chat only when it needs your decision,
+  when something you asked for is done, or when something needs your attention
+  now. When it has nothing to move, it ends the wake without a word. Anything
+  it does write during a wake shows in the chat. A wake is skipped while the chat is busy or a monitor loop is running in it. Each run uses credits. The
+  Bot can suggest turning it on with a card; only you can press it.
+  A wake cannot reset the bot's conversation, because no person sent it; to keep
+  a long chat small, set **Summarize old messages at** under **Settings** on the
+  bot's **Profile** tab.
+- **Check-ins.** The card under the Heartbeat shows three tiles, each saying
+  on or off and when it runs; tap them to open the **Check-ins** page with the
+  three switches, each off by default and only available once a goal is set,
+  sharing one time of day: **Daily Goal Reminder** (the Bot
+  takes fresh readings, then carries on with its next task), **Weekly report** (on
+  a weekday you pick) and **Monthly review** (on a day of the month you pick).
+  These check-ins do not appear on the Schedule page or in the Bot's list of
+  schedules; the switches are their only control.
+  The weekly report and the monthly review cover the readings and the tasks the
+  Bot finished in the period, and are saved as reports under
+  `Crewmates/<name>/Reports` in Artifacts, with a notification linking each.
+  A report reads like a printed document: A4 pages with a header, numbered
+  sections and a footer, the conclusion first, and charts drawn from the
+  readings. To keep a PDF, choose **Download** in the report's **More actions**
+  menu, open the file in your browser and print it.
 
 ## Memory
 

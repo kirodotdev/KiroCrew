@@ -326,16 +326,29 @@ const CORNERS: Record<CrewmateRunPosition, string> = {
  *  Content Width caps it as it caps the user's bubble. Some blocks size
  *  themselves to the box around them and have no width of their own to fit
  *  to: a `<mcwidget>` frame and its streaming placeholder, a mermaid diagram
- *  (drawn `width="100%"`) and its streaming placeholder, and the `[GRILL:]`
- *  card, whose fields grow with what is typed. Inside `w-fit` they collapse
- *  or widen as they fill, so each carries `data-fills-bubble` and a bubble
- *  that holds one spans the column (`has-[[data-fills-bubble]]:w-full`). The
- *  markdown widget carries it too: every widget streams in as the placeholder,
- *  so without it a markdown widget's bubble would shrink when the widget
- *  completes. So do an excalidraw diagram, its failure box and its streaming
- *  placeholder: the block is empty until its lazy renderer draws the scene,
- *  so without it the bubble would collapse to a sliver, then jump to the
- *  diagram. A change card is its own row, never inside a bubble, and spans
+ *  (drawn `width="100%"`) and its streaming placeholder, an outermost raw
+ *  `<svg>` with a percentage width, or with a viewBox, no width and no height
+ *  or a percentage one (marked by `rehypeMarkSvgWithoutWidth`, which first
+ *  removes any `data-fills-bubble` the message's own HTML carries; a nested
+ *  `<svg>` and KaTeX's own are never marked), and the `[GRILL:]` card, whose
+ *  fields grow with what is typed. Inside `w-fit` they collapse or widen as
+ *  they fill, so each carries `data-fills-bubble` and a bubble that holds one
+ *  spans the column (`has-[[data-fills-bubble]]:w-full`). The markdown widget
+ *  carries it too: every widget streams in as the placeholder, so without it
+ *  a markdown widget's bubble would shrink when the widget completes. So do
+ *  an excalidraw diagram, its failure box and its streaming placeholder: the
+ *  block is empty until its lazy renderer draws the scene, so without it the
+ *  bubble would collapse to a sliver, then jump to the diagram. So do a
+ *  PlantUML block, whose source gives way to the picture when the host's
+ *  render answers, and a link preview card with the paragraph it replaces
+ *  while the preview loads: without the mark the bubble would jump from the
+ *  source or the address to the picture or the card. So does a
+ *  warm brief's waiting cards block: inside `w-fit` its row of cards shrinks
+ *  toward the cards' 140px bases, so a short ask wraps that fits on one line
+ *  across the column. A finished brief has no waiting cards and fits its
+ *  text. A view the reader switches (the raw markdown, a card's Raw view) or
+ *  a card they open in place may change the width, as content that needs more
+ *  room does. A change card is its own row, never inside a bubble, and spans
  *  the column on its own. No `ch` cap: it would stop every reply short of the
  *  column whatever the setting says. */
 const BUBBLE_BASE =

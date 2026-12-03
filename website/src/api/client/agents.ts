@@ -149,6 +149,9 @@ export interface MemberRosterRow {
    *  Sessions list while `dashboard.show_bot_sessions_in_list` is off (which lists
    *  every Bot's). Off by default; absent reads as off. */
   show_sessions_in_list?: boolean
+  /** The prompts the Bot's empty chat offers as buttons: up to four lines of at most
+   *  120 characters, already checked by the gateway. Absent on an older gateway. */
+  starters?: string[]
   /** The person created this crewmate (the Crewmates page's create, or an
    *  approved `crewmate.create` / `crewmate.import` card): `source` is
    *  `kirocrew` AND the record carries a member id. Never true for the reserved
@@ -332,12 +335,13 @@ export interface MemberGoals {
   }
 }
 
-/** The periods the Goals tab's Usage section offers, in days (1 is today). */
+/** The periods the Usage card offers, in days (1 is today). */
 export type UsagePeriod = 1 | 7 | 30
 
 /** What the Bot's chat and the sessions doing its tasks used over a period. A
  *  `null` figure was not reported by any harness that ran; `partial` means some
- *  worker sessions may be missing, so each figure is a lower bound. */
+ *  worker sessions may be missing, so each figure is a lower bound. `last_used`
+ *  is the newest counted row's time (UTC ISO), `null` when none counts. */
 export type MemberUsage =
   | {
     status: 'reported'
@@ -347,6 +351,7 @@ export type MemberUsage =
     model_calls: number | null
     input_tokens: number | null
     output_tokens: number | null
+    last_used: string | null
   }
   | { status: 'pending' }
 

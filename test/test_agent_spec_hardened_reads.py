@@ -1442,6 +1442,9 @@ _EXPECTED_STRICT_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/acp/kas_agents.py": [("kas_agent_projection", "unknown")],
     # The one-time list of agent files that keep KAS's own mcp.json behaviour.
     "kiro_crew/acp/kas_mcp_json_legacy.py": [("kas_mcp_json_legacy", "unknown")],
+    # The KAS session-start line that names the file holding a shell deny on
+    # every command re-reads that file before it names it.
+    "kiro_crew/acp/kas_shell_refused.py": [("kas_shell_refused_notice", "unknown")],
     # The KAS session-start notice reads each agent the backend may skip.
     "kiro_crew/acp/kas_subagent_targets.py": [("kas_subagent_notice", "unknown")],
     "kiro_crew/acp/managed_agent_shadow.py": [("managed_agent_shadow", "unknown")],

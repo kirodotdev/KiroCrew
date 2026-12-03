@@ -434,6 +434,32 @@ def limit_malloc_arenas(
         return MallocArenaCap()
 
 
+#: Arena cap handed to Crew's own KAS engine (Node) as ``MALLOC_ARENA_MAX``.
+#: Paired runs (default / 2 / default again, 3-7 rounds, one engine per session,
+#: 1-4 sessions loading 14-66 MB histories) on 4-core/16 GB and 8-core/32 GB
+#: hosts: each engine 15-31 MiB smaller after its sessions close, smaller or
+#: inside the default's own spread while idle or loaded, and session ready and
+#: history load times inside the default's own spread.
+ENGINE_MALLOC_ARENA_MAX = 2
+
+
+def engine_malloc_arena_env(env: dict[str, str]) -> None:
+    """Cap glibc malloc arenas in a child about to be spawned, through *env*.
+
+    The child is another program (Crew's KAS engine, a Node process), so
+    ``mallopt`` cannot reach it: glibc reads ``MALLOC_ARENA_MAX`` once at the
+    child's first allocation. Processes that child spawns in turn inherit it.
+    An operator's own ``MALLOC_ARENA_MAX`` (any value, empty included) or
+    ``glibc.malloc.arena_max`` tunable is left as it is. Set only on Linux;
+    a non-glibc libc ignores the variable.
+    """
+    if not IS_LINUX or "MALLOC_ARENA_MAX" in env:
+        return
+    if "glibc.malloc.arena_max" in env.get("GLIBC_TUNABLES", ""):
+        return
+    env["MALLOC_ARENA_MAX"] = str(ENGINE_MALLOC_ARENA_MAX)
+
+
 def log_malloc_arena_cap(result: MallocArenaCap) -> None:
     """Log *result* once logging is configured; silent when nothing was asked."""
     if result.applied:

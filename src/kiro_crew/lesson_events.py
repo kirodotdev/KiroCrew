@@ -1,8 +1,9 @@
 """The ``lessons.changed`` signal: a lesson in the global store was added, updated or removed.
 
-Lessons change on four paths: ``POST /api/lessons`` (the ``learn_add`` tool, the
+Lessons change on five paths: ``POST /api/lessons`` (the ``learn_add`` tool, the
 Memory tab, the CLI), ``PATCH /api/lessons`` (the ``learn_update`` tool),
-``DELETE /api/lessons``, and history consolidation, which runs on a worker thread.
+``DELETE /api/lessons``, history consolidation, which runs on a worker thread, and
+the background contradiction sweep that follows a save.
 Each path calls :func:`emit_lessons_changed` once the store has actually changed,
 and the gateway registers the one observer that turns it into a
 ``lessons.changed`` WebSocket frame. An app receives that frame only when its

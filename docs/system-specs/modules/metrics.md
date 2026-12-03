@@ -1417,7 +1417,7 @@ monitor/heartbeat/webhook/taskrunner/workflow) retain their canonical source;
 `taskrunner` when rows are read. Zero-token surfaces (cron `script=`/`command=`
 modes, heartbeat maintenance ticks) never call a model and must not write a row.
 
-**The Bot's Usage reader.** The Goals tab's Usage section
+**The Bot's Usage reader.** The Usage card on the Profile tab's spend page
 (`dashboard/handlers/member_usage.py`, `GET /api/members/{slug}/usage`) reads the
 shards of its period (`usage_store._shards_in_window`, `bounded_records`, bad lines
 skipped) and sums `credits`, `cost`, `turns`, `input` and `output` over the rows whose
@@ -1426,7 +1426,10 @@ skipped) and sums `credits`, `cost`, `turns`, `input` and `output` over the rows
 whose `transcript` is such a run key (a reply typed in a tab linked to the job; rows
 before 2026-11-13 carry no `transcript`), each row once, stamped inside
 the period and at or after the thread binding's `created_ts`; it decides each figure
-with `usage_series._report_cell`'s not-reported rule (crew-mode, Goals tab).
+with `usage_series._report_cell`'s not-reported rule (crew-mode, Usage). It also
+returns `last_used`, the newest counted row's time, chosen by the epoch `_parse_row_ts`
+parses (never by comparing `ts` strings, whose offset changes at a DST change) and
+written as UTC, `null` when no row counts.
 
 **Per-turn injection breakdown (`context/composed`).** Recorded in the crew log
 rather than on this row (see above). Its `sources` are
@@ -1629,9 +1632,33 @@ deltas, `by_model`, `by_channel`, `by_category`, `by_purpose`, the context bands
 turn and the occupancy percentiles are all computed over one population and cannot
 contradict each other. A subagent is a fragment of another session's turn rather
 than a session with its own lifecycle, and its usage row carries no field pointing
-back at the session that spawned it, so it can be neither listed nor attributed.
+back at the session that spawned it, so the row can be neither listed nor attributed.
 The consequence is deliberate and worth stating: these totals are the totals of the
 sessions the panel lists, NOT of the account.
+
+**What a session's sub-agents spent is a separate part, read from its fold.** The
+session's crew-log `usage` fold does attribute each child: a `subagent/*` closer bills
+into `credits_by_source["subagent"]` in the log of the session that dispatched it, so a
+child counts once, in that session. `cost_breakdown` therefore carries
+`credits_subagents` beside each session's `credits`, and a window `credits_subagents`
+beside its `credits`, summed over every session of the window, not only the listed
+ones, through `telemetry_subagent_credits.subagent_credit_parts(slots)`. A row's slot
+is mapped to the name its crew log is filed under (`chat_utils.crew_log_slots_for`, the
+first name with a unit), since a cron row says `cron:<job>` while its log says
+`cron-<job>`. The fold is read with `read_slot_projection(..., "usage", cold=False)`, so
+a polled request never folds a session cold: a cell with nothing warm asks one
+`slot_prime.schedule`, and while that prime is queued or running the answer is left out
+of the cache, since the shard fingerprint cannot see the prime land. Several rows can
+resolve to one crew log (every run of a stateless cron job reads its job tab's log), so
+a log's part goes to the costliest of its rows and the others read `null`: a child
+counts once. `null` is "Not reported", never 0: no crew log, a cold cell, a log another
+row already carries, or a bucket whose `reported` is 0. The part covers the whole
+session, not the window, because the fold keeps no time split.
+`slot_spend` carries no such part: its one reader, the Sessions table, does not show it,
+and it would cost a fold read per session on every poll. The `subagent` rows stay dropped, so no existing figure
+moves, and a dollar view (`unit: "usd"`, or the nested `usd` block) carries `null`
+because the fold bills children in credits, which also keeps a session listed in both
+views of a mixed window from counting its children twice.
 
 **Read side.** `usage.context_occupancy(days)` aggregates these rows into
 per-turn occupancy percentiles plus a per-session peak ranking (own
@@ -1948,7 +1975,7 @@ from fields the row store already carries — no new instrumentation:
 
 | sub-block | derivation |
 |-----------|-----------|
-| totals | `credits` summed over the window, plus the preceding window of equal length and the delta between them |
+| totals | `credits` summed over the window, plus the preceding window of equal length and the delta between them; `credits_subagents` beside them, never inside them (see "What a session's sub-agents spent" above) |
 | `by_model` | per-`model` credits, share, credits-per-turn, and per-model delta vs the prior window. **Every model, never truncated** — a top-N cut hides exactly the cheap-model-creep this block exists to show. The stored model is keyed through `model_registry.canonicalize_for_provider` with the row's `provider`, the same reading the daily chart and the series use, so a model stored under two ids across a provider's id migration is one row |
 | `by_channel` | same shape, keyed by `telemetry_channel_of(slot)` |
 | `context_bands` | mean credits per turn bucketed by absolute `context_used`, which is what makes the cost/context relationship legible (a turn at 900k costs ~4.7x one at 100k) |
@@ -2030,6 +2057,9 @@ Tests: `test/test_usage.py` (`TestReadContextTokens`,
 `TestBuildTokenRecordContextFields`,
 `TestPersistTokenRecord*`), `test/metrics/test_context_occupancy.py`
 (aggregation, skips, latest-turn wins, historical Task Runner spelling),
+`test/metrics/test_session_subagent_credits.py` (the sub-agent part from a real
+crew-log fold: both readers, "Not reported", one session per child, the dollar view,
+the prime of a cold cell),
 `test/metrics/test_cost_breakdown.py`
 (channel attribution incl. the bare dashboard slot form, no-truncation,
 prior-window deltas, band bucketing, post-compaction slope, growth
