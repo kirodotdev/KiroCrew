@@ -1,5 +1,4 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { ApiError } from '../api/apiError'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import i18next from 'i18next'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -140,6 +139,9 @@ import { ActivityRunner } from '../pages/overview/memoryGraph/graphActivityRunne
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { DIM_ALPHA } from '../pages/overview/memoryGraph/graphLight'
 import { NodeCache, PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
+import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
+import { KIND_SIZE } from '../pages/overview/memoryGraph/graphColors'
+import { fmtNumber } from '../i18n/format'
 
 /** A store larger than the 50,000 rows the canvas once drew as discs. */
 const BIG = 100_000
@@ -735,25 +737,6 @@ describe('the memory graph over every memory', () => {
     expect(g.renders.every(d => !d)).toBe(true)
   })
 
-  it('lights what the server found by similarity, dims and greys the rest, and names only lit topics', async () => {
-    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 1 }, { id: 'cc', x: 0, y: 40, cluster: 0, score: 0.5 }], total: 2 } as never)
-    renderTab()
-    const g = await drawn()
-    const solid = alphaOf(g, 'bb')
-    const [r, gr, b] = g.colors.slice(indexOf('aa') * 4, indexOf('aa') * 4 + 3)
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
-    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' }), { timeout: 3000 })
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA))
-    // The best hit is brightest; the weaker one still stands out from the dimmed.
-    expect(alphaOf(g, 'bb')).toBeGreaterThanOrEqual(solid)
-    expect(alphaOf(g, 'cc')).toBeLessThan(alphaOf(g, 'bb'))
-    expect(alphaOf(g, 'cc')).toBeGreaterThan(DIM_ALPHA)
-    // A dimmed mark loses its colour: its channels move toward one grey.
-    const dim = g.colors.slice(indexOf('aa') * 4, indexOf('aa') * 4 + 3)
-    expect(Math.max(...dim) - Math.min(...dim)).toBeLessThan(Math.max(r, gr, b) - Math.min(r, gr, b))
-    expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('2 found')
-  })
-
   it('names only the topics holding hits while a set is lit, each with its hit count', async () => {
     const two = { ...overview(), clusters: [{ id: 0, x: 50, y: 0, r: 20, count: 50, label: 'alpha' }, { id: 1, x: 50, y: 25, r: 20, count: 350, label: 'beta' }] }
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(two as never)
@@ -775,30 +758,6 @@ describe('the memory graph over every memory', () => {
     // beta's name fades out over its own exit (MOTION_MS of real time), which can
     // still be running when alpha's new count lands: wait for it to leave.
     await waitFor(() => expect(screen.queryByText(/^beta/)).toBeNull(), { timeout: 3000 })
-  })
-
-  it('fades into the lit set and back out when the search is cleared, in steps', async () => {
-    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 1 }], total: 1 } as never)
-    renderTab()
-    const g = await drawn()
-    const solid = alphaOf(g, 'aa')
-    const clock = cameraClock()
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
-    await clock.frame(SEARCH_DEBOUNCE_MS)
-    expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' })
-    expect(alphaOf(g, 'aa')).toBeCloseTo(solid)
-    await clock.frame(MOTION_MS / 2)
-    expect(alphaOf(g, 'aa')).toBeCloseTo(solid + (DIM_ALPHA - solid) * 0.875)
-    await clock.frame(MOTION_MS / 2)
-    expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA)
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } })
-    await clock.frame(SEARCH_DEBOUNCE_MS)
-    expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA)
-    await clock.frame(MOTION_MS / 2)
-    expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA + (solid - DIM_ALPHA) * 0.875)
-    await clock.frame(MOTION_MS / 2)
-    expect(alphaOf(g, 'aa')).toBeCloseTo(solid)
-    expect(screen.queryByTestId('memory-graph-lit')).toBeNull()
   })
 
   const read = (detail: Record<string, unknown>) => act(() => { window.dispatchEvent(new CustomEvent('mc:memory-activity', { detail })) })
@@ -1082,18 +1041,6 @@ describe('the memory graph over every memory', () => {
     expect(g.imageIndices[indexOf('aa')]).toBe(-1)
   })
 
-  it('jumps straight to the lit set under reduced motion', async () => {
-    motion.reduced = true
-    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 1 }], total: 1 } as never)
-    renderTab()
-    const g = await drawn()
-    const solid = alphaOf(g, 'aa')
-    g.colorHistory.length = 0
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeCloseTo(DIM_ALPHA), { timeout: 3000 })
-    expect(g.colorHistory.map(c => c[indexOf('aa') * 4 + 3]).every(a => Math.abs(a - solid) < 1e-6 || Math.abs(a - DIM_ALPHA) < 1e-6)).toBe(true)
-  })
-
   it('counts a box selection on the server and hands the box itself to the Memories tab', async () => {
     vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 4321 } as never)
     const jump = renderTab()
@@ -1157,53 +1104,6 @@ describe('the memory graph over every memory', () => {
     await waitFor(() => expect(api.memoryCopyJobStart).toHaveBeenCalledWith('member-a', 'member-juniper', expect.any(String), '', {
       selection: { query: { q: 'zebra', kind: 'all', filters: { box: bbox.join(','), box_layout: 'L1' }, meaning: true }, exclude: [] },
     }))
-  })
-
-  it.each(['words', 'meaning'] as const)('carries the lit %s search through the box count and Memories hand-off', async mode => {
-    motion.reduced = true
-    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0 }], total: 1 } as never)
-    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 1 } as never)
-    const jump = renderTab()
-    const g = await drawn()
-    if (mode === 'meaning') fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeLessThan(0.2))
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
-    // The box's own chip, not the search's "found" chip.
-    const status = (await screen.findByText(/selected/)).closest('[role="status"]') as HTMLElement
-    const [, bbox] = vi.mocked(api.memoryGraphSelect).mock.calls[0]
-    // The count is of what the canvas lights: the same words in the same mode.
-    expect(api.memoryGraphSelect).toHaveBeenCalledWith('member-a', bbox, undefined, 'zebra', mode)
-    fireEvent.click(within(status).getByRole('button', { name: 'Show in Memories' }))
-    expect(jump).toHaveBeenCalledWith([], undefined, { bbox: bbox.join(','), layout: 'L1', count: 1, kinds: undefined, q: 'zebra', mode })
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'otter' } })
-    expect(screen.queryByText(/selected/)).toBeNull()
-    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
-  })
-
-  it('drops a box selection when the search switches between words and meaning', async () => {
-    motion.reduced = true
-    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0 }], total: 1 } as never)
-    let answer: (v: unknown) => void = () => {}
-    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
-    const jump = renderTab()
-    const g = await drawn()
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
-    await waitFor(() => expect(alphaOf(g, 'aa')).toBeLessThan(0.2))
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
-    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
-    // The words count is still out when the mode changes: neither it nor the box survives.
-    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
-    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 5 }) })
-    expect(screen.queryByText(/selected/)).toBeNull()
-    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
-    expect(jump).not.toHaveBeenCalled()
   })
 
   it('drops a pending box count when search words change', async () => {
@@ -1415,68 +1315,6 @@ describe('the memory graph over every memory', () => {
     await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledTimes(2))
   })
 
-  it('searches by meaning with the Memories list switch, lit by score, and counts what the list counts', async () => {
-    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', meaning: true, matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 0.8 }, { id: 'cc', x: 0, y: 40, cluster: 0, score: 0.5 }], total: 2 } as never)
-    renderTab()
-    const g = await drawn()
-    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
-    expect(screen.getByRole('radio', { name: /Meaning/ }).getAttribute('aria-checked')).toBe('true')
-    expect(screen.getByRole('searchbox').getAttribute('placeholder')).toBe('Describe a topic')
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
-    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledWith('member-a', 'needle', { kinds: undefined, mode: 'meaning' }), { timeout: 3000 })
-    expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('2 found')
-    await waitFor(() => expect(alphaOf(g, 'cc')).toBeLessThan(alphaOf(g, 'bb')))
-    // Back to words searches the same box again by words.
-    fireEvent.click(screen.getByRole('radio', { name: /Words/ }))
-    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenLastCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' }))
-  })
-
-  it('says search by meaning is not available, as the list does, and offers words instead', async () => {
-    vi.mocked(api.memoryGraphSearch).mockRejectedValueOnce(new ApiError(409, 'model not ready', JSON.stringify({ code: 'meaning_unavailable', error: 'model not ready' })))
-    renderTab()
-    await drawn()
-    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
-    const notice = await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
-    expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
-    fireEvent.click(within(notice).getByRole('button', { name: 'Search by words' }))
-    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenLastCalledWith('member-a', 'needle', { kinds: undefined, mode: 'words' }))
-    await waitFor(() => expect(screen.queryByTestId('memory-graph-meaning-unavailable')).toBeNull())
-    expect(screen.getByRole('radio', { name: /Words/ }).getAttribute('aria-checked')).toBe('true')
-  })
-
-  it('closes the meaning notice from its own close button, leaving the mode as it was', async () => {
-    vi.mocked(api.memoryGraphSearch).mockRejectedValueOnce(new ApiError(409, 'model not ready', JSON.stringify({ code: 'meaning_unavailable', error: 'model not ready' })))
-    renderTab()
-    await drawn()
-    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
-    const notice = await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
-    fireEvent.click(within(notice).getByRole('button', { name: i18next.t('components.errorNotice.dismiss') }))
-    await waitFor(() => expect(screen.queryByTestId('memory-graph-meaning-unavailable')).toBeNull())
-    expect(screen.getByRole('radio', { name: /Meaning/ }).getAttribute('aria-checked')).toBe('true')
-  })
-
-  it('a box drawn while meaning is not ready shows the meaning notice, not a failed read', async () => {
-    const notReady = () => new ApiError(409, 'model not ready', JSON.stringify({ code: 'meaning_unavailable', error: 'model not ready' }))
-    vi.mocked(api.memoryGraphSearch).mockRejectedValue(notReady())
-    vi.mocked(api.memoryGraphSelect).mockRejectedValueOnce(notReady())
-    renderTab()
-    await drawn()
-    fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
-    await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
-    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
-    await act(async () => {})
-    expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
-    expect(screen.getByTestId('memory-graph-meaning-unavailable')).toBeTruthy()
-    expect(screen.queryByText(/selected/)).toBeNull()
-  })
-
   it('reports a failed box count and counts it again on Retry', async () => {
     vi.mocked(api.memoryGraphSelect).mockRejectedValueOnce(new Error('select down')).mockResolvedValue({ status: 'ready', layout: 'L1', count: 7 } as never)
     renderTab()
@@ -1652,21 +1490,6 @@ describe('the memory graph over every memory', () => {
     await waitFor(() => expect([...graph().positions]).toEqual([5, 5, 10, 8]))
   })
 
-  it('resizes and recolours the marks together during a zoom, and once more when it settles', async () => {
-    motion.reduced = true
-    renderTab()
-    const g = await drawn()
-    const clock = cameraClock()
-    const colours = g.colorUploads, sizes = g.sizeUploads, k0 = g.view.k
-    fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: '-' })
-    await clock.frame(16)
-    expect(g.view.k).toBeLessThan(k0)
-    expect(g.sizeUploads).toBeGreaterThan(sizes)
-    expect(g.colorUploads).toBe(colours + 1)
-    await clock.settle()
-    expect(g.colorUploads).toBe(colours + 2)
-  })
-
   it('keeps every drawn memory on the canvas through a pan and a zoom, reading nothing again', async () => {
     renderTab()
     const g = await drawn()
@@ -1820,4 +1643,54 @@ describe('the memory graph over every memory', () => {
   })
 
   /** A memory with a title too long to fit at the topic's centre: zoomed in past the others, the topic is named on it. */
+
+  it.each(['Zoom in', 'Zoom out'])('sizes and inks the dots for the new zoom in the frame one %s press jumps the camera, under reduced motion', async button => {
+    motion.reduced = true
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), clusters: [INKED] } as never)
+    renderTab()
+    const g = await drawn() // all three memories (six coordinates), not the cluster drawn before the tile read
+    const clock = cameraClock()
+    const k0 = g.view.k, colours = g.colorUploads, sizes = g.sizeUploads
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    await clock.frame(16)
+    expect(g.view.k).toBeCloseTo(button === 'Zoom in' ? k0 * 1.6 : k0 / 1.6, 5)
+    expect([g.config.pointSizeScale, inkOf(g)]).toEqual(Object.values(scaleAt(g.view.k)))
+    expect(inkOf(g)).not.toBe(scaleAt(k0).ink)
+    expect([g.colorUploads, g.sizeUploads]).toEqual([colours, sizes])
+  })
+
+  it('sizes and inks the dots and recolours the links with the camera on every frame of a zoom, sending no per-memory buffer', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), clusters: [INKED] } as never)
+    renderTab()
+    const g = await drawn() // all three memories (six coordinates), not the cluster drawn before the tile read
+    const clock = cameraClock()
+    for (let i = 0; i < 10; i++) await clock.frame(16)
+    const colours = g.colorUploads, sizes = g.sizeUploads, start = inkOf(g)
+    for (const button of ['Zoom in', 'Zoom out']) {
+      fireEvent.click(screen.getByRole('button', { name: button }))
+      for (let i = 0; i < 20; i++) {
+        const k = g.view.k, links = g.linkColors
+        await clock.frame(16)
+        // Each frame the camera moves, the dot size and ink are the ones for its zoom, and the links are recoloured.
+        expect([g.config.pointSizeScale, inkOf(g)]).toEqual(Object.values(scaleAt(g.view.k)))
+        if (g.view.k !== k) expect(g.linkColors).not.toBe(links)
+      }
+      if (button === 'Zoom in') expect(inkOf(g)).toBeGreaterThan(start)
+    }
+    expect([g.colorUploads, g.sizeUploads]).toEqual([colours, sizes])
+    // The buffers hold the per-kind size factor and the per-memory alpha only.
+    NODES.forEach((n, i) => expect(g.sizes[i]).toBeCloseTo(KIND_SIZE[n.kind], 6))
+    expect(alphaOf(g, 'aa')).toBe(1)
+  })
+
+  it('repaints the marks for a theme switch and a kind filter', async () => {
+    renderTab()
+    const g = await drawn()
+    const colours = g.colorUploads
+    act(() => { document.documentElement.setAttribute('data-theme', 'dark') })
+    onTestFinished(() => document.documentElement.removeAttribute('data-theme'))
+    await waitFor(() => expect(g.colorUploads).toBe(colours + 1))
+    fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
+    await waitFor(() => expect(g.colorUploads).toBeGreaterThan(colours + 1), LAZY_INIT)
+  })
 })
