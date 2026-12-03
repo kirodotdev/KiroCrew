@@ -3239,6 +3239,7 @@
         "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
+        "pinned_memory": "off",
         "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
         "member_lesson_dedup": "off",
@@ -3949,6 +3950,23 @@
         "enforce"
       ],
       "defaultValue": "enforce"
+    },
+    {
+      "path": "memory.pinned_memory",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Pinned Memory",
+      "help": "Whether each session keeps pinned memory: memories of its own store the agent pins and unpins with the pinned_memory tool, all sent again, as they read now, after every compaction of that session. 'off' (default) sends and changes none; the pins already kept in each chat stay. 'enforce' keeps and sends them.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "enforce"
+      ],
+      "defaultValue": "off"
     },
     {
       "path": "memory.lesson_topic_index",

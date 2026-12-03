@@ -599,6 +599,8 @@ class _MemorySectionNotObject(Exception):
 
 async def api_memory_settings(request: web.Request) -> web.Response:
     """GET/PUT /api/memory/settings — memory consolidation config."""
+    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
         # The body may carry `migrated`, which is the same install-wide flag
@@ -648,6 +650,18 @@ async def api_memory_settings(request: web.Request) -> web.Response:
                 return web.json_response(
                     {"error": "history_max_days must be an integer"}, status=400
                 )
+        if "pinned_memory" in body:
+            from kiro_crew.config.memory_sections import PINNED_MEMORY_MODES
+
+            if body["pinned_memory"] not in PINNED_MEMORY_MODES:
+                return web.json_response(
+                    {
+                        "error": "pinned_memory must be 'off' or 'enforce'",
+                        "code": "pinned_memory_invalid",
+                    },
+                    status=400,
+                )
+            updates["pinned_memory"] = body["pinned_memory"]
         if "migrated" in body:
             # A spelled "false"/"0"/"no"/"off" means False; any other value
             # keeps the truthiness it has always been saved with.
@@ -704,6 +718,7 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             "history_idle_hours": cfg.memory.history_idle_hours,
             "history_max_days": cfg.memory.history_max_days,
             "migrated": cfg.memory.migrated,
+            "pinned_memory": pinned_memory_mode_from(getattr(cfg.memory, "pinned_memory", None)),
         }
     )
 

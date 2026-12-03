@@ -305,6 +305,24 @@ LEARN_UPDATE_SCHEMA = ToolSchema(
     ],
 )
 
+# ``pinned_memory``: the memories this chat pins. ``id`` is a record id as the Memory
+# page shows it (bounded as memory_edit bounds one); ``content`` is a memory to save
+# and pin, bounded as one sent entry is. The route checks which fields each op needs.
+PINNED_MEMORY_SCHEMA = ToolSchema(
+    tool_name="pinned_memory",
+    fields=[
+        FieldSpec(
+            "op",
+            str,
+            required=True,
+            allowed=frozenset({"list", "pin", "unpin", "remember_and_pin"}),
+        ),
+        FieldSpec("kind", str, allowed=frozenset({"fact", "directive", "episode"})),
+        FieldSpec("id", str, max_len=512),
+        FieldSpec("content", str, max_len=2000),
+    ],
+)
+
 # The ``learn_list`` window. The bounds are the route's own (``LESSON_LIST_LIMIT``
 # / ``LESSON_LIST_LIMIT_MAX``), so a value the route would clamp is refused here
 # by name instead of quietly answering a different page than the one asked for.

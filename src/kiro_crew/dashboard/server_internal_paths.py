@@ -84,6 +84,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # marks an AWS identity confirmed for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.
         "/api/aws-access",
+        # The ``pinned_memory`` tool's gateway leg. MCP-only: it changes the
+        # pinned memory of the caller's attested session. No browser caller.
+        "/api/pinned-memory",
         # Computer use: the live-view (PiP) frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser
