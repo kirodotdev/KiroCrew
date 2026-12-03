@@ -419,12 +419,16 @@ def _again(
 
     Called each time the prompt that carries the block is written, and each
     call is one whole build against *before*: it keeps nothing of an earlier
-    call. So however often a message is written, the block it carries, the
-    record of what the window was told and the mark the turn is told under all
-    come from the same read of the states. When they cannot be read, the build
-    is from *seen*, the states the message's own text was built from: the
-    prompt then says what it said when it was built, and the record and the
-    mark say the same. The answer may be ``""``: every server the block named
-    has connected, and no block is the whole truth.
+    call. So however often a message is written, the block it carries and the
+    record of what the window was told come from the same read of the states.
+    The mark the turn is told under is handed over in :func:`_block`'s last
+    step, for a block that has a row, and two of its paths return before that
+    (nothing left to name; the states the window was already told, none still
+    starting). The session then keeps an earlier build's mark, which only a
+    prompt text that carries that build's block can match. When the states
+    cannot be read, the build is from *seen*, the states the message's own text
+    was built from: the prompt then says what it said when it was built, and
+    the record says the same. The answer may be ``""``: every server the block
+    named has connected, and no block is the whole truth.
     """
     return _block(self, session_key, key, before, _read(self, session_key) or seen)
