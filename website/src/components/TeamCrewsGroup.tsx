@@ -176,7 +176,7 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, onHide, current = false, 
       </DropdownMenuItem>
       {state === 'unavailable' && onHide && (
         <DropdownMenuItem
-          className="shrink-0 text-muted"
+          className="shrink-0"
           data-testid="relay-crew-hide"
           aria-label={t('components.relayCrews.hide_crew', { name: crew.name })}
           title={t('components.relayCrews.hide_crew', { name: crew.name })}
@@ -186,7 +186,7 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, onHide, current = false, 
             onHide(crew.endpointId)
           }}
         >
-          <EyeOff className="lucide-inline" aria-hidden />
+          <EyeOff className="lucide-inline text-muted" aria-hidden />
         </DropdownMenuItem>
       )}
       </div>
@@ -324,13 +324,12 @@ export function TeamCrewsGroup({ crews, failed = false, offDomain = false, close
         // The menu stays open to show them.
         <DropdownMenuItem
           data-testid="relay-crews-show-hidden"
-          className="text-[12px] text-muted"
           onSelect={(e: Event) => {
             e.preventDefault()
             unhideRelayCrews(crews.filter(c => !shown.includes(c)).map(c => c.endpointId))
           }}
         >
-          {t('components.relayCrews.show_hidden')}
+          <span className="text-[12px] text-muted">{t('components.relayCrews.show_hidden')}</span>
         </DropdownMenuItem>
       )}
     </div>
