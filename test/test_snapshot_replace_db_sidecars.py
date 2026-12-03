@@ -22,6 +22,8 @@ from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 from kiro_crew import snapshot as snap
 from kiro_crew import snapshot_restore as snap_restore
 
+pytestmark = pytest.mark.xdist_group(name="snapshot_replace_db_sidecars")
+
 _LIVE_ROWS = 4
 _BUNDLE_ROWS = 300
 
@@ -58,15 +60,29 @@ def _copy_branch(request: pytest.FixtureRequest, _floor_monkeypatch: pytest.Monk
         _floor_monkeypatch.setattr(snap, "_staging_is_pinned", lambda **_k: False)
 
 
-def _home_with_uncheckpointed_wal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+@pytest.fixture(scope="module")
+def wal_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Create one live WAL, then copy its files without opening the template again."""
+    template = tmp_path_factory.mktemp("wal-template")
+    _setup_fake_kirocrew(template)
+    subprocess.run(
+        [sys.executable, "-c", _WRITE_WAL_AND_DIE, str(template / "memory.db"), str(_LIVE_ROWS)],
+        check=True,
+    )
+    return template
+
+
+def _home_with_uncheckpointed_wal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wal_template: Path
+) -> Path:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("KIROCREW_HOME", str(home))
     _setup_fake_kirocrew(home)
-    subprocess.run(
-        [sys.executable, "-c", _WRITE_WAL_AND_DIE, str(home / "memory.db"), str(_LIVE_ROWS)],
-        check=True,
-    )
+    for name in ("memory.db", "memory.db-wal", "memory.db-shm"):
+        source = wal_template / name
+        if source.exists():
+            shutil.copy(source, home / name)
     assert (home / "memory.db-wal").stat().st_size > 0, "premise: the live rows are in -wal"
     return home
 
@@ -101,9 +117,9 @@ def _restore(bundle: Path) -> int:
 
 
 def test_replace_installs_the_bundles_rows_over_a_live_wal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wal_template: Path
 ) -> None:
-    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch)
+    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch, wal_template)
     bundle = _bundle(tmp_path)
 
     assert _restore(bundle) == 0
@@ -114,9 +130,9 @@ def test_replace_installs_the_bundles_rows_over_a_live_wal(
 
 
 def test_the_saved_copy_keeps_the_live_rows_held_in_its_wal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wal_template: Path
 ) -> None:
-    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch)
+    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch, wal_template)
     bundle = _bundle(tmp_path)
 
     assert _restore(bundle) == 0
@@ -126,9 +142,9 @@ def test_the_saved_copy_keeps_the_live_rows_held_in_its_wal(
 
 
 def test_a_failed_replace_puts_the_live_database_back_with_its_wal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wal_template: Path
 ) -> None:
-    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch)
+    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch, wal_template)
     bundle = _bundle(tmp_path)
     md = home / "workspace" / "memory"
     real_rmtree = snap.shutil.rmtree
@@ -148,10 +164,10 @@ def test_a_failed_replace_puts_the_live_database_back_with_its_wal(
 
 
 def test_a_replace_stopped_before_the_log_moved_keeps_the_live_log(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wal_template: Path
 ) -> None:
     """The database is moved aside, then the run dies before its -wal follows."""
-    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch)
+    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch, wal_template)
     bundle = _bundle(tmp_path)
     real = snap_restore._db_sidecars
     calls = {"n": 0}
@@ -170,10 +186,10 @@ def test_a_replace_stopped_before_the_log_moved_keeps_the_live_log(
 
 
 def test_a_rollback_that_cannot_reinstall_the_database_keeps_its_saved_log(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wal_template: Path
 ) -> None:
     """A second failure in recovery must leave the saved database and its log together."""
-    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch)
+    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch, wal_template)
     bundle = _bundle(tmp_path)
     md = home / "workspace" / "memory"
     real_rmtree = snap.shutil.rmtree
@@ -201,10 +217,10 @@ def test_a_rollback_that_cannot_reinstall_the_database_keeps_its_saved_log(
 
 
 def test_a_dropped_index_takes_its_log_with_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wal_template: Path
 ) -> None:
     """A bundle without memory_index.db: the live index moves aside, sidecars included."""
-    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch)
+    home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch, wal_template)
     with closing(sqlite3.connect(str(home / "memory_index.db"))) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS idx(x)")
         conn.commit()
