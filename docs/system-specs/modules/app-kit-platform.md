@@ -9087,8 +9087,8 @@ the cost and the turn count and it stops when its budget runs out. `pool.run` ga
 `tools`, `max_turns` and `max_credits` (`apps/agent_turn_limits.TaskControls`, built for
 every task, so the result always carries its spend; a task that asks for none of them
 hands the stream nothing new). `PooledTurn` gains `credits` (what the backend billed, read
-through `provider_last_turn_usage` against the stats object the session had when the gate
-let it start; Kiro and KAS bill in credits, never in dollars), `turns` (the agent's tool
+through `turn_usage_so_far` against what the session's provider held when the gate let it
+start; Kiro and KAS bill in credits, never in dollars), `turns` (the agent's tool
 calls, one per call id, from the turn's stream and its permission requests) and `stopped`
 (`""`, `max_turns` or `max_credits`).
 
@@ -9112,20 +9112,30 @@ calls, one per call id, from the turn's stream and its permission requests) and 
 * **Nothing skips the floor.** A call the spec approves itself never raises a permission
   request, so no allowlist could be asked of it: a task with an allowlist is refused when
   the agent's spec has a non-empty `allowedTools`, a server `autoApprove`, a
-  `permissions` rule that is not `deny` or `ask`, or a `toolsSettings` grant key
-  (`allowedPaths`, `allowedCommands`, `autoAllowReadonly`, `allowedServices`,
-  `trustedAgents`), a malformed value of any of them included (`preapproves`). The reads
-  and searches kiro-cli runs itself inside the session's folder raise no request either.
+  `permissions` rule that is not `deny` or `ask`, a `toolsSettings` key that does not only
+  narrow (every key but `deniedPaths`, `deniedCommands`, `deniedServices`, `denyByDefault`,
+  `blocked`, `availableAgents`, `defaultAgent` and a `fallbackAction` of `interactive` or
+  `deny`, set to anything but an empty value: `allowedPaths`, `allowedCommands`,
+  `autoAllowReadonly`, `allowReadOnly`, `allowedServices`, `trustedAgents`, `autoAllow`,
+  `web_fetch.trusted` and a key a later kiro-cli adds alike), or an `includeMcpJson`,
+  `useLegacyMcpJson` or `includePowers` that is not `false` (servers from outside the spec,
+  whose `autoApprove` nothing here reads), a malformed value of any of them included
+  (`preapproves`). The reads and searches kiro-cli runs itself inside the session's folder
+  raise no request either.
 * **The budget.** `max_turns` (a positive int) caps the steps and `max_credits` (a
   positive number) the billed credits. The step past the cap, or any event once the
   credits on the session's live stats reach their cap, stops the task: the provider is
   asked to cancel in a task of its own (so the stream keeps reading the backend's
   cancelled end), every later permission request is refused (`turn_budget`), a prompt the
   turn sends after the stop (a timed-out continuation) is cancelled too, and the cancel
-  is settled, bounded, before the session is destroyed. The credits are the task's: each
-  prompt installs fresh stats, so a finished prompt's credits are kept when the next
-  prompt's stats appear and added to the live prompt's. Kiro and KAS report a prompt's
-  credits when the prompt closes, so the credit cap stops a call there and no sooner.
+  is settled, bounded, before the session is destroyed. The credits are the sum
+  `stream_and_collect` reports for the turn: each attempt installs fresh stats, so the
+  stream publishes the sum of the attempts it has finished, a retried or continued one
+  included, as each ends (`_TURN_BILLED_SO_FAR_ATTR`, never consumed), and
+  `turn_usage_so_far` adds the live attempt's unless its stats are still the ones that sum
+  counted. Kiro and KAS report a prompt's credits when the prompt closes, so the credit cap
+  stops a call at the next event after that and no sooner; a retry or continuation that
+  starts once the cap is reached is cancelled at its first event.
 * **The floor.** Every permission request of a task with an allowlist or a cap is asked
   first of `TaskControls.floor`, through `stream_and_collect`'s `turn_floor` into
   `_resolve_permission`, right after a reject-all policy and before the spec hooks, the

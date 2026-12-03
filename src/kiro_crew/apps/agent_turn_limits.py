@@ -15,18 +15,22 @@ carries the cost and the turn count and the call stops when its budget runs out.
   (``mcp_identity_trusted``, the stamped tool name), never by the model's title; a call
   that names no such identity is not on the list.
 * **Nothing bypasses it.** A call the spec approves itself (``allowedTools``, a server's
-  ``autoApprove``, a ``permissions`` allow rule, a ``toolsSettings`` grant) never reaches
-  a permission request, so no allowlist could be asked of it: a task with an allowlist
-  whose agent's spec approves any call itself is refused.
+  ``autoApprove``, a ``permissions`` allow rule, a ``toolsSettings`` key that does not
+  only narrow, ``web_fetch.trusted`` among them, or a server the spec takes from the
+  user's ``mcp.json`` or KAS powers) never reaches a permission request, so no allowlist
+  could be asked of it: a task with an allowlist whose agent's spec approves any call
+  itself is refused.
 * **The budget.** ``max_turns`` caps the agent's steps (its tool calls, counted from the
   turn's stream, the count ``stream_and_collect``'s own ``max_turns`` caps) and
   ``max_credits`` the credits the backend bills for the call, which is the cost on the
   backends a pooled turn runs on (Kiro and KAS bill in credits, never in dollars). The
   step past the cap, or any event once the billed credits reach their cap, stops the
   turn: the provider is asked to cancel, every later permission request is refused, and
-  the result says which cap stopped it. Kiro and KAS report a prompt's credits when the
-  prompt closes, so the credit cap stops a call at that point and no sooner. The result
-  always carries the credits and the steps.
+  the result says which cap stopped it. The credits are every attempt's the turn's stream
+  bills, a retried or continued prompt's included, the same sum the result reports. Kiro
+  and KAS report a prompt's credits when the prompt closes, so the credit cap stops a
+  call at the next event after that and no sooner. The result always carries the credits
+  and the steps.
 
 Every refusal writes one SEL row: the call-level ones through the pool's ``agent_turn``
 denial row, a permission request's through ``_resolve_permission``, whose ``turn_floor``
@@ -66,10 +70,29 @@ _MCP_TOOL_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 #: kiro-cli's forms for "every built-in" and "everything", refused in an allowlist.
 _ALL_BUILTINS = frozenset({"@builtin", "@builtin/", "@builtin/*"})
 _ALL = "*"
-#: ``toolsSettings`` keys with which kiro-cli runs a call without asking.
-_SETTINGS_GRANT_KEYS = frozenset(
-    {"allowedPaths", "allowedCommands", "autoAllowReadonly", "allowedServices", "trustedAgents"}
+#: ``toolsSettings`` keys that only narrow what a tool may do, or change nothing it runs
+#: unasked. Any other key set to a value may run a call with no permission request
+#: (``allowedPaths``, ``allowedCommands``, ``autoAllowReadonly``, ``allowReadOnly``,
+#: ``allowedServices``, ``trustedAgents``, ``autoAllow``, ``web_fetch.trusted``, or one a
+#: later kiro-cli adds), so a key counts as a grant by not being here.
+_NARROWING_SETTINGS_KEYS = frozenset(
+    {
+        "deniedPaths",
+        "deniedCommands",
+        "deniedServices",
+        "denyByDefault",
+        "blocked",
+        "availableAgents",
+        "defaultAgent",
+    }
 )
+#: The write tool's ``fallbackAction`` values that ask or refuse; any other may allow.
+_NARROWING_FALLBACK_ACTIONS = (None, "", "interactive", "deny")
+#: An unset value of a grant key, which grants nothing.
+_UNSET_VALUES: tuple[object, ...] = (None, False, "", [], {})
+#: Spec flags that add MCP servers from outside the spec (the user's ``mcp.json``, KAS
+#: powers), whose own ``autoApprove`` lists nothing here reads; only ``False`` adds none.
+_OUTSIDE_SERVER_FLAGS = ("includeMcpJson", "useLegacyMcpJson", "includePowers")
 
 
 def _builtin(text: str) -> str:
@@ -159,13 +182,31 @@ def narrow(entries: Sequence[str], declared: object) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _settings_grant(entry: object) -> bool:
+    """Whether one ``toolsSettings`` entry may run a call unasked. Fails closed."""
+    if not isinstance(entry, dict):
+        return True
+    for key, value in entry.items():
+        if key in _NARROWING_SETTINGS_KEYS:
+            continue
+        if key == "fallbackAction":
+            if value not in _NARROWING_FALLBACK_ACTIONS:
+                return True
+        elif value not in _UNSET_VALUES:
+            return True
+    return False
+
+
 def preapproves(spec: Mapping[str, Any]) -> bool:
     """Whether *spec* lets any call run without a permission request. Fails closed.
 
     ``allowedTools``, a server's ``autoApprove``, a ``permissions`` rule that is not a
-    deny or an ask, and a ``toolsSettings`` grant key (:data:`_SETTINGS_GRANT_KEYS`). A
-    malformed value of any of them counts.
+    deny or an ask, a ``toolsSettings`` key that does not only narrow
+    (:data:`_NARROWING_SETTINGS_KEYS`), and a flag that adds servers from outside the
+    spec (:data:`_OUTSIDE_SERVER_FLAGS`). A malformed value of any of them counts.
     """
+    if any(key in spec and spec[key] is not False for key in _OUTSIDE_SERVER_FLAGS):
+        return True
     allowed = spec.get("allowedTools")
     if allowed is not None and allowed != []:
         return True
@@ -188,9 +229,8 @@ def preapproves(spec: Mapping[str, Any]) -> bool:
     if settings is not None:
         if not isinstance(settings, dict):
             return True
-        for entry in settings.values():
-            if not isinstance(entry, dict) or any(entry.get(key) for key in _SETTINGS_GRANT_KEYS):
-                return True
+        if any(_settings_grant(entry) for entry in settings.values()):
+            return True
     return False
 
 
@@ -250,9 +290,7 @@ class TaskControls:
         "_max_credits",
         "_provider",
         "_stats_before",
-        "_stats_seen",
-        "_credits_seen",
-        "_credits_banked",
+        "_billed_before",
         "_stats_stopped",
         "_seen",
         "steps",
@@ -274,12 +312,10 @@ class TaskControls:
         self._max_turns = max_turns
         self._max_credits = max_credits
         self._provider: Any = None
+        # What the session's provider carried before the task's turn: its stats object
+        # and the stream's running sum of an earlier turn, neither of them this task's.
         self._stats_before: Any = None
-        # The prompt stats last read, its credits, and every earlier prompt's: a
-        # continuation prompt installs fresh stats, so the task's spend is their sum.
-        self._stats_seen: Any = None
-        self._credits_seen = 0.0
-        self._credits_banked = 0.0
+        self._billed_before: Any = None
         # The prompt a stop cancelled; a later prompt of the turn is cancelled too.
         self._stats_stopped: Any = None
         self._seen: set[str] = set()
@@ -354,10 +390,11 @@ class TaskControls:
 
     def bind(self, provider: Any) -> None:
         """The session this task runs on, once the gate let it start."""
-        from kiro_crew.llm_helpers import _billing_stats
+        from kiro_crew.llm_helpers import _TURN_BILLED_SO_FAR_ATTR, _billing_stats
 
         self._provider = provider
         self._stats_before = _billing_stats(provider)
+        self._billed_before = getattr(provider, _TURN_BILLED_SO_FAR_ATTR, None)
 
     def stream_options(self) -> dict[str, Any]:
         """What the turn hands ``stream_and_collect``: nothing unless :attr:`gated`."""
@@ -376,20 +413,23 @@ class TaskControls:
 
         return _billing_stats(self._provider)
 
-    def _live_credits(self) -> float:
-        """The credits the task has been billed so far, every prompt of it summed."""
-        stats = self._current_stats()
-        if stats is not self._stats_seen:
-            # A new prompt: the one read before it is finished, and its credits stand.
-            self._credits_banked += self._credits_seen
-            self._stats_seen, self._credits_seen = stats, 0.0
-        if stats is not None and stats is not self._stats_before:
-            try:
-                value = float(getattr(stats, "credits", 0.0) or 0.0)
-            except (TypeError, ValueError):
-                value = 0.0
-            self._credits_seen = value if math.isfinite(value) and value > 0 else 0.0
-        return self._credits_banked + self._credits_seen
+    def _billed(self) -> float:
+        """The credits the task's turn has been billed so far. Never raises.
+
+        Every attempt the stream has finished, a retried or continued one included, and
+        the live one: the sum ``stream_and_collect`` itself reports for the turn
+        (``turn_usage_so_far``), so the cap counts what the result says was spent.
+        """
+        from kiro_crew.llm_helpers import turn_usage_so_far
+
+        usage = turn_usage_so_far(
+            self._provider, published_before=self._billed_before, stats_before=self._stats_before
+        )
+        try:
+            credits = float(usage.credits or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        return credits if math.isfinite(credits) and credits > 0 else 0.0
 
     def _check_budget(self) -> None:
         if self.stopped:
@@ -400,7 +440,7 @@ class TaskControls:
             return
         if self._max_turns is not None and self.steps > self._max_turns:
             self._stop(STOP_MAX_TURNS)
-        elif self._max_credits is not None and self._live_credits() >= self._max_credits:
+        elif self._max_credits is not None and self._billed() >= self._max_credits:
             self._stop(STOP_MAX_CREDITS)
 
     def _stop(self, why: str) -> None:
@@ -429,9 +469,9 @@ class TaskControls:
         A step is a tool call, counted once per call id; :meth:`floor` counts a permission
         request whose call this did not see.
         """
-        from kiro_crew.agent_sdk.drivers.acp_turn_vocab import EVENT_TOOL_CALL
+        from kiro_crew.agent_sdk.context import CONTEXT_EVENT_TOOL
 
-        if getattr(event, "kind", None) == EVENT_TOOL_CALL:
+        if getattr(event, "kind", None) == CONTEXT_EVENT_TOOL:
             self._note_step(event)
         self._check_budget()
 
@@ -451,16 +491,8 @@ class TaskControls:
 
     def settle(self) -> None:
         """Read what the finished turn was billed. Never raises."""
-        from kiro_crew.llm_helpers import provider_last_turn_usage
-
-        if self._provider is None:
-            return
-        usage = provider_last_turn_usage(self._provider, since=self._stats_before, consume=False)
-        try:
-            credits = float(usage.credits or 0.0)
-        except (TypeError, ValueError):
-            credits = 0.0
-        self.credits = credits if math.isfinite(credits) and credits > 0 else 0.0
+        if self._provider is not None:
+            self.credits = self._billed()
 
     async def close(self) -> None:
         """Settle a stop's cancel, bounded. Never raises but for the caller's own cancel."""

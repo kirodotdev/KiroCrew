@@ -20,6 +20,7 @@ from app_turn_task_fakes import (
     APP,
     Gate,
     Manager,
+    Provider,
     pass_turn_checks,
     perm,
     read,
@@ -33,7 +34,7 @@ from app_turn_task_fakes import (
 )
 
 from kiro_crew import llm_helpers
-from kiro_crew.acp.types import TurnUsage
+from kiro_crew.acp.types import EVENT_COMPLETE, AcpEvent, TurnUsage
 from kiro_crew.apps import agent_launch
 from kiro_crew.apps import agent_turn_limits as limits
 from kiro_crew.apps import agent_turn_sdk, spawn_sdk
@@ -73,6 +74,15 @@ def spec(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 @pytest.fixture
 def work(tmp_path: Path) -> Path:
     return work_dir(tmp_path)
+
+
+def _publish(provider: Any, credits: float) -> None:
+    """What the stream publishes as an attempt ends: the turn's sum so far."""
+    setattr(
+        provider,
+        llm_helpers._TURN_BILLED_SO_FAR_ATTR,
+        (provider.last_prompt_stats, TurnUsage(credits=credits)),
+    )
 
 
 # ── the allowlist ────────────────────────────────────────────────────────────
@@ -115,10 +125,16 @@ def test_a_spec_that_approves_calls_itself_is_told_apart() -> None:
     assert not limits.preapproves(
         {
             "allowedTools": [],
+            "includeMcpJson": False,
+            "useLegacyMcpJson": False,
+            "includePowers": False,
             "mcpServers": {"s": {"command": "x"}},
             "permissions": {"rules": [{"capability": "shell", "effect": "deny"}]},
             "toolsSettings": {
-                "execute_bash": {"deniedCommands": ["rm .*"], "autoAllowReadonly": False}
+                "execute_bash": {"deniedCommands": ["rm .*"], "autoAllowReadonly": False},
+                "write": {"fallbackAction": "deny", "allowedPaths": []},
+                "web_fetch": {"blocked": ["https://x/.*"], "trusted": []},
+                "subagent": {"availableAgents": ["a"], "defaultAgent": "a"},
             },
         }
     )
@@ -132,7 +148,17 @@ def test_a_spec_that_approves_calls_itself_is_told_apart() -> None:
         {"toolsSettings": {"fs_write": {"allowedPaths": ["/x"]}}},
         {"toolsSettings": {"execute_bash": {"autoAllowReadonly": True}}},
         {"toolsSettings": {"use_aws": {"allowedServices": ["s3"]}}},
+        {"toolsSettings": {"web_fetch": {"trusted": ["https://docs.example.test/.*"]}}},
+        {"toolsSettings": {"webFetch": {"trusted": "x"}}},
+        {"toolsSettings": {"grep": {"allowReadOnly": True}}},
+        {"toolsSettings": {"subagent": {"autoAllow": True}}},
+        {"toolsSettings": {"write": {"fallbackAction": "allow"}}},
+        {"toolsSettings": {"knowledge": {"aKeyCrewDoesNotKnow": 1}}},
+        {"toolsSettings": {"read": "x"}},
         {"toolsSettings": ["x"]},
+        {"includeMcpJson": True},
+        {"useLegacyMcpJson": "yes"},
+        {"includePowers": True},
     ):
         assert limits.preapproves(approving), approving
 
@@ -279,7 +305,7 @@ def test_a_task_with_no_limits_adds_nothing_to_the_stream_and_reports_its_spend(
 ) -> None:
     def _bill(provider: Any) -> None:
         provider.last_prompt_stats = SimpleNamespace(credits=2.5)
-        provider._kc_turn_billed = (provider.last_prompt_stats, TurnUsage(credits=2.5))
+        _publish(provider, 2.5)
 
     seen = streaming(monkeypatch, [step("c1"), step("c2"), step("c1"), _bill])
     answer = run(sdk(Manager(), work, Gate()).pool().run("x", agent=AGENT))
@@ -303,9 +329,15 @@ def test_the_credit_cap_counts_every_prompt_and_cancels_a_continuation(
     monkeypatch, work: Path
 ) -> None:
     """A timed-out continuation installs fresh stats; the task's credits are the sum."""
+    spent = {"total": 0.0}
 
     def _prompt(credits: float) -> Any:
         def _install(provider: Any) -> None:
+            # As the stream does: the prompt that ended is folded into the sum so far,
+            # then the next one installs fresh stats.
+            if provider.last_prompt_stats is not None:
+                spent["total"] += provider.last_prompt_stats.credits
+                _publish(provider, spent["total"])
             provider.last_prompt_stats = SimpleNamespace(credits=credits)
 
         return _install
@@ -324,10 +356,49 @@ def test_billed_credits_at_the_cap_stop_the_task(monkeypatch, work: Path) -> Non
         provider.last_prompt_stats = SimpleNamespace(credits=3.0)
 
     def _published(provider: Any) -> None:
-        provider._kc_turn_billed = (provider.last_prompt_stats, TurnUsage(credits=3.0))
+        _publish(provider, 3.0)
 
     streaming(monkeypatch, [step("c1"), _billed, step("c2"), _published])
     manager = Manager()
     answer = run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, max_credits=2.0))
     assert answer.stopped == limits.STOP_MAX_CREDITS and answer.credits == 3.0
     assert manager.provider.cancels == 1
+
+
+def test_an_attempt_a_retry_abandons_counts_toward_the_credit_cap(monkeypatch) -> None:
+    """The real stream: an attempt billed and then failed before any event is retried on
+    fresh stats, and the cap counts both attempts, as the result does."""
+    from kiro_crew.acp.client import AcpError
+
+    class _Retried(Provider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        async def stream(self, _message: str, **_kw: Any) -> Any:
+            self.calls += 1
+            self.last_prompt_stats = SimpleNamespace(credits=0.6)
+            if self.calls == 1:
+                raise AcpError("transient error (http 5xx)")
+            yield step("c1")
+            yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    monkeypatch.setattr("kiro_crew.llm_helpers.transient_retry_delay", lambda *_a, **_k: 0.0)
+    provider = _Retried()
+    controls = limits.TaskControls.build(APP, max_credits=1.0)
+
+    async def _turn() -> None:
+        controls.bind(provider)
+        try:
+            await llm_helpers.stream_and_collect(
+                provider, "x", on_event=controls.observe, **controls.stream_options()
+            )
+            controls.settle()
+        finally:
+            await controls.close()
+
+    run(_turn())
+    assert provider.calls == 2
+    assert controls.stopped == limits.STOP_MAX_CREDITS
+    assert controls.credits == pytest.approx(1.2)
+    assert provider.cancels == 1

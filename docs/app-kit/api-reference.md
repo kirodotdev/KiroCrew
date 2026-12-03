@@ -3073,15 +3073,16 @@ if done.stopped:
 |----------|--------------|
 | `tools` | An allowlist in your agent spec's vocabulary: a built-in (`fs_read`, or `read`, `@builtin/read`), one MCP tool (`@server/tool`) or a whole server (`@server`), never a wildcard, at most 64. It only narrows: it is intersected with the `tools` your agent's registered spec declares, a name the agent does not have is dropped, and nothing left raises `AgentTurnRefused`. A tool call off it is refused, and nobody is asked about it. Needs `agent` |
 | `max_turns` | A positive int: the most tool calls the agent may make. The call past it stops the task |
-| `max_credits` | A positive number: the most credits the task may be billed. Kiro and KAS bill a prompt when it closes, so this stops a task there and no sooner; keep a total across tasks with `PooledTurn.credits` |
+| `max_credits` | A positive number: the most credits the task may be billed, every attempt of its turn counted (a retried or continued prompt's too). Kiro and KAS bill a prompt when it closes, so this stops a task there and no sooner; keep a total across tasks with `PooledTurn.credits` |
 
 `PooledTurn.credits` is what the backend billed for the task, `turns` the tool calls the
 agent made, and `stopped` is `""`, `"max_turns"` or `"max_credits"` when a cap stopped it
 (the reply is what the agent had said by then). A task with an allowlist whose agent's
 spec approves calls itself (`allowedTools`, a server's `autoApprove`, an allow rule under
-`permissions`, a `toolsSettings` grant such as `allowedPaths`) raises `AgentTurnRefused`,
-since those calls never reach the gate that applies the allowlist; leave them out of an
-agent you run this way. A malformed `tools`, `max_turns` or `max_credits` raises
+`permissions`, a `toolsSettings` grant such as `allowedPaths` or `web_fetch.trusted`, any
+`toolsSettings` key other than the ones that only narrow, or `includeMcpJson: true`)
+raises `AgentTurnRefused`, since those calls never reach the gate that applies the
+allowlist; leave them out of an agent you run this way. A malformed `tools`, `max_turns` or `max_credits` raises
 `ValueError`. Each refusal leaves a Security Event Log row.
 
 ### Chat launch (`ctx.chat_launch`)
