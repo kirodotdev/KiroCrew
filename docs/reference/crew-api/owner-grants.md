@@ -159,7 +159,7 @@ Revoke a grant.
 | Stability | stable |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Takes effect locally first (status=revoked), then the issuer of the grant is told over the control channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization (amendment, proposed), the host owner's credential is required and Shared Crew teammates and app tokens receive 403 owner_only; every access and refresh token under the grant is refused from the next request; a second call answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell.
+Takes effect locally first (status=revoked), then the issuer of the grant is told over the control channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization (amendment, accepted by a maintainer on 2026-12-02), the host owner's credential is required and Shared Crew teammates and app tokens receive 403 owner_only; every access and refresh token under the grant is refused from the next request; a second call answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell.
 
 Path parameters:
 
