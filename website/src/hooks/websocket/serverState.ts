@@ -13,7 +13,7 @@ import { api, type CredentialRedactionState } from '../../api/client'
 // From the leaf module, not `api/client`: the many tests that mock the client
 // do not export ApiError, and an `instanceof` against a missing mock export
 // throws inside the reconnect heal's own catch.
-import { ApiError } from '../../api/apiError'
+import { ApiError, isPermissionRefusal } from '../../api/apiError'
 import { recoverableQueryClients } from '../../api/queryClient'
 import { refreshDashboardReads } from '../../api/dashboardRefresh'
 import { forgetUnobservedMemberThreads, MEMBERS_ROSTER_QUERY_KEY, MEMBER_PROJECTIONS_QUERY_PREFIX } from '../../api/membersQuery'
@@ -399,8 +399,11 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // re-read clears Remote Crew's "not active yet" banner as soon as a gateway
   // restarted from a terminal is back (a dashboard restart reloads the page
   // instead). Exact: the versions and update-job reads under the same prefix
-  // ask every connected crew.
-  queryClient.invalidateQueries({ queryKey: ['instances'], exact: true })
+  // ask every connected crew. Not after an `owner_only` refusal: a restart does
+  // not make a teammate the owner, and each ask writes a denied row.
+  if (!isPermissionRefusal(queryClient.getQueryState(['instances'])?.error)) {
+    queryClient.invalidateQueries({ queryKey: ['instances'], exact: true })
+  }
   // `credential_redaction_changed` is pushed to CONNECTED owner sockets
   // with no replay, so a flip made from another window while this socket
   // was down never reached this document. Re-read the switch and, ONLY if
@@ -448,9 +451,12 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // on every client, so the panels come back with the connection. Only those:
   // a query that kept its last value may sit under an unsaved draft, which a
   // refetch would overwrite (the same rule as the auth recovery in
-  // api/client.ts).
+  // api/client.ts). A permission refusal (`owner_only` to a teammate, as the
+  // relay viewer's Crew list gets) is not an outage: it answers the same again.
   for (const client of new Set([queryClient, ...recoverableQueryClients()])) {
-    void client.invalidateQueries({ predicate: q => q.state.status === 'error' && q.state.data === undefined })
+    void client.invalidateQueries({
+      predicate: q => q.state.status === 'error' && q.state.data === undefined && !isPermissionRefusal(q.state.error),
+    })
   }
 }
 

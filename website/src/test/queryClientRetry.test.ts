@@ -63,6 +63,10 @@ describe('instancesQueryDefaults', () => {
 
   it('does not re-read it when the tab is shown again, as an errored read otherwise is', () => {
     expect(instancesQueryDefaults.refetchOnWindowFocus({ state: { error: off() } })).toBe(false)
+    // A teammate's owner-only refusal answers the same on every ask too.
+    const notOwner = new ApiError(403, 'owner authorization required', '{"code":"owner_only"}', false, false)
+    expect(instancesQueryDefaults.retry(0, notOwner)).toBe(false)
+    expect(instancesQueryDefaults.refetchOnWindowFocus({ state: { error: notOwner } })).toBe(false)
     expect(instancesQueryDefaults.refetchOnWindowFocus({ state: { error: slackOrigin() } })).toBe(true)
     expect(instancesQueryDefaults.refetchOnWindowFocus({ state: {} })).toBe(true)
   })

@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query'
 import { isEdgeChallengeError, isPermissionRefusal } from './apiError'
 import { edgeThrottleDelayMs } from './edgeThrottleRetry'
-import { isInstancesDisabledError } from '../utils/instancesDisabled'
+import { isInstancesDisabledError, isInstancesUnavailableError } from '../utils/instancesDisabled'
 
 /**
  * True when the error is an HTTP 429 (edge/proxy rate limit). When the
@@ -65,7 +65,7 @@ export const instancesQueryDefaults = {
   retry: (failureCount: number, error: unknown): boolean =>
     isInstancesDisabledError(error) ? false : retryPolicy(failureCount, error),
   refetchOnWindowFocus: (query: { state: { error?: unknown } }): boolean =>
-    !isInstancesDisabledError(query.state.error),
+    !isInstancesUnavailableError(query.state.error),
 }
 
 /** A failure the gateway's own handler did not answer: a fetch rejection

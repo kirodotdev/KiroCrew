@@ -50,4 +50,26 @@ describe('refreshServerStateAfterReconnect', () => {
     expect(reads.kept).toBe(0)
     qc.clear()
   })
+
+  it('does not re-ask a read the gateway refused as owner-only, such as a teammate\'s Crew lists', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const refusal = () => Object.assign(new Error('owner authorization required'), {
+      status: 403, body: JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
+    })
+    const reads = { relay: 0, instances: 0 }
+    const observe = (key: readonly unknown[], name: 'relay' | 'instances') => {
+      const observer = new QueryObserver(qc, { queryKey: key, queryFn: () => { reads[name] += 1; return Promise.reject(refusal()) } })
+      unsubscribe.push(observer.subscribe(() => {}))
+    }
+    observe(['relay-viewer', 'crews'], 'relay')
+    observe(['instances'], 'instances')
+    await settle()
+    expect(reads).toEqual({ relay: 1, instances: 1 })
+
+    refreshServerStateAfterReconnect(qc)
+    await settle()
+
+    expect(reads).toEqual({ relay: 1, instances: 1 })
+    qc.clear()
+  })
 })
