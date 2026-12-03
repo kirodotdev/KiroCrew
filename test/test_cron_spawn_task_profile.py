@@ -18,7 +18,6 @@ from governance_chokepoints_helpers import _isolate  # noqa: F401
 from governance_chokepoints_helpers import _install
 from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
 
-from kiro_crew.cron_turn_agents import cron_turn_agent, note_cron_turn_agent
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.slack import gateway as gw
 from kiro_crew.subagent import SubagentManager, _spawning_agents, _vet_spawn_governance
@@ -41,6 +40,19 @@ def _profile(name: str, bind_type: str, bind_id: str, spawn: dict) -> None:
         encoding="utf-8",
     )
     gp.reset_store()
+
+
+def note_cron_turn_agent(session_key: object, agent: object) -> None:
+    # Imported per call, so a tree without the module fails each test, not collection.
+    from kiro_crew.cron_turn_agents import note_cron_turn_agent as note
+
+    note(session_key, agent)
+
+
+def cron_turn_agent(session_key: str) -> str:
+    from kiro_crew.cron_turn_agents import cron_turn_agent as read
+
+    return read(session_key)
 
 
 def _cron_surface(enabled: bool) -> None:
