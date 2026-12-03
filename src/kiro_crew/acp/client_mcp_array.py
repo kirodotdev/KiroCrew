@@ -50,6 +50,7 @@ from kiro_crew.acp.mcp_sign_in_probe import schedule_sign_in_probe
 from kiro_crew.acp.member_goal_mount import append_member_goal_server
 from kiro_crew.acp.pi_mcp_registration import discard_registration
 from kiro_crew.acp.session_mcp import SessionMcpProjection, ToolsAllowlist, agent_spec_snapshot
+from kiro_crew.acp.session_shared_stubs import record_placed_stubs
 from kiro_crew.acp.spec_tools_allowlists import (
     session_allowlist_spec,
     spec_shell_patterns,
@@ -421,6 +422,9 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     # A crewmate's worker withholds exactly the entries its stubs replace, from
     # that one lookup: the by-name ``injection_server_names`` answers nothing for it.
     stubs = self._pooled_broker_stubs()
+    # Kept beside the array they are placed in, for a caller that asks which of
+    # its elements are shared.
+    record_placed_stubs(self, stubs)
     worker_stubbed: frozenset[str] | None = None
     if self._agent == MATE_WORKER_AGENT:
         stubbed = worker_stubbed = frozenset(str(s["name"]) for s in stubs if s.get("name"))
