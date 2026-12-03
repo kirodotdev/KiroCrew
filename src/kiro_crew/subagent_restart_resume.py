@@ -283,18 +283,18 @@ async def resume_orphan(manager: Any, agent_id: str, state: dict[str, Any]) -> s
         logger.info("Not resuming sub-agent %s after restart: %s", agent_id, reason)
         return None
     parent = str(state.get("parent_session") or "")
-    cwd = await asyncio.to_thread(manager.recorded_cwd, owner)
-    # The owner already inherits its own model and effort. Naming a model instead
-    # asks the continuation to resolve effort for that model again.
-    model = state.get("pinned_model") if agent_id != owner else None
+    # The resumed run starts as the cut run was launched: every setting comes
+    # from the cut run's own record (``_settings_from``), and the owner names
+    # only the conversation to load and the cap above.
+    cwd = await asyncio.to_thread(manager.recorded_cwd, agent_id)
     max_turns = state.get("max_turns")
     info = await manager.continue_conversation_async(
         owner,
         RESUME_TASK,
         parent_session_key=parent,
         cwd=cwd,
-        model=model if isinstance(model, str) and model else None,
         max_turns=max_turns if type(max_turns) is int and max_turns > 0 else 0,
+        _settings_from=agent_id,
     )
     if info is None or (info.done and info.error):
         logger.warning(

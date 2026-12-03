@@ -5410,8 +5410,10 @@ is not resumable by `session_files_resumable`, or whose conversation was resumed
 crash in between spends the attempt). A refused or failed resume gets the notice
 above, hint included. `resume_orphan` passes the cut run's positive `max_turns` to
 `continue_conversation_async`. If a restart cut off a continuation, it resumes the
-owner's conversation with the cut run's pinned model, if any. A named model
-resolves its own reasoning effort. The `spawn_continue` path loads the session with every turn and tool result it had,
+owner's conversation with the cut run's own launch settings (`_settings_from`):
+model, reasoning effort, agent, context groups, delegation, backend, depth,
+silence, memory identity and working folder all come from the cut run's record,
+and the owner names only the conversation to load and the resume cap. The `spawn_continue` path loads the session with every turn and tool result it had,
 so a finished tool call is not replayed, and `RESUME_TASK` tells the run that the
 call the restart landed in may not have finished. A tool that needs approval asks
 again through the same gate. The person is shown nothing: only the parent agent

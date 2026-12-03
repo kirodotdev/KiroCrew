@@ -182,18 +182,104 @@ async def test_a_recorded_run_continues_and_its_parent_agent_is_told(monkeypatch
     assert sent2 == []
 
 
+#: Each launch field of a run's record, and how to read it back from the
+#: ``spawn_async`` keywords of the run that resumes it.
+_CARRIED = {
+    "agent": lambda kw: kw["_execution_context"]["template_id"],
+    "max_turns": lambda kw: kw["max_turns"],
+    "context_groups": lambda kw: ",".join(
+        g
+        for g, on in zip(
+            ("memory", "lessons", "project"),
+            (kw["include_memory"], kw["include_lessons"], kw["include_project"]),
+        )
+        if on
+    ),
+    "delegation": lambda kw: kw["delegation"],
+    "backend": lambda kw: kw["backend"],
+    "depth": lambda kw: kw["_depth"],
+    "silent": lambda kw: kw["silent"],
+    "execution_context": lambda kw: kw["_execution_context"],
+    "memory_store": lambda kw: kw["memory_store"],
+    "memory_mode": lambda kw: kw["_memory_mode"],
+    "app": lambda kw: kw["app"],
+    # Written after the folder, by the spawn's model and session writes.
+    "pinned_model": lambda kw: kw["model"],
+    "reasoning_effort": lambda kw: kw["reasoning_effort"],
+    "cwd": lambda kw: kw["cwd"],
+}
+#: Record fields that are not launch settings: the run's identity, its task
+#: (a resume has its own), its parent (the same chat) and its progress.
+_NOT_LAUNCH = {"id", "task", "parent_session", "started", "pid", "turns", "last_tool", "updated_at"}
+
+
+def test_every_launch_field_the_record_writes_is_carried():
+    """A new launch field fails here until the resume carries it (``_CARRIED``)."""
+    d = sp.create_agent_folder(
+        "probe", backend="b", depth=1, silent=True, delegation={"a": "b"}, max_turns=1
+    )
+    written = set(json.loads((d / "state.json").read_text(encoding="utf-8")))
+    assert written - _NOT_LAUNCH == set(_CARRIED) - {"pinned_model", "reasoning_effort", "cwd"}
+
+
 @pytest.mark.asyncio
-async def test_a_cut_continuation_keeps_its_model_and_turn_limit(monkeypatch):
-    _cut_run("followup")
+async def test_a_cut_continuation_resumes_with_its_own_launch_settings(monkeypatch, tmp_path):
+    owner_cwd, cut_cwd = tmp_path / "owner-cwd", tmp_path / "cut-cwd"
+    owner_cwd.mkdir()
+    cut_cwd.mkdir()
+    sp.create_agent_folder(
+        "owner",
+        task="the first task",
+        agent="owner-agent",
+        parent_session=PARENT,
+        max_turns=3,
+        context_groups="memory,lessons,project",
+        depth=1,
+    )
     assert sp.update_state(
-        "followup", conversation_key="subagent:owner", pinned_model="m-b", max_turns=5
+        "owner",
+        session_id="sid-owner",
+        pinned_model="m-a",
+        reasoning_effort="high",
+        cwd=str(owner_cwd),
     )
+    sp.create_agent_folder(
+        "followup",
+        task="the follow-up",
+        agent="cut-agent",
+        parent_session=PARENT,
+        max_turns=7,
+        context_groups="lessons",
+        delegation={"via": "crew"},
+        backend="other-backend",
+        depth=2,
+        silent=True,
+    )
+    assert sp.update_state(
+        "followup",
+        session_id="sid-followup",
+        turns=3,
+        conversation_key="subagent:owner",
+        pinned_model="m-b",
+        reasoning_effort="low",
+        cwd=str(cut_cwd),
+    )
+    record = sp.read_state("followup")
+    assert record is not None
     rr.write_record(["followup"], stop=False, build=BUILD)
-    manager, _sent, continued = _boot(monkeypatch)
+    manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock(), on_done=AsyncMock())
+    monkeypatch.setattr(manager, "_try_inject_orphan_notification", AsyncMock(return_value=True))
+    monkeypatch.setattr(manager, "_send_orphan_slack_dm", AsyncMock())
+    monkeypatch.setattr(manager, "_is_pid_alive", lambda _pid: False)
+    spawned = AsyncMock(return_value=SimpleNamespace(id="new-run", done=False, error=""))
+    monkeypatch.setattr(manager, "spawn_async", spawned)
     await manager._reconcile_orphans()
-    continued.assert_awaited_once_with(
-        "owner", rr.RESUME_TASK, parent_session_key=PARENT, cwd="/work", model="m-b", max_turns=5
-    )
+    spawned.assert_awaited_once()
+    kw = spawned.call_args.kwargs
+    assert kw["conversation_key"] == "subagent:owner"
+    assert kw["task"] == rr.RESUME_TASK
+    for field, read in _CARRIED.items():
+        assert read(kw) == record[field], field
 
 
 @pytest.mark.asyncio
