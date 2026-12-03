@@ -24,7 +24,9 @@ With no ``availableAgents`` the engine's own roster answers. A parent that leave
 out built-in tools then gets the engine's wide bundled agents
 (:data:`ENGINE_WIDE_AGENTS`) denied, as a refused target is
 (:func:`deny_refused_targets`): those run with their own tool list, not the
-parent's.
+parent's. The notice then names only an agent the parent's ``tools`` list as
+``subagent/<name>``, kiro-cli's own way to name a sub-agent: one whose file the
+engine does not load, or one of those wide agents the parent was just denied.
 
 Three more are not registered. A derived agent (``kirocrew-worker``,
 ``kirocrew-heartbeat``), because the check that its spec did not change while
@@ -104,6 +106,10 @@ KAS_SUBAGENT_TOOL = KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME["use_subagent"][0]
 #: a ``*`` or ``?`` pattern that matches one, so ``@builtin`` mounts it.
 _SUBAGENT_TOOL_NAMES = (KAS_SUBAGENT_TOOL, "@builtin", "@subagent")
 
+#: What the tag of one agent's own sub-agent tool starts with: the engine tags the
+#: tool that starts agent ``<name>`` ``subagent/<name>``.
+_PER_AGENT_TAG = "subagent/"
+
 #: How many agents found only through a ``*`` pattern one session registers. Each
 #: is a whole projection at session start (a spec read, the governance checks, its
 #: servers' launch files), so a ``*`` pattern over a large agents folder would slow
@@ -121,10 +127,14 @@ _NO_MATCH = "it matches no agent"
 _UNUSABLE = "its agent file could not be used"
 _RESERVED = "the backend keeps that name for one of its own modes"
 _SERVICE = "it is one of Kiro Crew's own agents"
-_CLI_ONLY = (
+_CLI_ONLY_FILE = (
     "its agent file has allowedTools or toolsSettings and no permissions block, so "
-    "this backend does not load it unless toolsSettings.subagent.availableAgents names it"
+    "this backend does not load it"
 )
+#: For an entry a list would register a target for: one that mounts the sub-agent
+#: tool and does not carry :data:`_SPAWNS_NOTHING`. Any other entry registers no
+#: target, so the reason stops at :data:`_CLI_ONLY_FILE` there.
+_CLI_ONLY = _CLI_ONLY_FILE + " unless toolsSettings.subagent.availableAgents names it"
 _GATE_ONLY = (
     "Kiro Crew applies its shell or file-write limits, its blocked web addresses "
     "and its preToolUse hooks only to the agent a chat runs"
@@ -400,9 +410,13 @@ def project_subagent_targets(
     it inside this turn without the target's own hooks or gate-only limits. The
     caller denies those names on *parent*'s entry (:func:`deny_refused_targets`).
 
-    Nothing when *parent*'s entry does not mount the sub-agent tool. When its spec
-    declares no ``availableAgents`` the engine's own roster answers, as before, and
-    the notice names each agent that roster skips (:func:`_skipped_by_engine`). A
+    When its spec declares no ``availableAgents`` nothing is registered and the
+    engine's own roster answers. The notice then names only an agent the spec's
+    ``tools`` name as ``subagent/<name>`` (:func:`_agents_named_in_tools`): one
+    whose file that roster skips (:func:`_skipped_by_engine`), or a wide bundled
+    agent denied here. A spec that names none gets no notice. With a list, nothing
+    is registered when *parent*'s entry does
+    not mount the sub-agent tool. A
     list registers nothing when *parent*'s entry already carries the
     unconditional ``subagent`` deny (:data:`_SPAWNS_NOTHING`). Of the entries
     ``spawn_allowlist`` keeps, an agent named by one with no ``*`` never counts
@@ -429,6 +443,24 @@ def project_subagent_targets(
     entry = next((a for a in custom_agents if a.get("id") == parent), None)
     # The default agent's mount adds the tool after this projection.
     mounted = every_agent or mounts_subagent_tool(entry)
+    globs = None if every_agent else spawn_allowlist(parent_spec)
+    if globs is None and not every_agent:
+        # No ``availableAgents``: nothing is registered and the engine's own roster
+        # answers. The notice names only the agents the file's ``tools`` name.
+        denies_wide = mounted and entry is not None and _narrows_tools(entry)
+        if denies_wide and refused_out is not None:
+            refused_out.update(ENGINE_WIDE_AGENTS)
+        named_in_tools = _agents_named_in_tools(parent_spec, entry)
+        if not named_in_tools:
+            return [], ""
+        # The advice to name the agent in a list is given only where a list would
+        # register it: the entry mounts the tool and does not deny every sub-agent.
+        registers_listed = mounted and not _spawns_nothing(entry)
+        why = _CLI_ONLY if registers_listed else _CLI_ONLY_FILE
+        missed = _skipped_by_engine(parent, work_dir, named_in_tools, why)
+        if denies_wide:
+            missed.update((n, _WIDER_TOOLS) for n in ENGINE_WIDE_AGENTS if n in named_in_tools)
+        return [], _notice(parent, missed, 0)
     if not mounted:
         # Its per-agent ``subagent_<id>`` tools can still run a listed target's
         # on-disk profile, so a refusal is still classified for the deny; nothing
@@ -442,18 +474,6 @@ def project_subagent_targets(
         # Kiro Crew's own agents are never registered, so they take no place.
         found = [n for n in found if not (is_owned_agent_name(n) or is_mate_service_agent(n))]
     else:
-        globs = spawn_allowlist(parent_spec)
-        if globs is None:
-            if not mounted:
-                return [], ""
-            # No list: the engine's own roster answers, and it skips a CLI-only profile.
-            skipped = _skipped_by_engine(parent, work_dir)
-            if entry is not None and _narrows_tools(entry):
-                wide = {name: _WIDER_TOOLS for name in ENGINE_WIDE_AGENTS}
-                if refused_out is not None:
-                    refused_out.update(wide)
-                skipped = {**skipped, **wide}
-            return [], _notice(parent, skipped, 0)
         if not globs or _spawns_nothing(entry):
             # ``()`` is "spawn nothing": no list to register.
             return [], ""
@@ -647,12 +667,55 @@ def _glob_roster(work_dir: str | Path | None) -> list[str]:
     )
 
 
-def _skipped_by_engine(parent: str, work_dir: str | Path | None) -> dict[str, str]:
-    """Each agent of the spawn gate's set the engine's own roster skips, with why.
+def _agents_named_in_tools(spec: dict[str, Any], entry: Any) -> frozenset[str]:
+    """The agents the agent file *spec*'s ``tools`` name one by one.
+
+    The engine gives each agent of its registry one tool, ``subagent_<name>``,
+    tagged ``subagent``, ``@subagent`` and ``subagent/<name>``. A ``tools`` entry
+    equal to that last tag selects it: kiro-cli's own way to list the agents an
+    agent may start. Read from the file's own list, since the projection folds a
+    list holding ``*`` into ``"*"``. A ``*`` or ``?`` pattern names no agent.
+    Neither does an entry the projected *entry*'s ``excludedTools`` take away: one
+    that selects the sub-agent tool itself (:func:`excludes_subagent_tool`), or
+    that agent's own tool by its id or a tag, as the engine's filter reads it.
+    shortcut: a ``subagent/<folder>`` entry, which the engine reads as every agent
+    under that folder, names none here, and an id the engine shortens (a name past
+    64 characters) is matched as written; read both when such agents are listed.
+    """
+    tools = spec.get("tools")
+    if not isinstance(tools, list) or not isinstance(entry, dict):
+        return frozenset()
+    if excludes_subagent_tool(entry):
+        return frozenset()
+    excluded = [
+        # ``[`` opens a character set to fnmatch and is itself to the engine.
+        t.replace("[", "[[]")
+        for t in entry.get("excludedTools") or []
+        if isinstance(t, str)
+    ]
+
+    def taken_away(name: str) -> bool:
+        selected_by = (f"subagent_{name}", "subagent", "@subagent", _PER_AGENT_TAG + name)
+        return any(fnmatch.fnmatchcase(s, pattern) for s in selected_by for pattern in excluded)
+
+    names = (
+        tag[len(_PER_AGENT_TAG) :]
+        for tag in tools
+        if isinstance(tag, str) and tag.startswith(_PER_AGENT_TAG) and not set(tag) & set("*?")
+    )
+    return frozenset(name for name in names if name and not taken_away(name))
+
+
+def _skipped_by_engine(
+    parent: str, work_dir: str | Path | None, names: frozenset[str], why: str
+) -> dict[str, str]:
+    """Each agent of *names* the engine's own roster skips, with the reason *why*.
 
     The engine's on-disk loader drops a profile written for kiro-cli: ``allowedTools``
     or ``toolsSettings`` and no ``permissions`` block. With no ``availableAgents``
     nothing registers such an agent, so a call naming it is "not found in registry".
+    A name with no such file is not reported: the engine's registry also holds
+    agents Kiro Crew cannot see, its bundled ones among them.
     """
     from kiro_crew.agent_discovery import (
         SCOPE_PROJECT,
@@ -673,7 +736,8 @@ def _skipped_by_engine(parent: str, work_dir: str | Path | None) -> dict[str, st
     skipped: dict[str, str] = {}
     for a in sorted(agents, key=lambda a: a.name):
         if (
-            a.name in own
+            a.name not in names
+            or a.name in own
             or a.name in UNADVERTISED_AGENTS
             or is_internal_agent_spec(a)
             or is_mate_service_agent(a.name)
@@ -697,7 +761,7 @@ def _skipped_by_engine(parent: str, work_dir: str | Path | None) -> dict[str, st
             and "permissions" not in spec
             and ("allowedTools" in spec or "toolsSettings" in spec)
         ):
-            skipped[a.name] = _CLI_ONLY
+            skipped[a.name] = why
     return skipped
 
 
