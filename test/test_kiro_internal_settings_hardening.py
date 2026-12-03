@@ -163,8 +163,8 @@ def test_the_decision_reads_the_home_copy_not_kiro_home(
     home: Path, moved_kiro_home: Path, home_value: str, moved_value: str
 ) -> None:
     (home / ".kiro" / "settings").mkdir()
-    (home / ".kiro" / Path(*_LEAF)).write_text(f'{{"sandbox": {home_value}}}')
-    moved_kiro_home.joinpath(*_LEAF).write_text(f'{{"sandbox": {moved_value}}}')
+    (home / ".kiro" / Path(*_LEAF)).write_text(f'{{"sandbox": {home_value}}}', encoding="utf-8")
+    moved_kiro_home.joinpath(*_LEAF).write_text(f'{{"sandbox": {moved_value}}}', encoding="utf-8")
     assert sandbox_delegation.kiro_internal_sandbox_enabled() is (home_value == "true")
 
 
@@ -174,7 +174,7 @@ def test_the_decision_reads_the_home_copy_not_kiro_home(
 def _decide(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str | None) -> bool:
     settings = tmp_path / "amazon-internal.json"
     if content is not None:
-        settings.write_text(content)
+        settings.write_text(content, encoding="utf-8")
     monkeypatch.setattr("kiro_crew.sandbox._KIRO_INTERNAL_SETTINGS_PATH", str(settings))
     return sandbox_delegation.kiro_internal_sandbox_enabled()
 
