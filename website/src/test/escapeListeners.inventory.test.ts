@@ -32,6 +32,10 @@ const OFF_STACK: Record<string, string> = {
     'the speech read-back stop must hear every Escape and never consumes it; it marks the press instead',
   'components/notifications/NotificationBanner.tsx':
     'acts only on an unclaimed press: window bubble, skips a defaultPrevented Escape',
+  'pages/ChatSidebar.tsx':
+    'its page-wide keydown listener only ends the folder-order hold; it never acts on Escape',
+  'pages/chat-sidebar/rename.ts':
+    'its page-wide keydown listener only records that the last input was a key; it never acts on Escape',
 }
 
 /** Listeners that predate the stack. They move onto it when they collide
@@ -60,8 +64,6 @@ const PREDATES_STACK = [
   'components/InlineStyledConfirm.tsx',
   'components/InstantTip.tsx',
   'components/MarkdownPanel.tsx',
-  'components/PasteHoverLayer.tsx',
-  'components/PastedChip.tsx',
   'components/RedactionCards.tsx',
   'components/SelectionToolbar.tsx',
   'components/SessionControlHost.tsx',
@@ -78,11 +80,7 @@ const PREDATES_STACK = [
   'hooks/useQuickSearchShortcut.ts',
   'lib/quietFocusReturn.ts',
   'linkPreview/LinkPreviewLayer.tsx',
-  'messageActions/MessageActionLayer.tsx',
   'pages/ChannelPage.tsx',
-  'pages/ChatSidebar.tsx',
-  'pages/chat-sidebar/NeedsMeHoverCard.tsx',
-  'pages/chat-sidebar/rename.ts',
   'pages/chat/page/welcomeState.ts',
   'pages/connections/ConnectionsPageCard.tsx',
   'pages/knowledge/index.tsx',
@@ -90,7 +88,6 @@ const PREDATES_STACK = [
   'pages/members/CrewProfilePanel.tsx',
   'pages/useArtifactDetailPageEditor.ts',
   'shell/appShell.tsx',
-  'shell/notifications/notificationSheet.tsx',
 ]
 
 function escapeListeners(): { file: string; onStack: boolean }[] {
