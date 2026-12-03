@@ -620,6 +620,186 @@ describe('useTranscriptAnnouncement sent messages', () => {
     expect(announcementTail([{ role: 'assistant', content: 'plain', cls: '' }])?.content).toBe('plain')
   })
 
+  describe('rows a poll adds above the tail', () => {
+    type Tail = Parameters<typeof useTranscriptAnnouncement>[0]
+    type Priors = NonNullable<Parameters<typeof useTranscriptAnnouncement>[8]>
+    const bo = { speaker: 'Bo', own: false }
+    const user = (mid: string, content: string, speaker = bo) => ({ row: { role: 'user', content, meta: { mid } }, speaker })
+    const reply = (mid: string, content: string) => ({ row: { ...settled(content), meta: { mid } }, speaker: YOU })
+    function mount(tail: Tail, priors: Priors, running = false) {
+      return renderHook(
+        ({ tail, priors, running, count }) => useTranscriptAnnouncement(tail, running, undefined, 'embed', undefined, count, YOU, true, priors),
+        { initialProps: { tail, priors, running, count: priors.length + 1 } },
+      )
+    }
+
+    it('speaks another sender\'s message that arrived with its reply, once', () => {
+      const { result, rerender } = mount({ ...settled('old reply'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      expect(result.current.announcement).toBe('')
+      const page = { tail: { ...settled('Here it is'), meta: { mid: 'r1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old reply'), user('u1', 'Send the plan')], running: false }
+      rerender({ ...page, count: 4 })
+      expect(result.current.announcement).toBe('Bo: Send the plan\nKiro Crew: Here it is')
+      // The next page, and the reader's own send that follows, never repeat it.
+      rerender({ ...page, count: 5 })
+      act(() => { result.current.announceSent('thanks') })
+      expect(result.current.announcement).toBe('You: thanks')
+    })
+
+    it('speaks every new row of a larger batch in order, a reply above the tail included', () => {
+      const { result, rerender } = mount({ ...settled('old reply'), meta: { mid: 'r0' } }, [])
+      rerender({
+        tail: { ...settled('Second answer'), meta: { mid: 'r2' } },
+        priors: [user('u1', 'First ask'), reply('r1', 'First answer'), user('u2', 'Second ask', { speaker: 'Ann', own: false })],
+        running: false, count: 5,
+      })
+      expect(result.current.announcement)
+        .toBe('Bo: First ask\nKiro Crew: First answer\nAnn: Second ask\nKiro Crew: Second answer')
+    })
+
+    it('waits on a row read as the reader\'s own, and speaks it once it names a teammate', () => {
+      const { result, rerender } = mount({ ...streaming, meta: { mid: 's0' } }, [], true)
+      rerender({ tail: { ...streaming, meta: { mid: 's0' } }, priors: [user('u1', 'from Bo', YOU)], running: true, count: 2 })
+      expect(result.current.announcement).toBe('')
+      rerender({ tail: { ...streaming, meta: { mid: 's0' } }, priors: [user('u1', 'from Bo')], running: true, count: 2 })
+      // Held through the turn, so the streaming tail does not clear it.
+      expect(result.current.announcement).toBe('Bo: from Bo')
+    })
+
+    it('speaks every row of a batch of any size, and a row that waited behind many later ones', () => {
+      const asks = Array.from({ length: 6 }, (_, i) => user(`u${i + 1}`, `ask ${i + 1}`))
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [])
+      rerender({ tail: { ...settled('done'), meta: { mid: 'r1' } }, priors: [user('w', 'pending', YOU), ...asks], running: false, count: 8 })
+      expect(result.current.announcement).toBe(`${asks.map(a => `Bo: ${a.row.content}`).join('\n')}\nKiro Crew: done`)
+      rerender({ tail: { ...settled('done'), meta: { mid: 'r1' } }, priors: [user('w', 'pending'), ...asks], running: false, count: 8 })
+      expect(result.current.announcement).toBe('Bo: pending')
+    })
+
+    it('never speaks the reader\'s own rows or the rows of the loaded page', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      rerender({ tail: { ...settled('done'), meta: { mid: 'r1' } }, priors: [user('u0', 'old ask'), user('u1', 'mine', YOU)], running: false, count: 3 })
+      expect(result.current.announcement).toBe('Kiro Crew: done')
+    })
+
+    it('never speaks older history a wider window adds above the rows already seen', () => {
+      const tail = { ...settled('answer'), meta: { mid: 'r1' } }
+      const { result, rerender } = mount(tail, [user('u1', 'ask')])
+      rerender({ tail, priors: [user('u0', 'old ask'), reply('r0', 'old reply'), user('u1', 'ask')], running: false, count: 4 })
+      expect(result.current.announcement).toBe('')
+      // A row appended after them is still new.
+      rerender({ tail: { ...settled('next'), meta: { mid: 'r2' } }, priors: [user('u0', 'old ask'), reply('r0', 'old reply'), user('u1', 'ask'), reply('r1', 'answer')], running: false, count: 5 })
+      expect(result.current.announcement).toBe('Kiro Crew: next')
+    })
+
+    it('never speaks older history a wider window adds above a one-row page', () => {
+      const tail = { ...settled('answer'), meta: { mid: 'r1' } }
+      const { result, rerender } = mount(tail, [])
+      rerender({ tail, priors: [user('u0', 'old ask'), reply('r0', 'old reply')], running: false, count: 3 })
+      expect(result.current.announcement).toBe('')
+    })
+
+    it('speaks a settled reply above a later turn that is still streaming, in order', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [])
+      rerender({
+        tail: { ...streaming, meta: { mid: 's2' } },
+        priors: [user('u1', 'First ask'), reply('r1', 'First answer'), user('u2', 'Second ask')],
+        running: true, count: 5,
+      })
+      expect(result.current.announcement).toBe('Bo: First ask\nKiro Crew: First answer\nBo: Second ask')
+    })
+
+    it('keeps a running turn\'s segments silent, and speaks the turn when it lands', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      const segment = reply('a1', 'Let me look at the logs.')
+      rerender({ tail: { role: 'tool', content: 'read logs', meta: { mid: 't1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Check the logs'), segment], running: true, count: 5 })
+      expect(result.current.announcement).toBe('Bo: Check the logs')
+      rerender({ tail: { ...settled('Found it'), meta: { mid: 'r2' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Check the logs'), segment, { row: { role: 'tool', content: 'read logs', meta: { mid: 't1' } }, speaker: YOU }], running: false, count: 6 })
+      expect(result.current.announcement).toBe('Kiro Crew: Found it')
+    })
+
+    it('keeps a segment silent when a steer, not a new turn, follows it', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      const steer = { row: { role: 'user', content: 'also check the config', meta: { mid: 'u2', steer: true } }, speaker: bo }
+      rerender({ tail: { ...streaming, meta: { mid: 's1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Check the logs'), reply('a1', 'Let me look at the logs.'), steer], running: true, count: 6 })
+      expect(result.current.announcement).toBe('Bo: Check the logs\nBo: also check the config')
+    })
+
+    it('speaks each turn of a batch by its last reply, never its segments', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [])
+      const tool = { row: { role: 'tool', content: 'read logs', meta: { mid: 't1' } }, speaker: YOU }
+      rerender({ tail: { ...settled('Second answer'), meta: { mid: 'r2' } }, priors: [user('u1', 'First ask'), reply('a1', 'Looking.'), tool, reply('r1', 'First answer'), user('u2', 'Second ask')], running: false, count: 7 })
+      expect(result.current.announcement).toBe('Bo: First ask\nKiro Crew: First answer\nBo: Second ask\nKiro Crew: Second answer')
+    })
+
+    it('keeps a segment silent when a notice that opens no turn follows it', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      const tool = { row: { role: 'tool', content: 'deploy', meta: { mid: 't1' } }, speaker: YOU }
+      rerender({ tail: { role: 'inject', content: 'That command was blocked.', meta: { mid: 'i1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Run the deploy'), reply('a1', 'I will run the deploy script.'), tool], running: true, count: 6 })
+      expect(result.current.announcement).toBe('Bo: Run the deploy')
+    })
+
+    it('speaks a turn\'s last reply when a notice follows it after the turn ended', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      rerender({ tail: { role: 'notice', content: 'Delivery delayed', meta: { mid: 'n1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Ask'), reply('r1', 'Answer')], running: false, count: 5 })
+      expect(result.current.announcement).toBe('Bo: Ask\nKiro Crew: Answer\nDelivery delayed')
+    })
+
+    it('speaks a turn\'s last reply when a workflow result another writer appends follows it', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      // Written under the assistant role, but never as the turn's reply.
+      const envelope = { role: 'assistant', content: 'Workflow finished: 3 checks passed.', meta: { mid: 'w1', kind: 'workflow_result' } }
+      rerender({ tail: envelope, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Run the checks'), reply('r1', 'All green.')], running: false, count: 5 })
+      expect(result.current.announcement).toBe('Bo: Run the checks\nKiro Crew: All green.\nKiro Crew: Workflow finished: 3 checks passed.')
+    })
+
+    it('speaks a turn that ends in an error by its error, never its earlier text', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      const tool = { row: { role: 'tool', content: 'read logs', meta: { mid: 't1' } }, speaker: YOU }
+      // The runner stamps the turn's stats on its last reply however the turn ended.
+      const left = { row: { ...settled('Let me look at the logs.'), meta: { mid: 'a1', turn_stats: { elapsed_ms: 2600 } } }, speaker: YOU }
+      rerender({ tail: { role: 'error', content: 'The model failed.', meta: { mid: 'e1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Check the logs'), left, tool], running: false, count: 6 })
+      expect(result.current.announcement).toBe('Bo: Check the logs\nKiro Crew: The model failed.')
+    })
+
+    it('never speaks the text a stopped turn left', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      const stop = { role: 'system', content: '', kind: 'stop_event', meta: { mid: 'x1', kind: 'stop_event' } }
+      // The reader's own send parked behind the turn, and the stamped text the
+      // stop left: the stop card reports that end, so the parked turn has not begun.
+      const queued = { row: { role: 'user', content: 'and a summary', meta: { mid: 'u2', queuedEntryId: 'q1', human: true } }, speaker: YOU }
+      const left = { row: { ...settled('Here is the first half'), meta: { mid: 'a1', turn_stats: { elapsed_ms: 2600 } } }, speaker: YOU }
+      rerender({ tail: stop, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Write the plan'), queued, left], running: false, count: 6 })
+      expect(result.current.announcement).toBe('Bo: Write the plan')
+    })
+
+    it('speaks a turn\'s last reply when a queued send\'s turn follows it', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      // A send that waits behind a running turn is written where it was sent,
+      // above the rest of that turn, and its own turn starts at the stamped reply.
+      const queued = { row: { role: 'user', content: 'Then deploy it', meta: { mid: 'u2', queuedEntryId: 'q1', human: true } }, speaker: { speaker: 'Ann', own: false } }
+      const last = { row: { ...settled('The logs are clean.'), meta: { mid: 'r1', turn_stats: { elapsed_ms: 4200, credits: 0.2 } } }, speaker: YOU }
+      rerender({ tail: { ...settled('Deployed.'), meta: { mid: 'r2', turn_stats: { elapsed_ms: 3100 } } }, priors: [user('u0', 'old ask'), reply('r0', 'old'), user('u1', 'Check the logs'), reply('a1', 'Looking.'), queued, last], running: false, count: 7 })
+      expect(result.current.announcement).toBe('Bo: Check the logs\nAnn: Then deploy it\nKiro Crew: The logs are clean.\nKiro Crew: Deployed.')
+    })
+
+    it('never speaks a notice that was the newest row of the loaded page', () => {
+      const notice = { role: 'notice', content: 'Retrying the model', meta: { mid: 'n0' } }
+      const { result, rerender } = mount(notice, [user('u0', 'old ask')], true)
+      rerender({ tail: { ...streaming, meta: { mid: 's1' } }, priors: [user('u0', 'old ask'), { row: notice, speaker: YOU }], running: true, count: 3 })
+      expect(result.current.announcement).toBe('')
+    })
+
+    it('never speaks the history page that loads after a send took the baseline', () => {
+      const { result, rerender } = renderHook(
+        ({ tail, priors, loaded }: { tail: Tail; priors: Priors; loaded: boolean }) =>
+          useTranscriptAnnouncement(tail, false, undefined, 'embed', undefined, priors.length + 1, YOU, loaded, priors),
+        { initialProps: { tail: undefined as Tail, priors: [] as Priors, loaded: false } },
+      )
+      act(() => { result.current.announceSent('hi') })
+      rerender({ tail: { role: 'user', content: 'hi', meta: { mid: 'u9' } }, priors: [user('u0', 'old ask'), reply('r0', 'old reply')], loaded: true })
+      expect(result.current.announcement).toBe('You: hi')
+    })
+  })
+
   it('names an attachment by its file name, never its marker or path', () => {
     expect(sentSpokenSource('review this\n[attached_file 1] /home/u/docs/report.pdf\n[attached_dir 2] /home/u/src/'))
       .toBe('review this\nreport.pdf\nsrc')

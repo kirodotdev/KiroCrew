@@ -276,6 +276,26 @@ def test_the_warning_on_a_host_without_a_gateway_does_not_point_at_routing(
     assert "ATLASSIAN_TOKEN" not in messages
 
 
+def test_the_warning_under_registry_mode_does_not_point_at_routing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import kiro_crew.mcp_gateway as gw
+
+    monkeypatch.setattr(gw, "is_gateway_supported", lambda: True)
+    monkeypatch.setattr(mcp_sources.managed_mcp, "_mcp_registry_mode", lambda: True)
+    with caplog.at_level(logging.WARNING):
+        withheld = mcp_sources._unrouted_secret_reference(
+            "atl", {"command": "x", "env": {"API_TOKEN": REF}}, frozenset, dict
+        )
+    assert withheld is True
+    messages = " ".join(r.getMessage() for r in caplog.records)
+    assert "agent.mcp_registry_mode" in messages
+    assert "no secret:// reference is resolved for your own servers" in messages
+    assert "ask the registry's administrator" in messages
+    assert "Turn on routing" not in messages
+    assert "env directly" not in messages
+
+
 @pytest.mark.parametrize("served", [False, True])
 def test_the_rebuild_is_a_function_of_config_and_overlay_alone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, served: bool

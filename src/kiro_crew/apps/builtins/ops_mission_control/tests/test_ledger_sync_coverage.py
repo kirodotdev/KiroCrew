@@ -1078,7 +1078,7 @@ async def test_pull_merges_and_reports_success(omc):
         "merge",
         "--no-edit",
         "--allow-unrelated-histories",
-        "origin/main",
+        "refs/remotes/origin/main",
     )
 
 
@@ -1292,7 +1292,7 @@ async def test_has_unpushed_counts_commits_the_remote_lacks(omc):
     omc.enable()
     omc.git.when("rev-list", out="3\n")
     assert await ls._has_unpushed() is True
-    assert omc.git.argv_for("rev-list") == ("rev-list", "--count", "origin/main..HEAD")
+    assert omc.git.argv_for("rev-list") == ("rev-list", "--count", "refs/remotes/origin/main..HEAD")
 
 
 @pytest.mark.asyncio

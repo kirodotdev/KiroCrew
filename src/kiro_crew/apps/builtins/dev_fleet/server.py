@@ -235,10 +235,10 @@ def create_app() -> web.Application:
     app.router.add_post("/api/pod/provision", http_api.api_dev_fleet_pod_provision)
     app.router.add_post("/api/pod/provision/dismiss", http_api.api_dev_fleet_pod_provision_dismiss)
     app.router.add_post("/api/rebase", http_api.api_dev_fleet_rebase)
-    # NOT here: /api/make-live and /api/restart-gateway. Both touch the live-target
-    # pointer (or its cutover latch), which this sandboxed backend must never reach —
-    # they are served by the GATEWAY process under /api/apps/dev-fleet/ (see
-    # gateway_routes.py), authorised by the dashboard owner's own request.
+    # NOT here: Make live and Restart. Both reach the live-target pointer or the
+    # gateway's own process, which this sandboxed backend must never reach: the page
+    # calls the gateway's core routes (``POST /api/gateway/live-target/cutover``,
+    # ``POST /api/restart``) with the dashboard owner's own session.
     app.on_startup.append(dev_fleet_startup)
     app.on_cleanup.append(dev_fleet_cleanup)
     return app
@@ -261,7 +261,8 @@ def main() -> int:
     """
     boot_platform(KiroCrewConfig.load())
     # This process is the SANDBOXED backend: the live-target pointer is masked from
-    # it, so every pointer-derived read goes to the gateway's broker route. The
+    # it, so every pointer-derived read goes to the gateway's pointer route
+    # (``GET /api/gateway/live-target``), and every removal lease to its lease route. The
     # gateway origin arrives from apps/backend.py; the app secret is the same
     # material the HMAC middleware verifies proxied requests with. Installed before
     # the app is built so the first fleet refresh already reads through the broker.

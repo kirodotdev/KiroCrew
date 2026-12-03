@@ -91,7 +91,7 @@ def test_materialize_queued_diff_apply_runs_no_planted_program(tmp_path, monkeyp
     monkeypatch.setattr(commit_mod, "resolve_origin_url", lambda _config: "")
 
     out = commit_mod.materialize_queued_diff(clone=clone, branch="work", config={}, diff_text=patch)
-    assert out == {"ok": True, "base": "origin/work"}
+    assert out == {"ok": True, "base": "refs/remotes/origin/work"}
     assert (clone / "a.txt").read_text() == "two\n"
     assert not marker.exists(), marker.read_text()
 

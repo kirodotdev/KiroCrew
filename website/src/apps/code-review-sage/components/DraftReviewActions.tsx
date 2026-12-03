@@ -49,7 +49,11 @@ export default function DraftReviewActions(
   const [confirming, setConfirming] = useState<PublishEvent | null>(null)
 
   const { data, isLoading, error, refetch, isFetching } = useQuery({
-    queryKey: ['code-review-sage-draft', url],
+    // The bar mounts before "Draft all" posts, and queries never go stale on their
+    // own, so a key of the URL alone keeps the "no draft" read from mount time. Each
+    // post creates a new draft with a new id, so keying on that id re-reads exactly
+    // when this run delivers. The publish refusals below still compare the ids.
+    queryKey: ['code-review-sage-draft', url, expectedReviewId],
     queryFn: () => api.pullRequestPendingReview(url),
     retry: false,
   })
@@ -72,8 +76,9 @@ export default function DraftReviewActions(
   // Reset BOTH the outcome and any armed verdict when the pull request changes. An armed
   // confirmation is bound to the PR that was on screen when it was armed; carrying it
   // across a selection change means the second click publishes an irreversible verdict on
-  // a pull request the reader never looked at.
-  useEffect(() => { setDone(null); setConfirming(null) }, [url])
+  // a pull request the reader never looked at. The same holds when this run posts again:
+  // the new draft replaces the old one under the same pull request, and the bar re-reads it.
+  useEffect(() => { setDone(null); setConfirming(null) }, [url, expectedReviewId])
 
   if (isLoading) return null
   // Only the PUBLISH failure belongs here. A failed READ is reported by the error

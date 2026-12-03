@@ -2,12 +2,13 @@
 
 Every tree lives under the test's own ``tmp_path``, which stands in for ``/tmp``
 through the ``roots`` argument, and the process table is injected, so nothing
-here reads or touches the real system temp roots. The one test that reads the
-real ``/proc`` looks only for a child it started and reaps itself.
+here reads or touches the real system temp roots. The tests that read the real
+``/proc`` look only at children they started, and reap them themselves.
 """
 
 from __future__ import annotations
 
+import ast
 import functools
 import os
 import stat
@@ -21,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import temp_reclaim as tr
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 pytestmark = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="temp_reclaim is Linux only"
@@ -839,7 +841,8 @@ def test_a_not_dumpable_process_is_skipped_and_named(tmp_path, monkeypatch):
     # the test itself runs as root.
     me = 4_242_424
     agent = _FAKE_PIDS[0]
-    _fake_proc(proc, agent, uid=me, comm="ssh-agent", readable=False)
+    live = "State:\tS (sleeping)\nThreads:\t1\n"
+    _fake_proc(proc, agent, uid=me, comm="ssh-agent", readable=False, status=live)
     # The kernel gives root a not-dumpable process's /proc entry.
     monkeypatch.setattr(tr, "_dir_owner", lambda p: 0 if p.name == str(agent) else me)
     view = tr.read_processes(proc, uid=me)
@@ -1118,6 +1121,140 @@ def test_a_process_whose_main_thread_exited_is_unreadable(tmp_path, monkeypatch)
     monkeypatch.setattr(tr, "_dir_owner", lambda p: 0 if p.name == str(pid) else me)
     view = tr.read_processes(proc, uid=me)
     assert (view.unreadable_names, view.not_inspected) == ((f"server {pid}",), ())
+
+
+@pytest.mark.parametrize(
+    ("state", "caps"),
+    [
+        ("Z (zombie)", "0000000000000000"),
+        # A zombie keeps the capabilities it ran with until it is reaped.
+        ("Z (zombie)", "0000000000000400"),
+        ("X (dead)", "0000000000000000"),
+    ],
+)
+def test_a_process_that_has_exited_holds_nothing_and_is_not_named(
+    tmp_path, monkeypatch, state, caps
+):
+    # Every thread exited: root's fd directory and an empty command line, as for a
+    # not-dumpable process, but no file or directory is held any more.
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    me = 4_242_424
+    pid = _FAKE_PIDS[0]
+    _fake_proc(
+        proc,
+        pid,
+        uid=me,
+        comm="python",
+        readable=False,
+        caps=caps,
+        status=f"State:\t{state}\nThreads:\t1\n",
+    )
+    monkeypatch.setattr(tr, "_dir_owner", lambda p: 0 if p.name == str(pid) else me)
+    view = tr.read_processes(proc, uid=me)
+    assert (view.unreadable_names, view.not_inspected) == ((), ())
+    tree = _home(tmp_path)
+    assert _run(tree, tmp_path, view).outcome == tr.REMOVED
+
+
+def test_a_process_whose_entry_is_gone_has_exited(tmp_path):
+    # Reaped between a refused read and this one: nothing is left to hold a tree.
+    assert tr._exited(tmp_path / str(_FAKE_PIDS[0]))
+
+
+def _linked_proc(tmp_path: Path, *pids: int) -> Path:
+    """A proc root that shows only *pids*, each a link to its real ``/proc`` entry."""
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    for pid in pids:
+        (proc / str(pid)).symlink_to(f"/proc/{pid}")
+    return proc
+
+
+def _until_exited_unreaped(child: subprocess.Popen) -> None:
+    """Wait until *child* has exited, and leave it unreaped: ``WNOWAIT`` keeps it a zombie."""
+    wait_until(
+        lambda: os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    )
+
+
+# The real processes below are `true` and `cat`, not interpreters: see
+# test_the_walk_of_the_real_proc_starts_the_one_interpreter_child_here.
+@pytest.mark.skipif(_ROOT, reason="root may read the fd directory the kernel gives to root")
+def test_a_real_zombie_is_neither_named_nor_unreadable(tmp_path):
+    zombie = subprocess.Popen(["true"], cwd=tmp_path)
+    try:
+        _until_exited_unreaped(zombie)
+        view = tr.read_processes(_linked_proc(tmp_path, zombie.pid))
+        assert (view.unreadable_names, view.not_inspected) == ((), ())
+    finally:
+        zombie.wait(timeout=default_timeout())
+
+
+@pytest.mark.skipif(_ROOT, reason="root may read the fd directory the kernel gives to root")
+@pytest.mark.parametrize("reaped", [False, True])
+def test_a_process_that_exits_during_the_read_holds_nothing(tmp_path, monkeypatch, reaped):
+    # It exits once its fd directory was read as this user's, so the reads after
+    # that are refused as another user namespace refuses them, or find it gone.
+    tree = _home(tmp_path)
+    child = subprocess.Popen(["cat"], cwd=tree, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    owner_of = tr._dir_owner
+
+    def _exit_after_the_owner_read(proc: Path) -> int:
+        owner = owner_of(proc)
+        if proc.name == str(child.pid) and not child.stdin.closed:
+            child.stdin.close()
+            if reaped:
+                child.wait(timeout=default_timeout())
+            else:
+                _until_exited_unreaped(child)
+        return owner
+
+    monkeypatch.setattr(tr, "_dir_owner", _exit_after_the_owner_read)
+    try:
+        view = tr.read_processes(_linked_proc(tmp_path, child.pid))
+        assert (view.unreadable_names, view.not_inspected) == ((), ())
+        # It worked in the tree, and holds nothing there any more.
+        assert _run(tree, tmp_path, view).outcome == tr.REMOVED
+    finally:
+        child.stdin.close()
+        child.kill()
+        child.wait(timeout=default_timeout())
+
+
+def _starts_an_interpreter(function: ast.FunctionDef) -> bool:
+    """Whether *function* hands ``sys.executable`` to a ``subprocess`` call."""
+    for call in ast.walk(function):
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "subprocess"
+        ):
+            continue
+        for node in ast.walk(call):
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "executable"
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "sys"
+            ):
+                return True
+    return False
+
+
+def test_the_walk_of_the_real_proc_starts_the_one_interpreter_child_here():
+    # testing-conventions D8: an interpreter child starts once per module, not once per
+    # test, because several cold-starting on several workers at once stalled a whole
+    # shard. A test here that needs another real process starts a small program such
+    # as `true` or `cat`.
+    module = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    starters = sorted(
+        function.name
+        for function in ast.walk(module)
+        if isinstance(function, ast.FunctionDef) and _starts_an_interpreter(function)
+    )
+    assert starters == ["test_reading_proc_finds_a_child_working_in_the_tree"]
 
 
 def test_the_scan_holds_one_descriptor_per_level_however_wide(tmp_path, monkeypatch):

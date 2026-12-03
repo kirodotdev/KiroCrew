@@ -165,6 +165,7 @@ export interface ChatLaunchCreate {
   title?: string
   folderId?: string
   memoryMode?: string
+  resume?: string
 }
 
 export const AppSdkContext = createContext<AppSdkContextValue | null>(null)
@@ -368,6 +369,7 @@ function createChatLauncher(appName: string, sessionKey: string | undefined): (o
         memory_mode: opts.memoryMode ?? 'persistent',
         ...(opts.title ? { title: opts.title } : {}),
         ...(opts.folderId ? { folder_id: opts.folderId } : {}),
+        ...(opts.resume ? { resume: opts.resume } : {}),
         app_launch: appName,
         embed_app: appName,
       }),

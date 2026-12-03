@@ -8,6 +8,7 @@ trusted, and only once the owner approved it (``apps/frame_sources.py``).
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -179,6 +180,44 @@ def test_enabled_trusted_app_origin_reaches_frame_src_and_disable_drops_it(
 
     assert disable_app("player").ok
     assert _frame_src().count("https://video.example.com") == 0
+
+
+def test_the_scan_publishes_the_origin_and_shares_its_manifest_read(
+    trusted: set[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The scan's own manifest read is the one the record's consent check judges.
+    trusted.update({"player", "parked"})
+    _install(tmp_path, "player", ["https://video.example.com"])
+    _install(tmp_path, "parked", ["https://parked.example.com"], enabled=False)
+    reads: list[str] = []
+    real = AppManifest.from_json_file.__func__
+
+    def counting(cls: type[AppManifest], path: Any) -> AppManifest:
+        reads.append(Path(path).parent.name)
+        return real(cls, path)
+
+    monkeypatch.setattr(AppManifest, "from_json_file", classmethod(counting))
+
+    frame_sources.refresh_frame_sources()
+    assert _frame_src().count("https://video.example.com") == 1
+    assert "https://parked.example.com" not in _frame_src()
+    # One read per app serves the scan and the consent check; the enabled app's
+    # approved-set lookup may read its record, and so its manifest, once more.
+    counted = collections.Counter(reads)
+    assert counted["parked"] == 1
+    assert 1 <= counted["player"] <= 2
+
+
+def test_a_folder_with_no_record_and_a_broken_manifest_adds_nothing(
+    trusted: set[str], tmp_path: Path
+) -> None:
+    trusted.update({"player", "stray"})
+    _install(tmp_path, "player", ["https://video.example.com"])
+    stray = app_dir("stray")
+    stray.mkdir(parents=True)
+    (stray / APP_MANIFEST_FILENAME).write_text("{", encoding="utf-8")
+
+    assert frame_sources._scan() == ["https://video.example.com"]
 
 
 def test_untrusted_or_disabled_app_adds_nothing(trusted: set[str], tmp_path: Path) -> None:

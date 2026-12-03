@@ -122,6 +122,7 @@ const NO_FOLDERS: ChatFolder[] = []
 
 import { SIDEBAR_MIN } from './chat/sidebarWidth'
 import { askAppConfirm } from '../lib/appConfirm'
+import { jobsLine, reportingJobNames } from '../lib/closeConfirmPrompt'
 export { SIDEBAR_MIN, SIDEBAR_MAX } from './chat/sidebarWidth'
 
 /**
@@ -1010,9 +1011,13 @@ function ChatSidebarBody({
     if (ok) { await dispatch(clearHistorySessions()); dispatch(fetchHistory(false)) }
   }
   const deleteHistorySessionWithConfirm = (key: string) => {
+    // A delete releases the jobs this chat owns (they keep running, ownerless).
+    const jobs = jobsLine(reportingJobNames(key), 'delete')
     void askAppConfirm({
       title: i18nT('pages.chatSidebar.delete_history_session'),
-      body: i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses'),
+      body: jobs
+        ? <div className="flex flex-col gap-2"><p className="m-0">{i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses')}</p><p className="m-0">{jobs}</p></div>
+        : i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses'),
       confirmLabel: i18nT('pages.chatSidebar.delete_history_session'),
     }).then(ok => { if (ok) dispatch(deleteHistorySession(key)) })
   }

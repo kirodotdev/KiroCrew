@@ -1601,6 +1601,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RESULT_PREVIEW_LEN,
         _fetch_history_stats,
         _fold_runs,
+        _format_never_runs,
         _format_next_run,
         _job_kind,
         _json_folder,
@@ -1689,6 +1690,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.cron_service.schedule import (  # noqa: F401
         compute_next_run_ts,
+        never_fires,
     )
     from kiro_crew.loopback_http import (  # noqa: F401
         loopback_urlopen,

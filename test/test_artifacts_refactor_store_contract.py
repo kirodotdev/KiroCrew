@@ -348,6 +348,7 @@ class TestResponseShape:
             "webapp_metadata",
             "image",
             "content_token",
+            "created_by_grant",
         ]
         assert names(ArtifactPublication) == [
             "artifact_id",

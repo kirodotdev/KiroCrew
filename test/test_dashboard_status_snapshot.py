@@ -236,6 +236,9 @@ class TestAllStatusSnapshotCallersPassTheUpdateFields:
             "update_check_interval_secs",
             "update_required",
             "update_min_version",
+            "update_required_by_policy",
+            "update_image_version",
+            "update_image_command",
             "version_display",
         }
 

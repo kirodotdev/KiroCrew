@@ -514,8 +514,8 @@ def derive_readonly_spec(
     * ``hooks`` → removed — kiro-cli lifecycle hooks (``agentSpawn``,
       ``userPromptSubmit``, ``preToolUse``, ``postToolUse``, ``stop``) are shell
       commands the backend runs with no permission request, several of them fed
-      model-controlled input, and the read-only surface executes nothing but
-      proven reads. The host's SEL audit already records every side-turn tool
+      model-controlled input, and the read-only surface runs no tool call but a
+      proven read. The host's SEL audit already records every side-turn tool
       decision, so the shipped bash audit hook is not needed here. Kiro Crew's
       own ``hooks.auto_approve_tools`` grant list goes with it.
 

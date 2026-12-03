@@ -300,6 +300,13 @@ def _actual_type_name(value: object) -> str:
 #:   absent, drop a stored ``false``. Preserved, ``_coerced_section`` records
 #:   ``mcp_gateway`` as degraded and both gates read it as off.
 #:
+#: * ``mcp`` (the section): ``protect_kiro_permission_rules`` defaults to off,
+#:   so an overlay whose ``mcp`` is not an object and replaces the base file's
+#:   section would, repaired to absent, drop a stored ``true`` and open the
+#:   fence. Preserved, ``_coerced_section`` records ``mcp`` as degraded and
+#:   ``security.paths._permission_rule_rows`` keeps the fence on; the section's
+#:   other settings read their defaults.
+#:
 #: * ``tunnel.relay_enabled``: unset (the default) hosts a Crew that has a team
 #:   key or a workload identity, so repairing a quoted ``"false"`` to absent would
 #:   turn such a Crew ON. Preserved, the value is not a boolean, and the section
@@ -330,6 +337,7 @@ _FAIL_CLOSED_PATHS = frozenset(
         "hooks",
         "hooks.confirm_tools",
         "mcp_gateway",
+        "mcp",
         "tunnel.relay_enabled",
         "tunnel.relay_lease_region",
     }

@@ -1322,6 +1322,22 @@ describe('FolderConfigModal', () => {
       expect(inherited.querySelector('button')).toBeNull()
     })
 
+    it('shows a cut-off own or inherited directory in the tip on keyboard focus, never in a native title', () => {
+      const folders = [
+        folder('org', { name: 'Org', steering_dirs: ['/org/standards'] }),
+        folder('repo', { name: 'Repo', parent_id: 'org', steering_dirs: ['/repo/rules'] }),
+      ]
+      open({ mode: 'edit', folder: folders[1], folders })
+      for (const dir of ['/repo/rules', '/org/standards']) {
+        const line = screen.getByText(dir)
+        expect(line).toHaveAttribute('title', '')
+        expect(line).toHaveAttribute('tabindex', '0')
+        fireEvent.focus(line)
+        expect(screen.getByRole('tooltip')).toHaveTextContent(dir)
+        fireEvent.blur(line)
+      }
+    })
+
     it('does not list an ancestor owned by another principal as inherited', () => {
       // The backend never delivers an app-owned ancestor's dirs to a
       // person-owned child's chats, so the modal must not present them as

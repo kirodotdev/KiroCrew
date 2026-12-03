@@ -1,6 +1,7 @@
 """The gateway's own transfer staging root (``deploy/transfer_staging.py``, seam level 33).
 
-Pinned: the root is the data-home leaf every agent sandbox masks; a per-call directory is
+Pinned: the root is the data-home leaf every agent sandbox masks, a name that carries no
+app id, kept beside the leaf's other name with the same disposition; a per-call directory is
 cut under it, owner-only and pinned, and removed on exit; a link at the root, or a prefix
 that names a path, is refused; the spellings the CLI child is shown are refused when
 another masked directory sits above the root; and the MicroVM control calls cut their
@@ -14,9 +15,12 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import sandbox
+from kiro_crew import sandbox, security
 from kiro_crew.deploy import transfer_staging as staging
 from kiro_crew.testing.links import make_dir_link
+
+#: The staging leaf's other name, which stays masked beside the gateway's own.
+_LEGACY_LEAF = "aws-control-staging"
 
 
 @pytest.fixture()
@@ -29,6 +33,30 @@ def data_home(tmp_path, monkeypatch) -> Path:
 
 def test_the_root_is_a_leaf_every_sandbox_masks() -> None:
     assert staging.STAGING_DIR_LEAF in sandbox._CREW_HIDDEN_LEAVES
+
+
+@pytest.mark.parametrize("leaf", [staging.STAGING_DIR_LEAF, _LEGACY_LEAF])
+def test_both_staging_leaves_carry_one_disposition(leaf) -> None:
+    """Masked, fenced from the file tools and made before a spawn, like each other."""
+    assert leaf in sandbox._CREW_HIDDEN_LEAVES
+    assert leaf in security._CREW_SECRET_LEAVES
+    assert leaf in sandbox._CREW_PRECREATE_HIDDEN_DIR_LEAVES
+
+
+def test_the_root_names_no_app() -> None:
+    from kiro_crew.apps.builtins import BUILTIN_NAMES
+
+    names = {spelling for n in BUILTIN_NAMES for spelling in (n, n.replace("_", "-"))}
+    assert not any(name in staging.STAGING_DIR_LEAF for name in names)
+
+
+def test_new_staging_never_writes_the_legacy_leaf(data_home) -> None:
+    legacy = data_home / _LEGACY_LEAF
+    legacy.mkdir()
+    (legacy / "left-over").write_bytes(b"x")
+    with staging.pinned_staging("call-") as (path, _dir_fd):
+        assert path.parent == data_home / staging.STAGING_DIR_LEAF
+    assert sorted(p.name for p in legacy.iterdir()) == ["left-over"]
 
 
 def test_a_directory_is_cut_pinned_and_removed(data_home) -> None:

@@ -344,13 +344,14 @@ def test_no_reclaim_call_sits_outside_a_namespace_lock_hold():
 
     A call moved back out of the hold still passes every behavioural case above:
     the removal is correct, only unprotected. So every mention of the reclaim
-    inside the delete route -- called directly, or handed to a thread runner as a
-    value -- has to be lexically inside a function the lock decorates.
+    inside the delete the route runs (``_delete_crew_member``, which an app's
+    ``ctx.members.retire`` runs too) -- called directly, or handed to a thread
+    runner as a value -- has to be lexically inside a function the lock decorates.
     """
     import ast
     import inspect
 
-    source = inspect.getsource(agents_mod.api_kirocrew_agent_delete)
+    source = inspect.getsource(agents_mod._delete_crew_member)
     tree = ast.parse(source)
     parents: dict[ast.AST, ast.AST] = {}
     for node in ast.walk(tree):
@@ -365,7 +366,7 @@ def test_no_reclaim_call_sits_outside_a_namespace_lock_hold():
         n
         for n in ast.walk(tree)
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and n.name == "api_kirocrew_agent_delete"
+        and n.name == "_delete_crew_member"
     )
     mentions = [
         n

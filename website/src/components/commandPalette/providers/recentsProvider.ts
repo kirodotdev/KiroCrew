@@ -373,7 +373,7 @@ export function useRecentsProvider(): ResourceProvider {
               // this thunk into a duplicate session. A failed create, or one
               // the user moved away from, leaves the user where they are; a
               // failure goes to the shell notice, as the palette has closed.
-              void createChatForView(dispatch, store.getState, { defaultFolder: true, crewModeDefault: true })
+              void createChatForView(dispatch, store.getState, { defaultFolder: true, crewModeDefault: true, previousProject: true })
                 .then((view) => { showCreatedChat(view, askingNavigate) }, (err) => reportCreateFailure(dispatch, err))
             },
           })

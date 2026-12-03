@@ -89,6 +89,7 @@ from kiro_crew.slack.handler import (
     shared_user_refused_for_session,
     track_background_task,
 )
+from kiro_crew.slack.linked_thread_images import pictures_for_row
 from kiro_crew.slack.renderer import PARTIAL_TURN_MARKER
 from kiro_crew.slack.renderer import SlackApprovalDecider
 from kiro_crew.slack.renderer import SlackApprovalDecider as _APPROVAL_REGISTRY
@@ -545,6 +546,7 @@ async def handle_message_transport(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=pictures_for_row(session_key),
                 )
             return
 
@@ -1021,6 +1023,8 @@ async def handle_message_transport(
                     # shows this session as "default" even though the turn ran
                     # under ``_agent`` (see ConversationLog.append docstring).
                     agent=_agent,
+                    # A dashboard chat's row outlives this task's temp files.
+                    ingested_images=pictures_for_row(session_key),
                 )
                 _logged_user_turn = True
             except Exception:
@@ -1218,6 +1222,7 @@ async def handle_message_transport(
                     # session to "default" forever (same reasoning as the
                     # receipt write above).
                     agent=_agent,
+                    ingested_images=pictures_for_row(session_key),
                 )
             _stamped_turn = True
             # The asker is the conversation that RAN this turn. Resolving the
@@ -1397,6 +1402,7 @@ async def handle_message_transport(
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
+                        ingested_images=pictures_for_row(session_key),
                     )
                 await _refresh_dashboard_tab(session_key)
         except Exception:

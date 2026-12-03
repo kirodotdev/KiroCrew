@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Brain, CheckCircle, RefreshCw } from 'lucide-react'
 import { api } from '../../api/client'
+import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
@@ -83,21 +84,20 @@ export default function EmbeddingSetupStatus() {
   const repairing = !!embeddingRepairMessage(status)
   useEffect(() => {
     if (!repairing) return
-    const timer = setInterval(() => { void refetchEmbedding() }, 30000)
-    return () => clearInterval(timer)
+    return pollWhileVisible(() => { void refetchEmbedding() }, 30_000)
   }, [repairing, refetchEmbedding])
   const [enabling, setEnabling] = useState(false)
   const [startError, setStartError] = useState('')
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const pollRef = useRef<(() => void) | null>(null)
   const load = useCallback(() => Promise.all([refetchStats(), refetchEmbedding()]), [refetchStats, refetchEmbedding])
   const poll = useCallback(() => {
-    if (pollRef.current) clearInterval(pollRef.current)
-    pollRef.current = setInterval(async () => {
+    if (pollRef.current) pollRef.current()
+    pollRef.current = pollWhileVisible(async () => {
       const result = await refetchEmbedding()
       if (result.error || !result.data) return
       const s = result.data as EmbeddingStatus
       if (s.setup_step === 'done' || s.setup_step === 'error' || (s.setup_step === 'idle' && s.setup_error)) {
-        if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
+        if (pollRef.current) { pollRef.current(); pollRef.current = null }
         void load().then(() => setEnabling(false))
       }
     }, 2000)
@@ -107,10 +107,10 @@ export default function EmbeddingSetupStatus() {
     if (inProgress && !pollRef.current) {
       setEnabling(true)
       poll()
-      return () => { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null } }
+      return () => { if (pollRef.current) { pollRef.current(); pollRef.current = null } }
     }
   }, [inProgress, poll])
-  useEffect(() => () => { if (pollRef.current) clearInterval(pollRef.current) }, [])
+  useEffect(() => () => { if (pollRef.current) pollRef.current() }, [])
 
   const start = async () => {
     setStartError('')

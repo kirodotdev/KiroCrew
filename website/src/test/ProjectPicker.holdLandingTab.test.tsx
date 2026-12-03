@@ -9,6 +9,7 @@ import { renderWithProviders } from './helpers'
 import ProjectPicker from '../components/ProjectPicker'
 import { api } from '../api/client'
 import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../lib/electron'
+import { pressMouse } from './mousePress'
 
 // The native chooser is offered only where the shell says a pick can work, so it is absent
 // unless a test turns it on. Off by default here, leaving every other test's picker unchanged.
@@ -81,7 +82,7 @@ describe('ProjectPicker: a late opening read may not move an engaged user', () =
     const settleRecents = heldRecents()
     renderWithProviders(picker(true))
 
-    fireEvent.mouseDown(screen.getByText('Browse'))
+    pressMouse(screen.getByText('Browse'))
     expect(await screen.findByLabelText(PATH_FIELD)).toBeInTheDocument()
 
     settleRecents([])
@@ -181,7 +182,7 @@ describe('ProjectPicker: a late opening read may not move an engaged user', () =
     rerender(picker(true))
 
     await screen.findByLabelText(PATH_FIELD)
-    fireEvent.mouseDown(await screen.findByTestId('pp-browse-star'))
+    pressMouse(await screen.findByTestId('pp-browse-star'))
 
     await waitFor(() => expect(addFavorite).toHaveBeenCalledWith('/home/u'))
     settleRecents([])

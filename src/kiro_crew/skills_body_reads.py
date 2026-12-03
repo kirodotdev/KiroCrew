@@ -226,11 +226,6 @@ _SHELL_READ_VERBS = frozenset({"cat", "bat", "head", "tail", "less", "more", "vi
 #: the same reason ``grep`` is above.
 _CONTENT_READ_TOOLS = frozenset({"fs_read", "read", "read_file", "readFile"})
 
-#: Splits a shell command into independently-invoked segments, so the verb that
-#: applies to a given path is the one that precedes it in ITS segment — without
-#: this, ``cat a.txt && rm x/SKILL.md`` would read as a ``cat`` of the skill.
-_SHELL_SEGMENT_RE = re.compile(r"(?:\|\||&&|[;|&\n]|\$\(|`)")
-
 
 def _decode_skill_text(raw: bytes, *, strict: bool = True) -> str:
     """Decode SKILL.md bytes with ``read_text``'s newline handling.

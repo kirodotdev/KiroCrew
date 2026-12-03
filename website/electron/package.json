@@ -374,6 +374,11 @@
       "target": [
         "nsis"
       ],
+      "signExts": [
+        ".dll",
+        ".pyd",
+        ".node"
+      ],
       "signtoolOptions": {
         "sign": "./scripts/sign-windows.js",
         "signingHashAlgorithms": [

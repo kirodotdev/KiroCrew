@@ -1,0 +1,2 @@
++18
+The self-kill floor's pkill/killall by-name walk reads the shared here-document data view of the command as written, under the credential-mint floor's CR and backslash guard (_self_kill_span), and _self_protection_floor_hit and the refusal span pass raw_text to it. No pattern, catalog row or refusal is added: a body no program runs is read as data, as the ssh, mint and subcommand floors already read it.

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
+import { screen, fireEvent, waitFor, act, within, renderHook } from '@testing-library/react'
 import { createConnectedTestStore, renderWithProviders } from '../../test/helpers'
 import { __resetPanelTabs } from '../../hooks/usePanelTabs'
+import { useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
 import { formatCommentsMessage, type InlineComment } from '../../components/CommentOverlay'
 
 /* A markdown document open in the crewmate page's side panel takes inline
@@ -187,6 +188,17 @@ describe('MembersPage side panel: inline comments on a document', () => {
     })
     // The error banner must NOT appear on a successful send.
     expect(screen.queryByTestId('member-panel-action-error')).toBeNull()
+  })
+
+  it('Submit All speaks the batch in this mate\'s thread, as a composer send is', async () => {
+    sendChat.mockResolvedValue(accepted())
+    const thread = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'member-oncall', undefined, 0, { speaker: 'You', own: true }, true))
+    await openDocument()
+    await addComment()
+    await act(async () => { fireEvent.click(screen.getByText(/Submit All/)) })
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(thread.result.current.announcement).toMatch(/^You: /)
+    expect(thread.result.current.announcement).toContain(COMMENT)
   })
 
   it('success info shows plural count for 2 comments (dispatched/queued only, not unknown)', async () => {

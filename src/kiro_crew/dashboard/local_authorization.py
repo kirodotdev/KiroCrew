@@ -62,6 +62,27 @@ SCOPES: tuple[str, ...] = (
     "artifacts:read",
     "artifacts:write",
 )
+BOTS_CHAT = "bots:chat"
+#: Which meaning of ``bots:chat`` the owner gave it under: 2 is the meaning the Crew
+#: API RFC's ``bots:chat`` amendment gives it (the Bot uses its own tools and reads its memory as the
+#: grant's memory setting says). Kept on the request and on its grant; a grant whose
+#: record lacks it runs no Bot until the owner agrees again.
+BOTS_CHAT_TERMS = 2
+#: A ``bots:chat`` grant's memory setting (the RFC, "Scopes"). ``read`` is the default
+#: for a grant issued on the user's own machine, which every local grant is.
+MEMORY_SETTINGS: tuple[str, ...] = ("read", "read_write", "none")
+MEMORY_DEFAULT = "read"
+#: What the owner is told ``bots:chat`` means before they give it, sent with a grant
+#: request that asks for it. The meaning :data:`BOTS_CHAT_TERMS` numbers.
+BOTS_CHAT_NOTICE = (
+    "With bots:chat this app can give work to the Bots you select and read their answers. "
+    "The conversation is the app's own, never the Bot's private chat. "
+    "The Bot uses its own tools, and every tool call waits for your answer: nothing runs "
+    "because it was approved before. When nobody answers, the Bot replies and does not act. "
+    "The memory setting says what the Bot does with its own memory: read (it reads its memory "
+    "and the conversation changes none of it), read_write (the conversation can also become "
+    "part of its memory) or none (it neither reads nor writes it). Left out, it is read."
+)
 
 # Lifetimes and pending-request limits. All but the 5-minute access token are proposals to be confirmed
 # (the Crew API RFC, "Local authorization").
@@ -120,6 +141,10 @@ class ScopesNotRequested(Exception):
     """The owner approved scopes that are empty or not a subset of what the app asked."""
 
 
+class MemorySettingUnknown(Exception):
+    """The owner named a memory setting that is not one of :data:`MEMORY_SETTINGS`."""
+
+
 class BotsNotRequested(Exception):
     """The owner gave Bots that are not a subset of what the app asked, or one twice."""
 
@@ -146,6 +171,15 @@ def _revoke(grant: dict[str, Any]) -> None:
     expires_at = grant["expires_at"]
     grant.clear()
     grant.update(status="revoked", expires_at=expires_at)
+
+
+def _works_now(grant: Any, now: float) -> bool:
+    """Whether *grant* is active and neither it nor its refresh has run out."""
+    return (
+        isinstance(grant, dict)
+        and grant.get("status") == "active"
+        and min(grant["refresh_expires_at"], grant["expires_at"]) > now
+    )
 
 
 def _require_subject(caller: str) -> None:
@@ -217,10 +251,14 @@ def _request_for_owner(request_id: str, rec: Mapping[str, Any]) -> dict[str, Any
         decided_at=rec.get("decided_at"),
         decided_by=rec.get("decided_by"),
         grant_id=rec.get("grant_id"),
+        # What a scope means, for each scope asked for that the owner must be told about.
+        scope_notices={BOTS_CHAT: BOTS_CHAT_NOTICE} if BOTS_CHAT in rec["scopes"] else {},
     )
     if status == "approved":
         view["granted_scopes"] = list(rec["granted_scopes"])
         view["granted_bots"] = list(rec.get("granted_bots", ()))
+        # Only with ``bots:chat``: the memory setting the owner gave it with.
+        view["granted_memory"] = rec.get("granted_memory")
     return view
 
 
@@ -470,12 +508,7 @@ class LocalAuthorization:
         now = self._clock()
         with _LOCK:
             grants = self._load()["grants"]
-        live = [
-            (grant_id, grant)
-            for grant_id, grant in grants.items()
-            if grant["status"] == "active"
-            and min(grant["refresh_expires_at"], grant["expires_at"]) > now
-        ]
+        live = [(grant_id, grant) for grant_id, grant in grants.items() if _works_now(grant, now)]
         return [
             {
                 "grant_id": grant_id,
@@ -485,6 +518,8 @@ class LocalAuthorization:
                 "scopes": list(grant["scopes"]),
                 # A grant recorded without the key may use no Bot.
                 "bots": _grant_bots(grant.get("bots", {}).get("ids", ())),
+                # ``None`` for a grant without ``bots:chat``, which has no such setting.
+                "memory": grant.get("memory") if grant.get("memory") in MEMORY_SETTINGS else None,
                 "status": grant["status"],
                 "created_at": int(grant["created_at"]),
                 "expires_at": int(grant["expires_at"]),
@@ -512,14 +547,8 @@ class LocalAuthorization:
         ordinary install included, and a grant recorded without member ids has no
         Bot. A grant that does not work now has none.
         """
-        now = self._clock()
-        with _LOCK:
-            grant = self._load()["grants"].get(grant_id)
-        if (
-            grant is None
-            or grant["status"] != "active"
-            or min(grant["refresh_expires_at"], grant["expires_at"]) <= now
-        ):
+        grant = self._working_grant(grant_id)
+        if grant is None:
             return []
         given = grant.get("bot_member_ids")
         if not isinstance(given, dict):
@@ -531,6 +560,36 @@ class LocalAuthorization:
 
         return [name for name in grant.get("bots", {}).get("ids", ()) if same_bot(name)]
 
+    def bots_a_turn_may_run(self, grant_id: str, now_is: Mapping[str, str | None]) -> list[str]:
+        """The Bots grant *grant_id* may run a turn with now: :meth:`bots_in_range`,
+        for a grant that holds ``bots:chat`` and that the owner gave under
+        :data:`BOTS_CHAT_TERMS`. Any other grant runs none, one that lists Bots for
+        ``bots:read`` included."""
+        with _LOCK:
+            grant = self._load()["grants"].get(grant_id)
+        if (
+            grant is None
+            or BOTS_CHAT not in grant.get("scopes", ())
+            or grant.get("bots_chat_terms") != BOTS_CHAT_TERMS
+        ):
+            return []
+        return self.bots_in_range(grant_id, now_is)
+
+    def _working_grant(self, grant_id: str) -> dict[str, Any] | None:
+        """Grant *grant_id*'s record when it works now (:func:`_works_now`), else ``None``."""
+        now = self._clock()
+        with _LOCK:
+            grant = self._load()["grants"].get(grant_id)
+        return grant if _works_now(grant, now) else None
+
+    def memory_setting(self, grant_id: str) -> str:
+        """The memory setting of grant *grant_id*'s conversations with a Bot. ``none``
+        for a grant that is unknown, revoked or expired, or whose record names no
+        setting this build knows: the Bot then neither reads nor writes its memory."""
+        grant = self._working_grant(grant_id)
+        setting = grant.get("memory") if grant is not None else None
+        return setting if setting in MEMORY_SETTINGS else "none"
+
     def decide(
         self,
         request_id: str,
@@ -539,21 +598,31 @@ class LocalAuthorization:
         *,
         bots: list[str] | None = None,
         identities: Mapping[str, str | None] | None = None,
+        memory: str | None = None,
         caller: str,
     ) -> dict[str, Any]:
         """The owner's answer, audited under *caller*, the subject token auth gave whoever
-        answered. *scopes* left out gives every scope asked for. *bots* left out gives
-        no Bot: a Bot is never given by default. *identities* says which Bot each given
-        name is now; that is kept with the grant, and :meth:`bots_in_range` gives a
-        name only to that same Bot. Raises :class:`UnknownRequest`,
-        :class:`RequestAlreadyAnswered`, :class:`ScopesNotRequested` or
-        :class:`BotsNotRequested`; anything else means the record could not be used."""
+        answered. *scopes* left out gives every scope asked for except ``bots:chat``,
+        which the owner gives only by naming it. *bots* left out gives no Bot: a Bot is
+        never given by default. *identities* says which Bot each given name is now; that
+        is kept with the grant, and :meth:`bots_in_range` gives a name only to that same
+        Bot. *memory* is the memory setting of a grant that holds ``bots:chat``, ``read``
+        when left out; a grant without that scope keeps none. Raises
+        :class:`UnknownRequest`, :class:`RequestAlreadyAnswered`,
+        :class:`ScopesNotRequested`, :class:`BotsNotRequested` or
+        :class:`MemorySettingUnknown`; anything else means the record could not be used."""
         _require_subject(caller)
+        if memory is not None and memory not in MEMORY_SETTINGS:
+            raise MemorySettingUnknown("memory must be read, read_write or none")
         now = self._clock()
         with _LOCK:
             state = self._load()
             rec = _pending_request(state["requests"], request_id, now)
-            granted = list(rec["scopes"]) if scopes is None else list(scopes)
+            granted = (
+                [scope for scope in rec["scopes"] if scope != BOTS_CHAT]
+                if scopes is None
+                else list(scopes)
+            )
             if approve and (
                 not granted
                 or len(set(granted)) != len(granted)
@@ -573,6 +642,12 @@ class LocalAuthorization:
             # in range.
             known = identities if approve and identities is not None else {}
             rec["granted_bot_member_ids"] = {name: known.get(name) for name in given if approve}
+            # What the owner was told ``bots:chat`` means when they gave it, and the
+            # memory setting they gave it with. A grant whose record lacks the first
+            # runs no Bot (:meth:`bots_a_turn_may_run`).
+            if approve and BOTS_CHAT in granted:
+                rec["bots_chat_terms"] = BOTS_CHAT_TERMS
+                rec["granted_memory"] = memory or MEMORY_DEFAULT
             rec["decided_at"] = int(now)
             # The kind of caller, never a token. Only the Owner API answers today.
             rec["decided_by"] = {"kind": "owner", "via": "api"}
@@ -662,6 +737,8 @@ class LocalAuthorization:
                 "scopes": list(rec["granted_scopes"]),
                 "bots": _grant_bots(rec.get("granted_bots", ())),
                 "bot_member_ids": dict(rec.get("granted_bot_member_ids", {})),
+                "bots_chat_terms": rec.get("bots_chat_terms"),
+                "memory": rec.get("granted_memory"),
                 "status": "active",
                 "created_at": now,
                 "expires_at": now + REFRESH_MAX_SECS,

@@ -70,9 +70,11 @@ describe('side panel mount decision', () => {
     const src = readSource(join(__dirname, '..', 'pages', 'chat', 'SidePanel.tsx'))
     expect(src).toContain('active={isActive && !panelHidden}')
     // ...and the flag has to reach the panel from its host, or the guard above
-    // is dead code that always reads undefined.
+    // is dead code that always reads undefined. The page renders one SidePanel
+    // for both forms (ChatSidePanels keeps it in one host across a fold), so
+    // that one panel must read it.
     const host = chatPageHost()
-    expect(host.match(/panelHidden=\{isSidePanelHidden\(/g) ?? []).toHaveLength(2)
+    expect(host.match(/panelHidden=\{isSidePanelHidden\(/g) ?? []).toHaveLength(1)
   })
 
   /**

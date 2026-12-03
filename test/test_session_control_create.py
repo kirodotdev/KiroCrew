@@ -299,7 +299,7 @@ def test_failed_private_birth_retains_its_permanent_assignment(
     assert session_agent_selection_kind(key, "writer") == "member"
     _require_session_memory_assignment(key, store)
     for other in ("default", "another-member-store"):
-        with pytest.raises(UnknownMemoryStore, match="memory assignment"):
+        with pytest.raises(UnknownMemoryStore, match="keeps the memory it started with"):
             _require_session_memory_assignment(key, other)
 
 

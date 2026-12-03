@@ -279,7 +279,7 @@ def test_a_collector_added_during_a_build_is_picked_up_on_the_recheck(
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
     built: list = []
     monkeypatch.setattr(
-        metrics_provider, "_build_otlp_reader", lambda d, c: built.append(d.endpoint) or None
+        metrics_provider, "_build_otlp_reader", lambda d, c, **_: built.append(d.endpoint) or None
     )
     real = metrics_provider._otlp_destinations
 
@@ -320,7 +320,7 @@ def test_a_policy_that_starts_permitting_the_host_gets_a_reader_on_the_recheck(
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
     built: list = []
     monkeypatch.setattr(
-        metrics_provider, "_build_otlp_reader", lambda d, c: built.append(d.endpoint) or None
+        metrics_provider, "_build_otlp_reader", lambda d, c, **_: built.append(d.endpoint) or None
     )
     metrics_provider.reset_for_testing()
     try:
@@ -351,7 +351,7 @@ def test_the_recording_default_alone_never_exports_to_the_policy_collector(
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
     built: list = []
     monkeypatch.setattr(
-        metrics_provider, "_build_otlp_reader", lambda d, c: built.append(d.endpoint) or None
+        metrics_provider, "_build_otlp_reader", lambda d, c, **_: built.append(d.endpoint) or None
     )
     metrics_provider.reset_for_testing()
     try:

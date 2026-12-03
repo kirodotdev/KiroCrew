@@ -569,10 +569,10 @@ def monitor_budget_note(state: MonitorState, *, now: float, pct: int) -> str:
     The line states facts and asks for nothing. It reads the bounds the stop rule
     compares: the agent turns only when they are bounded, the tokens always (``at
     least`` when a turn's usage went unreported, because the stop rule compares the
-    same reported count), and the runtime always. It is empty when *pct* is not a
-    whole number from 1 to 99 or when no bound has reached the share, so a wake with
-    the setting off is the one main sends. Every comparison is whole-number
-    arithmetic.
+    same reported count, and ``not reported`` when no turn reported any), and the
+    runtime always. It is empty when *pct* is not a whole number from 1 to 99 or
+    when no bound has reached the share, so a wake with the setting off is the one
+    main sends. Every comparison is whole-number arithmetic.
     """
     if type(pct) is not int or not 1 <= pct <= 99:
         return ""
@@ -586,6 +586,8 @@ def monitor_budget_note(state: MonitorState, *, now: float, pct: int) -> str:
             parts.append(f"{max(0, bound - used)}s of {bound}s runtime left")
         elif reason == MONITOR_STOP_AGENT_TURN_BUDGET:
             parts.append(f"{used} of {bound} agent turns used")
+        elif not state.token_usage_known and used == 0:
+            parts.append("tokens not reported")
         else:
             floor = "" if state.token_usage_known else "at least "
             parts.append(f"{floor}{used} of {bound} tokens used")

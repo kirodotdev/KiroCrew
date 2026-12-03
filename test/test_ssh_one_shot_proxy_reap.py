@@ -132,7 +132,8 @@ async def _remote_run(argv: list[str]) -> None:
 
 
 async def _probe_ok(argv: list[str]) -> None:
-    assert await diagnostics._run_ok(["ssh", "crew-host", "true"], FALLBACK_TIMEOUT_SECS) is False
+    ok, _ = await diagnostics._run_ok(["ssh", "crew-host", "true"], FALLBACK_TIMEOUT_SECS)
+    assert ok is False
 
 
 async def _probe_stdout(argv: list[str]) -> None:

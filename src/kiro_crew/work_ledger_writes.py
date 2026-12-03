@@ -60,6 +60,7 @@ from kiro_crew.work_ledger_rules import (
     _require_pr,
     _require_text,
     _require_wake_at,
+    _require_wake_time,
     depth_cap_hint,
     is_acceptance_concrete,
     may_conduct,
@@ -254,6 +255,7 @@ def apply_conductor_action(
     fails: Any = None,
     concurrency_cap: Any = None,
     new_goal: Any = None,
+    pending_wake_at: Any = None,
 ) -> dict[str, Any]:
     """Write the fields the CONDUCTOR owns, and append the one event that explains it.
 
@@ -266,7 +268,8 @@ def apply_conductor_action(
     ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id.
     ``bind``    ``item_id``, ``worker_session_key`` — writes the binding file.
     ``decide``  ``item_id``, ``decision``, optional ``round_number``.
-    ``verdict`` ``item_id``, ``verdict``, optional ``fails``.
+    ``verdict`` ``item_id``, ``verdict``, optional ``fails`` and, on ``pending``,
+                ``pending_wake_at`` (every verdict replaces it).
     ``close``   ``item_id``, ``state``, optional ``decision`` — stamps ``closed_at``;
                 ``accepted`` only on an item whose ``verdict`` is ``pass``.
     ``goal``    ``goal``, optional ``round_number``, ``concurrency_cap`` and
@@ -313,6 +316,7 @@ def apply_conductor_action(
         state=state,
         round_number=round_number,
         fails=fails,
+        pending_wake_at=pending_wake_at,
     )
 
 
@@ -623,6 +627,7 @@ def _write_item_action(
     state: Any,
     round_number: Any,
     fails: Any,
+    pending_wake_at: Any,
 ) -> dict[str, Any]:
     """``bind``, ``decide``, ``verdict`` and ``close``, each one item lock deep.
 
@@ -637,6 +642,7 @@ def _write_item_action(
     checked_state: str | None = None
     checked_fails: int | None = None
     checked_round: int | None = None
+    checked_pending_wake_at: str | None = None
 
     if action == "bind":
         checked_worker = _require_text(worker_session_key, 512, "worker_session_key")
@@ -652,6 +658,8 @@ def _write_item_action(
         checked_verdict = _require_choice(verdict, VERDICTS, "verdict", CODE_INVALID_VALUE)
         if fails is not None:
             checked_fails = _require_count(fails, "fails")
+        if pending_wake_at is not None:
+            checked_pending_wake_at = _require_wake_time(pending_wake_at, "pending_wake_at")
     else:  # close
         checked_state = _require_choice(state, ITEM_STATES, "state", CODE_INVALID_VALUE)
         if checked_state == "open":
@@ -719,6 +727,8 @@ def _write_item_action(
                 item.pending_since = None
             elif not item.pending_since:
                 item.pending_since = _now_iso()
+            # Every verdict replaces the recheck time, and only a pending one holds it.
+            item.pending_wake_at = checked_pending_wake_at if checked_verdict == "pending" else None
             event = _commit_item_locked(slot_key, item, "verdict", checked_verdict)
         else:
             assert checked_state is not None
@@ -967,6 +977,7 @@ def apply_acceptance_update(
         # A pending run and a verdict belong to the bar they measured; the new bar
         # starts with neither, so ``close accepted`` waits for its own pass.
         item.pending_since = None
+        item.pending_wake_at = None
         item.verdict = None
         event = _commit_item_locked(
             slot_key, item, "decision", "acceptance promoted by the conductor"

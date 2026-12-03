@@ -5,6 +5,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import kiroFileChomper from '../assets/kiro-file-chomper.png'
 import { i18nT } from '../i18n/t'
 import { carriesFiles } from '../lib/fileDrag'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 type DropHandler = (event: ReactDragEvent) => void
 type DropTargetProps = {
@@ -35,29 +36,30 @@ export function useChatFileDrop(
     setActive(false)
   }, [])
 
+  // Escape cancels the current drag through the page-wide Escape stack
+  // (#25202), so one press drops the overlay and nothing under it.
+  useEscapeLayer(active, () => {
+    suppressedRef.current = true
+    setActive(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
+
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !active) return
-      suppressedRef.current = true
-      setActive(false)
-    }
     const onWindowBlur = () => reset()
     const onDragEnd = () => reset()
     // A drop outside the pane can end the browser drag without delivering the
     // matching dragleave events. Defer cleanup until React has dispatched any
     // pane-level drop handler registered through its delegated event system.
     const onWindowDrop = () => window.setTimeout(reset, 0)
-    window.addEventListener('keydown', onKeyDown)
     window.addEventListener('blur', onWindowBlur)
     window.addEventListener('dragend', onDragEnd, true)
     window.addEventListener('drop', onWindowDrop)
     return () => {
-      window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener('dragend', onDragEnd, true)
       window.removeEventListener('drop', onWindowDrop)
     }
-  }, [active, reset])
+  }, [reset])
 
   const onDragEnter = useCallback((event: ReactDragEvent) => {
     if (!carriesFiles(event.dataTransfer)) return

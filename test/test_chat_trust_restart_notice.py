@@ -43,6 +43,8 @@ from kiro_crew.dashboard.chat_handlers import api_chat_mode
 from kiro_crew.dashboard.chat_utils import _history_key_for, slot_history_key
 from kiro_crew.dashboard.crewmate_approval import seed_for_turn
 from kiro_crew.execution_context import read_session_execution
+from kiro_crew.history import transcript_sort_key
+from kiro_crew.members import member_slot_key
 from kiro_crew.safety_override import safety_override
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -740,3 +742,120 @@ class TestATurnedOffModeIsOnDiskBeforeItIsAnswered:
         # The slots update the picker shows comes after that sync, with the answer.
         assert not any(pushed for _, gone, pushed in calls if gone)
         assert state.push_slots_update.called
+
+
+def _times(state) -> tuple[str, str, str]:
+    """What the list orders the chat by, when it last moved, and the row that badges it."""
+    row = state.get_slot(KEY).to_dict()
+    return row["last_turn_ts"], row["last_activity_ts"], row["unread_ts"]
+
+
+class TestTheNoticeIsNotActivity:
+    """The restart's row reports on the chat; nobody wrote in it, so it moves nothing."""
+
+    @pytest.mark.asyncio
+    async def test_a_kept_chats_row_leaves_its_times_alone(self, home: Path) -> None:
+        before = await _booted_with_mode(home, "trust")
+        idle = _times(before)
+        chat_persistence.save_all_slots_to_history(before)
+
+        after = await _boot(home)
+        try:
+            [row] = _rows_about_mode(after)
+            assert row["meta"]["kind"] == chat_trust_restart.KEPT_ROW_KIND
+            assert transcript_sort_key(row["ts"]) > transcript_sort_key(idle[0])
+            assert _times(after) == idle
+            # The read watermark still covers the row, so a read can clear it.
+            assert after.get_slot(KEY).to_dict()["last_ts"] == row["ts"]
+        finally:
+            await _settle(after)
+
+    @pytest.mark.asyncio
+    async def test_a_turned_off_chats_row_leaves_its_times_alone(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        before = await _booted_with_mode(home, "trust")
+        idle = _times(before)
+        chat_persistence.save_all_slots_to_history(before)
+
+        monkeypatch.setattr(
+            "kiro_crew.approval_mode_policy.session_mode_permitted", lambda mode: mode == "normal"
+        )
+        after = await _boot(home)
+        try:
+            [row] = _turned_off_rows(after)
+            assert transcript_sort_key(row["ts"]) > transcript_sort_key(idle[0])
+            assert _times(after) == idle
+            assert after.get_slot(KEY).to_dict()["last_ts"] == row["ts"]
+        finally:
+            await _settle(after)
+
+    @pytest.mark.asyncio
+    async def test_a_chat_trusted_before_its_first_message_stays_put(self, home: Path) -> None:
+        # No row of anyone's yet: the restart's row is the whole transcript, and the
+        # list must order the chat by its creation, not by the restart.
+        empty = "chat-2-fresh"
+        before = await _booted_with_mode(home, "trust")
+        fresh = before.get_or_create_slot(empty)
+        created = fresh.created_at
+        # The birth record ``session_create`` writes: the only line on disk for a
+        # chat made and then left idle.
+        await asyncio.to_thread(
+            before.conversation_log.update_metadata,
+            _history_key_for(empty),
+            {"_type": "metadata", "created_at": created},
+        )
+        fresh._trust = True
+        chat_persistence.save_all_slots_to_history(before)
+
+        after = await _boot(home)
+        try:
+            slot = after.get_slot(empty)
+            assert slot is not None and slot._trust is True
+            [row] = [m for m in slot.messages if m.get("role") == "system"]
+            d = slot.to_dict()
+            assert d["created"] == created
+            assert d["last_turn_ts"] == created
+            assert (d["last_activity_ts"], d["unread_ts"]) == ("", "")
+            assert d["last_ts"] == row["ts"]
+        finally:
+            await _settle(after)
+
+    def test_a_crewmate_threads_row_moves_no_roster_recency(self, home: Path) -> None:
+        # The Crewmates roster folds its recency from every row recorded on a DM
+        # thread; a boot's Trust row is recorded as nothing, a reply as before.
+        state = _make_state(home / "sessions")
+        thread = member_slot_key("ada")
+        recorded: list[object] = []
+        with patch("kiro_crew.eventlog_hooks.submit", side_effect=recorded.append):
+            for kind in (chat_trust_restart.KEPT_ROW_KIND, chat_trust_restart.ROW_KIND):
+                state._record_member_row(
+                    thread,
+                    {
+                        "role": "system",
+                        "content": chat_trust_restart.kept_row_text("trust"),
+                        "ts": "1760000000.0",
+                        "meta": {"kind": kind, "approval_mode": "trust"},
+                    },
+                )
+            assert recorded == []
+            state._record_member_row(
+                thread, {"role": "assistant", "content": "The job passed.", "ts": "1760000001.0"}
+            )
+        assert len(recorded) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_reply_after_the_row_still_moves_the_chat(self, home: Path) -> None:
+        before = await _booted_with_mode(home, "trust")
+        chat_persistence.save_all_slots_to_history(before)
+
+        after = await _boot(home)
+        try:
+            [row] = _rows_about_mode(after)
+            reply = after.get_slot(KEY).append(
+                "assistant", "The job passed.", "msg", broadcast=False
+            )
+            assert transcript_sort_key(reply["ts"]) > transcript_sort_key(row["ts"])
+            assert _times(after) == (reply["ts"], reply["ts"], reply["ts"])
+        finally:
+            await _settle(after)

@@ -470,19 +470,32 @@ def _kiro_log_levels(base: Path) -> list[Path]:
     return [base, nested] if _usable_dir(nested) else [base]
 
 
+def refused_chat_log_override() -> Path | None:
+    """``KIRO_CHAT_LOG_FILE`` when a bundle refuses it as a sensitive path, else ``None``.
+
+    The override names an arbitrary path, so it is the one input here that could
+    aim the collector at a credential store — `KIRO_CHAT_LOG_FILE=~/.netrc` would
+    copy plaintext logins into a bundle destined for a public issue. Redaction is
+    not a backstop for that: .netrc/.pem bodies do not match the credential
+    patterns. So the path is refused outright, and ``kirocrew doctor --bundle``
+    names it as left out.
+    """
+    override = os.environ.get("KIRO_CHAT_LOG_FILE")
+    if not override:
+        return None
+    p = Path(override)
+    return p if is_sensitive_path(str(p)) else None
+
+
 def _kiro_cli_chat_log() -> Path | None:
     """Locate the kiro-cli chat log (``<runtime-or-tmp>/kiro-log/kiro-chat.log``)."""
     override = os.environ.get("KIRO_CHAT_LOG_FILE")
     if override:
-        p = Path(override)
-        # The override names an arbitrary path, so it is the one input here that
-        # could aim the collector at a credential store — `KIRO_CHAT_LOG_FILE=
-        # ~/.netrc` would copy plaintext logins into a bundle destined for a
-        # public issue. Redaction is not a backstop for that: .netrc/.pem bodies
-        # do not match the credential patterns. Refuse the path outright.
-        if is_sensitive_path(str(p)):
-            logger.warning("ignoring KIRO_CHAT_LOG_FILE: %s resolves to a sensitive path", p)
+        refused = refused_chat_log_override()
+        if refused is not None:
+            logger.warning("ignoring KIRO_CHAT_LOG_FILE: %s resolves to a sensitive path", refused)
             return None
+        p = Path(override)
         return p if _usable_log(p) else None
     for base in _kiro_log_dirs():
         for level in _kiro_log_levels(base):

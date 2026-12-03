@@ -42,6 +42,8 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         "user_code": view["user_code"],
         "requested_scopes": view["requested_scopes"],
         "requested_bots": view["requested_bots"],
+        # What a requested scope means, for the scopes the owner must be told about.
+        "scope_notices": view["scope_notices"],
         "created_at": view["created_at"],
         "expires_at": view["expires_at"],
         "decided_at": view["decided_at"],
@@ -51,6 +53,9 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         **({"granted_scopes": view["granted_scopes"]} if "granted_scopes" in view else {}),
         # Present only on an approved request: the Bots the owner gave, which may be none.
         **({"granted_bots": view["granted_bots"]} if "granted_bots" in view else {}),
+        # Present only on an approved request: the memory setting given with bots:chat,
+        # null when that scope was not given.
+        **({"granted_memory": view["granted_memory"]} if "granted_memory" in view else {}),
     }
 
 
@@ -149,6 +154,8 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
         "app": {"name": view["client_name"], "icon_url": None},
         "scopes": view["scopes"],
         "bots": view["bots"],
+        # The memory setting of its conversations with a Bot; null without bots:chat.
+        "memory": view["memory"],
         "status": view["status"],
         "created_at": view["created_at"],
         "expires_at": view["expires_at"],
@@ -208,6 +215,14 @@ async def revoke_grant(request: web.Request) -> web.Response:
         return _error(*_UNAVAILABLE)
     if not revoked:
         return _error(404, "not_found", "no such grant, or it has expired")
+    # The grant is revoked whatever happens next. The turns it runs are stopped too;
+    # a stop that raises is logged. Imported here: the cancel module imports this one.
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+
+    try:
+        await stop_turns_of_grant(request, grant_id)
+    except Exception:  # noqa: BLE001 - the revoke itself has been written and audited
+        logger.warning("could not stop the turns of a revoked local grant", exc_info=True)
     return web.json_response({"id": grant_id, "object": "grant", "deleted": True})
 
 
@@ -229,6 +244,10 @@ async def decide_grant_request(request: web.Request) -> web.Response:
     ):
         return _error(400, "invalid_request", "scopes must be a list of strings")
     approve = body["decision"] == "approve"
+    # The memory setting of a grant that holds bots:chat. Left out, it is read.
+    memory = body.get("memory") if approve else None
+    if approve and "memory" in body and memory not in la.MEMORY_SETTINGS:
+        return _error(400, "invalid_request", "memory must be read, read_write or none")
     request_id = request.match_info["request_id"]
     try:
         pending = await asyncio.to_thread(
@@ -275,6 +294,7 @@ async def decide_grant_request(request: web.Request) -> web.Response:
                 scopes if approve else None,
                 bots=bots,
                 identities=identities,
+                memory=memory,
                 caller=subject,
             )
         )
@@ -286,6 +306,8 @@ async def decide_grant_request(request: web.Request) -> web.Response:
         return _error(400, "invalid_scope", "scopes must be a subset of the requested scopes")
     except la.BotsNotRequested:
         return _error(400, "invalid_request", "bots must be a subset of the requested bots")
+    except la.MemorySettingUnknown:
+        return _error(400, "invalid_request", "memory must be read, read_write or none")
     except Exception:
         # The record cannot be read or written, or the audit row failed.
         return _error(*_UNAVAILABLE)

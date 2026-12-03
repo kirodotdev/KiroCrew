@@ -1,16 +1,18 @@
 """``GET /api/members/{slug}/usage?member=<name>&days=<1|7|30>`` — the Goals tab's Usage section.
 
 What a Bot used over a period, summed from the per-turn usage rows
-(``<data home>/usage/tokens``) of two kinds of session: the Bot's own thread slot
-(its typed turns, and its heartbeat and check-in wakes, which run there) and the
-worker sessions bound to the items of that slot's ``workstreams`` fold. Only rows at
+(``<data home>/usage/tokens``) of three kinds of session: the Bot's own thread slot
+(its typed turns, and its heartbeat and check-in wakes, which run there), the
+worker sessions bound to the items of that slot's ``workstreams`` fold, and the
+runs of the scheduled jobs bound to the Bot's ``member_id`` (a ``cron:<id>`` key, or
+a reply typed in a tab linked to one, by the row's ``transcript``). Only rows at
 or after the thread binding's ``created_ts`` count, so a memory-store change (a new
 slot, a rewritten binding) starts the count again.
 
 Each figure follows the Daily History rule (``usage_series._report_cell``): a figure
 nothing measured is ``None`` (the page reads "Not reported"), never ``0``. Worker
-session keys are read from the fold STATE, never from its render, and never leave
-this module.
+session keys are read from the fold STATE, never from its render, and neither they
+nor job ids leave this module.
 """
 
 from __future__ import annotations
@@ -73,8 +75,18 @@ def _partial(state: dict[str, Any]) -> bool:
     )
 
 
-def _sum_rows(slots: set[str], since: float, days: int) -> dict[str, float]:
-    """The period sums of the token rows whose slot is in *slots*. FILE I/O."""
+def _sum_rows(slots: set[str], jobs: set[str], since: float, days: int) -> dict[str, float]:
+    """The period sums of the token rows whose slot is in *slots* or that ran *jobs*. FILE I/O.
+
+    A job's row is keyed ``cron:<id>`` or ``cron:<id>:<run or agent>``, or is a reply
+    whose ``transcript`` is such a key. A row matching several counts once.
+    """
+    exact = {f"cron:{job}" for job in jobs}
+    prefixes = tuple(f"{key}:" for key in exact)
+
+    def ran_a_job(key: str) -> bool:
+        return key in exact or key.startswith(prefixes)
+
     sums = dict.fromkeys(_SUMMED, 0.0)
     for path in _shards_in_window(days):
         try:
@@ -86,7 +98,12 @@ def _sum_rows(slots: set[str], since: float, days: int) -> dict[str, float]:
                         continue
                     if not isinstance(row, dict) or row.get("_type") != "tokens":
                         continue
-                    if members_mod._slot_part(str(row.get("slot") or "")) not in slots:
+                    slot = members_mod._slot_part(str(row.get("slot") or ""))
+                    if not (
+                        slot in slots
+                        or ran_a_job(slot)
+                        or ran_a_job(str(row.get("transcript") or ""))
+                    ):
                         continue
                     ts = _parse_row_ts(str(row.get("ts") or ""))
                     if ts is None or ts < since:
@@ -113,10 +130,12 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
     ``None`` when the thread binding does not name this Bot and this slot (the
     ``_read_work_spend`` rule) or anything cannot be read. A fold with no warm
     cell reads ``pending`` and asks one background prime, as Credits used does.
+    ``partial`` when the fold dropped rows or the job store is present but unusable.
     """
     from kiro_crew.crew_log import projection, slot_prime
     from kiro_crew.crew_log.projection_catalogue import WORKSTREAMS_FOLD_NAME
     from kiro_crew.crew_log.projection_workstreams import _workstreams_bound_tasks
+    from kiro_crew.cron_service.readers import member_job_ids_from_disk
     from kiro_crew.dashboard.handlers.members import _member_thread_slot
 
     try:
@@ -137,9 +156,11 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
         state = checkpoint.state
         slots = {members_mod._slot_part(slot)}
         slots.update(members_mod._slot_part(key) for key in _workstreams_bound_tasks(state))
+        jobs, jobs_read = member_job_ids_from_disk(cfg.agents[member].member_id)
         since = max(_period_start(days, time.time()), bound_at)
-        sums = _sum_rows(slots, since, days)
-        return {"status": "reported", "partial": _partial(state), **usage_figures(sums)}
+        sums = _sum_rows(slots, jobs, since, days)
+        partial = _partial(state) or not jobs_read
+        return {"status": "reported", "partial": partial, **usage_figures(sums)}
     except Exception:
         logger.debug("no usage for %r", slug, exc_info=True)
         return None

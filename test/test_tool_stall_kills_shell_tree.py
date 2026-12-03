@@ -1157,6 +1157,71 @@ def test_terminate_pids_pinned_does_not_count_a_survivor(
     assert host.pinned == {}
 
 
+@pytest.mark.parametrize("answer", ["kill-esrch", "open-esrch", "reaped-under-pin"])
+def test_terminate_pids_pinned_counts_an_unreaped_target_the_kill_finds_gone(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """A target that exited on SIGTERM but is not reaped still reads its start id in the
+    grace; the SIGKILL attempt that then finds it gone counts it as ended."""
+    host = _Pidfds(monkeypatch)
+    host.start_ids[_SHELL_PID] = "start-shell"
+    real_open = host._open
+
+    def read_start(pid: int) -> str | None:
+        # The parent reaps it after the unpinned survivor read, before the re-read under the pin.
+        if answer == "reaped-under-pin" and host.signals and host.pinned:
+            return None
+        return host.start_ids.get(pid)
+
+    def open_pidfd(pid: int) -> int:
+        if answer == "open-esrch" and host.signals:
+            raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH))
+        return real_open(pid)
+
+    def kill_finds_it_gone(_pid: int, sig: int) -> None:
+        if answer == "kill-esrch" and sig == platform_compat.SIGKILL:
+            raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH))
+
+    monkeypatch.setattr(platform_compat, "get_process_start_id", read_start)
+    monkeypatch.setattr(os, "pidfd_open", open_pidfd, raising=False)
+    host.on_signal = kill_finds_it_gone
+
+    assert platform_compat.terminate_pids_pinned([(_SHELL_PID, "start-shell")], grace_secs=0.0) == 1
+    assert host.signals[0] == (_SHELL_PID, "start-shell", platform_compat.SIGTERM)
+    assert host.pinned == {}
+
+
+def test_terminate_pids_pinned_does_not_count_a_gone_target_that_took_no_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _Pidfds(monkeypatch)
+    host.start_ids.update({_CHILD_PID: "start-child", _SHELL_PID: "start-shell"})
+
+    def child_refuses_term_then_vanishes(pid: int, sig: int) -> None:
+        if pid == _CHILD_PID:
+            raise PermissionError
+        if sig == platform_compat.SIGKILL:
+            del host.start_ids[pid]
+
+    host.on_signal = child_refuses_term_then_vanishes
+    real_open = host._open
+
+    def open_pidfd(pid: int) -> int:
+        if pid == _CHILD_PID and len(host.signals) > 1:
+            raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH))
+        return real_open(pid)
+
+    monkeypatch.setattr(os, "pidfd_open", open_pidfd, raising=False)
+
+    assert (
+        platform_compat.terminate_pids_pinned(
+            [(_CHILD_PID, "start-child"), (_SHELL_PID, "start-shell")], grace_secs=0.0
+        )
+        == 1
+    )
+    assert host.pinned == {}
+
+
 def _tenancy_runtime() -> SimpleNamespace:
     """Exactly the runtime fields ``session_tenancy`` reads, for one sole session."""
     return SimpleNamespace(

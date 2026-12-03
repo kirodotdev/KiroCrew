@@ -2,6 +2,7 @@ import { Monitor, Sun, Moon, Pencil } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useZoomCtx } from '../../hooks/ZoomProvider'
 import { useTheme } from '../../hooks/useTheme'
+import { useThemeSheetsPrewarm } from '../../hooks/themeSheetsPrewarm'
 import { Card, CardTitle } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
 import { useThemeEditor, ThemeEditorPanel } from '../../components/themeEditor'
@@ -33,7 +34,9 @@ const FONT_FAMILY_LABEL_KEY: Record<FontFamily, string> = {
 
 export default function DisplayTab() {
   const { zoom, zoomSupported, zoomIn, zoomOut, reset, family, setFontFamily } = useZoomCtx()
-  const { preference, setTheme, colorTheme, setColorTheme, allThemes } = useTheme()
+  const { preference, setTheme, colorTheme, setColorTheme, allThemes, prewarmThemeSheets } = useTheme()
+  // The colour theme buttons are on this tab: ready the installed packs once it is idle.
+  useThemeSheetsPrewarm(prewarmThemeSheets)
   const editor = useThemeEditor()
   const navigate = useNavigate()
   const modKey = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'

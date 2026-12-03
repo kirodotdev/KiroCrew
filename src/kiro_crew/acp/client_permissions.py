@@ -996,7 +996,8 @@ async def _refuse_session_config_drift(self: AcpClient) -> None:
         for msg in self._mcp_notifications
         if isinstance(msg.params, dict) and isinstance(msg.params.get("update"), dict)
     ]
-    # Mode reports the start's drain read (it applies none and clears its buffer).
+    # Mode reports the start's drain read (it applies none and clears its buffer), and
+    # the config reports it read that name another session, which it does not store.
     pending.extend(self._drain_mode_reports)
     self._drain_mode_reports = []
     current = {"sessionUpdate": "config_option_update", "configOptions": self._acp_config_options}

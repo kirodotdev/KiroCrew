@@ -402,7 +402,14 @@ def _grant_epochs_guard() -> Any:
     blocking each other inside the flock wait.
     """
     lock_path = _grant_epochs_path().with_name(".grant_epochs.lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # Python 3.12's mkdir raised the OS refusing this process a stat of an existing
+        # vault; from 3.14 it reads that refusal as "not a directory" and raises "File
+        # exists", which the CLI's one-line refusal of an OS refusal does not catch.
+        platform_compat.stat_unless_absent(lock_path.parent)
+        raise
     with _GRANT_EPOCHS_LOCK:
         fd = platform_compat.open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
         try:
@@ -469,7 +476,6 @@ def commit_grant_epoch(job_id: str, value: int, *, expected_current: int | None 
     OTHER job's counter and revive their revoked pins.
     """
     path = _grant_epochs_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     with _grant_epochs_guard():
         data = _read_grant_epochs(path)
         if expected_current is not None:
@@ -500,7 +506,6 @@ def bump_grant_epoch(job_id: str) -> int:
     direction stays closed (see :func:`_read_grant_epochs`).
     """
     path = _grant_epochs_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     with _grant_epochs_guard():
         data = _read_grant_epochs(path)
         try:

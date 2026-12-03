@@ -150,7 +150,8 @@ describe('query-string builders', () => {
     await api.chatSlotDetail('chat 1')
     expect(call().url).toBe('/api/chat/slots/chat%201?')
     await api.chatSlotDetail('chat-1', 50, 0)
-    expect(call(1).url).toBe('/api/chat/slots/chat-1?limit=50&before=0')
+    // A bounded page also asks for the prompt above it (api/promptAbove).
+    expect(call(1).url).toBe('/api/chat/slots/chat-1?limit=50&before=0&prompt_above=1')
   })
 
   it('suggestions can force regeneration', async () => {

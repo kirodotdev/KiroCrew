@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
-from kiro_crew.messaging.dispatch_contract import Asker, RendererSource, TurnOutcome, Verdict
+from kiro_crew.messaging.dispatch import Asker, RendererSource, TurnOutcome, Verdict
 from kiro_crew.messaging.renderer import Renderer
 from kiro_crew.messaging.turn_ceiling import claim_generated_turn
 from kiro_crew.metrics.usage_attrs import TRIGGER_MONITOR, set_current_trigger

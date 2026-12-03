@@ -69,8 +69,10 @@ from .exfil_url_rules import (  # noqa: F401  # _URL_RE: kiro_crew.security serv
 from .redaction import (
     _contains_fixed_credential,
     _credential_redaction_plan,
+    _RedactionSpan,
     _splice,
     _text_contains_bare_secret,
+    redact_credentials,
 )
 from .redaction_entropy import _outlook_web_link_tail
 from .redaction_switch import always_scan
@@ -504,12 +506,21 @@ def redact_exfiltration_urls(text: str) -> tuple[str, list[str]]:
     The BLOCKING decisions over URLs (:func:`scan_exfiltration_urls` over a command,
     :func:`oauth_url_contains_credential`) are separate and unchanged.
     """
+    out, warnings, _plan = _redact_urls_keeping_plan(text)
+    return out, warnings
+
+
+def _redact_urls_keeping_plan(
+    text: str,
+) -> tuple[str, list[str], list[_RedactionSpan] | None]:
+    """:func:`redact_exfiltration_urls`, plus the whole-text credential plan when the
+    text comes back unchanged and a plan was made; ``None`` otherwise."""
     urls = [m.span() for m in _URL_SCAN_RE.finditer(text)]
     if not urls:
-        return text, []
+        return text, [], None
     spans, _warnings, _rules = _credential_redaction_plan(text)
     if not spans:
-        return text, []
+        return text, [], spans
     starts = [start for start, _end in urls]
     kept = []
     for start, end, tag in spans:
@@ -517,9 +528,23 @@ def redact_exfiltration_urls(text: str) -> tuple[str, list[str]]:
         if i >= 0 and end <= urls[i][1]:
             kept.append((start, end, tag))
     if not kept:
-        return text, []
+        return text, [], spans
     warnings = [f"Redacted credential in a URL ({end - start} chars)" for start, end, _t in kept]
-    return _splice(text, kept), warnings
+    return _splice(text, kept), warnings, None
+
+
+def redact_exfiltration_urls_then_credentials(text: str) -> str:
+    """``redact_credentials(redact_exfiltration_urls(text)[0])[0]``, byte for byte.
+
+    The URL pass plans every credential in the whole text to find the ones inside a
+    URL. When it changes nothing, the credential pass would plan the same text again
+    under the same scope, so that plan is spliced instead. When the URL pass
+    did rewrite the text, the credential pass plans the rewritten text as before.
+    """
+    out, _warnings, plan = _redact_urls_keeping_plan(text)
+    if plan is None:
+        return redact_credentials(out)[0]
+    return _splice(out, plan) if plan else out
 
 
 # Markerless 40-character values collide with OAuth entropy only for these

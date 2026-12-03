@@ -85,7 +85,7 @@ class LoginTargetError(ValueError):
 
 
 def normalize_start_url(raw: str) -> str:
-    """Return the canonical ``https://<host>/<path>`` form of a start URL, or raise.
+    """Return the canonical ``https://<host><path>`` form of a start URL, or raise.
 
     Refuses what is UNSAFE, not what is unfamiliar. HTTPS on the default port
     only; no userinfo, query or fragment; a syntactically valid DNS hostname;
@@ -131,7 +131,14 @@ def normalize_start_url(raw: str) -> str:
     host = (parts.hostname or "").lower()
     if not _HOSTNAME_RE.fullmatch(host):
         raise LoginTargetError("that does not look like a web address", reason="hostname")
-    path = parts.path.rstrip("/") or "/start"
+    # SSO-OIDC takes a classic ``<org>.awsapps.com`` portal only with ``/start``
+    # and an instance-named one (``ssoins-<id>.<region>.portal.amazonaws.com``,
+    # ``ssoins-<id>.portal.<region>.app.aws``) only with no path. So a missing
+    # path becomes ``/start`` on a classic ``.awsapps.com`` or China-partition
+    # ``.awsapps.cn`` host alone, and a typed path is kept.
+    path = parts.path.rstrip("/") or (
+        "/start" if host.endswith((".awsapps.com", ".awsapps.cn")) else ""
+    )
     return f"https://{host}{path}"
 
 

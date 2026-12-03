@@ -59,7 +59,8 @@
     ],
     "events": ["notification"],
     "network": true,
-    "storage": true
+    "storage": true,
+    "members": true
   },
   "dependencies": {
     "commands": ["git"],

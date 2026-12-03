@@ -28,6 +28,8 @@ import { fmtList, fmtNumber } from '../i18n/format'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useLocalCrewHidden } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { Btn, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
 import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from './AgentSpecNotRewrittenNotice'
@@ -422,18 +424,21 @@ export default function AgentImportFlow({
   // (components/overlayRoot): Escape would skip first run unseen, and the Tab
   // trap would swallow Tab on the Crew in front.
   const crewHidden = useLocalCrewHidden()
+  // Escape means SKIP ALL, not "skip import": one keystroke abandons the whole
+  // of first run, exactly like the header control. It still cannot bypass the
+  // mandatory Privacy chapter — that is the host's job, and both exits route
+  // through it (see shell/boot/firstRun.tsx). It answers through the page-wide
+  // Escape stack (#25202), so one press skips and does not also close a flyout
+  // or menu left open under the chapter. An Escape that ends IME composition,
+  // or a press from inside another dialog in front, is not a skip.
+  useEscapeLayer(open, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    skipAll()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
   useEffect(() => {
     if (!open || crewHidden) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        // Escape means SKIP ALL, not "skip import": one keystroke abandons the
-        // whole of first run, exactly like the header control. It still cannot
-        // bypass the mandatory Privacy chapter — that is the host's job, and
-        // both exits route through it (see shell/boot/firstRun.tsx).
-        skipAll()
-        return
-      }
       if (event.key !== 'Tab') return
       const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(
         'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
@@ -458,9 +463,7 @@ export default function AgentImportFlow({
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-    // `skipAll` intentionally follows the current mutation state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, crewHidden, completionMutation.isPending, applyMutation.isPending, skipAllMutation.isPending, imeLatch])
+  }, [open, crewHidden, dialogRef, imeLatch])
 
   if (!open) return null
 

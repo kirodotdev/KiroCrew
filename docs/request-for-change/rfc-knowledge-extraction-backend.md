@@ -45,9 +45,9 @@ elsewhere.
 
 - The extraction pool is one `LLMPool` built by the gateway
   (`setup_knowledge_routes` in `dashboard/handlers/knowledge_lifecycle.py`).
-  Research Lab builds a second one, `LLMPool(pool_size=1)` with no session
-  manager (its `auto_research_llm_pool` in
-  `apps/builtins/auto_research/handlers.py`). There is no other caller.
+  There is no other caller. Research Lab runs from its own repository and
+  makes its model calls as one-shot turns through the App Kit (`ctx.turns`),
+  not through an `LLMPool`.
 - Each worker reads raw `config.json` `agent.acp_backend` (`_get_acp_backend`
   in `knowledge/llm_pool.py`), passes it through the selection gate
   (`resolve_selected_backend`, harness-parity H3) and keeps it only when it

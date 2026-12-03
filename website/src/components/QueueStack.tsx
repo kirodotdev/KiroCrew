@@ -421,6 +421,7 @@ function EditInput({ initial, onCommit, onCancel, onDraftChange, pastes = [] }: 
     // expand a token inline (the hook requires it for that).
     onPasteBlocksChange: () => {},
     showFullPastes: false,
+    fencePastedCode: false,
     inputRef: ref,
     valueRef: currentDraftRef,
     valueFromUserRef,

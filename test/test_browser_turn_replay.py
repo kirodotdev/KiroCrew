@@ -11,10 +11,11 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import shutil
 import stat
 import sys
 import threading
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -33,6 +34,7 @@ from kiro_crew.dashboard.handlers import browser_live as live_mod
 from kiro_crew.dashboard.handlers.sessions_parts import slot_teardown
 from kiro_crew.dashboard.routes import browser_live as route_slice
 from kiro_crew.dashboard.slot_buffers import MAX_SLOT_KEY_CHARS
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until
 
 pytestmark = pytest.mark.asyncio
@@ -829,6 +831,86 @@ def test_the_global_cap_evicts_the_oldest_turn_of_any_session(tmp_path: Path) ->
     assert [t["turn_id"] for t in store.list_turns("chat-b")] == ["t2"]
 
 
+_HOLDERS = [
+    "simulated",
+    pytest.param("real", marks=pytest.mark.skipif(os.name != "nt", reason="a Windows open")),
+]
+
+
+def _hold(kind: str, path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """Hold *path* as Windows does: deleting it is a sharing violation until released.
+
+    ``simulated`` raises winerror 32 from ``os.unlink`` for *path*'s name on any OS;
+    ``real`` opens it the way ``RecordingStore._read_bytes`` does. Returns the release.
+    """
+    import kiro_crew.platform_compat_files as files_mod
+
+    monkeypatch.setattr(files_mod, "_RMTREE_BACKOFF_SECONDS", 0)
+    if kind == "real":
+        fds = [os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))]
+
+        def close() -> None:
+            while fds:
+                os.close(fds.pop())
+
+        return close
+    # Windows walks a tree by path, so a held file stops only its own unlink.
+    monkeypatch.setattr(shutil.rmtree, "avoids_symlink_attacks", False)
+    held = [True]
+    real_unlink = os.unlink
+
+    def unlink(target: Any, *args: Any, **kwargs: Any) -> None:
+        if held and os.path.basename(os.fspath(target)) == path.name:
+            exc = PermissionError(13, "held", os.fspath(target))
+            exc.winerror = 32  # type: ignore[attr-defined]
+            raise exc
+        real_unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    return held.clear
+
+
+def _fill_with_event(store: rc.RecordingStore, key: str, turn: str, ts: int) -> Path:
+    """A finished turn of three frames and one event; returns its ``events.jsonl``."""
+    store.start_turn(key, turn, ts)
+    store.add_event(key, turn, {"ts": ts, "op": "other", "actor": "agent"})
+    for i in range(3):
+        store.add_frame(key, turn, jpeg((i * 40, 0, 0)), 64, 40, [], True, ts + i)
+    store.end_turn(key, turn, ts + 3)
+    return turn_dir(store.root().parent, key, turn) / "events.jsonl"
+
+
+@pytest.mark.parametrize("kind", _HOLDERS)
+def test_a_turn_whose_file_is_held_stays_counted_until_a_later_eviction_removes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """On Windows a held file cannot be deleted; forgetting the turn first leaked its
+    folder for good, since without ``meta.json`` nothing counted it again."""
+    size = len(jpeg())
+    cfg = rc.RecordingConfig(max_session_bytes=size * 7 + rc.TURN_META_BYTES * 2)
+    store = rc.RecordingStore(lambda: tmp_path, cfg)
+    events = _fill_with_event(store, KEY, "t1", 100)
+    release = _hold(kind, events, monkeypatch)
+    import kiro_crew.platform_compat_files as files_mod
+
+    clock = ManualClock()
+    clock.install(monkeypatch, files_mod)
+    try:
+        _fill(store, KEY, "t2", 200)
+        _fill(store, KEY, "t3", 300)
+        assert clock.sleeps == ()  # an eviction runs under the store lock: it never waits
+        assert [t["turn_id"] for t in store.list_turns(KEY)] == ["t1", "t3"]
+        assert (turn_dir(tmp_path, turn="t1") / "meta.json").is_file()
+        assert not turn_dir(tmp_path, turn="t2").exists()
+        fresh = rc.RecordingStore(lambda: tmp_path, cfg)
+        assert [t["turn_id"] for t in fresh.list_turns(KEY)] == ["t1", "t3"]
+    finally:
+        release()
+    _fill(store, KEY, "t4", 400)
+    assert [t["turn_id"] for t in store.list_turns(KEY)] == ["t3", "t4"]
+    assert not turn_dir(tmp_path, turn="t1").exists()
+
+
 def test_a_running_turn_past_the_cap_stops_keeping_frames_not_events(tmp_path: Path) -> None:
     size = len(jpeg())
     store = rc.RecordingStore(
@@ -1183,6 +1265,34 @@ async def test_a_delete_keeps_the_turns_it_is_told_to_keep(tmp_path: Path) -> No
     # With nothing to keep, the session goes whole, as before.
     assert store.delete_session(KEY, keep=set()) is True
     assert not (tmp_path / rc.RECORDINGS_DIRNAME / rc.session_dirname(KEY)).exists()
+
+
+@pytest.mark.parametrize("kind", _HOLDERS)
+@pytest.mark.parametrize("whole_session", [True, False])
+def test_a_delete_keeps_a_held_turn_counted_until_a_later_eviction_removes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, whole_session: bool
+) -> None:
+    size = len(jpeg())
+    cfg = rc.RecordingConfig(max_total_bytes=size * 7 + rc.TURN_META_BYTES * 2)
+    store = rc.RecordingStore(lambda: tmp_path, cfg)
+    events = _fill_with_event(store, KEY, "t1", 100)
+    kept = None if whole_session else {"k1"}
+    if kept:
+        store.start_turn(KEY, "k1", 150)  # a chat that reopened the key
+    release = _hold(kind, events, monkeypatch)
+    try:
+        assert store.delete_session(KEY, keep=kept) is True
+        assert "t1" in [t["turn_id"] for t in store.list_turns(KEY)]
+        assert sorted(p.name for p in turn_dir(tmp_path, turn="t1").iterdir()) == [
+            "events.jsonl",
+            "meta.json",
+        ]  # the held file stops only itself; meta.json goes last
+    finally:
+        release()
+    _fill(store, "chat-b", "t9", 200, n=5)  # another chat's turn needs the room
+    assert "t1" not in [t["turn_id"] for t in store.list_turns(KEY)]
+    assert not turn_dir(tmp_path, turn="t1").exists()
+    assert [t["turn_id"] for t in store.list_turns(KEY)] == ([] if whole_session else ["k1"])
 
 
 async def test_a_successor_that_starts_during_the_delete_keeps_its_turn(tmp_path: Path) -> None:

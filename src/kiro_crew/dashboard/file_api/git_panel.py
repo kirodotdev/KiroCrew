@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         deny_app_slot_session_access,
         effective_session_key,
         git_command_env,
+        is_sensitive_canonical_path,
         is_sensitive_path,
         load_window_off_loop,
         no_index_diff,
@@ -403,7 +404,7 @@ async def api_project_git_status(request: web.Request) -> web.Response:
     base = await asyncio.to_thread(lambda: os.path.realpath(os.path.expanduser(project)))
     # Both probes stat the filesystem (a stalled network mount would block the
     # event loop), so they run in a worker thread like the realpath above.
-    if await asyncio.to_thread(is_sensitive_path, base):
+    if await asyncio.to_thread(is_sensitive_canonical_path, base):
         _sel().log_api_access(
             caller=caller,
             operation="project_git_status",
@@ -808,7 +809,7 @@ async def api_project_git_log(request: web.Request) -> web.Response:
     base = await asyncio.to_thread(lambda: os.path.realpath(os.path.expanduser(project)))
     # Both probes stat the filesystem (a stalled network mount would block the
     # event loop), so they run in a worker thread like the realpath above.
-    if await asyncio.to_thread(is_sensitive_path, base):
+    if await asyncio.to_thread(is_sensitive_canonical_path, base):
         _sel().log_api_access(
             caller=caller,
             operation="project_git_log",

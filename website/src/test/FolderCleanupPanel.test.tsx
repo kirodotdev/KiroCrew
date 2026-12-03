@@ -22,7 +22,7 @@ import { api } from '../api/client'
 import dashboardReducer, { sseSlots } from '../store/dashboardSlice'
 import chatReducer from '../store/chatSlice'
 import { createTestStore } from './helpers'
-import type { ChatFolder, ChatSlot } from '../types'
+import type { ChatFolder, ChatSlot, CronJob } from '../types'
 import type { Slot } from '../pages/chat-sidebar/types'
 
 const FOLDERS = [
@@ -31,8 +31,10 @@ const FOLDERS = [
   { id: 'c', name: 'kirocrew-worker', parent_id: 'b' },
 ] as unknown as ChatFolder[]
 
-function mount(onClose = vi.fn(), props: Partial<ComponentProps<typeof FolderCleanupPanel>> = {}, state: { activeSlot?: string; strict?: boolean } = {}) {
+function mount(onClose = vi.fn(), props: Partial<ComponentProps<typeof FolderCleanupPanel>> = {}, state: { activeSlot?: string; strict?: boolean; jobs?: CronJob[] } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  // The job list the dashboard has cached; the panel never fetches it.
+  if (state.jobs) client.setQueryData(['cron-jobs'], state.jobs)
   // A fresh store per mount: a close leaves holds behind that must not reach the next test.
   const store = createTestStore({
     dashboard: { ...dashboardReducer(undefined, { type: '@@init' }), slots: (props.slots ?? []) as ChatSlot[] },
@@ -161,6 +163,25 @@ describe('FolderCleanupPanel on one folder', () => {
     await waitFor(() => expect(spy).toHaveBeenCalledWith({ includeTopLevel: false, root: 'a', ids: ['a', 'b', 'c'] }))
     expect(closed).toEqual(['s1', 's2', 's3'])
     await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+
+  it('notes on a row the scheduled jobs that report to it (#45688)', async () => {
+    vi.spyOn(api, 'cleanupChatFolders').mockImplementation(async (opts) => (
+      opts.dryRun ? { ids: ['a', 'b', 'c'], archived: {} } : { deleted: ['a', 'b', 'c'] }
+    ) as Cleanup)
+    const jobs = [
+      { id: 'j1', name: 'Morning digest', message: '', enabled: true, schedule: '', last_status: '', script: 'digest.py', session_key: 'dashboard:s2' },
+      { id: 'j2', name: 'Paused', message: '', enabled: false, schedule: '', last_status: '', script: 'digest.py', session_key: 'dashboard:s3' },
+    ] as CronJob[]
+    mount(vi.fn(), { root: FOLDERS[0], slots: SLOTS }, { jobs })
+    expect(await screen.findByText('oss / ci-blockers / kirocrew-worker')).toBeTruthy()
+    // s1's running turn as before; s2 names its job; s3's job is paused, so no note.
+    expect(screen.getAllByTestId('folder-cleanup-busy').map(n => n.textContent)).toEqual([
+      'It is still working on a reply. Closing stops that reply.',
+      'The scheduled job “Morning digest” reports to this chat. While the chat is closed, its results arrive as notifications instead, until you reopen it.',
+    ])
+    // A note, not a gate: Close stays the panel's one confirmation.
+    expect((screen.getByTestId('folder-cleanup-confirm') as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('says a conductor in the tree closes its open workers with it, by the server count (#31629)', async () => {

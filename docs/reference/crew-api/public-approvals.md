@@ -19,7 +19,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Read only: no route of this pair answers an approval. With no state, the pending ones are listed, oldest first. Proposed amendments, 2026-12-01, waiting for a maintainer's sign-off: (1) The list holds the tool approvals that turns in a conversation of this API raised themselves. An approval raised anywhere else on this Kiro Crew, a subagent's included, is not in it; the owner reads those from GET /v1/crew/owner/approvals. (2) An approval is listed only while its turn is running or has a kept record, and only until the gateway process ends. The approval of a turn that is not kept, and every approval from before a gateway restart, is not listed. Its record is not lost: GET /v1/crew/owner/approvals/{approval_id} still reads it, and one that was pending at the restart reads expired with reason gateway_restart there. (3) expires_at is not given: the gateway sets no time at which it answers by itself. (4) approval_url is not given: there is no approval page. (5) decided_by holds kind alone. (6) A query value the parameters do not allow, or an after that names no approval of the list, is 400 invalid_request.
+Read only: no route of this pair answers an approval. With no state, the pending ones are listed, oldest first. Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02: (1) The list holds the tool approvals that turns in a conversation of this API raised themselves. An approval raised anywhere else on this Kiro Crew, a subagent's included, is not in it; the owner reads those from GET /v1/crew/owner/approvals. (2) An approval is listed only while its turn is running or has a kept record, and only until the gateway process ends. The approval of a turn that is not kept, and every approval from before a gateway restart, is not listed. Its record is not lost: GET /v1/crew/owner/approvals/{approval_id} still reads it, and one that was pending at the restart reads expired with reason gateway_restart there. (3) expires_at is not given. An approval nobody answers is refused after the approval window, at most agent.tool_approval_timeout_secs (600 seconds unless set), and then reads expired with reason timeout. (4) approval_url is not given: there is no approval page. (5) decided_by holds kind alone. (6) A query value the parameters do not allow, or an after that names no approval of the list, is 400 invalid_request.
 
 Query parameters:
 
@@ -85,7 +85,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Proposed amendments, 2026-12-01, waiting for a maintainer's sign-off: (1) An approval that GET /v1/crew/approvals would not list is 404 not_found here: one that no turn in a conversation of this API raised itself, one whose turn is not kept, and one from before a gateway restart. Its record is not lost: GET /v1/crew/owner/approvals/{approval_id} still reads it. (2) expires_at and approval_url are not given, and decided_by holds kind alone, as in the list.
+Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02: (1) An approval that GET /v1/crew/approvals would not list is 404 not_found here: one that no turn in a conversation of this API raised itself, one whose turn is not kept, and one from before a gateway restart. Its record is not lost: GET /v1/crew/owner/approvals/{approval_id} still reads it. (2) expires_at and approval_url are not given, and decided_by holds kind alone, as in the list.
 
 Path parameters:
 
@@ -128,7 +128,7 @@ Response body fields (`application/json`), [Approval](schemas.md#approval):
 | `decided_at` | integer or null | no |  |
 | `expired_reason` | [ExpiredReason](schemas.md#expiredreason) or null | no | Only when state=expired. |
 | `decided_by` | object or null | no |  |
-| `answerable_by_you` | boolean | no | Proposed amendment, 2026-12-01, waiting for a maintainer's sign-off: whether the caller, as the person or app this credential stands for, can answer this approval now, through any route. For the owner it is true while the approval is pending; the owner answers through POST /v1/crew/owner/approvals/{approval_id}/decision. |
+| `answerable_by_you` | boolean | no | Amendment, 2026-12-01, accepted by a maintainer on 2026-12-02: whether the caller, as the person or app this credential stands for, can answer this approval now, through any route. For the owner it is true while the approval is pending; the owner answers through POST /v1/crew/owner/approvals/{approval_id}/decision. |
 | `approval_url` | string (uri) | no | Address of the approval page (a proposal). The app hands it to the user, who signs in in a small window under the Kiro Crew host name and answers there. The app itself cannot answer. |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
@@ -200,7 +200,7 @@ Response body fields (`application/json`), [Approval](schemas.md#approval):
 | `decided_at` | integer or null | no |  |
 | `expired_reason` | [ExpiredReason](schemas.md#expiredreason) or null | no | Only when state=expired. |
 | `decided_by` | object or null | no |  |
-| `answerable_by_you` | boolean | no | Proposed amendment, 2026-12-01, waiting for a maintainer's sign-off: whether the caller, as the person or app this credential stands for, can answer this approval now, through any route. For the owner it is true while the approval is pending; the owner answers through POST /v1/crew/owner/approvals/{approval_id}/decision. |
+| `answerable_by_you` | boolean | no | Amendment, 2026-12-01, accepted by a maintainer on 2026-12-02: whether the caller, as the person or app this credential stands for, can answer this approval now, through any route. For the owner it is true while the approval is pending; the owner answers through POST /v1/crew/owner/approvals/{approval_id}/decision. |
 | `approval_url` | string (uri) | no | Address of the approval page (a proposal). The app hands it to the user, who signs in in a small window under the Kiro Crew host name and answers there. The app itself cannot answer. |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.

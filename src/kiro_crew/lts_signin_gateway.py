@@ -32,7 +32,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import edition
-from kiro_crew.platform_compat import browser_open_with_user_lookup
+from kiro_crew.platform_compat import IS_MACOS, browser_open_with_user_lookup
 
 logger = logging.getLogger(__name__)
 
@@ -289,6 +289,21 @@ async def build_app(port: int, owner_id: str) -> web.Application:
     return app
 
 
+def _open_browser(url: str) -> None:
+    """Open *url*, except on a headless remote (SSH or Session Manager) shell off macOS.
+
+    There a console browser would take over the terminal; the gateway's own open
+    skips it too (``service_boot.py``). Runs on the opener thread, after the app
+    listens: the Session Manager check reads the process ancestry.
+    """
+    from kiro_crew.dashboard.urls import is_remote_session
+
+    has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if not has_display and not IS_MACOS and is_remote_session():
+        return
+    browser_open_with_user_lookup(webbrowser.open, url)
+
+
 async def serve_until_signed_in(
     port: int, owner_id: str, *, no_open: bool, start_args: tuple[str, ...] = ()
 ) -> int:
@@ -345,9 +360,7 @@ async def serve_until_signed_in(
         renew_at = time.monotonic() + renew_every
         print(f"Sign in to Kiro to start Kiro Crew: {url}", flush=True)
         if not no_open:
-            threading.Thread(
-                target=browser_open_with_user_lookup, args=(webbrowser.open, url), daemon=True
-            ).start()
+            threading.Thread(target=_open_browser, args=(url,), daemon=True).start()
         while not await asyncio.to_thread(signed_in):
             await asyncio.sleep(_WATCH_INTERVAL_SECS)
             if time.monotonic() >= renew_at:

@@ -1,5 +1,24 @@
 import { describe, it, expect } from 'vitest'
-import { baseRelease, compareVersions, isNewSection, notesPredateRunningRelease, stagedConsumesOffer } from './releaseVersion'
+import { baseRelease, compareVersions, containerImagePromptDue, isNewSection, notesPredateRunningRelease, stagedConsumesOffer } from './releaseVersion'
+
+describe('containerImagePromptDue', () => {
+  const status = {
+    update_required: true, update_image_version: '0.4.1',
+    update_image_command: 'docker pull ghcr.io/kirodotdev/kirocrew:0.4.1', update_min_version: '0.4.1',
+  }
+
+  it('requires an image prompt when the pullable image reaches the floor', () => {
+    expect(containerImagePromptDue(status)).toBe(true)
+  })
+
+  it('does not offer an image below the floor', () => {
+    expect(containerImagePromptDue({ ...status, update_min_version: '0.4.2' })).toBe(false)
+  })
+
+  it('does not offer an image without a pull command', () => {
+    expect(containerImagePromptDue({ ...status, update_image_command: '' })).toBe(false)
+  })
+})
 
 describe('compareVersions', () => {
   it('orders release cores numerically, not lexically', () => {

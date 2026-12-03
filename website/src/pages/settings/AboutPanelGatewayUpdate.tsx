@@ -24,10 +24,12 @@ import { fmtRelative } from '../../i18n/format'
 import { InAppUpdateFlow, RestartGatewayButton, copyCommand, useInstalledAndWaiting } from './AboutPanelUpdateFlow'
 import { AboutPanelUpdateChanges } from './AboutPanelUpdateChanges'
 import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from '../../components/chat-input/escapeOwners'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
 
-// AboutPanel.tsx owns this dialog's Escape (it refuses while an apply or
+// The confirm's own Escape layer owns its Escape (it refuses while an apply or
 // restart is in flight), so the trap is wired with Escape off and a stable
 // no-op in its place.
 const NO_ESCAPE = () => {}
@@ -786,8 +788,19 @@ export function AboutPanelUpdateConfirm({
   // Focus moves in on open, Tab stays inside, focus returns on close.
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
+  // Escape closes the dialog (unless an apply/restart is in flight) through the
+  // page-wide Escape stack (#25202): the dialog opens over the page, so one
+  // press closes only it. While an apply or restart is in flight the press is
+  // not the dialog's, so it passes on, as it used to travel on. A press from
+  // inside another dialog in front is that dialog's.
+  useEscapeLayer(true, e => {
+    if (escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    if (gwApply.isPending || restarting) return 'pass'
+    setShowConfirm(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
   return (
-    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- backdrop click-to-dismiss is a supplementary mouse affordance; the keyboard path is the document-level Escape listener in AboutPanel.tsx plus the Close button, and making the dialog surface itself a tab stop would put a stop in front of its own content
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- backdrop click-to-dismiss is a supplementary mouse affordance; the keyboard path is this dialog's Escape layer plus the Close button, and making the dialog surface itself a tab stop would put a stop in front of its own content
     <div ref={dialogRef} className="fixed inset-0 z-[100] flex items-center justify-center bg-bg/60 backdrop-blur-xs animate-rise p-safe"
          role="dialog" aria-modal="true" aria-label={i18nT('pages.settings.aboutPanel.update')}
          onClick={() => { if (!gwApply.isPending && !restarting) setShowConfirm(false) }}>

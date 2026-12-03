@@ -1,6 +1,6 @@
 ---
 title: Memory graph -- lay out every memory on the server, draw it with cosmos.gl
-status: accepted
+status: implemented
 author: buluoray
 created: 2026-11-26
 last-audited: 2026-11-26
@@ -14,15 +14,16 @@ superseded-by: []
 
 # RFC: Memory graph, laid out on the server
 
-**Status:** accepted. Accepted at team review, 2026-11-26 (maintainer Ray Xu),
+**Status:** implemented. Accepted at team review, 2026-11-26 (maintainer Ray Xu),
 with the memory page and search redesign it belongs to
 ([#43002](https://github.com/kirodotdev/KiroCrew/pull/43002)). The document
 merged in [#42947](https://github.com/kirodotdev/KiroCrew/pull/42947). It
 accepts two things: a new file on disk next to each memory store, and a new
 frontend dependency (cosmos.gl, §5.6). §5.7 says what the graph shows and what
 it no longer shows, and §12 records the decisions made while building it. The
-build is [#42948](https://github.com/kirodotdev/KiroCrew/pull/42948), stacked
-on the memory page PRs. Every main-side reference below was read at
+build, [#42948](https://github.com/kirodotdev/KiroCrew/pull/42948), merged on
+2026-12-02, and the gateway now builds the layout before the graph is first
+opened. Every main-side reference below was read at
 `3e1a8a99cd`; this revision was checked against `fa33c7d2fd`.
 
 ## 1. Summary
@@ -187,7 +188,7 @@ scoping as today's graph route, and none of it is tied to a renderer:
 
 | Route | Returns |
 |---|---|
-| `GET /api/memory/graph/overview?store=` | clusters with position, radius and count, plus totals |
+| `GET /api/memory/graph/overview?store=` | clusters with position, radius and count, plus totals, bounds, `layout` and `revision` (moves whenever a node page could differ, so the browser reads nodes again only then) |
 | `GET /api/memory/graph/nodes?store=&bbox=&kinds=&cursor=&limit=` | nodes in the box, heaviest first, at most 2,000 per page, with a cursor |
 | `GET /api/memory/graph/search?store=&q=&mode=&kind=` | id and position of every record the Memories list lists for the same words |
 | `GET /api/memory/graph/select?store=&bbox=&kind=` | how many nodes the box holds, loaded or not |
@@ -268,9 +269,34 @@ experiences in the Memories list and on the graph.
 
 ## 6. Migration plan
 
-There is no data migration. The first open of a store with no layout file
-starts a build: 0.6-2.2 s at today's sizes. Until it finishes, the graph shows
-its normal loading state.
+There is no data migration. After a gateway start, once boot migration and
+re-embedding are over, the gateway's memory loop builds the layout of each open
+store that has memories and no usable layout file (missing, or of another
+`LAYOUT_VERSION`), one store at a time, the Global store first, and adopts each
+build itself once it exits, so the next start builds nothing for that store
+(`memory_graph_service.start_due_build`). That costs one core for the build at
+such a boot: 9-11 s for a 23,015-memory store of short texts, 16-19 s at 600
+characters a memory, 37-40 s at 2,500, with a child peak of 290-390 MB. A
+person's own graph open is never queued behind it: a store whose layout is
+missing builds at once on its first open, beside any background build, and a
+store whose background build is running waits for that build. A bot store that
+nothing has opened since boot is built on its first open, as before. A build
+that exits after the loop's last pass and before a stop is not adopted, and the
+next start builds that store again. The build child exits once its stdin
+pipe, which the gateway writes, closes, which happens on a stop, a crash, a kill
+and an in-place restart, or once the gateway pid it was given is gone. The worst
+case: one build child is left behind, finishing the one build it was started for: 10.9 s for 23,015 memories of short text, 19.1 s at 600 characters a memory and 47.7 s at 2,500 (three runs each on one core, synthetic stores; longer for a larger store), with a peak resident size of 287 MB to 394 MB on those stores. Nobody adopts its result, and the next build's start tries to remove its work file. It can happen only while a forked copy of the gateway that has not yet closed its descriptors holds the pipe's write end across an in-place restart, which keeps the pid the child was given, so neither watcher fires. A watcher's exit is non-zero, each attempt writes its own
+work file, and only a live gateway adopts its own attempt's file, after exit 0,
+so a half-written file is never served. No new child is admitted after the gateway's stop signal is set.
+Each adopted build logs
+its store, rows, seconds and bytes, at the default log level too.
+
+On Windows none of the above runs (#46207). The build child is the plain one,
+with no tie to the gateway, and there is no build before the first open: the
+first open of a store with no layout file starts a build, as before. If the
+gateway stops or dies during a build, the child finishes that one build and
+exits, nobody adopts its output, and the next build's start removes its work
+file.
 
 ## 7. Backward compatibility
 
@@ -340,7 +366,8 @@ decisions were made while building it, in
   fades.
 - **No work at gateway boot.** The layout code imports numpy, so the dashboard
   registers the graph routes without it and imports the graph service on the
-  first graph request.
+  first graph request, or, on macOS and Linux, in the memory loop's pass after
+  boot that builds a layout before its first open.
 - **The routes say what they do.** Each one first brings the layout file up to
   date, and may start a background build, so `route_access` names them
   `memory.graph.<route>.refresh`, not `.read`.

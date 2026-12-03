@@ -3,6 +3,7 @@ import { WidgetFrameProfileContext, widgetFramePolicy } from './widgetFrameProfi
 import { widgetHeightKey, getWidgetHeight, setWidgetHeight, estimateWidgetHeight, clampFrameHeight } from '../utils/widgetHeights'
 import { Maximize2, Minimize2, ExternalLink, Download, RotateCw, Eye } from 'lucide-react'
 import { Btn, IconButton, IconButtonGroup } from './ui'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { useTheme } from '../hooks/useTheme'
 import { AGENT_PAGE_SANDBOX, buildSrcdoc, popoutLinkBridgeScript, readThemeVars } from '../lib/widgetSrcdoc'
 import { analyzeWidgetComplexity } from '../lib/widgetComplexity'
@@ -119,7 +120,14 @@ interface WidgetFrameProps {
 
 const NO_BLOCKED: readonly BlockedLink[] = []
 
-export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, slotKey, blockedLinks = NO_BLOCKED, linksPending = false }: WidgetFrameProps) {
+/** In a kept host that moves (the chat's side panel across a fold), the browser
+ *  reloads this frame onto its spent single-use document URL, a 404, so the
+ *  widget starts over with a new document instead (`RemountOnHostMove`). */
+export default function WidgetFrame(props: WidgetFrameProps) {
+  return <RemountOnHostMove><WidgetDocumentFrame {...props} /></RemountOnHostMove>
+}
+
+function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey, blockedLinks = NO_BLOCKED, linksPending = false }: WidgetFrameProps) {
   // Re-read theme CSS vars whenever the resolved theme, active color theme,
   // or themeVersion counter changes. themeVersion is the trigger for
   // in-place custom-theme edits via the theme editor: the slug stays the

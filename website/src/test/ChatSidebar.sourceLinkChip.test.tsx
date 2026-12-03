@@ -35,6 +35,13 @@ vi.mock('../guide/GuideContext', async (importOriginal) => {
   return { ...actual, useGuide: () => (guideView.current ? { view: guideView.current } as unknown as ReturnType<typeof actual.useGuide> : null) }
 })
 
+// The sessions open in a popout window; empty unless a test sets some.
+const { poppedOut } = vi.hoisted(() => ({ poppedOut: { current: new Set<string>() } }))
+vi.mock('../hooks/useChatPopouts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../hooks/useChatPopouts')>()
+  return { useChatPopouts: () => ({ ...actual.useChatPopouts(), poppedOut: poppedOut.current }) }
+})
+
 vi.mock('../store/chatSlice', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../store/chatSlice')>()
   return { ...actual, switchSlot: (...args: unknown[]) => switchSlotMock(...args) }
@@ -180,6 +187,7 @@ describe('ChatSidebar – PR chip', () => {
     sessionStorage.clear()
     vi.clearAllMocks()
     guideView.current = null
+    poppedOut.current = new Set()
   })
 
   it('keeps the button a guide step points at on the open row of a narrow title-only card, with the strip reserved', () => {
@@ -296,6 +304,37 @@ describe('ChatSidebar – PR chip', () => {
     expect(marker.getAttribute('role')).toBe('img')
     expect(marker.getAttribute('aria-label')).toBe('Muted: no chime, toast or badge')
     expect(marker.closest('[data-testid="session-compact-marks"]')).toBeTruthy()
+  })
+
+  it.each([
+    ['popped-out', {}, 'pages.chatSidebar.popped_out_to_a_separate_window'],
+    ['incognito', { memory_mode: 'incognito' }, 'pages.chatSidebar.incognito_no_memory_writes'],
+    ['temporary', { memory_mode: 'temporary' }, 'pages.chatSidebar.temporary_no_memory_reads_or_writes'],
+    ['released', { process: 'released' }, 'pages.chatSidebar.process_released'],
+    ['pinned', { pinned: true }, 'pages.chatSidebar.pinned'],
+  ] as const)('keeps the %s marker, with the full card\'s label, on the title line of a title-only card', (state, extra, labelKey) => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ compactSessionCards: true }))
+    if (state === 'popped-out') poppedOut.current = new Set(['s2'])
+    const compactRows = [{ ...slots[1], ...extra }] as ChatSlot[]
+
+    renderSidebar({ onOpenSource: took(), rows: compactRows })
+
+    const marker = screen.getByTestId(`session-row-${state}`)
+    expect([marker.getAttribute('role'), marker.getAttribute('aria-label'), marker.getAttribute('title'), !!marker.closest('[data-testid="session-compact-marks"]')])
+      .toEqual(['img', i18nT(labelKey), i18nT(labelKey), true])
+  })
+
+  it('puts the session-state markers after every other title-line mark, in the full card\'s order', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ compactSessionCards: true }))
+    poppedOut.current = new Set(['s2'])
+    const compactRows = [{ ...slots[1], pending_approval: true, muted: true, memory_mode: 'incognito', process: 'released', pinned: true }] as ChatSlot[]
+
+    renderSidebar({ onOpenSource: took(), rows: compactRows })
+
+    const marks = document.querySelector('[data-slot-key="s2"] [data-testid="session-compact-marks"]')!
+    expect([...marks.querySelectorAll('[role="img"]')].map(el => el.getAttribute('data-testid'))).toEqual([
+      'session-compact-attention', 'session-row-muted', 'session-row-popped-out', 'session-row-incognito', 'session-row-released', 'session-row-pinned',
+    ])
   })
 
   it('keeps the sign-in advice in an interrupted mark on a title-only card', () => {

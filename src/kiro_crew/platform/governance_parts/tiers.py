@@ -305,8 +305,11 @@ def _intersect_update_pins(authority: UpdatePins, subordinate: UpdatePins) -> Up
     one the authority left empty tightens the ceiling and must not be discarded.  Two
     source globs have no expressible intersection, so where both are set the
     authority's stands (the subordinate cannot loosen it; its own narrowing is not
-    applied).  Two floors intersect as the higher one; an unparseable floor imposes
-    none (:meth:`UpdatePins.meets_min_version`), so it yields to a parseable one.
+    applied).  Two floors intersect as the higher one; at one release a PEP 440
+    stamped authority floor (``0.12.3rc13``) yields to the other tier's, so the
+    downgrade refusal, which reads the kept floor in PEP 440 order, keeps a
+    subordinate's final-release floor.  An unparseable floor imposes none
+    (:meth:`UpdatePins.meets_min_version`), so it yields to a parseable one.
     ``unattended_apply`` is a restriction too: ``true`` is the permissive value an
     absent key also reads as, so either tier's ``false`` stands.
     """
@@ -324,8 +327,17 @@ def _intersect_update_pins(authority: UpdatePins, subordinate: UpdatePins) -> Up
             min_version = subordinate.min_version
         elif lower:
             width = max(len(upper), len(lower))
-            if lower + (0,) * (width - len(lower)) > upper + (0,) * (width - len(upper)):
+            upper_release = upper + (0,) * (width - len(upper))
+            lower_release = lower + (0,) * (width - len(lower))
+            if lower_release > upper_release:
                 min_version = subordinate.min_version
+            elif lower_release == upper_release:
+                # Only a PEP 440 stamp (`0.12.3rc13`) yields, the one spelling the dash split
+                # cannot read: a pair it reads keeps the authority's spelling, and the
+                # downgrade refusal ranks the stamp below its release.
+                core = authority.min_version.split("-")[0].split("+")[0]
+                if any(char.isalpha() for char in core):
+                    min_version = subordinate.min_version
     unattended_apply = authority.unattended_apply and subordinate.unattended_apply
     return replace(
         authority,

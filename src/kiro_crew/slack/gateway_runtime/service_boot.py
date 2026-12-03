@@ -852,6 +852,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
                     f"version took that name. Your copy was moved to {path} and is no "
                     "longer loaded. To use it again, rename that folder to a name no "
                     "built-in skill uses, without the leading dot.",
+                    i18n={"id": "skill_set_aside", "params": {"name": name, "path": str(path)}},
                 )
 
         task = asyncio.create_task(_notify_set_aside_skills(sync_task))
@@ -1705,10 +1706,9 @@ async def run(self: GatewayOrchestrator) -> None:
                 print(line)
 
             # Auto-open dashboard — skip on headless remote sessions
-            from kiro_crew.dashboard.urls import is_ssm_session
+            from kiro_crew.dashboard.urls import is_remote_session
 
-            _is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
-            _is_remote = _is_ssh or is_ssm_session()
+            _is_remote = is_remote_session()
             _has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
             _skip_open = _is_remote and not _has_display and sys.platform != "darwin"
             if self._no_open or not self._cfg.dashboard.auto_open_browser:

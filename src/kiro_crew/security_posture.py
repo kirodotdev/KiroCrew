@@ -368,6 +368,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # README requires rather than a boundary's own guarantee. The surfaces
         # that SHOW frame-derived text are the registered sinks.
         "acp/_frame_record.py",
+        # Capture-side the same way: `kirocrew eval capture` scrubs each user turn
+        # and tool name of a recorded chat as it WRITES the scenario file the
+        # operator named (or ./evals/), so a credential never lands in a file they
+        # may commit beside their evals. No transport and no audience: the file is
+        # on the operator's own disk and the command prints only counts and the path.
+        "eval/capture.py",
         # Internal coordinator partitions behind the single registered subagent
         # output boundary, ``subagent_parts/run_output.py``.  They redact lifecycle
         # payloads before handing them to facade-owned event/completion callbacks,
@@ -464,6 +470,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # the spawned app's own code and emits nothing, so, as for
         # `apps/scrub_sdk.py`, the app's own write is the boundary.
         "apps/backend_sdk/redaction.py",
+        # Pure helper: `redacted_for_app` returns a redacted copy and emits nothing; the
+        # seams that hand it to the app (the gh output, a turn's reply) are the sinks.
+        "apps/app_redaction.py",
         # Scrubs, through ScrubSDK, the two texts an app writes onto its own chat
         # slot that the dashboard pushes to every client: a queued message's
         # `queued` row and the slot title. It owns no output -- both leave only in
@@ -530,6 +539,18 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # guard protects is served by `dashboard/handlers/memory_edit.py`, the
         # registered sink for the records surface.
         "memory_edit.py",
+        # Redacts cluster labels and node names while it BUILDS the graph layout
+        # file, so the stored layout never holds unredacted text. It emits
+        # nothing: the layout is served by `dashboard/handlers/memory_graph_layout_api.py`,
+        # listed with the dashboard handlers below.
+        "memory_graph_layout.py",
+        # The graph routes' redaction, remembered: runs the memory scrubber for
+        # `dashboard/handlers/memory_graph_layout_api.py` (the registered sink) and for
+        # the layout build, and keeps the answers. It emits nothing itself.
+        "memory_graph_redact.py",
+        # Files and reads those already-redacted answers in the layout file
+        # (`redacted_get` / `redacted_put`); it never runs a redactor or emits.
+        "memory_graph_sidecar.py",
         # Same shape: applies a redactor the CALLER injects, to scan the form a
         # platform will actually render (markup collapsed, ANSI stripped). It owns
         # no output of its own -- the registered sinks are the modules that call
@@ -1030,6 +1051,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/handlers/memory.py",
         "dashboard/handlers/memory_embeddings.py",
         "dashboard/handlers/memory_graph.py",
+        "dashboard/handlers/memory_graph_layout_api.py",
         "dashboard/handlers/optimizer.py",
         "dashboard/handlers/prompts_authoring.py",
         "dashboard/handlers/prompts_reading.py",
@@ -1345,17 +1367,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "deploy/profiles.py",
         "deploy/scan.py",
         # Bundled app backends: each app's own surface, not core egress.
-        "apps/builtins/auto_research/handlers.py",
-        # A behavior-preserving decomposition of the Research Lab backend. These
-        # modules feed the same app-owned HTTP/SSE surface as handlers.py; the
-        # split adds no transport or audience and therefore no posture sink.
-        "apps/builtins/auto_research/campaign/agent_mode.py",
-        "apps/builtins/auto_research/campaign/exploration.py",
-        "apps/builtins/auto_research/campaign/lifecycle.py",
-        "apps/builtins/auto_research/campaign/publication.py",
-        "apps/builtins/auto_research/campaign/storage.py",
-        "apps/builtins/auto_research/campaign/untrusted.py",
-        "apps/builtins/auto_research/campaign/workflow_mode.py",
         "apps/builtins/code_review_sage/sage_lib/learning.py",
         "apps/builtins/code_review_sage/sage_lib/pipeline.py",
         "apps/builtins/code_review_sage/sage_lib/report.py",
@@ -1580,6 +1591,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _exfil_heuristic_items,
         _own_namespace_prefixes,
         _redaction_sink_items,
+        _sandbox_payload,
         _sensitive_path_items,
         _suspicious_pattern_items,
         _token_auth_items,

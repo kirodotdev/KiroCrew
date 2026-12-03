@@ -1155,6 +1155,11 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # a conversation export whose access cannot be recorded is dropped from the
     # archive rather than shipped unaudited.
     "aws_control.conversation_export": ".local/share/{kiro-cli,amazon-q}/data.sqlite3",
+    # The same store and the same table-scoped, redacted copy, read by the gateway
+    # itself for an app that holds the ``export.conversations`` grant
+    # (``apps.host_export_conversations``). Audited on every outcome and fail-closed on
+    # success, as above; the copy lands only in that app's own ``exports`` folder.
+    "apps.host_export.conversations": ".local/share/{kiro-cli,amazon-q}/data.sqlite3",
     # Class 2. kiro-cli's MCP OAuth artifact cache under ``~/.aws/sso/cache``.
     # ``kiro_crew.mcp_grant.grant_present`` STATS the paired
     # ``<sha256(mcp_url)>.token.json`` / ``.registration.json`` artifacts to learn

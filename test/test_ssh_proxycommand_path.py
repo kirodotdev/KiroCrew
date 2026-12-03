@@ -208,7 +208,7 @@ async def test_remote_restart_through_a_proxycommand_finds_the_plugin(gui_gatewa
 @pytest.mark.asyncio
 async def test_diagnostics_ssh_probe_through_a_proxycommand_finds_the_plugin(gui_gateway):
     sysbin, _install, heads = gui_gateway
-    assert await diagnostics._probe_ssh("ds-abc", connect_timeout_secs=5) is True
+    assert await diagnostics._probe_ssh("ds-abc", connect_timeout_secs=5) == (True, "")
     assert _is_resolved_ssh(heads[-1], sysbin)
 
 

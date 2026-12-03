@@ -238,14 +238,15 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
                 opacity modifier: the theme colours are raw var() references,
                 so Tailwind opacity variants silently generate nothing. */}
             <div className={`${ROW_RAIL_CLASS} border-l-[color-mix(in_srgb,var(--accent)_70%,transparent)]`}>
-              <div ref={bodyRef} onScroll={onBodyScroll} onWheel={onBodyWheel} data-testid="thinking-body" className="max-h-[360px] overflow-auto">
-                {/* The RAIL spans the row so its edge aligns with the tool
-                    payload box, but the prose inside is capped at a readable
-                    measure — reasoning is sentences, not code, and ~140-char
-                    lines across the full column are harder to read than the
-                    alignment is worth. */}
+              {/* The RAIL spans the row so its edge aligns with the tool
+                  payload box, but the scroll box is capped at a readable
+                  measure — reasoning is sentences, not code. The cap sits on
+                  the scroll box, not the prose, so its scrollbar and wheel
+                  area end where the text does; the 12px font rides with it
+                  because `ch` is measured in the element's own font. */}
+              <div ref={bodyRef} onScroll={onBodyScroll} onWheel={onBodyWheel} data-testid="thinking-body" className="max-h-[360px] max-w-[65ch] overflow-auto text-[12px] leading-5">
                 <div
-                  className="py-1 max-w-[65ch] text-[12px] text-muted leading-5 whitespace-pre-wrap"
+                  className="py-1 text-muted whitespace-pre-wrap"
                   style={{ wordBreak: 'break-word' }}
                 >
                   {shown}

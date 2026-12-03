@@ -570,7 +570,9 @@ async def test_a_yes_on_a_host_that_is_not_served_names_no_owners_step(
 
     answer = await access.answer(SESSION, ARGS)
 
-    assert answer == {"ok": False, "reason": resolve.NOT_SERVED, "code": "not_served"}
+    reason = f"{resolve.NOT_SERVED} {resolve.NOT_SERVED_STEP}"
+    assert answer == {"ok": False, "reason": reason, "code": "not_served"}
+    assert resolve.OWNER_STEP not in reason
     assert fake_aws.calls == []
 
 

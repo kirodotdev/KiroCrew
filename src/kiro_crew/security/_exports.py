@@ -570,6 +570,7 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "redact_and_truncate",
     "redact_credentials",
     "redact_exfiltration_urls",
+    "redact_exfiltration_urls_then_credentials",
     "redact_local_paths",
     "redact_path_segments",
     "redact_with_findings",

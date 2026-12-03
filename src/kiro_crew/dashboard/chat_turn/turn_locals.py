@@ -83,6 +83,14 @@ class _ChatTurn:
     _replay: "frozenset[ReplayFamily]"
     _synthetic_recovery_turn: "bool"
     _replays_completion: "bool"
+    # The sender line this turn's first attempt stamped, when this turn retries a
+    # person's request (``queue_drain`` from ``_queue_recovery``'s entry); else "".
+    _recovery_sender: "str"
+    # The sender line this turn's prompt carries, taken out of any requeued text.
+    _sender_stamp: "str"
+    # Look-alike sender tags are scrubbed from text people wrote (a Shared Crew,
+    # or a turn with a sender line): read by every later prepend.
+    _sender_tags: "bool"
     _steer_possibly_delivered: "bool"
     _responsive_human: "bool"
     _responsive_protected: "bool"
@@ -427,6 +435,7 @@ class _ChatTurn:
         _replay: "frozenset[ReplayFamily]",
         _synthetic_recovery_turn: "bool",
         _replays_completion: "bool",
+        _recovery_sender: "str" = "",
         _steer_possibly_delivered: "bool",
         _responsive_human: "bool",
         _responsive_protected: "bool",
@@ -468,6 +477,9 @@ class _ChatTurn:
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn
         self._replays_completion = _replays_completion
+        self._recovery_sender = _recovery_sender
+        self._sender_stamp = ""
+        self._sender_tags = False
         self._steer_possibly_delivered = _steer_possibly_delivered
         self._responsive_human = _responsive_human
         self._responsive_protected = _responsive_protected

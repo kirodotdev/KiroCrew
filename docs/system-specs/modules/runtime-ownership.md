@@ -894,9 +894,11 @@ recover.
 
 ## Known gaps
 
-- **A Windows tree whose root exited is kept, not ended.** The sweeps keep such a row
-  while a process that may be its child runs, and end none of it: a new gateway holds no
-  exact identity for those processes ([session](session.md), "Reclaim identity").
+- **Some of a Windows tree whose root exited is kept, not ended.** The next gateway ends
+  the descendants an `AcpRuntime` recorded, by exact identity, but not an `AcpClient` tree,
+  a descendant created after the last recorded pass, a token-less row, or a process the
+  recorder's walk never reached: the sweeps end none of those ([session](session.md),
+  "Reclaim identity").
 
 - **A session token binds only where the tables can speak.** `X-Session-Token` is
   a bearer: a same-uid process that can read `/proc/<pid>/environ` can present a

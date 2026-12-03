@@ -188,6 +188,7 @@ _RECORD_FIELDS: tuple[str, ...] = (
     "concurrency_cap",
     "new_goal",
     "reason",
+    "pending_wake_at",
 )
 
 #: Fields ``work_ledger_read`` forwards as a query string. Same defence as
@@ -800,6 +801,15 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                         ),
                     },
                     "reason": {"type": "string", "enum": list(WORK_CONDUCTOR_RETIRE_REASONS)},
+                    "pending_wake_at": {
+                        "type": "string",
+                        "description": (
+                            "verdict=pending only: when to recheck, an ISO-8601 time with "
+                            "a zone, in the future and at most 24 hours ahead. Your patrol "
+                            "wakes you once at its first tick at or after it while the item "
+                            "is still done and pending. Every verdict replaces it."
+                        ),
+                    },
                 },
                 "required": ["action"],
             },

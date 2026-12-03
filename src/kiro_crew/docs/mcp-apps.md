@@ -24,7 +24,12 @@ To use a vault credential, save it under **Settings > Secrets** and use
 `secret://KEY` as the environment value. Route the server through **MCP
 Management**, approve the launch, and restart Crew before using it; only the
 MCP gateway resolves that reference. Routing works for command-based stdio
-servers, not URL-based HTTP/SSE servers.
+servers, not URL-based HTTP/SSE servers. On an MCP registry-governed install
+(`agent.mcp_registry_mode`), no `secret://` reference is resolved for your own
+servers while that mode is on, routed or not: Kiro Crew does not start such a
+server, and routing it does not change that. Only a server the organization's
+MCP registry lists runs in that mode: remove the server, or ask the registry's
+administrator to list it.
 
 ## Enabling it
 

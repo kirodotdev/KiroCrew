@@ -71,7 +71,7 @@ def server_state(name: str, params: dict[str, Any] | None = None) -> dict[str, A
                 "has_server": name in read["servers"],
             }
         }
-    from kiro_crew.dashboard.change_cards_readers import _mcp_exists, _mcp_scopes
+    from kiro_crew.dashboard.change_cards import _mcp_exists, _mcp_scopes
     from kiro_crew.dashboard.handlers.mcp import _get_kirocrew_entry
     from kiro_crew.dashboard.handlers.mcp_custom import _update_carried
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted

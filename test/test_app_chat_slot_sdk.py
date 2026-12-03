@@ -358,7 +358,7 @@ def test_a_refused_project_is_audited_under_the_app(tmp_path, monkeypatch, patch
     audit = _Audit()
     monkeypatch.setattr(chat_handlers, "sel", lambda: audit)
     answer: Any = True if patched == "is_sensitive_canonical_path" else "overlap"
-    monkeypatch.setattr(chat_handlers, patched, lambda path: answer)
+    monkeypatch.setattr(chat_handlers, patched, lambda path, backend=None: answer)
     state = _StampingState()
     with pytest.raises(chat_slot_sdk.ChatSlotProjectRefused) as refused:
         _run(_sdk().open(state, KEY, project=str(project)))

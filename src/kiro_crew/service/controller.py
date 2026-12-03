@@ -596,6 +596,15 @@ def restart_policy_notes() -> list[str]:
     return []
 
 
+def two_scope_unit_note() -> "str | None":
+    """The note saying our unit is installed in both systemd scopes, with the
+    cleanup of the per-user one (:func:`linux.two_scope_unit_note`); ``None``
+    off systemd and when one scope or neither holds it."""
+    if current_platform() == Platform.SYSTEMD:
+        return linux.two_scope_unit_note()
+    return None
+
+
 class ServiceStopRefused(RuntimeError):
     """The service manager refused to stop a running unit.
 

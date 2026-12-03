@@ -120,7 +120,7 @@ class TestHttpErrorBody:
     @pytest.mark.parametrize(
         ("code", "expected"),
         [
-            ("caller_record_missing", "cron or subagent record no longer exists"),
+            ("caller_record_missing", "cron, subagent or workflow run record no longer exists"),
             ("unix_peer_unverified", "could not verify this Unix-socket caller"),
             ("peer_session_mismatch", "bound to a different session"),
         ],

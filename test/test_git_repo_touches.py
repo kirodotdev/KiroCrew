@@ -280,7 +280,7 @@ class TestResolveRepoRoots:
         at_limit = "/" + "a" * (touches.MAX_REPO_PATH_CHARS - 1)
         oversized = at_limit + "b"
         monkeypatch.setattr(touches, "find_git_root", lambda path: path)
-        monkeypatch.setattr(touches, "is_sensitive_path", lambda path: False)
+        monkeypatch.setattr(touches, "is_sensitive_canonical_path", lambda path: False)
         realpath = touches.os.path.realpath
         first = str(tmp_path / "first")
         second = str(tmp_path / "second")
@@ -450,7 +450,7 @@ class TestResolveRepoRoots:
 
     def test_sensitive_root_is_dropped(self, tmp_path, monkeypatch):
         repo = _init_repo(tmp_path / "repo")
-        monkeypatch.setattr(touches, "is_sensitive_path", lambda p: p == _real(repo))
+        monkeypatch.setattr(touches, "is_sensitive_canonical_path", lambda p: p == _real(repo))
         assert touches.resolve_repo_roots([str(repo / "x")]) == []
 
     def test_distinct_roots_take_their_latest_position(self, tmp_path):

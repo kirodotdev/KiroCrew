@@ -66,6 +66,7 @@ import {
   holdComposerSend,
   registerComposerUpload,
   finishComposerAttachment,
+  landComposerAttachments,
   releaseComposerSend,
   reportComposerUploadProgress,
   unregisterComposerUpload,
@@ -80,7 +81,7 @@ interface ChatPageResourcesComposerPorts {
   drafts: MutableRef<Record<string, string>>
   currentProjectRef: MutableRef<string | undefined>
   voiceCaretRef: MutableRef<{ start: number; end: number } | null>
-  voicePendingCaretRef: MutableRef<number | null>
+  voicePendingCaretRef: MutableRef<number | { start: number; end: number } | null>
   saveDrafts: () => void
   /** True while the composer is locked (a memory-mode switch in flight):
    *  composer drops, pastes and attachments are refused. */
@@ -713,7 +714,7 @@ export function useChatPageResourcesController({
     setUploading(true)
     holdComposerSend(requestSlot)
     // A memory-mode switch can replace the slot while the capture runs; the pin
-    // keeps its successor resolvable so a failure is reported where it lives.
+    // keeps its successor resolvable so the file or a failure lands where it lives.
     pinSlotSuccession(requestSlot)
     let completedPaths: string[] = []
     try {
@@ -733,8 +734,12 @@ export function useChatPageResourcesController({
         m => showActionError(m),
       )
     } finally {
+      // Where the slot lives once a switch has committed; until then that switch
+      // collects what lands in `requestSlot`. The hold stays where it was taken.
+      const landing = resolveSlotSuccession(requestSlot, { committedOnly: true }) ?? requestSlot
       releaseSlotSuccession(requestSlot)
-      finishComposerAttachment(requestSlot, completedPaths)
+      landComposerAttachments(landing, completedPaths)
+      releaseComposerSend(requestSlot)
       setUploading(false)
     }
   }, [activeSlotRef, setUploading, showActionError, reportAttachmentFailure])

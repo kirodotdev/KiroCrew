@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { RotateCw, SendHorizontal, X } from 'lucide-react'
 import { api, type DashboardManifest } from '../../api/client'
+import { RemountOnHostMove } from '../../components/AdoptPaneHost'
 import { apiErrorCode, isNotFoundError } from '../../api/apiError'
 import { retryPolicy } from '../../api/queryClient'
 import { Badge, Btn, IconButton } from '../../components/ui'
@@ -277,7 +278,15 @@ export function dashboardQueryKey(target: DashboardTarget): readonly string[] {
     : [SESSION_DASHBOARD_QUERY_PREFIX, target.slot]
 }
 
-export default function CrewDynamicDashboard({ target, displayName, avatar, onAct, onActKeep, onSend, preview = false, onPreviewGone, onPreviewLoaded, onOpenProfileTab, onOpenLink, dashboardSlug = '', relayWheel = false }: {
+/** In a kept host that moves (the Dashboard tab of the chat's side panel across
+ *  a fold), the browser reloads the frame onto its spent single-use document
+ *  URL, a 404, so the dashboard starts over with a new document instead
+ *  (`RemountOnHostMove`). */
+export default function CrewDynamicDashboard(props: ComponentProps<typeof CrewDashboardFrame>) {
+  return <RemountOnHostMove><CrewDashboardFrame {...props} /></RemountOnHostMove>
+}
+
+function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onSend, preview = false, onPreviewGone, onPreviewLoaded, onOpenProfileTab, onOpenLink, dashboardSlug = '', relayWheel = false }: {
   target: DashboardTarget
   /** Claim a link the page asked for, after the link bridge's frame, URL and click
    *  checks and before its in-app and new-tab opens: answer true for a link the

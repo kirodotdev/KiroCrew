@@ -26,6 +26,8 @@ from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 from conftest import make_dir_link
 from kiro_crew import pinned_fs
 from kiro_crew import snapshot as snap
+from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
+from kiro_crew.staging import STAGING_DIRNAME
 
 # Unique enough that the interception below can key on the base name alone, which is
 # what makes it work for a bare name opened relative to a directory descriptor as
@@ -49,8 +51,8 @@ def _is_denied(path, name: str, home) -> bool:
     """Whether *path* names the live *name* under *home*, or names it bare.
 
     A BARE name is how the pinned walks ask, through a directory descriptor. An absolute
-    path is denied only inside the data home and not under ``<data home>/staging``
-    (``kiro_crew.staging``), where the staged copy has the same base name: refusing it
+    path is denied only inside the data home and not under a scratch root the staged copy
+    is made in (:func:`_scratch_roots`), where it has the same base name: refusing it
     would fake a failure the product never produces.
     """
     if isinstance(path, int):
@@ -63,13 +65,20 @@ def _is_denied(path, name: str, home) -> bool:
         return False
     if not os.path.dirname(text):
         return True
-    from kiro_crew.staging import STAGING_DIRNAME
-
-    for root in {str(home), os.path.realpath(home)}:
-        staging_root = os.path.join(root, STAGING_DIRNAME)
+    for staging_root in _scratch_roots(home):
         if text == staging_root or text.startswith(staging_root + os.sep):
             return False
     return text.startswith(str(home)) or text.startswith(os.path.realpath(home))
+
+
+def _scratch_roots(home) -> set[str]:
+    """Every spelling of each root a snapshot build may stage under (``snapshot_scratch``):
+    the masked transfer root, and the ``staging`` leaf a run inside a sandbox uses."""
+    return {
+        os.path.join(root, leaf)
+        for root in (str(home), os.path.realpath(home))
+        for leaf in (STAGING_DIR_LEAF, STAGING_DIRNAME)
+    }
 
 
 @pytest.fixture
@@ -538,12 +547,7 @@ class TestTheRestagePassFailsClosedOnAnUnreadableDestination(object):
         fired = {"n": 0}
         # Resolved here, not inside the stand-in: resolving a path stats, and the
         # stand-in is what a stat reaches.
-        from kiro_crew.staging import STAGING_DIRNAME
-
-        staging_roots = {
-            os.path.join(str(home), STAGING_DIRNAME),
-            os.path.join(os.path.realpath(home), STAGING_DIRNAME),
-        }
+        staging_roots = _scratch_roots(home)
 
         def _fn(path, *args, _real=real, **kwargs):
             if not isinstance(path, int) and fired["n"] == 0:
@@ -552,10 +556,10 @@ class TestTheRestagePassFailsClosedOnAnUnreadableDestination(object):
                 except (TypeError, ValueError):
                     text = ""
                 # The STAGED copy only: under the bundle, not the live tree. Snapshot
-                # build now stages under ``<data home>/staging`` (``kiro_crew.staging``,
+                # build stages under a root inside the data home (``snapshot_scratch``,
                 # off the system temp dir), so the staged copy IS inside the data home --
-                # it is told from the live file by living under the ``staging`` leaf, not
-                # by being outside the home. Fired ONCE, so a swallowed error lets the run
+                # it is told from the live file by living under that root, not by being
+                # outside the home. Fired ONCE, so a swallowed error lets the run
                 # finish rather than resurfacing at the next pass that stats the same file
                 # -- which is what makes this able to tell the narrow catch from the broad
                 # one.

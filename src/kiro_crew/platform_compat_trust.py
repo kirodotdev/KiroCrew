@@ -145,11 +145,10 @@ def _windows_system_dirs() -> tuple[str, ...]:
 _FOLDERID_DOCUMENTS = "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
 
 #: ``(sub-directory, file)`` pairs under Documents that Windows PowerShell 5.1
-#: reads before running a ``-Command``. This is the shell kiro-cli spawns, so
-#: this is the profile set that matters here. The two files are the all-hosts
+#: reads before running a ``-Command``. The two files are the all-hosts
 #: ``profile.ps1`` and its host-specific companion. PowerShell 7 (``pwsh``) has
-#: its own profiles under ``Documents\PowerShell``; kiro-cli does not spawn it,
-#: so those files never run before the command and are deliberately not listed.
+#: its own profiles under ``Documents\PowerShell``; the engines measured to start
+#: ``pwsh`` start it with ``-NoProfile``, so those files are deliberately not listed.
 _POWERSHELL_USER_PROFILES = (
     ("WindowsPowerShell", "profile.ps1"),
     ("WindowsPowerShell", "Microsoft.PowerShell_profile.ps1"),
@@ -204,8 +203,9 @@ def windows_powershell_profile_paths() -> tuple[str, ...] | None:
     unless it was started with ``-NoProfile``. They live under the user's own
     Documents folder, so whatever can write as the user -- an agent included --
     can write them, and a function defined there shadows any program name. A
-    caller that vouches for a program by name has to know none of them exist.
-    Existence is the caller's question; this only names where to look.
+    caller that vouches for a program by name has to know none of them exist,
+    unless it knows the shell starts with ``-NoProfile``. Existence is the
+    caller's question; this only names where to look.
     """
 
     documents = windows_documents_dir()

@@ -21,7 +21,7 @@ lands you on a dashboard where:
 - **Artifacts** library holds three saved artifacts of three kinds (the
   same set as the `artifacts-library` fixture): a widget on its second
   version, a markdown note and an svg.
-- **Apps**: `auto-research` is installed and enabled. The builtin ships
+- **Apps**: `aws-control` is installed and enabled. The builtin ships
   disabled by default, and the gateway keeps an existing record's enabled
   state when it registers builtins at start.
 
@@ -36,7 +36,7 @@ rich/
 ├── hooks.json
 ├── folders.json        # 1 folder ("Demos") grouping coder-demo + triage-demo
 ├── apps/               # 1 builtin app seeded enabled (it defaults to disabled)
-│   └── auto-research/installed.json
+│   └── aws-control/installed.json
 ├── artifacts/          # 3 saved artifacts (same set as artifacts-library)
 │   ├── release-checklist/   # widget, v2 (meta.json, current.html, versions/)
 │   ├── pagination-design/   # markdown, v1

@@ -1356,7 +1356,7 @@ async def switch_slot_agent(
                     raise PermissionError("member memory needs the owner")
                 if slot.messages:
                     raise _MemberMemoryRequiresNewConversation(
-                        "Open a new conversation to choose member memory."
+                        "Open a new conversation to use this bot's memory."
                     )
                 await release_prewarmed_session(state, session_key, held_name, cfg)
                 await pin_private_agent_store(

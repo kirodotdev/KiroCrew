@@ -53,7 +53,8 @@ Rules (each is pinned by `test/test_ci_shard_retry.py`):
    a test that did not pass its retry: it failed again, the retry pass did not
    run it, or the pass did not report. The record never changes what the job
    does; a line with no ``outcome`` is a flaky pass, as every line was before
-   the field existed.
+   the field existed. The format is `scripts/ci_shard_retry_record.py`'s, which
+   the nightly test-selection ledger reads too.
 """
 
 from __future__ import annotations
@@ -70,6 +71,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+try:  # loaded as `-p scripts.ci_shard_retry`, or imported by a test
+    from scripts import ci_shard_retry_record as record
+except ImportError:  # run as `python scripts/ci_shard_retry.py summary`: its folder is on sys.path
+    import ci_shard_retry_record as record  # type: ignore[no-redef]
 
 ENV_ON = "CI_SHARD_RETRY"
 ENV_EVENT = "CI_SHARD_RETRY_EVENT"
@@ -88,8 +94,8 @@ ENV_TARGETS = "CI_SHARD_RETRY_TARGETS"
 PLUGIN = "scripts.ci_shard_retry"
 MAX_RETRY = 5
 # The record's `outcome` for a retried test.
-PASSED_ON_RETRY = "passed"
-FAILED_AGAIN = "failed"
+PASSED_ON_RETRY = record.PASSED_ON_RETRY
+FAILED_AGAIN = record.FAILED_AGAIN
 SUMMARY_CHARS = 200
 # Bounds the retry pass; far above five tests' worth of pytest-timeout.
 RETRY_TIMEOUT_SECONDS = 1800
@@ -196,7 +202,7 @@ def changed_for(test_path: str, changed: frozenset[str]) -> str | None:
 def record_path(env: dict[str, str]) -> Path:
     if env.get(ENV_RECORD):
         return Path(env[ENV_RECORD])
-    return Path(env.get("RUNNER_TEMP") or tempfile.gettempdir()) / "ci-shard-retry.jsonl"
+    return Path(env.get("RUNNER_TEMP") or tempfile.gettempdir()) / record.NAME
 
 
 def failure_summary(report: Any) -> str:
@@ -382,19 +388,19 @@ class _Retry:
         flaky = [nodeid for nodeid in nodeids if nodeid in passed]
         env = dict(os.environ)
         path = record_path(env)
+        rows = [
+            record.row(
+                # The plain id the pass ran; the reported one when it ran none.
+                passed.get(nodeid) or ran.get(nodeid) or nodeid,
+                self.failures[nodeid],
+                nodeid in passed,
+                env.get(ENV_SHARD),
+                env.get(ENV_HEAD_SHA),
+            )
+            for nodeid in nodeids
+        ]
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as handle:
-                for nodeid in nodeids:
-                    row = {
-                        # The plain id the pass ran; the reported one when it ran none.
-                        "nodeid": passed.get(nodeid) or ran.get(nodeid) or nodeid,
-                        "first_failure": self.failures[nodeid],
-                        "outcome": PASSED_ON_RETRY if nodeid in passed else FAILED_AGAIN,
-                        "shard": env.get(ENV_SHARD) or None,
-                        "head_sha": env.get(ENV_HEAD_SHA) or None,
-                    }
-                    handle.write(json.dumps(row, sort_keys=True) + "\n")
+            record.append(path, rows)
         except OSError as exc:
             self._say(
                 session, f"::warning::shard-retry: cannot write {path} ({exc}); job stays red."
@@ -521,22 +527,7 @@ def read_record(path: Path) -> list[dict[str, Any]]:
     A row with no ``outcome`` is a flaky pass: every row was one before the
     field existed.
     """
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return []
-    rows = []
-    for line in text.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(row, dict) or not isinstance(row.get("nodeid"), str):
-            continue
-        row.setdefault("outcome", PASSED_ON_RETRY)
-        if row["outcome"] in (PASSED_ON_RETRY, FAILED_AGAIN):
-            rows.append(row)
-    return rows
+    return record.read(path)
 
 
 def count_outcomes(rows: list[dict[str, Any]]) -> tuple[int, int]:

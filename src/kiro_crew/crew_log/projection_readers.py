@@ -289,43 +289,22 @@ def _supplemental_units(slot: str, name: str) -> "tuple[str, ...]":
     return session_units_for_slot(slot)
 
 
-#: Each slot's newest unit, keyed by the slot's unit listing it was computed from. The
-#: listing comes from the store's slot index, which re-checks a unit whose header was
-#: still unpublished when it was listed, so a unit that becomes provable later changes
-#: the key even though the root's stat does not move.
-_NEWEST_UNITS: "dict[str, tuple[tuple[Any, ...], str]]" = {}
+#: Each slot's units in succession, keyed by the slot's unit listing they were ordered
+#: from. The listing comes from the store's slot index, which re-checks a unit whose
+#: header was still unpublished when it was listed, so a unit that becomes provable later
+#: changes the key even though the root's stat does not move.
+_NEWEST_UNITS: "dict[str, tuple[tuple[Any, ...], tuple[str, ...]]]" = {}
 _NEWEST_UNITS_LIMIT = 1024
+#: The most units one slot's row may hold, in its key's listing and in its order alike.
+#: A slot with more is ordered on every ask, so no row grows past this.
+_NEWEST_UNITS_MAX_UNITS = 4096
 _newest_units_guard = threading.Lock()
 
 
 def newest_unit_in_succession(slot: str) -> str:
-    """The last of :func:`units_in_succession` for *slot*, or ``""``; cached on its units.
-
-    A unit's place in the succession is written once (header, opening entry), so the
-    answer can only change when the slot's set of units does.
-    """
-    if not slot:
-        return ""
-    identity: "tuple[Any, ...]" = (str(data_home()), session_units_for_slot(slot))
-    with _newest_units_guard:
-        held = _NEWEST_UNITS.get(slot)
-    if held is not None and held[0] == identity:
-        return held[1]
-    units, settled = _succession(slot)
-    unit = units[-1] if units else ""
-    # Cached only when the order was built from reads that all succeeded: every header's
-    # ``createdAt`` and every opening entry, landed. A unit whose opening entry has not
-    # been written yet, or whose read failed just now, is ordered on a default; caching
-    # that guess would outlive the read that would correct it. A landed opening entry is
-    # final, so a slot of many genuine chain starts (a conductor restarted many times)
-    # is cached too, instead of re-read on every relay into it from the writer thread.
-    if unit and settled:
-        with _newest_units_guard:
-            _NEWEST_UNITS.pop(slot, None)
-            _NEWEST_UNITS[slot] = (identity, unit)
-            while len(_NEWEST_UNITS) > _NEWEST_UNITS_LIMIT:
-                _NEWEST_UNITS.pop(next(iter(_NEWEST_UNITS)))
-    return unit
+    """The last of :func:`units_in_succession` for *slot*, or ``""``."""
+    units = units_in_succession(slot)
+    return units[-1] if units else ""
 
 
 def units_in_succession(slot: str) -> "tuple[str, ...]":
@@ -362,13 +341,44 @@ def units_in_succession(slot: str) -> "tuple[str, ...]":
     their ``createdAt`` header, and within a chain the ``previous_sid`` depth leads. That
     preserves every predecessor edge as a contiguous run and confines the wall clock to
     the one question the chain leaves open.
+
+    Cached on the slot's units. A unit's place in the succession is written once (header,
+    opening entry), so the order can only change when the slot's set of units does, and
+    a page or fold that asks on every read pays a few head reads per unit per change to
+    that set rather than per ask. A slot whose reads have not all settled (an opening
+    entry not landed yet, a header that did not read) is read again on every ask.
     """
-    return _succession(slot)[0]
+    if not slot:
+        return ()
+    listing = session_units_for_slot(slot)
+    identity: "tuple[Any, ...]" = (str(data_home()), listing)
+    with _newest_units_guard:
+        held = _NEWEST_UNITS.get(slot)
+    if held is not None and held[0] == identity:
+        return held[1]
+    units, settled = _succession(slot, listing)
+    # Cached only when the order was built from reads that all succeeded: every header's
+    # ``createdAt`` and every opening entry, landed. A unit whose opening entry has not
+    # been written yet, or whose read failed just now, is ordered on a default; caching
+    # that guess would outlive the read that would correct it. A landed opening entry is
+    # final, so a slot of many genuine chain starts (a conductor restarted many times)
+    # is cached too, instead of re-read on every relay into it from the writer thread.
+    if units and settled and len(listing) <= _NEWEST_UNITS_MAX_UNITS:
+        with _newest_units_guard:
+            _NEWEST_UNITS.pop(slot, None)
+            _NEWEST_UNITS[slot] = (identity, units)
+            while len(_NEWEST_UNITS) > _NEWEST_UNITS_LIMIT:
+                _NEWEST_UNITS.pop(next(iter(_NEWEST_UNITS)))
+    return units
 
 
-def _succession(slot: str) -> "tuple[tuple[str, ...], bool]":
-    """:func:`units_in_succession`, and whether every read the order rests on succeeded."""
-    units = session_units_for_slot(slot)
+def _succession(
+    slot: str, units: "tuple[str, ...] | None" = None
+) -> "tuple[tuple[str, ...], bool]":
+    """*units* (the slot's listing, read now when not given) in succession, and whether
+    every read the order rests on succeeded."""
+    if units is None:
+        units = session_units_for_slot(slot)
     if len(units) < 2:
         # One unit (or none) has nothing to reorder, and the chain read is pure cost.
         return units, True

@@ -70,6 +70,16 @@ def test_unknown_token_usage_reads_at_least_the_reported_count():
     )
 
 
+def test_tokens_no_turn_reported_read_as_not_reported():
+    # A credits-only backend reports no tokens, so 0 is no floor the stop rule can reach.
+    state = _state(token_usage_known=False, input_tokens=0, output_tokens=0)
+
+    assert monitor_budget_note(state, now=_NOW, pct=80) == (
+        "Budget: 8 of 10 agent turns used, tokens not reported, "
+        "2400s of 14400s runtime left; 80% or more used."
+    )
+
+
 @pytest.mark.parametrize(
     ("changes", "now", "reason"),
     [

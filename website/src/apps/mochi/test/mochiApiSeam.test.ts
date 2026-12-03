@@ -8,7 +8,7 @@
  * an empty settings form, a missing `animations` inline renders blank pack
  * thumbnails, and a width computed from the current window accumulates.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const settings = {
   petInstance: 'self',
@@ -69,6 +69,13 @@ vi.mock('../pet/petBridge', () => ({
 beforeEach(() => {
   vi.clearAllMocks()
   ;(window as unknown as { mochi?: unknown }).mochi = { setPanelWidth }
+})
+
+// The setup does not undo vi.stubGlobal, and this file stubs only inside tests
+// (fetch, open, URL), so each test's stubs end with it. A URL stub that outlived
+// its test made every later `new URL()` throw.
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 async function loadApi() {

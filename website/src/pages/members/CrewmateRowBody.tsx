@@ -29,7 +29,7 @@
  *    or a question, leading the `ok` unread dot, each a named image plus an
  *    `aria-hidden` word, so colour alone never carries a state.
  */
-import { Goal, Square, TriangleAlert } from 'lucide-react'
+import { Goal, Pause, Square, TriangleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { MemberRosterRow } from '../../api/client'
 import { crewDisplayName } from '../../components/AgentSelector'
@@ -152,6 +152,19 @@ export default function CrewmateRowBody({
             >
               <TriangleAlert size={10} className="lucide-inline" aria-hidden="true" />
               {t('pages.membersPage.agent_missing')}
+            </span>
+          )}
+          {/* Paused from its Profile card: where the Stopped chip sits, a word
+              beside the glyph so colour alone never says it. */}
+          {m.paused && (
+            <span
+              className="inline-flex items-center gap-0.5 shrink-0 font-medium crew-tone-paused"
+              title={t('pages.membersPage.bot_paused_row_label')}
+              data-testid={`${testIdPrefix}-paused-indicator`}
+            >
+              <Pause size={9} fill="currentColor" className="lucide-inline" aria-hidden="true" />
+              <span aria-hidden="true">{t('pages.membersPage.bot_paused')}</span>
+              <span className="sr-only">{t('pages.membersPage.bot_paused_row_label')}</span>
             </span>
           )}
           {m.last_message_stopped && (

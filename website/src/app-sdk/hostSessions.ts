@@ -38,6 +38,7 @@ import { queryClient as dashboardQueryClient } from '../api/queryClient'
 import { sendTurn, type SendReceiptStatus } from '../chat-core/transport/sendTurn'
 import { recencyEpoch } from '../components/commandPalette/providers/recentsProvider'
 import { alreadyResolvedDecision, settledElsewhereLine } from '../components/chat-input/sharedDecision'
+import { announceSentIn } from '../hooks/useTranscriptAnnouncement'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useAppSelector } from '../store'
@@ -238,6 +239,8 @@ export function useHostSessions(): HostSessions {
     if (refused) throw refuse(refused)
     // The send id is what makes the gateway echo the row to every tab that has this
     // session open; no composer drew the app's message, so nothing else would.
+    // For the same reason it is spoken here, in each transcript showing that session.
+    announceSentIn(sessionKey, message)
     const receipt = await sendTurn({ message, slot: sessionKey, steer: !!opts?.steer, meta: { sendId: mintSendId() } })
     return receipt.reason !== undefined ? { status: receipt.status, reason: receipt.reason } : { status: receipt.status }
   }, [firstRefused, refuse])

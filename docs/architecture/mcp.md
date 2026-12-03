@@ -938,7 +938,10 @@ is stdio.
   both in the emitted agent spec (`agent_materialization/mcp_sources.py`) and
   in the probe's spawn. Any other name stays literal, so no other variable's
   value is written into a spec or put on argv; the source `mcp.json` keeps its
-  `${HOME}` text.
+  `${HOME}` text. A set name left literal here (`${SystemRoot}`, `${PATH}`) is
+  logged as set but not filled by this expansion (in `env`, the reader that
+  launches the server may still resolve it); only a name the filtered view also
+  lacks is logged as credential-filtered.
 - At session start, a stdio server whose `env` references a variable that is not
   set is named: `acp.mcp_ref_guard.warn_unset_env_placeholders` logs one warning
   listing each such server and variable, and the session's MCP problem summary
@@ -1223,7 +1226,9 @@ is stdio.
       `probeMode: "declared"` into the cache and the API payload, and the
       dashboard renders it as a **warn `Declared` badge rather than a green
       `Online`** — colour carries the distinction, because a scan of a dozen
-      rows reads colour long before it reads small print. Third-party servers
+      rows reads colour long before it reads small print. `kirocrew doctor`'s
+      MCP Tools row says the same: `⚠️  N tools (declared list; the server was
+      not started to check it)`, advisory, never an issue. Third-party servers
       have no declaration to
       read and keep the honest `mcp_probe_sandbox_unavailable` error.
     - Modules are imported **lazily** (they pull in the validation/artifacts graph,
@@ -1975,6 +1980,11 @@ holds no approved launch for: the next gateway start refuses it as
 and a `secret://` reference in its env resolves only once the
 gateway runs it. A reserved `kirocrew-*` server, whose managed launch needs no
 approval, and a never-pooled one are not named.
+Under `agent.mcp_registry_mode` the gateway serves none of the user's own
+servers, so routing cannot resolve such a reference there: the rebuild still
+withholds the server, and its `Not starting MCP server` warning names no routing
+fix but says no `secret://` reference is resolved while the mode is on
+(`secret_uri.unresolved_reference_remedy`).
 
 On the page, the hero card (`id="mcp-sharing"`; `?view=sharing#mcp-sharing`
 opens the Sharing view and scrolls to it) holds the page-wide sharing switch,
@@ -2569,6 +2579,10 @@ rewriter's `_collect_target_env` splice the envelope back through
 `hashing.expand_stub_flags` before reading, so a plain-flag overlay written by an
 older rewriter parses through the same path and hashes identically. The
 per-session `--channel-id` appended by `session_servers` rides its own envelope.
+The parser itself is `stub._flag_parser`, which reads nothing but the argv it is
+handed. `stub.read_stub_flags` runs it over an `mcpServers` entry's `args` without
+starting the stub, and `acp/session_shared_stubs.py` reads `--poolable` and
+`--refuse` that way.
 A cached plain-flag overlay fails the rewriter fingerprint and is regenerated. The
 interpreter path in the entry's `command` is the one value the codec cannot
 cover: the CLI runs it, not the stub.
@@ -3059,7 +3073,8 @@ One missing identity reaches a reader through three refusals -- this
 `memory_recall` and every other reflexive tool when none is, and the lesson writers'
 (`learn_add`, `learn_remove`, `learn_update`) answer to the gateway's `400 missing_session_key` (mapped
 onto the same established-session refusal instead of echoing the header name). When the
-process carries neither the session token nor a launcher host pid
+process carries none of the session token, a launcher host pid and the pool marker the
+MCP gateway daemon sets on each backend it spawns
 (`mcp_shared.spawned_without_gateway_identity`), nothing the gateway does at spawn
 happened to it, and all three append the same `mcp_shared.external_client_identity_note`:
 a server started outside a Kiro Crew session (an editor's own MCP config) has no identity

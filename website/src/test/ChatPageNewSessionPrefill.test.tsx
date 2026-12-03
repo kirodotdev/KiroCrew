@@ -1234,13 +1234,19 @@ describe('App SDK chat launch intent', () => {
 
 
 describe('Signed channel link', () => {
-  /** Hand the boot-time token capture a signed chat link, the shape the channel redirect issues. */
-  function openLink(payload: Record<string, unknown>) {
+  /** Hand the boot-time token capture a signed chat link, the shape the channel redirect issues.
+   *  `accepted` is the gateway's answer for that exact token (`/api/auth/me`
+   *  token_accepted): false for a forged or expired one, or a promise the test settles. */
+  function openLink(payload: Record<string, unknown>, accepted: boolean | 'unreachable' | Promise<boolean> = true) {
     const token = `${btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_')}.sig`
     captureUrlToken({
       location: { href: `http://localhost/chat?token=${token}` },
       history: { state: null, replaceState: () => {} },
-    } as unknown as Pick<Window, 'location' | 'history'>)
+    } as unknown as Pick<Window, 'location' | 'history'>, async t => {
+      expect(t).toBe(token)
+      if (accepted === 'unreachable') throw new TypeError('Failed to fetch')
+      return await accepted
+    })
   }
 
   beforeEach(() => {
@@ -1276,6 +1282,36 @@ describe('Signed channel link', () => {
     expect(composer().value).toBe('')
     expect(sendChat).not.toHaveBeenCalled()
     expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it.each([false, 'unreachable'] as const)('acts on no claim of a token the gateway did not accept (%s)', async (accepted) => {
+    // Every claim a link can carry: a prompt, a Slack thread and a session.
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5', session_key: 'dashboard:chat-other' }, accepted)
+    const store = await renderAt('/chat?sid=chat-old')
+
+    // Normal URL selection finishing proves that the token guard was released.
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
+    await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
+    expect(chatSlotDetail).not.toHaveBeenCalledWith('chat-other', expect.anything())
+    expect(createChatSlot).not.toHaveBeenCalled()
+    expect(slackLink).not.toHaveBeenCalled()
+    expect(sendChat).not.toHaveBeenCalled()
+    expect(composer().value).toBe('')
+    expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+  })
+
+  it('opens a chat as usual when the gateway refuses the link after the page has loaded', async () => {
+    let answer: (ok: boolean) => void = () => {}
+    openLink({ prompt: PROMPT, channel: 'C123', thread_ts: '1700.5' }, new Promise<boolean>(r => { answer = r }))
+    const store = await renderAt('/chat')
+    // Slots are listed and connected, but the page picks nothing while the link is pending.
+    expect(store.getState().chat.activeSlot).toBeNull()
+
+    await act(async () => { answer(false) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).not.toBeNull())
+    expect(createChatSlot).not.toHaveBeenCalled()
+    expect(slackLink).not.toHaveBeenCalled()
+    expect(sendChat).not.toHaveBeenCalled()
   })
 
   it.each([{}, { channel: 'C123' }, { thread_ts: '1700.5' }])('ignores a token without a prompt or usable Slack context (%j)', async (claims) => {

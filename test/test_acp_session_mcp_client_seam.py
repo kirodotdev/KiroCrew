@@ -47,7 +47,10 @@ _RAW_SDK_FILTER = list(RAW_SDK_MESSAGE_FILTER)
 #: The ask rules every Crew seed carries for Claude Code's own scheduler tools.
 _SCHEDULER_ASKS = ("CronCreate", "CronDelete", "ScheduleWakeup")
 #: The options of an ordinary claude session envelope: the scheduler ask rules alone.
-_SCHEDULER_ONLY_OPTIONS = {"settings": {"permissions": {"ask": list(_SCHEDULER_ASKS)}}}
+_SCHEDULER_ONLY_OPTIONS = {
+    "settingsDelivery": "argv",
+    "settings": {"permissions": {"ask": list(_SCHEDULER_ASKS)}},
+}
 
 
 class TestClientSeam:

@@ -10,6 +10,8 @@ import { isReasoningRole } from '../groupDisplayItems'
 /** A row that shows a running turn moved past the chips' offer: tool work or reasoning (#15926). */
 export const isTurnActivityRow = (m: ChatMessage): boolean => m.role === 'tool' || isReasoningRole(m)
 
+const NO_NOTES: readonly string[] = Object.freeze([])
+
 interface FollowUpChipsOptions {
   messages: ChatMessage[]
   isStreaming: boolean
@@ -45,10 +47,12 @@ export function useFollowUpChips({
   // Swapping chats (activeSlot change) → messages change → memo recomputes fresh.
   // A pending question card suppresses them: both would offer the same choices in
   // the same band, and only the card can answer the blocked tool call.
-  const { followUpOptions, followUpSourceKey, followUpMulti, followUpAction } = useMemo(
+  const { followUpOptions, followUpSourceKey, followUpMulti, followUpAction, followUpNotes: offeredNotes } = useMemo(
     () => deriveFollowUpOptions(messages, isStreaming, !!pendingQuestion, turnRunning ? isTurnActivityRow : undefined),
     [messages, isStreaming, pendingQuestion, turnRunning],
   )
+  // The gateway refuses a chip note mid-turn: it would land below the turn's newer reply.
+  const followUpNotes = turnRunning ? NO_NOTES : offeredNotes
   // Visual-only highlight state; text in the input is the source of truth for
   // what gets sent. Cleared whenever the options list changes (new assistant
   // message) or the active chat switches — both signal a fresh turn.
@@ -115,7 +119,7 @@ export function useFollowUpChips({
     }
   }
   return {
-    followUpOptions, followUpSourceKey, followUpMulti, followUpAction,
+    followUpOptions, followUpSourceKey, followUpMulti, followUpAction, followUpNotes,
     followUpPicked, followUpPickedRef, toggleFollowUpOption,
     composerRootChange, composerUserEdit,
   }

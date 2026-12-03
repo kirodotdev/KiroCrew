@@ -683,7 +683,7 @@ async def test_member_pick_on_a_conversation_with_history_names_the_boundary(
             assert response.status == 409, await response.text()
             body = await response.json()
             assert body["code"] == "member_memory_requires_new_conversation"
-            assert body["error"] == "Open a new conversation to choose member memory."
+            assert body["error"] == "Open a new conversation to use this bot's memory."
     assert slot.agent == "default"
     assert slot.memory_store != writer
 

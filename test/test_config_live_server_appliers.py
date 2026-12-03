@@ -554,6 +554,26 @@ class TestServerAppliers:
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.command_bar_enabled"})))
         state.push_refresh.assert_called_once_with("config")
 
+    @pytest.mark.parametrize("key", ["agent.sandbox", "agent.sandbox_allow_unsandboxed_exec"])
+    def test_a_sandbox_setting_change_tells_every_dashboard_to_refresh(self, key: str) -> None:
+        """A saved sandbox setting reaches the Security page's Process Sandbox row.
+
+        The row reads the posture answer from a query no config save invalidates, so
+        only a refresh frame makes an open dashboard re-read it. An unrelated agent
+        write pushes nothing.
+        """
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        sub = self._register(state)["agent.sandbox.posture"]
+        assert sub.prefixes == ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
+        apply = sub.callback()
+        cfg = KiroCrewConfig()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"agent.model"})))
+        state.push_refresh.assert_not_called()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({key})))
+        state.push_refresh.assert_called_once_with("config")
+
     def test_a_channels_switch_change_tells_every_dashboard_to_refresh(self) -> None:
         """`kirocrew app enable channels` reaches open dashboards.
 

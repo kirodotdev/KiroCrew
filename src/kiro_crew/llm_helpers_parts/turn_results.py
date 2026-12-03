@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -132,11 +132,13 @@ def save_conversation_turn(
     source_thread: str | None = None,
     source_user: str | None = None,
     agent: str | None = None,
+    ingested_images: Sequence[str] = (),
 ) -> None:
     """Save a user+assistant conversation turn to the history log.
 
     *agent*, when given, is recorded in the session metadata on file creation
-    so ``/kirocrew sessions`` shows the right agent name.
+    so ``/kirocrew sessions`` shows the right agent name. *ingested_images* go to
+    the user row (``ConversationLog.append``).
     """
     log.append(
         key,
@@ -145,6 +147,7 @@ def save_conversation_turn(
         source_thread=source_thread,
         source_user=source_user,
         agent=agent,
+        ingested_images=ingested_images,
     )
     if assistant_text:
         log.append(
@@ -164,6 +167,7 @@ async def save_conversation_turn_off_loop(
     source_thread: str | None = None,
     source_user: str | None = None,
     agent: str | None = None,
+    ingested_images: Sequence[str] = (),
 ) -> str | None:
     """Save a turn without blocking (or fail-fast-dropping on) the event loop.
 
@@ -194,6 +198,7 @@ async def save_conversation_turn_off_loop(
                 source_thread=source_thread,
                 source_user=source_user,
                 agent=agent,
+                ingested_images=ingested_images,
             )
             # Reentrant for the same key on the same thread (see
             # ``atomic_appends``), so this reuses the hold, not deadlocks.

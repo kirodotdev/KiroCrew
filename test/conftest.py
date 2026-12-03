@@ -325,10 +325,12 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _history_cleanup_throttle_closed,
     _inline_taskq_pump,
     _isolate_advertised_model_cache,
+    _isolate_builtin_manifest_listing,
     _isolate_context_store_caches,
     _isolate_display_verdicts,
     _isolate_kiro_window_cache,
     _isolate_member_identity_cache,
+    _isolate_member_records_seal,
     _ledger_create_ignores_live_memory,
     _no_boot_heap_freeze,
     _no_boot_sandbox_sweep,
@@ -385,7 +387,12 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
     _reset_live_requested_auto_clients,
+    _reset_seed_provenance,
     _reset_user_rate_limit_pause,
+)
+from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_agent_turn_pool_bounds,
+    _fresh_app_agent_bindings,
 )
 from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_third_party_agent_tools,
@@ -424,7 +431,9 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_crewmate_worker_slots,
 )
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
+    _reset_creator_titles,
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_decision_provider_error_warnings,
@@ -440,6 +449,9 @@ from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and
 from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for pytest and importers
     _cutover_spawns_through_dev_fleet_seam,
     _fresh_dev_fleet_service_reads,
+)
+from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_history_archive_segment_memo,
 )
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
@@ -457,6 +469,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _no_backend_sandbox,
     _no_first_sight_measure,
     _no_mcp_auto_share,
+    _project_mcp_walk_stays_in_basetemp,
     _reset_live_broker_manager,
     _reset_managed_server_tool_spellings,
     _reset_mcp_folder_scope_folders,
@@ -467,12 +480,15 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
 from conftest_resets_memory_edit import (  # noqa: E402,F401 -- bound for pytest and importers
     _isolate_memory_edit_caches,
 )
-from conftest_resets_memory_index import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_memory_index_install,
+from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_memory_graph_redactions,
+    _forget_memory_graphs,
 )
+from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _path_resolver_pool_keeps_its_import_size,
 )
+from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
 from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_buffered_recall_uses,
 )
@@ -484,6 +500,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_running_build,
+    _reset_restart_pending_holds,
 )
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
@@ -516,6 +533,7 @@ from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for p
 )
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_would_refuse_session_key_log,
+    _reset_crew_api_grant_sessions,
 )
 from conftest_resets_unreadable_files import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_unreadable_file_warnings,
@@ -531,6 +549,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _clean_sender_trust_grants,
     _clean_slack_thread_state,
     _enterprise_bypass,
+    _no_board_host_name_lookup,
     _reset_channel_handler_locks,
     _reset_channel_handler_threads,
     _reset_code_channel_audience,
@@ -805,6 +824,9 @@ def _cold_sessionless_log_window(_floor_monkeypatch):
     if module is not None:
         _floor_monkeypatch.setattr(module, "_SESSIONLESS_COUNTS", Counter())
         _floor_monkeypatch.setattr(module, "_sessionless_log_last", {})
+        _floor_monkeypatch.setattr(module, "_SESSIONLESS_UNCHECKED", Counter())
+        _floor_monkeypatch.setattr(module, "_sessionless_unchecked_last", {})
+        _floor_monkeypatch.setattr(module, "_log_lookups_in_flight", 0)
 
 
 @per_test_guard
@@ -1420,31 +1442,6 @@ def _reset_crew_workers_cache():
     if mod is not None:
         mod._reset_for_tests()
     yield
-
-
-@per_test_guard
-def _reset_creator_titles():
-    """Give every test an EMPTY last-known-title registry (``dashboard.creator_titles``).
-
-    Every lineage join remembers the titles of the live rows it sees, process-wide, and
-    a remembered title rides any later ``parent`` that cites that slot as closed. Left
-    over, one test's titles would add a ``title`` key to another test's exact-payload
-    assertion -- and the module that writes them is not the one that misreads them.
-    Read from ``sys.modules`` rather than imported, so a test that pins what a code
-    path imports never sees this fixture load the module for it.
-    """
-    import sys as _sys
-
-    def _reset() -> None:
-        mod = _sys.modules.get("kiro_crew.dashboard.creator_titles")
-        if mod is not None:
-            mod._reset_for_tests()
-
-    _reset()
-    try:
-        yield
-    finally:
-        _reset()
 
 
 @per_test_guard

@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         expire_slack_options,
         extract_options,
         get_dashboard_state,
+        linked_thread_row_pictures,
         logger,
         mint_options_token,
         options_control_is_stale,
@@ -200,6 +201,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             turn.release_permit()
             return
@@ -376,6 +378,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
+                        ingested_images=linked_thread_row_pictures(session_key),
                     )
                 except Exception:
                     logger.warning(
@@ -622,13 +625,26 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         # about a turn that has no record is not answerable after a restart.
         _skip_writes = _is_slack_restricted(session_key) or _unsent
         _turn_row_ts: str | None = None
+        _row_text = text
         if conversation_log and not _skip_writes:
+            _pictures = linked_thread_row_pictures(session_key)
+            if _pictures:
+                # A dashboard chat's row outlives the handler task's temp files. Stored
+                # once, so the mirror below hands a reopened tab this same row.
+                try:
+                    _row_text = await asyncio.to_thread(
+                        conversation_log.store_ingested_images, session_key, text, _pictures
+                    )
+                except Exception:
+                    logger.warning(
+                        "Slack: keeping pictures failed session=%s", session_key, exc_info=True
+                    )
             # The per-turn hot path: two appends every turn, so this is where the
             # ~12ms of loop time was paid most often.
             _turn_row_ts = await save_conversation_turn_off_loop(
                 conversation_log,
                 session_key,
-                text,
+                _row_text,
                 answer.accumulated,
                 source_thread=session_key,
                 source_user=user_id,
@@ -785,7 +801,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
 
         # ── Bidirectional sync: mirror to dashboard if routed to a dashboard session ──
         if linked_session_key and _dashboard_state and answer.accumulated and not _skip_writes:
-            await _mirror_to_dashboard(linked_session_key, text, answer.accumulated)
+            await _mirror_to_dashboard(linked_session_key, _row_text, answer.accumulated)
         # A Link click while this turn ran may have imported its answer unfinished.
         if _dashboard_state and answer.accumulated and not _skip_writes:
             _backfill_late_link(

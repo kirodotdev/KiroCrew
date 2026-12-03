@@ -103,13 +103,12 @@ function AgentButton({ a, active, isDefault, memoryTag, showSource, activeRef, o
           </span>
         )}
       </div>
-      {memoryTag && (
+      {memoryTag === 'shared' && (
         // The row's second line, ahead of the author's description: the two rows
-        // of a same-name pair read the same name, and this is what they differ in.
+        // of a same-name pair read the same name, and this tag on the one that
+        // runs on Global memory is what tells them apart.
         <span data-testid="agent-row-memory-tag" className="text-[11px] font-medium text-muted leading-tight">
-          {memoryTag === 'own'
-            ? i18nT('components.agentDropdownList.own_memory')
-            : i18nT('components.agentDropdownList.shared_memory')}
+          {i18nT('components.agentDropdownList.shared_memory')}
         </span>
       )}
       {a.description && (

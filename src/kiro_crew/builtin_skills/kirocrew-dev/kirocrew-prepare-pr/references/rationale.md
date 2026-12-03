@@ -200,13 +200,21 @@ from reading shared state:
   another; entries older than 180 days are pruned. Every mode that can say
   SAFE refuses while HEAD changes, against the base, a path nothing accounts
   for. That is what a squash or commit made by hand from a stale index looks
-  like. A path is accounted for in four ways:
+  like. A path is accounted for in five ways:
   - it is recorded for one of the branch's own commits;
   - it is recorded for a past tip in the branch's reflog, which is what a
     re-sync rebase, a conflict resolution or a squash rewrote, followed
     through any rename the base made since. `--amend` reads the base as last
     fetched for this, so it accounts for a path exactly as the push check
     does;
+  - one of the branch's own commits changes exactly what a recorded commit
+    changes: the same paths, modes and status, and the same patch read byte
+    for byte (`git patch-id --verbatim`, binary content included). That is a
+    rebased copy of the guard's commit that the branch name was moved onto
+    (`git checkout -B`, `switch -C`, `branch -f`, `git reset`), a
+    cherry-pick of it onto a reset branch, or a new branch started from such
+    a copy. A copy with one byte, space or mode bit more matches nothing, and
+    neither does a record whose commit git can no longer read;
   - it is published: a commit on the pushed branch (`origin/<branch>`) whose
     author is not this checkout's identity changes it, and HEAD holds
     exactly that copy, as with a maintainer's commit already on the pull
@@ -224,7 +232,8 @@ from reading shared state:
   re-created branch, a name reset with `git switch -C`, `checkout -B`,
   `branch -f` or a `git reset` of the checked-out branch (the reflog is read
   back only to that reset), or a detached HEAD
-  in another worktree, inherits nothing: none has those tips. A worktree
+  in another worktree, inherits no recorded path: none has those tips. Only
+  a commit carrying a recorded change unaltered counts there. A worktree
   carried from HEAD (`git worktree add -b`)
   carries them. The record proves who committed a path, not what a later hand
   edit put in it. A stale hunk inside a path the branch committed through the

@@ -588,6 +588,9 @@ async def accept(
                     await _start_next_queued_turn(state, slot)
                 finally:
                     slot._turn_admission_reserved = False
+                    # The slot list read the reservation as running; a drain
+                    # that started nothing has no task to publish the idle slot.
+                    state.push_slots_update()
         receipt["responsive"] = "queued"
     elif slot._compact_command_turn or compaction_in_flight(
         state.sessions, effective_session_key(slot)

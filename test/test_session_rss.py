@@ -7,6 +7,8 @@ its guards, and ``reset()``'s ``expect_session`` and ``skip_if_busy`` guards.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -397,6 +399,34 @@ class TestRssThresholdCheck:
         assert manager.reset.await_count == 2
         recycled = {key: rec.rss for key, rec in _rss_recycled(manager).items()}
         assert recycled == {"dashboard:a": 2048, "dashboard:b": 2048}
+
+    @pytest.mark.asyncio
+    async def test_windows_tick_reading_adds_job_members_outside_the_tree(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A process whose parent exited is out of the lineage walk but still in the
+        runtime's Job object: the tick's reading counts it, and only once; the plain
+        tree reading, which the background recycle uses, does not."""
+        from kiro_crew import session_cleanup_spare
+
+        mib = 1024 * 1024
+        sizes = {100: 10 * mib, 200: 20 * mib, 300: 300 * mib}
+        pc = session.platform_compat
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc, "proc_rss_bytes_for_pid", sizes.get)
+        monkeypatch.setattr(pc, "proc_rss_tree_mb_for_pid", lambda pid: 30.0)
+        monkeypatch.setattr(
+            pc, "windows_lineage_tree_pids", lambda pid: contextlib.nullcontext({100, 200})
+        )
+        monkeypatch.setattr(pc, "windows_tree_job_member_pids", lambda pid: [100, 200, 300])
+        manager = _make_manager(rss_max_mb=1000)
+
+        measure = await session_cleanup_spare.build_rss_measure(
+            manager._cleanup_boundary(), asyncio.get_running_loop()
+        )
+
+        assert measure(100) == 330
+        assert session_pid.get_session_rss_mb(100) == 30
 
     @pytest.mark.asyncio
     async def test_one_failed_victim_does_not_skip_the_rest(self) -> None:

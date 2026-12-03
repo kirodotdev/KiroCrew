@@ -1,6 +1,7 @@
 import { safeGetItem, safeSetItem } from './safeStorage'
 import { mergeRecoveredDraft } from './chatDrafts'
 import { knowledgeEnvelopeEndInRow } from './knowledgeEnvelope'
+import { fenceCodePaste, onOwnLines, startsWithFence } from '../components/composerCodePaste'
 /**
  * Paste-token utilities.
  *
@@ -312,6 +313,13 @@ export function pruneBlocks(text: string, blocks: PasteBlock[]): PasteBlock[] {
   return next.length === blocks.length ? blocks : next
 }
 
+/** The text a token at [start, end) of `text` expands to: the block's
+ *  content, with a fenced block moved onto lines of its own. */
+export function blockExpansion(text: string, start: number, end: number, block: PasteBlock): string {
+  if (!startsWithFence(block.content)) return block.content
+  return onOwnLines(block.content, text.slice(Math.max(0, start - 1), start), text.slice(end, end + 1))
+}
+
 export function expandAll(text: string, blocks: PasteBlock[]): string {
   if (!text || !blocks.length) return text
   const ranges = findTokenRanges(text, blocks)
@@ -319,9 +327,24 @@ export function expandAll(text: string, blocks: PasteBlock[]): string {
   let out = text
   for (let i = ranges.length - 1; i >= 0; i--) {
     const r = ranges[i]
-    out = out.slice(0, r.start) + r.block.content + out.slice(r.end)
+    out = out.slice(0, r.start) + blockExpansion(out, r.start, r.end, r.block) + out.slice(r.end)
   }
   return out
+}
+
+/** The fenced form of `text` pasted after `before`, or null to paste it as it is.
+ *  The decision reads `before` with its chips expanded, as the draft is sent.
+ *  Returns null while `fencePastedCode` (Settings > Chat > Paste Code as a
+ *  Code Block) is off. */
+export function fenceCodePasteInDraft(
+  text: string,
+  before: string,
+  blocks: PasteBlock[],
+  editorData: string,
+  fencePastedCode: boolean,
+): string | null {
+  if (!fencePastedCode) return null
+  return fenceCodePaste(text, { editorData, draftBeforeCaret: expandAll(before, blocks) })
 }
 
 /**

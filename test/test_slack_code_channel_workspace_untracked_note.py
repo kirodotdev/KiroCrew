@@ -11,10 +11,9 @@ are not collected twice.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 import test_slack_code_channel_workspace as _ws
+from code_channel_tree_helpers import channel_tree
 
 from kiro_crew import pinned_fs
 from kiro_crew.slack.code_channels.board import model
@@ -100,7 +99,7 @@ def test_a_small_new_file_on_an_unpinned_platform_blames_the_platform(
     monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "a.txt").write_text("hi\n", newline="\n")
+    (channel_tree(rec) / "a.txt").write_text("hi\n", newline="\n")
     h.run(h.svc.refresh(binding))
     note = _note(h)
     assert note.startswith("Diff truncated: 0 file(s) shown.") and _PLATFORM in note
@@ -113,7 +112,7 @@ def test_a_tracked_edit_beside_an_unread_new_file_keeps_its_section(
     monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "README.md").write_text("changed\n", newline="\n")
     (tree / "a.txt").write_text("NEW-CONTENT\n", newline="\n")
     h.run(h.svc.refresh(binding))
@@ -135,7 +134,7 @@ def test_a_work_board_diff_names_the_platform_for_the_channels_unread_new_file(
     (worker_tree / "login.py").write_text("WORKER = 1\n", newline="\n")
     _git("add", "login.py", cwd=worker_tree)
     _git("commit", "-q", "-m", "w1", cwd=worker_tree)
-    (Path(rec.worktree) / "a.txt").write_text("NEW-CONTENT\n", newline="\n")
+    (channel_tree(rec) / "a.txt").write_text("NEW-CONTENT\n", newline="\n")
     row = model.WorkerRow(
         item_id="it_00000001", title="One", state=model.WORKING, branch="feat/w1", session_key="w1"
     )
@@ -156,7 +155,7 @@ def test_a_credential_shaped_new_file_keeps_the_credential_wording_when_unpinned
     monkeypatch.setattr(service, "is_sensitive_path", lambda p: p.endswith("id_ed25519") or real(p))
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "id_ed25519").write_text("PRIVATE KEY MATERIAL\n", newline="\n")
     (tree / "a.txt").write_text("hi\n", newline="\n")
     h.run(h.svc.refresh(binding))
@@ -171,7 +170,7 @@ def test_an_oversized_tracked_change_keeps_the_size_wording_when_unpinned(
     monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     for i in range(3):
         (tree / f"big{i}.txt").write_text(
             "".join(f"line {n} {'x' * 60}\n" for n in range(9000)), newline="\n"
@@ -188,7 +187,7 @@ def test_an_oversized_tracked_change_keeps_the_size_wording_when_unpinned(
 def test_a_small_new_file_where_the_walk_is_pinned_renders_with_no_note(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "a.txt").write_text("hi\n", newline="\n")
+    (channel_tree(rec) / "a.txt").write_text("hi\n", newline="\n")
     h.run(h.svc.refresh(binding))
     body = h.client.of("set_diff_view")[-1]["content"]
     assert body.startswith("diff --git a/a.txt b/a.txt\nnew file mode 100644")

@@ -94,8 +94,8 @@ def schemas() -> list[dict[str, Any]]:
                     "folder": {
                         "type": "string",
                         "description": (
-                            "Optional EXISTING sidebar folder (id or '/'-separated path, "
-                            "like session_create's `folder`) for the fallback "
+                            "Optional EXISTING sidebar folder (id or '/'-separated path) "
+                            "for the fallback "
                             "`workflow-<run_id>` session. Nothing is created; a missing or "
                             "ambiguous folder rejects the run. Ignored when the originating "
                             "chat is still live. Omit to keep its saved folder, else unfiled."

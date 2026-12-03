@@ -783,6 +783,10 @@ itself and the injection works as described above.
   scan, the folder suggestion's directory match and sample titles, the artifact folder
   list, and the terminal's cwd and title probes and selection redaction all run on
   `discovery_executor` (`test/test_dashboard_reads_off_subprocess_pool.py`).
+  The top bar's `GET /api/system` poll is off both pools, on its own one-worker
+  `mc-sysmetrics` pool (`executors.system_metrics_executor`): a busy host can hold every
+  worker of either one for longer than a proxy in front of the dashboard waits, and the
+  route's lock already runs one collection at a time (`test/test_system_metrics_pool.py`).
   The Subagents panel's reconnect replay (the crew-log fold, or the run-folder scan with
   the log off) stays off both the default executor and `discovery_executor`, on its own
   two-worker `mc-replay` pool (`subagent_replay_scope.replay_executor`): every tab starts

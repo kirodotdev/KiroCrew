@@ -231,6 +231,9 @@ class KiroPrerequisiteService:
             dict.fromkeys((*self._crew_hidden_dirs, *(str(path) for path in auth_store_dirs)))
         )
         self._probe_environment: dict[str, str] = {}
+        # The ``KIROCREW_KIRO_BIN`` override's Windows ``realpath``, read off-loop
+        # with the candidates (``kiro_prerequisite_candidate._probe_filesystem_state``).
+        self._resolved_override = ""
         self._run = process_runner or _run_process
         self._audit = audit_writer or _write_audit
         # Injected like the runner and clock above so a test states which specs

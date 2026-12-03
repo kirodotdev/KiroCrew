@@ -91,6 +91,47 @@ class TestNoteToolRead:
         assert self._read(loader, command=cmd) == ["beta"]
         assert loader._usage.score("beta")[0] == 1.0
 
+    def test_a_quoted_or_escaped_path_holding_a_space_is_credited(self, tmp_path):
+        # The shell reads a quoted or escaped path as one word, and so does the
+        # credit; an apostrophe in a `#` comment opens no quote.
+        root = tmp_path / "s pace"
+        root.mkdir()
+        loader, skills_dir = self._loader(root)
+        # A POSIX spelling on every host: a native backslash is an escape here.
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        for cmd in (
+            f"cat '{p}'",
+            f'cat "{p}"',
+            "cat " + p.replace(" ", "\\ "),
+            f"cat < '{p}'",
+            f"cat <'{p}'",
+            f'cat 0<"{p}"',
+            "cat <" + p.replace(" ", "\\ "),
+            f"cat <>'{p}'",
+            f"# let's read\ncat '{p}'",
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == ["beta"], cmd
+        assert loader.resolve_tool_read_keys(command=f"cat notes # don't\nrm '{p}'") == []
+
+    def test_a_write_or_a_here_string_naming_the_skill_is_not_credited(self, tmp_path):
+        # Only a stdin redirection hands `cat` the file: a write to the skill, a
+        # here-string naming it, or another fd opened on it delivers no body.
+        loader, skills_dir = self._loader(tmp_path)
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        for cmd in (
+            f"cat > '{p}' <<'EOF'\n# Beta\nEOF",
+            f"cat notes.md > '{p}'",
+            f"cat <<< '{p}'",
+            f"cat 3< '{p}'",
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == [], cmd
+
+    def test_a_path_named_only_inside_a_substitution_is_not_credited(self, tmp_path):
+        # The `cat` reads a file beside the skill, not the skill named in `$(...)`.
+        loader, skills_dir = self._loader(tmp_path)
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        assert loader.resolve_tool_read_keys(command=f'cat "$(dirname {p})/notes.md"') == []
+
     def test_resolution_alone_records_nothing(self, tmp_path):
         # The ACP layer resolves at call time and credits only once the tool
         # reports completion, so resolving must have no side effect.

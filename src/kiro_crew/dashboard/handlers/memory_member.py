@@ -71,7 +71,7 @@ def _error(message: str, code: str, status: int = 400) -> web.Response:
 
 async def _private_tier(request: web.Request, name: str) -> tuple[Any, web.Response | None]:
     if not name:
-        return None, _error("Select a member's V2 memory.", "member_memory_required")
+        return None, _error("Choose a bot's memory.", "member_memory_required")
     try:
         tier = await vector_memory_for_store(request.app["state"], name)
     except (ValueError, OSError, sqlite3.Error):
@@ -80,7 +80,7 @@ async def _private_tier(request: web.Request, name: str) -> tuple[Any, web.Respo
         return None, _store_unavailable(name)
     if tier.algorithm_version != "v2":
         return None, _error(
-            "This memory is V1. Create member memory first; no migration was performed.",
+            "This action is not available for this memory.",
             "member_memory_required",
             409,
         )
@@ -364,16 +364,20 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         session = request.headers.get("X-Session-Key", "")
         enter_work_phase("admission")
         # A private collection names the lessons the recall rendered for the shadow
-        # trace's outcome line; it is read only by that line, and opened only while
-        # a stage is on, so a recall with every flag off pays nothing for it.
-        from kiro_crew import injection_receipts
+        # trace's outcome line and for the owner's memory graph; it is read only by
+        # those two, and opened only while a stage is on or an owner dashboard is
+        # open, so a recall with neither pays nothing for it.
+        from kiro_crew import injection_receipts, memory_graph_activity
         from kiro_crew import memory_shadow_trace as trace
         from kiro_crew import memory_usage
 
         tracing = bool(session) and tier is not None and trace.observing()
+        watched = tier is not None and memory_graph_activity.owner_watching(state)
         filter_kwargs: dict[str, Any] = {} if filters is None else {"filters": filters}
         with (
-            injection_receipts.collect() if tracing else contextlib.nullcontext({}) as sink,
+            (
+                injection_receipts.collect() if tracing or watched else contextlib.nullcontext({})
+            ) as sink,
             memory_usage.collect() as uses,
         ):
             result = (
@@ -492,16 +496,33 @@ async def api_memory_recall(request: web.Request) -> web.Response:
     # here and handing the RESULT to the response keeps one payload: `recall_json` bounds
     # an already-bounded payload to itself, which is the same second pass the bounding
     # walk's own comment describes for the post-redaction call.
+    kept: dict[str, list[int]] = {}
     payload = bound_recall_payload(
         _redact_memory_field({"store": name, **result}),
         context_cap=_RECALL_CONTEXT_CAP,
         ensure_ascii=False,
+        kept=kept,
     )
     await _commit_and_record_recall(session, decision_pending, payload)
     if session and request.get("internal_auth") is True and "store" not in request.query:
         await _record_recall_outcome(state, session, name or "", payload, recalled_lessons)
         # Only an agent's own recall counts; a dashboard search or Test recall does not.
         await _record_recall_use(state, session, uses, payload)
+    if watched:
+        # The graph keys a node by its stored id, so the frame takes the stored ids of
+        # the rows the reply kept, by position: two stored ids can redact to one text.
+        # The activity worker redacts them for the browser.
+        source = result.get("retrieval") or {}
+        delivered = {group: [source[group][i] for i in at] for group, at in kept.items()}
+        stored = memory_graph_activity.recalled_ids({"retrieval": delivered})
+        # Bounding can drop the whole lesson block; its lessons then never reached the caller.
+        lessons = list(recalled_lessons) if payload.get("lessons_context") else []
+        memory_graph_activity.announce(
+            state,
+            name or "",
+            memory_graph_activity.RECALL,
+            lessons + stored,
+        )
     return web.json_response(
         payload,
         dumps=lambda body: recall_json(body, ensure_ascii=False, context_cap=_RECALL_CONTEXT_CAP),

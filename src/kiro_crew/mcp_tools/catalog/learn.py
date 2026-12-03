@@ -42,12 +42,13 @@ def schemas() -> list[dict[str, Any]]:
             "name": "memory_recall",
             "description": (
                 "Retrieve relevant facts, experiences and corrections from the memory "
-                "bound to this session: Global V1 for an unowned session, or this Crew "
-                "Member's private V2. Search is on demand, not run automatically for "
+                "store this session is bound to: Global memory for a session with no bot or "
+                "a bot on the default store, otherwise its bot's store, never both. "
+                "Search is on demand, not run automatically for "
                 "every message. Ask a specific question when earlier decisions or "
                 "events are needed; skip it if the current conversation suffices. "
                 "Returns bounded context and sources. The caller cannot choose another "
-                "store; private members cannot access Global V1 or sibling memories. "
+                "store. "
                 "It returns distilled facts, not transcript text: for a past "
                 "conversation's exact words, follow up with search_chat_history. "
                 "Optional filters narrow the answer: kind (fact, episode or lesson); "

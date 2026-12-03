@@ -40,12 +40,7 @@ const EXEMPT: Record<string, string> = {
   'components/CommandPalette.tsx':
     'mounted by QuickSearchSurface outside the local pane, so its portal is document.body and it is never hidden',
   'components/InstantTip.tsx': 'Escape only dismisses the tooltip; it does not prevent or stop the key',
-  'components/MemoryModeChip.tsx': 'Escape only closes its own popover; it does not prevent or stop the key',
-  'components/PastedChip.tsx': 'Escape only closes its hover preview; it does not prevent or stop the key',
-  'components/PasteHoverLayer.tsx': 'Escape only closes its hover preview; it does not prevent or stop the key',
   'guide/GuideLayer.tsx': 'the listener only records that the last input was a key, for focus handling',
-  'pages/chat/McpInfoButton.tsx': 'Escape only closes its own hover card; it does not prevent or stop the key',
-  'pages/connections/ConnectionsPageCard.tsx': 'Escape only unpins its own tip; it does not prevent or stop the key',
 }
 
 const layerKeyListeners = () => {

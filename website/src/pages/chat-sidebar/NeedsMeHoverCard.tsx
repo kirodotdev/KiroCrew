@@ -17,6 +17,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useImeGuard } from '../../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { ArrowUp, Check, FileText, MessageCircleQuestionMark, Reply, ShieldCheck, X } from 'lucide-react'
 import { store, useAppDispatch, useAppSelector } from '../../store'
 import { capturePendingAskId, resolveApprovalRow } from '../../store/chatSlice'
@@ -162,17 +163,27 @@ export default function NeedsMeHoverLayer({ rootRef }: { rootRef: RefObject<HTML
 
   // Stand down when the local Crew is hidden, as every overlay layer does.
   useCloseWhenCrewHidden(!!target, close)
+  // Escape answers through the Escape stack (issue #25202), ranked with the
+  // flyouts: the card opens from a sidebar row, often inside the sidebar
+  // flyout, so as the newer layer it closes first and the flyout stays. From
+  // inside the card, Escape also hands focus back to its row.
+  useEscapeLayer(!!target, e => {
+    if (e.isComposing) return 'yield'
+    const inCard = !!cardRef.current?.contains(document.activeElement)
+    // A row that needs nothing renders no card: close quietly, and let the
+    // press reach the layer below.
+    if (!cardRef.current) { close(); return 'pass' }
+    close(inCard)
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
   useEffect(() => {
     if (!target) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !cardRef.current?.contains(document.activeElement)) close() }
     // A press anywhere outside the card closes it, even with a draft (the draft is kept
     // per row). A press on non-focusable space blurs to nothing, so `onBlur` never sees it.
     // Bubble phase: the card's capture handler has marked a press inside it by then.
     const onDown = (e: PointerEvent) => { if (e !== pressInCard.current) close() }
-    window.addEventListener('keydown', onKey)
     window.addEventListener('pointerdown', onDown)
     return () => {
-      window.removeEventListener('keydown', onKey)
       window.removeEventListener('pointerdown', onDown)
     }
   }, [target, close])
@@ -320,7 +331,6 @@ function NeedsMeCard({ identity, drafts, inFlight, row, focusReply, cardRef, dra
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
       onPointerDownCapture={onPointerDownCapture}
-      onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(true) } }}
       // Close only when focus lands on a real element elsewhere. A click on the card's
       // own text (no tabIndex) blurs to nothing, and must not throw away a half-typed reply.
       onBlur={e => { const to = e.relatedTarget as Node | null; if (to && !e.currentTarget.contains(to) && to !== row) onClose() }}

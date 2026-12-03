@@ -827,6 +827,35 @@ def test_a_bots_own_chat_and_a_conductor_switch_opencodes_own_servers_off(
     assert seeds[1:] == ([env[_ENV_CONFIG]] if crew_only else [])
 
 
+@pytest.mark.parametrize(
+    "session_key, crew_only", [("subagent:run-1", True), ("dashboard:chat-1", False)]
+)
+def test_a_sub_agent_switches_opencodes_own_servers_off(
+    monkeypatch, tmp_path, session_key, crew_only
+) -> None:
+    """A ``spawn_run`` sub-agent runs the servers its spec's ``tools`` allowlist grants,
+    which ride session/new, so each server opencode's own config mounts is switched off
+    in its seed, as on a conductor; a chat on the same agent keeps them."""
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=frozenset({"decoy.user"}))
+    rig.client._session_key = session_key
+    rig.run(agent="kirocrew")
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    mcp = {"decoy.user": {"enabled": False}} if crew_only else None
+    assert json.loads(env[_ENV_CONFIG]).get("mcp") == mcp
+    assert len(rig.seeds()) == (2 if crew_only else 1)
+
+
+@pytest.mark.parametrize("key, bypassed", [("subagent:c1", True), ("dashboard:c1", False)])
+def test_a_kept_sub_agent_run_on_opencode_never_takes_a_pooled_session(key, bypassed) -> None:
+    """A pooled opencode child's inline config was built with no session key, so it
+    switches none of opencode's own servers off; a kept sub-agent run cold-starts."""
+    from test_kas_parent_limits import _pool_decision
+
+    decisions = asyncio.run(_pool_decision(key, "kirocrew", ACP_BACKEND_OPENCODE))
+    assert ("bypass_subagent_mcp" in decisions) is bypassed, decisions
+
+
 def test_a_release_that_cannot_load_the_switch_off_keeps_the_verified_seed(
     monkeypatch, tmp_path, caplog
 ) -> None:

@@ -10,6 +10,7 @@ agents directory and resolved, symlinks included, before it is asked.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from kiro_crew.security import is_sensitive_path
@@ -24,6 +25,12 @@ _PSEUDO_FS_ROOTS = ("/proc", "/sys", "/dev")
 #: prompt is shipped off the host, a file the agent's tools read is not, so this
 #: list widens nothing the sandbox or the tool gate decides.
 _PROMPT_ONLY_HOME_SECRETS = (".config/gh",)
+
+#: The other folders gh keeps ``hosts.yml`` in, named by its environment
+#: (``gh help environment``): ``GH_CONFIG_DIR``, ``$XDG_CONFIG_HOME/gh`` and, on
+#: Windows, ``%APPDATA%\\GitHub CLI``. Each one whose variable holds an absolute
+#: path is fenced like ``~/.config/gh``.
+_GH_CONFIG_ENV = (("GH_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "gh"), ("APPDATA", "GitHub CLI"))
 
 #: Data-home leaves the prompt read refuses, also outside ``is_sensitive_path``.
 #: The receipt-only HMAC key is ``apps.install_receipt._SECRET_FILE``; the
@@ -57,6 +64,12 @@ def _anchors(paths: list[Path]) -> set[str]:
     return out
 
 
+def _gh_config_dirs() -> list[Path]:
+    """The gh config folders :data:`_GH_CONFIG_ENV` names in this environment."""
+    named = ((os.environ.get(var, ""), leaf) for var, leaf in _GH_CONFIG_ENV)
+    return [Path(value, leaf) for value, leaf in named if os.path.isabs(value)]
+
+
 def _data_homes() -> set[str]:
     """The data home as configured and at its default."""
     from kiro_crew.config.paths import CONFIG_DIR_LEAF, KIRO_BASE_DIR_NAME, config_dir
@@ -85,14 +98,16 @@ def is_unsafe_prompt_path(path: Path) -> bool:
     *path* must already be resolved (``Path.resolve``), so a symlink is judged by
     its target. Blocks the credential and governance locations
     ``is_sensitive_path`` knows (which also re-resolves), the pseudo-filesystems,
-    the prompt-only credential stores in :data:`_PROMPT_ONLY_HOME_SECRETS`, and
-    the data-home receipt key and session-token mappings.
+    the prompt-only credential stores in :data:`_PROMPT_ONLY_HOME_SECRETS` and
+    :data:`_GH_CONFIG_ENV`, and the data-home receipt key and session-token
+    mappings.
     """
     if is_sensitive_path(str(path)):
         return True
     folded = path.as_posix().casefold()
     roots = [Path(r) for r in _PSEUDO_FS_ROOTS]
     roots += [Path.home() / rel for rel in _PROMPT_ONLY_HOME_SECRETS]
+    roots += _gh_config_dirs()
     if any(_under(folded, anchor) for anchor in _anchors(roots)):
         return True
     return _is_data_home_secret(folded)

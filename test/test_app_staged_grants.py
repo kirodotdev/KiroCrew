@@ -265,8 +265,8 @@ def test_a_pre_set_record_is_fixed_once_and_its_record_cannot_widen_it(
     real_read = manager_mod._read_installed
     calls = []
 
-    def _read_then_swap(name):
-        meta = real_read(name)
+    def _read_then_swap(name, **kwargs):
+        meta = real_read(name, **kwargs)
         calls.append(meta)
         if len(calls) == 1:
             _edit_record(lambda data: data.update(approvedGrantsStored=True))
@@ -396,8 +396,8 @@ def test_detail_read_does_not_write_back_over_an_approval(tmp_path, app_home, mo
     real_read = manager_mod._read_installed
     raced = []
 
-    def _read_then_approve(app):
-        meta = real_read(app)
+    def _read_then_approve(app, **kwargs):
+        meta = real_read(app, **kwargs)
         if not raced:
             raced.append(True)
             assert enable_app(APP, grants_consent={"api": [NEW_API], "events": []}).ok
@@ -481,8 +481,8 @@ def test_a_record_that_stored_a_set_reads_a_missing_file_as_nothing_approved(
     assert _allowlist() == (OLD_API,)
     real_read = manager_mod._read_installed
 
-    def _read_then_swap(name):
-        meta = real_read(name)
+    def _read_then_swap(name, **kwargs):
+        meta = real_read(name, **kwargs)
         _grants_path(name).unlink(missing_ok=True)
         return meta
 

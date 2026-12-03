@@ -68,6 +68,11 @@ _MAX_DURABLE_HOLD_ENTRIES = _MAX_PLAIN_DURABLE_HOLD_ENTRIES + MAX_DEFERRED_NOTES
 # and the dashboard reads it to label the card.
 MERGED_FROM_META_KEY = "mergedFrom"
 
+# Marks a note row a follow-up note chip wrote; the dashboard reads that row as the
+# person's answer to the chips above it, so it stops offering them.
+OPTION_ACTION_META_KEY = "optionAction"
+OPTION_ACTION_NOTE = "note"
+
 #: Longest slot key kept verbatim. A transcript is ``<stem>.jsonl``: the stem
 #: is ``dashboard_<key>`` for a dashboard slot and the key itself for a channel
 #: slot, and filesystems refuse a name over 255 bytes (ENAMETOOLONG). So a key

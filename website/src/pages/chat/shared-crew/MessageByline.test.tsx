@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import type { ReactNode } from 'react'
@@ -7,7 +7,7 @@ import { api } from '../../../api/client'
 import { ALL_UNAVAILABLE } from '../../../api/sharedCrewUi'
 import type { CrewModeResponse } from '../../../api/sharedCrewMode'
 import { useSharedCrewCapabilities, useSharedCrewViewer } from '../../../hooks/sharedCrew/useSharedCrew'
-import { MessageByline, MessageSenderName, OtherSenderBubble, SpeakerHeading, useUserRowSpeaker } from './MessageByline'
+import { MessageByline, MessageSenderName, OtherSenderBubble, SpeakerHeading, useUserRowSpeaker, useUserRowSpeakers } from './MessageByline'
 
 vi.mock('../../../api/client', () => ({ api: { sharedCrewViewer: vi.fn(), sharedCrewCapabilities: vi.fn(), sharedCrewMode: vi.fn(), sharedCrewPeople: vi.fn(), listApps: vi.fn(async () => []) } }))
 const viewer = vi.mocked(api.sharedCrewViewer)
@@ -245,6 +245,42 @@ describe('useUserRowSpeaker', () => {
     mount(<Spoken meta={relay} sessions={sessions} />, null)
     expect(spoken()).toEqual(['Research session'])
     expect(owned()).toEqual(['false'])
+  })
+
+  it('resolves a whole list as it resolves each row', async () => {
+    const rows = [{ meta: authored('p_bob', 'Bob') }, { meta: authored('p_cy', 'Cy') }, { meta: { turnActor: 'app', appLabel: 'notes-app' } }, { meta: {} }]
+    function List() {
+      const said = useUserRowSpeakers(rows, 's1')
+      return <>{said.map((s, i) => <span key={i} data-testid="spoken" data-own={String(s.own)}>{s.speaker}</span>)}</>
+    }
+    mount(<List />, [SLOT])
+    await waitFor(() => expect(spoken()).toEqual(['You', 'Cy', 'notes-app', 'You']), { timeout: CHAIN_TIMEOUT_MS })
+    expect(owned()).toEqual(['true', 'false', 'false', 'true'])
+  })
+
+  it('does not re-render a list when the slots change and no role it names does', () => {
+    vi.mocked(api.sharedCrewCapabilities).mockReturnValue(new Promise(() => {}))
+    let state = { dashboard: { slots: [{ key: 's1' }] as Array<Record<string, unknown>> } }
+    const listeners = new Set<() => void>()
+    const store = { getState: () => state, subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }, dispatch: (a: unknown) => a }
+    const rows = [{ meta: { relay: { senderKey: 'dashboard:other', via: 'session_send' } } }, { meta: {} }]
+    let renders = 0
+    function List() {
+      renders += 1
+      const said = useUserRowSpeakers(rows, 's1')
+      return <>{said.map((s, i) => <span key={i} data-testid="spoken">{s.speaker}</span>)}</>
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    render(<Provider store={store as any}><QueryClientProvider client={qc}><List /></QueryClientProvider></Provider>)
+    expect(spoken()).toEqual(['From another chat', 'You'])
+    const before = renders
+    act(() => {
+      state = { dashboard: { slots: [{ key: 's1' }, { key: 'dashboard:new' }] } }
+      listeners.forEach(l => l())
+    })
+    expect(renders).toBe(before)
+    expect(spoken()).toEqual(['From another chat', 'You'])
   })
 })
 

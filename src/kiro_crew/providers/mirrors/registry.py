@@ -309,8 +309,9 @@ PROJECTIONS: dict[str, McpProjection] = {
         "acp.session_mcp.acp_server_element already emits is accepted, the child "
         "is spawned, its tools are listed and the element's env reaches it. Crew "
         "declares no opencode MCP server there: OPENCODE_CONFIG_CONTENT (which Crew "
-        "seeds for the permission routing and, on a conductor's or a Bot's own chat, "
-        "with a switch-off of the servers opencode's own config mounts) MERGES rather "
+        "seeds for the permission routing and, on a conductor's or a Bot's own chat "
+        "and a sub-agent, with a switch-off of the servers opencode's own config "
+        "mounts) MERGES rather "
         "than replaces, and declaring one "
         "server in both that block and the array double-mounts it, so the array is "
         "this backend's whole MCP channel",

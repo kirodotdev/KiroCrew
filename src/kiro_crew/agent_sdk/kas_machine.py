@@ -386,7 +386,8 @@ def raise_turn_error(
     try:
         _raise_acp_error(error, available_models, backend=backend)
     except AcpError as err:
-        if not runs_machine_auth(runtime):
+        # A KAS model-gateway error is the gateway's, never the machine token's.
+        if not runs_machine_auth(runtime) or err.kas_gateway_error:
             raise
         frame = error if isinstance(error, dict) else {}
         raw = f"{frame.get('data', '')} {frame.get('message', '')}"

@@ -16,6 +16,7 @@ import SelectionToolbar, {
   type SelectionAction,
   type SelectionComposer,
 } from '../components/SelectionToolbar'
+import { pressMouse } from './mousePress'
 
 /** The composer stacks its controls under the input below this viewport width. */
 const STACK_BELOW_PX = 480
@@ -438,7 +439,7 @@ describe('SelectionToolbar — composer mode', () => {
     expect(composer.onClose).not.toHaveBeenCalled()
     // Clearing the draft restores the ordinary click-away.
     fireEvent.change(input, { target: { value: '' } })
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
     expect(composer.onClose).toHaveBeenCalledTimes(1)
   })
@@ -458,7 +459,7 @@ describe('SelectionToolbar — composer mode', () => {
   it('a click away closes the box and tells the host exactly once', async () => {
     render(<Harness actions={actions} composer={composer} />)
     await openComposer()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
     expect(composer.onClose).toHaveBeenCalledTimes(1)
     expect(composer.onSubmit).not.toHaveBeenCalled()
@@ -1179,7 +1180,7 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     const input = await openComposer()
     fireEvent.change(input, { target: { value: 'kept' } })
     // Click-away with a draft keeps the box but moves focus out of it.
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     act(() => { (document.activeElement as HTMLElement | null)?.blur() })
     fireEvent.keyUp(document.body, { key: 'Escape' })
     await waitFor(() => expect(confirmDiscard).toHaveBeenCalledTimes(1))
@@ -1339,7 +1340,7 @@ describe('SelectionToolbar — composer opened from an external selection', () =
       act(() => { vi.runOnlyPendingTimers() })
       expect(screen.getByLabelText('Comment on the selected text')).toBeInTheDocument()
       // A later plain press inside the container still dismisses an empty box.
-      fireEvent.mouseDown(screen.getByTestId('container'))
+      pressMouse(screen.getByTestId('container'))
       act(() => { vi.runOnlyPendingTimers() })
       expect(screen.queryByTestId('selection-composer')).toBeNull()
     } finally {

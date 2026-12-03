@@ -506,7 +506,7 @@ export function createTranscriptRenderers(
       roles: ['notice'],
       match: m => m.meta?.kind === 'crew_paused_notice',
       render: (m, ctx) => ctx.row(
-        <CrewPausedNoticeCard key={ctx.key} stopped={Number(m.meta?.stopped) || 0} />,
+        <CrewPausedNoticeCard key={ctx.key} stopped={Number(m.meta?.stopped) || 0} bot={m.meta?.bot === true} />,
       ),
     },
     {

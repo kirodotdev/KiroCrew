@@ -16,7 +16,7 @@ import { usePinchZoom, wheelZoomFactor } from '../hooks/usePinchZoom'
 import { usePagerFocus } from '../hooks/usePagerFocus'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
-import { pathBasename } from '../utils/pathBasename'
+import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { AUDIO_EXTS, VIDEO_EXTS } from '../utils/mediaExts'
 import { SvgShadow } from './SvgShadow'
 import {
@@ -229,7 +229,7 @@ function ZoomableImage({ filePath }: { filePath: string }) {
         <img
           ref={imgRef}
           src={'/api/file-raw?path=' + encodeURIComponent(filePath)}
-          alt={pathBasename(filePath)}
+          alt={uploadDisplayName(filePath) ?? pathBasename(filePath)}
           className={`max-w-full max-h-full object-contain ${zoomed ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
           style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
           draggable={false}

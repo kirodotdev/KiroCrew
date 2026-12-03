@@ -2657,7 +2657,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Compact Idle Chats Before Cache Expiry",
-      "help": "When a dashboard chat has been idle for slightly less than its backend's prompt-cache lifetime, compact it once so your next turn re-sends a summary instead of the full history. It saves credits only on large chats you come back to: each idle compaction is an extra model call that costs credits even if you never return, if you return just after it starts you wait for it to finish, up to the compaction wait limit plus about 20 seconds (5 minutes by default), and the summary loses detail from earlier in the conversation. Only chats whose context is at least Idle Compaction Minimum Context full are compacted. Backends with an unknown cache lifetime are skipped.",
+      "help": "When a dashboard chat has been idle for slightly less than its backend's prompt-cache lifetime, compact it once so your next turn re-sends a summary instead of the full history. It saves credits only on large chats you come back to: each idle compaction is an extra model call that can cost about as much as one or two replies in that chat, even if you never return, if you return just after it starts you wait for it to finish, up to the compaction wait limit plus about 20 seconds (5 minutes by default), and the summary loses detail from earlier in the conversation. The dashboard shows the cost of a reply below it when that cost is known. Only chats whose context is at least Idle Compaction Minimum Context full are compacted. Backends with an unknown cache lifetime are skipped.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -5207,6 +5207,7 @@
         "export_interval_seconds": 60,
         "retention_days": 30,
         "max_total_mb": 100,
+        "personal_app_ids": true,
         "otlp_endpoint": "",
         "otlp_endpoints": [],
         "traces_enabled": false,
@@ -5289,6 +5290,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 100
+    },
+    {
+      "path": "telemetry.personal_app_ids",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Personal App Ids",
+      "help": "Label each personal app (one with no store id) in app metrics with a random id made on this machine, personal.<16 hex>, instead of private. Only a destination your build lists for it receives the id, at most 50 a day; every other destination still gets private. The id never holds the app's name, path or URL. Off: every personal app is private.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "telemetry.otlp_endpoint",
@@ -11278,6 +11293,7 @@
         "default_project": "",
         "session_folder_root": "",
         "default_session_folder": "",
+        "new_chat_previous_project": false,
         "theme_mode": "",
         "theme_schedule_light": "",
         "theme_schedule_dark": "",
@@ -11704,7 +11720,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Session-less internal calls",
-      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
+      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes; an 'unchecked' row means the check was skipped while busy, so that caller is not yet shown clear); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": [
         "log",
@@ -12957,6 +12973,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
+    },
+    {
+      "path": "dashboard.new_chat_previous_project",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Use the Previous Chat's Working Directory for New Chats",
+      "help": "Open a New dashboard chat in the working directory of the chat you last had open. A folder you pick that is linked to a project keeps its project. A chat with a Bot, or one an agent, an app, a schedule or a messaging channel started, lends nothing. A directory that is gone or cannot be used falls back to where new chats start, with a notice.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.theme_mode",

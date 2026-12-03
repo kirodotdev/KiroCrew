@@ -277,25 +277,40 @@ def is_registered_agent_name(value: object) -> bool:
 ARTIFACT_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?\Z")
 
 # Valid model names are an ordinary dotted and dashed identifier with at most one
-# trailing bounded qualifier (``gpt-6-astra[high]``), or a provider-qualified id as a
+# trailing bounded qualifier (``gpt-6-astra[high]``), a provider-qualified id as a
 # backend that resolves its model from its advertised list spells it
-# (``provider/org/model``, ``ollama/qwen3:8b``). Every segment starts alphanumeric, so
-# an id is never an option flag, an absolute path or a ``.``/``..`` hop; only the last
-# segment may carry a ``:tag``. The Settings model pins share the qualified branch.
+# (``provider/org/model``, ``ollama/qwen3:8b``), or the Bedrock model ARN Claude
+# Code on Bedrock advertises. Every segment starts alphanumeric, so an id is never
+# an option flag, an absolute path or a ``.``/``..`` hop; only the last segment may
+# carry a ``:tag``. The Settings model pins share the qualified and ARN branches.
 _MODEL_SEGMENT = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 QUALIFIED_MODEL_PATTERN: str = rf"{_MODEL_SEGMENT}(?:/{_MODEL_SEGMENT})+(?::{_MODEL_SEGMENT})?"
+# A Bedrock model ARN, anchored piece by piece rather than ``arn:.*``: the ``aws``
+# partition (``aws-cn``, ``aws-us-gov``, ...), the ``bedrock`` service, a lowercase
+# region, a 12-digit account (empty only for a foundation model, which has none),
+# one of the three model resource types, and ONE resource id in the model-segment
+# charset with up to two ``:version`` parts (``-v2:0``, ``-v2:1:200k``) and the
+# ``[1m]`` window suffix claude-agent-acp serves. ASCII digit classes throughout:
+# ``\d`` would also admit every Unicode decimal digit. Nothing else carries a
+# colon before its first slash, so ``provider:x/model`` and an IAM ARN stay refused.
+BEDROCK_MODEL_ARN_PATTERN: str = (
+    r"arn:aws(?:-[a-z]+)*:bedrock:[a-z]{2,}(?:-[a-z0-9]+)+:"
+    r"(?:[0-9]{12}:(?:application-)?inference-profile|:foundation-model)/"
+    rf"{_MODEL_SEGMENT}(?::{_MODEL_SEGMENT}){{0,2}}(?:\[1m\])?"
+)
 # The bound ``model_registry`` keeps on an advertised id.
 _QUALIFIED_MODEL_MAX_CHARS = 256
 _MODEL_NAME_RE = re.compile(
     rf"(?:{_MODEL_SEGMENT}(?:\[[A-Za-z0-9._-]+\])?"
-    rf"|(?=.{{1,{_QUALIFIED_MODEL_MAX_CHARS}}}\Z){QUALIFIED_MODEL_PATTERN})\Z"
+    rf"|(?=.{{1,{_QUALIFIED_MODEL_MAX_CHARS}}}\Z)"
+    rf"(?:{QUALIFIED_MODEL_PATTERN}|{BEDROCK_MODEL_ARN_PATTERN}))\Z"
 )
 #: The shape ``_MODEL_NAME_RE`` admits, in words, for a CLI refusal. The
 #: refusal names the shape and never echoes the rejected value.
 MODEL_NAME_HINT = (
     "expected a model id of letters, digits, '.', '_' and '-' that starts with a "
-    "letter or digit (optionally with one [qualifier]), a provider/model id of at "
-    f"most {_QUALIFIED_MODEL_MAX_CHARS} characters, or 'auto'"
+    "letter or digit (optionally with one [qualifier]), a provider/model id or a "
+    f"Bedrock model ARN of at most {_QUALIFIED_MODEL_MAX_CHARS} characters, or 'auto'"
 )
 
 # Content-bound theme-persona consent hash: sha256 rendered as EXACTLY 64

@@ -17,6 +17,7 @@ import pytest
 import subagent_continuable_helpers
 from subagent_continuable_helpers import _manager, _mock_sessions, _stop_reason
 
+from conftest import make_dir_link
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_persistence import create_agent_folder, write_run_agent
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -377,6 +378,79 @@ async def test_default_cwd_continuation_does_not_request_override(tmp_path, move
             await await_until(manager._tasks[followup.id], what="the follow-up run finishing")
             assert not followup.error
             assert sessions.get_or_create.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ran_in", "roots_name_another_dir", "linked_spelling"),
+    [
+        ("own-run-dir", True, False),
+        ("own-run-dir", False, False),
+        ("own-run-dir", True, True),
+        ("neighbour", True, False),
+    ],
+    ids=["own-run-dir", "own-run-dir-overrides-off", "own-run-dir-linked-spelling", "neighbour"],
+)
+async def test_a_run_dir_still_on_disk_is_continued_only_when_it_is_the_runs_own(
+    tmp_path, ran_in, roots_name_another_dir, linked_spelling
+):
+    """No allowed root holds the workspace, and the run's directory outlived the run.
+
+    A run that named no cwd ran in ``workspace_root()/subagent_<id>``. Its follow-up is
+    handed that directory, the gate admits it, and the session is started in the path
+    the gate resolved, whichever spelling the record holds. A run recorded in the
+    directory beside it is refused.
+    """
+    import os
+
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.loader_locations import workspace_root
+
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+
+    def narrow_roots():
+        cfg = KiroCrewConfig.load()
+        cfg.agent.subagent_cwd_allowed_roots = [str(allowed)] if roots_name_another_dir else []
+        cfg.save()
+        return workspace_root()
+
+    root = await asyncio.to_thread(narrow_roots)
+    sessions = _mock_sessions()
+    sessions._pool_cwd = str(allowed)
+    provider = sessions.get_or_create.return_value[0]
+    manager = _manager(sessions)
+    manager._spawn_stagger_secs = 0
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        original = manager.spawn("first task", keep=True)
+        assert original is not None and not original.error
+        suffix = "" if ran_in == "own-run-dir" else "-neighbour"
+        run_dir = root / f"subagent_{original.id}{suffix}"
+        run_dir.mkdir()
+        spelled = run_dir
+        if linked_spelling:
+            link = tmp_path / "ws-link"
+            make_dir_link(link, root)
+            spelled = link / run_dir.name
+        provider.cwd = str(spelled)
+        await await_until(manager._tasks[original.id], what="the original run finishing")
+        assert not original.error
+        sessions.get_or_create.return_value = (provider, True, True)
+        recorded = await asyncio.to_thread(manager.recorded_cwd, original.id)
+        assert recorded == str(spelled)
+        followup = manager.continue_conversation(original.id, "next task", cwd=recorded)
+        assert followup is not None
+        if ran_in == "own-run-dir":
+            assert not followup.error
+            assert followup.cwd == os.path.realpath(run_dir)
+            assert (followup.cwd != recorded) is linked_spelling
+            await await_until(manager._tasks[followup.id], what="the follow-up run finishing")
+            assert not followup.error
+            assert sessions.get_or_create.await_count == 2
+            assert sessions.get_or_create.await_args.kwargs["cwd"] == os.path.realpath(run_dir)
+        else:
+            assert "cwd is not under any allowed root" in followup.error
+            assert sessions.get_or_create.await_count == 1
 
 
 # A continuation is another turn of the SAME run: it keeps the model and the

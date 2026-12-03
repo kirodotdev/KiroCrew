@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import OnboardingFlow from '../components/OnboardingFlow'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { api } from '../api/client'
 import { LIQUID_GLASS_SEEDED_KEY, LIQUID_GLASS_STORAGE_KEY } from '../utils/liquidGlass'
 import { lookPreviewSrc } from '../utils/lookPreview'
@@ -193,6 +194,25 @@ describe('OnboardingFlow — About You step', () => {
     // Second Skip: explicit discard → dismissed
     fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
+  })
+
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+    { name: 'list menu', priority: ESCAPE_PRIORITY.menu },
+  ])('one Escape on the About You step dismisses the flow and leaves the $name under it alone', async ({ priority }) => {
+    // A lower layer open before the flow, as the sidebar flyout or a list menu
+    // registers one (#25202).
+    const log: string[] = []
+    const onComplete = vi.fn()
+    function Below() {
+      useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+      return null
+    }
+    renderWithProviders(<><Below /><OnboardingFlow initialOpen onComplete={onComplete} /></>)
+    advanceToStep2()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(log).toEqual([])
   })
 
   it('Escape on the About You step dismisses the flow (modal a11y)', async () => {
@@ -784,6 +804,48 @@ describe('OnboardingFlow — end of the tour', () => {
 
       await waitFor(() => expect(onSkipAll).toHaveBeenCalledTimes(1))
       expect(onComplete).not.toHaveBeenCalled()
+    })
+
+    it('one Escape on a tour popover skips all and leaves a flyout open under it alone', async () => {
+      const log: string[] = []
+      const onSkipAll = vi.fn()
+      function Below() {
+        useEscapeLayer(true, () => { log.push('below'); return 'take' }, ESCAPE_PRIORITY.flyout)
+        return null
+      }
+      renderWithProviders(<><Below /><OnboardingFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} /></>)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await waitFor(() => expect(onSkipAll).toHaveBeenCalledTimes(1))
+      expect(log).toEqual([])
+    })
+
+    it('leaves Escape on a tour popover to a modal the user opened from the page', async () => {
+      const onSkipAll = vi.fn()
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      // A modal the way Modal.tsx renders one, which answers Escape on window bubble.
+      const modal = document.createElement('div')
+      modal.setAttribute('role', 'dialog')
+      modal.setAttribute('aria-modal', 'true')
+      document.body.append(modal)
+      const heard = vi.fn()
+      window.addEventListener('keydown', heard)
+      try {
+        // A layer that takes the press calls preventDefault, so `true` means
+        // the tour yielded it and started no skip.
+        expect(fireEvent.keyDown(modal, { key: 'Escape' })).toBe(true)
+        expect(heard).toHaveBeenCalledTimes(1)
+        expect(onSkipAll).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('keydown', heard)
+        modal.remove()
+      }
     })
 
     it('falls back to onComplete when the host passes no skip handler', async () => {

@@ -600,20 +600,27 @@ def _read_created_by(r: _Read) -> None:
     # log's creation records, which no sandboxed process can write, name the same
     # creator, and is otherwise ``UNVERIFIED_CREATOR`` (fenced, matching no caller),
     # the rule a revive applies. A cron's stamp names no session, so the crew log
-    # holds no edge to check it against, and it is kept as written.
+    # holds no edge to check it against, and it is kept as written, except on a
+    # slot under a name the gateway gives its own tabs: no cron's chat route opens
+    # one there (``cron_creator_admission``), so that claim is fenced like any
+    # other the records do not back, and the tab stays its job's or run's.
     # ``created_by_sid`` is never restored, and ``_lineage_minted`` stays False.
     claimed = r.meta.get("created_by")
     if claimed:
         # circular import: session control imports the chat persistence facade.
+        from kiro_crew.dashboard.session_control_parts.caller_access import (
+            UNATTENDED_SLOT_PREFIXES,
+        )
         from kiro_crew.dashboard.session_control_parts.session_revive import (
             UNVERIFIED_CREATOR,
             _creation_parent,
         )
 
         claimed = str(claimed)
-        verified = (
-            claimed.startswith(_CRON_CREATOR_PREFIX) or _creation_parent(r.slot.key) == claimed
-        )
+        if claimed.startswith(_CRON_CREATOR_PREFIX):
+            verified = not r.slot.key.casefold().startswith(UNATTENDED_SLOT_PREFIXES)
+        else:
+            verified = _creation_parent(r.slot.key) == claimed
         r.slot._created_by = claimed if verified else UNVERIFIED_CREATOR
         # A fence here is a verdict on what the tree held at THIS moment. The tree can
         # learn the creation record later in the same process, so the claim is kept for

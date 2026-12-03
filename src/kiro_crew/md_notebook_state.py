@@ -412,10 +412,11 @@ def _make_state_dir(app_state_dir: Path) -> bool:
 
     An install over kept data or a keep-data uninstall moves ``apps/<name>/data/`` to
     ``apps/.<name>-data-tmp/`` and back by rename, so a ``data/`` made in between would
-    turn the move back into a move INTO it, nesting the kept state where nothing masks
-    it. So with ``data/`` present only ``state/`` is made in it; with ``data/`` absent the
-    chain is made only when no moved-aside tree exists. ``data/`` is looked at first: a
-    move aside after that look leaves the ``mkdir`` of ``state/`` nothing to land in.
+    block the move back and leave the kept state beside it, where the next install
+    refuses it as data in two places. So with ``data/`` present only ``state/`` is made
+    in it; with ``data/`` absent the chain is made only when no moved-aside tree
+    exists. ``data/`` is looked at first: a move aside after that look leaves the
+    ``mkdir`` of ``state/`` nothing to land in.
     False when the lifecycle holds the data, so nothing was made.
     """
     data = app_state_dir.parent

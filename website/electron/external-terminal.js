@@ -167,6 +167,18 @@ function resolveTerminal(id, { platform = process.platform, fs: fsMod = fs } = {
 }
 
 /**
+ * Whether the allowlist names any app for this platform. False on Windows,
+ * which has no entry yet, so there is nothing to detect or pick there.
+ *
+ * @param {object} [deps]
+ * @param {string} [deps.platform] - `process.platform`
+ * @returns {boolean}
+ */
+function platformHasTerminals({ platform = process.platform } = {}) {
+  return TERMINALS.some((t) => (t.candidates[platform] || []).length > 0);
+}
+
+/**
  * The allowlisted apps installed on this machine, in allowlist order.
  *
  * @param {object} [deps] - see {@link resolveTerminal}
@@ -337,6 +349,7 @@ module.exports = {
   LINUX_BIN_DIRS,
   TERMINALS,
   resolveTerminal,
+  platformHasTerminals,
   detectTerminals,
   redeemGrant,
   launchDirectory,

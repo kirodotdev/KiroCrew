@@ -175,9 +175,11 @@ async def _upload_chunks(fh: Any, stall: asyncio.Timeout) -> Any:
 #: lives under the same prefix. Adding a row is a security decision — it grants
 #: the local gateway a new read against every connected peer.
 #:
-#: ``/api/status`` is read only by ``api_instances_approval_state``, for exactly
-#: one field, the peer's live YOLO flag, so a crew window's approval-mode picker
-#: shows the mode the peer is really in. That handler forwards nothing else.
+#: ``/api/status`` has two readers, each for exactly one field and each
+#: forwarding nothing: ``api_instances_approval_state`` reads ``yolo``, the
+#: peer's live YOLO flag, so a crew window's approval-mode picker shows the mode
+#: the peer is really in; the remote restart budget reads ``update_armed_at``,
+#: so a restart of a crew with an update armed waits for its boot-time apply.
 _PEER_CAPABILITY_PATHS: frozenset[str] = frozenset(
     {
         "/api/version",

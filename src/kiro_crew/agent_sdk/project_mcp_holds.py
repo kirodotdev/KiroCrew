@@ -470,4 +470,10 @@ def _apply_session_hold(
         options["strictMcpConfig"] = True
     if not (hold.pending or hold.unreadable):
         return params
+    if "settings" in options:
+        # A probe or a parking load builds no session envelope of its own, so the
+        # settings this hold sends name their delivery here.
+        from kiro_crew.acp.harness.claude import name_settings_delivery
+
+        name_settings_delivery(options)
     return {**params, "_meta": {**meta, "claudeCode": {**claude, "options": options}}}

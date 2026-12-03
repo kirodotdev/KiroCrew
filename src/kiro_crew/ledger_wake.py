@@ -29,7 +29,7 @@ import math
 import os
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -265,6 +265,34 @@ def worker_looping(nudge_service: Any, session_key: str) -> bool:
     read as looping has its stall wake SUPPRESSED, which an uncertain answer must not
     do -- the same rule :func:`worker_running` keeps.
     """
+    return _any_loop(nudge_service, session_key, _loop_can_fire)
+
+
+def worker_loop_will_fire(nudge_service: Any, session_key: str) -> bool:
+    """Whether *session_key*'s session holds an ACTIVE loop whose next tick fires a turn.
+
+    :func:`worker_looping` less a loop in its person-wait hold: a work-ledger watch
+    holds (``_holds_for_person_wait``, ``waiting_on_person``) while every open item
+    waits on a person and nothing moved since its last turn. A held tick fires no
+    turn and the hold has no bound of its own, yet :func:`worker_looping` still
+    counts the loop, on purpose: the worker it shelters stays unflaggable and the
+    crew row keeps reading it as work. A gateway wake that skips only while a loop
+    will fire again (``goal_reminder._monitor_loop_drives``) reads this one. Judged
+    per loop, so a held patrol under one key spelling does not hide a loop that will
+    fire under another.
+
+    Anything unreadable answers False, the same direction :func:`worker_looping`
+    takes, so such a wake runs as it would with no loop.
+    """
+    return _any_loop(
+        nudge_service,
+        session_key,
+        lambda loop: _loop_can_fire(loop) and not getattr(loop, "waiting_on_person", False),
+    )
+
+
+def _any_loop(nudge_service: Any, session_key: str, fires: Callable[[Any], bool]) -> bool:
+    """Whether a loop under one of *session_key*'s spellings satisfies *fires*."""
     if nudge_service is None or not session_key:
         return False
     getter = getattr(nudge_service, "get_by_slot", None)
@@ -276,7 +304,7 @@ def worker_looping(nudge_service: Any, session_key: str) -> bool:
         except Exception:
             logger.debug("wake gate: loop lookup failed for %s", candidate, exc_info=True)
             return False
-        if loop is not None and _loop_can_fire(loop):
+        if loop is not None and fires(loop):
             return True
     return False
 
@@ -805,6 +833,17 @@ def stall_brief(*, item_id: str, status: str | None) -> str:
     Structural only, for the reason :func:`wake_brief` gives.
     """
     return f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
+
+
+def recheck_brief(*, item_id: str) -> str:
+    """Text for a ``pending`` acceptance whose recheck time has come.
+
+    Neither a report nor a silence: the conductor's own ``pending`` verdict named a
+    ``pending_wake_at``, and the patrol reached it. ``status=done`` sends the conductor
+    to ``accept_eval`` for the item (:data:`WAKE_READ_POINTER`). Structural only, for
+    the reason :func:`wake_brief` gives.
+    """
+    return f"[work-ledger wake] item={item_id} reason=recheck_due status=done"
 
 
 def undelivered_wake_brief(*, item_id: str, tool: str) -> str:

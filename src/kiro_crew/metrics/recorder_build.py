@@ -28,6 +28,8 @@ class _Build(NamedTuple):
     endpoints_key: object = None
     # ``outbound_consented`` at build time, or None when there was no destination.
     outbound: Optional[bool] = None
+    # Whether personal apps are labelled ``personal.<id>`` (``feature_usage``).
+    personal_ids: bool = False
 
 
 def _agent_key(cfg: object) -> object:

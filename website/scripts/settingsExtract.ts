@@ -14,6 +14,8 @@
  *   - a conditional pair        `label={flag ? t('variant') : t('plain')}` (a label or
  *     hint only), read as its plain (else) key: the row's own text, which the
  *     variant only rewords
+ *   - a conditional hint        `hint={flag ? undefined : t('plain')}` (a hint only),
+ *     read as its plain (else) key: the tip the row shows outside that condition
  *
  * The `t()` form is resolved against `src/i18n/locales/en.json`, so the
  * generated registry keeps holding real English text for command-palette
@@ -425,12 +427,15 @@ function extractStringProp(source: string, propName: string): string | undefined
 const CONDITIONAL_PAIR_PROPS = new Set(['label', 'hint'])
 
 /** A translation call's key, `p={i18nT('key')}` / `p={t("key")}` (either helper,
- *  optional inner whitespace), or the plain key of `p={flag ? i18nT('a') : i18nT('key')}`. */
+ *  optional inner whitespace), or the plain key of `p={flag ? i18nT('a') : i18nT('key')}`.
+ *  A hint may also leave its condition's branch empty, `hint={flag ? undefined : i18nT('key')}`:
+ *  the tip is hidden in that condition only, so the row is still indexed under its key. */
 function translationKeyMatch(source: string, propName: string): string | undefined {
   const call = `(?:i18nT|t)\\(\\s*['"]([^'"]+)['"]\\s*\\)`
   const plain = new RegExp(`${propName}=\\{\\s*${call}\\s*\\}`).exec(source)?.[1]
   if (plain || !CONDITIONAL_PAIR_PROPS.has(propName)) return plain
-  return new RegExp(`${propName}=\\{\\s*[\\w.]+\\s*\\?\\s*${call}\\s*:\\s*${call}\\s*\\}`).exec(source)?.[2]
+  const variant = propName === 'hint' ? `(?:${call}|undefined)` : call
+  return new RegExp(`${propName}=\\{\\s*[\\w.]+\\s*\\?\\s*${variant}\\s*:\\s*${call}\\s*\\}`).exec(source)?.[2]
 }
 
 /** A catalog string with `{{productName}}` resolved to its stock default, for the reason above. */

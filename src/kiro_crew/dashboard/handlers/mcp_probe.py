@@ -715,6 +715,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await _annotate_kas_chat_sign_in(result)
+        await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
 
     # Decide AND arm the re-probe here, at the very end, all synchronously.
@@ -903,6 +904,7 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await _annotate_kas_chat_sign_in(result)
+        await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
     return result
 
@@ -1099,6 +1101,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await _annotate_kas_chat_sign_in(result)
+        await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
     # Decided and armed after the last await -- same three constraints as the
     # servers endpoint.
@@ -1267,6 +1270,104 @@ def _annotate_unconfigured_connection(rows: list[dict]) -> None:
             row["connectionNeedsCrewSignIn"] = True
 
 
+def _sign_in_rows(rows: list[dict]) -> list[dict]:
+    """The rows that asked for OAuth and whose sign-in Crew does not hold."""
+    return [
+        row
+        for row in rows
+        if row.get("authChallenge") is True
+        and not row.get("authCrewHeld")
+        and isinstance(row.get("name"), str)
+        and isinstance(row.get("url"), str)
+    ]
+
+
+def _harness_sign_in_unused(
+    bridgeable: bool = True, signed_in: bool = False
+) -> dict[str, Any] | None:
+    """The ``harnessSignInUnused`` value for ordinary chats, ``None`` for no claim. Blocking.
+
+    A value only while ``agent.acp_backend`` names a backend whose capability
+    record does not honour a remote MCP entry's OAuth and that is not KAS (KAS
+    rows carry ``kasChatSignIn``). ``crewSignIn`` is true when that backend
+    reaches Crew's own sign-in through the gateway bridge
+    (``crew_oauth.serves_backend``) and this build lets the owner turn the
+    ``crew_oauth`` preview on (not an LTS build). An unreadable config makes no
+    claim. With that preview on, a bridged row not yet *signed_in* gets none (its
+    Sign in runs through Crew); a *signed_in* one read a grant Crew does not hold,
+    so it keeps the plain line. A *bridgeable* false row (an entry the bridge never
+    serves) counts as unbridged, so it always gets the plain line.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.connections.crew_oauth import enabled, serves_backend
+    from kiro_crew.edition_locks import local_enable_locked
+
+    try:
+        backend = str(KiroCrewConfig.load().agent.acp_backend)
+    except Exception:  # noqa: BLE001 -- no proof, no claim
+        return None
+    if backend == ACP_BACKEND_KAS or capabilities_for(backend).honors_remote_mcp_oauth:
+        return None
+    bridged = bridgeable and serves_backend(backend)
+    if bridged and enabled():
+        return {"backend": backend, "crewSignIn": False} if signed_in else None
+    return {
+        "backend": backend,
+        "crewSignIn": bridged and not local_enable_locked("feature_previews"),
+    }
+
+
+async def _annotate_harness_sign_in(rows: list[dict], servers: list[McpServerInfo]) -> None:
+    """Stamp ``harnessSignInUnused`` on each sign-in row whose sign-in the chat harness skips.
+
+    The row's Sign in runs on kiro-cli, and the grant it reads as Signed in is
+    kiro-cli's or the KAS vault's, neither of which a chat on such a harness reads
+    (:func:`_harness_sign_in_unused` decides the value). It says nothing about
+    the chat's tools: a sign-in made inside the harness itself may still work.
+    A row whose entry is a legacy SSE server (from *servers*), sends its own
+    credential header, is one a Connections card claims under another name, or
+    has a name an owner-added sign-in cannot carry is one the bridge never serves
+    (``crew_oauth.bridge_serves_entry``), checked only on a backend that makes a
+    claim at all. Every other row carries no key, so a row served from a cache
+    never keeps a stale one.
+    """
+    from kiro_crew.connections.crew_oauth import bridge_serves_entry
+    from kiro_crew.connections.oauth_clients import provider_for_server
+
+    for row in rows:
+        row.pop("harnessSignInUnused", None)
+    candidates = _sign_in_rows(rows)
+    if not candidates:
+        return
+    unserved = await asyncio.to_thread(_harness_sign_in_unused, False)
+    if unserved is None:
+        return
+    types = {s.name: s.declared_type for s in servers}
+
+    def _entry(row: dict) -> dict[str, Any]:
+        headers = row.get("headers")
+        return {
+            "url": row["url"],
+            "headers": headers if isinstance(headers, dict) else {},
+            "type": types.get(row["name"], ""),
+        }
+
+    flags = await asyncio.to_thread(
+        lambda: [bridge_serves_entry(r["name"], _entry(r), provider_for_server) for r in candidates]
+    )
+    signed_in = [row.get("authGrantPresent") is True for row in candidates]
+    served = {
+        state: await asyncio.to_thread(_harness_sign_in_unused, True, state)
+        for state in {state for state, bridgeable in zip(signed_in, flags) if bridgeable}
+    }
+    for row, bridgeable, state in zip(candidates, flags, signed_in):
+        note = served[state] if bridgeable else unserved
+        if note is not None:
+            row["harnessSignInUnused"] = dict(note)
+
+
 async def _annotate_kas_chat_sign_in(rows: list[dict]) -> None:
     """Stamp ``kasChatSignIn`` on each sign-in row whose sign-in a KAS chat does not use.
 
@@ -1279,14 +1380,7 @@ async def _annotate_kas_chat_sign_in(rows: list[dict]) -> None:
     """
     for row in rows:
         row.pop("kasChatSignIn", None)
-    candidates = [
-        row
-        for row in rows
-        if row.get("authChallenge") is True
-        and not row.get("authCrewHeld")
-        and isinstance(row.get("name"), str)
-        and isinstance(row.get("url"), str)
-    ]
+    candidates = _sign_in_rows(rows)
     if not candidates:
         return
     from kiro_crew.connections import mint_kas

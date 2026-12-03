@@ -4,6 +4,7 @@ import { renderWithProviders } from './helpers'
 import ProjectPicker from '../components/ProjectPicker'
 import { api } from '../api/client'
 import { useRef } from 'react'
+import { pressMouse } from './mousePress'
 
 type BrowseDirsResult = Awaited<ReturnType<typeof api.browseDirs>>
 
@@ -198,7 +199,7 @@ describe('ProjectPicker', () => {
       )
       const recentTab = await screen.findByText('Recent')
       await act(async () => { await Promise.resolve() })
-      fireEvent.mouseDown(recentTab)
+      pressMouse(recentTab)
       expect(onOpenChange).not.toHaveBeenCalled()
     })
   })
@@ -240,7 +241,7 @@ describe('ProjectPicker', () => {
         <ProjectPicker open={true} onOpenChange={onOpenChange} anchorRect={rect(100, 50)} onSelect={onSelect} />
       )
       const item = await screen.findByText('projA')
-      fireEvent.mouseDown(item)
+      pressMouse(item)
       expect(onSelect).toHaveBeenCalledWith('/home/u/projA')
       expect(onOpenChange).toHaveBeenCalledWith(false)
     })
@@ -252,7 +253,7 @@ describe('ProjectPicker', () => {
       )
       // Empty list auto-switches to Browse, so click Recent to land on the empty state
       const recentTab = await screen.findByText('Recent')
-      fireEvent.mouseDown(recentTab)
+      pressMouse(recentTab)
       expect(await screen.findByText('No recent projects')).toBeInTheDocument()
     })
 
@@ -370,7 +371,7 @@ describe('ProjectPicker', () => {
       )
       // Empty list lands on Browse; switch to Recent and confirm no search box.
       const recentTab = await screen.findByText('Recent')
-      fireEvent.mouseDown(recentTab)
+      pressMouse(recentTab)
       await screen.findByText('No recent projects')
       expect(screen.queryByPlaceholderText('Search recent projects…')).not.toBeInTheDocument()
     })

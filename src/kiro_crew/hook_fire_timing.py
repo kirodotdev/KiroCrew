@@ -14,7 +14,9 @@ A hop runs on :func:`hook_hop_executor`, not on the loop's default executor. A
 fire makes several hops per hook, one hook after another, before a tool call is
 approved, so on the shared default pool every burst of unrelated work (dashboard
 reads, tree walks) was paid once per hop per hook. On its own pool a hop waits
-only behind other hook hops, each a few milliseconds of work.
+only behind other hook hops, each a few milliseconds of work. A script hook's
+sandbox prepare runs on :func:`hook_prepare_executor`, a second small pool, so the
+tens of milliseconds it takes never delay those hops either.
 """
 
 from __future__ import annotations
@@ -44,8 +46,27 @@ SLOW_FIRE_WARN_MS = 1000.0
 #: throughput: a started call cannot be cancelled and keeps its worker.
 _MAX_HOOK_HOP_WORKERS = 8
 
+#: A sandbox prepare is tens of milliseconds of pure-Python path planning, and
+#: seconds while CPU-bound threads hold the GIL; eight workers keep that many
+#: sessions' prepares from queueing behind each other.
+_MAX_HOOK_PREPARE_WORKERS = 8
+
 _pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads, no per-test data
+_prepare_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads only
 _pool_lock = threading.Lock()
+
+
+def _lazy_pool(name: str, workers: int, prefix: str) -> ThreadPoolExecutor:
+    """Return the module global *name*, creating its pool on first use."""
+    pool: ThreadPoolExecutor | None = globals()[name]
+    if pool is None:
+        with _pool_lock:
+            pool = globals()[name]
+            if pool is None:
+                pool = EnqueueOnlyThreadPoolExecutor(max_workers=workers, thread_name_prefix=prefix)
+                atexit.register(pool.shutdown, wait=False, cancel_futures=True)
+                globals()[name] = pool
+    return pool
 
 
 def hook_hop_executor() -> ThreadPoolExecutor:
@@ -54,15 +75,17 @@ def hook_hop_executor() -> ThreadPoolExecutor:
     Threads are named ``mc-hookhop``. Kept off the loop's default executor so a
     busy default pool cannot delay each step of every hook before approval.
     """
-    global _pool
-    if _pool is None:
-        with _pool_lock:
-            if _pool is None:
-                _pool = EnqueueOnlyThreadPoolExecutor(
-                    max_workers=_MAX_HOOK_HOP_WORKERS, thread_name_prefix="mc-hookhop"
-                )
-                atexit.register(_pool.shutdown, wait=False, cancel_futures=True)
-    return _pool
+    return _lazy_pool("_pool", _MAX_HOOK_HOP_WORKERS, "mc-hookhop")
+
+
+def hook_prepare_executor() -> ThreadPoolExecutor:
+    """Return the process-wide pool for script-hook sandbox prepares.
+
+    Threads are named ``mc-hookprep``. Kept off the default executor for the same
+    reason as :func:`hook_hop_executor`, and off that pool so a slow prepare never
+    delays a hop.
+    """
+    return _lazy_pool("_prepare_pool", _MAX_HOOK_PREPARE_WORKERS, "mc-hookprep")
 
 
 def _gc_collections() -> list[int]:

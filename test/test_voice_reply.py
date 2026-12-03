@@ -21,6 +21,7 @@ from redaction_structured_cases import github_classic
 from voice_reply_helpers import _no_argv_prefixers  # noqa: F401
 from voice_reply_helpers import _mock_subprocess
 
+from kiro_crew import platform_compat
 from kiro_crew.voice_reply import (
     _SAY_VOICE_RE,
     DEFAULT_PITCH,
@@ -776,6 +777,36 @@ class TestListSystemVoices:
         ), patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
             with pytest.raises(asyncio.CancelledError):
                 await list_system_voices()
+
+    @pytest.mark.asyncio
+    async def test_the_sapi_listing_pins_utf8_so_a_non_ascii_voice_id_round_trips(self) -> None:
+        """Windows PowerShell 5.1 writes piped stdout in the console's OEM code
+        page unless the script sets the output encoding. The listing is decoded
+        as UTF-8, so without the pin an accented name, and the id that must
+        select it again, comes back corrupted."""
+        commands: list[tuple[str, ...]] = []
+        flags: list[object] = []
+
+        async def fake_exec(*cmd, **kw):
+            commands.append(cmd)
+            flags.append(kw.get("creationflags"))
+            return _mock_subprocess(stdout="Amélie|fr-CA\r\nA日本|ja-JP\r\n".encode())
+
+        with patch(
+            "kiro_crew.voice_reply.resolve_system_tts",
+            return_value=(SYSTEM_ENGINE_SAPI, "powershell.exe"),
+        ), patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            voices = await list_system_voices()
+
+        script = base64.b64decode(commands[0][-1]).decode("utf-16-le")
+        pin = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+        assert script.startswith(pin)
+        # The pin switches the code page of the console the child runs in.
+        assert flags == [platform_compat._SUBPROCESS_NO_WINDOW]
+        assert [(v["id"], v["name"]) for v in voices] == [
+            ("Amélie", "Amélie"),
+            ("A日本", "A日本"),
+        ]
 
 
 # ── resolve_polly_cli() ─────────────────────────────────────────

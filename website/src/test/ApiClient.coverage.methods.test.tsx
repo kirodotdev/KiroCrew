@@ -288,6 +288,12 @@ describe('uploadFiles', () => {
     expect(await pending).toMatchObject({ paths: [], error: 'Internal Server Error' })
   })
 
+  it('names the status when a proxy error page comes back with no status text', async () => {
+    const pending = api.uploadFiles([png('a.png')])
+    ;(await nextXhr()).respond(503, '<!DOCTYPE html><html><body>Service Unavailable</body></html>')
+    expect(await pending).toMatchObject({ paths: [], error: 'HTTP 503' })
+  })
+
   it('hands the start and each step of the bytes going out to onProgress', async () => {
     const onProgress = vi.fn()
     const pending = api.uploadFiles([png('a.png')], undefined, onProgress)

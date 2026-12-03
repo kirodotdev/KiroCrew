@@ -23,7 +23,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from kiro_crew.gateway_lock import LIVE_HOLDER_EXIT_CODE
 from kiro_crew.service.common import SERVICE_NAME, systemctl_user_env, systemd_quote
@@ -32,6 +32,7 @@ from kiro_crew.service.linux_unit import (
     START_LIMIT_INTERVAL_SECS,
     UNIT_PATH,
     _current_user,
+    _home_for_user,
 )
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -197,6 +198,12 @@ _STOPPED_STATES = frozenset({"inactive", "failed"})
 # the meaning the base gave it while reading both scopes.
 _UP_STATES = frozenset({"active", "reloading"})
 
+# ``UnitFileState`` values under which the manager starts the unit on its own at
+# the next boot or login: ``systemctl enable``, and ``--runtime`` enablement,
+# which lasts until the next reboot. ``static``, ``linked``, ``indirect`` and
+# ``disabled`` all wait to be started.
+_ENABLED_UNIT_FILE_STATES = frozenset({"enabled", "enabled-runtime"})
+
 
 @dataclass(frozen=True)
 class _UnitState:
@@ -211,6 +218,9 @@ class _UnitState:
     :attr:`running` (a process ``stop``/``restart`` must reach, including a unit
     the manager is still retrying) and :attr:`up` (the gateway runs now) differ
     on purpose: a ``203/EXEC`` crash loop is ``running`` but not ``up``.
+    ``unit_file`` is the ``UnitFileState``, which says whether the manager will
+    start the unit again on its own (:attr:`enabled`); empty when the scope did
+    not report the property.
     """
 
     scope: str
@@ -222,6 +232,7 @@ class _UnitState:
     error: str = ""
     result: str = ""
     started: str = ""
+    unit_file: str = ""
 
     @property
     def reachable(self) -> bool:
@@ -283,6 +294,24 @@ class _UnitState:
         unit is running (:attr:`running`) and it is ours (:attr:`ours`)."""
         return self.running and self.ours
 
+    @property
+    def enabled(self) -> bool:
+        """The manager starts the unit on its own at the next login (and, unless
+        the enablement is ``--runtime``, at every boot)."""
+        return self.unit_file in _ENABLED_UNIT_FILE_STATES
+
+    @property
+    def starts_gateway(self) -> bool:
+        """A unit of ours that runs a gateway now (:attr:`running`, under any load
+        state: a unit kept running after a runtime mask or after its file was
+        removed holds the lock all the same) or that a LOADED definition will
+        start at the next boot or login (:attr:`enabled`): the unit that would
+        contend for the gateway lock with a unit of ours in the other scope. A
+        unit that is disabled and stopped waits to be started and contends with
+        nothing; a stopped mask, an alias and an unreachable scope answer False.
+        """
+        return self.ours and (self.running or (self.load == "loaded" and self.enabled))
+
     def headline(self) -> str:
         """One line naming the scope and its state — never a bare ``inactive``
         standing in for "no unit here"."""
@@ -302,6 +331,7 @@ _SHOW_PROPERTIES = (
     "FragmentPath",
     "Result",
     "ExecMainStartTimestampMonotonic",
+    "UnitFileState",
 )
 
 
@@ -352,6 +382,7 @@ def _unit_state(*, user: bool) -> _UnitState:
         unit_id=props.get("Id", ""),
         result=props.get("Result", ""),
         started=props.get("ExecMainStartTimestampMonotonic", ""),
+        unit_file=props.get("UnitFileState", ""),
     )
 
 
@@ -465,6 +496,59 @@ def _unit_remedy(state: _UnitState, what: str) -> str:
     return f"add {what} under [Service]{where}, then run `systemctl --user daemon-reload`"
 
 
+def user_unit_cleanup(state: _UnitState) -> str:
+    """The commands that take the per-user unit *state* describes out of the
+    account's manager for good, one per line, for the operator to run as that
+    account: stop it, disable it, then either move its file aside or mask the
+    name, and reload the manager.
+
+    Never run here: `service install` and `kirocrew doctor` only report the unit
+    (:attr:`_UnitState.starts_gateway`), because it may be the gateway the operator
+    runs on purpose on a host where the system unit cannot start. ``stop`` and
+    ``disable`` are two commands, not ``disable --now``: systemd 219, which the
+    module docstring commits to, has no ``--now``, and a unit that is running but
+    not enabled has no link for ``disable`` to remove, so ``stop`` must be its own
+    step. A unit file under the account's home (the only place Kiro Crew writes a
+    user unit, and where a hand install usually puts one) is moved: the one the
+    manager LOADED (its ``FragmentPath``), to the account's home, outside every
+    unit directory, spelled out rather than as ``~`` (the same reason
+    :func:`linux_install._user_scope_remedy` gives), with ``mv -i`` so an earlier
+    backup is never overwritten unasked. A unit file anywhere else
+    (``/etc/systemd/user``, ``/usr/lib/systemd/user``, a transient unit under
+    ``/run``), or a unit with no ``FragmentPath``, is one the account cannot move
+    and whose global enablement ``systemctl --user disable`` cannot undo, so the
+    account-scoped step is ``systemctl --user mask``: it writes the mask under the
+    account's own unit directory, needs no root, and keeps the manager from
+    starting that name again; the file itself is left where its owner put it. A
+    masked unit is not ``loaded``, so the install then proceeds. The mask lies at
+    the installer's own user-unit path, so a later `kirocrew service uninstall`
+    run as the account unlinks it and a globally installed unit may start again at
+    the next login; that verb's job is to remove our units, not to keep a mask.
+    Every line is a
+    command and nothing else, because the block is pasted verbatim; both paths go
+    through :func:`shlex.quote`.
+    """
+    unit = f"{SERVICE_NAME}.service"
+    lines = [f"systemctl --user stop {unit}", f"systemctl --user disable {unit}"]
+    user = _current_user()
+    # PurePosixPath, not Path: these are systemd paths pasted into a Linux shell,
+    # and the suite runs on Windows too, where Path would join with backslashes.
+    home = PurePosixPath(_home_for_user(user) if user else str(Path.home()))
+    # A service account whose home is `/` owns no unit directory under it.
+    under_home = (
+        bool(state.fragment)
+        and home != PurePosixPath("/")
+        and PurePosixPath(state.fragment).is_relative_to(home)
+    )
+    if under_home:
+        backup = shlex.quote(str(home / f"{unit}.user-unit.bak"))
+        lines.append(f"mv -i {shlex.quote(state.fragment)} {backup}")
+    else:
+        lines.append(f"systemctl --user mask {unit}")
+    lines.append("systemctl --user daemon-reload")
+    return "\n".join(lines)
+
+
 def _loaded_start_limit(*, user: bool) -> tuple[str, str] | None:
     """The start-rate cap the scope's manager has LOADED for our unit, as
     ``(burst, interval)`` the way ``systemctl show`` prints them, or ``None``
@@ -536,6 +620,14 @@ def _start_limit_line(state: _UnitState) -> str | None:
     )
 
 
+def _loaded_program(state: _UnitState) -> str:
+    """The program the scope's LOADED ``ExecStart`` starts, as ``systemctl``
+    printed it, or ``""`` when it printed none (:func:`_loaded_property`)."""
+    loaded = _loaded_property("ExecStart", user=state.scope == "user") or ""
+    # Printed as `{ path=<program> ; argv[]=<program> <args> ; ... }`.
+    return loaded.partition("path=")[2].partition(" ;")[0].strip()
+
+
 def _exec_start_line(state: _UnitState) -> str | None:
     """One line saying the LOADED unit starts the installer's venv while an
     in-app update installed a newer tree, with the command that points the unit
@@ -554,9 +646,7 @@ def _exec_start_line(state: _UnitState) -> str | None:
         return None
     from kiro_crew.platform.wheel_engine_layout import managed_venv_layout
 
-    loaded = _loaded_property("ExecStart", user=state.scope == "user") or ""
-    # Printed as `{ path=<program> ; argv[]=<program> <args> ; ... }`.
-    program = loaded.partition("path=")[2].partition(" ;")[0].strip()
+    program = _loaded_program(state)
     if not program:
         return None
     layout = managed_venv_layout()
@@ -587,9 +677,56 @@ def _exec_start_line(state: _UnitState) -> str | None:
     )
 
 
+def _toolbox_version_line(state: _UnitState) -> str | None:
+    """One line saying the LOADED unit starts a program inside a Toolbox
+    tool-version dir while this build's unit would start the Toolbox launcher,
+    with the remedy, or ``None``.
+
+    A unit written before ``service install`` named the launcher still starts
+    the version dir it was installed from, and a later Toolbox update removes
+    that dir: the next start fails with ``203/EXEC``. The program is read as
+    printed, so a dir already removed is still named. Same reading as
+    :func:`_stale_unit_line`, and no claim unless a re-install from here would
+    write that launcher (:func:`kiro_crew.service.common.service_exec_path`):
+    otherwise this build's own unit names the version dir too.
+    """
+    if state.load != "loaded" or not state.ours:
+        return None
+    # Deferred: the facade serves every module-level name of this family.
+    from kiro_crew.service.common import (
+        kirocrew_bin,
+        service_exec_path,
+        toolbox_launcher_for,
+        user_restart_command_hint,
+    )
+
+    program = _loaded_program(state)
+    launcher = toolbox_launcher_for(program)
+    if launcher is None or service_exec_path(kirocrew_bin()) != launcher:
+        return None
+    if state.scope == "system":
+        remedy = _unit_remedy(state, "it")
+    else:
+        where = f" in {state.fragment}" if state.fragment else ""
+        remedy = (
+            f"point `ExecStart=`{where} at `{systemd_quote(launcher)}`, then run "
+            f"`systemctl --user daemon-reload`, `systemctl --user reset-failed "
+            f"{SERVICE_NAME}.service` and `{user_restart_command_hint()}`"
+        )
+    return (
+        f"the loaded unit starts `{program}` from a Toolbox version folder, which a "
+        f"later Toolbox update removes, and the service then fails to start: {remedy}."
+    )
+
+
 def _stale_unit_lines(state: _UnitState) -> list[str]:
     """Every way the scope's LOADED unit lags this build's: :func:`_stale_unit_line`,
-    :func:`_start_limit_line` and :func:`_exec_start_line`, each when it has
-    something to say."""
-    lines = (_stale_unit_line(state), _start_limit_line(state), _exec_start_line(state))
+    :func:`_start_limit_line`, :func:`_exec_start_line` and
+    :func:`_toolbox_version_line`, each when it has something to say."""
+    lines = (
+        _stale_unit_line(state),
+        _start_limit_line(state),
+        _exec_start_line(state),
+        _toolbox_version_line(state),
+    )
     return [line for line in lines if line is not None]

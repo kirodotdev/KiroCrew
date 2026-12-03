@@ -93,6 +93,16 @@ def test_the_start_url_is_matched_in_the_sign_ins_own_form(config):
     assert s.canonical_start_url("not a url") == ""
 
 
+def test_an_instance_portal_start_url_is_matched_with_no_path(config):
+    portal = "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com"
+    config["cfg"] = _cfg(True, managed_env_start_url=portal)
+    (url,) = ManagedEnvDashboardContributor().idc_sign_in_profiles()
+    assert url == portal
+    lane = s.read_settings()
+    assert lane.is_lane_start_url(f"{portal}/")
+    assert not lane.is_lane_start_url(f"{portal}/start")
+
+
 def test_the_sign_in_profile_needs_the_preview_the_start_url_and_the_profile(config):
     profiles = ManagedEnvDashboardContributor().idc_sign_in_profiles()
     assert profiles[START.rstrip("/")]["profile_arn"] == ARN

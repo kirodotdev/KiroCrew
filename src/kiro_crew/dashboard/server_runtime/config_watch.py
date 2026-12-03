@@ -295,6 +295,14 @@ def _register_config_watch(
         if change.touched("dashboard.command_bar_enabled"):
             state.push_refresh("config")
 
+    def _push_sandbox_posture(change: ConfigChange) -> None:
+        # Settings -> Security's Process Sandbox row is the posture answer's `sandbox`
+        # field, which these two keys decide. The row reads it from a query no config
+        # save invalidates, so a change from this dashboard, another one, the CLI or
+        # $EDITOR reaches every open one only through a refresh frame.
+        if change.touched(*sandbox_posture_keys):
+            state.push_refresh("config")
+
     def _push_channels_switch(change: ConfigChange) -> None:
         # Channels' sidebar row, its Search Everywhere result and its Settings row
         # read the shared config query, so a switch set from the CLI, $EDITOR or
@@ -308,6 +316,8 @@ def _register_config_watch(
         # dashboard only through a refresh frame (the toggle route pushes its own).
         if change.touched("auto_update"):
             state.push_refresh("config")
+
+    sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
 
     sidebar_view_keys = (
         "dashboard.folder_sort",
@@ -529,6 +539,9 @@ def _register_config_watch(
             name="dashboard.channels_enabled",
         ),
         live.subscribe("auto_update", callback=_push_auto_update, name="auto_update"),
+        live.subscribe(
+            *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"
+        ),
         live.subscribe(
             *sidebar_view_keys, callback=_push_sidebar_view, name="dashboard.sidebar_view"
         ),

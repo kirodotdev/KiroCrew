@@ -461,6 +461,19 @@ def test_the_command_bound_is_the_shell_gate_scan_ceiling():
     assert spec_hooks._MAX_COMMAND_LEN == MAX_SCANNABLE_COMMAND_CHARS
 
 
+def test_the_windows_command_limit_is_cmd_exes_line_less_its_wrapper(monkeypatch):
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    assert spec_hooks._windows_command_limit() is None
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setenv("ComSpec", r"C:\Windows\system32\cmd.exe")
+    assert spec_hooks._windows_command_limit() == 8191 - len(r'C:\Windows\system32\cmd.exe /c ""')
+    monkeypatch.delenv("ComSpec")
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    assert spec_hooks._windows_command_limit() == 8158
+
+
 def test_a_command_past_the_bound_is_dropped_with_its_length_and_the_fix(monkeypatch, caplog):
     import kiro_crew.agent as agent_mod
 

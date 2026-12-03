@@ -35,6 +35,31 @@ def _create_app_module(app_dir: Path, module_path: str, content: str) -> None:
     file_path.write_text(content, encoding="utf-8")
 
 
+#: A built-in app name no shipped app uses, for :func:`shipped_fixture_builtin`.
+_FIXTURE_BUILTIN = "loader-fixture"
+
+
+@pytest.fixture
+def shipped_fixture_builtin(tmp_path: Path, monkeypatch) -> Path:
+    """A shipped built-in with a ``backend.routes`` module, planted on the wheel's search path.
+
+    Built-in provenance is the shipped manifest under the wheel's manifest sources
+    (``execution.is_builtin_app``), so the package is written there with its
+    ``app.json``, and nothing else about it is faked.
+    """
+    wheel_root = tmp_path / "wheel"
+    app_dir = wheel_root / "loader_fixture"
+    _create_app_module(app_dir, "backend.routes:register_routes", """
+def register_routes(app):
+    return None
+""")
+    (app_dir / "app.json").write_text('{"name": "%s"}' % _FIXTURE_BUILTIN, encoding="utf-8")
+    monkeypatch.setattr(
+        "kiro_crew.apps.execution._builtin_manifest_sources", lambda: (wheel_root.resolve(),)
+    )
+    return app_dir
+
+
 @pytest.fixture(autouse=True)
 def _explicit_third_party_execution_admission(monkeypatch) -> None:
     """Most loader tests exercise isolation, so opt them in explicitly."""
@@ -126,22 +151,23 @@ def register_routes(ctx):
         assert "NOT sandboxed" in warnings[0].getMessage()
         unload_app_modules("evil-app")
 
-    def test_builtin_load_does_not_warn(self, caplog) -> None:
+    def test_builtin_load_does_not_warn(self, caplog, shipped_fixture_builtin) -> None:
         import logging
 
         import kiro_crew.apps.module_loader as ml
 
-        # The crew_companion builtin ships a backend module; loading it must not warn.
-        app_dir = ml._BUILTINS_DIR / "crew_companion"
-        ml._warned_third_party_apps.discard("crew-companion")
+        # A shipped builtin's backend module loads without the third-party warning.
+        ml._warned_third_party_apps.discard(_FIXTURE_BUILTIN)
         with caplog.at_level(logging.WARNING, logger=ml.logger.name):
-            func = load_app_module("crew-companion", app_dir, "backend.routes:register_routes")
+            func = load_app_module(
+                _FIXTURE_BUILTIN, shipped_fixture_builtin, "backend.routes:register_routes"
+            )
         assert callable(func)
         assert not [
             r for r in caplog.records
             if r.levelno == logging.WARNING and "third-party" in r.getMessage()
         ]
-        unload_app_modules("crew-companion")
+        unload_app_modules(_FIXTURE_BUILTIN)
 
 
 # ---------------------------------------------------------------------------
@@ -187,18 +213,19 @@ def register_routes(ctx):
         assert func(None) == "ok"
         unload_app_modules("evil-app")
 
-    def test_builtin_load_not_blocked_by_gate(self, monkeypatch) -> None:
+    def test_builtin_load_not_blocked_by_gate(self, monkeypatch, shipped_fixture_builtin) -> None:
         import kiro_crew.apps.module_loader as ml
 
         # Gate closed, but builtins are trusted — they must still load.
         monkeypatch.setattr(
             "kiro_crew.apps.execution.third_party_execution_allowed", lambda: False
         )
-        app_dir = ml._BUILTINS_DIR / "crew_companion"
-        ml._warned_third_party_apps.discard("crew-companion")
-        func = load_app_module("crew-companion", app_dir, "backend.routes:register_routes")
+        ml._warned_third_party_apps.discard(_FIXTURE_BUILTIN)
+        func = load_app_module(
+            _FIXTURE_BUILTIN, shipped_fixture_builtin, "backend.routes:register_routes"
+        )
         assert callable(func)
-        unload_app_modules("crew-companion")
+        unload_app_modules(_FIXTURE_BUILTIN)
 
 
 # ---------------------------------------------------------------------------

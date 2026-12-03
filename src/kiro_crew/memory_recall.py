@@ -207,12 +207,17 @@ def bound_recall_payload(
     ensure_ascii: bool = False,
     mcp_envelope: bool = False,
     model_facing: bool = False,
+    kept: dict[str, list[int]] | None = None,
 ) -> dict:
     """Account for evidence, previews, metadata and JSON escaping, not just text.
 
     The input evidence has already been projected by ``recall_evidence``.
     If transport overhead exhausts the envelope, omit whole tail records and
     regenerate the matching context; an ID never claims a snippet not included.
+
+    *kept*, when given, receives the input positions of the ``facts`` and
+    ``episodes`` the result still carries, so a caller can name a returned row
+    without matching its (possibly redacted) text.
     """
     if mcp_envelope:
         from kiro_crew.validation import sanitize_string
@@ -224,24 +229,29 @@ def bound_recall_payload(
         result = dict(payload)
     retrieval = dict(result.get("retrieval") or {})
 
-    def unique_evidence(rows: list[dict]) -> list[dict]:
+    def unique_evidence(rows: list[dict]) -> list[int]:
         # Presentation-only deduplication. A stable record identity AND identical
         # evidence are required: equal prose from different sources is not a
         # duplicate, nor are different revisions of one record. Never touch storage.
         seen: set[tuple[str, str]] = set()
         selected = []
-        for row in rows:
+        for index, row in enumerate(rows):
             identity = row.get("id")
             if isinstance(identity, str) and identity:
                 key = (identity, _encoded(row))
                 if key in seen:
                     continue
                 seen.add(key)
-            selected.append(row)
+            selected.append(index)
         return selected
 
-    facts = unique_evidence(list(retrieval.get("facts") or []))
-    episodes = unique_evidence(list(retrieval.get("episodes") or []))
+    fact_rows = list(retrieval.get("facts") or [])
+    episode_rows = list(retrieval.get("episodes") or [])
+    # Input positions of the selected rows; the loop below drops rows only off the tail.
+    fact_positions = unique_evidence(fact_rows)
+    episode_positions = unique_evidence(episode_rows)
+    facts = [fact_rows[i] for i in fact_positions]
+    episodes = [episode_rows[i] for i in episode_positions]
     retrieval.update(facts=facts, episodes=episodes)
     result["retrieval"] = retrieval
     omitted = int(retrieval.get("omitted_for_payload_budget", 0))
@@ -337,6 +347,8 @@ def bound_recall_payload(
             episodic_preview=episodic[:500],
         )
         retrieval["omitted_for_payload_budget"] = omitted
+    if kept is not None:
+        kept.update(facts=fact_positions[: len(facts)], episodes=episode_positions[: len(episodes)])
     return output()
 
 

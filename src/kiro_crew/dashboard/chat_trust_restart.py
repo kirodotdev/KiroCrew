@@ -50,6 +50,7 @@ from typing import Any
 
 from kiro_crew import kept_grants
 from kiro_crew.config.loader import config_dir
+from kiro_crew.dashboard.system_notices import TRUST_KEPT_NOTICE_KIND, TRUST_RESET_NOTICE_KIND
 
 logger = logging.getLogger(__name__)
 
@@ -72,12 +73,16 @@ _ALL_SESSIONS = "*"
 #: Set once this boot's restore has run (:func:`restore_or_report`).
 _RESTORED_ATTR = "_chat_trust_restored"
 
-#: The chat row's ``meta["kind"]``, a wire value the dashboard keys its localized
-#: card on (``TrustResetNoticeCard.tsx``). The card's one button sends the row's
-#: ``meta["approval_mode"]`` through the picker's own route, so the person, not
+#: The turned-off chat row's ``meta["kind"]``, a wire value the dashboard keys its
+#: localized card on (``TrustResetNoticeCard.tsx``). The card's one button sends the
+#: row's ``meta["approval_mode"]`` through the picker's own route, so the person, not
 #: this module, turns the mode back on. The row text stays the fallback for
 #: readers that cannot localize.
-ROW_KIND = "trust_reset_notice"
+ROW_KIND = TRUST_RESET_NOTICE_KIND
+#: The kept chat row's ``meta["kind"]``. No card reads it; it marks the row as a
+#: boot's notice, which the sidebar counts as neither activity nor unread
+#: (``system_notices.is_restart_notice``), as it does the turned-off row.
+KEPT_ROW_KIND = TRUST_KEPT_NOTICE_KIND
 
 #: The modes a chat can hold, with the name the chat's approval picker shows.
 _MODE_LABELS = {"trust": "Trust", "trust_reads": "Read"}
@@ -631,7 +636,7 @@ async def _post(state: Any, slot: Any, entry: HeldMode, *, kept: bool) -> None:
 
     if kept:
         title, body = kept_note_title(entry.mode), kept_note_body(entry.mode, slot.display_title)
-        text, meta = kept_row_text(entry.mode), {"approval_mode": entry.mode}
+        text, meta = kept_row_text(entry.mode), {"kind": KEPT_ROW_KIND, "approval_mode": entry.mode}
     else:
         title, body = note_title(entry.mode), note_body(entry.mode, slot.display_title)
         text, meta = row_text(entry.mode), {"kind": ROW_KIND, "approval_mode": entry.mode}

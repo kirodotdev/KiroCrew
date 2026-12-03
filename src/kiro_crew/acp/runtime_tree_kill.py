@@ -427,14 +427,24 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
     has only just answered ``initialize`` and may fork a moment later; every
     session start scans again, so one retry is enough.
 
-    A no-op where the walk cannot see a descendant
-    (``runtime_process_tree.walk_observes_descendants``): nothing would be
-    recorded, so nothing is read, and no retry is scheduled.
+    On Windows the walk is ``platform_compat.attributed_descendants`` from the
+    root's spawn identity, every parent-child edge attributed by creation
+    order, so the rows a gateway that exits uncleanly leaves name the exact
+    processes the next one's orphan sweep may end. No retry is scheduled
+    there: only the POSIX walk waits (``runtime_process_tree.wait_for_descendants``).
     """
     pid = self._pid
-    if pid is None or not runtime_process_tree.walk_observes_descendants():
+    observes = runtime_process_tree.walk_observes_descendants()
+    if pid is None or not (observes or platform_compat.IS_WINDOWS):
         return
     try:
+        walk = (
+            _get_child_pids
+            if observes
+            else functools.partial(
+                platform_compat.attributed_descendants, root_token=self._start_time or ""
+            )
+        )
         async with self._descendant_scan_lock:
             # The root's own number can be reused too, and a walk from a
             # recycled root enumerates a stranger's whole tree, so the pass
@@ -445,7 +455,7 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 pid,
                 self._child_pids,
                 probes=runtime_process_tree.TreeProbes(
-                    walk=_get_child_pids,
+                    walk=walk,
                     capture=_capture_child_records,
                     start_id=platform_compat.get_process_start_id,
                     write=_replace_child_pids,
@@ -455,7 +465,7 @@ async def _snapshot_descendants(self: AcpRuntime, *, retry_when_empty: bool = Fa
                 replace=True,
                 keep_unwalked=_escapee_is_still_ours,
             )
-            if result.outcome == "empty" and retry_when_empty:
+            if result.outcome == "empty" and retry_when_empty and observes:
                 pending = getattr(self, "_descendant_rescan_task", None)
                 if pending is None or pending.done():
                     self._descendant_rescan_task = asyncio.ensure_future(

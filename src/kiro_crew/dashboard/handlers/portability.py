@@ -35,7 +35,7 @@ from kiro_crew.portability import (
 )
 from kiro_crew.sel import sel as _sel_fn  # circular import — sel imports lazily
 from kiro_crew.snapshot import NamedStoresInUse, SourceComponentUnsound
-from kiro_crew.staging import staging_dir
+from kiro_crew.staging import IMPORT_STAGING_DIRNAME, staging_dir
 
 logger = logging.getLogger(__name__)
 
@@ -166,9 +166,10 @@ def _requested_agent_templates(
 
 
 async def _read_upload_file(request: web.Request) -> tuple[Path | None, web.Response | None]:
-    """Spool a multipart file upload under ``staging``. Returns (path, None) or (None, error_response).
+    """Spool a multipart file upload under ``import-staging``.
 
-    The caller removes the spool with ``_discard_import_spool(path.parent)``.
+    Returns (path, None) or (None, error_response). The caller removes the spool with
+    ``_discard_import_spool(path.parent)``.
     """
     reader, not_multipart = await open_multipart(request)
     if reader is None:
@@ -179,12 +180,13 @@ async def _read_upload_file(request: web.Request) -> tuple[Path | None, web.Resp
             {"error": "file field required", "code": "file_field_required"}, status=400
         )
 
-    # The spool (up to the 2 GiB cap) goes to its own directory under the data home's
-    # ``staging`` leaf, not the system temp dir, which a tmpfs ``/tmp`` holds in RAM.
-    # A directory because ``staging.sweep_staging`` reclaims only directories, so a
-    # spool orphaned by a hard crash is still swept. The data home may be NFS, so no
-    # call on it runs on the loop: the create and the discard included.
-    root = await asyncio.to_thread(staging_dir)
+    # The spool (up to the 2 GiB cap) is an export of a data home, so it goes to its own
+    # directory under the sandbox-masked ``import-staging`` leaf the extraction uses, on
+    # the data home's disk rather than a tmpfs ``/tmp`` that holds it in RAM. A directory
+    # because ``staging.sweep_staging`` reclaims only directories, so a spool orphaned by
+    # a hard crash is still swept. The data home may be NFS, so no call on it runs on the
+    # loop: the create and the discard included.
+    root = await asyncio.to_thread(staging_dir, IMPORT_STAGING_DIRNAME)
     spool = root / f"kc_import_{uuid.uuid4().hex}"
     try:
         await part_stream.stream_part_off_loop(
@@ -208,10 +210,10 @@ async def _read_upload_file(request: web.Request) -> tuple[Path | None, web.Resp
 def _open_import_spool(spool: Path) -> IO[bytes]:
     """Create *spool* and the file in it, open for writing. Blocking.
 
-    The staging leaf is agent-writable, so the directory is opened through a pin on
-    the staging root and the file is created through that directory's descriptor:
-    a name swapped for a link is refused, never followed into a hidden leaf.
-    Windows has no ``dir_fd`` calls and no sandbox an agent could swap it from.
+    The directory is opened through a pin on the staging root and the file is created
+    through that directory's descriptor, so a name swapped for a link is refused, never
+    followed into another leaf. Windows has no ``dir_fd`` calls and no sandbox an agent
+    could swap it from.
     """
     if not pinned_fs.supports_pinned_walk():
         spool.mkdir(mode=0o700)

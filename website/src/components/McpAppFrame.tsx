@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Maximize2, Minimize2, Shrink, Expand } from 'lucide-react'
 import { IconButton, IconButtonGroup } from './ui'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { useTheme } from '../hooks/useTheme'
 import { coversPaneProps } from '../hooks/paneVisibility'
@@ -372,8 +373,18 @@ function OverlayChrome({
  * are callable). Every other not-yet-supported request is rejected with a
  * JSON-RPC method-not-found error. Every inbound message is authenticated by
  * `event.source === iframe.contentWindow` before it is acted on.
+ *
+ * MOVES: in a kept host that moves (the chat's side panel across a fold), the
+ * browser reloads the iframe in its new place, and the navigation guard below
+ * would read that second `load` as the app navigating away and retire the
+ * bridge. So the frame remounts on each move (`RemountOnHostMove`): the app
+ * starts over with a fresh bridge, as it does when its surface mounts it anew.
  */
 export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload }) {
+  return <RemountOnHostMove><McpAppBridgeFrame payload={payload} /></RemountOnHostMove>
+}
+
+function McpAppBridgeFrame({ payload }: { payload: McpAppRenderPayload }) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(DEFAULT_HEIGHT)

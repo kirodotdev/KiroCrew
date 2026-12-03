@@ -96,7 +96,9 @@ async def build_rss_measure(
     over, because rebuilding it per process is expensive; on Windows a raw
     parent map is unsafe (stale PPIDs + recycled PIDs would attach an
     unrelated subtree), so each tree is read through the lineage-validating
-    route instead.
+    route instead, with the members of the runtime's Job object outside that
+    tree added (``get_session_rss_mb(pid, session_members=True)``, as
+    ``session_parts.sweeps`` wires ``get_session_rss_mb``).
     """
     measure: Callable[[int], int]
     if cleanup._deps.is_windows():

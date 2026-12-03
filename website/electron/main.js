@@ -47,7 +47,7 @@ const { resolveHome } = require("./home-dir");
 const { internalSecretFor } = require("./local-token");
 const { identityFamily } = require("./instance-guard");
 const { EDITION_LTS, readBakedEdition } = require("./edition");
-const { describeSingletonLock } = require("./singleton-lock");
+const { describeLostLock } = require("./singleton-lock");
 const { startLinuxDesktopIntegration } = require("./linux-desktop-integration");
 const { describeChromiumSandboxOff, showChromiumSandboxNotice } = require("./chromium-sandbox-notice");
 const { findKirocrewBin } = require("./find-bin");
@@ -442,12 +442,7 @@ onQuitForUpdate(electron.autoUpdater, () => {
 // Only the lock winner may arm native logging. A rejected second instance must
 // not rotate chromium.log out from under the primary process.
 if (!app.requestSingleInstanceLock()) {
-  const userDataDir = app.getPath("userData");
-  glog(
-    "single-instance lock held by another process; exiting. If no Kiro Crew window is open, "
-      + "a crash may have left a stale SingletonLock in " + userDataDir + ". "
-      + describeSingletonLock({ userDataDir }),
-  );
+  glog(describeLostLock({ userDataDir: app.getPath("userData") }));
   app.exit(0);
 } else {
   // Record the moment this build became able to collect crashes, BEFORE the

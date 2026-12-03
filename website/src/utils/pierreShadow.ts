@@ -97,7 +97,7 @@ function firstVisibleCodePosition(
  * body is plain, parked, or shown. A code fence contributes one `.code-block`; a diff fence contributes
  * one section per file; a bare host contributes itself. A unit's index is the ordinal in a code position.
  */
-function codeUnits(root: Element): Element[] {
+export function codeUnits(root: Element): Element[] {
   return [...root.querySelectorAll(`${CODE_UNIT}, ${CODE_HOST}`)]
     .filter(unit => unit.matches(CODE_UNIT) || !unit.closest(CODE_UNIT))
 }

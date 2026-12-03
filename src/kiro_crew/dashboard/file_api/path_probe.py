@@ -5,6 +5,8 @@ It is the one sanctioned route for the blocking filesystem work of every file ro
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import os
 import time
 from typing import TYPE_CHECKING, Callable, NamedTuple
@@ -191,6 +193,7 @@ async def _run_path_probe(
     *args: object,
     transfer: bool = False,
     stall_path: str | None = None,
+    on_late_result: Callable[[_ProbeT], None] | None = None,
 ) -> _ProbeT:
     """Run a blocking request-path call on a dedicated bounded pool, or refuse.
 
@@ -238,6 +241,18 @@ async def _run_path_probe(
     argument: a closure, a config-first helper, a root the caller computed. It
     is keyed by the same lexical rule, and ``""`` means no key. Without it the
     first argument is the key, as before.
+
+    ``on_late_result`` is for a call whose result holds a resource that must be
+    released off the loop -- an open file. The execution ceiling and a
+    cancellation of the awaiting task both stop the WAIT, never the worker: the
+    call runs on and its result lands in a future nobody reads, where the loop
+    thread's finalizer would be the one to close the file, and on a dead mount
+    that close blocks the whole loop. With ``on_late_result`` the result travels
+    in a future of its own instead of the pool's, and once the caller has given
+    up it is handed to the callback as soon as it exists: on the worker thread
+    when it arrives later, or at once when it is already there. The callback
+    may therefore run on the loop thread and must not block; the file routes
+    give the close a thread of its own. A call that raises hands over nothing.
     """
     key = _path_probe_stall_key(args if stall_path is None else (stall_path,))
     if key and _path_probe_prefix_wedged(key):
@@ -246,9 +261,17 @@ async def _run_path_probe(
     tracked = bool(key) and not transfer
     call_args: tuple[object, ...] = (key, fn, *args) if tracked else args
     call_fn: Callable[..., _ProbeT] = _tracked_path_probe if tracked else fn
+    # The result rides in a future of its own, never the pool's, so a caller that
+    # stops waiting can still reach it. One path for every caller: a Future costs
+    # nothing next to the thread hop.
+    parked: concurrent.futures.Future[_ProbeT] = concurrent.futures.Future()
+
+    def _run_and_park(*run_args: object) -> None:
+        parked.set_result(call_fn(*run_args))
+
     try:
-        return await executors.run_in_cron_pool(
-            call_fn,
+        await executors.run_in_cron_pool(
+            _run_and_park,
             *call_args,
             timeout=_PATH_PROBE_EXEC_CEILING_SECS,
             queue_timeout=_PATH_PROBE_ADMIT_TIMEOUT_SECS,
@@ -256,6 +279,15 @@ async def _run_path_probe(
         )
     except executors.CronQueueTimeout:
         raise _PathProbeBusy() from None
+    except (TimeoutError, asyncio.CancelledError):
+        # The wait is over, the call may not be: whatever it parks from now on
+        # is late. A queued call that the cancel reclaimed never parks anything.
+        if on_late_result is not None:
+            hand_over = on_late_result
+            parked.add_done_callback(lambda late: hand_over(late.result()))
+        raise
+    # Parked by the worker before the pool future completed, so this never waits.
+    return parked.result(timeout=0)
 
 
 def _probe_busy_response(

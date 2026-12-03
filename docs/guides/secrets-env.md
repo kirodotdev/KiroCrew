@@ -106,6 +106,12 @@ switch-off and lists no row for it in MCP Management. To clear it, delete both
 keys from its entry in that file. Either way the older release can again start
 the server with the literal `secret://` text as its credential.
 
+With MCP registry mode on (`agent.mcp_registry_mode`), routing cannot help:
+the gateway starts none of your own servers, and nothing resolves a
+`secret://` reference in the env of a server the registry lists either, a
+`"type": "registry"` entry in either `mcp.json` included. While that mode is
+on, no `secret://` reference is resolved for any of your MCP servers.
+
 ### Managed secrets in Settings
 
 `GET /api/secrets` returns every stored name plus a `managed` catalog. A managed

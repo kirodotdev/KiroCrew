@@ -25,6 +25,7 @@ from kiro_crew.dashboard.handlers._shared_skill_roots import (
     split_package_key,
 )
 from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.link_screen_memo import ancestor_link_memo
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.skill_trust import is_project_trusted as _is_project_trusted
 from kiro_crew.skills import _with_canonical_globs
@@ -430,7 +431,8 @@ def skill_rows_for_globs(
     when ANY spelling matches, so a glob naming only the dropped spelling (a
     crew skill symlinked into ``~/.kiro/skills``) still finds the skill.
     """
-    index = _build_agent_match_index([("", _with_canonical_globs(globs, project_dir))])
+    with ancestor_link_memo():
+        index = _build_agent_match_index([("", _with_canonical_globs(globs, project_dir))])
     return [
         row
         for row in rows
@@ -510,10 +512,15 @@ def annotate_skills_with_agents(
     glob — the same project the runtime resolves it against. Without it such a
     row is never credited to a user-dir agent, so the agent-scoped listing
     would drop every project skill for that agent.
+
+    The Windows link screen behind each glob's canonicalisation, and the skills
+    root's, keeps each ancestor's answer for the call
+    (:func:`~kiro_crew.link_screen_memo.ancestor_link_memo`), so globs that share
+    parent folders test each folder once.
     """
-    index = _build_agent_match_index(
-        _expand_agent_globs(_load_parsed_agents(), project_dir=project_dir)
-    )
+    parsed = _load_parsed_agents()
+    with ancestor_link_memo():
+        index = _build_agent_match_index(_expand_agent_globs(parsed, project_dir=project_dir))
     for s in skills:
         path = s.get("path") or ""
         if not path:

@@ -211,7 +211,8 @@ def _command_cron_platform_refusal() -> str | None:
     this after ``_vet_shell_command`` and return the fire step's own text, so the
     job is refused before it is stored. It stays out of ``_vet_shell_command``
     because import and the fire-time re-vet call that too, and an imported job is
-    kept and refused at fire as before.
+    kept and refused at fire as before; the import asks this only to report such a
+    job apart from the ones a user can resume.
     """
 
     # Imported here: a module-scope import would surface both names on the

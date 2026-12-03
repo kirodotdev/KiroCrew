@@ -9,6 +9,7 @@ the kernel placement is patched at its one read, ``token_auth_sessionless._calle
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,7 +22,7 @@ from kiro_crew.dashboard import sandboxed_internal_caller as sic
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, finished
 
 _SECRET = github_classic(seed=77)
 
@@ -218,6 +219,30 @@ async def test_windows_has_no_sandbox_to_tell_apart(tmp_path, monkeypatch):
     req = make_mocked_request("POST", "/api/chat")
     req["internal_auth"] = True
     assert await sic.is_sandboxed_internal_caller(req) is False
+
+
+@pytest.mark.asyncio
+async def test_the_placement_check_does_not_wait_behind_a_busy_token_mint_pool():
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.executors import _MAX_LOCAL_AUTH_WORKERS, local_auth_executor
+
+    req = make_mocked_request("POST", "/api/chat")
+    req["internal_auth"] = True
+    release = threading.Event()
+    pool = local_auth_executor()
+    blockers = [pool.submit(release.wait) for _ in range(_MAX_LOCAL_AUTH_WORKERS)]
+    try:
+        with _placed(False):
+            sandboxed = await finished(
+                sic.is_sandboxed_internal_caller(req),
+                "the placement check with every mint-pool worker blocked",
+            )
+    finally:
+        release.set()
+        for blocker in blockers:
+            blocker.result(timeout=30)
+    assert sandboxed is True
 
 
 # ── the own-slot routes ──

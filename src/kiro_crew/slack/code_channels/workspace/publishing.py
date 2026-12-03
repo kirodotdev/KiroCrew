@@ -389,42 +389,82 @@ _PR_STATUS_HOLD_CODES = frozenset({"invalid_pr_status", "invalid_arguments", "in
 _PR_STATUS_UNKNOWN = "unknown"
 
 
-async def publish_pr_status(
-    svc: WorkspaceService, record: WorkspaceRecord, binding: Any = None
-) -> None:
-    """Set the channel's ``pr_status`` from its OWN pull request, when that changed.
+def _with_workers(record: WorkspaceRecord, binding: Any) -> str:
+    """What ends ``pr_status_hash`` when a worker's PR was part of the value sent:
+    it names the channel's session, whose board those workers are on. A channel
+    bound to another session since then holds nothing for the old one's workers."""
+    return f"+workers:{getattr(binding, 'session_key', '') or record.session_key}"
 
-    Only the workspace record's PR (the one ``agent_resource`` names) sets it;
-    nothing is read for it. The value is :func:`~.context_bar.pr_status_for` of
-    its real state with its last-read CI: an open PR whose checks no read has
+
+async def publish_pr_status(
+    svc: WorkspaceService,
+    record: WorkspaceRecord,
+    binding: Any = None,
+    board: Any = None,
+    *,
+    unread: bool = False,
+) -> None:
+    """Set the channel's ``pr_status`` from all its pull requests, when that changed.
+
+    The value is Slack's rollup (:func:`~.context_bar.pr_status_rollup`) of the
+    channel's OWN pull request (the workspace record's, the one ``agent_resource``
+    names) and its workers' on *board*, this pass's own PR-filled board. With no
+    board only the own PR counts: the channel has none, or the board's scope
+    refuses it. *unread* says the pass has no board for another reason (the scope
+    refused it only in passing, or the ledger could not be read): then a status
+    that counted a worker's PR of the channel's present session stays as it is,
+    so a failed read never drops a worker's ``blocked``. Nothing
+    is read for it. Each PR counts as :func:`~.context_bar.pr_status_for` reads
+    its real state: the own PR with its last-read CI, review and merge state, a
+    worker's with the checks its row carries. An open PR, the own one or a
+    worker's (its row's ``pr_ci_settled`` False), whose checks no read has
     settled sends nothing, so a failed read never turns ``blocked`` into
-    ``open``. When a status was sent and the channel has no PR any more, ``""``
+    ``open``; a worker's PR the forge did not answer for counts for
+    nothing. When a status was sent and the channel has no PR any more, ``""``
     clears it, once. The write asks the channel's activation right before it is
-    sent. Slack refusing the value itself (:data:`_PR_STATUS_HOLD_CODES`) holds it
+    sent, and the board's scope too when a worker's PR is part of the value.
+    Slack refusing the value itself (:data:`_PR_STATUS_HOLD_CODES`) holds it
     for the channel; any other failure is sent again next pass.
     """
     from kiro_crew.slack.code_channels import surface
     from kiro_crew.slack.code_channels.workspace.context_bar import (
         PR_CI_UNREAD,
         pr_status_for,
+        pr_status_rollup,
     )
 
     if record.slack_off or record.key in _pr_status_held:
         return
+    # shortcut: a worker's PR is blocked only by failed checks (a row carries no
+    # review or merge state); upgrade when the board's rows carry them.
+    workers = [
+        pr_status_for(row.pr_state, row.pr_ci)
+        for row in (board.rows if board is not None else ())
+        if row.pr_number
+    ]
+    if board is not None and any(
+        row.pr_number and row.pr_state == "open" and not row.pr_ci_settled for row in board.rows
+    ):
+        return  # a worker's open PR whose checks no read has settled: the stored value stays
+    # No board this pass, or one whose PRs the forge did not answer for: the
+    # workers' PRs are unknown, so what they made the status stays.
+    unknown = unread or (bool(workers) and not any(workers))
+    counted = _with_workers(record, binding) if any(workers) else ""
+    if unknown and record.pr_status_hash.endswith(_with_workers(record, binding)):
+        return
+    statuses = list(workers)
     if record.pr_number > 0 and record.pr_state:
         if record.pr_state == "open" and record.pr_ci_read == PR_CI_UNREAD:
             return  # an open PR whose checks no read has settled: the stored value stays
-        value = pr_status_for(
-            record.pr_state, record.pr_ci_read, record.pr_review, record.pr_mergeable
+        statuses.append(
+            pr_status_for(record.pr_state, record.pr_ci_read, record.pr_review, record.pr_mergeable)
         )
-        if value is None:
-            return
-        url = record.pr_url
-    elif record.pr_status_hash:
-        value, url = "", ""  # a status was shown and the channel has no PR any more
-    else:
-        return
-    digest = _digest(value, url)
+    value = pr_status_rollup(statuses)
+    if value is None:
+        if statuses or not record.pr_status_hash:
+            return  # no PR's state is known this pass, or no status was ever shown
+        value = ""  # a status was shown and the channel has no PR any more
+    digest = _digest(value, record.pr_url) + counted
     if digest == record.pr_status_hash:
         return
     refused: list[str] = []
@@ -434,7 +474,7 @@ async def publish_pr_status(
         "set_pr_status",
         record,
         value,
-        fence=svc._write_fence(binding, board=False),
+        fence=svc._write_fence(binding, board=any(workers)),
         uncertain=uncertain,
         refused=refused,
     )
@@ -444,7 +484,7 @@ async def publish_pr_status(
     if uncertain:
         # Slack may have applied it (its answer was lost): what it shows is
         # unknown, so the next pass sends again, a clear included.
-        record.pr_status_hash = _PR_STATUS_UNKNOWN
+        record.pr_status_hash = _PR_STATUS_UNKNOWN + counted
         return
     code = refused[-1] if refused else ""
     if code in _PR_STATUS_HOLD_CODES:
@@ -572,7 +612,7 @@ async def call(
     publishing off for this channel, is SEL-recorded and is told to the
     dashboard once (:mod:`..notices`); anything else is logged and retried on
     the next turn, because no digest is advanced. A view write (*room_for* set)
-    refused at Slack's five-view cap removes the stalest view of
+    refused at Slack's view limit removes the stalest agent's view of
     ours and is sent once more (:func:`..views.make_room`).
 
     *fence*, when given, is asked right before the write goes out (and again
@@ -619,21 +659,17 @@ async def call(
         if refused is not None:
             refused.append(code)
         if code == "too_many_views" and room_for:
-            from kiro_crew.slack.code_channels.views import is_pr_tab, make_room
+            from kiro_crew.slack.code_channels.views import make_room
 
             removed = await make_room(
                 client,
                 record.channel_id,
-                # The Code tab is not in the view record: it is named so the
-                # channel's own PR tabs may give way to it after the agent's.
+                # The Code tab is not in the view record: it is named so an
+                # agent's view recorded under its key may give way to it too.
                 for_key=room_for,
                 admits=_view_gate(record.channel_id, fence),
             )
             if removed:
-                if is_pr_tab({"key": removed, "type": "pull_request"}):
-                    # A PR tab gave way: the board posted this pass may link
-                    # it, so one more pass re-renders it without that link.
-                    svc._again.add(record.key)
                 return await svc._call(
                     method, record, *args, fence=fence, uncertain=uncertain, **kwargs
                 )

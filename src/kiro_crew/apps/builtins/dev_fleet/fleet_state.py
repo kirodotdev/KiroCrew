@@ -546,7 +546,7 @@ async def _build_context(
         log = await repository._git(
             path,
             "log",
-            f"{remote}/{repository.BASE_BRANCH}..HEAD",
+            f"refs/remotes/{remote}/{repository.BASE_BRANCH}..HEAD",
             "--no-merges",
             "-10",
             "--format=%s%x1f%b%x1e",
@@ -1462,7 +1462,7 @@ async def _build_fleet() -> dict:
     # Undo exists only for a COMPLETED cutover: while a pointer is staged the
     # existing Cancel staged cutover action is the truthful inverse. Bind the
     # payload to a currently discovered row so a pruned/foreign checkout never
-    # becomes a clickable target; _make_live re-checks the pointer history under
+    # becomes a clickable target; the cutover re-checks the pointer history under
     # its mutation lock before acting.
     undo_target = _completed_cutover_undo_target(
         worktrees,
@@ -1545,7 +1545,7 @@ async def _worktree_detail(name: str) -> dict:
         log = await repository._git(
             path,
             "log",
-            f"{remote}/{repository.BASE_BRANCH}..HEAD",
+            f"refs/remotes/{remote}/{repository.BASE_BRANCH}..HEAD",
             "-12",
             "--format=%h\x1f%s\x1f%cr",
         )
@@ -1563,7 +1563,7 @@ async def _worktree_detail(name: str) -> dict:
             path,
             "diff",
             "--name-only",
-            f"{remote}/{repository.BASE_BRANCH}...HEAD",
+            f"refs/remotes/{remote}/{repository.BASE_BRANCH}...HEAD",
             timeout=15,
         )
         if diff_out:

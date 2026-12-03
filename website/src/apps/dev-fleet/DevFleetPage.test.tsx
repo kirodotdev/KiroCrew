@@ -837,6 +837,11 @@ describe('DevFleetPage', () => {
     fireEvent.click(item)
     await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument())
     expect(screen.getByText('Make “feature-x” live?')).toBeInTheDocument()
+    // The gateway accepts any operator-owned worktree root, so the confirm names the
+    // full path it will run, not only the row.
+    expect(screen.getByTestId('make-live-target-path')).toHaveTextContent(
+      'The gateway will run /wt/feature-x next.',
+    )
   })
 
   it('hides "Make live" for the worktree that is already live', async () => {
@@ -1211,7 +1216,7 @@ describe('DevFleetPage restart handshake', () => {
       const u = typeof url === 'string' ? url : (url as Request).url
       if (u.includes('/fleet')) return Promise.resolve(new Response(JSON.stringify(FLEET_LIVE), { status: 200 }))
       if (u.includes('/disk')) return Promise.resolve(new Response(JSON.stringify({ total_mb: 1024 }), { status: 200 }))
-      if (u.includes('/restart-gateway')) return Promise.resolve(new Response(JSON.stringify({ ok: true, start_id: 'BEFORE' }), { status: 200 }))
+      if (u.includes('/api/restart')) return Promise.resolve(new Response(JSON.stringify({ ok: true, status: 'restarting' }), { status: 200 }))
       // Health keeps returning the SAME identity, so the handshake never fires a
       // reload during the test — we can observe the held "restarting" state.
       if (u.includes('/apps/dev-fleet/api/health')) return Promise.resolve(new Response(JSON.stringify({ status: 'ok', start_id: 'BEFORE' }), { status: 200 }))
@@ -1241,13 +1246,21 @@ describe('DevFleetPage restart handshake', () => {
         { name: 'main', is_main: true, running: false, has_dist: true, behind: 0, is_live: true, path: '/wt/main' },
       ],
     }
+    // `POST /api/restart` names no identity, so the page reads the one to wait past
+    // from health before it posts; the NEW process then reports a different one.
+    let restarted = false
     vi.spyOn(globalThis, 'fetch').mockImplementation((url) => {
       const u = typeof url === 'string' ? url : (url as Request).url
       if (u.includes('/fleet')) return Promise.resolve(new Response(JSON.stringify(FLEET_LIVE), { status: 200 }))
       if (u.includes('/disk')) return Promise.resolve(new Response(JSON.stringify({ total_mb: 1024 }), { status: 200 }))
-      if (u.includes('/restart-gateway')) return Promise.resolve(new Response(JSON.stringify({ ok: true, start_id: 'BEFORE' }), { status: 200 }))
-      // The NEW process reports a DIFFERENT identity -> handshake must reload.
-      if (u.includes('/apps/dev-fleet/api/health')) return Promise.resolve(new Response(JSON.stringify({ status: 'ok', start_id: 'AFTER' }), { status: 200 }))
+      if (u.includes('/api/restart')) {
+        restarted = true
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, status: 'restarting' }), { status: 200 }))
+      }
+      // A DIFFERENT identity once the restart was asked for -> handshake must reload.
+      if (u.includes('/apps/dev-fleet/api/health')) {
+        return Promise.resolve(new Response(JSON.stringify({ status: 'ok', start_id: restarted ? 'AFTER' : 'BEFORE' }), { status: 200 }))
+      }
       return Promise.resolve(new Response('{}', { status: 200 }))
     })
     // Stub the navigation side effect so the identity-change branch is observable.
@@ -1271,7 +1284,7 @@ describe('DevFleetPage restart handshake', () => {
   }, 12000)
 
   it('disables Restart and Pull+Build while a Make Live request is still in flight', async () => {
-    // Regression: `restarting` only goes true AFTER the /make-live POST resolves,
+    // Regression: `restarting` only goes true AFTER the cutover POST resolves,
     // but that POST is what stages the live target and issues the restart. A
     // Restart fired inside that window can tear the gateway down mid-cutover.
     // The global action predicates must therefore also honour an in-flight cutover.
@@ -1281,14 +1294,14 @@ describe('DevFleetPage restart handshake', () => {
         { name: 'main', is_main: true, running: false, has_dist: true, behind: 0, is_live: false, path: '/wt/main' },
       ],
     }
-    // Hold /make-live open so the test observes the pre-`restarting` window.
+    // Hold the cutover POST open so the test observes the pre-`restarting` window.
     let releaseMakeLive: (() => void) | null = null
     const makeLiveHeld = new Promise<void>((res) => { releaseMakeLive = res })
     vi.spyOn(globalThis, 'fetch').mockImplementation((url) => {
       const u = typeof url === 'string' ? url : (url as Request).url
       if (u.includes('/fleet')) return Promise.resolve(new Response(JSON.stringify(FLEET), { status: 200 }))
       if (u.includes('/disk')) return Promise.resolve(new Response(JSON.stringify({ total_mb: 1024 }), { status: 200 }))
-      if (u.includes('/make-live')) {
+      if (u.includes('/api/gateway/live-target/cutover')) {
         return makeLiveHeld.then(
           () => new Response(JSON.stringify({ ok: true, cutover: true, start_id: 'BEFORE' }), { status: 200 }),
         )
@@ -1333,7 +1346,7 @@ describe('DevFleetPage restart handshake', () => {
       const u = typeof url === 'string' ? url : (url as Request).url
       if (u.includes('/fleet')) return Promise.resolve(new Response(JSON.stringify(FLEET_LIVE), { status: 200 }))
       if (u.includes('/disk')) return Promise.resolve(new Response(JSON.stringify({ total_mb: 1024 }), { status: 200 }))
-      if (u.includes('/restart-gateway')) return Promise.resolve(new Response(JSON.stringify({ ok: false, error: RESTART_ERR }), { status: 200 }))
+      if (u.includes('/api/restart')) return Promise.resolve(new Response(JSON.stringify({ ok: false, error: RESTART_ERR }), { status: 200 }))
       return Promise.resolve(new Response('{}', { status: 200 }))
     })
     renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
@@ -1368,7 +1381,7 @@ describe('DevFleetPage restart handshake', () => {
       const u = typeof url === 'string' ? url : (url as Request).url
       if (u.includes('/fleet')) return Promise.resolve(new Response(JSON.stringify(FLEET), { status: 200 }))
       if (u.includes('/disk')) return Promise.resolve(new Response(JSON.stringify({ total_mb: 1024 }), { status: 200 }))
-      if (u.includes('/make-live')) {
+      if (u.includes('/api/gateway/live-target/cutover')) {
         return Promise.resolve(new Response(JSON.stringify({
           ok: true, cutover: true, staged_only: true, target: '/wt/main',
           manual_restart: 'sudo systemctl restart kirocrew',
@@ -1461,7 +1474,7 @@ describe('DevFleetPage restart handshake', () => {
       const u = typeof url === 'string' ? url : (url as Request).url
       if (u.includes('/fleet')) return Promise.resolve(new Response(JSON.stringify(FLEET_LIVE), { status: 200 }))
       if (u.includes('/disk')) return Promise.resolve(new Response(JSON.stringify({ total_mb: 1024 }), { status: 200 }))
-      if (u.includes('/restart-gateway')) return Promise.resolve(new Response(JSON.stringify({ ok: true, start_id: 'BEFORE' }), { status: 200 }))
+      if (u.includes('/api/restart')) return Promise.resolve(new Response(JSON.stringify({ ok: true, status: 'restarting' }), { status: 200 }))
       // Post-cutover backend has no /api/health at all.
       if (u.includes('/apps/dev-fleet/api/health')) return Promise.resolve(new Response('not found', { status: 404 }))
       return Promise.resolve(new Response('{}', { status: 200 }))

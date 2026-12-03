@@ -39,6 +39,9 @@ export interface MemoryStoreSummary {
   owner_member?: string
   /** The owner's validated avatar override; use owner_member as its exact seed. */
   owner_avatar?: unknown
+  /** The owner's `display_name` from config, read on every listing; `''` when
+   *  the bot has none or no such bot exists. Name a store with `storeDisplayName`. */
+  owner_display_name?: string
   memory_version?: number | null
   is_default: boolean
   /** `'v1'` is the shared schema every install starts on; `'crew'` is the
@@ -431,6 +434,12 @@ export interface McpTempRefusal {
  *  is kiro-cli's only, so signing in again here is what reaches them. */
 export type McpKasChatSignIn = 'chat' | 'again'
 
+/** A row's `harnessSignInUnused`: chats run on `backend`, a harness that does not
+ *  read the sign-in this row holds or offers (not KAS, and not Kiro CLI).
+ *  `crewSignIn`: that harness reaches MCP sign-in by Kiro Crew and this build can
+ *  turn it on, so the row links to that setting. */
+export type McpHarnessSignInUnused = { backend: string; crewSignIn: boolean }
+
 export interface McpServer {
   name: string; command: string; args?: string[]
   url?: string
@@ -480,6 +489,10 @@ export interface McpServer {
    *  OAuth whose sign-in a KAS chat would not use (see `McpKasChatSignIn`).
    *  Absent: no caveat. */
   kasChatSignIn?: McpKasChatSignIn
+  /** Set by the gateway only while chats run on a harness that does not use this
+   *  row's sign-in (see `McpHarnessSignInUnused`), on a row that asked for OAuth
+   *  whose sign-in Kiro Crew does not hold. Absent: no line. */
+  harnessSignInUnused?: McpHarnessSignInUnused
   /** Spec-declared temp keys the probe refused (path already redacted); the
    *  probe ran with the managed temp instead. Absent when nothing was refused. */
   tempRefusals?: McpTempRefusal[]

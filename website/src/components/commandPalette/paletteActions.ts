@@ -111,7 +111,7 @@ export function usePaletteActions(): PaletteActions {
   const hasActiveChat = useAppSelector((s) => s.chat.activeSlot !== null)
 
   const { mutate: doCreateSlot } = useMutation({
-    mutationFn: () => createChatForView(dispatch, store.getState, { defaultFolder: true, crewModeDefault: true }),
+    mutationFn: () => createChatForView(dispatch, store.getState, { defaultFolder: true, crewModeDefault: true, previousProject: true }),
     // The palette has already closed by the time this settles, so the failure
     // goes to the shell notice.
     onError: (err: unknown) => reportCreateFailure(dispatch, err),

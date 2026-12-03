@@ -130,6 +130,8 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   const [expanded, setExpanded] = useRowDisclosure(disclosureKey, restingExpanded)
   const userToggled = useRef(false)
   const buttonsRef = useRef<HTMLDivElement | null>(null)
+  // The approval on screen now; a press that settles for another one is stale.
+  const shownApprovalId = useRef(permissionMeta?.approval_id)
   const [submitting, setSubmitting] = useState(false)
   const [localResolved, setLocalResolved] = useState<string | null>(null)
   const [failure, setFailure] = useState<{ terminal: boolean; message: string; attempted: string } | null>(null)
@@ -151,6 +153,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // Reset approval state when permission props change (new approval arrives),
   // including a new approval at the same count: a gone one must not hide it.
   useEffect(() => {
+    shownApprovalId.current = permissionMeta?.approval_id
     setLocalResolved(null)
     setSubmitting(false)
     setFailure(null)
@@ -215,6 +218,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // rejection, and this row offers no allow choice: it keeps Reject alone.
   const overrideCard = !isBatch && !!permissionMeta?.deny_override_rule
   const submitDecision = (decision: string) => {
+    const askedFor = permissionMeta?.approval_id
     setFailure(null)
     setSubmitting(true)
     setLocalResolved(decision)
@@ -228,6 +232,9 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
         // Intentional error diagnostic: surfaces a failed approval round-trip.
         // eslint-disable-next-line no-console
         console.error('Approval failed:', err)
+        // Another approval has taken this one's place: the refusal is about the
+        // first, and the reset above already cleared its press.
+        if (shownApprovalId.current !== askedFor) return
         setLocalResolved(null)
         setSubmitting(false)
         const refusal = err instanceof ApiError ? err : null

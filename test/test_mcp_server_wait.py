@@ -312,6 +312,32 @@ class TestTheWait:
         assert says in answer
         assert "do not exist" not in answer
 
+    @pytest.mark.parametrize("governed", [False, True])
+    def test_a_secret_withheld_server_points_at_share_only_outside_registry_mode(
+        self, parked, monkeypatch, governed
+    ):
+        step, _, replies, _ = parked
+        monkeypatch.setattr(mcp_wait, "_registry_mode", lambda: governed)
+        replies.append({"mcp_server_state": "secret_withheld"})
+
+        answer = step.step()
+
+        assert "secret:// reference" in answer and '"github"' in answer
+        assert ("turn on Share" in answer) is not governed
+        assert ("MCP registry-governed" in answer) is governed
+
+    def test_registry_mode_is_the_agent_planes_read_and_an_unreadable_one_is_off(self, monkeypatch):
+        import kiro_crew.agent as agent
+
+        monkeypatch.setattr(agent, "_mcp_registry_mode", lambda: True)
+        assert mcp_wait._registry_mode() is True
+
+        def _broken() -> bool:
+            raise RuntimeError("config unreadable")
+
+        monkeypatch.setattr(agent, "_mcp_registry_mode", _broken)
+        assert mcp_wait._registry_mode() is False
+
     def test_an_unknown_name_gets_the_sessions_servers_as_a_hint(self, parked):
         step, _, replies, _ = parked
         replies.append({"mcp_server_state": "unknown", "mcp_server_names": ["github-enterprise"]})

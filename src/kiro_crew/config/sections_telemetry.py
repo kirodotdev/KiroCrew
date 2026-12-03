@@ -93,6 +93,17 @@ class TelemetryConfig:
             "size cap.",
         ),
     )
+    personal_app_ids: bool = field(
+        default=True,
+        metadata=_meta(
+            "Personal App Ids",
+            "Label each personal app (one with no store id) in app metrics with a "
+            "random id made on this machine, personal.<16 hex>, instead of private. "
+            "Only a destination your build lists for it receives the id, at most 50 "
+            "a day; every other destination still gets private. The id never holds "
+            "the app's name, path or URL. Off: every personal app is private.",
+        ),
+    )
     otlp_endpoint: str = field(
         default="",
         metadata=_meta(

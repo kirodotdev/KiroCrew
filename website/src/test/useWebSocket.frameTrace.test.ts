@@ -328,6 +328,7 @@ const FRAME_CASES: Array<[string, Frame[], Frame[]]> = [
   ]],
   ['session_summary', [], [{ type: 'session_summary', data: { key: ACTIVE } }, { type: 'session_summary', data: {} }]],
   ['pins_changed', [], [{ type: 'pins_changed', data: { slot_key: ACTIVE } }, { type: 'pins_changed', data: {} }]],
+  ['memory_activity', [], [{ type: 'memory_activity', data: { store: '', kind: 'recall', ids: ['user.a'], ts: 1 } }]],
   ['crew_steer_unrecorded', [], [{ type: 'crew_steer_unrecorded', data: { slot: ACTIVE, reason: 'not_recorded' } }, { type: 'crew_steer_unrecorded', data: {} }]],
   ['artifact_update', [], [{ type: 'artifact_update', data: { slug: 'doc' } }]],
   ['artifact_update deleted', [], [{ type: 'artifact_update', data: { slug: 'doc', deleted: true } }, { type: 'artifact_update', data: {} }]],
@@ -1110,6 +1111,9 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   "pins_changed": [
     'query invalidateQueries ["chat-pins","slot-a"]',
   ],
+  "memory_activity": [
+    'event mc:memory-activity {"store":"","kind":"recall","ids":["user.a"],"ts":1}',
+  ],
   // Sets the worker composer's own note (`crewSteerNotice`), not a Redux or
   // query effect; the notice is checked in its own spec below.
   "crew_steer_unrecorded": [],
@@ -1212,6 +1216,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["kas-login"]',
     'query invalidateQueries ["cloud","provisioners"]',
     'query invalidateQueries ["safety-switches"]',
+    'query invalidateQueries ["security-posture"]',
     'query invalidateQueries ["mcp-tool-grants"]',
     'query invalidateQueries ["resolved-model"]',
     'query invalidateQueries ["agent-resolved-model"]',
@@ -1465,7 +1470,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   ],
   "chat_done needing input": [
     'action chat/sseChatMessage {"slot":"slot-b","ts":"2026-09-01T00:00:00.000Z","needs_input":true,"continuing":false,"role":"_done"}',
-    'event mc-notification {"kind":"turn"}',
+    'event mc-notification {"kind":"approval"}',
     'action dashboard/markSlotUnread {"slot":"slot-b","ts":"2026-09-01T00:00:00.000Z"}',
     'action chat/warmSlotCache/pending',
     'action chat/setSlotStatusDetail {"slot":"slot-b","kind":"idle"}',
@@ -1506,6 +1511,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["kas-login"]',
     'query invalidateQueries ["cloud","provisioners"]',
     'query invalidateQueries ["safety-switches"]',
+    'query invalidateQueries ["security-posture"]',
     'query invalidateQueries ["mcp-tool-grants"]',
     'query invalidateQueries ["resolved-model"]',
     'query invalidateQueries ["agent-resolved-model"]',
@@ -1527,6 +1533,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["kas-login"]',
     'query invalidateQueries ["cloud","provisioners"]',
     'query invalidateQueries ["safety-switches"]',
+    'query invalidateQueries ["security-posture"]',
     'query invalidateQueries ["mcp-tool-grants"]',
     'query invalidateQueries ["resolved-model"]',
     'query invalidateQueries ["agent-resolved-model"]',
@@ -1621,6 +1628,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["kas-login-sources"]',
     'query invalidateQueries ["cloud","provisioners"]',
     'query invalidateQueries ["safety-switches"]',
+    'query invalidateQueries ["security-posture"]',
     'query invalidateQueries ["mcp-tool-grants"]',
     'query invalidateQueries ["mcp-servers"] {"exact":true}',
     'query invalidateQueries ["monitor-contract"]',
@@ -1687,6 +1695,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["kas-login-sources"]',
     'query invalidateQueries ["cloud","provisioners"]',
     'query invalidateQueries ["safety-switches"]',
+    'query invalidateQueries ["security-posture"]',
     'query invalidateQueries ["mcp-tool-grants"]',
     'query invalidateQueries ["mcp-servers"] {"exact":true}',
     'query invalidateQueries ["monitor-contract"]',

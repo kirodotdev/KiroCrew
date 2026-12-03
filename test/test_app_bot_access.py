@@ -859,3 +859,24 @@ def test_an_update_that_adds_a_bot_scope_waits_for_the_owner():
         new_permissions=grant_source(SimpleNamespace(permissions=new, contributes=None)),
     )
     assert approved["bots"] == ["read"]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_into_a_paused_bot_is_queued_and_waits_for_resume(
+    wake_world, monkeypatch, tmp_path
+):
+    from crew_pause_store import isolate_pause_store
+
+    from kiro_crew import crew_pause
+
+    isolate_pause_store(monkeypatch, tmp_path / "crew-pause.json")
+    state, slot, dispatched, _clock = wake_world
+    slot._created_by = ""
+    crew_pause.pause(slot.key, [], [])
+    assert await app_bot_wake.request_wake(state, APP, SLUG, "a") == app_bot_wake.QUEUED
+    await _flushed(state, slot, "the flush to find the Bot paused")
+    assert dispatched == []
+    crew_pause.resume(slot.key)
+    mate_thread_wakes.schedule_flush(state, slot.key)
+    await _flushed(state, slot, "the flush after Resume")
+    assert [d["prompt"] for d in dispatched] == [app_bot_wake.wake_prompt({APP: ["a"]})]

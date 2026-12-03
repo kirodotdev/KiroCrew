@@ -479,7 +479,7 @@ def _migrate_one(
         # loss can bring back the old channel transcript with the orphan gone. A
         # failed sync raises, so the orphan is kept for the next pass.
         fsync_dir(channel_path.parent)
-        return log.delete_session(orphan_stem)
+        return log.delete_session(orphan_stem, keep_archive=True)
 
 
 def migrate_channel_transcripts(

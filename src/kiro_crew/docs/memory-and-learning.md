@@ -100,8 +100,8 @@ Corrections and rules you teach Kiro Crew. Two ways to create:
 Member lessons live in the member's SQLite database. Global V1 also supports the
 legacy `lessons.jsonl` fallback when vector memory is unavailable.
 
-Lessons have two scopes:
-- **Global** (default): shared across all workspaces
+Lessons have two scopes inside the memory store that holds them:
+- **Global** (default): applies in every workspace of the sessions that use that store
 - **Repository-scoped**: an optional `repo_scope` path fragment restricts a lesson to sessions whose active project is inside that repository tree
 
 Each lesson records its `source`, the writer that saved it: `user_explicit` for a
@@ -271,8 +271,8 @@ Just tell it naturally:
 Kiro Crew saves these via the `learn_add` MCP tool. View them with `learn_list`
 or in the Lessons table of the Memory page (**Settings → Memory**).
 
-To change whether a saved lesson applies in every session (`always`) or only
-when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
+To change whether a saved lesson applies in every session that uses its memory
+store (`always`) or only when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
 changes that one setting in place and keeps the lesson's wording and history.
 
 ## Workspaces

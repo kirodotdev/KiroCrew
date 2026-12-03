@@ -1,15 +1,19 @@
 /**
- * The crewmate's Heartbeat, on the Schedules tab of its Profile card.
+ * The Proactive section of a Bot's Schedules tab: its Heartbeat and its three
+ * goal check-ins (Daily Goal Reminder, Weekly report, Monthly review, the
+ * Check-ins card of `CrewCheckIns.tsx`), the wakes that come from the Bot's own
+ * record rather than a schedule a person wrote (Zezhen Xu, 2026-12-02, issue
+ * #46206).
  *
  * The Heartbeat wakes the mate every 30/60/120/240 minutes to move its own work
  * forward: it is the one thing that wakes the mate without a person or a goal
  * check-in asking, which is what the Schedules tab lists, so it lives there
  * (Zezhen Xu, 2026-10-22, issue #23262) and not among the Goals tab's
- * check-ins. Its switch and interval are still fields of the goal record's
+ * check-ins. Every switch and picker here is a field of the goal record's
  * `schedules` (`PUT /api/members/{slug}/goals/schedules`, one gateway-owned
- * cron per switch), so this row reads and writes the same record the Goals
- * tab does; with no goal the switch is disabled, as the check-ins are. Its
- * active hours (`active_from` up to `active_to`, whole hours) keep the wakes
+ * cron per switch), read through the one goals query the Goals tab shares;
+ * with no goal every switch is disabled, since a check-in reads the goal. The
+ * Heartbeat's active hours (`active_from` up to `active_to`, whole hours) keep the wakes
  * to part of the day (Bolin Chen, 2026-11-13, issue #35019).
  */
 import { useLayoutEffect, useRef } from 'react'
@@ -21,15 +25,15 @@ import { Toggle } from '../../components/ui'
 import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
 import { cn } from '../../lib/utils'
+import CrewCheckIns from './CrewCheckIns'
 import { HEARTBEAT_INTERVALS, fmtInterval, memberGoalsKey, useMemberGoals, wakesPerDay } from './CrewGoals'
 
 /** The heartbeat's options carry their daily bound, so the picker fits the longest one. */
 const PICKER_STYLE = { width: '19rem', maxWidth: '100%' } as const
-const HOUR_PICKER_STYLE = { width: '6.5rem' } as const
+const HOUR_PICKER_STYLE = { width: '5.75rem' } as const
 /** Whole hours 0-24, written as the Goals tab writes a check-in time. */
 const HOURS = Array.from({ length: 25 }, (_, h) => h)
 const fmtHour = (h: number) => `${String(h).padStart(2, '0')}:00`
-
 /** `onBusyChange` publishes an in-flight write into the Profile card's leave
  *  guard (the Goals tab's `onDraftStateChange`, same shape: this row never
  *  holds a draft, so `dirty` is always false), so a tab switch or a close
@@ -76,10 +80,10 @@ export default function CrewHeartbeatRow({ slug, member, onBusyChange }: { slug:
           <span className={cn('w-8 h-8 rounded-[9px] grid place-items-center shrink-0', on ? 'bg-ok-subtle text-ok-text' : 'bg-bg-hover text-muted')} aria-hidden="true"><HeartPulse size={15} /></span>
           <span className="flex-1 min-w-0 leading-tight">
             <span className={cn('block text-[13px] font-semibold', hasGoal ? 'text-text' : 'text-muted')}>{label}</span>
-            <span className="block text-[12px] text-muted">
-              {t('pages.membersPage.goals_heartbeat_hint', { interval: fmtInterval(sched.interval) })}
-              {/* Where the Heartbeat is on, it also says what it costs. */}
-              {on && <> · {t('pages.membersPage.goals_heartbeat_credits')} · {t('pages.membersPage.goals_heartbeat_per_day', { count: wakesPerDay(sched.interval, from, to) })}</>}
+            {/* One short line: off, what it would do; on, what it costs, since the
+                interval picker under it already says how often and how many. */}
+            <span className="block text-[12px] text-muted truncate" data-testid="crew-heartbeat-sub">
+              {on ? t('pages.membersPage.goals_heartbeat_credits') : t('pages.membersPage.goals_heartbeat_hint', { interval: fmtInterval(sched.interval) })}
             </span>
             {!hasGoal && <span className="block text-[12px] text-muted">{t('pages.membersPage.goals_checkins_need_goal')}</span>}
           </span>
@@ -97,8 +101,10 @@ export default function CrewHeartbeatRow({ slug, member, onBusyChange }: { slug:
           />
         )}
         {on && (
-          <div className="flex flex-wrap items-center gap-2" data-testid="crew-heartbeat-hours">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5" data-testid="crew-heartbeat-hours">
             <span className="text-[12px] text-muted">{t('pages.membersPage.goals_heartbeat_hours')}</span>
+            {/* Start, dash and end wrap as one: the end never drops alone. */}
+            <span className="inline-flex items-center gap-2 whitespace-nowrap" data-testid="crew-heartbeat-hours-range">
             <SimpleSelect
               options={HOURS.slice(0, 24).map(String)}
               optionLabels={HOURS.slice(0, 24).map(fmtHour)}
@@ -118,9 +124,11 @@ export default function CrewHeartbeatRow({ slug, member, onBusyChange }: { slug:
               aria-label={t('pages.membersPage.goals_heartbeat_hours_to')}
               style={HOUR_PICKER_STYLE}
             />
+            </span>
           </div>
         )}
       </div>
+      <CrewCheckIns sched={sched} hasGoal={hasGoal} saveFailed={save.isError} set={set} />
     </div>
   )
 }

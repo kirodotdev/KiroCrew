@@ -56,6 +56,8 @@ from kiro_crew.apps.registry_pipeline.catalog import (
 from kiro_crew.apps.registry_pipeline.checkout import (
     _COMMIT_SHA_RE,
     _KILL_GRACE_PERIOD,
+    _STRICT_SSH_ROUTE_CODE,
+    _STRICT_SSH_ROUTE_REGISTRY_ERROR,
     _communicate_with_timeout,
     _kill_process_group,
     _resolved_clone_commit,
@@ -92,6 +94,7 @@ from kiro_crew.apps.registry_pipeline.recovery import (
 )
 from kiro_crew.apps.registry_pipeline.sources import (
     _owner_designated_repo_target,
+    _registry_grantable,
     _sel_credential_grant,
 )
 from kiro_crew.apps.registry_pipeline.subprocess_env import _detect_probe_env, minimal_env
@@ -845,6 +848,13 @@ async def install_from_registry(
             # and re-stamps outcome["log"], so no per-exit report or log join is
             # needed here.
             outcome = {**build_result}
+            if outcome.get("code") == _STRICT_SSH_ROUTE_CODE and await asyncio.to_thread(
+                _registry_grantable, str(entry.get("_registry") or "")
+            ):
+                # A grant would clone this row with the operator's ssh setup. A
+                # catalog row, a build-pinned registry and a granted one keep the
+                # plain sentence: there is nothing for them to grant.
+                outcome["error"] = _STRICT_SSH_ROUTE_REGISTRY_ERROR
             return outcome
 
         app_source = build_result["pkg_dir"]

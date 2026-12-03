@@ -660,9 +660,12 @@ that runs on the KAS path is a KAS session and is parked like any other.
 A dashboard chat of the default agent sends its session-stable blocks as the KAS
 agent's prompt instead of in the first message (`session_head.py`,
 [providers.md](providers.md)). The gate is positive (H5): `KasHarness` builds the head
-only while its own `agent_prompt_applied` holds (a relay at or above
+only while its own `session_head_sent` holds (a relay at or above
 `KAS_AGENT_PROMPT_MIN_KIRO_CLI`), so Crew's bundled engine and every other harness
-build none and their first message is unchanged. The records
+build none and their first message is unchanged. `agent_prompt_applied` is the
+wider fact, that the engine applies a custom agent's prompt: it also holds on
+Crew's bundled engine from `KAS_AGENT_PROMPT_MIN_ENGINE`, and it gates only the
+record of that prompt (`template://<agent>#prompt`), never the head. The records
 it writes are read by an exact match, so a harness that writes none keeps every
 block in its message (`test_session_head.py`).
 

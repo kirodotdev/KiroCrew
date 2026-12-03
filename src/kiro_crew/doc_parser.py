@@ -320,7 +320,7 @@ def _pptx_slide_order(zf: zipfile.ZipFile, strict: bool = False) -> list[tuple[i
         return sorted(
             (int(match.group(1)), name)
             for name in names
-            if (match := _SLIDE_RE.match(name))
+            if (match := _SLIDE_RE.fullmatch(name))
         )
     presentation = _read_zip_entry(zf, "ppt/presentation.xml")
     relationships = _read_zip_entry(zf, "ppt/_rels/presentation.xml.rels")

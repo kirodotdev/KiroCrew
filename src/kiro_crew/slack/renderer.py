@@ -1453,7 +1453,16 @@ class SlackRenderer(
         await self._ensure_stream()
         tool_name = title.removeprefix("Running: ")
         label = self._step_label(title, self.current_tool_raw_title)
-        purpose = slack_step_label(tool_purpose, self._label_root) if tool_purpose else ""
+        # The purpose titles the card, and the elapsed time is appended to that
+        # same string: Slack shows a collapsed card's title on one line, so the
+        # purpose takes the raw command's cut (first line, word boundary, ``…``)
+        # or the ``⏱`` suffix falls off the visible end. Redacted whole before
+        # the cut: the sink cannot match a key the cut split.
+        purpose = (
+            format_raw_command(_display_safe(slack_step_label(tool_purpose, self._label_root)))
+            if tool_purpose
+            else ""
+        )
         # Best-effort: MUST NOT raise. Decoration only — a raise
         # escapes to the transport catch-all and fakes a terminal error on a
         # live turn.
@@ -1536,11 +1545,13 @@ class SlackRenderer(
         """What the thread shows of a step: the derived title without env
         assignments, absolute paths or this host's name. A raw command is
         scrubbed whole and then cut to a line, so the cut lands on what the
-        reader sees rather than on the paths taken out."""
+        reader sees rather than on the paths taken out, and after the display
+        redaction, so the cut never leaves a partial key the sink cannot
+        match."""
         tool_name = title.removeprefix("Running: ")
         if raw_title:
             return format_raw_command(
-                slack_step_label(raw_title, self._label_root)
+                _display_safe(slack_step_label(raw_title, self._label_root))
             ) or slack_step_label(tool_name, self._label_root)
         return slack_step_label(tool_name, self._label_root)
 

@@ -747,8 +747,8 @@ same account store.
 
 The built-in KAS engine is an alternative that needs no Kiro CLI. A packaged
 install (the desktop app or the one-line install) prefers it once you are
-signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli and the
-chat asks you to sign in once. The one-line install (`cli.sh`) and `bash install.sh` download
+signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli, and
+Settings > Kiro account says that a sign-in there moves new chats to the engine. The one-line install (`cli.sh`) and `bash install.sh` download
 the engine version this release pins by default, by running `kirocrew kas
 install` once Kiro Crew is installed, unless the platform wheel already carries
 it. `--no-kas` skips that download and saves the Kiro CLI choice

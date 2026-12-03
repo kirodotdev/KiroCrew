@@ -107,7 +107,7 @@ class TestPromotedEntryPoint:
     def test_refusal_for_event_hands_the_command_to_the_off_loop_check(self, monkeypatch):
         stub = _stub_verdict(monkeypatch, _REFUSAL)
         assert asyncio.run(name_grant.refusal_for_event(_shell_permission_event())) is _REFUSAL
-        stub.assert_awaited_once_with("head x")
+        stub.assert_awaited_once_with("head x", shell_loads_no_profile=False)
 
     def test_dashboard_alias_is_the_promoted_helper(self):
         from kiro_crew.dashboard import chat_runner

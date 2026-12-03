@@ -23,8 +23,9 @@ The fingerprint is derived from the package tree itself, in this order:
    second -- the exact miss this module exists to prevent, in the exact
    setting (an editable install being hacked on) where it matters most.
 2. **Source mtimes.** Otherwise the newest ``st_mtime_ns`` over every ``*.py``
-   under the package, mixed with the installed distribution version. A wheel
-   install is immutable until it is replaced, and replacing it moves the mtimes.
+   under the package, mixed with the package version (``kiro_crew.__version__``).
+   A wheel install is immutable until it is replaced, and replacing it moves the
+   mtimes.
 
 The value is opaque; the only contract is *equal iff the same code*, plus
 :func:`same_scheme`, which says whether two values came from the same rule. It is
@@ -162,16 +163,14 @@ def _git_fingerprint(root: Path) -> str | None:
 
 
 def _mtime_fingerprint(root: Path) -> str:
-    """Distribution version mixed with the newest source mtime under *root*."""
-    try:
-        from importlib.metadata import PackageNotFoundError, version
+    """Package version mixed with the newest source mtime under *root*."""
+    # The package's own version (with any BUILD_VERSION stamp), not
+    # ``importlib.metadata.version("kiro-crew")``: every MCP stub of a Crew
+    # server computes this at start, and importlib.metadata costs each stub
+    # about 1.6 MB and 70-100 ms (it pulls email, zipfile and csv) to read the
+    # same release string.
+    from kiro_crew import __version__ as dist
 
-        try:
-            dist = version("kiro-crew")
-        except PackageNotFoundError:
-            dist = "unknown"
-    except Exception:  # pragma: no cover - importlib.metadata is stdlib
-        dist = "unknown"
     newest = 0
     walked = 0
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):

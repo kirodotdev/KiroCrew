@@ -202,6 +202,18 @@ def _initialize_memory_worker(self: GatewayOrchestrator, dashboard_state: Any = 
 def _stop_memory_startup(self: GatewayOrchestrator) -> None:
     """Called off-loop; an in-flight initializer owns its own final close."""
     self._memory_repair_stop.set()
+    # End the memory graph's build children now and remove their files. Only for
+    # promptness: a child this misses exits when its stdin pipe closes. Not on
+    # Windows, whose plain child finishes its one build.
+    try:
+        from kiro_crew.memory_graph_files import child_tied_to_gateway
+
+        if child_tied_to_gateway():
+            from kiro_crew.memory_graph_service import stop_builds
+
+            stop_builds()
+    except Exception:  # noqa: BLE001 -- the stop goes on
+        logger.warning("Memory graph builds not ended at stop", exc_info=True)
     startup = self._memory_startup
     if startup is not None and startup.stop():
         vector = getattr(self, "vector_memory", None)
@@ -551,6 +563,47 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
     """
     from kiro_crew import memory_dream
     from kiro_crew.executors import memory_background_executor
+    from kiro_crew.memory_graph_files import child_tied_to_gateway
+
+    def start_graph_build() -> None:
+        # The memory graph's layout of each open store with memories, built once
+        # before its Graph tab is first opened and adopted once it exits
+        # (memory_graph_service.start_due_build). The service admits no child after
+        # the stop signal; this keeps a pass queued before the stop
+        # from opening store files while the stop closes them.
+        if self._memory_repair_stop.is_set():
+            return
+        from kiro_crew.context import cached_vector_store_entries
+        from kiro_crew.memory_graph_service import start_due_build
+        from kiro_crew.memory_provider.resolver import builtin_background_allowed
+        from kiro_crew.memory_startup import require_memory_ready
+        from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, require_memory_store
+
+        def admitted(name: str) -> bool:
+            # The store resolver's check that the repair pass makes of a store,
+            # and the startup gate a cached handle passes before it is opened
+            # (a store whose recovery failed is refused, as a graph read is).
+            try:
+                require_memory_ready(name)
+                require_memory_store(name)
+            except Exception:  # noqa: BLE001 -- skipped this pass, as repair skips it
+                logger.debug("Memory graph build skips store %s", name, exc_info=True)
+                return False
+            return True
+
+        named = dict(cached_vector_store_entries())
+        named.pop(DEFAULT_MEMORY_STORE, None)
+        default = getattr(self, "vector_memory", None)
+        stores = [
+            (name, store)
+            for name, store in [(DEFAULT_MEMORY_STORE, default), *sorted(named.items())]
+            if getattr(store, "_db_path", None) is not None
+        ]
+        start_due_build(
+            stores,
+            lambda name: builtin_background_allowed(None if name == DEFAULT_MEMORY_STORE else name),
+            admitted,
+        )
 
     loop = asyncio.get_running_loop()
     while not self._memory_repair_stop.is_set():
@@ -566,6 +619,18 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
         except Exception:
             if not self._memory_repair_stop.is_set():
                 logger.warning("Memory embedding repair deferred", exc_info=True)
+        # Once the boot's migration and re-embedding are over, so a layout is not
+        # built from vectors about to change. Never on Windows, which builds a
+        # layout at its first open.
+        migrating = self._auto_migrate_task is not None and not self._auto_migrate_task.done()
+        if child_tied_to_gateway() and not migrating and not reembed_progress().is_active():
+            try:
+                await loop.run_in_executor(memory_background_executor(), start_graph_build)
+            except asyncio.CancelledError:
+                self._memory_repair_stop.set()
+                raise
+            except Exception:
+                logger.warning("Memory graph build start deferred", exc_info=True)
         try:
             await memory_dream.gateway_visit(self)
         except asyncio.CancelledError:

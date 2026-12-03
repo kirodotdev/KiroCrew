@@ -259,7 +259,8 @@ def close_run(
             job.last_error_kind = prior_error_kind
         status = "cancelled"
     else:
-        status = "success" if job.last_status == "ok" else "failure"
+        # A skipped run keeps the previous run's last_status; its row is the skip's.
+        status = "success" if job.last_status == "ok" or job.run_skipped else "failure"
     # Attribute last_result to this run only if the run actually
     # produced it (set_run_result sets the marker). Reading it
     # unconditionally recorded the PREVIOUS run's result as this

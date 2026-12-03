@@ -120,6 +120,16 @@ _CONNECTION_MARKERS = (
 _PROVIDER_ANSWER_MARKERS = tuple(m for m in _TRANSIENT_MARKERS if m not in _CONNECTION_MARKERS)
 
 
+def _kas_gateway_worded(exc: BaseException) -> bool:
+    """Whether *exc* is a KAS model-gateway error that no text rule here may read.
+
+    ``AcpError.kas_gateway_error`` (``acp/kas_gateway_errors.py``): its text is KAS's
+    and the gateway's, so a phrase or status in it says nothing about this session.
+    """
+    error_type = getattr(exc, "kas_gateway_error", "")
+    return isinstance(error_type, str) and bool(error_type)
+
+
 def _is_transient_acp_error(msg: str) -> bool:
     """True iff an AcpError message looks like a retryable transient backend
     failure. Auth failures are explicitly excluded (they need re-auth, not retry)."""
@@ -170,7 +180,9 @@ def is_prompt_busy(exc: BaseException) -> bool:
     (replace the session, replay once), so the two surfaces agree on a wedge.
     """
     return isinstance(exc, AcpPromptBusy) or (
-        isinstance(exc, AcpError) and "already in progress" in str(exc)
+        isinstance(exc, AcpError)
+        and not _kas_gateway_worded(exc)
+        and "already in progress" in str(exc)
     )
 
 
@@ -200,7 +212,7 @@ def is_context_overflow_error(exc: BaseException) -> bool:
     The only consumer forces a ``_bg`` recycle, so a false positive costs one
     provider respawn.
     """
-    if not isinstance(exc, AcpError):
+    if not isinstance(exc, AcpError) or _kas_gateway_worded(exc):
         return False
     return getattr(exc, "context_overflow", False) is True or bool(
         _RE_CONTEXT_OVERFLOW_TEXT.search(str(exc))
@@ -269,7 +281,7 @@ def acp_error_is_session_not_found(exc: BaseException) -> bool:
     Scoped to ``AcpError`` so an unrelated exception that mentions a missing
     session (an HTTP 404 body, a dashboard lookup) never resets a chat.
     """
-    if not isinstance(exc, AcpError):
+    if not isinstance(exc, AcpError) or _kas_gateway_worded(exc):
         return False
     if "session not found" in str(exc).lower() or getattr(exc, "session_unknown", False) is True:
         return True
@@ -302,7 +314,7 @@ def acp_error_needs_sign_in(exc: BaseException) -> bool:
     """
     if isinstance(exc, AcpAuthRequired):
         return True
-    if not isinstance(exc, AcpError):
+    if not isinstance(exc, AcpError) or _kas_gateway_worded(exc):
         return False
     code = getattr(exc, "auth_error_code", "")
     # ``sign_in_needed`` is set on every harness; ``auth_required`` only on one that

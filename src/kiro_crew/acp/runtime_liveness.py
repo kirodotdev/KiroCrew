@@ -849,9 +849,9 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
     at the moment of a probe taken under the bare file's own lock -- a live
     holder of the number keeps its line. On POSIX, the root's own lines only: a
     descendant that outlived the root is reparented and still running, and
-    its own ``kiro_pids.txt`` line is what the sweep reaps it by. On Windows a
-    descendant has no such line, so the confirmed exit drains the root's
-    exact-handle tree and its job instead, which also retires the root's lines.
+    its own ``kiro_pids.txt`` line is what the sweep reaps it by. On Windows the
+    confirmed exit drains the root's exact-handle tree and its job instead, which
+    also reaches a member no line names and retires the root's lines.
 
     Offloaded to a thread because the untrack takes the file locks the sweep
     contends for, and this runs on the event loop.
@@ -890,10 +890,10 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
     # kill path's own docstring requires.
     self._note_reaped(process.returncode, after_kill=False)
     if platform_compat.IS_WINDOWS:
-        # A Windows descendant gets no registry line of its own, so the sweep
-        # cannot reap what the root left running. Drain the tree the way
-        # ``_kill_inner`` does; the drain retires the root's tracking under its
-        # pin, and a drain it cannot confirm keeps the pins for the sweep.
+        # A sweep ends only the descendants a line names, so drain the whole tree
+        # now the way ``_kill_inner`` does, its job included; the drain retires the
+        # root's tracking under its pin, and a drain it cannot confirm keeps the
+        # pins for the sweep.
         try:
             await platform_compat.terminate_windows_asyncio_tree(process)
         except platform_compat.WindowsTreeDrainPending as exc:

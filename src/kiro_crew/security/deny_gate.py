@@ -561,6 +561,37 @@ def _windows_ssh_self_hit(
     return None
 
 
+#: Floors whose refusal can add ``CASE_NAME_HINT`` (``refused_for_case_names``).
+_CASE_NAME_HINT_RULES = frozenset({"sandbox-escape-ssh-self", "sandbox-escape-git-tar-self"})
+#: Text that names this machine anywhere in a command; such a refusal gets no hint.
+_SELF_HOST_TEXT = ("localhost", "127.", "::1", "0.0.0.0", "hostname")
+
+
+def refused_for_case_names(
+    rule_id: str, command: str, floor_enabled: "set[str] | None" = None
+) -> bool:
+    """True if *rule_id* refused *command* only because two of its shell names
+    differ only in case: with those names renamed apart, no argv floor refuses it.
+
+    Presentation only. It runs after the refusal is decided and picks the refusal's
+    wording; it never allows a command. A real self-dial stays refused with the
+    names renamed apart, so its refusal carries no rename hint.
+    """
+    if rule_id not in _CASE_NAME_HINT_RULES:
+        return False
+    lower = command.lower()
+    # A command that names this machine is a self-dial whatever its names are, so
+    # its refusal keeps the plain wording: no hint toward retrying it.
+    if any(host in lower for host in _SELF_HOST_TEXT):
+        return False
+    if _submodule("argv_floor")._value_names_literal_self(lower) is not False:
+        return False
+    renamed = _submodule("diagnostics").case_distinct_names(command)
+    if renamed is None:
+        return False
+    return _self_protection_floor_hit(renamed.lower(), renamed, floor_enabled) is None
+
+
 def _self_protection_floor_hit(
     lower: str, raw_text: str, floor_enabled: "set[str] | None"
 ) -> "tuple[str, str | None] | None":
@@ -569,7 +600,7 @@ def _self_protection_floor_hit(
     The one dispatcher of every self-protection argv floor, in evaluation order: the
     row-backed floors first, each run only while its pattern is in *floor_enabled*,
     then the ungated subcommand floors, whose hit carries no pattern. *raw_text* is
-    the command as submitted, for the credential-mint, ssh and git/tar predicates. ``None`` for
+    the command as submitted, for the credential-mint, kill, ssh and git/tar predicates. ``None`` for
     *floor_enabled* runs every row-backed floor.  A floor refusing *lower* because a
     command it carries was refused on re-entry (``_reentered_floor_hit``) reports
     that inner hit, so the refusal names the row that matched.
@@ -597,12 +628,13 @@ def _self_protection_floor_hit(
             # lower-casing every other predicate reads.  The git/tar predicate too:
             # tar's ``L`` takes a value and ``l`` does not.  So does the ssh one: a
             # wrapper's option words keep their case there (``sudo -H`` is not
-            # ``sudo -h``).
+            # ``sudo -h``).  The kill one reads here-document bodies as written, as the mint.
             hit = (
                 predicate(lower, raw_text=raw_text)
                 if predicate
                 in (
                     _argv._is_credential_mint,
+                    _argv._is_self_kill,
                     _argv._reaches_self_over_ssh,
                     _argv._is_git_tar_to_self,
                 )
@@ -977,7 +1009,7 @@ def is_denied(
         # (``İ`` U+0130 -> two) drops to the whole-command span.
         span: "tuple[int, int] | None" = None
         if rule_id == "self-protection-kill":
-            span = _argv._self_kill_span(lower)
+            span = _argv._self_kill_span(lower, raw_text=tool_name)
             if span is not None and len(lower) != len(tool_name):
                 span = None
         # A row-backed hit reports the rule's own pattern, exactly as the regex
@@ -988,9 +1020,12 @@ def is_denied(
         # its id.
         refusal_key = floor_pattern if floor_pattern is not None else rule_id
         _emit_deny_event(tool_name, refusal_key, lower)
+        note = _rules._SELF_PROTECTION_FLOOR_NOTES.get(rule_id, "")
+        if refused_for_case_names(rule_id, tool_name, floor_enabled):
+            note += _diag.CASE_NAME_HINT
         return _reason(
             refusal_key,
-            _rules._SELF_PROTECTION_FLOOR_NOTES.get(rule_id, ""),
+            note,
             rule=rule_id,
             component="argv-floor",
             span=span,

@@ -62,6 +62,7 @@ import GitReposPanel from '../../components/GitReposPanel'
 import { fmtDateFields, fmtElapsed } from '../../i18n/format'
 import { isModelDowngrade } from '../../lib/subagentCompletion'
 import { normalizeModelKey } from '../../lib/model'
+import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { fmtCredits } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
@@ -322,8 +323,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
   useEffect(() => {
     if (!livenessOpen || !a.approval_id) return
     const approvalId = a.approval_id
-    const t = setInterval(() => checkLiveness(approvalId), 30_000)
-    return () => clearInterval(t)
+    return pollWhileVisible(() => checkLiveness(approvalId), 30_000)
   }, [livenessOpen, a.approval_id, checkLiveness])
   const shownLivenessError = livenessOpen ? livenessError : null
 

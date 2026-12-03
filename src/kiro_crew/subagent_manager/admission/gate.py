@@ -617,6 +617,13 @@ class _GateMixin(ManagerComponent):
                 # subagent_cwd_allowed_roots=[] to disable it.
                 allowed_roots = []
             resolved_cwd, cwd_err = validate_cwd(cwd, allowed_roots)
+            if cwd_err and conversation_key:
+                # A follow-up is handed back its conversation's own run directory,
+                # which no allowlist names. Only that exact directory passes here.
+                from kiro_crew.session_work_dir import conversation_run_dir
+
+                resolved_cwd = conversation_run_dir(cwd, conversation_key)
+                cwd_err = "" if resolved_cwd else cwd_err
             if cwd_err:
                 if _persistent_diagnostics:
                     logger.warning("Subagent spawn refused: invalid cwd %r: %s", cwd, cwd_err)

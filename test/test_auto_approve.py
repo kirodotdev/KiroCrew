@@ -313,11 +313,49 @@ class TestAutoApproveExecution:
 
         provider.reject_tool.assert_awaited_with("req-1")
         provider.approve_tool.assert_not_called()
-        # The denial refuses one tool call; the step itself still finishes, and the
-        # run does not come out of it trusted.
-        assert success is True
-        assert step.status == StepStatus.PASSED
+        # The refused call fails the step, and the run does not come out of it trusted.
+        assert success is False
+        assert step.status == StepStatus.FAILED
         assert run.auto_approve is False
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_in_the_review_rejected_rerun_fails_the_step(
+        self, tmp_path: Path
+    ) -> None:
+        """The first attempt is clean and its review rejects it; the re-run has its call
+        refused, so the step fails instead of passing on the re-run."""
+        sessions = _mock_sessions()
+        provider = _perm_then_done_provider()
+        turns: list[str] = []
+
+        async def _clean_then_refused(msg: str):
+            turns.append(msg)
+            if len(turns) > 1:
+                yield LLMEvent(
+                    kind="permission_request",
+                    title="write_file",
+                    text="",
+                    request_id="req-2",
+                    tool_kind="tool",
+                )
+            yield LLMEvent(kind="text_chunk", text="done")
+            yield LLMEvent(kind="complete")
+
+        provider.stream = _clean_then_refused
+        sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+        runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
+        run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s", status="running")
+        step = Step(index=1, title="Write", description="d")
+        run.tasks = [step]
+
+        with patch("kiro_crew.task_executor.self_review", AsyncMock(return_value=False)):
+            success = await runner._execute_single_task(run, step)
+
+        assert len(turns) == 2
+        provider.reject_tool.assert_awaited_with("req-2")
+        assert success is False
+        assert step.status == StepStatus.FAILED
+        assert step.error.startswith("1 tool call was refused because")
 
 
 # ══════════════════════════════════════════════════════════════════════

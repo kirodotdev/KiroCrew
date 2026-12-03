@@ -40,7 +40,7 @@ from kiro_crew.embeddings import (
     model_file_present,
     ollama_backend_selected,
 )
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.executors import system_metrics_executor
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.owner_only_files import restrict_file_to_owner_soft
 from kiro_crew.platform import current_context
@@ -940,11 +940,7 @@ async def api_system(request: web.Request) -> web.Response:
         if now - _metrics_cache_ts < _METRICS_CACHE_TTL and _metrics_cache:
             return web.json_response(_metrics_cache)
         loop = asyncio.get_running_loop()
-        # subprocess_executor (mc-subproc), NOT the default pool: this is
-        # browser-triggered on a 2s poll and spawns up to six subprocesses on a
-        # host without /proc, so leaving it in the default pool let it contend
-        # with the getaddrinfo calls the event loop files there.
-        data = await loop.run_in_executor(subprocess_executor(), _collect_system_metrics)
+        data = await loop.run_in_executor(system_metrics_executor(), _collect_system_metrics)
         _metrics_cache = data
         _metrics_cache_ts = time.monotonic()
     return web.json_response(data)

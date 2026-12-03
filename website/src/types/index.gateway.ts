@@ -156,6 +156,19 @@ export interface StatusData {
   /** The floor that made the update mandatory (bare release, '' when none). */
   update_min_version?: string
   /**
+   * The administrator's floor (`updates.min_version`) binds this install,
+   * whatever the feed floor says. Only an explicit `false` lets a required
+   * prompt be closed: absent (an older gateway) reads as binding.
+   */
+  update_required_by_policy?: boolean
+  /**
+   * A container only: the newer image the gateway confirmed can be pulled, and
+   * the command that pulls it ('' elsewhere). A container reports no update of
+   * its own, so these are what the mandatory prompt offers there.
+   */
+  update_image_version?: string
+  update_image_command?: string
+  /**
    * "Update ready, restart to use it": a new version is installed beside the
    * running one (`staged`, `installed`), or the served bundle is gone
    * (`assets_gone`). The gateway never restarts itself for it; a person does.

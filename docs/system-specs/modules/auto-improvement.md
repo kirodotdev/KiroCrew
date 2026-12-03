@@ -131,7 +131,7 @@ and never drive the verdict, or one flaky optional job would nudge forever.
 | Control | Where | Behavior |
 |---|---|---|
 | Push-disabled clone | `backend/clone_setup.py:_disable_push` + `profiles/github_repo/profile.py:RepoIsolation.push_disabled` | **Every** configured fetch/push URL is replaced with exactly one `DISABLED_NO_PUSH` value; setup and runtime fail closed on extra values. The real remote lives in config (`origin_url`), handed only to trusted publishers |
-| Clone pinned to its project | `backend/clone_setup.py:_clone_identity` + `_record_clone_identity` | A new clone records the SHA-256 of its lower-cased `host/path` as the local git config `kirocrew.cloneidentity`. Reusing an existing clone directory refuses when that value names another project or is ambiguous (more than one value), and records it once on a clone that predates it; setup fails closed when it cannot be written |
+| Clone pinned to its project | `backend/clone_setup.py:_clone_identity` + `_record_local_value` | A new clone records the SHA-256 of its lower-cased `host/path` as the local git config `kirocrew.cloneidentity`. Reusing an existing clone directory refuses when that value names another project or is ambiguous (more than one value), and records it once on a clone that predates it; setup fails closed when it cannot be written |
 | Draft-only PRs | `profiles/github_repo/pr_recipe.py`, `profiles/gitlab_repo/mr_recipe.py` | `gh pr create --draft` (GitLab: `glab mr create --draft`); never `--web`, merge, ready, or auto-merge |
 | Generated head branch | `profiles/pr_recipe_base.py:branch_name` | `auto-improvement/<kind>-<fingerprint>`; never a human's branch |
 | Protected-branch denylist | `spine/push_policy.py` | non-overridable; a hand-edited config cannot widen it |
@@ -405,9 +405,21 @@ the three trusted publishers (PR-draft recipe, F10 direct push, one-click commit
 still falls back to reading the clone's remote, which yields the sentinel and is
 refused: an older config degrades to "queued locally", never to an unguarded push.
 
+The clone goes over ssh when `gh` or `glab` sets `git_protocol` to ssh, else over HTTPS.
+When ssh refuses every key (`<host>: Permission denied (<methods>).`) or cannot verify the
+host key, `_clone_attempts` gives one retry over the HTTPS url of the same validated host
+and path. The retry checks the host again with `_host_is_blocked` and runs with the same
+`_GIT_SAFE_CONFIG` and credential helper, with `GIT_ALLOW_PROTOCOL` set to its own
+transport. Any other ssh failure is not retried. The url that cloned is the `origin_url`
+`_ok` reports; a fallback clone carries `kirocrew.clonetransport=https` in its local config
+so a reuse reports the HTTPS url again. That value only picks between the two urls of the
+same repository. When both attempts fail, the error names each transport and git's
+diagnosis for it.
+
 **Pinned invariants.**
 
 - `RepoIsolation.push_disabled()` checks BOTH urls, matching `clone_setup._ok`: a push-only-disabled clone reports False. (D-33)
+- An ssh authentication refusal retries the clone once over HTTPS, a reused fallback clone keeps the HTTPS `origin_url`, and any other ssh failure is not retried (`test_clone_setup_ssh_https_fallback.py`).
 
 ### Why the stored push destination is pinned to the validated repository
 
@@ -1415,7 +1427,13 @@ private core names (`llm_helpers._steer_host_deny`, `llm_helpers._extract_json_o
 `workflows.registry._await_owned`); the app's own repository resolves each by name from
 the running gateway through a host shim of its own, failing closed when one is missing,
 until a public surface replaces it. Such a name blocks deleting the wheel copy, not
-pinning it (driver decision 4 in #26967, comment 6729725443).
+pinning it (driver decision 4 in #26967, comment 6729725443). The member provisioning
+and member turns have one from App Kit level 36: `ctx.members` creates, runs and retires
+the app's own Bots ([app-kit-platform](app-kit-platform.md) §54), and the wheel copy
+declares `permissions.members`, so the adopted copy may declare it too. A turn through it
+runs on the Bot's worker on a session of the app's own and starts no other work, so the
+adopted copy's roles carry their prompt in the turn's text rather than in an agent of the
+app's.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at

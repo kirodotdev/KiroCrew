@@ -63,6 +63,20 @@ def release_notes_url(ref: str) -> str:
     return _RELEASE_NOTES_URL.format(ref=ref)
 
 
+def pull_command(ref: str) -> str:
+    """The command that pulls the image ``publish-docker.yml`` tagged for git tag *ref*.
+
+    The registry and repository are fixed here. The tag comes from the release
+    feed's version, through :func:`image_ref`: it is safe to offer for copying
+    as it stands because :func:`kiro_crew.release_channel.release_refs` returns
+    a tag only for a version that fully matches one of its release shapes
+    (digits and dots, with an optional ``-insider.N`` or ``-rc.N``), so no other
+    character from the feed can reach the command.
+    """
+    tag = ref[1:] if ref.startswith("v") else ref
+    return f"docker pull {_REGISTRY.removeprefix('https://')}/{_REPOSITORY}:{tag}"
+
+
 async def image_is_pullable(ref: str) -> bool:
     """True only when GHCR answers 200 for the manifest of tag *ref*."""
     tag = ref[1:] if ref.startswith("v") else ref

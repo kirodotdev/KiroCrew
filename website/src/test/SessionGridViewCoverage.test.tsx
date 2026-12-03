@@ -24,6 +24,7 @@ import { renderWithProviders } from './helpers'
 import { api, ApiError } from '../api/client'
 import { emitSlotFocused } from '../hooks/useWebSocket'
 import type { GridNode, SplitDir } from '../hooks/useSessionGrid'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client')
 
@@ -514,7 +515,7 @@ describe('SessionGridView — dictation key ownership', () => {
     fireEvent.click(screen.getByLabelText('focus a'))
     await waitFor(() => expect(ptt('a')).toBe('yes'))
 
-    fireEvent.mouseDown(onlyPicker())
+    pressMouse(onlyPicker())
 
     await waitFor(() => expect(ptt('a')).toBe('no'))
   })
@@ -1025,7 +1026,7 @@ describe('SessionGridView — picker controls', () => {
     fireEvent.click(screen.getByLabelText('focus a'))
     await waitFor(() => expect(screen.getByTestId('pane-a').getAttribute('data-focused')).toBe('yes'))
 
-    fireEvent.mouseDown(onlyPicker())
+    pressMouse(onlyPicker())
 
     await waitFor(() => expect(screen.getByTestId('pane-a').getAttribute('data-focused')).toBe('no'))
   })

@@ -27,6 +27,8 @@ vi.mock('../../api/client', () => ({
     memberProjections: vi.fn(() => Promise.resolve({ asOfSeq: 0, values: {} })),
     memberBriefing: vi.fn(() => Promise.resolve({ slug: '', member: '', supported: true, text: '', updated_ts: null, redacted: false, truncated: false })),
     crewBoard: vi.fn(() => Promise.reject(Object.assign(new Error('no_ledger'), { status: 404 }))),
+    // The Pause pill's read (`GET .../crew-workers`), an owner-only route.
+    crewWorkers: vi.fn(() => Promise.resolve({ workers: [] })),
   },
 }))
 
@@ -72,6 +74,7 @@ describe('MembersPage — Make a copy door', () => {
     const exportRow = await openProfileTab()
     const copyRow = await screen.findByTestId('crew-profile-copy')
     expect(exportRow.nextElementSibling).toBe(copyRow)
+    expect(await screen.findByTestId('crew-profile-pause-button')).toBeInTheDocument()
   })
 
   it('takes Make a copy away once the owner check says a teammate, as it hides Import from file', async () => {
@@ -83,6 +86,21 @@ describe('MembersPage — Make a copy door', () => {
     answer(false)
     await waitFor(() => expect(screen.queryByTestId('crew-profile-copy')).toBeNull())
     expect(screen.getByTestId('crew-profile-export')).toBeInTheDocument()
+  })
+
+  it('offers a teammate no Pause pill and shows no paused line for one, as it offers no copy', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    // The read says paused: only the owner gate keeps the pill and the line away. The
+    // Sessions tab's worker list reads the same route, so the call count proves nothing.
+    vi.mocked(api.crewWorkers).mockResolvedValue({ workers: [], paused: { stopped: [], paused_at: '2026-12-01T00:00:00Z' } } as never)
+    await openProfileTab()
+    // The copy door gone is the owner answer reaching the card.
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-copy')).toBeNull())
+    expect(screen.queryByTestId('crew-profile-pause')).toBeNull()
+    const card = screen.getByTestId('crew-profile-panel')
+    fireEvent.click(within(card).getByRole('tab', { name: 'Schedules' }))
+    await within(card).findByTestId('crew-schedule-list')
+    expect(within(card).queryByTestId('crew-schedules-paused-line')).toBeNull()
   })
 
   it('takes Make a copy away once the owner check fails', async () => {

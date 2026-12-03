@@ -462,6 +462,15 @@ def test_console_script_target_still_reads_setup_cfg_when_scripts_is_dynamic(rep
     assert dep_sync.console_script_target(repo, "kirocrew") == "kiro_crew.old:main"
 
 
+def test_a_requirement_name_is_judged_whole_not_as_a_prefix():
+    """The name pattern ends in `$`, which alone lets a trailing newline through."""
+    for valid in ["boto3", "a", "zope.interface", "my_pkg-2"]:
+        assert dep_sync._PLAIN_NAME.fullmatch(valid), valid
+        assert dep_sync.rejected_specs([valid]) == [], valid
+    for trailing in ["boto3\n", "boto3\nx", "boto3 ", "-e", ""]:
+        assert dep_sync._PLAIN_NAME.fullmatch(trailing) is None, repr(trailing)
+
+
 def test_rejected_specs_refuses_paths_archives_and_the_project_itself():
     """The premise -- pip is never asked for the project -- is enforced, not assumed."""
     for hostile in [".", "./local", "/abs/path", r"C:\pkgs\x", "file:./x", "x.whl", "-e"]:

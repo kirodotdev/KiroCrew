@@ -163,13 +163,20 @@ class Pass:
         return self.status
 
 
+def _no_retries(*_args: Any) -> str:
+    """The shard retry's reads, left out: `test_ci_shard_retry_ledger.py` pins them in a pass."""
+    return ""
+
+
 def _night(
     tmp_path: Path, api: Api, fresh: list[dict[str, Any]] | None = None, **env: str
 ) -> tuple[list[str], Path, Pass]:
     out = tmp_path / f"night-{len(list(tmp_path.glob('night-*')))}"
     out.mkdir()
     run = Pass(fresh)
-    lines = night.night(out, {**ENV, **env}, api, run, TODAY, tmp_path, pool=lambda: None)
+    lines = night.night(
+        out, {**ENV, **env}, api, run, TODAY, tmp_path, pool=lambda: None, retries=_no_retries
+    )
     return lines, out, run
 
 
@@ -181,7 +188,13 @@ def _tick(
     output, summary = out.with_suffix(".output"), out.with_suffix(".md")
     files = {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
     status = night.main(
-        ["--out", str(out)], {**ENV, **files, **env}, api, run, TODAY, pool=lambda: low
+        ["--out", str(out)],
+        {**ENV, **files, **env},
+        api,
+        run,
+        TODAY,
+        pool=lambda: low,
+        retries=_no_retries,
     )
     outputs = (
         dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())

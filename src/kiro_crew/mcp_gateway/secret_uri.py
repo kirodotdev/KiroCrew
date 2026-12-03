@@ -83,6 +83,37 @@ def routed_for_secret_reference(name: str, routed: Collection[str]) -> bool:
     return any(mcp_server_alias(r) == alias for r in routed if isinstance(r, str))
 
 
+def unresolved_reference_remedy(registry_mode: bool) -> str:
+    """What to do about a server withheld because nothing resolves its ``secret://`` value.
+
+    Routing is the fix only where it can be: under MCP registry mode
+    (*registry_mode*) the gateway serves none of the user's own servers and a
+    listed one runs the catalog's entry, and where the gateway does not run at
+    all no reference is resolved either.
+    """
+    if registry_mode:
+        return (
+            "This install is MCP registry-governed (agent.mcp_registry_mode), and "
+            "while that mode is on no secret:// reference is resolved for your own "
+            "servers, routed or not, and only a server the organization's MCP "
+            "registry lists runs: remove the server, or ask the registry's "
+            "administrator to list it."
+        )
+    from kiro_crew.mcp_gateway import is_gateway_supported  # deferred: read at call time
+
+    if is_gateway_supported():
+        return (
+            "Turn on routing for the server in MCP Management, approve its launch "
+            "there and restart, so the gateway starts it and resolves the reference "
+            "from the vault."
+        )
+    return (
+        "The MCP gateway does not run on this platform, so no reference can be "
+        "resolved here: put the credential in the env directly, or remove the "
+        "server."
+    )
+
+
 def _is_valid_secret_name(name: str) -> bool:
     """True if *name* could round-trip through the vault's storage boundary.
 

@@ -1768,10 +1768,10 @@ def _load_limits() -> EffectiveLimits:
 
 def _open_default_store() -> WorkStore | None:
     from kiro_crew.config.paths import data_home
-    from kiro_crew.taskq.store import TaskStore, TaskStoreUnavailable
+    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, start_writer
 
     try:
-        tasks = TaskStore(TaskStore.default_path(data_home())).open()
+        tasks = start_writer(TaskStore(TaskStore.default_path(data_home())).open())
     except TaskStoreUnavailable:
         logger.warning("shared crew: the durable work store is unavailable", exc_info=True)
         return None
@@ -1801,21 +1801,18 @@ async def current_service() -> AdmissionService:
             if service is not None:
                 return service
             raise
-        if service is None:
+        # An enabled service whose store did not open retries the open on every refresh.
+        if service is None or (limits.enabled and service._store is None):
             store = await asyncio.to_thread(_open_default_store) if limits.enabled else None
-            service = AdmissionService(store, limits=limits, slices=_containment.SliceManager())
+            if service is not None and store is None and limits == service.limits:
+                return service
+            slices = _containment.SliceManager() if service is None else service._slices
+            service = AdmissionService(store, limits=limits, slices=slices)
             install_service(service)
             _SERVICE_LOOP = loop
             _start_ticker(service)
             return service
         if limits != service.limits:
-            if limits.enabled and service._store is None:
-                store = await asyncio.to_thread(_open_default_store)
-                service = AdmissionService(store, limits=limits, slices=service._slices)
-                install_service(service)
-                _SERVICE_LOOP = loop
-                _start_ticker(service)
-                return service
             await service.set_limits(limits)
             install_service(service)
             _SERVICE_LOOP = loop

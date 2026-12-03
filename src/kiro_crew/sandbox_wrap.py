@@ -1015,41 +1015,47 @@ def wrap_argv(
         extra_visible_dirs = (*extra_visible_dirs, *cache_view)
 
     if backend == "namespace":
-        if (
-            extra_hidden_dirs
-            or extra_visible_dirs
-            or extra_private_dirs
-            or extra_readonly_windows
-            or extra_writable_dirs
-            or extra_expose_files
-            or exec_cwd
-            or project_folder
-        ):
-            wrapped = namespace_argv(
-                argv,
-                sandbox_level,
-                strip_python_env=strip_python_env,
-                forward_ssh_auth_sock=forward_ssh_auth_sock,
-                extra_hidden_dirs=extra_hidden_dirs,
-                seal_hidden_dirs=seal_hidden_dirs,
-                extra_hidden_dir_ids=extra_hidden_dir_ids,
-                extra_alias_credential_ids=extra_alias_credential_ids,
-                extra_visible_dirs=extra_visible_dirs,
-                extra_private_dirs=extra_private_dirs,
-                extra_private_dir_ids=extra_private_dir_ids,
-                extra_readonly_windows=extra_readonly_windows,
-                extra_writable_dirs=extra_writable_dirs,
-                extra_expose_files=extra_expose_files,
-                exec_cwd=exec_cwd,
-                project_folder=project_folder,
-            )
-        else:
-            wrapped = namespace_argv(
-                argv,
-                sandbox_level,
-                strip_python_env=strip_python_env,
-                forward_ssh_auth_sock=forward_ssh_auth_sock,
-            )
+        # Every pre-spawn pass and the plan judge one reading of the apps' declarations,
+        # taken afresh for this spawn. Call-time import, so the facade's census of this
+        # module's names is unchanged.
+        from kiro_crew.apps.credential_masks import read_once_per_spawn
+
+        with read_once_per_spawn():
+            if (
+                extra_hidden_dirs
+                or extra_visible_dirs
+                or extra_private_dirs
+                or extra_readonly_windows
+                or extra_writable_dirs
+                or extra_expose_files
+                or exec_cwd
+                or project_folder
+            ):
+                wrapped = namespace_argv(
+                    argv,
+                    sandbox_level,
+                    strip_python_env=strip_python_env,
+                    forward_ssh_auth_sock=forward_ssh_auth_sock,
+                    extra_hidden_dirs=extra_hidden_dirs,
+                    seal_hidden_dirs=seal_hidden_dirs,
+                    extra_hidden_dir_ids=extra_hidden_dir_ids,
+                    extra_alias_credential_ids=extra_alias_credential_ids,
+                    extra_visible_dirs=extra_visible_dirs,
+                    extra_private_dirs=extra_private_dirs,
+                    extra_private_dir_ids=extra_private_dir_ids,
+                    extra_readonly_windows=extra_readonly_windows,
+                    extra_writable_dirs=extra_writable_dirs,
+                    extra_expose_files=extra_expose_files,
+                    exec_cwd=exec_cwd,
+                    project_folder=project_folder,
+                )
+            else:
+                wrapped = namespace_argv(
+                    argv,
+                    sandbox_level,
+                    strip_python_env=strip_python_env,
+                    forward_ssh_auth_sock=forward_ssh_auth_sock,
+                )
         # Caller deletes the generated launcher script. Its position is
         # ``1 + len(flags)``, NOT a hardcoded 1: the interpreter flags sit between
         # the executable and the script, so hardcoding leaks the tempfile (and

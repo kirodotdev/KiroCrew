@@ -1,9 +1,10 @@
-"""Every read-only SQLite open in the package builds its URI with ``sqlite_uri``.
+"""Every read-only or read-write SQLite open in the package builds its URI with ``sqlite_uri``.
 
 ``Path.as_uri()`` turns a Windows UNC path into ``file://host/share/...``, which
-SQLite cannot open, so a store under a UNC data home fails to read. Only
-``sqlite_uri.read_only_uri`` rewrites that to the empty-authority form, so an
-inline ``as_uri()`` + ``mode=ro`` anywhere else is that bug again.
+SQLite cannot open, so a store under a UNC data home fails to open. Only
+``sqlite_uri.read_only_uri`` and ``read_write_uri`` rewrite that to the
+empty-authority form, so an inline ``as_uri()`` + ``mode=ro`` or ``mode=rw``
+anywhere else is that bug again.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ _EXEMPT = (_PACKAGE / "sqlite_uri.py", _PACKAGE / "builtin_skills")
 
 
 def _builds_inline_read_only_uri(node: ast.AST) -> bool:
-    """Whether *node* joins an ``as_uri()`` call and a ``mode=ro`` literal."""
+    """Whether *node* joins an ``as_uri()`` call and a ``mode=ro`` or ``mode=rw`` literal."""
     calls_as_uri = any(
         isinstance(sub, ast.Call)
         and isinstance(sub.func, ast.Attribute)
@@ -27,7 +28,9 @@ def _builds_inline_read_only_uri(node: ast.AST) -> bool:
         for sub in ast.walk(node)
     )
     names_mode_ro = any(
-        isinstance(sub, ast.Constant) and isinstance(sub.value, str) and "mode=ro" in sub.value
+        isinstance(sub, ast.Constant)
+        and isinstance(sub.value, str)
+        and ("mode=ro" in sub.value or "mode=rw" in sub.value)
         for sub in ast.walk(node)
     )
     return calls_as_uri and names_mode_ro
@@ -47,12 +50,12 @@ def test_no_module_builds_a_read_only_uri_from_as_uri_inline() -> None:
         if path == _EXEMPT[0] or _EXEMPT[1] in path.parents:
             continue
         text = path.read_text(encoding="utf-8")
-        if "mode=ro" not in text:
+        if "mode=ro" not in text and "mode=rw" not in text:
             continue
         found += _inline_sites(text, path.relative_to(_PACKAGE).as_posix())
     assert found == [], (
-        "build read-only SQLite URIs with kiro_crew.sqlite_uri.read_only_uri; an inline "
-        f"as_uri() + '?mode=ro' cannot open a store on a UNC path: {found}"
+        "build SQLite URIs with kiro_crew.sqlite_uri.read_only_uri or read_write_uri; an inline "
+        f"as_uri() + '?mode=ro' or '?mode=rw' cannot open a store on a UNC path: {found}"
     )
 
 
@@ -62,7 +65,10 @@ def test_the_scan_sees_each_inline_spelling() -> None:
         'u = p.as_uri() + "?mode=ro"',
         'u = f"{p.resolve().as_uri()}?mode=ro"',
         'u = p.as_uri() + ("?mode=ro" if wal else "?mode=ro&immutable=1")',
+        'u = f"{p.resolve().as_uri()}?mode=rw"',
+        'u = p.resolve().as_uri() + "?mode=rw"',
     ):
         assert _inline_sites(source, "x.py") == ["x.py:1"], source
     assert _inline_sites("u = read_only_uri(p)", "x.py") == []
     assert _inline_sites('u = read_only_uri(p) + "&immutable=1"', "x.py") == []
+    assert _inline_sites("u = read_write_uri(p)", "x.py") == []

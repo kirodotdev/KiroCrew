@@ -344,13 +344,14 @@ describe('MembersPage Profile card Schedules tab', () => {
   })
 
   it.each([
-    ['a daily goal check-in', { daily: true }, 'Goals tab', true],
-    ['a weekly goal check-in', { weekly: true }, 'Goals tab', true],
-    ['a monthly goal check-in', { monthly: true }, 'Goals tab', true],
-    // Starts with the same words as the check-ins line: only the Goals tab mention tells them apart.
-    ['the Heartbeat', { heartbeat: true }, 'No schedules yet.', false],
-  ])('neither the tab nor the New schedule page says nothing wakes the mate while %s is on', async (_label, on, line, mentionsGoals) => {
-    // The check-ins and the Heartbeat wake the mate without being a row here.
+    ['a daily goal check-in', { daily: true }],
+    ['a weekly goal check-in', { weekly: true }],
+    ['a monthly goal check-in', { monthly: true }],
+    ['the Heartbeat', { heartbeat: true }],
+  ])('neither the tab nor the New schedule page says nothing wakes the mate while %s is on', async (_label, on) => {
+    // The check-ins and the Heartbeat wake the mate from the Proactive rows
+    // above the list, so the empty line says only that there are no schedules.
+    const line = 'No schedules yet.'
     vi.mocked(api.crons).mockResolvedValue({ jobs: [] } as never)
     vi.mocked(api.memberGoals.get).mockResolvedValue({
       slug: 'oncall', member: 'oncall', goals: [], key_results: [], reports: [], removed_goal: null, removed_key_result: null,
@@ -362,12 +363,12 @@ describe('MembersPage Profile card Schedules tab', () => {
     const list = await openSchedulesTab()
     await waitFor(() => expect(within(list).getByTestId('crew-schedule-empty')).toHaveTextContent(line))
     expect(list).not.toHaveTextContent(/Nothing wakes/)
-    expect(within(list).getByTestId('crew-schedule-empty').textContent).toSatisfy((text: string) => text.includes('Goals tab') === mentionsGoals)
+    expect(list).not.toHaveTextContent('Goals tab')
     fireEvent.click(screen.getByTestId('crew-schedule-create'))
     const page = await screen.findByTestId('crew-profile-page-new-schedule')
     await waitFor(() => expect(within(page).getByTestId('member-schedules')).toHaveTextContent(line))
     expect(page).not.toHaveTextContent(/Nothing wakes/)
-    expect(within(page).getByTestId('member-schedules').textContent).toSatisfy((text: string) => text.includes('Goals tab') === mentionsGoals)
+    expect(page).not.toHaveTextContent('Goals tab')
   })
 
   it('reads the list without asking which crew is the default', async () => {
@@ -1086,21 +1087,13 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
     } finally { window.matchMedia = original }
   })
 
-  it.each(['goal', 'milestone', 'checkins'] as const)('refuses all exits while a %s request is pending', async kind => {
+  it.each(['goal', 'milestone'] as const)('refuses all exits while a %s request is pending', async kind => {
     let finish: (value: never) => void = () => {}
     const pending = new Promise<never>(resolve => { finish = resolve })
-    const mutation = kind === 'goal' ? api.memberGoals.setGoal : kind === 'milestone' ? api.memberGoals.setKeyResults : api.memberGoals.setSchedules
+    const mutation = kind === 'goal' ? api.memberGoals.setGoal : api.memberGoals.setKeyResults
     vi.mocked(mutation).mockReturnValue(pending)
-    await openGoalsDraft(kind === 'checkins' ? 'goal' : kind)
-    if (kind === 'checkins') {
-      fireEvent.click(screen.getByTestId('crew-profile-back'))
-      await answer('Discard')
-      // Any check-in tile opens the Check-ins page, where the switches are.
-      fireEvent.click(await screen.findByTestId('crew-goals-checkin-daily'))
-      fireEvent.click(await screen.findByRole('switch', { name: 'Weekly report' }))
-    } else {
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    }
+    await openGoalsDraft(kind)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(mutation).toHaveBeenCalledTimes(1))
     expect(holdsDocument()).toBe(true)
     fireEvent.click(screen.getByTestId('crew-profile-close'))
@@ -1109,6 +1102,27 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
     expect(askToLeave()).toBe('false')
     expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'goals')
     expect(screen.queryByRole('dialog')).toBeNull()
+    await act(async () => { finish(goals as never) })
+    await waitFor(() => expect(holdsDocument()).toBe(false))
+  })
+
+  it('refuses all exits while a check-in switch on the Schedules tab is saving', async () => {
+    let finish: (value: never) => void = () => {}
+    const pending = new Promise<never>(resolve => { finish = resolve })
+    vi.mocked(api.memberGoals.setSchedules).mockReturnValue(pending)
+    await openCrewmate('oncall', ['scout'])
+    fireEvent.click(screen.getByTestId('member-identity-pill'))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Schedules' }))
+    // The Check-ins card sits in the Proactive section, under the Heartbeat;
+    // its tiles push the Check-ins page, where the switches are.
+    fireEvent.click(await screen.findByTestId('crew-checkin-daily'))
+    const page = await screen.findByTestId('crew-checkins-page')
+    fireEvent.click(within(page).getByRole('switch', { name: 'Weekly report' }))
+    await waitFor(() => expect(api.memberGoals.setSchedules).toHaveBeenCalledWith('oncall', 'oncall', { weekly: true }))
+    await waitFor(() => expect(holdsDocument()).toBe(true))
+    fireEvent.click(screen.getByTestId('crew-profile-close'))
+    fireEvent.click(within(screen.getByTestId('crew-profile-panel')).getByRole('tab', { name: 'Sessions', hidden: true }))
+    expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'schedule')
     await act(async () => { finish(goals as never) })
     await waitFor(() => expect(holdsDocument()).toBe(false))
   })

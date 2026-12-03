@@ -907,6 +907,9 @@ class TestUpdatePinsFoldAsRestrictions:
             ("1.2", "1.2.0", "1.2"),  # equal floors keep the authority's spelling
             ("not-a-version", "1.0.0", "1.0.0"),  # an unparseable floor imposes none
             ("1.0.0", "not-a-version", "1.0.0"),
+            ("0.12.3rc13", "0.12.2", "0.12.3rc13"),  # a prerelease floor reads as its release
+            ("0.12.3rc13", "0.12.3", "0.12.3"),  # one release: a stamped authority yields
+            ("0.12.3rc2", "0.12.3rc13", "0.12.3rc13"),
         ],
     )
     def test_two_floors_intersect_as_the_higher_one(self, upper, lower, expected):

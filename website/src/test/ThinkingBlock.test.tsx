@@ -216,6 +216,17 @@ describe('ThinkingBlock live preview', () => {
     // than the tool payload box beside it; the container must span the row.
     expect(document.querySelector('[class*="max-w-[550px]"]')).toBeNull()
   })
+
+  it('caps the scroll box itself at the reading measure', () => {
+    // A row-wide scroll box under 65ch prose catches the wheel over the empty
+    // space right of the text when Content Width is Full.
+    render(<ThinkingBlock content="settled reasoning" />)
+    fireEvent.click(screen.getByRole('button'))
+    const classes = screen.getByTestId('thinking-body').className.split(/\s+/)
+    expect(classes).toContain('max-w-[65ch]')
+    // `ch` is measured in the box's own font, so the 12px size sits on it too.
+    expect(classes).toContain('text-[12px]')
+  })
 })
 
 /**

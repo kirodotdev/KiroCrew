@@ -1,0 +1,12 @@
++65
+The heredoc data view, read by the self-subcommand and ssh-to-self floors, takes a
+body as data only when its command is the only one in the text or follows one plain
+cd. One predicate (listed in the argv_floor facade's type-checking manifest with the
+two helpers below) reads a stored script as the python - body it becomes: a bare cat
+with one heredoc and one > to a plain path, ended by a newline or &&, then, as the
+last command, python with only the inert options and that same path. The body is
+blanked only when the python - rules would blank it. The plain-path test and the
+carriage-return / backslash-opener guard move out of the cd predicate into two small
+helpers both predicates call, so the rule is written once. The stored script keeps
+a body with a comment line holding "coding" among its first two lines (a possible
+encoding declaration for the stored file).

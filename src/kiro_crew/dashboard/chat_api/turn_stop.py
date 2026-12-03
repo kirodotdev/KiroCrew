@@ -387,6 +387,10 @@ def _make_stop_resolver(
                         await _start_next_queued_turn(state, slot)
                     finally:
                         slot._turn_admission_reserved = False
+                        # The slot list read the reservation as running; a
+                        # drain that started nothing has no task to publish
+                        # the idle slot.
+                        state.push_slots_update()
 
     return _resolve
 
@@ -1116,22 +1120,42 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
         from kiro_crew.dashboard import mate_thread_wakes
 
         mate_thread_wakes.hold_after_stop(state, slot)
+    cron_cancel = await _may_cancel_cron_run(request, state, cancel_key)
+    from kiro_crew.dashboard import stop_report_hold
+
+    # The turn's sub-agents keep running; a person's Stop holds their reports for
+    # the tab's next turn. Set with no await before the stop, so the stopped turn's
+    # own end starts none either.
+    held = None if request_app else stop_report_hold.hold(state, slot)
+    before_stop = (slot._stop_generation, slot._stop_state)
     # The audit has to name who asked: ``stop_slot_turn`` defaults its
     # ``source`` to ``dashboard`` and logs it as the SEL line's ``via``, so the
     # default would audit an app's stop — soft, force or the escalated second
     # press — as the owner's dashboard press. This route is the only layer
     # holding the request the token rode on; the same value the deny checks
     # just authorized against is the one recorded.
-    return web.json_response(
-        await stop_slot_turn(
+    try:
+        answer = await stop_slot_turn(
             state,
             slot,
             force=force,
             cancel_key=cancel_key,
             source=f"app:{request_app}" if request_app else "dashboard",
-            cron_cancel=await _may_cancel_cron_run(request, state, cancel_key),
+            cron_cancel=cron_cancel,
         )
-    )
+    except BaseException:
+        # Raised before the stop moved the slot's stop state, which it does before
+        # any await: nothing was stopped, so nothing is held. After that it stays.
+        if held is not None and (slot._stop_generation, slot._stop_state) == before_stop:
+            stop_report_hold.undo(slot, held)
+        raise
+    if held is not None and answer.get("compacting"):
+        # The compaction declined the stop, with no await, and the turn goes on.
+        stop_report_hold.undo(slot, held)
+    if held is not None and len(slot._queue) < len(held):
+        # An open dashboard still shows the reports the Stop set aside as queued.
+        state.push_slots_update()
+    return web.json_response(answer)
 
 
 def _unchoose_restored_card(slot: _ChatSlot, queue_id: str) -> None:
@@ -1194,8 +1218,9 @@ async def _start_chosen_restored_card(
             started = await _start_next_queued_turn(state, slot, required_queue_id=queue_id)
         finally:
             slot._turn_admission_reserved = False
-    if started:
-        state.push_slots_update()
+            # The slot list read the reservation as running: the frame goes out
+            # whether a turn started or the drain left the slot idle.
+            state.push_slots_update()
     return started
 
 

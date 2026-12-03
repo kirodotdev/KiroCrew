@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
+from kiro_crew.chat_attachments import attachments_dir, persist_source_attachments
 from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_identity
 from kiro_crew.dashboard import transcript_snapshot
 from kiro_crew.dashboard.chat_folders import _unhide_folder
@@ -67,6 +68,7 @@ from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.history import ConversationLog
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +205,33 @@ def _forget_fork_child_binding(child_key: str) -> None:
             child_key,
             exc_info=True,
         )
+
+
+def _own_stored_pictures(
+    log: ConversationLog, key: str, source_key: str, texts: list[str]
+) -> list[str]:
+    """*texts* with each picture its source stored copied into *key*'s own folder.
+
+    A channel picture a copied user row names sits in the attachments folder of
+    the transcript the row came from: the source's own, or another file of its
+    chain. Each of those transcripts' delete purges its folder, and a fork
+    outlives its source. The birth save copies only the other rows' pictures.
+    Under *key*'s lock, which ``delete_session`` reclaims attachments under, and
+    nothing is stored while a delete of *key* is in flight. File IO, so callers
+    run it off the loop.
+    """
+    path = log._path(key)
+    sources = [log._path(k) for k in {source_key, *log.chained_keys(source_key)}]
+    source_dirs = [attachments_dir(p.parent, p.stem) for p in sources]
+    with log._locked(key):
+        if log.delete_in_flight(key):
+            return texts
+        return [
+            persist_source_attachments(
+                t, sessions_dir=path.parent, stem=path.stem, source_dirs=source_dirs
+            )
+            for t in texts
+        ]
 
 
 async def _withdraw_fork_child(
@@ -1482,6 +1511,26 @@ async def fork_slot(
             new_slot._title_refresh_mark = sum(
                 1 for m in new_slot.messages if _counts_as_user_turn(new_slot, m)
             )
+        # Give the fork its own copy of each picture its source stored for a
+        # copied user row. After the copy loop, so nothing suspends between the
+        # recheck and the copy; the birth save copies the other rows' pictures.
+        pictured = [
+            row
+            for row in new_slot.messages
+            if row.get("role") == "user" and "![" in str(row.get("content", ""))
+        ]
+        if pictured and state.conversation_log is not None:
+            texts = [row["content"] for row in pictured]
+            owned = await drained_to_thread(
+                _own_stored_pictures,
+                state.conversation_log,
+                slot_history_key(new_slot),
+                slot_history_key(slot),
+                texts,
+            )
+            for row, before, after in zip(pictured, texts, owned):
+                if row.get("content") == before:  # only a row the copy started from
+                    row["content"] = after
         # Every row is a copy of a parent row, so the parent's stored display
         # verdicts already judge them. Without this the birth save rescans the
         # whole copied window whenever the process cache has gone cold (a

@@ -290,12 +290,10 @@ def _temp_data_name_obstruction(tmp_data: Path) -> str:
     with the uninstall so a copy a crashed
     sibling stranded there is reclaimable by whichever lifecycle runs next. It is
     reclaimable only when what stands there is a real directory the gateway made.
-    Anything else at the name was planted by something else, and moving onto it
-    is not a move aside: ``shutil.move`` onto a directory LINK deposits ``data/``
-    inside the link's target, and the restore would then rename the link -- not
-    the data -- back into the app directory, stranding or deleting what was
-    preserved. So a link or a file at the name is refused before anything moves,
-    and the sentence names it.
+    Anything else at the name was planted by something else and is not a place
+    to set ``data/`` aside: the set-aside is a rename, which never follows a link
+    and fails on a link or a file with an opaque OS error. So a link or a file at
+    the name is refused before anything moves, and the sentence names it.
     """
     if not os.path.lexists(tmp_data) or _owned_data_dir(tmp_data):
         return ""

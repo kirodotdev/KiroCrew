@@ -190,6 +190,7 @@ async def stream_and_collect(
     undelivered_watch_key: str = "",
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
     spec_hooks: Any = None,
+    also_agent: str = "",
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -312,6 +313,9 @@ async def stream_and_collect(
             first on each permission request and refuse it on a block. The
             Hooks page's informational tool-call fire is unchanged. The caller
             fires the prompt and Stop events itself.
+        also_agent: A second name the hook gate judges each call under, beside
+            *agent*, the stricter verdict holding (``_resolve_permission``). Empty
+            (default) judges under *agent* alone.
 
     Returns:
         The complete response text.
@@ -467,6 +471,7 @@ async def stream_and_collect(
                             agent=agent,
                             app=app,
                             app_run=app_run,
+                            also_agent=also_agent,
                             on_decision=lambda outcome, mech, why: _decision.append(
                                 (outcome, mech, why)
                             ),

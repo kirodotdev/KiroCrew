@@ -217,21 +217,19 @@ async def test_a_cancelled_service_check_does_not_cancel_the_shared_probe(monkey
 
 
 @pytest.mark.asyncio
-async def test_restart_reads_a_fresh_identity_while_the_health_cache_holds_one(monkeypatch):
+async def test_the_uncached_read_is_fresh_while_the_health_cache_holds_one(monkeypatch):
+    """The cutover reads the identity it returns uncached, right before its bounce."""
     ManualClock().install(monkeypatch, live)
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", False)
     backend = _GatedBackend("before-restart")
     backend.release.set()
     monkeypatch.setattr(live, "_gateway_backend", lambda: backend)
 
     assert await live._cached_gateway_start_id() == "before-restart"
     backend.stamp = "fresh"
-    out = await live._restart_gateway()
+    assert await live._gateway_start_id() == "fresh"
 
-    assert out == {"ok": True, "start_id": "fresh"}
-    assert backend.restarts == 1
     assert backend.start_id_reads == 2
-    # The health cache still holds its value: the restart did not read through it.
+    # The health cache still holds its value: the uncached read did not go through it.
     assert await live._cached_gateway_start_id() == "before-restart"
 
 

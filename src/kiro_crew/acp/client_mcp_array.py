@@ -50,6 +50,7 @@ from kiro_crew.acp.mcp_sign_in_probe import schedule_sign_in_probe
 from kiro_crew.acp.member_goal_mount import append_member_goal_server
 from kiro_crew.acp.pi_mcp_registration import discard_registration
 from kiro_crew.acp.session_mcp import SessionMcpProjection, ToolsAllowlist, agent_spec_snapshot
+from kiro_crew.acp.session_shared_stubs import record_placed_stubs
 from kiro_crew.acp.spec_tools_allowlists import (
     session_allowlist_spec,
     spec_shell_patterns,
@@ -421,6 +422,9 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     # A crewmate's worker withholds exactly the entries its stubs replace, from
     # that one lookup: the by-name ``injection_server_names`` answers nothing for it.
     stubs = self._pooled_broker_stubs()
+    # Kept beside the array they are placed in, for a caller that asks which of
+    # its elements are shared.
+    record_placed_stubs(self, stubs)
     worker_stubbed: frozenset[str] | None = None
     if self._agent == MATE_WORKER_AGENT:
         stubbed = worker_stubbed = frozenset(str(s["name"]) for s in stubs if s.get("name"))
@@ -1078,7 +1082,20 @@ def _member_mount_withheld(
 
     *capability* is the phrase the log uses for what the session loses, because
     that is the only part that differs between the two mounts.
+
+    A spec that declares ``"tools": []`` (``_spec_zero_tools``, which this
+    composition recorded before any append runs) withholds every member mount
+    first: such a session gets no tools, so a claude envelope carrying one is
+    refused (``refuse_claude_zero_tool_mounts``), and on a backend that refuses each
+    call instead the mount would only teach tools that never run.
     """
+    if getattr(self, "_spec_zero_tools", False):
+        logger.info(
+            'member session %s: the agent spec declares "tools": [], so %s is not mounted',
+            self._session_key,
+            capability,
+        )
+        return True
     if server_name in disabled:
         logger.warning(
             "member session %s: %s is switched off for this session (disabled), so "

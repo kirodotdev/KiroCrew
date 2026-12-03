@@ -293,6 +293,29 @@ def _reset_user_rate_limit_pause():
 
 
 @per_test_guard
+def _reset_seed_provenance():
+    """No claude settings seed recorded, owned or shared yet: ``seed_provenance`` keeps
+    ``_RECORDS``, ``_LIVE`` and ``_SHARERS`` for the process, so a seed one test's session
+    left behind would make a later test's seed on the worker read as not Crew's, and the
+    later test would pass or fail by which worker ran it. Cleared without ``_LOCK``, as
+    the module's own ``release_local`` and ``unshare_local`` do: a test may still hold a
+    replacement lock that refuses entry when this guard tears down."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.seed_provenance")
+        if module is not None:
+            module._RECORDS.clear()
+            module._LIVE.clear()
+            module._SHARERS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_live_requested_auto_clients():
     """No requested-auto client watched yet: ``client_claude_mode`` keeps them in a weak
     registry that a trust-denying ceiling reads, so a client one test left uncollected

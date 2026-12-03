@@ -182,6 +182,11 @@ export const CONFIRM_OPERAND_KEY_EXEMPTIONS: Record<string, string> = {
     'the {{name}} operand is the display name of the person who started the chat, the '
     + 'subject at the head of its own sentence ("{{name}} started this chat."), in a '
     + 'reason line whose confirm names no object: the chat being closed is never interpolated',
+  'hooks.useSessionActions.close_confirm.reason_jobs_one':
+    'the {{jobs}} operand is a list of job names that close_confirm.job_name has each put in '
+    + 'this locale\'s quotes, so wrapping it again would quote the whole list',
+  'hooks.useSessionActions.close_confirm.reason_jobs_other':
+    'the same list of quoted job names as close_confirm.reason_jobs_one',
   'settings.advanced.reset_confirm':
     'the {{value}} operand is the setting\'s current value, printed after its own '
     + '"Current:" label at the end of the line, so the label already marks where it starts '

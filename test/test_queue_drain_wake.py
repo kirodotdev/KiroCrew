@@ -601,8 +601,8 @@ class TestTheTwoDispatchersDriveEachOther:
     async def test_an_entry_naming_no_channel_is_kept_without_a_wake(self) -> None:
         """An untagged entry is not lost, but nothing can be woken for it either.
 
-        All four channels that drain this queue tag their entries now, so this is the
-        fifth-channel case: a new producer that forgot. There is nothing naming its
+        Every channel that drains this queue tags its entries now, so this is the
+        new-channel case: a new producer that forgot. There is nothing naming its
         owner, so it stays queued for that channel's own next turn rather than being
         answered here under an address this drain guessed.
         """
@@ -618,7 +618,7 @@ class TestTheTwoDispatchersDriveEachOther:
 
 
 class TestTheContractCoversEveryDrainingChannel:
-    """Four channels drain this queue. The contract is only worth anything on all four.
+    """Four dispatchers drain this queue with a ``_drain_queue``; the contract binds all four.
 
     The finding that forced these: two of the four tagged their entries, so a Teams or
     Webex entry read as belonging to NOBODY. Telegram and Discord set it aside correctly

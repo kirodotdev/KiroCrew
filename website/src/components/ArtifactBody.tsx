@@ -1,5 +1,6 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { Download, Eye, Image as ImageIcon, ImageOff, RotateCw } from 'lucide-react'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { useTheme } from '../hooks/useTheme'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
 import { useFrameSrc } from '../hooks/useFrameSrc'
@@ -234,8 +235,14 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
 })
 
 /** Renders widget / html artifacts in a sandboxed iframe with theme-var
- * injection. */
-export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
+ * injection. In a kept host that moves (the chat's side panel across a fold),
+ * the browser reloads the frame onto its spent single-use document URL, a 404,
+ * so the frame starts over with a new document instead (`RemountOnHostMove`). */
+export const ArtifactBodyIframe = memo(function ArtifactBodyIframe(props: ComponentProps<typeof ArtifactDocumentFrame>) {
+  return <RemountOnHostMove><ArtifactDocumentFrame {...props} /></RemountOnHostMove>
+})
+
+function ArtifactDocumentFrame({
   artifact, slug, previewStyle, comments, onSelect, onOpenThread, scrollToCommentId, activeId, unreadRootIds,
   heightStyle, relayWheel = false,
 }: {
@@ -568,7 +575,7 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
       )}
     </div>
   )
-})
+}
 
 /** The URL the image bytes stream from. The server sets Content-Type, so the
  * browser renders it directly in an <img> / downloads it via an anchor — the

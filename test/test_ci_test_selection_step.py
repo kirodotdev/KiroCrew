@@ -451,6 +451,26 @@ def test_the_archive_redirect_is_followed_without_the_token() -> None:
         step.http_get(f"http://127.0.0.1:{front.server_port}/zip", TOKEN)
 
 
+def test_an_archive_damaged_anywhere_is_its_member_or_no_bundle() -> None:
+    body = b"bundle " * 200
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(step.MEMBER, body)
+    sound = held.getvalue()
+    damaged = [sound[:at] + bytes([sound[at] ^ 0xFF]) + sound[at + 1 :] for at in range(len(sound))]
+    damaged += [sound[:size] for size in range(len(sound))]
+    said = set()
+    for archive in damaged:
+        # One changed byte or a cut-short archive gives the member as uploaded or
+        # `NoBundle`; nothing else escapes to the caller.
+        try:
+            assert step.member(archive) == body
+        except step.NoBundle as error:
+            said.add(str(error))
+    # Among them, compressed data that does not inflate (`zlib.error`).
+    assert "unreadable archive: error" in said
+
+
 # -- the workflow wiring ----------------------------------------------------
 
 

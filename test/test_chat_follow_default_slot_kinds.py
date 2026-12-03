@@ -48,9 +48,6 @@ _RESTORED = (
 
 #: (module relative to src/kiro_crew, innermost function) -> checked verdict.
 SLOT_CREATORS: dict[tuple[str, str], str] = {
-    ("apps/builtins/auto_research/campaign/agent_mode.py", "_launch_loop"): (
-        "excluded: app=AUTO_RESEARCH_APP ('auto-research') at birth"
-    ),
     ("apps/builtins/issue_radar/backend/crew_runtime_session.py", "ensure_crew_session"): (
         "excluded: app=APP_NAME ('issue-radar') at birth"
     ),

@@ -83,7 +83,7 @@ def _pin_private_agent_assignment(
             ) from exc
         if has_history:
             raise UnknownMemoryStore(
-                "This conversation retains its existing history. Open a new conversation for member memory."
+                "This conversation retains its existing history. Open a new conversation to use this bot's memory."
             )
     if previous is not None:
         if previous.member_id == execution.member_id and previous.store == execution.store:

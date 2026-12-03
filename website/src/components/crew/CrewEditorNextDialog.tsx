@@ -38,6 +38,7 @@ import CrewWakeSection from '../CrewWakeSection'
 import CrewWebhookSection from '../CrewWebhookSection'
 import MemoryDocCard from '../../pages/overview/MemoryDocCard'
 import MemoryRecordsEditor from '../../pages/overview/MemoryRecordsEditor'
+import { storeDisplayName } from '../../pages/overview/MemoryStoreCard'
 import MemoryBackupsCard from '../../pages/overview/MemoryBackupsCard'
 import MemoryRetiredCard from '../../pages/overview/MemoryRetiredCard'
 import MemoryCarveCard from '../../pages/overview/MemoryCarveCard'
@@ -583,7 +584,8 @@ export default function CrewEditorNextDialog({
     : memoryState === 'private'
       ? i18nT('pages.kiroCrewAgentsPage.private_memory_owned')
       : memoryState === 'legacy'
-        ? (editing === 'default' ? i18nT('pages.kiroCrewAgentsPage.global_memory_v1') : i18nT('pages.kiroCrewAgentsPage.private_memory_legacy'))
+        // A bot that uses a store it does not own: Global memory, or the hand-declared store by name.
+        ? (memoryStore === 'default' ? i18nT('pages.kiroCrewAgentsPage.uses_global_memory_v1') : storeDisplayName({ name: memoryStore, is_default: false }))
         : i18nT(memoryState === 'ownership_mismatch' ? 'pages.kiroCrewAgentsPage.memory_binding_mismatch_diagnostic' : 'pages.kiroCrewAgentsPage.memory_binding_unavailable_diagnostic', { command: 'kirocrew doctor' })
 
   const memoryTabs: { key: MemoryTab; label: string }[] = [
@@ -1110,6 +1112,7 @@ export default function CrewEditorNextDialog({
                               key={`memories-${memoryStore}`}
                               store={memoryStore}
                               privateMemory={memoryIsPrivate}
+                              canRecall={memoryIsPrivate || (memoryState === 'legacy' && memoryStore !== 'default')}
                               onDirtyChange={childDirtyHandlers['memory-records']}
                               onRecovery={() => guardNav(() => setMemoryTab('recovery'))}
                             />

@@ -216,6 +216,30 @@ describe('QueueStack pasted entry', () => {
     expect(readStoredPaste(expected.trim())).toMatchObject({ displayTxt: `look at ${T1} now`, pastes: [P1] })
   })
 
+  it('keeps a fenced chip through a queued edit when typed fences wrap it', () => {
+    const fenced: PasteBlock = { id: 'fenced', seq: 2, lines: 3, content: '```python\na = 1\nb = 2\n```' }
+    const token = formatToken(fenced)
+    const typed = `\`\`\`\n${token}\n\`\`\``
+    const row = pasted({ text: typed, pastes: [fenced] })
+    const onEdit = vi.fn()
+    const view = render(<QueueStack messages={[row]} onCancel={() => {}} onEdit={onEdit} />)
+
+    const input = openEditor()
+    expect(input.value).toBe(typed)
+    const edited = `${typed}\nthanks`
+    fireEvent.change(input, { target: { value: edited } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    const wire = buildOutgoingTurn({ text: edited, pastes: [fenced] }, 'send').wire
+    expect(onEdit).toHaveBeenCalledWith('q1', wire, [fenced])
+    expect(readStoredPaste(wire.trim())).toMatchObject({ displayTxt: edited, pastes: [fenced] })
+
+    view.unmount()
+    const editedRow = { ...row, content: wire, meta: { ...row.meta, pastes: [fenced] } } as ChatMessage
+    render(<QueueStack messages={[editedRow]} onCancel={() => {}} onEdit={() => {}} />)
+    expect(openEditor().value).toBe(edited)
+  })
+
   it('records the edit only when it commits, never per keystroke, and without the attachment list', () => {
     const row = pasted({ text: `look at ${T1} please`, files: ['/tmp/a.txt'], pastes: [P1] })
     expect(row.meta?.files).toEqual(['/tmp/a.txt'])

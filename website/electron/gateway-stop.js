@@ -573,6 +573,8 @@ function syncDir(dir, fsMod) {
  *   fit inside this function's deadline — it is awaited, never pre-empted, since
  *   cutting it short would kill the parent alone and orphan the very descendants
  *   it exists to reap.
+ * @param {(line:string) => void} [opts.log] where a rejected tree kill is
+ *   reported, once per rejection, before the single-pid kill it falls back to.
  * @param {(pid:number) => Promise<number[]>} [opts.listDescendantsFn] POSIX:
  *   every live descendant of pid, deepest first. With getCommandFn, turns on
  *   the shim handling above; without either, POSIX signals the child alone.
@@ -606,6 +608,7 @@ async function stopGatewayGracefully(
     listDescendantsFn = null,
     getCommandFn = null,
     signalPidFn = (pid, signal) => process.kill(pid, signal),
+    log = () => {},
     survivorPollMs = 200,
     survivorGraceMs = 10000,
     termGraceMs = survivorGraceMs,
@@ -661,7 +664,17 @@ async function stopGatewayGracefully(
       const killPid = () => {
         if (proc.exitCode === null) { try { proc.kill(signal); } catch {} }
       };
-      if (useTreeKill) { treeKillInFlight = killTreeFn(proc.pid).catch(killPid); return; }
+      if (useTreeKill) {
+        treeKillInFlight = killTreeFn(proc.pid).catch((err) => {
+          // The code only: an exec error's message carries taskkill's path and
+          // output. A rejection with neither code nor signal was refused before
+          // taskkill ran, as windowsTaskkill's identity check does.
+          const code = (err && (err.code ?? err.signal)) ?? "refused";
+          log(`gateway tree kill failed for pid=${proc.pid}: ${code}; falling back to a single-pid kill`);
+          killPid();
+        });
+        return;
+      }
       if (!listsTree || !proc.pid || signal !== "SIGTERM") { killPid(); return; }
       // List BEFORE signalling: the signal re-parents the tree to init.
       termPending = true;

@@ -461,6 +461,10 @@ export interface ChatCreateOptions {
   folderId?: string
   /** One of `chatLaunch.memoryModes`; `'persistent'` when omitted. */
   memoryMode?: ChatLaunchMemoryMode
+  /** The id `ctx.chat_launch.prepare(key, resume=...)` answered (`PreparedLaunch.resume`,
+   *  App Kit seam level 40): the NEW chat starts from that pooled turn of your app's. A
+   *  key that holds anything is refused, and so is the field on a host before level 40. */
+  resume?: string
 }
 
 /** Launch intent written to a global slot for the routed chat to claim. */
@@ -645,6 +649,9 @@ export * from './protocol'
 export { default as ChatEmbed } from './ChatEmbed'
 // The keys `ChatEmbed`'s `hide` prop accepts; any other string is a type error.
 export type { ChatEmbedHideKey } from './chatEmbedHide'
+// The keys `ChatPanel`'s `hide` prop accepts. The list is a runtime value too, so an
+// app reads it to tell a host that honors a key from an older one.
+export type { ChatPanelHideKey } from './chatEmbedHide'
 export { default as ChatMessageList } from './ChatMessageList'
 // The dashboard's pull-request panel. An external app's panel reaches only the
 // source endpoints its `permissions.api` declares (see ./PullRequestPanel).

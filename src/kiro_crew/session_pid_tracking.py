@@ -152,9 +152,11 @@ def _pid_start_token(pid: int) -> str | None:
 
     SUBTRACTIVE ONLY. A live value that differs from the recorded one proves the PID
     was recycled and prunes the entry without a signal; a value that MATCHES never
-    authorizes one, because the tracking file is same-uid-writable and this token is
-    readable from ``/proc`` for any introspectable PID. What authorizes a kill is the
-    argv test plus each arm's own reparent or gateway-liveness condition.
+    authorizes one alone, because the tracking file is same-uid-writable and this token
+    is readable from ``/proc`` for any introspectable PID. What authorizes a kill is the
+    argv test plus each arm's own reparent or gateway-liveness condition, or in the
+    Windows ``kiro_pids.txt`` arm a gone parent and the live parent link, where a match
+    only names the exact process the handle ends.
 
     That rule is also why the Linux value needs no boot scope here: it counts
     ``/proc`` start ticks from BOOT, so a post-reboot PID can repeat an earlier

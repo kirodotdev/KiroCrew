@@ -99,7 +99,9 @@ def _lost_then(reply: dict[str, Any], *, lost: int = 1, echo: bool = True):
 
 
 def _call(tool: str, args: dict[str, Any], routes: dict[str, Any]):
-    dash = InMemoryDashboardClient(routes)
+    # session_create reads the caller's row for its folder; an unfiled caller
+    # inherits none, so the create under test is the only write.
+    dash = InMemoryDashboardClient({"GET /api/chat/slots": [], **routes})
     out = TABLE.call(tool, args, ToolContext(dash, Caller.strict(_CALLER)))
     return out, dash
 

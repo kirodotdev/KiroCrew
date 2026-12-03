@@ -182,7 +182,7 @@ class TestHeartbeatTaskTimeout:
 
 
 class TestHeartbeatTaskKeptWhenNotFinished:
-    """A timed-out or refused task is not finished, so it stays in HEARTBEAT.md."""
+    """A timed-out, refused or silent task is not finished, so it stays in HEARTBEAT.md."""
 
     @pytest.mark.asyncio()
     async def test_timed_out_task_is_kept_and_its_notice_says_so(self, monkeypatch):
@@ -221,6 +221,27 @@ class TestHeartbeatTaskKeptWhenNotFinished:
 
         assert _should_keep(await on_task("watch the deploy", "")) is True
         orch._deliver_result.assert_not_awaited()
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize("reply", ["", " \n\t "])
+    async def test_empty_reply_is_kept_and_its_notice_says_so(self, monkeypatch, reply):
+        from kiro_crew.heartbeat import _should_keep
+
+        orch, _sessions = _make_orchestrator()
+
+        async def _silent(*args, **kwargs):
+            return reply
+
+        monkeypatch.setattr(gw_mod, "stream_and_collect", _silent)
+        on_task = await _capture_task(orch)
+        result = await on_task("watch the deploy", "")
+
+        assert _should_keep(result) is True
+        orch._deliver_result.assert_awaited_once()
+        delivered = orch._deliver_result.await_args.args[2]
+        assert "wrote no reply" in delivered
+        assert "runs again next beat" in delivered
+        assert "HEARTBEAT_KEEP" not in delivered
 
     @pytest.mark.asyncio()
     async def test_finished_task_is_still_removed(self, monkeypatch):

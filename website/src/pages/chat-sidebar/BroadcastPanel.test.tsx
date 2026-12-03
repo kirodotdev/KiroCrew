@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { Provider } from 'react-redux'
-import { fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render as rtlRender, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Slot } from './types'
 import type { LaneSignals } from './board'
@@ -10,6 +10,7 @@ const sendTurn = vi.hoisted(() => vi.fn())
 vi.mock('../../chat-core/transport/sendTurn', () => ({ sendTurn }))
 
 import BroadcastPanel from './BroadcastPanel'
+import { useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
 import { fmtRelative } from '../../i18n/format'
 import { store } from '../../store'
 
@@ -142,6 +143,20 @@ describe('BroadcastPanel', () => {
     expect(screen.getByTestId('broadcast-close').textContent).toBe('Close')
     expect(sendTurn).toHaveBeenCalledTimes(1)
     expect(sendTurn).toHaveBeenCalledWith({ message: 'pause for CI', slot: 'loop-busy', steer: true })
+  })
+
+  it('speaks the message in the transcript showing a chat it went to, as a composer send is', async () => {
+    sendTurn.mockResolvedValue({ status: 'dispatched', body: {} })
+    const you = { speaker: 'You', own: true }
+    const sent = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'loop-busy', undefined, 0, you, true))
+    const unticked = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'loop-idle', undefined, 0, you, true))
+    setup()
+    fireEvent.change(screen.getByTestId('broadcast-message'), { target: { value: ' pause for CI ' } })
+    fireEvent.click(screen.getByLabelText('Runbook'))
+    fireEvent.click(screen.getByTestId('broadcast-send'))
+    await waitFor(() => expect(sendTurn).toHaveBeenCalledTimes(1))
+    expect(sent.result.current.announcement).toBe('You: pause for CI')
+    expect(unticked.result.current.announcement).toBe('')
   })
 
   it('sends an idle session a plain message, so the server hold still applies', async () => {

@@ -805,7 +805,7 @@ async def pull() -> tuple[bool, str]:
     # conflict path below reconciles duplicates rather than picking a side, so joining two
     # histories cannot lose an entry. On a normal source repo this flag would be reckless.
     rc, _, err = await _git(
-        "merge", "--no-edit", "--allow-unrelated-histories", f"origin/{branch()}"
+        "merge", "--no-edit", "--allow-unrelated-histories", f"refs/remotes/origin/{branch()}"
     )
     if rc != 0:
         # The SCHEDULE is checked first and handled differently from the ledger, because
@@ -989,7 +989,7 @@ async def _has_unpushed() -> bool:
     landed". Treats an unknown answer as True: attempting a redundant push is cheap,
     while skipping a needed one strands a lesson locally forever.
     """
-    rc, out, _ = await _git("rev-list", "--count", f"origin/{branch()}..HEAD")
+    rc, out, _ = await _git("rev-list", "--count", f"refs/remotes/origin/{branch()}..HEAD")
     if rc != 0:
         return True
     try:

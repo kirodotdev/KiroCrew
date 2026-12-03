@@ -42,6 +42,22 @@
  *   ...+local                      a build/local segment on any of the above
  */
 
+import type { StatusData } from '../types'
+
+/** Is `version` known to be below the minimum version `floor`? Unorderable
+ *  versions and an absent floor read as not below. */
+export function belowFloor(version: string, floor: string): boolean {
+  return !!floor && compareVersions(version, floor) === -1
+}
+
+/** Is a container's required prompt due? Only with an image that can be pulled
+ *  and reaches the minimum version. The one rule that mounts that prompt and
+ *  holds the desktop app's "Update ready" dialog behind it. */
+export function containerImagePromptDue(s?: Pick<StatusData, 'update_required' | 'update_image_version' | 'update_image_command' | 'update_min_version'> | null): boolean {
+  return s?.update_required === true && !!s.update_image_version && !!s.update_image_command
+    && !belowFloor(s.update_image_version, s.update_min_version || '')
+}
+
 /** A version split into its numeric release core and its prerelease tail. */
 type Parsed = {
   /** `[0, 6, 0]` for every spelling of 0.6.0. */

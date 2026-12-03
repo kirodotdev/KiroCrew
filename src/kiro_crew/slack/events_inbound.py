@@ -7,9 +7,9 @@ for mutually trusted gateways; ``_thread_follow_admits`` (with
 message; ``_dm_single_session_enabled`` says whether a 1:1 DM runs as one flat session
 and ``_dm_stop_flat_key`` which key a Stop there addresses;
 and ``_handle_message_deleted`` cancels a deleted message's queued or in-flight turn. The
-listener's ``_background_tasks`` set and ``_maybe_prompt_owner`` live here too, and
-importing this module sets the Slack SDK's WebSocket logger to WARNING, which drops its
-routine reconnect noise.
+listener's ``_background_tasks`` set and ``_maybe_prompt_owner`` live here too. The Slack
+SDK's WebSocket logger is quietened where its client class lives,
+:mod:`kiro_crew.slack.socket_mode_proxy`.
 
 Split out of ``kiro_crew.slack.events``, which stays the import path and the patch
 target: every name here is reached as ``kiro_crew.slack.events.<name>``, and a patch
@@ -39,13 +39,6 @@ if TYPE_CHECKING:
     from kiro_crew.slack.gateway import GatewayOrchestrator
 
 logger = logging.getLogger("kiro_crew.slack.events")
-
-
-# Suppress noisy Slack SDK WebSocket reconnect errors — these are normal
-# idle connection drops that the SDK handles automatically.
-# WARNING lets ERROR through (recv failures, reconnect failures) while
-# suppressing INFO (session established) and DEBUG (every message/ping).
-logging.getLogger("slack_sdk.socket_mode.websockets").setLevel(logging.WARNING)
 
 # ---------------------------------------------------------------------------
 # Dedup cache — bounded LRU to avoid processing duplicate Slack events

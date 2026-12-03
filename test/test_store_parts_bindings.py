@@ -443,7 +443,7 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
 _FIELDS = frozenset("""
     _connections _connections_lock _db_path _fts_index_current _fts_lock _fts_segmented
     _generation _graph _graph_loaded _graph_lock _ingestion_gate _read_only _thread_local
-    warnings
+    kept_as warnings
     """.split())
 
 

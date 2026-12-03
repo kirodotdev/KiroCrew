@@ -111,10 +111,15 @@ class ScriptContext:
     _port: int = 5476
     _secret: str = ""
     _session_token: str = ""
+    #: The ``time.monotonic()`` reading by which a local MCP server must answer a
+    #: call, set by the launcher inside the script's timeout; ``None`` waits.
+    _mcp_answer_by: float | None = None
     _kept_servers: KeptMcpServers = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        self._kept_servers = KeptMcpServers(session_key=f"cron:{self.job.id}")
+        self._kept_servers = KeptMcpServers(
+            session_key=f"cron:{self.job.id}", answer_by=self._mcp_answer_by
+        )
         # The parent injects the port it minted the credential for. Preferring it
         # keeps credential and dial target from one resolution; KIROCREW_PORT is the
         # fallback for a directly-constructed context and is 5476 on a --port auto
@@ -218,6 +223,8 @@ class ScriptContext:
         An omitted argument is left out of the request, so the gateway applies
         its own default for it. The name is redacted the way ``notify()``
         redacts its text, because it is rendered in the dashboard sidebar.
+        A name starting with ``cron-`` or ``workflow-`` is the gateway's own
+        for a scheduled run's tab and is refused with ``not_creator``.
         When ``agent.session_control`` is false the gateway refuses with
         ``session_control_disabled``, and this method raises RuntimeError
         carrying that code. Raises RuntimeError if the gateway refuses or

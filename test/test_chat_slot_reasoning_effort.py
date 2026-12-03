@@ -47,6 +47,7 @@ def _mock_state(slot: _ChatSlot | None = None, provider: object = None) -> Dashb
         # no ultracode or Fast mode switch.
         provider.ultracode_enabled.return_value = None
         provider.fast_mode_enabled.return_value = None
+        provider.auto_mode_enabled.return_value = None
     return state
 
 

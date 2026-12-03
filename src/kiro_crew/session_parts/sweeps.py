@@ -14,9 +14,11 @@ Four mechanisms clean up processes. They are complementary — not redundant.
 
 2. ``_cleanup_orphaned_mcp_servers()`` — **periodic** (every ~5 min).
    Reads ``kiro_pids.txt`` (child:parent[:start-id] entries). Kills children whose parent
-   is confirmed dead. PPid-based reuse guard prevents killing recycled PIDs.
+   is confirmed dead. PPid-based reuse guard prevents killing recycled PIDs on POSIX;
+   on Windows a child is ended only by an exact handle matching its recorded token.
    Also prunes dead bare PIDs. *Depends on (1)* — children are only orphaned
-   after their sandbox root is killed.
+   after their sandbox root is killed (on Windows ``cleanup_orphaned_sessions`` runs
+   it first, for the recorded children of a root that already exited).
 
 3. ``_expire_idle()`` — **periodic** (every ~5 min).
    Kills sessions idle for >``timeout_secs`` (default 60 min) via
@@ -156,7 +158,9 @@ def _cleanup_deps(self: SessionManager) -> CleanupDeps:
         # counts against its runtime's ceiling. Measurement only.
         build_child_map=lambda: _build_child_map(session_members=True),
         rss_mb_from_tree=lambda pid, child_map: _rss_mb_from_tree(pid, child_map),
-        get_session_rss_mb=lambda pid: get_session_rss_mb(pid),
+        # The Windows tick's reading, with the same session members: the job's
+        # members outside the runtime's lineage tree.
+        get_session_rss_mb=lambda pid: get_session_rss_mb(pid, session_members=True),
         is_windows=lambda: platform_compat.IS_WINDOWS,
         getpid=lambda: os.getpid(),
         monotonic=lambda: time.monotonic(),

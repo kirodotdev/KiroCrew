@@ -25,6 +25,18 @@ def _run_silent(original, recorded) -> bool:
     return isinstance(recorded, dict) and recorded.get("silent") is True
 
 
+def _not_running(agent_id: str) -> str:
+    """The refusal of a steer or follow-up on a finished run, naming the call that works.
+
+    The ``not_running:`` prefix is the contract: the steer route answers 409 with
+    ``code: not_running`` when the detail starts with it.
+    """
+    return (
+        f"not_running: run {agent_id} has finished; to give it more work call "
+        f'spawn_continue(conversation="{agent_id}", task=<your message>)'
+    )
+
+
 if TYPE_CHECKING:
     from ..subagent import (
         _CONVERSATION_TTL_SECS,
@@ -1060,7 +1072,7 @@ class ContinuationCoordinator(ManagerComponent):
         if info is None:
             return False, "not_found"
         if info.done:
-            return False, "not_running: run finished — use spawn_continue"
+            return False, _not_running(agent_id)
 
         def _resolve_provider() -> Any:
             if info._session_sharing and info._shared_provider is not None:  # type: ignore[union-attr]
@@ -1077,7 +1089,7 @@ class ContinuationCoordinator(ManagerComponent):
             while time.monotonic() < deadline:
                 await asyncio.sleep(_STEER_STARTUP_POLL_SECS)
                 if info.done:
-                    return False, "not_running: run finished — use spawn_continue"
+                    return False, _not_running(agent_id)
                 provider = _resolve_provider()
                 if provider is not None and hasattr(provider, "steer"):
                     break
@@ -1138,7 +1150,7 @@ class ContinuationCoordinator(ManagerComponent):
         if info is None:
             return False, "not_found"
         if info.done:
-            return False, "not_running: run finished — use spawn_continue"
+            return False, _not_running(agent_id)
         if self._manager._shutting_down:
             # Refuse rather than accept-and-drop: an accepted follow-up
             # promises a completion event, and a shutting-down gateway can

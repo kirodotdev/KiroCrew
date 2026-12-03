@@ -93,13 +93,20 @@ class BootControls:
 def _version_tuple(value: str) -> Tuple[int, ...]:
     """Parse a version's numeric core into a comparable tuple.
 
+    A prerelease stamp reads as its release in either spelling (``0.3.0rc2``
+    like ``0.3.0-insider.2``). The wheel fold is the changelog's
+    ``base_version``, so a change to it moves the floor too.
+
     The pre-release/build suffix is split off the WHOLE string before splitting
     on dots, because this project's CI stamps a dot INSIDE the pre-release
     (``0.2.0-nightly.20260728t184500``, ``0.3.0-insider.2``) — splitting
     per-component would leave ``nightly.20260728t184500`` as its own component
     and read every nightly as version ``0``.
     """
-    core = re.split(r"[-+]", str(value).strip(), maxsplit=1)[0]
+    # Imported here, not at module scope, so an MCP server's tool listing loads no new module.
+    from kiro_crew.changelog import base_version
+
+    core = re.split(r"[-+]", base_version(str(value)), maxsplit=1)[0]
     try:
         return tuple(int(chunk) for chunk in core.split("."))
     except ValueError:

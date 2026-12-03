@@ -4,6 +4,8 @@ import { screen, fireEvent } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { clickOptimize } from './optimizeRow'
+import { FENCED_PYTHON, PYTHON_PASTE } from './codePasteSamples'
+import { expandAll, formatToken, type PasteBlock } from '../utils/pasteTokens'
 
 /**
  * fireEvent.paste passes eventProperties into the native event's clipboardData,
@@ -638,5 +640,313 @@ describe('ChatInput paste: value-change seam over a staged @mention (#18263)', (
     expect(next).not.toMatch(/@src\//)
     // The paste token's expanded content still reached the clipboard.
     expect(setData).toHaveBeenCalledWith('text/plain', expect.stringContaining('one\ntwo\nthree'))
+  })
+})
+
+describe('ChatInput paste: code becomes a fenced block', () => {
+  const pasteText = (textarea: HTMLElement, text: string) =>
+    fireEvent.paste(textarea, {
+      clipboardData: { types: ['text/plain'], items: [], getData: (type: string) => (type === 'text' ? text : '') },
+    })
+
+  beforeEach(() => {
+    ;(document as unknown as { execCommand: (...a: unknown[]) => boolean }).execCommand = vi.fn(() => false)
+  })
+
+  function Harness({ initial = '', showFullPastes = false }: { initial?: string; showFullPastes?: boolean }) {
+    const [value, setValue] = useState(initial)
+    const [blocks, setBlocks] = useState<PasteBlock[]>([])
+    return (
+      <>
+        <ChatInput value={value} onChange={setValue} onSend={vi.fn()} pasteBlocks={blocks} onPasteBlocksChange={setBlocks} showFullPastes={showFullPastes} />
+        <output data-testid="blocks">{JSON.stringify(blocks.map(b => ({ lines: b.lines, content: b.content })))}</output>
+      </>
+    )
+  }
+
+  const blocks = () => JSON.parse(screen.getByTestId('blocks').textContent ?? '[]') as Array<{ lines: number; content: string }>
+  const caretAtEnd = () => {
+    const ta = screen.getByRole('textbox') as HTMLTextAreaElement
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+    return ta
+  }
+
+  it('stores a code paste as a fenced block behind the chip, counting the pasted lines', () => {
+    renderWithProviders(<Harness />)
+    pasteText(caretAtEnd(), PYTHON_PASTE)
+    expect(blocks()).toEqual([{ lines: 14, content: FENCED_PYTHON }])
+  })
+
+  it('tags the fence from the editor metadata VS Code puts on the clipboard', () => {
+    renderWithProviders(<Harness />)
+    const text = 'fun main() {\n    val x = 1\n    println(x)\n}'
+    fireEvent.paste(caretAtEnd(), {
+      clipboardData: {
+        types: ['text/plain', 'vscode-editor-data'],
+        items: [],
+        getData: (type: string) => (type === 'vscode-editor-data' ? JSON.stringify({ version: 1, mode: 'kotlin' }) : text),
+      },
+    })
+    expect(blocks()).toEqual([{ lines: 4, content: '```kotlin\n' + text + '\n```' }])
+  })
+
+  it('pastes code as it is after Ctrl+Shift+V', () => {
+    renderWithProviders(<Harness />)
+    const ta = caretAtEnd()
+    pasteText(ta, PYTHON_PASTE)
+    expect(blocks()).toEqual([{ lines: 14, content: FENCED_PYTHON }])
+    fireEvent.keyDown(ta, { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true })
+    // Left to the browser: no second chip and no fence.
+    expect(pasteText(caretAtEnd(), PYTHON_PASTE)).toBe(true)
+    expect(blocks()).toHaveLength(1)
+  })
+
+  describe('with Paste Code as a Code Block off', () => {
+    beforeEach(() => {
+      localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: false }))
+    })
+
+    it('stores a code paste as plain text behind the chip', () => {
+      renderWithProviders(<Harness />)
+      pasteText(caretAtEnd(), PYTHON_PASTE)
+      expect(blocks()).toEqual([{ lines: 14, content: PYTHON_PASTE }])
+    })
+
+    it('leaves a clean code paste to the browser when showFullPastes is on', () => {
+      renderWithProviders(<Harness initial="Why does this fail?" showFullPastes />)
+      const ta = caretAtEnd()
+      expect(pasteText(ta, PYTHON_PASTE)).toBe(true)
+      expect(ta.value).toBe('Why does this fail?')
+      expect(blocks()).toEqual([])
+    })
+
+    it('inserts a code paste with trailing blank lines as plain text when showFullPastes is on', () => {
+      renderWithProviders(<Harness initial="Why does this fail?" showFullPastes />)
+      const ta = caretAtEnd()
+      expect(pasteText(ta, `${PYTHON_PASTE}\n\n`)).toBe(false)
+      expect(ta.value).toBe(`Why does this fail?${PYTHON_PASTE}`)
+      expect(blocks()).toEqual([])
+    })
+  })
+
+  it('fences a code paste when Paste Code as a Code Block is stored on', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: true }))
+    renderWithProviders(<Harness />)
+    pasteText(caretAtEnd(), PYTHON_PASTE)
+    expect(blocks()).toEqual([{ lines: 14, content: FENCED_PYTHON }])
+  })
+
+  it.each([
+    ['a clean paste', PYTHON_PASTE],
+    ['a paste with trailing blank lines', `${PYTHON_PASTE}\n\n`],
+  ])('inserts the fenced text into the draft for %s when showFullPastes is on', (_case, text) => {
+    renderWithProviders(<Harness initial="Why does this fail?" showFullPastes />)
+    const ta = caretAtEnd()
+    expect(pasteText(ta, text)).toBe(false)
+    expect(ta.value).toBe(`Why does this fail?\n${FENCED_PYTHON}`)
+    expect(blocks()).toEqual([])
+  })
+
+  it.each([
+    ['text on both sides', 'Why does this fail? It returns False.', 20, `Why does this fail? \n${FENCED_PYTHON}\nIt returns False.`],
+    ['the start of a line', 'Why does this fail?\n', 20, `Why does this fail?\n${FENCED_PYTHON}`],
+    ['the end of a line with text below', 'Why does this fail?\nThanks', 19, `Why does this fail?\n${FENCED_PYTHON}\nThanks`],
+  ])('puts the fenced text on lines of its own at %s when showFullPastes is on', (_case, initial, caret, expected) => {
+    renderWithProviders(<Harness initial={initial} showFullPastes />)
+    const ta = screen.getByRole('textbox') as HTMLTextAreaElement
+    ta.setSelectionRange(caret, caret)
+    pasteText(ta, PYTHON_PASTE)
+    expect(ta.value).toBe(expected)
+  })
+
+  it.each(['> ', '- '])('keeps a paste after a bare %j prefix plain', prefix => {
+    renderWithProviders(<Harness initial={prefix} />)
+    pasteText(caretAtEnd(), PYTHON_PASTE)
+    expect(blocks()).toEqual([{ lines: 14, content: PYTHON_PASTE }])
+  })
+
+  it('leaves a paste after a bare quote prefix to the browser when showFullPastes is on', () => {
+    renderWithProviders(<Harness initial="> " showFullPastes />)
+    const ta = caretAtEnd()
+    expect(pasteText(ta, PYTHON_PASTE)).toBe(true)
+    expect(ta.value).toBe('> ')
+  })
+
+  it('opens a fenced chip between matching typed fences as its full fenced content', () => {
+    renderWithProviders(<Harness />)
+    const ta = caretAtEnd()
+    pasteText(ta, PYTHON_PASTE)
+    const token = ta.value
+    fireEvent.change(ta, { target: { value: `\`\`\`\n${token}\n\`\`\`` } })
+    ta.setSelectionRange(5, 5)
+    fireEvent.click(ta, { detail: 2 })
+    expect(ta.value).toBe(`\`\`\`\n${FENCED_PYTHON}\n\`\`\``)
+  })
+
+  it('keeps a shorter fenced chip literal inside a longer typed fence', () => {
+    renderWithProviders(<Harness />)
+    const ta = caretAtEnd()
+    pasteText(ta, PYTHON_PASTE)
+    const display = `\`\`\`\`markdown\n${ta.value}\n\`\`\`\``
+    fireEvent.change(ta, { target: { value: display } })
+    const chip = ta.value.indexOf('[')
+    ta.setSelectionRange(chip + 1, chip + 1)
+    fireEvent.click(ta, { detail: 2 })
+    expect(ta.value).toBe(`\`\`\`\`markdown\n${FENCED_PYTHON}\n\`\`\`\``)
+  })
+
+  it('opens a fenced chip that sits mid-line onto lines of its own', () => {
+    renderWithProviders(<Harness />)
+    const ta = caretAtEnd()
+    pasteText(ta, PYTHON_PASTE)
+    const token = ta.value
+    fireEvent.change(ta, { target: { value: `See ${token} please` } })
+    ta.setSelectionRange(5, 5)
+    fireEvent.click(ta, { detail: 2 })
+    expect(ta.value).toBe(`See \n${FENCED_PYTHON}\n please`)
+    expect(blocks()).toEqual([])
+  })
+
+  it.each([
+    ['an open fence', '```python\n'],
+    ['an open quoted fence', '> ```\n> '],
+  ])('keeps a paste inside %s plain', (_case, draft) => {
+    renderWithProviders(<Harness initial={draft} />)
+    pasteText(caretAtEnd(), PYTHON_PASTE)
+    expect(blocks()).toEqual([{ lines: 14, content: PYTHON_PASTE }])
+  })
+
+  it('one Ctrl+Z takes the fenced paste back out', () => {
+    renderWithProviders(<Harness initial="Why does this fail?" showFullPastes />)
+    const ta = caretAtEnd()
+    pasteText(ta, PYTHON_PASTE)
+    expect(ta.value).toBe(`Why does this fail?\n${FENCED_PYTHON}`)
+    fireEvent.keyDown(ta, { key: 'z', ctrlKey: true })
+    expect(ta.value).toBe('Why does this fail?')
+  })
+
+  it('one Ctrl+Z takes a fenced chip back out with its block', () => {
+    renderWithProviders(<Harness initial="Why does this fail?" />)
+    const ta = caretAtEnd()
+    pasteText(ta, PYTHON_PASTE)
+    expect(blocks()).toEqual([{ lines: 14, content: FENCED_PYTHON }])
+    fireEvent.keyDown(ta, { key: 'z', ctrlKey: true })
+    expect(ta.value).toBe('Why does this fail?')
+    expect(blocks()).toEqual([])
+  })
+})
+
+describe('ChatInput copy: a chip copies as the text it sends', () => {
+  const fenced: PasteBlock = { id: 'f1', seq: 1, lines: 14, content: FENCED_PYTHON }
+  const prose: PasteBlock = { id: 'r1', seq: 2, lines: 3, content: 'one\ntwo\nthree' }
+
+  const copyAll = (value: string, blocks: PasteBlock[]) => {
+    renderWithProviders(<ChatInput value={value} onChange={vi.fn()} onSend={vi.fn()} pasteBlocks={blocks} onPasteBlocksChange={vi.fn()} />)
+    const ta = screen.getByRole('textbox') as HTMLTextAreaElement
+    ta.focus()
+    ta.setSelectionRange(0, value.length)
+    const setData = vi.fn()
+    fireEvent.copy(ta, { clipboardData: { setData, getData: () => '' } })
+    return setData.mock.calls.at(-1)?.[1] as string
+  }
+
+  it.each([
+    ['after text', `Why?${formatToken(fenced)}`],
+    ['between text', `see ${formatToken(fenced)} please`],
+  ])('copies a fenced chip %s as the wire text', (_case, value) => {
+    const copied = copyAll(value, [fenced])
+    expect(copied).toBe(expandAll(value, [fenced]))
+    expect(copied).toContain(`\n${FENCED_PYTHON}`)
+  })
+
+  it('copies a prose chip between text unchanged', () => {
+    expect(copyAll(`see ${formatToken(prose)} please`, [prose])).toBe(`see ${prose.content} please`)
+  })
+})
+
+describe('ChatInput.paste chip context', () => {
+  const openBlock: PasteBlock = {
+    id: 'open-fence',
+    seq: 1,
+    lines: 3,
+    content: '```python\na = 1\nb = 2',
+  }
+
+  function Harness() {
+    const [value, setValue] = useState(formatToken(openBlock))
+    const [blocks, setBlocks] = useState<PasteBlock[]>([openBlock])
+    return (
+      <>
+        <ChatInput
+          value={value}
+          onChange={setValue}
+          onSend={vi.fn()}
+          pasteBlocks={blocks}
+          onPasteBlocksChange={setBlocks}
+        />
+        <output data-testid="blocks">{JSON.stringify(blocks)}</output>
+      </>
+    )
+  }
+
+  it('keeps code plain after an open-fence chip and a line break', () => {
+    renderWithProviders(<Harness />)
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement
+    textarea.focus()
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: true })
+    fireEvent.change(textarea, { target: { value: `${formatToken(openBlock)}\n` } })
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        types: ['text/plain'],
+        items: [],
+        getData: (type: string) => type === 'text' ? PYTHON_PASTE : '',
+      },
+    })
+    const blocks = JSON.parse(screen.getByTestId('blocks').textContent ?? '[]') as PasteBlock[]
+    expect(blocks).toHaveLength(2)
+    expect(blocks[0]).toEqual(openBlock)
+    expect(blocks[1]).toEqual(expect.objectContaining({ content: PYTHON_PASTE }))
+  })
+})
+
+describe('ChatInput paste: terminal draft', () => {
+  const pasteText = (textarea: HTMLElement, text: string) =>
+    fireEvent.paste(textarea, {
+      clipboardData: { types: ['text/plain'], items: [], getData: (type: string) => (type === 'text' ? text : '') },
+    })
+
+  beforeEach(() => {
+    ;(document as unknown as { execCommand: (...a: unknown[]) => boolean }).execCommand = vi.fn(() => false)
+  })
+
+  function Harness({ showFullPastes = false }: { showFullPastes?: boolean }) {
+    const [value, setValue] = useState('! ')
+    const [blocks, setBlocks] = useState<PasteBlock[]>([])
+    return (
+      <>
+        <ChatInput value={value} onChange={setValue} onSend={vi.fn()} pasteBlocks={blocks} onPasteBlocksChange={setBlocks} showFullPastes={showFullPastes} />
+        <output data-testid="blocks">{JSON.stringify(blocks.map(b => b.content))}</output>
+      </>
+    )
+  }
+
+  const caretAtEnd = () => {
+    const ta = screen.getByRole('textbox') as HTMLTextAreaElement
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+    return ta
+  }
+
+  it('stores a code paste into a `! ` draft as it was pasted', () => {
+    renderWithProviders(<Harness />)
+    pasteText(caretAtEnd(), PYTHON_PASTE)
+    expect(JSON.parse(screen.getByTestId('blocks').textContent ?? '[]')).toEqual([PYTHON_PASTE])
+  })
+
+  it('inserts a code paste into a `! ` draft as it was pasted when showFullPastes is on', () => {
+    renderWithProviders(<Harness showFullPastes />)
+    const ta = caretAtEnd()
+    pasteText(ta, `${PYTHON_PASTE}\n\n`)
+    expect(ta.value).toBe(`! ${PYTHON_PASTE}`)
   })
 })

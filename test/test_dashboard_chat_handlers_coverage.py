@@ -1,7 +1,7 @@
 """Coverage for the untested helpers and small routes in ``chat_handlers``.
 
-``_recent_projects_path`` consumers get ``config_dir`` redirected, and ``is_sensitive_path``
-(anchored on the real ``$HOME``) is injected rather than met with a real credential dir.
+``_recent_projects_path`` consumers get ``config_dir`` redirected, and the path gates
+(anchored on the real ``$HOME``) are injected rather than met with a real credential dir.
 """
 
 from __future__ import annotations
@@ -770,9 +770,12 @@ class TestRecentProjects:
         (_recent_dir / "recent_projects.json").write_text(json.dumps([str(real)]), encoding="utf-8")
         state = _state()
         app = _app(state, "GET", "/api/recent-projects", ch.api_recent_projects)
-        # is_sensitive_path is anchored on the real $HOME, so inject the verdict
+        # The path gates are anchored on the real $HOME, so inject their verdict
         # rather than materialize a credential directory on this machine.
-        with patch(f"{MOD}.is_sensitive_path", return_value=True):
+        with (
+            patch(f"{MOD}.is_sensitive_path", return_value=True),
+            patch(f"{MOD}.is_sensitive_canonical_path", return_value=True),
+        ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.get("/api/recent-projects")
                 assert (await resp.json())["dirs"] == []

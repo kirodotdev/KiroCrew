@@ -81,8 +81,9 @@ class DiscordInboundMessage(InboundMessage):
 
 
 # A dispatch callback consumes a normalized, already-authorized message and
-# drives a turn. The gateway supplies the real implementation.
-DispatchFn = Callable[[InboundMessage], Awaitable[None]]
+# drives a turn. The gateway supplies the real implementation; its result is
+# ignored, so a dispatcher's own ``handle_message`` can be wired as it is.
+DispatchFn = Callable[[InboundMessage], Awaitable[object]]
 
 # Discord's capabilities: edit-based streaming, a 2000-char cap (we chunk at
 # 1900 for headroom), up to 5 buttons per action row, emoji reactions (steer-ack

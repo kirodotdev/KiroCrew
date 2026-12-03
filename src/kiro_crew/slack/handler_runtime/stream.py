@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         echo_prefix_len,
         edit_into_markdown,
         ends_plain_sentence,
+        format_raw_command,
         is_control_tag_tail,
         is_echo,
         is_wait_identity,
@@ -1227,6 +1228,8 @@ class _AnswerStream:
             self.active_task_title = event.tool_purpose or tool_name
             self.active_task_title, _ = redact_exfiltration_urls(self.active_task_title)
             self.active_task_title, _ = redact_credentials(self.active_task_title)
+            # One line, cut after redaction, or the ``⏱`` suffix falls off the card.
+            self.active_task_title = format_raw_command(self.active_task_title)
             self.active_task_has_purpose = bool(event.tool_purpose)
             _details = tool_name if tool_detail else ""
             self.active_task_has_details = bool(_details)

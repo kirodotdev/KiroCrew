@@ -78,7 +78,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_reclaim_work_dir": ("function", True, "b60c5fea256e", "acp_lifecycle"),
     "_recover_effort_overlay": ("function", True, "b60c5fea256e", "acp_cli_overlay"),
     "_resolve_effort": ("function", False, "c94d82a879f8", "acp_model_effort"),
-    "_set_effort_config_option": ("function", True, "ce2b2f71c8d9", "acp_model_effort"),
+    "_set_effort_config_option": ("function", True, "781523828432", "acp_model_effort"),
     "_start_kiro_runtime": ("function", True, "b60c5fea256e", "acp_runtime_start"),
     "_start_kiro_runtime_impl": ("function", True, "bb38224e64f4", "acp_runtime_start"),
     "_to_llm_event": ("staticmethod", False, "9400e81ecdfb", "acp_turns"),

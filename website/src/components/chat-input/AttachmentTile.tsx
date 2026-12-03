@@ -1,0 +1,115 @@
+import type { ReactNode, Ref } from 'react'
+import { X } from 'lucide-react'
+import { fileTypeIcon, fileTypeLabel } from '../../lib/fileTypeIcon'
+
+/** The one tile shape every composer attachment uses: staged file, folder and
+ *  upload in flight. Same 64px height as an image tile, so the tray row keeps
+ *  one height and an upload finishing does not move its neighbours. */
+export const TILE_BOX = 'group/preview relative shrink-0 h-16 rounded-lg bg-bg-elevated ring-1 ring-inset ring-border'
+
+/** The corner ✕ shared by every tile: remove a staged file, cancel an upload. */
+export function TileCornerButton({ label, onClick }: { label: string; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className="absolute -top-1.5 -right-1.5 z-10 grid place-items-center size-5 rounded-full bg-bg-elevated ring-1 ring-border text-muted hover:text-text cursor-pointer focus-ring-accent"
+    ><X size={12} aria-hidden="true" /></button>
+  )
+}
+
+/** Short labels without duplicate counters use ordinary end truncation. */
+const UNSPLIT_MAX = 14
+/** How much of the name before its extension (or a folder's `/`) stays visible. */
+const STEM_TAIL = 4
+/** The most characters the tail ever holds, whatever the label: a dot early in
+ *  the name (`kiro-cli_1.2.3_linux_amd64`), a long extension or a long counter
+ *  would otherwise give a tail wider than the name column. */
+export const MAX_TAIL = 10
+
+/** Where `label` splits into an ellipsizing head and a tail that always shows:
+ *  the ` (2)` counter `buildFileLabels` gives a repeated upload name, else the
+ *  extension (or a folder's trailing `/`) and up to {@link STEM_TAIL} characters
+ *  before it, never more than {@link MAX_TAIL} characters in all. The labels
+ *  that tell two tiles apart differ at the END, so an end ellipsis would draw
+ *  them the same. `null` means show the label whole. */
+export function labelTailSplit(label: string): [head: string, tail: string] | null {
+  const counter = /\s\(\d+\)$/.exec(label)
+  // Even short names can overflow with wide glyphs: preserve duplicate counters.
+  if (!counter && label.length <= UNSPLIT_MAX) return null
+  let cut: number
+  if (counter) {
+    cut = counter.index
+  } else if (label.endsWith('/')) {
+    cut = label.length - 1 - STEM_TAIL
+  } else {
+    // An extension is a dot inside the last segment, not one that starts it (`.env`).
+    const dot = label.lastIndexOf('.')
+    const end = dot > label.lastIndexOf('/') + 1 ? dot : label.length
+    cut = end - STEM_TAIL
+  }
+  cut = Math.max(cut, label.length - MAX_TAIL)
+  // Never split a surrogate pair (an emoji): move the cut past its second half.
+  const unit = label.charCodeAt(cut)
+  if (unit >= 0xdc00 && unit <= 0xdfff) cut += 1
+  return cut > 0 ? [label.slice(0, cut), label.slice(cut)] : null
+}
+
+/** The tile's name line, ellipsized in the MIDDLE so its tail stays readable.
+ *  The test id sits on the element whose text is the whole label. */
+function TileLabel({ label }: { label: string }) {
+  const split = labelTailSplit(label)
+  if (!split) return <span data-testid="attach-tile-label" className="font-medium truncate">{label}</span>
+  return (
+    <span data-testid="attach-tile-label" className="flex min-w-0 font-medium">
+      <span className="min-w-0 truncate">{split[0]}</span>
+      {/* max-w-full + overflow-hidden: wide glyphs (CJK, emoji) in a capped tail still cannot paint past the column. */}
+      <span data-attach-tile-label-tail="" className="shrink-0 max-w-full overflow-hidden whitespace-pre">{split[1]}</span>
+    </span>
+  )
+}
+
+/** A non-image tile: type glyph, name, and a muted second line (file type, or
+ *  the upload's progress). `glyph` overrides the type glyph (a spinner, a
+ *  folder icon); `progress` draws a thin bar along the bottom edge. */
+export function FileTile({ name, label, meta, glyph, progress, corner, tileRef, ...group }: {
+  name: string
+  /** The tile's root element, for a caller that scrolls it into view. */
+  tileRef?: Ref<HTMLDivElement>
+  label: string
+  meta?: ReactNode
+  glyph?: ReactNode
+  progress?: number | null
+  corner?: ReactNode
+  'aria-label': string
+  title: string
+  'data-testid'?: string
+  'data-dir-chip'?: string
+}) {
+  const { Icon, tone } = fileTypeIcon(name)
+  const type = meta ?? fileTypeLabel(name)
+  return (
+    <div ref={tileRef} role="group" data-attach-tile="" {...group} className={`${TILE_BOX} w-[168px] max-w-[45vw] flex items-center gap-2.5 px-3 text-[12px] text-text`}>
+      <span className={`grid place-items-center size-10 shrink-0 rounded-md bg-bg-hover ${glyph ? 'text-muted' : tone}`}>
+        {glyph ?? <Icon size={18} aria-hidden="true" />}
+      </span>
+      <span className="flex flex-col min-w-0">
+        <TileLabel label={label} />
+        {type ? <span className="text-[11px] leading-4 text-muted truncate">{type}</span> : null}
+      </span>
+      {progress != null && <TileProgressBar progress={progress} />}
+      {corner}
+    </div>
+  )
+}
+
+/** The thin progress bar along a tile's bottom edge, `progress` in 0..1. */
+export function TileProgressBar({ progress }: { progress: number }) {
+  return (
+    <span aria-hidden="true" className="absolute left-2 right-2 bottom-1 h-0.5 rounded-full bg-border overflow-hidden">
+      <span className="block h-full bg-accent transition-[width]" style={{ width: `${Math.round(progress * 100)}%` }} />
+    </span>
+  )
+}

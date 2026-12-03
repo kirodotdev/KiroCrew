@@ -1892,6 +1892,8 @@ class TestGooseEffortReachesAThinkingModel:
             if ((frame.get("params") or {}).get("update") or {}).get("sessionUpdate")
             == "config_option_update"
         ][1]
+        # The capture is one session, so the client runs the session it names.
+        provider._client._session_id = switch["params"]["sessionId"]
 
         provider._client._handle_config_option_update(
             JsonRpcMessage(method=switch["method"], params=switch["params"])

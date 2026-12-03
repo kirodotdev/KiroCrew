@@ -107,8 +107,9 @@ per-crew page therefore shows *phase and next step*, not a velocity number.
 | Authorisation | per-slot trust, re-established every cycle |
 | Workspace | one git worktree per issue |
 
-The closest existing precedent is `auto_research`
-(`src/kiro_crew/apps/builtins/auto_research/campaign/agent_mode.py`): an app-owned
+The closest existing precedent is Research Lab (`auto-research`), which runs from
+its own repository (`backend/campaign/agent_mode.py` in
+[kirocrew-app-auto-research](https://github.com/KiroCrewCaptain/kirocrew-app-auto-research)): an app-owned
 dashboard slot, an autonudge loop, per-slot trust, a STOP sentinel, and a TTL
 watchdog. That launch sequence is the one to copy.
 

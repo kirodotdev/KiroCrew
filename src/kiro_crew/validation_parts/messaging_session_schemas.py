@@ -171,7 +171,13 @@ SEND_MESSAGE_SCHEMA = ToolSchema(
             max_len=MAX_SHORT_STRING,
             pattern=_SEND_MESSAGE_SESSION_RE,
         ),
-        FieldSpec("caller_session", str, max_len=MAX_SHORT_STRING, pattern=CRON_SESSION_RE),
+        FieldSpec(
+            "caller_session",
+            str,
+            max_len=MAX_SHORT_STRING,
+            pattern=CRON_SESSION_RE,
+            advertised=False,
+        ),
     ],
     custom_validator=_validate_channel_routing,
 )

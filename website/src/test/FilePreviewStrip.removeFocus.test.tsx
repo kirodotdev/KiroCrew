@@ -1,14 +1,11 @@
 /**
- * The image chip's remove button is hidden at rest (`opacity-0`) on a
- * hover-capable device and shown on hover. A keyboard user never hovers, so
- * without a focus rule they tab onto an invisible control -- the one the
- * "Remove it and try again" refusal copy points at.
+ * The image tile's remove button is the same corner ✕ every attachment tile
+ * carries, and it is visible at rest: a keyboard or touch user must never tab
+ * or tap onto an invisible control -- the one the "Remove it and try again"
+ * refusal copy points at.
  *
  * jsdom does not compute Tailwind's opacity, so this pins the class contract:
- * the button stays hidden at rest on hover-capable devices, and is revealed
- * when focus lands anywhere inside the chip (`group-focus-within/preview`) --
- * which includes the button itself, since it sits inside the chip -- with the
- * house `focus-ring-accent` cue.
+ * no hide-at-rest class, and the house `focus-ring-accent` cue.
  */
 import React from 'react'
 import { describe, it, expect, afterEach } from 'vitest'
@@ -24,22 +21,16 @@ function removeButton(): HTMLElement {
   return screen.getByRole('button', { name: 'Remove' })
 }
 
-describe('FilePreviewStrip image chip remove button', () => {
+describe('FilePreviewStrip image tile remove button', () => {
   it('sits inside the group/preview chip the focus-within rule keys on', () => {
     const btn = removeButton()
     expect(btn.closest('.group\\/preview')).not.toBeNull()
   })
 
-  it('stays hidden at rest and keeps the hover and touch reveals', () => {
+  it('is visible at rest, with no hover-only reveal', () => {
     const cls = removeButton().className.split(/\s+/)
-    expect(cls).toContain('opacity-0')
-    expect(cls).toContain('group-hover/preview:opacity-100')
-    expect(cls).toContain('[@media(hover:none)]:opacity-100')
-  })
-
-  it('is revealed on keyboard focus inside the chip', () => {
-    const cls = removeButton().className.split(/\s+/)
-    expect(cls).toContain('group-focus-within/preview:opacity-100')
+    expect(cls).not.toContain('opacity-0')
+    expect(cls.some(c => c.includes('hover/preview:opacity'))).toBe(false)
   })
 
   it('carries the house focus ring', () => {

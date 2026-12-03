@@ -91,6 +91,7 @@ import re
 import secrets
 import shutil
 import stat
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -229,6 +230,33 @@ def persist_inline_images(
     caller persisting several texts of ONE message passes the same budget to
     each.
     """
+    return _persist_images(content, sessions_dir, stem, budget, None)
+
+
+def persist_source_attachments(
+    content: str, *, sessions_dir: Path, stem: str, source_dirs: Collection[Path]
+) -> str:
+    """*content* with each picture stored in one of *source_dirs* copied into *stem*'s own.
+
+    For a row copied out of other transcripts, such as a fork's copy of a user
+    row: a channel picture stored for that row is a file in the attachments
+    directory of the transcript the row came from, and that transcript's delete
+    purges it. Only a reference whose file sits directly in one of
+    *source_dirs* is copied, whoever wrote it; every other reference, a typed
+    path or another session's stored picture, is left as written. Same copy
+    contract and budgets as :func:`persist_inline_images`.
+    """
+    return _persist_images(content, sessions_dir, stem, None, source_dirs)
+
+
+def _persist_images(
+    content: str,
+    sessions_dir: Path,
+    stem: str,
+    budget: ImageBudget | None,
+    from_dirs: Collection[Path] | None,
+) -> str:
+    """:func:`persist_inline_images`, limited to files directly in *from_dirs* when given."""
     # The overwhelming majority of rows carry no image at all, and this runs on
     # every persisted row (the slot save re-serializes its whole window per
     # flush). A substring test keeps that path free of the reference scan.
@@ -239,6 +267,8 @@ def persist_inline_images(
         return content
     try:
         refs = iter_local_refs(content)
+        if from_dirs is not None:
+            refs = [ref for ref in refs if _sits_in(ref.dest, from_dirs)]
     except Exception:  # pragma: no cover - defensive: scan must never break a write
         logger.debug("chat-attachments: reference scan failed", exc_info=True)
         return content
@@ -564,6 +594,12 @@ def _report_full(target_dir: Path) -> None:
         key,
         MAX_ATTACHMENT_BYTES_PER_SESSION,
     )
+
+
+def _sits_in(raw_dest: str, dirs: Collection[Path]) -> bool:
+    """Whether the local file *raw_dest* names sits directly in one of *dirs*."""
+    source = local_destination(raw_dest)
+    return source is not None and any(_same_dir(source.parent, d) for d in dirs)
 
 
 def _same_dir(left: Path, right: Path) -> bool:

@@ -1718,6 +1718,7 @@ def _declared_files_fit(definition: dict, cwd: str) -> bool:
         return False
 
 
+@_managed_roots_scope()
 def projected_launch_paths(definition: dict, cwd: str) -> list[str]:
     """Paths of the markdown documents the definition's ``file://`` resources match.
 
@@ -1735,6 +1736,7 @@ def projected_launch_paths(definition: dict, cwd: str) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
+@_managed_roots_scope()
 def projected_resource_documents(definition: dict, cwd: str) -> dict[str, str]:
     """Snapshot only file resources present in the actual native wire definition.
 
@@ -1785,6 +1787,7 @@ def projected_resource_documents(definition: dict, cwd: str) -> dict[str, str]:
     return documents
 
 
+@_managed_roots_scope()
 def kiro_launch_documents(template: str, project: str | None) -> list[tuple[str, str]]:
     """Selected resources plus Kiro's implicit AGENTS/always-steering scan.
 
@@ -1812,6 +1815,7 @@ def kiro_launch_documents(template: str, project: str | None) -> list[tuple[str,
     return list(declared.items())
 
 
+@_managed_roots_scope()
 def global_always_steering_documents() -> dict[str, str]:
     """The operator's global ``~/.kiro/steering`` always-included documents.
 

@@ -1,7 +1,7 @@
 """Regression tests for the three named atomic-write duplicates now folded into
 the shared helper.
 
-The sites are ``dev_fleet.gateway_service.atomic_write_text``,
+The sites are ``service.gateway_backends.atomic_write_text``,
 ``dashboard.handlers.themes._atomic_write_theme_json``, and BOTH writers in
 ``service.macos`` (``_write_plist_atomic`` and ``write_live_program``). Each had
 its own hand-rolled temp-write-and-rename, so each independently missed the
@@ -44,8 +44,8 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.apps.builtins.dev_fleet import gateway_service
 from kiro_crew.dashboard.handlers import themes as themes_mod
+from kiro_crew.service import gateway_backends as gateway_service
 from kiro_crew.service import macos as svc_macos
 
 POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits only")

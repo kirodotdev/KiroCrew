@@ -53,15 +53,18 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # session_close ``target`` fields (108 measured: 7,733 -> 7,841, the next 50 up),
     # so a fenced caller learns the rule before a refusal teaches it; then +150 for a
     # worker's trigger list, ``skills`` on ``session_create`` and ``work_dispatch``
-    # (137 measured: 7,841 -> 7,978, the next 50 up).
-    "kirocrew-pipeline-conductor": 8_000,
-    "kirocrew-security-conductor": 8_000,
+    # (137 measured: 7,841 -> 7,978, the next 50 up); then +100 for the recheck time
+    # a ``pending`` verdict names, ``pending_wake_at`` on ``work_ledger_record`` (73
+    # measured: 7,978 -> 8,051, the next 50 up).
+    "kirocrew-pipeline-conductor": 8_100,
+    "kirocrew-security-conductor": 8_100,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
-    # ``skills`` (7,996 -> 8,133, the next 50 up).
-    "kirocrew-conductor": 8_150,
-    "kirocrew-ledger-conductor": 8_150,
-    "kirocrew-team-lead": 8_150,
+    # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
+    # (8,138 -> 8,211, the next 50 up).
+    "kirocrew-conductor": 8_250,
+    "kirocrew-ledger-conductor": 8_250,
+    "kirocrew-team-lead": 8_250,
 }
 
 

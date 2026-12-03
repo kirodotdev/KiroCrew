@@ -14,6 +14,11 @@ without declaring ``/api/chat/slots`` in ``permissions.api``. Pinned here:
 - a key prefix is one installed app's: while another installed app declares an
   overlapping one, neither launches, so no app reaches a chat under another's prefix;
 - what is admitted is the ordinary create, field for field;
+- a ``resume`` (level 40) rides only with ``embed_app`` and starts only a key that holds
+  nothing, from a record of the app's own kept turn: the create makes the chat and its
+  record line and then the seed, saved before any claim reads it, and a failed or
+  cancelled seed or any retraction leaves the key free for a retry; the chat is neither
+  the launching app's nor that of an app whose key space covers it;
 - adoption (E9) refuses a copy that declares more than the wheel copy does, and the
   trust disclosures name it.
 
@@ -23,13 +28,14 @@ Owning spec: docs/system-specs/modules/app-kit-platform.md, section 44.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import shutil
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from aiohttp import web
+from aiohttp import ContentTypeError, web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_ready_kiro_prerequisite
 
@@ -233,17 +239,24 @@ def _make_state(tmp_path) -> DashboardState:
     return state
 
 
-def _make_app(state, *, app_token: str = "") -> web.Application:
-    from kiro_crew.dashboard.chat import api_chat_slot_create
+def _make_app(state, *, app_token: str = "", catch_cancel: bool = False) -> web.Application:
+    from kiro_crew.dashboard.chat import api_chat, api_chat_slot_create
 
     async def handler(request: web.Request) -> web.Response:
         if app_token:
             request["app"] = app_token
-        return await api_chat_slot_create(request)
+        try:
+            return await api_chat_slot_create(request)
+        except asyncio.CancelledError:
+            # A create cancelled inside its own work, answered so the test can read on.
+            if not catch_cancel:
+                raise
+            return web.json_response({"cancelled": True}, status=500)
 
     app = web.Application()
     app["state"] = state
     app.router.add_post("/api/chat/slots", handler)
+    app.router.add_post("/api/chat", api_chat)
     return app
 
 
@@ -287,10 +300,15 @@ def denials(monkeypatch):
     return seen
 
 
-async def _post(state, body, *, app_token: str = ""):
-    async with TestClient(TestServer(_make_app(state, app_token=app_token))) as client:
+async def _post(state, body, *, app_token: str = "", catch_cancel: bool = False):
+    app = _make_app(state, app_token=app_token, catch_cancel=catch_cancel)
+    async with TestClient(TestServer(app)) as client:
         resp = await client.post("/api/chat/slots", json=body)
-        return resp.status, await resp.json()
+        try:
+            return resp.status, await resp.json()
+        except ContentTypeError:
+            # The server's own 500 for an exception the handler let through.
+            return resp.status, {"text": await resp.text()}
 
 
 def _seed_transcript(state, key: str, **meta: Any) -> None:
@@ -587,3 +605,588 @@ async def test_a_disabled_or_undeclaring_app_launches_nothing(tmp_path, denials)
     state = _make_state(tmp_path)
     status, _ = await _post(state, _launch_body())
     assert status == 403 and state._slots == {}
+
+
+# --------------------------------------------------------------------------- the resume
+
+#: The agent of the kept turn the resume names.
+RESUMED_AGENT = "notes-reviewer"
+SESSION_KEY = f"dashboard:{KEY}"
+
+
+@pytest.mark.usefixtures("declared")
+@pytest.mark.asyncio
+async def test_a_resume_without_embed_app_is_refused_as_an_undeclared_option(tmp_path, denials):
+    """Only the scoped client's create, naming its app in ``embed_app``, may carry ``resume``."""
+    state = _make_state(tmp_path)
+    status, row = await _post(state, _launch_body(resume="f" * 32))
+    assert status == 403 and row["code"] == "app_chat_launch_refused"
+    assert state._slots == {}
+    assert denials[-1][0] == APP and denials[-1][3] == "undeclared create options: resume"
+
+
+def test_only_an_app_that_declares_chat_launch_gets_the_seam(tmp_path):
+    from kiro_crew.apps.chat_launch_sdk import ChatLaunchSDK
+    from kiro_crew.apps.context import build_app_context
+
+    assert build_app_context(APP, tmp_path, permissions={}).chat_launch is None
+    ctx = build_app_context(APP, tmp_path, permissions={"chatLaunch": DECLARED})
+    assert isinstance(ctx.chat_launch, ChatLaunchSDK)
+
+
+def _record_turn(app: str, tmp_path, agent: str = RESUMED_AGENT) -> str:
+    from kiro_crew.apps import app_turn_transcripts
+
+    return app_turn_transcripts.record(
+        app, sid=f"sid-{app}", provider="acp", cwd=str(tmp_path), agent=agent
+    )
+
+
+@pytest.fixture
+def recorded_turns(monkeypatch):
+    """The recorded transcripts read as on disk, and the records' leaf outside a sandbox."""
+    from kiro_crew import member_records, session_map
+
+    monkeypatch.delenv(member_records._IN_SANDBOX_MARKER, raising=False)
+    monkeypatch.setattr(session_map, "session_files_resumable", lambda sid, provider="": True)
+
+
+@pytest.fixture
+def resumable(tmp_path, recorded_turns) -> str:
+    """The id of a kept turn of *APP* the gateway recorded, its transcript on disk."""
+    return _record_turn(APP, tmp_path)
+
+
+@pytest.fixture
+def rows(monkeypatch):
+    """Every Security Event Log row a launch writes, allowed and denied."""
+    from kiro_crew.dashboard.handlers import sessions
+
+    seen: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        sessions, "_audit_app_denial", lambda app, op, res, reason: seen.append((app, res, reason))
+    )
+    monkeypatch.setattr(
+        sessions, "_audit_app_allow", lambda app, op, res: seen.append((app, res, ""))
+    )
+    return seen
+
+
+def _real_map(tmp_path) -> Any:
+    from unittest.mock import patch
+
+    from kiro_crew.session_map import SessionMap
+
+    with patch("kiro_crew.session_map.config_dir", return_value=tmp_path):
+        return SessionMap()
+
+
+class _Sessions:
+    """The session manager's map, fence and registry reads, over a real ``SessionMap``.
+
+    ``fence`` records each rise and fall of ``ending_key``, with whether the file and the
+    map in memory held the key's entry then; ``seeded_under_fence`` whether each seed
+    landed while it was up.
+    """
+
+    def __init__(self, state, tmp_path, *, live: set[str] | None = None) -> None:
+        self.smap = _real_map(tmp_path)
+        self.tmp_path = tmp_path
+        self.live = live if live is not None else set()
+        self.fence: list[tuple[str, str, bool, bool]] = []
+        self.seeded_under_fence: list[bool] = []
+        self.up = False
+        self.refusing: dict[str, str] = {}
+        sessions = state.sessions
+        sessions.resumable_hint = self.smap.has_hint
+        sessions.session_keys = lambda: frozenset(self.live)
+        sessions.seed_conversation = self.seed
+        sessions.aflush = self.smap.aflush
+        sessions.forget_conversation_if_sid = self.smap.delete_if_sid
+        sessions.ending_key = self.ending_key
+        sessions.send_refusal = lambda key: self.refusing.get(key, "")
+
+    def on_disk(self, key: str = SESSION_KEY) -> bool:
+        return _real_map(self.tmp_path).has_hint(key)
+
+    def seed(self, key: str, sid: str, *, provider: str = "", cwd: str = "") -> None:
+        self.seeded_under_fence.append(self.up)
+        self.smap.set(key, sid, provider=provider, cwd=cwd)
+
+    @contextlib.contextmanager
+    def ending_key(self, key: str, *, refuse_sends: str = "") -> Any:
+        self.fence.append(("up", key, self.on_disk(key), self.smap.has_hint(key)))
+        self.up = True
+        if refuse_sends:
+            self.refusing[key] = refuse_sends
+        try:
+            yield
+        finally:
+            self.up = False
+            self.refusing.pop(key, None)
+            self.fence.append(("down", key, self.on_disk(key), self.smap.has_hint(key)))
+
+
+def _rose_and_fell(sessions: _Sessions) -> bool:
+    """Whether the mint raised the key's fence once, refusing sends, and the exit lifted it."""
+    return [phase for phase, *_ in sessions.fence] == ["up", "down"] and not sessions.refusing
+
+
+def _resume_body(rid: Any, **over: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {"agent": RESUMED_AGENT, "embed_app": APP, "resume": rid}
+    fields.update(over)
+    return _launch_body(**fields)
+
+
+def _transcript(state, key: str = KEY) -> bool:
+    return state.conversation_log.has_log(f"dashboard:{key}")
+
+
+def app_turn_transcripts_has(rid: str, app: str = APP) -> bool:
+    """Whether *app*'s record *rid* is still there to resume."""
+    from kiro_crew.apps import app_turn_transcripts
+
+    try:
+        app_turn_transcripts.lookup(app, rid)
+    except app_turn_transcripts.OwnershipUnknown:
+        return False
+    return True
+
+
+@pytest.mark.usefixtures("declared")
+class TestResume:
+    @pytest.mark.asyncio
+    async def test_a_resume_makes_the_chat_its_record_line_and_then_its_seed(
+        self, tmp_path, resumable, rows
+    ):
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        made: list[tuple[bool, bool]] = []
+
+        def _watched(key: str, sid: str, **kw: Any) -> None:
+            # The person's chat and its record line exist before the mapping does.
+            made.append((KEY in state._slots, _transcript(state)))
+            sessions.seed(key, sid, **kw)
+
+        state.sessions.seed_conversation = _watched
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 200, row
+        assert made == [(True, True)] and sessions.seeded_under_fence == [True]
+        # The fence was up from before the seed until the file held it.
+        assert sessions.fence == [
+            ("up", SESSION_KEY, False, False),
+            ("down", SESSION_KEY, True, True),
+        ]
+        slot = state._slots[KEY]
+        assert slot._app == "" and slot.agent == RESUMED_AGENT
+        assert state.conversation_log.get_metadata(f"dashboard:{KEY}")["embed_app"] == APP
+        assert sessions.smap.mapped_sid(SESSION_KEY) == f"sid-{APP}"
+        assert rows == [(APP, f"session={KEY} resume={resumable}", "")]
+        # The record resumes this chat alone.
+        assert not app_turn_transcripts_has(resumable)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("held", ["persons_chat", "saved", "record_line", "mapped", "live"])
+    async def test_a_resume_into_a_key_that_holds_anything_is_refused(
+        self, tmp_path, resumable, rows, held
+    ):
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path, live={SESSION_KEY} if held == "live" else set())
+        if held == "persons_chat":
+            state.get_or_create_slot(KEY)
+        elif held == "saved":
+            _seed_transcript(state, KEY, title="earlier")
+        elif held == "record_line":
+            # A plain launch's chat that was never used: its first line alone.
+            status, _ = await _post(state, _launch_body(agent=RESUMED_AGENT, embed_app=APP))
+            assert status == 200
+            state._slots.pop(KEY)
+        elif held == "mapped":
+            sessions.smap.set(SESSION_KEY, "sid-person")
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 403 and row["code"] == "app_chat_launch_refused"
+        assert [(app, reason != "") for app, _res, reason in rows] == [(APP, True)]
+        # Nothing merged into what the key holds.
+        assert sessions.smap.mapped_sid(SESSION_KEY) == ("sid-person" if held == "mapped" else "")
+        assert sessions.fence == [] and (KEY in state._slots) is (held == "persons_chat")
+
+    @pytest.mark.asyncio
+    async def test_a_seed_that_cannot_be_saved_leaves_the_key_free_for_a_retry(
+        self, tmp_path, resumable, rows
+    ):
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        failures = [OSError("disk full")]
+
+        async def _flush_once_failing() -> None:
+            if failures:
+                raise failures.pop()
+            await sessions.smap.aflush()
+
+        state.sessions.aflush = _flush_once_failing
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 503 and row["code"] == "history_unavailable"
+        # The seed was withdrawn from memory before the fence fell, and the record line and
+        # the record were put right after it, so the same key and record work again.
+        assert sessions.fence == [
+            ("up", SESSION_KEY, False, False),
+            ("down", SESSION_KEY, False, False),
+        ]
+        assert app_turn_transcripts_has(resumable)
+        assert KEY not in state._slots and not sessions.smap.has_hint(SESSION_KEY)
+        assert not sessions.on_disk() and not _transcript(state)
+        assert rows[-1] == (APP, f"session={KEY}", "the resume could not be saved")
+
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 200, row
+        assert sessions.on_disk() and _transcript(state) and KEY in state._slots
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_seed_leaves_the_key_free_for_a_retry(self, tmp_path, resumable):
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        cancels = [asyncio.CancelledError()]
+
+        async def _flush_once_cancelled() -> None:
+            if cancels:
+                raise cancels.pop()
+            await sessions.smap.aflush()
+
+        state.sessions.aflush = _flush_once_cancelled
+        status, row = await _post(state, _resume_body(resumable), catch_cancel=True)
+        assert (status, row) == (500, {"cancelled": True})
+        assert KEY not in state._slots and not sessions.smap.has_hint(SESSION_KEY)
+        assert not sessions.on_disk() and not _transcript(state)
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 200, row
+
+    @pytest.mark.asyncio
+    async def test_a_retraction_after_the_saved_seed_leaves_the_key_free_for_a_retry(
+        self, tmp_path, monkeypatch, resumable
+    ):
+        from kiro_crew.dashboard import app_chat_launch_resume
+
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        real_seed = app_chat_launch_resume.seed_launched_resume
+        failures = [RuntimeError("after the seed")]
+        saved: list[tuple[Any, bool, bool]] = []
+
+        async def _seed_then_fail(*args: Any) -> Any:
+            answer = await real_seed(*args)
+            saved.append((answer, sessions.on_disk(), sessions.up))
+            if failures:
+                raise failures.pop()
+            return answer
+
+        monkeypatch.setattr(app_chat_launch_resume, "seed_launched_resume", _seed_then_fail)
+        status, _ = await _post(state, _resume_body(resumable))
+        # Saved, and the fence still up past the seed: it falls only once the rollback ran.
+        assert status == 500 and saved == [(None, True, True)]
+        assert sessions.fence[-1] == ("down", SESSION_KEY, False, False)
+        assert KEY not in state._slots and not sessions.on_disk() and not _transcript(state)
+        assert app_turn_transcripts_has(resumable)
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 200, row
+        assert sessions.on_disk() and _transcript(state)
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_starts_during_the_record_write_keeps_the_seed_out(
+        self, tmp_path, monkeypatch, resumable, rows
+    ):
+        from kiro_crew.shared_crew import host_hooks
+
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        record = host_hooks.ensure_slot_recorded
+
+        async def _a_turn_starts_meanwhile(*args: Any, **kwargs: Any) -> bool:
+            written = await record(*args, **kwargs)
+            sessions.live.add(SESSION_KEY)
+            return written
+
+        monkeypatch.setattr(host_hooks, "ensure_slot_recorded", _a_turn_starts_meanwhile)
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 403 and row["code"] == "app_chat_launch_refused"
+        assert rows[-1] == (APP, f"session={KEY}", "a session is live or starting under the key")
+        # Nothing was seeded, and the record line the create wrote went with the chat.
+        assert (
+            sessions.seeded_under_fence == []
+            and _rose_and_fell(sessions)
+            and not sessions.smap.has_hint(SESSION_KEY)
+        )
+        assert KEY not in state._slots and not _transcript(state)
+
+        monkeypatch.setattr(host_hooks, "ensure_slot_recorded", record)
+        # While that session lives the key is not free; once it is gone, it is.
+        status, _ = await _post(state, _resume_body(resumable))
+        assert status == 403
+        assert rows[-1] == (APP, f"session={KEY}", "a session is live or starting under the key")
+        sessions.live.clear()
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 200, row
+
+    @pytest.mark.asyncio
+    async def test_a_record_line_another_writer_holds_is_never_deleted(
+        self, tmp_path, monkeypatch, resumable, rows
+    ):
+        from kiro_crew.shared_crew import host_hooks
+
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+
+        async def _another_line_is_there(*args: Any, **kwargs: Any) -> bool:
+            # A lone line naming the app, so only its tab id says it is not this create's.
+            line = {"_type": "metadata", "title": "theirs", "embed_app": APP, "tab_id": "theirs"}
+            path = state.conversation_log._path(f"dashboard:{KEY}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(line) + "\n", encoding="utf-8")
+            return True
+
+        monkeypatch.setattr(host_hooks, "ensure_slot_recorded", _another_line_is_there)
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 503 and row["code"] == "history_unavailable"
+        assert rows[-1][2] == "the key took a saved conversation during the create"
+        assert KEY not in state._slots and not sessions.smap.has_hint(SESSION_KEY)
+        assert state.conversation_log.get_metadata(f"dashboard:{KEY}")["title"] == "theirs"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("over", "reason"),
+        [
+            ({"agent": "kirocrew"}, "the chat's agent is not the recorded turn's"),
+            ({"embed_app": None}, "undeclared create options: resume"),
+            ({"resume": "f" * 32}, "not a turn recorded for this app (not_recorded)"),
+            ({"resume": 7}, "the resume is not a record id"),
+        ],
+    )
+    async def test_a_resume_the_record_does_not_back_is_refused(
+        self, tmp_path, resumable, rows, over, reason
+    ):
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        status, _ = await _post(state, _resume_body(resumable, **over))
+        assert status == 403 and state._slots == {}
+        assert not sessions.smap.has_hint(SESSION_KEY) and sessions.fence == []
+        assert len(rows) == 1 and reason in rows[0][2]
+
+    @pytest.mark.asyncio
+    async def test_a_send_while_the_create_runs_is_refused_until_it_stands_or_rolls_back(
+        self, tmp_path, monkeypatch, resumable
+    ):
+        """A first send during the seed's write is a named 409; a failed write still rolls
+        back, and once a create stands the key takes sends again."""
+        from kiro_crew import sel as sel_module
+        from kiro_crew.dashboard import chat_handlers
+
+        monkeypatch.setattr(chat_handlers, "_run_chat", AsyncMock())
+        monkeypatch.setattr(chat_handlers, "_maybe_auto_title", AsyncMock())
+        audit = MagicMock()
+        monkeypatch.setattr(sel_module, "sel", lambda: audit)
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        sent: list[tuple[int, str]] = []
+        failures = [OSError("disk full")]
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+
+            async def _send() -> tuple[int, str]:
+                resp = await client.post("/api/chat?ws=1", json={"slot": KEY, "message": "hi"})
+                text = await resp.text()
+                try:
+                    body = json.loads(text)
+                except ValueError:
+                    body = {}
+                return resp.status, str(body.get("code") or "") if isinstance(body, dict) else ""
+
+            async def _a_send_lands_during_the_write() -> None:
+                sent.append(await _send())
+                if failures:
+                    raise failures.pop()
+                await sessions.smap.aflush()
+
+            state.sessions.aflush = _a_send_lands_during_the_write
+            created = await client.post("/api/chat/slots", json=_resume_body(resumable))
+            assert created.status == 503
+            # Refused, not admitted, during the seed's write and again during the
+            # rollback's: the slot was not reserved, so the rollback ran.
+            assert sent == [(409, "resume_in_progress"), (409, "delete_in_flight")]
+            assert KEY not in state._slots and not _transcript(state)
+            assert not sessions.on_disk() and app_turn_transcripts_has(resumable)
+            audit.log_api_access.assert_any_call(
+                caller="",
+                operation="chat_send",
+                outcome="denied",
+                source="chat_launch_resume",
+                resources=f"slot={KEY}",
+                error="the chat's resumed create is still running",
+            )
+
+            state.sessions.aflush = sessions.smap.aflush
+            created = await client.post("/api/chat/slots", json=_resume_body(resumable))
+            assert created.status == 200
+            assert not sessions.refusing and state.sessions.send_refusal(SESSION_KEY) == ""
+            status, code = await _send()
+            assert code != "resume_in_progress", (status, code)
+
+    @pytest.mark.asyncio
+    async def test_a_record_resumes_one_chat(self, tmp_path, resumable, rows):
+        """A chat that resumed a session added its own conversation to that transcript."""
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 200, row
+        other = f"{KEY}-again"
+        status, _ = await _post(state, _resume_body(resumable, name=other))
+        assert status == 403 and other not in state._slots
+        assert rows[-1] == (
+            APP,
+            f"session={other}",
+            "the resume is not a turn recorded for this app (not_recorded)",
+        )
+        assert not sessions.smap.has_hint(f"dashboard:{other}")
+
+    @pytest.mark.asyncio
+    async def test_a_record_another_create_took_meanwhile_seeds_nothing(
+        self, tmp_path, monkeypatch, resumable, rows
+    ):
+        from kiro_crew.apps import app_turn_transcripts
+        from kiro_crew.shared_crew import host_hooks
+
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        record = host_hooks.ensure_slot_recorded
+
+        async def _another_create_takes_it(*args: Any, **kwargs: Any) -> bool:
+            app_turn_transcripts.claim(APP, resumable)
+            return await record(*args, **kwargs)
+
+        monkeypatch.setattr(host_hooks, "ensure_slot_recorded", _another_create_takes_it)
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 403 and row["code"] == "app_chat_launch_refused"
+        assert rows[-1][2] == "the recorded turn is no longer there (not_recorded)"
+        assert (
+            sessions.seeded_under_fence == []
+            and _rose_and_fell(sessions)
+            and not sessions.smap.has_hint(SESSION_KEY)
+        )
+        # The chat and its line went, and the record stays the other create's.
+        assert KEY not in state._slots and not _transcript(state)
+        assert not app_turn_transcripts_has(resumable)
+
+    @pytest.mark.asyncio
+    async def test_a_record_taken_for_a_seed_that_never_happened_is_put_back(
+        self, tmp_path, monkeypatch, resumable, rows
+    ):
+        from kiro_crew.dashboard import app_chat_launch_resume
+
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        claim = app_chat_launch_resume._claim
+
+        def _a_turn_starts_meanwhile(pending: Any) -> None:
+            claim(pending)
+            pending.slot._turn_admission_reserved = True  # a send admitted meanwhile
+
+        monkeypatch.setattr(app_chat_launch_resume, "_claim", _a_turn_starts_meanwhile)
+        status, _ = await _post(state, _resume_body(resumable))
+        assert status == 403
+        assert rows[-1][2] == "a turn started on the new chat during the create"
+        # The chat stays the person's, unseeded, and the record is the app's again.
+        assert KEY in state._slots and not sessions.smap.has_hint(SESSION_KEY)
+        assert (
+            sessions.seeded_under_fence == []
+            and _rose_and_fell(sessions)
+            and app_turn_transcripts_has(resumable)
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_record_line_the_platform_would_not_delete_is_tried_again(
+        self, tmp_path, monkeypatch, resumable
+    ):
+        from kiro_crew.dashboard import app_chat_launch_resume
+
+        monkeypatch.setattr(app_chat_launch_resume, "_DELETE_RETRY_SECS", 0.0)
+        state = _make_state(tmp_path)
+        sessions = _Sessions(state, tmp_path)
+        log = state.conversation_log
+        delete = log.delete_session
+        refusals = [False]
+
+        def _sharing_violation_once(key: str, **kwargs: Any) -> Any:
+            if refusals:
+                return refusals.pop()
+            return delete(key, **kwargs)
+
+        monkeypatch.setattr(log, "delete_session", _sharing_violation_once)
+        failures = [OSError("disk full")]
+
+        async def _flush_once_failing() -> None:
+            if failures:
+                raise failures.pop()
+            await sessions.smap.aflush()
+
+        state.sessions.aflush = _flush_once_failing
+        status, _ = await _post(state, _resume_body(resumable))
+        assert status == 503 and refusals == [] and not _transcript(state)
+        status, row = await _post(state, _resume_body(resumable))
+        assert status == 200, row
+
+
+@pytest.mark.asyncio
+async def test_ownership_is_the_stamp_never_the_key_prefix(tmp_path, monkeypatch, recorded_turns):
+    """Two apps, ``review`` and ``review-followup``: the second's key space covers the first's
+    launched chat, and the chat is still neither app's to open, and the record not the second's."""
+    from kiro_crew.apps import app_turn_transcripts
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused, ChatSlotSDK
+
+    launcher, squatter = "review", "review-followup"
+    key = "review-followup-pr7"
+    launch = parse_chat_launch({**DECLARED, "keyPrefix": "review-followup-"})
+    monkeypatch.setattr(
+        chat_launch, "declared_chat_launch", lambda name: launch if name == launcher else None
+    )
+    rid = _record_turn(launcher, tmp_path)
+    state = _make_state(tmp_path)
+    sessions = _Sessions(state, tmp_path)
+    body = _launch_body(
+        name=key, agent=RESUMED_AGENT, app_launch=launcher, embed_app=launcher, resume=rid
+    )
+    status, row = await _post(state, body)
+    assert status == 200, row
+    assert _real_map(tmp_path).mapped_sid(f"dashboard:{key}") == f"sid-{launcher}"
+    slot = state._slots[key]
+    assert slot._app == ""
+    assert state.conversation_log.get_metadata(f"dashboard:{key}")["embed_app"] == launcher
+
+    for app in (squatter, launcher):
+        sdk = ChatSlotSDK(app)
+        assert sdk.is_own_key(key)
+        with pytest.raises(ChatSlotRefused):
+            await sdk.open(state, key)
+    # With the tab closed, the saved line still names no owning app.
+    state._slots.pop(key)
+    for app in (squatter, launcher):
+        with pytest.raises(ChatSlotRefused):
+            await ChatSlotSDK(app).open(state, key)
+    assert key not in state._slots and sessions.on_disk(f"dashboard:{key}")
+    # Nor is the launching app's record one the other can resume.
+    with pytest.raises(app_turn_transcripts.OwnershipUnknown):
+        app_turn_transcripts.lookup(squatter, rid)
+
+
+def test_a_conditional_delete_keeps_any_file_that_is_not_one_accepted_line(tmp_path):
+    log = ConversationLog(base_dir=tmp_path)
+    key = f"dashboard:{KEY}"
+    line = {"_type": "metadata", "tab_id": "t1", "embed_app": APP}
+    assert log.update_metadata_if(key, line, lambda meta: not meta)
+    assert not log.delete_if_metadata_only(key, lambda meta: meta.get("tab_id") == "t2")
+    assert log.has_log(key)
+    log.append(key, "user", "hello")
+    assert not log.delete_if_metadata_only(key, lambda meta: True)
+    assert log.has_messages(key)
+    other = f"dashboard:{KEY}-2"
+    assert log.update_metadata_if(other, line, lambda meta: not meta)
+    assert log.delete_if_metadata_only(other, lambda meta: meta.get("tab_id") == "t1")
+    assert not log.has_log(other)
+    assert not log.delete_if_metadata_only(other, lambda meta: True)

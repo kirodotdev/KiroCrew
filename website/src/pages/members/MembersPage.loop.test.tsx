@@ -196,7 +196,7 @@ describe('MembersPage — on-watch loop indicator', () => {
     fireEvent.click(within(card).getByRole('tab', { name: 'Schedules' }))
     const row = await within(card).findByTestId('crew-patrol-row')
     expect(row).toHaveAttribute('data-state', 'running')
-    expect(within(card).getByTestId('crew-schedule-heading-self')).toHaveTextContent('On its own')
+    expect(within(card).getByTestId('crew-schedule-heading-self')).toHaveTextContent('Proactive')
     expect(within(card).getByTestId('crew-schedule-heading-yours')).toHaveTextContent('Your schedules')
     // The board count arrives from the masked crew-board read.
     await waitFor(() => expect(within(row).getByTestId('crew-patrol-facts')).toHaveTextContent('2 tasks open'))

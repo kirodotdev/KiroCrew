@@ -66,6 +66,7 @@ def test_a_failed_clone_names_the_auth_failure(tmp_path: Path) -> None:
     failed = subprocess.CompletedProcess(["git", "clone"], 128, "", _SSH_AUTH_FAILURE)
     with (
         mock.patch.object(clone_setup, "validate_target_url", return_value=(spec, "")),
+        mock.patch.object(clone_setup, "_host_is_blocked", return_value=False),
         mock.patch.object(clone_setup.subprocess, "run", return_value=failed),
     ):
         result, err = clone_setup.setup_safe_clone("https://github.com/o/r", root)

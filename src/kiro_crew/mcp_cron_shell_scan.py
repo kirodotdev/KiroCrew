@@ -111,8 +111,12 @@ def _protected_path_refusal(surface: str, matched: str | None) -> str:
 # the cron subprocess env, but AWS_*/token vars may still be present (or arrive
 # via a future regression), so denying a by-name reference at storage time is a
 # cheap, precise backstop that mirrors the existing execute_bash deniedCommands
-# AWS patterns in config/defaults.json.
-_CRON_SECRET_ENV_NAMES = list(_AGENT_DENIED_ENV_KEYS) + [
+# AWS patterns in config/defaults.json. The Connections client secrets are not
+# refused by name: every cron child already starts without them, and a script may
+# name one without reading it (a compose file it writes, for example).
+_CRON_SECRET_ENV_NAMES = [
+    key for key in _AGENT_DENIED_ENV_KEYS if not key.startswith("KIROCREW_CONNECTIONS_")
+] + [
     "AWS_SECRET_ACCESS_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SESSION_TOKEN",

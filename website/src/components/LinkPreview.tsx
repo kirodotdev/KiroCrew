@@ -207,7 +207,7 @@ export function LinkChip({ meta, href, children }: {
  */
 export function LinkCard({ meta, href, icon }: { meta: LinkMeta; href: string; icon?: React.ReactNode }) {
   return (
-    <span className="relative flex items-start gap-3 my-2 rounded-lg border border-border bg-card p-3 transition-colors hover:border-border-strong focus-within:border-border-strong">
+    <span data-fills-bubble="" className="relative flex items-start gap-3 my-2 rounded-lg border border-border bg-card p-3 transition-colors hover:border-border-strong focus-within:border-border-strong">
       <a
         href={href}
         target="_blank"

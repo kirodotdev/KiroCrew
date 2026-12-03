@@ -43,10 +43,9 @@ export const CompactImagesCtx = createContext<boolean>(false)
 /**
  * When true, every fenced code block in the subtree renders copy-only (the
  * plain CodeBlock), as the `readOnlyCode` prop does for one renderer. For a
- * transcript whose code is another machine's (a crew window): Edit and Run in
- * terminal would act on THIS machine. And for a user's own message
- * (`renderUserContent`): the scratch editor never writes back to the sent
- * message, so its pencil would promise an edit that does not happen.
+ * transcript whose code is another machine's (a crew window): Run in terminal
+ * would act on THIS machine. And for a user's own message
+ * (`renderUserContent`): the message's own edit is Edit & resend.
  * Default false.
  */
 export const ReadOnlyCodeCtx = createContext<boolean>(false)

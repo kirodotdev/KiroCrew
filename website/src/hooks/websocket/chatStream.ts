@@ -135,7 +135,7 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
         const slots = store.getState().dashboard.slots
         const marks = isMemberThreadSlot(slot, slots)
           ? memberThreadRowMarksUnread(data.role, data.meta?.notice)
-          : chatMessageMarksUnread(data.role, data.meta?.notice)
+          : chatMessageMarksUnread(data.role, data.meta?.notice, data.meta?.kind)
         // Criterion 7: a muted session (per row, by its app or by its creator)
         // never becomes unread from its own activity. This is the chat_message
         // half of the two automatic markSlotUnread sites; turnCompletion.ts has

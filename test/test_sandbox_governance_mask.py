@@ -419,6 +419,8 @@ class TestSecretsAreMaskedInEveryMode:
         "ops_mission_control_secrets.json",
         "whatsapp",
         "apps/aws-control/data",
+        "transfer-staging",
+        # Kept beside it until no host still holds data under it.
         "aws-control-staging",
         "workspace/md-notebook/pat",
         "data.sqlite3",

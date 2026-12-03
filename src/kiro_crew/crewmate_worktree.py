@@ -240,6 +240,25 @@ def _nearest_dir(real: str) -> str:
     return current
 
 
+def _git_can_discover(start: str) -> bool:
+    """Whether git could find a checkout from *start*: a ``.git`` entry in it or an ancestor.
+
+    Without one, git's discovery finds nothing or a bare repository, which
+    :func:`repo_root` answers ``None`` for, so its sandboxed git calls are skipped.
+    A ``GIT_DIR`` in the environment names the repository instead of discovery.
+    """
+    if "GIT_DIR" in os.environ:
+        return True
+    current = start
+    while True:
+        if os.path.lexists(os.path.join(current, ".git")):
+            return True
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
 def repo_root(path: str) -> str | None:
     """The repository checkout *path* belongs to, else ``None``.
 
@@ -250,7 +269,7 @@ def repo_root(path: str) -> str | None:
     if not _absolute_here(path):
         return None
     start = _nearest_dir(os.path.realpath(os.path.expanduser(path)))
-    if not os.path.isdir(start):
+    if not os.path.isdir(start) or not _git_can_discover(start):
         return None
     proc = _wt()._run_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], start)
     common = proc.stdout.strip() if proc.returncode == 0 else ""

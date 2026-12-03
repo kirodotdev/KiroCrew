@@ -1009,6 +1009,9 @@ export default function PullRequestPanel({
   const source = query.data
   const queryError = pullRequestErrorDetails(query.error)
   const sourceUrl = safeExternalUrl(source?.url || '')
+  // A failed read still knows which review it was asked for, so the failure
+  // card can open it on the provider's own site.
+  const requestedUrl = safeExternalUrl(selected?.url || '')
   const instanceHost = source ? sourceInstanceHost(source) : null
   // One meta lookup for every provider-shaped decision in this component: the
   // Checks tab and its poll, the merge affordances, and the labels.
@@ -1349,7 +1352,10 @@ export default function PullRequestPanel({
                 testId="pull-request-panel-load-error"
               />
             )}
-            <Btn type="button" onClick={handleRefresh} className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-transparent text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer"><RefreshCw className="lucide-inline" aria-hidden="true" />{i18nT('components.pullRequestPanel.retry')}</Btn>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <Btn type="button" onClick={handleRefresh} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-transparent text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer"><RefreshCw className="lucide-inline" aria-hidden="true" />{i18nT('components.pullRequestPanel.retry')}</Btn>
+              {requestedUrl && <a href={requestedUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border text-[12px] text-muted no-underline hover:text-text hover:bg-bg-hover"><ExternalLink className="lucide-inline" aria-hidden="true" />{i18nT('components.pullRequestPanel.open_pull_request')}</a>}
+            </div>
           </div>
         </div>
       )}

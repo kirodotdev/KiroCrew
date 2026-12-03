@@ -137,20 +137,23 @@ def test_collects_only_idle_interrupted_slots(tmp_path, dispatched):
     assert names == ["cut-short", "start-failed"]
 
 
-def test_a_reserved_slot_is_counted_as_the_sidebar_counts_it(tmp_path, dispatched):
-    """The projection serializes ``running`` as ``turn_running``, so a slot whose
-    admission is reserved but whose turn has not started shows as idle and is
-    counted on the button. It is a candidate here too, and the per-slot check
-    reports it as skipped, so ``total`` matches the count."""
+def test_a_reserved_slot_is_left_out_as_the_sidebar_leaves_it_out(tmp_path, dispatched):
+    """The projection serializes ``running`` from ``turn_in_flight``, which
+    counts a send's reservation, so a slot whose admission is reserved but whose
+    turn has not started shows as running, not interrupted, and the button does
+    not count it. It is not a candidate here either, so ``total`` matches."""
     state = _make_state(tmp_path)
     reserved = state.get_or_create_slot("reserved")
     _interrupted(reserved)
     reserved._turn_admission_reserved = True
 
-    assert [name for name, _ in mod.collect_interrupted_idle(state)] == ["reserved"]
-    out = _run(state)
-    assert out["total"] == 1
-    assert out["skipped"] == [{"slot": "reserved", "code": "slot_running"}]
+    assert reserved.to_dict()["interrupted"] is False
+    assert [name for name, _ in mod.collect_interrupted_idle(state)] == []
+
+    async def drive():
+        return mod.start_resume_all(state, {"app": ""})
+
+    assert asyncio.run(drive()) == (200, {"ok": True, "total": 0, "run_id": ""})
     dispatched.started.assert_not_awaited()
 
 

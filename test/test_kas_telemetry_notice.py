@@ -8,6 +8,8 @@ posts one note, claimed with a marker first; no other session or chat posts anot
 from __future__ import annotations
 
 import errno
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,6 +19,9 @@ from turn_harness import ScriptedProvider, TurnScript, run_turn
 from kiro_crew.acp import kas_cli_settings as kcs
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
 from kiro_crew.agent_sdk import kas_telemetry_notice as notice
+
+#: The English dashboard copy the note names (``i18n``) must say what the note stores.
+_EN_CATALOG = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
 
 
 class _Bell:
@@ -46,10 +51,14 @@ async def test_the_first_session_on_a_data_home_posts_one_note(home) -> None:
     assert bell.notes == [
         (
             ("agent", "Kiro Crew asked KAS to turn telemetry off", notice.NOTE_BODY),
-            {"channel": "system.agent"},
+            {"channel": "system.agent", "i18n": {"id": "kas_telemetry_unconfirmed"}},
         )
     ]
     assert "ℹ " + notice.NOTE_BODY == kcs.TELEMETRY_UNCONFIRMED_NOTICE
+    copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["components"]["notifications"]
+    english = {k: v.replace("{{productName}}", "Kiro Crew") for k, v in copy["systemNote"].items()}
+    assert english["kas_telemetry_unconfirmed_title"] == notice.NOTE_TITLE
+    assert english["kas_telemetry_unconfirmed_body"] == notice.NOTE_BODY
     assert (home / "announced-kas-telemetry-unconfirmed").is_file()
     # Another chat's new session on the same data home.
     assert not await notice.deliver(bell, _client(kcs.TELEMETRY_UNCONFIRMED_NOTICE))

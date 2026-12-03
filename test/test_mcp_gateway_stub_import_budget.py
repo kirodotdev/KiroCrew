@@ -183,6 +183,34 @@ def test_stub_for_a_crew_server_holds_none_of_the_heavy_modules(tmp_path):
     assert resident == [], f"a stub for a Kiro Crew server loaded: {resident}"
 
 
+def test_crew_server_stub_on_the_mtime_rule_skips_importlib_metadata(tmp_path):
+    """An installed build (no git tree) fingerprints by mtime without ``importlib.metadata``.
+
+    That module pulls ``email``, ``zipfile`` and ``csv`` into every stub of a Kiro
+    Crew server, about 1.6 MB each, to read a version the package already holds.
+    """
+    target_args = base64.urlsafe_b64encode(json.dumps(["mcp-core"]).encode()).decode()
+    argv = [*STUB_ARGV, f"--target-args-b64={target_args}"]
+    code = (
+        "import json, sys\n"
+        "import kiro_crew.mcp_gateway.stub as stub\n"
+        "import kiro_crew.code_fingerprint as cf\n"
+        "cf._git_fingerprint = lambda root: None\n"
+        f"argv = {argv!r}\n"
+        "argv[argv.index('--target-command') + 1] = sys.executable\n"
+        "args = stub._parse_args(argv)\n"
+        "before = set(sys.modules)\n"
+        "payload = stub.build_register_payload(args)\n"
+        "assert '+mtime:' in payload['binary_version'], payload['binary_version']\n"
+        "added = set(sys.modules) - before\n"
+        "print(json.dumps(sorted(m for m in added if m.startswith('importlib.metadata'))))\n"
+    )
+    result = _run_probe(tmp_path, code)
+    assert result.returncode == 0, result.stderr
+    added = json.loads(result.stdout.strip().splitlines()[-1])
+    assert added == [], f"the mtime fingerprint loaded: {added}"
+
+
 def test_stub_import_loads_even_less(tmp_path):
     """A bare import reaches neither the bridging set nor the startup modules."""
     code = (

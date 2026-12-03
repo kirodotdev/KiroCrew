@@ -1,19 +1,15 @@
-// Fenced code in a user's own message is copy-only (#44635): the scratch
-// editor behind EditableCodeBlock's pencil never writes back to the sent
-// message, so the pencil must not appear there, in the header or in a tall
-// block's footer. Agent replies keep it.
-//
-// happy-dom lays nothing out, so the block's measured height is stubbed on
-// `.pierre-surface` (the node CodeBlock measures) before render, as
-// CodeBlock.tallFooter.test.tsx does, to put every block past the tall-block
-// threshold and draw its footer row.
+// Chat code blocks carry Copy and no edit button, in a user's own message and
+// in an agent reply. Each block has one action row, its sticky header, so a
+// 30-line block shows each action exactly once. A shell block adds Run in
+// terminal beside Copy.
 
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { renderUserContent } from '../pages/chat/ChatPageMessageContent'
 import { formatToken, type PasteBlock } from '../utils/pasteTokens'
+import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
 
 vi.mock('../pierre', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -24,23 +20,14 @@ const EDIT = 'Edit code block'
 const COPY = 'Copy'
 const FENCE = '```ts\n' + Array.from({ length: 30 }, (_, i) => `const line${i} = ${i}`).join('\n') + '\n```'
 
-const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect
-
-beforeEach(() => {
-  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-    const h = this.classList.contains('pierre-surface') ? 900 : 0
-    return { height: h, width: 0, top: 0, left: 0, right: 0, bottom: h, x: 0, y: 0, toJSON() {} } as DOMRect
-  }
-})
-
 afterEach(() => {
-  HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect
+  setTerminalEnabledFlag(false)
 })
 
-describe('code blocks in a user message are copy-only', () => {
-  it('a tall block in the message shows copy in header and footer, and no edit button', () => {
+describe('chat code blocks are copy-only', () => {
+  it('a tall block in the message shows copy once, and no edit button', () => {
     render(<>{renderUserContent({ content: `look at this\n\n${FENCE}` })}</>)
-    expect(screen.getAllByLabelText(COPY)).toHaveLength(2)
+    expect(screen.getAllByLabelText(COPY)).toHaveLength(1)
     expect(screen.queryAllByLabelText(EDIT)).toHaveLength(0)
   })
 
@@ -48,12 +35,21 @@ describe('code blocks in a user message are copy-only', () => {
     const block: PasteBlock = { id: 'p1', seq: 1, lines: 32, content: FENCE }
     render(<>{renderUserContent({ content: `see\n${formatToken(block)}\nthanks`, meta: { pastes: [block] } })}</>)
     fireEvent.click(screen.getByRole('button', { expanded: false }))
-    expect(screen.getAllByLabelText(COPY)).toHaveLength(2)
+    expect(screen.getAllByLabelText(COPY)).toHaveLength(1)
     expect(screen.queryAllByLabelText(EDIT)).toHaveLength(0)
   })
 
-  it('the same block in an agent reply keeps its edit button in header and footer', () => {
+  it('the same block in an agent reply shows copy once, and no edit button', () => {
     render(<MarkdownRenderer content={FENCE} />)
-    expect(screen.getAllByLabelText(EDIT)).toHaveLength(2)
+    expect(screen.getAllByLabelText(COPY)).toHaveLength(1)
+    expect(screen.queryAllByLabelText(EDIT)).toHaveLength(0)
+  })
+
+  it('a tall shell block in an agent reply shows Run in terminal and Copy once each', () => {
+    setTerminalEnabledFlag(true)
+    const shell = '```bash\n' + Array.from({ length: 30 }, (_, i) => `echo ${i}`).join('\n') + '\n```'
+    render(<MarkdownRenderer content={shell} />)
+    expect(screen.getAllByLabelText('Run in terminal')).toHaveLength(1)
+    expect(screen.getAllByLabelText(COPY)).toHaveLength(1)
   })
 })

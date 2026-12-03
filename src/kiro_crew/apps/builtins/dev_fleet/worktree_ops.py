@@ -88,7 +88,7 @@ async def _rebase_locked(target: dict) -> dict:
     if await repository._git(path, "fetch", remote, base_branch, timeout=90) is None:
         return {"ok": False, "error": f"git fetch {remote} {base_branch} failed"}
     rc, stdout, stderr = await runtime._run_cmd(
-        ["git", "-C", path, "rebase", f"{remote}/{base_branch}"],
+        ["git", "-C", path, "rebase", f"refs/remotes/{remote}/{base_branch}"],
         timeout=180,
         mode="strict",
     )

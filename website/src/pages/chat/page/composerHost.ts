@@ -122,6 +122,10 @@ export function useComposerIntakeRefs() {
   // session. Blocks the auto-select effect from switching to a different slot
   // (which would orphan the freshly slack-linked session and break mirroring).
   const tokenConsumingRef = useRef(hasUrlToken())
+  // Bumped when that guard is released. Clearing a ref re-runs nothing, and the
+  // gateway's answer on a signed link can land after the slots, so the
+  // auto-select effect reads this to run again once the guard is gone.
+  const [tokenReleaseTick, setTokenReleaseTick] = useState(0)
   // Holds the exact text a widget action pre-filled into the composer, so the
   // eventual user-initiated send can be tagged meta.origin='widget' for
  // forensic attribution. Set on widget pre-fill, consumed
@@ -146,7 +150,7 @@ export function useComposerIntakeRefs() {
   }, [prefillHint, prefillEdited])
   return {
     prefillHint, setPrefillHint, prefillEdited, setPrefillEdited, raisePrefillHint, autoSendRef, appLaunchSendRef, autoSendTick, setAutoSendTick, newSessionRef, tokenConsumingRef, widgetPrefillRef,
-    consumedPrefillRef,
+    consumedPrefillRef, tokenReleaseTick, setTokenReleaseTick,
   }
 }
 
@@ -250,7 +254,7 @@ export function useComposerVoiceHost({
   // splices a picked file token at it, and dictation splices the transcript at
   // it — so ChatPage owns the refs and hands them to the atom.
   const voiceCaretRef = useRef<{ start: number; end: number } | null>(null)
-  const voicePendingCaretRef = useRef<number | null>(null)
+  const voicePendingCaretRef = useRef<number | { start: number; end: number } | null>(null)
   // Splice into the LIVE composer only when the target slot is both the active
   // slot AND the slot the composer's `input` currently belongs to. On a slot
   // switch, activeSlotRef updates synchronously in render, but the composer's

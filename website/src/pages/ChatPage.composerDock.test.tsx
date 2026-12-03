@@ -72,6 +72,12 @@ vi.mock('../hooks/useSessionActions', async (orig) => ({
   closeSessionAsking: (_d: unknown, slot: string, onNoAsk?: () => void) => { closeAsk.closed.push(slot); closeAsk.noAsk.push(onNoAsk) },
 }))
 
+const postOptionNote = vi.hoisted(() => vi.fn())
+vi.mock('../api/client', async (orig) => {
+  const real = await orig<typeof import('../api/client')>()
+  return { ...real, api: { ...real.api, postOptionNote } }
+})
+
 import ComposerDockView from './chat/page/ComposerDockView'
 import { dismissFollowupItem } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
@@ -282,5 +288,24 @@ describe('ComposerDockView', () => {
   it('offers no close chip in an embedded panel', () => {
     render(<ComposerDockView {...dockProps({ embedded: true, followUpAction: { label: 'Done' } })} />)
     expect(seen.chatInput!.followUpAction).toBeNull()
+  })
+
+  it("posts a note chip to the active slot's note route, then offers nothing from that row", async () => {
+    postOptionNote.mockReset().mockResolvedValue({ ok: true })
+    render(<ComposerDockView {...dockProps({
+      followUpOptions: ['Show the log'], followUpNotes: ['Wait for CI'], followUpAction: { label: 'Done' }, followUpSourceKey: 'row-1',
+    })} />)
+    expect(seen.chatInput!.followUpNotes).toEqual(['Wait for CI'])
+    await act(async () => { await (seen.chatInput!.onFollowUpNote as (l: string) => Promise<unknown>)('Wait for CI') })
+    expect(postOptionNote).toHaveBeenCalledWith('slot-a', 'Wait for CI')
+    expect(seen.chatInput!.followUpOptions).toEqual([])
+    expect(seen.chatInput!.followUpNotes).toEqual([])
+    expect(seen.chatInput!.followUpAction).toBeNull()
+  })
+
+  it('offers note chips in an embedded panel', () => {
+    render(<ComposerDockView {...dockProps({ embedded: true, followUpNotes: ['Wait for CI'], followUpSourceKey: 'row-1' })} />)
+    expect(seen.chatInput!.followUpNotes).toEqual(['Wait for CI'])
+    expect(seen.chatInput!.onFollowUpNote).toEqual(expect.any(Function))
   })
 })

@@ -7,6 +7,7 @@ the slug in ``code``. Shared fixtures live in ``external_registry_helpers.py``.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -595,6 +596,81 @@ class TestStrictSshRouteRefusal:
             _git_output_is_ssh_name_unresolved("remote: ssh: Could not resolve hostname x: y")
             is False
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("marker", "state", "names_the_grant"),
+        [
+            ({"_registry": "acme-index"}, "config row", True),
+            ({"_catalog": True}, "config row", False),
+            ({"_registry": "acme-index"}, "granted", False),
+            ({"_registry": "acme-index"}, "build-pinned", False),
+        ],
+        ids=["grantable registry row", "catalog row", "granted registry", "build-pinned registry"],
+    )
+    async def test_only_a_grantable_registry_row_names_the_registry_trust_grant(
+        self, tmp_path, monkeypatch, marker, state, names_the_grant
+    ):
+        # Settings > Security > Registry trust grants only a hand-added registry
+        # that is not granted yet; every other row keeps the plain sentence.
+        from types import SimpleNamespace
+
+        from kiro_crew.apps import registry as reg
+        from kiro_crew.apps.registry_pipeline import checkout, sources
+        from kiro_crew.config.loader import _invalidate_config_cache, registry_trust_path
+
+        index_repo = "https://git.example.test/team/apps-index.git"
+        home = tmp_path / "kirocrew-home"
+        home.mkdir()
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        rows = [] if state == "build-pinned" else [{"name": "acme-index", "repo": index_repo}]
+        (home / "config.json").write_text(json.dumps({"registries": rows}), encoding="utf-8")
+        _invalidate_config_cache()
+        pinned = [SimpleNamespace(name="acme-index", repo=index_repo, branch="main", trust="index")]
+        monkeypatch.setattr(
+            sources, "_pinned_registries", lambda: pinned if state == "build-pinned" else []
+        )
+        if state == "granted":
+            registry_trust_path().write_text(
+                json.dumps({"version": 1, "owner_trusted": [index_repo.removesuffix(".git")]}),
+                encoding="utf-8",
+            )
+
+        postures: list[bool] = []
+
+        async def _fake_clone_build(git_url, app_name, log_lines, branch="main", **kwargs):
+            postures.append(kwargs["index_originated"])
+            return checkout._strict_ssh_route_failure(
+                _SSH_APP_URL, _SSH_NAME_UNRESOLVED.decode(), app_name
+            )
+
+        entry = {"name": "proxy-only-app", "repo": _SSH_APP_URL, "branch": "main", **marker}
+        monkeypatch.setattr(reg, "get_registry_app", lambda n: entry)
+        monkeypatch.setattr(reg, "app_admission_denied", lambda *a, **k: None)
+        monkeypatch.setattr(reg, "git_unavailable_refusal", lambda _n: None)
+        # The fresh-index confirmation fails, as it does when the index is unreadable.
+        monkeypatch.setattr(reg, "_owner_tier_confirmed", AsyncMock(return_value=False))
+        monkeypatch.setattr(reg, "_fetch_app_manifest", AsyncMock(return_value={}))
+        monkeypatch.setattr(reg, "_clone_build_app", _fake_clone_build)
+        try:
+            result = await reg.install_from_registry("proxy-only-app")
+        finally:
+            _invalidate_config_cache()
+
+        # The posture is unchanged: every row still clones credential-free.
+        assert postures == [True]
+        _assert_strict_ssh_route_refusal(result)
+        banner = result["error"]
+        # The manual clone stays the first suggestion.
+        assert banner.startswith(checkout._STRICT_SSH_ROUTE_ERROR)
+        if names_the_grant:
+            assert "Settings > Security > Registry trust" in banner
+            assert "your own git and ssh setup" in banner
+            assert "install scripts" in banner
+            assert "acme-index" not in banner
+            assert "git.example.test" not in banner
+        else:
+            assert banner == checkout._STRICT_SSH_ROUTE_ERROR
 
 
 class TestCloneLocaleIsPinnedForDeterministicClassifier:

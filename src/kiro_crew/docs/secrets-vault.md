@@ -56,6 +56,18 @@ row opens its pane.
 If a value fails to save, the form keeps what you typed rather than clearing it,
 so you do not have to fetch the credential again.
 
+An MCP server's `secret://` reference is resolved only when the MCP gateway
+starts that server. On an MCP registry-governed install
+(`agent.mcp_registry_mode`), the gateway starts none of your own servers, so no
+`secret://` reference is resolved for them while that mode is on, and Kiro
+Crew does not start such a server. Turning on routing for it does not change
+that. Only a server the organization's MCP registry lists runs in that mode:
+remove the server, or ask the registry's administrator to list it. A listed
+server does not get a vault value either: nothing resolves a `secret://`
+reference in its env, a `"type": "registry"` entry in `~/.kiro/crew/mcp.json`
+or `~/.kiro/settings/mcp.json` included, so while that mode is on no
+`secret://` reference is resolved for any of your MCP servers.
+
 ## Signing in to a website from the vault
 
 When the agent's browser asks you to sign in, the

@@ -12,10 +12,16 @@ from __future__ import annotations
 
 import json
 import struct
+import subprocess
+import sys
 from pathlib import Path
+
+from test_mcp_slim_entry import _child_env
 
 from kiro_crew import subagent
 from kiro_crew import vector_memory as vm
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.vector_memory import VectorMemoryStore
 
 _DIM = 1024  # shipped embedding width; one blob is _DIM * 4 bytes
@@ -154,3 +160,24 @@ def test_large_store_refused_on_a_small_host(tmp_path: Path, monkeypatch) -> Non
     # ...but it is NOT retained as resident, and the refused token is set.
     assert store._semantic_scoring is None
     assert store._semantic_scoring_refused is not None
+
+
+def test_the_cap_read_leaves_the_sub_agent_manager_unloaded(tmp_path: Path) -> None:
+    """The first scoring-set build in a fresh process reads free memory without loading the manager."""
+    code = (
+        "import sys\n"
+        "from kiro_crew import vector_memory as vm\n"
+        "assert vm._semantic_scoring_max_bytes() >= vm._SEMANTIC_SCORING_MAX_BYTES\n"
+        "print('kiro_crew.subagent' in sys.modules)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        env=_child_env(tmp_path),
+        cwd=str(tmp_path),
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=False,
+        **UTF8_TEXT,
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    assert done.stdout.strip().splitlines()[-1] == "False"

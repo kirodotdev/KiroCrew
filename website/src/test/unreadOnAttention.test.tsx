@@ -96,6 +96,15 @@ describe('chatMessageMarksUnread', () => {
   it('still badges the other assistant notices, such as a stuck turn', () => {
     expect(chatMessageMarksUnread('assistant', 'stuck_turn')).toBe(true)
   })
+
+  it.each(['trust_reset_notice', 'trust_kept_notice'])("never badges a boot's Trust row (%s)", (kind) => {
+    expect(chatMessageMarksUnread('system', undefined, kind)).toBe(false)
+  })
+
+  it('still badges any other system row, kind or not', () => {
+    expect(chatMessageMarksUnread('system')).toBe(true)
+    expect(chatMessageMarksUnread('system', undefined, 'skill_load')).toBe(true)
+  })
 })
 
 describe('memberThreadRowMarksUnread', () => {
@@ -208,6 +217,16 @@ describe('unread badge over the dashboard socket', () => {
       slot: BACKGROUND, role: 'assistant', ts: '2026-09-28T00:00:00Z',
       content: '♻️ This session was recycled by the watchdog (memory limit (2425MB)).',
       meta: { kind: 'compaction', notice: 'session_recycled', mid: 'm-recycle' },
+    } })
+    expect(unread()).not.toContain(BACKGROUND)
+  })
+
+  it.each(['trust_kept_notice', 'trust_reset_notice'])("off: a boot's Trust row (%s) leaves a background session unbadged", (kind) => {
+    const ws = mount()
+    send(ws, { type: 'chat_message', data: {
+      slot: BACKGROUND, role: 'system', ts: '2026-09-28T00:00:00Z',
+      content: 'Trust mode is still on: Kiro Crew restarted without being stopped.',
+      meta: { kind, approval_mode: 'trust', mid: 'm-trust' },
     } })
     expect(unread()).not.toContain(BACKGROUND)
   })

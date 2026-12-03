@@ -3,10 +3,11 @@ import { normalizeRect, cropCanvas, canvasToFile, type SnipRect } from '../hooks
 
 import { i18nT } from '../i18n/t'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 
-// Escape stays on this overlay's own bubble-phase window listener (below), so
-// a surface that consumes Escape first (voice recording) still keeps it. The
-// trap is wired with Escape off and a stable no-op in its place.
+// Escape is this overlay's layer on the Escape stack (below), so the trap is
+// wired with Escape off and a stable no-op in its place.
 const NO_ESCAPE = () => {}
 
 interface Props {
@@ -44,11 +45,15 @@ export default function SnipOverlay({ frame, onComplete, onCancel, onError }: Pr
   // runs once per frame, not on every drag-induced re-render.
   const dataUrl = useMemo(() => frame.toDataURL(), [frame])
 
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel() }
-    window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  }, [onCancel])
+  // Escape cancels through the page-wide Escape stack (#25202). The overlay
+  // opens over whatever was open, so it is the newest layer and one Escape
+  // cancels only it, not a sidebar flyout or menu left open under it. A press
+  // from inside another dialog in front is that dialog's.
+  useEscapeLayer(true, e => {
+    if (escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    onCancel()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
 
   const rel = (e: React.MouseEvent) => {
     const r = surfaceRef.current?.getBoundingClientRect()
@@ -124,8 +129,8 @@ export default function SnipOverlay({ frame, onComplete, onCancel, onError }: Pr
     >
       {/* Freeform pointer-drag crop region (like macOS Cmd+Shift+4). There is no
           ARIA role that models "drag a rectangle to select", and there is no
-          per-pixel keyboard equivalent; Escape-to-cancel is wired globally on the
-          window (see the keydown effect above) and the parent is role="dialog".
+          per-pixel keyboard equivalent; Escape-to-cancel is wired globally through
+          the Escape stack (see useEscapeLayer above) and the parent is role="dialog".
           Hence the scoped disable for the mouse-only drag surface. */}
       {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
       <div

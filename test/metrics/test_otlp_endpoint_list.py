@@ -435,7 +435,7 @@ class TestGates:
     def test_consent_off_builds_no_reader_even_for_a_locked_one(self, monkeypatch, tmp_path):
         _provider(monkeypatch, [BUILD_DEST])
         built: list = []
-        monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c: built.append(d) or None)
+        monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c, **_: built.append(d) or None)
         cfg = KiroCrewConfig(telemetry=TelemetryConfig(enabled=False))
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
         with patch.object(pm, "_default_metrics_dir", return_value=tmp_path):
@@ -445,7 +445,7 @@ class TestGates:
     def test_the_env_opt_out_builds_no_reader_even_for_a_locked_one(self, monkeypatch, tmp_path):
         _provider(monkeypatch, [BUILD_DEST])
         built: list = []
-        monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c: built.append(d) or None)
+        monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c, **_: built.append(d) or None)
         cfg = KiroCrewConfig(telemetry=TelemetryConfig(enabled=True))
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
         monkeypatch.setenv("KIROCREW_TELEMETRY", "0")
@@ -698,7 +698,7 @@ class TestRecheckFollowsTheList:
                     live.remove(self)
                 return super().shutdown(*args, **kwargs)
 
-        def fake_reader(dest, cfg):
+        def fake_reader(dest, cfg, **_):
             return _Tracked(dest.name)
 
         monkeypatch.setattr(pm, "_build_otlp_reader", fake_reader)

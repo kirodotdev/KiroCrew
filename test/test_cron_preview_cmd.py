@@ -308,7 +308,7 @@ class TestCronPreviewCallToolPath:
         events: list[str] = []
 
         class _FakeClient:
-            def __init__(self, server, session_key=""):
+            def __init__(self, server, session_key="", answer_by=None):
                 events.append(f"start {server} session_key={session_key!r}")
 
             def call_tool(self, tool, args):

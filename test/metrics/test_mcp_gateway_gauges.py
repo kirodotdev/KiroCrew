@@ -281,7 +281,7 @@ def gatewayd_env(monkeypatch, tmp_path):
 
     readers: list = []
 
-    def _reader_for(dest, cfg):
+    def _reader_for(dest, cfg, **_):
         reader = InMemoryMetricReader()
         reader.dest_name = dest.name
         readers.append(reader)

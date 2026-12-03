@@ -154,20 +154,32 @@ def never_fires_warning(schedule: CronSchedule) -> str:
     edit and save -- and the add and update surfaces show this caveat beside
     their success answer, so the caller learns the job never runs.
     """
+    if not never_fires(schedule):
+        return ""
+    return (
+        f"cron expression {schedule.cron_expr!r} matches no calendar date, "
+        "so this job never runs; it is saved as given"
+    )
+
+
+def never_fires(schedule: CronSchedule) -> bool:
+    """True for a cron schedule that matches no calendar date (``0 0 31 2 *``).
+
+    The one test every listing asks before it marks a job as never running;
+    :func:`never_fires_warning` is its wording. Anything but a cron expression,
+    and any other croniter failure, answers False: those are not this defect.
+    """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if schedule.kind != "cron" or not schedule.cron_expr:
-        return ""
+        return False
     try:
         croniter(schedule.cron_expr, seams.datetime.now(timezone.utc)).get_next(float)
     except CroniterBadDateError:
-        return (
-            f"cron expression {schedule.cron_expr!r} matches no calendar date, "
-            "so this job never runs; it is saved as given"
-        )
+        return True
     except Exception:
-        return ""
-    return ""
+        return False
+    return False
 
 
 def never_fires_fix_hint(job_id: str) -> str:

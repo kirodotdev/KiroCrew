@@ -35,7 +35,6 @@ from __future__ import annotations
 import collections
 import json
 import math
-import os
 import re
 import shutil
 import tempfile
@@ -53,6 +52,7 @@ from kiro_crew.apps.manifest import (
     SEMVER_RE,
     AppManifest,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.platform_compat import first_linked_ancestor, is_link_or_junction
 from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.user_json import loads_user_json
@@ -1476,7 +1476,7 @@ def convert_plugin_package(
             if out_dir.exists():
                 out_dir.rmdir()
                 removed_empty_out_dir = True
-            os.replace(staging, out_dir)
+            replace_with_retry(staging, out_dir)
         except OSError as exc:
             if removed_empty_out_dir:
                 # Put it back. A failed import must not consume something that was

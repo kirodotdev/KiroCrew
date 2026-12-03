@@ -119,10 +119,20 @@ _TAIL_CLS_BOUND = 1024
 #: ``kind`` and ``notice`` (``is_system_notice``), a dispatching inject's
 #: ``injectKind`` (``_is_turn_inject``), and the applied quiet end's trusted tool
 #: identity and flag (``is_quiet_end_row``), without which a turn that ended
-#: through ``nothing_to_do`` reads as interrupted until the window loads. Each is
-#: kept only as a short scalar; every other key (tool payloads, variants,
-#: records) is left out of the tail.
-_TAIL_META_KEYS = ("kind", "injectKind", "notice", "tool_name", "mcp_server", "ends_turn")
+#: through ``nothing_to_do`` reads as interrupted until the window loads, and a
+#: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
+#: row an earlier release wrote with no ``kind``. Each is kept only as a short
+#: scalar; every other key (tool payloads, variants, records) is left out of the
+#: tail.
+_TAIL_META_KEYS = (
+    "kind",
+    "injectKind",
+    "notice",
+    "tool_name",
+    "mcp_server",
+    "ends_turn",
+    "approval_mode",
+)
 _TAIL_SCALAR_BOUND = 128
 
 

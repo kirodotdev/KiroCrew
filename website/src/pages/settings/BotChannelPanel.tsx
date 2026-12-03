@@ -465,6 +465,12 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
   const secretsRef = useRef({ botToken, botClear, botId, botIdClear })
   useEffect(() => { secretsRef.current = { botToken, botClear, botId, botIdClear } }, [botToken, botClear, botId, botIdClear])
   const [saved, setSaved] = useState(false)
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const thresholdTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => {
+    clearTimeout(savedTimer.current)
+    clearTimeout(thresholdTimer.current)
+  }, [])
   const [restartHint, setRestartHint] = useState(false)
   const [verifyWarning, setVerifyWarning] = useState('')
   const [tokenVerified, setTokenVerified] = useState(false)
@@ -544,7 +550,8 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
       setDraft(d => (d && d.session_folder_on && !d.session_folder.trim() && vars.session_folder === spec.name
         ? { ...d, session_folder: vars.session_folder }
         : d))
-      setTimeout(() => setSaved(false), 6000)
+      clearTimeout(savedTimer.current)
+      savedTimer.current = setTimeout(() => setSaved(false), 6000)
       qc.invalidateQueries({ queryKey: [spec.queryKey] })
     },
   })
@@ -552,11 +559,14 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
   const handleSave = useCallback(() => {
     if (!draft) return
     setSaveError('')
+    clearTimeout(thresholdTimer.current)
     setThresholdError('')
+    clearTimeout(savedTimer.current)
+    setSaved(false)
     const pct = parseWholeNumber(draft.soft_threshold_pct)
     if (pct === null || pct < 1 || pct > 100) {
       setThresholdError(i18nT('pages.settings.botChannelPanel.soft_context_threshold_must_be_a_number_between'))
-      setTimeout(() => setThresholdError(''), 8000)
+      thresholdTimer.current = setTimeout(() => setThresholdError(''), 8000)
       return
     }
     const payload: Partial<BotChannelConfigSave> = {

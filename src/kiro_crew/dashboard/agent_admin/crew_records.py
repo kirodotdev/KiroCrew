@@ -605,7 +605,7 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
     if memory_store not in ("", DEFAULT_MEMORY_STORE):
         return web.json_response(
             {
-                "error": "A new Bot receives its own empty member memory automatically",
+                "error": "A new bot gets its own empty memory automatically",
                 "code": "member_memory_required",
             },
             status=400,

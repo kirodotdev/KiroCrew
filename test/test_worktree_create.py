@@ -1244,6 +1244,35 @@ class TestResolveBaseRef:
     def test_falls_back_to_head_without_remote(self, repo):
         assert _resolve_base_ref(str(repo)) == "HEAD"
 
+    def test_a_local_branch_named_origin_head_does_not_move_the_base(
+        self, tmp_path, _repo_template, monkeypatch
+    ):
+        # Plain git, so this runs where no OS sandbox can: it checks which ref git
+        # reads, not how git is launched.
+        def run_git(args, cwd, **_kwargs):
+            return subprocess.run(
+                ["git", *args],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=_fixture_git_env(),
+            )
+
+        monkeypatch.setattr(wt_mod, "_run_git", run_git)
+        repo = tmp_path / "proj"
+        shutil.copytree(_repo_template, repo)
+        remote_default = _resolve_commit(str(repo), "HEAD")
+        _git("update-ref", "refs/remotes/origin/main", remote_default, cwd=repo)
+        _git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", cwd=repo)
+        _git("commit", "-q", "--allow-empty", "-m", "local only", cwd=repo)
+        _git("branch", "origin/HEAD", "HEAD", cwd=repo)
+
+        base = _resolve_base_ref(str(repo))
+
+        assert base == "refs/remotes/origin/HEAD"
+        assert _resolve_commit(str(repo), base) == remote_default
+
 
 class TestAllowedRootBoundary:
     """Unit coverage for the path barrier that answers the CodeQL path finding.

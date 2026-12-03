@@ -27,6 +27,7 @@ from kiro_crew.cron_service.schedule import (
     format_schedule,
     get_local_tz,
     job_zone_name,
+    never_fires,
 )
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.platform import redact_via_context as redact
@@ -74,11 +75,24 @@ def _format_next_run(job: Any, now: float, local_tz: Any) -> str:
     return f"\n  Next run: {local_str} ({rel})"
 
 
+def _format_never_runs(job: Any) -> str:
+    """The line that takes the place of ``Next run`` for a job that never runs.
+
+    Names the agent's own ``cron_update`` rather than the CLI the ``kirocrew cron
+    list`` hint names, because the reader here is the agent holding that tool.
+    """
+    expr = _sanitize(getattr(job.schedule, "cron_expr", "") or "")
+    return (
+        f"\n  never runs: cron {expr!r} matches no calendar date; "
+        f'change it with cron_update(job_id="{job.id}", cron_expr="<expression>")'
+    )
+
+
 def _sanitize(s: str) -> str:
     """Redact credentials and exfiltration URLs from a string.
 
     Routes through the context-aware ``redact`` shim so a loaded companion's
-    extra regexes apply; standalone is byte-for-byte today's two-pass.
+    extra regexes apply; standalone it is the plain ``security.redact``.
     """
     return redact(s)
 
@@ -261,6 +275,9 @@ def _render_cron_list_json(jobs: list[Any]) -> str:
             "mode": _job_kind(job),
             "enabled": bool(getattr(job, "enabled", True)),
             "schedule": format_schedule(job.schedule, tz_name=job_zone_name(job)),
+            # The same field `GET /api/crons` rows carry: a consumer reading an
+            # `enabled` job must be able to tell one that never fires apart.
+            "never_runs": never_fires(job.schedule),
             "every_secs": getattr(job.schedule, "every_secs", None),
             "minimal_context": bool(job.minimal_context),
             "persistent_session": bool(job.persistent_session),
@@ -389,15 +406,29 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
     # ``^\d+ cron job\(s\): \d+ active, \d+ paused$``. The "compact mode"
     # hint and the ``verbose=true`` / ``ids=[...]`` opt-outs are documented
     # on the cron_list tool description instead, where MCP clients see them.
+    # "active" counts enabled jobs, a never-running one included: the row
+    # below carries that distinction, the locked header does not.
     header = f"{len(jobs)} cron job(s): {active} active, {paused} paused\n"
     lines: list[str] = [header]
     now = time.time()
     tz_name, local_tz = get_local_tz()
     running = running_since_by_job(config_dir())
     for j in jobs:
-        status = "active" if j.enabled else "paused"
+        # "never runs" in place of "active", with the reason where `Next run`
+        # would sit, as `kirocrew cron list` and the Schedule page show it. A
+        # paused job stays "paused": resuming it would not make it run either,
+        # but pausing is what the reader did and what the token reports.
+        never_runs = j.enabled and never_fires(j.schedule)
+        if not j.enabled:
+            status = "paused"
+        elif never_runs:
+            status = "never runs"
+        else:
+            status = "active"
         sched = format_schedule(j.schedule, tz_name=job_zone_name(j) or tz_name)
-        next_line = _sanitize(_format_next_run(j, now, local_tz))
+        next_line = (
+            _format_never_runs(j) if never_runs else _sanitize(_format_next_run(j, now, local_tz))
+        )
         san_name = _sanitize(j.name)
         san_sched = _sanitize(sched)
         kind = _job_kind(j)

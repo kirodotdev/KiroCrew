@@ -550,6 +550,31 @@ def test_a_bot_off_kas_whose_old_agent_only_granted_tools_gets_no_hold():
     assert [h["capability"] for h in held] == ["fs_write"]
 
 
+def test_a_bot_whose_old_agent_only_granted_aws_services_gets_no_hold():
+    """``use_aws.allowedServices`` only lists services kiro-cli runs unasked: a grant,
+    left out of the move as every grant is, and not counted as a restriction."""
+    from kiro_crew.mate_config_migration import _restrictions, carried_policy
+
+    aws = {"use_aws": {"allowedServices": ["s3"], "autoAllowReadonly": True}}
+    source = {**_FILE, "toolsSettings": aws}
+
+    assert "toolsSettings" not in carried_policy(BASE, source)
+    assert _restrictions(source) == set()
+    _, held = mate_held_rules.split_policy(True, BASE, carried_policy(BASE, source), _FILE)
+    assert held == []
+
+
+def test_an_aws_entry_that_also_denies_services_is_still_held():
+    from kiro_crew.mate_config_migration import carried_policy
+
+    entry = {"allowedServices": ["s3"], "deniedServices": ["iam"]}
+    source = {**_FILE, "toolsSettings": {"use_aws": entry}}
+
+    assert carried_policy(BASE, source)["toolsSettings"] == {"use_aws": entry}
+    _, held = mate_held_rules.split_policy(True, BASE, carried_policy(BASE, source), _FILE)
+    assert len(held) == 1
+
+
 def test_a_limit_keeps_the_grants_in_its_own_entry_as_its_exceptions():
     """``denyByDefault`` with ``allowedCommands`` is one rule: the commands are what
     it still allows, so dropping them would refuse calls the old agent ran."""
@@ -1012,6 +1037,21 @@ def test_a_kiro_cli_helper_of_a_bot_with_held_limits_is_refused_and_nothing_else
         ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
         with pytest.raises(AcpAgentUnavailable):
             start("plain", "subagent:abc")
+
+
+@pytest.mark.parametrize(
+    "grant",
+    [{"allowedServices": ["s3"]}, {"autoAllowReadonly": True}],
+    ids=["services", "readonly"],
+)
+def test_a_helpers_aws_grant_pre_approves_a_held_aws_limit(grant):
+    """Kiro CLI runs the services ``use_aws.allowedServices`` lists with no permission
+    request, as it runs read-only AWS calls under ``autoAllowReadonly``, so a helper
+    whose own spec sets either pre-approves what a held AWS limit covers, and nothing else."""
+    spec = {"name": "helper", "toolsSettings": {"use_aws": grant}}
+
+    assert mate_held_rules._pre_approves_held(spec, {mate_held_rules._tool_capability("use_aws")})
+    assert not mate_held_rules._pre_approves_held(spec, {"web_fetch"})
 
 
 def test_an_unreadable_workspace_helper_spec_is_not_replaced_by_the_users(

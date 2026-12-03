@@ -858,6 +858,8 @@ class TestProfileLoadsBeforeTheServiceStarts:
         order: list[str] = []
         monkeypatch.setenv("USER", "tester")
         monkeypatch.setattr(svc_linux, "_current_user", lambda: "tester")
+        # A root runner reads the user scope as unreachable and skips its `show`.
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
         monkeypatch.setattr(svc_linux, "render_unit", lambda *_a, **_kw: "unit")
         monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
         monkeypatch.setattr(
@@ -870,10 +872,15 @@ class TestProfileLoadsBeforeTheServiceStarts:
             "install_apparmor_profile",
             lambda _uid: (order.append("load-profile"), aa.ProfileOutcome(True, "installed"))[1],
         )
+        # The one unprivileged `show` before the write asks the user scope about
+        # our unit; an empty answer reads as unreachable, so the install goes on.
         monkeypatch.setattr(
             svc_linux,
             "_systemctl",
-            lambda *args: (order.append(args[0]), MagicMock(returncode=0))[1],
+            lambda *args, **_kw: (
+                order.append(args[0]),
+                MagicMock(returncode=0, stdout="", stderr=""),
+            )[1],
         )
         # _seed_env_file calls _sudo_run("test", "-e", ...) which blocks for a
         # sudo password on non-Linux hosts (macOS). The function is best-effort
@@ -884,6 +891,7 @@ class TestProfileLoadsBeforeTheServiceStarts:
 
         assert outcome.ok is True
         assert order == [
+            "show",
             "write-unit",
             "load-profile",
             "daemon-reload",

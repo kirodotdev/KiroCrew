@@ -373,6 +373,8 @@ def archive_auto_skill(loader: SkillsLoader, name: str) -> bool:
 
     Refuses non-auto skills. Returns True on success.
     """
+    from kiro_crew.atomic_write import rename_with_retry
+
     if not loader.is_auto_generated(name):
         return False
     slug = name.split("/", 1)[1]
@@ -389,7 +391,11 @@ def archive_auto_skill(loader: SkillsLoader, name: str) -> bool:
         while (loader._archive_root() / f"{slug}-{i}").exists():
             i += 1
         dest = loader._archive_root() / f"{slug}-{i}"
-    shutil.move(str(src), str(dest))
+    try:
+        rename_with_retry(src, dest)
+    except OSError as exc:
+        logger.warning("Could not archive %s; it stays live: %s", name, exc)
+        return False
     loader._invalidate_iter_cache()
     logger.info("Archived auto skill: %s", name)
     return True
@@ -407,6 +413,7 @@ def restore_auto_skill(loader: SkillsLoader, slug: str) -> str | None:
     unacquired lock is a refusal rather than a licence to claim uncoordinated.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.atomic_write import rename_with_retry
 
     if not loader._is_pending_slug_safe(slug):
         return None
@@ -428,7 +435,11 @@ def restore_auto_skill(loader: SkillsLoader, slug: str) -> str | None:
             )
             return None
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dest))
+        try:
+            rename_with_retry(src, dest)
+        except OSError as exc:
+            logger.warning("Could not restore %s; it stays archived: %s", name, exc)
+            return None
     loader._invalidate_iter_cache()
     logger.info("Restored auto skill: %s", name)
     return name

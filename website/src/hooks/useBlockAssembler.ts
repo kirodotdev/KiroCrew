@@ -218,7 +218,7 @@ export function parseBlocks(raw: string, streaming: boolean): ContentBlock[] {
     // but an explicit language must never lose to content sniffing.
     else if (lang === 'excalidraw') type = 'excalidraw'
     else if (lang === 'diff' || isDiffContent(code, lang)) type = 'diff'
-    const block: ContentBlock = { type, content: code, language: lang, complete, startLine: codeStart }
+    const block: ContentBlock = { type, content: code, language: lang, complete, startLine: codeStart, endLine: codeStart + codeBuf.length - (closed ? 0 : 1) }
     if (fenceInfo) block.info = fenceInfo
     // Finished streaming is not the same as an observed closer: a finalized
     // fence that never closed may hold the rest of the reply, so the renderer

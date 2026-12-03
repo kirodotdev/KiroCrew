@@ -462,6 +462,16 @@ async def persist_step_usage_row(
         logger.debug("workflow usage row persist failed", exc_info=True)
 
 
+def step_gate_app_kwargs(app: str) -> dict[str, Any]:
+    """The ``stream_and_collect`` keyword a step of an app's run is judged with.
+
+    A run an app started (``ExecutionContext.app``) has each step's tool calls judged
+    by the gate under that app's own profile, so ``POLICY ∩ PROFILE`` binds them as it
+    binds the app's own turns; a run nobody attributed to an app passes none.
+    """
+    return {"app": app} if app else {}
+
+
 def build_agent_fn(
     sessions: Any,
     *,
@@ -528,6 +538,7 @@ def build_agent_fn(
             backend_kwargs=backend_kwargs,
             named=not ephemeral,
             memory_scope=memory_scope,
+            **shared_nodes.owning_app_kwargs(app),
         )
         shared = shared_nodes.is_placed(key)
         try:
@@ -571,6 +582,7 @@ def build_agent_fn(
                 on_complete=stop.on_complete,
                 on_event=step_on_event(key, refusals, opts, provider),
                 spec_hooks=SessionSpecGate(provider, key),
+                **step_gate_app_kwargs(app),
             )
             text = step_text(refusals, text, opts)
             # ── Per-turn usage row: attribute workflow spend. ──

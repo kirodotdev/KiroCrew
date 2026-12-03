@@ -213,8 +213,8 @@ def inject_workflow_result(
         if slot is None:
             if snapshot.get("memory_mode", "persistent") != "persistent":
                 return False
-            # Never adopt an app-owned slot under the run's key: linking it would
-            # hand the app the originating session's transcript.
+            # Never adopt a slot an app owns or a script cron opened under the run's
+            # key: linking it would hand that holder the originating session's transcript.
             if app_holds_gateway_key(state, f"workflow-{run_id}", "workflow.inject_result"):
                 return False
             # A re-fire reuses its existing fallback slot; only a NEW slot is

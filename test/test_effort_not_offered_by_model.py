@@ -328,6 +328,7 @@ class TestTheSelectionCapabilitiesReport:
         provider.get_valid_effort_levels.return_value = ["low", "high"]
         provider.ultracode_enabled.return_value = None
         provider.fast_mode_enabled.return_value = None
+        provider.auto_mode_enabled.return_value = None
 
         data = await _capabilities(slot, provider)
 
@@ -367,6 +368,7 @@ class TestTheSelectionCapabilitiesReport:
         provider.get_valid_effort_levels.return_value = ["low", "high"]
         provider.ultracode_enabled.return_value = None
         provider.fast_mode_enabled.return_value = None
+        provider.auto_mode_enabled.return_value = None
         provider.effort_left_unapplied.return_value = answer
 
         data = await _capabilities(slot, provider)

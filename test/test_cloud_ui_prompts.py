@@ -12,10 +12,12 @@ Ctrl-C re-raise. This file pins the rest of :mod:`kiro_crew.cloud.ui`:
 * the cursor picker enters cbreak mode, redraws in place, and restores the terminal
   attributes however it exits; past nine items it reads a whole typed number;
 * ``_read_key`` reads a whole arrow-key escape sequence;
-* ``Steps``, the one-line helpers and ``Spinner`` in both modes.
+* ``Steps``, the one-line helpers and ``Spinner`` in both modes;
+* off a terminal on Windows every printed symbol has an ASCII stand-in.
 
-Colors are blanked for every test, so assertions do not depend on whether the
-developer's stdout is a TTY. ``input``, stdin and ``termios``/``tty`` are faked.
+Colors are blanked and the symbols kept for every test, so assertions do not
+depend on whether the developer's stdout is a TTY or which OS runs them.
+``input``, stdin and ``termios``/``tty`` are faked.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ def _plain_text(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     for name in _COLORS:
         _floor_monkeypatch.setattr(ui, name, "")
     _floor_monkeypatch.setattr(ui, "_ENABLE_COLOR", False)
+    _floor_monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
 
 
 def _answers(monkeypatch: pytest.MonkeyPatch, replies: Iterable[str | type[BaseException]]):
@@ -281,6 +284,56 @@ class TestOutput:
         ui.detail("d")
         ui.note("n")
         assert capsys.readouterr().out == "  → i\n  OK o\n  Warning: w\n  Error: f\n    d\n  n\n"
+
+
+class _Stdout(io.StringIO):
+    def __init__(self, tty: bool) -> None:
+        super().__init__()
+        self._tty = tty
+
+    def isatty(self) -> bool:
+        return self._tty
+
+
+class TestAsciiFallback:
+    """A Windows capture (PowerShell decodes with the OEM code page) gets ASCII, never mojibake."""
+
+    @pytest.mark.parametrize(
+        ("platform", "tty", "ascii_only"),
+        [
+            ("win32", False, True),  # captured by PowerShell, redirected to a file
+            ("win32", True, False),  # an interactive console
+            ("linux", False, False),  # a CI log or a pipe reads UTF-8
+            ("darwin", False, False),
+        ],
+    )
+    def test_only_a_windows_stream_off_a_terminal_drops_the_symbols(
+        self, platform: str, tty: bool, ascii_only: bool
+    ) -> None:
+        assert ui._ascii_only(_Stdout(tty), platform) is ascii_only
+
+    def test_every_printed_line_is_ascii(self, monkeypatch, capsys) -> None:
+        monkeypatch.setattr(ui, "_ASCII_ONLY", True, raising=False)
+        monkeypatch.setattr(ui, "_supports_cursor_menu", lambda: False)
+        asked = _answers(monkeypatch, ["", ""])
+        ui.Steps(1).step("Deploy")
+        ui.info("Checking AWS access…")
+        ui.ok("account 123 · us-east-1 · reachable")
+        ui.warn("w — x")
+        ui.detail("d")
+        assert ui.choose("Size", [("Light", "4 vCPU · 16 GB")]) == 0
+        assert ui.prompt("Region — any", "us-east-1") == "us-east-1"
+        out = capsys.readouterr().out
+        assert out == (
+            "\n  [1/1] Deploy\n"
+            f"  {'-' * 52}\n"
+            "  -> Checking AWS access...\n"
+            "  OK account 123 - us-east-1 - reachable\n"
+            "  Warning: w - x\n"
+            "    d\n"
+            "  Size\n    (*) Light (recommended)\n       4 vCPU - 16 GB\n"
+        )
+        assert asked == ["  ? Choose 1-1 [1]: ", "  ? Region - any [us-east-1]: "]
 
 
 class TestSpinner:

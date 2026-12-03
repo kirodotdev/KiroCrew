@@ -78,6 +78,18 @@ describe('sandbox-doc frames', () => {
     expect(text).toMatch(/useFrameSrc\(/)
     expect(text).toMatch(/src=\{frameSrc\}/)
   })
+
+  // A kept host (the chat's side panel) moves on a fold, and the browser
+  // reloads a moved frame onto its spent url. A frame that can render in one
+  // remounts on a move instead and mints a new url (keptHostFrames.test.tsx).
+  const OUTSIDE_KEPT_HOSTS: Record<string, string> = {
+    'components/library/ArtifactThumbs.tsx': 'the artifact library pages only',
+    'pages/RemoteArtifactDetailPage.tsx': 'a page of its own',
+    'pages/chat/command-center/SessionStatusFrame.tsx': 'the session dashboards page only',
+  }
+  it.each(callers.filter((p) => !(p in OUTSIDE_KEPT_HOSTS)))('%s remounts its frame when a kept host moves', (p) => {
+    expect(readFileSync(join(root, p), 'utf8')).toMatch(/<RemountOnHostMove>/)
+  })
 })
 
 describe('useFrameSrc', () => {

@@ -19,7 +19,7 @@ import asyncio
 import os
 import re
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -75,6 +75,29 @@ class _Provider:
 
     async def reject_tool(self, request_id):
         self.rejected.append(request_id)
+
+
+class _BilledOnCloseProvider(_Provider):
+    """A title stream that never ends on its own; its backend bills the prompt as
+    it ends, which only the session handle's close of the cut turn makes happen."""
+
+    def __init__(self, late_credits: float) -> None:
+        super().__init__()
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+        self._late_credits = late_credits
+        self._open = False
+
+    async def stream(self, message, timeout=120.0):
+        self.prompts.append(message)
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+        self._open = True
+        await asyncio.Event().wait()
+        yield _ev(EVENT_COMPLETE)  # pragma: no cover - the budget cuts the wait above
+
+    async def close_abandoned_turn(self) -> None:
+        if self._open:
+            self._open = False
+            self.last_prompt_stats.credits += self._late_credits
 
 
 class _Sessions:
@@ -982,6 +1005,28 @@ class TestTurn:
         assert title == ""
         assert "title" not in log.meta  # the abandoned turn wrote nothing
         assert auto_title.is_titled(_KEY) is False
+
+    @pytest.mark.asyncio
+    async def test_a_turn_cut_by_its_budget_is_billed_under_its_task(self, audits, monkeypatch):
+        """The cut turn's credits arrive only as its close ends it, after the budget."""
+        # The stream waits on an event nobody sets, so the budget always cuts it.
+        monkeypatch.setattr(
+            auto_title, "TITLE_TURN_TIMEOUT_SECS", 0.01  # flake-ok: the stream never ends
+        )
+        auto_title.try_claim(_KEY)
+        sessions = _Sessions(_BilledOnCloseProvider(late_credits=1.5))
+        with patch(
+            "kiro_crew.dashboard.handlers.usage.persist_token_record_async",
+            new_callable=AsyncMock,
+        ) as persist:
+            title = await _call(sessions, _Log(), _KEY, "u", "a", source="telegram")
+
+        assert title == ""
+        assert auto_title.is_titled(_KEY) is False
+        assert sessions.released == [sessions.acquired[0]]
+        assert persist.await_count == 1
+        assert persist.await_args.kwargs["surface"] == "bg:telegram_auto_title"
+        assert persist.await_args.args[2].credits == 1.5
 
     @pytest.mark.asyncio
     async def test_a_transcript_write_failure_still_renames_the_channel(self, audits):

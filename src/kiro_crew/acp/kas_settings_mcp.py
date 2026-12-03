@@ -300,6 +300,7 @@ def stamp_settings_mcp(
     notices: list[str] | None = None,
     unmatched: set[tuple[str, str]] | None = None,
     opted_in: bool = False,
+    registry_out: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The batch with what :func:`finish_settings_mcp` needs stamped on the ACTIVE entry.
 
@@ -318,12 +319,22 @@ def stamp_settings_mcp(
     block carries that KAS cannot match (:func:`kas_tool_limits.unmatched_globs_notice`).
     *opted_in* is the spec's own :func:`include_mcp_json` ``true``, which the wire
     entry does not carry.
+    *registry_out* gets each server those files declare as a switched-on
+    ``"type": "registry"`` entry: KAS resolves it against the profile's registry
+    itself, so it can run although Crew withheld it from ``customAgents``
+    (:func:`kiro_crew.acp.kas_withheld_notice.withheld_credentials_notice`).
     """
     files = {
         n: e
         for n, e in _file_servers(work_dir, [] if notices is None else notices).items()
         if isinstance(n, str) and n
     }
+    if registry_out is not None:
+        registry_out.update(
+            n
+            for n, e in files.items()
+            if mcp_cleanup.mcp_entry_is_registry_governed(e) and not mcp_entry_is_muted(e)
+        )
     stamp = {
         "timeout": _default_timeout_ms(work_dir),
         "fileServers": {name: _glob_disabled_tools(entry) for name, entry in files.items()},

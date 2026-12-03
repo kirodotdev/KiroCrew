@@ -14,8 +14,8 @@ below, beside ``template://<agent>#prompt``) and the session-start build leaves 
 block out only when its record equals it byte for byte. Any difference sends the
 block in the message as before.
 
-The harness check (KAS with ``agent_prompt_applied``) is the caller's: only
-:class:`~kiro_crew.acp.harness.kas.KasHarness` holds that evidence.
+The harness check (KAS with ``session_head_sent``, the relay at the floor) is the
+caller's: only :class:`~kiro_crew.acp.harness.kas.KasHarness` holds that evidence.
 """
 
 from __future__ import annotations

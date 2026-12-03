@@ -294,30 +294,37 @@ async def acquire_step_session(
     backend_kwargs: Optional[dict] = None,
     named: bool = False,
     memory_scope: Any = None,
+    owning_app: str = "",
 ) -> tuple[Any, bool, bool]:
     """A step's session: on its chat's KAS process when it may, else a dedicated one.
 
     Returns ``get_or_create``'s ``(provider, is_new, resumed)``, holding the
     session's turn lease either way. A shared step's place is freed by
-    :func:`forget` when the caller tears the session down.
+    :func:`forget` when the caller tears the session down. *owning_app* is the app a
+    run an app started belongs to (``ExecutionContext.app``): its step gets a
+    dedicated session that runs under that app's governance, never a chat's process.
     """
     # A re-acquire of the same key (a pool worker's hard reset) decides afresh.
     forget(key)
     effort_kwargs = effort_kwargs or {}
     backend_kwargs = backend_kwargs or {}
     cfg = await _load_config()
-    runtime = shared_host(
-        sessions,
-        parent_session_key,
-        agent=agent,
-        cwd=cwd,
-        extra_env=extra_env,
-        effort_kwargs=effort_kwargs,
-        backend_kwargs=backend_kwargs,
-        named=named,
-        memory_scope=memory_scope,
-        cfg=cfg,
-        step_key=key,
+    runtime = (
+        None
+        if owning_app
+        else shared_host(
+            sessions,
+            parent_session_key,
+            agent=agent,
+            cwd=cwd,
+            extra_env=extra_env,
+            effort_kwargs=effort_kwargs,
+            backend_kwargs=backend_kwargs,
+            named=named,
+            memory_scope=memory_scope,
+            cfg=cfg,
+            step_key=key,
+        )
     )
     # No await between the cap check above and this reservation.
     if runtime is not None:
@@ -388,4 +395,14 @@ async def acquire_step_session(
         extra_env=extra_env,
         **effort_kwargs,
         **backend_kwargs,
+        **owning_app_kwargs(owning_app),
     )
+
+
+def owning_app_kwargs(app: str) -> dict[str, Any]:
+    """The ``get_or_create`` keyword a step of an app's run opens with, none for a person's.
+
+    ``owning_app`` is the app whose governance profile a session runs under without
+    taking its model, as a subagent an app spawned does (``subagent_manager.run_turn``).
+    """
+    return {"owning_app": app} if app else {}

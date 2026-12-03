@@ -22,6 +22,7 @@ import { isSplitChord } from '../../../hooks/splitChord'
 import { memorySwitchTimeoutMs } from '../../../utils/memorySwitchTimeout'
 import { forgetSlotSuccession } from '../../../utils/slotSuccession'
 import type { MemorySwitchContext } from '../memoryModeSwitch'
+import { carryComposerDraft } from '../composerDraftCarry'
 import { crewWindowShown } from '../crew-window/crewWindowStore'
 import { i18nT } from '../../../i18n/t'
 import { uiLocation } from '../../../uiLocations/uiLocation'
@@ -263,7 +264,7 @@ export function usePanelLayout({
     // it is bound to the ACTIVE slot, so focusing before creation fulfils puts
     // the caret on the old session and loses whatever is typed. See the module.
     // Agent-less: the server stamps the default custom agent (a template).
-    const created = dispatch(createSlot({ mode: mode || '', defaultFolder: true, crewModeDefault: true })).unwrap()
+    const created = dispatch(createSlot({ mode: mode || '', defaultFolder: true, crewModeDefault: true, previousProject: true })).unwrap()
     focusComposerAfter(created)
     // A failed create must not be a silent no-op: `createSlot.rejected` only
     // clears the pending flag and `focusComposerAfter` swallows the rejection
@@ -394,6 +395,7 @@ export function usePanelLayout({
         ...(project ? { project } : {}),
         ...(prefill ? { prefill } : {}),
         crewModeDefault: true,
+        previousProject: true,
       })).unwrap()
       // The current session can sit in a collapsed folder when it was opened
       // from search or a link, and createSlot opens the folder path only for a
@@ -492,10 +494,13 @@ export function usePanelLayout({
       }
     }
   }
+  // A Split View pane's memory-mode switch moves this page's own draft of the
+  // replaced session too: the page keeps it apart from the pane's.
+  const carryHostDraft = (from: string, next: string) => { carryComposerDraft(memorySwitch, from, next) }
   // The welcome screen puts its memory chip directly above the composer.
   const showComposerMemoryChip = isWelcomeState
   return {
     flyoutNew, panelMaximized, panelFillWidth, mobileSessionsToggle, topbarSessionsToggle, mobileNewSessionItem, switchMemoryMode, showComposerMemoryChip,
-    memorySwitching, composerOptimizing, handleOptimizingChange,
+    memorySwitching, composerOptimizing, handleOptimizingChange, carryHostDraft,
   }
 }

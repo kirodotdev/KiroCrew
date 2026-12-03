@@ -211,8 +211,11 @@ def _copy_row(
             f"VALUES ({','.join('?' for _ in rev_cols)})",
             tuple(revision),
         )
-    db.execute("DELETE FROM memory_fts WHERE path=?", (rid,))
-    indexed = src.execute("SELECT content FROM memory_fts WHERE path=?", (rid,)).fetchall()
+    # By rowid through memory_schema.MEMBER_FTS_PATH_INDEX_SQL: `path` is UNINDEXED.
+    # The source is only read; one made before the index scans, as it did before.
+    by_path = "rowid IN (SELECT id FROM memory_fts_content WHERE c0=?)"
+    db.execute(f"DELETE FROM memory_fts WHERE {by_path}", (rid,))
+    indexed = src.execute(f"SELECT content FROM memory_fts WHERE {by_path}", (rid,)).fetchall()
     for (content,) in indexed:
         db.execute("INSERT INTO memory_fts (path, content) VALUES (?, ?)", (rid, content))
 

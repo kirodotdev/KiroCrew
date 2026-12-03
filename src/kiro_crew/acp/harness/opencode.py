@@ -926,7 +926,7 @@ class OpencodeLaunch(ProcessAdapter):
     def __init__(self) -> None:
         super().__init__()
         # The routing seed the read-back verified, carried to the child's environment
-        # (for a Bot's own chat or a conductor, with opencode's own servers off).
+        # (for a Bot's own chat, a conductor or a sub-agent, with opencode's own servers off).
         self._config_content = ""
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
@@ -1029,8 +1029,10 @@ class OpencodeLaunch(ProcessAdapter):
             refuse_native_mount_of_unhonoured(session)
         from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
-        if ctx.agent in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES):
-            # A Bot's own chat and a conductor run only Crew's servers, which ride the
+        subagent = str(getattr(session, "_session_key", None) or "").startswith("subagent:")
+        if subagent or ctx.agent in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES):
+            # A Bot's own chat and a conductor run only Crew's servers, and a spawn_run
+            # sub-agent those its spec's tools allowlist grants, all riding the
             # session/new array, so none of the servers opencode's own config mounts.
             # Read back like the seed: if it does not load (a bare {"enabled": false}
             # entry is not in every 1.x release's schema), the verified seed stays.
@@ -1044,9 +1046,10 @@ class OpencodeLaunch(ProcessAdapter):
                 if off_issue:
                     logger.warning(
                         "opencode: the switch-off of the MCP servers in its own config did "
-                        "not read back for a %s chat (%s), so they start beside Kiro Crew's "
+                        "not read back for a %s %s (%s), so they start beside Kiro Crew's "
                         "this session; updating opencode (%s) may let it load.",
                         ctx.agent,
+                        "sub-agent" if subagent else "chat",
                         off_issue,
                         OPENCODE_INSTALL_COMMAND,
                     )
@@ -1066,8 +1069,9 @@ class OpencodeLaunch(ProcessAdapter):
 
         The merge in :func:`_opencode_routing_config` already preserved every key the
         operator set, and this value is the one the host gate depends on. A Bot's own
-        chat or a conductor also carries the servers opencode's own config mounts
-        switched off when that edit read back too; its permission value is the verified one.
+        chat, a conductor or a sub-agent also carries the servers opencode's own config
+        mounts switched off when that edit read back too; its permission value is the
+        verified one.
         """
         if self._config_content:
             env[_ENV_OPENCODE_CONFIG_CONTENT] = self._config_content

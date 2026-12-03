@@ -139,7 +139,7 @@ class LaneSettings:
 
     @property
     def canonical_start_url(self) -> str:
-        """The start URL in the form Crew's sign-in stores (``https://``, ``/start``), or ``""``."""
+        """The start URL in the form Crew's sign-in stores (``normalize_start_url``), or ``""``."""
         return canonical_start_url(self.start_url)
 
     def is_lane_start_url(self, url: object) -> bool:

@@ -76,7 +76,7 @@
  "rebound": {
   "ContextBuilder": "kiro_crew.context",
   "ConversationLog": "kiro_crew.history",
-  "DASHBOARD_HTML_NOT_FOUND_MARKER": "kiro_crew.dashboard.handlers.core",
+  "DASHBOARD_HTML_NOT_FOUND_MARKER": "kiro_crew.dashboard.urls",
   "DivergenceUnreadable": "kiro_crew.git_divergence",
   "EXTERNALLY_MANAGED_MESSAGES": "kiro_crew.platform.update_capability",
   "HistoryConsolidator": "kiro_crew.history",
@@ -133,7 +133,6 @@
   "resolve_client_port_src": "kiro_crew.port_resolution",
   "resolve_dashboard_host": "kiro_crew.dashboard.origin",
   "resolved_command_casing": "kiro_crew.env",
-  "run_gateway": "kiro_crew.slack.gateway",
   "run_marker": "kiro_crew.instances",
   "run_preflight_checks": "kiro_crew.preflight",
   "sel": "kiro_crew.sel",

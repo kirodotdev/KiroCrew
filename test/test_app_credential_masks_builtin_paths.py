@@ -1,9 +1,10 @@
 """The shipped built-ins' manifest paths are built once, and still read fresh.
 
 ``credential_masks._builtin_manifests`` runs several times for every sandboxed
-spawn. It reuses one parsed ``Path`` per package, but still lists the directory
-and reads every manifest on each call, so the declared masks it feeds are
-exactly what the files say at that moment.
+spawn. It reuses one parsed ``Path`` per package and keeps its listing of a
+directory that has not changed for two seconds, and every manifest is still
+stat'ed on each call, so the declared masks it feeds are exactly what the files
+say at that moment.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import json
 import os
 import pathlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pin_table_helpers import pin_nothing
@@ -91,6 +93,39 @@ def test_packages_and_manifests_that_change_are_read_as_they_are_now(tmp_path, m
     assert credential_masks.declared_masks(installed=False) == {
         "demo-one": ("one.json", "extra.json")
     }
+
+
+def test_a_settled_directory_is_listed_once_until_it_changes(tmp_path, monkeypatch):
+    root = tmp_path / "builtins"
+    monkeypatch.setattr(credential_masks, "_builtins_root", lambda: root)
+    pin_nothing(monkeypatch, tmp_path / "pins")
+    _ship(root, "demo_one", ["one.json"])
+    st = root.stat()
+    os.utime(root, ns=(st.st_atime_ns, st.st_mtime_ns - 10_000_000_000))
+    listings = []
+    real = os.scandir
+
+    def _counting(path="."):
+        if isinstance(path, (str, os.PathLike)) and Path(path) == root:
+            listings.append(path)
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", _counting)
+    for _ in range(3):
+        assert credential_masks.declared_masks(installed=False) == {"demo-one": ("one.json",)}
+    assert len(listings) == 1
+
+    _ship(root, "demo_two", ["two.json"])
+    # Until the change is two seconds old, every read lists the directory again.
+    changed = root.stat().st_mtime_ns
+    clock = SimpleNamespace(time_ns=lambda: changed + 1_000_000_000)
+    monkeypatch.setattr(credential_masks, "time", clock)
+    for _ in range(2):
+        assert credential_masks.declared_masks(installed=False) == {
+            "demo-one": ("one.json",),
+            "demo-two": ("two.json",),
+        }
+    assert len(listings) == 3
 
 
 def test_a_different_root_never_reuses_another_roots_path(tmp_path, monkeypatch):

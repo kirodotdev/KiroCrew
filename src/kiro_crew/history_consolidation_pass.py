@@ -1646,38 +1646,56 @@ async def _call_llm(
     # the LLM turn. Logged at DEBUG:
     # silent in normal operation, surfaced only when log_level is raised
     # to investigate a consolidation stall.
+    # A refused start of the shared session is host-wide, so it starts one wait for
+    # the whole process instead of one attempt per waiting session. A member
+    # store's pass runs on its own session: it neither starts the wait nor waits.
+    shared = not memory_store
+    gate: Any = contextlib.nullcontext()
+    if shared:
+        gate = getattr(self, "_shared_session_lock", None) or contextlib.nullcontext()
     t_start = _time.monotonic()
     async with contextlib.AsyncExitStack() as stack:
-        try:
-            from kiro_crew.session import CONSOLIDATE_KEY
-
-            client = await stack.enter_async_context(
-                background_turn(
-                    self._sessions,
-                    task="consolidation",
-                    agent="kirocrew-lite",
-                    session_key=CONSOLIDATE_KEY,
-                    # Every job starts on an empty conversation of the same warm
-                    # runtime, so no job's request carries an earlier job's text.
-                    fresh_conversation=True,
-                    # This turn is spent on ONE session's transcript, so its
-                    # cost belongs in that session's log even though the user
-                    # never asked for it. Callers that pass no key -- skill
-                    # detection, the dedupe and merge judges -- are not charged
-                    # to a single session and record nothing.
-                    crew_log_kind="memory_consolidation",
-                    crew_log_session_key=session_key,
-                    **({"memory_store": memory_store} if memory_store else {}),
+        async with gate:
+            if shared and _time.monotonic() < getattr(self, "_shared_session_wait_until", 0.0):
+                self._logger.debug(
+                    "Consolidation skipped its dedicated session: a start was refused "
+                    "less than one backoff window ago"
                 )
-            )
-        except Exception as exc:
-            self._logger.warning(
-                "Consolidation could not acquire its dedicated session "
-                "after %.1fs — nothing was sent",
-                _time.monotonic() - t_start,
-                exc_info=True,
-            )
-            raise _ConsolidationNotDispatched("background session unavailable") from exc
+                raise _ConsolidationNotDispatched("background session unavailable")
+            try:
+                from kiro_crew.session import CONSOLIDATE_KEY
+
+                client = await stack.enter_async_context(
+                    background_turn(
+                        self._sessions,
+                        task="consolidation",
+                        agent="kirocrew-lite",
+                        session_key=CONSOLIDATE_KEY,
+                        # Every job starts on an empty conversation of the same warm
+                        # runtime, so no job's request carries an earlier job's text.
+                        fresh_conversation=True,
+                        # This turn is spent on ONE session's transcript, so its
+                        # cost belongs in that session's log even though the user
+                        # never asked for it. Callers that pass no key -- skill
+                        # detection, the dedupe and merge judges -- are not charged
+                        # to a single session and record nothing.
+                        crew_log_kind="memory_consolidation",
+                        crew_log_session_key=session_key,
+                        **({"memory_store": memory_store} if memory_store else {}),
+                    )
+                )
+            except Exception as exc:
+                if shared:
+                    self._shared_session_wait_until = _time.monotonic() + getattr(
+                        self, "_shared_session_wait_secs", 0.0
+                    )
+                self._logger.warning(
+                    "Consolidation could not acquire its dedicated session "
+                    "after %.1fs — nothing was sent",
+                    _time.monotonic() - t_start,
+                    exc_info=True,
+                )
+                raise _ConsolidationNotDispatched("background session unavailable") from exc
         t_acquired = _time.monotonic()
         wait_s = t_acquired - t_start
         # Function-local: a module-level name here would join the facade's served surface.
@@ -1765,6 +1783,10 @@ async def _call_llm(
                 exc_info=True,
             )
             return None
+        if shared:
+            # The shared session ran a turn to its end, so it can start: end its wait.
+            # A member's turn proves nothing about it and leaves the wait alone.
+            self._shared_session_wait_until = 0.0
         turn_s = _time.monotonic() - t_acquired
         self._logger.debug(
             "Consolidation LLM turn: wait=%.1fs turn=%.1fs total=%.1fs ok=%s",

@@ -480,6 +480,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_replay",
         "_synthetic_recovery_turn",
         "_replays_completion",
+        "_recovery_sender",
         "_steer_possibly_delivered",
         "_responsive_human",
         "_responsive_protected",

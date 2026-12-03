@@ -57,6 +57,10 @@ NATIVE_CHILD_ROSTER_CAP = 4096
 #: Far above any real sub-agent name, so a clipped label means a hostile or
 #: broken payload rather than a long one.
 NATIVE_CHILD_LABEL_CAP = 512
+#: The status types a native child's card stays open on. The dashboard's roster sync
+#: closes a card on any other type, and a child's redactor is flushed on the same
+#: test (:func:`closed_child_sid`), so the two cannot drift apart.
+NATIVE_CHILD_RUNNING_STATUSES = ("working", "running", "pending", "queued", "in_progress", "")
 #: :attr:`AcpEvent.auto_reject_reason`: why the handle auto-rejected a child's request.
 AUTO_REJECT_STRANDED_BETWEEN_TURNS = "stranded_between_turns"
 AUTO_REJECT_MISSING_SECURITY_CONTEXT = "missing_security_context"
@@ -147,12 +151,7 @@ def _handle_kas_subagent(self: AcpSessionHandle, update: dict) -> list[AcpEvent]
                     "initialQuery": s_name,
                     "status": {"type": s_status, "message": ""},
                 }
-        return [
-            AcpEvent(
-                kind=EVENT_SUBAGENT_LIST,
-                subagents=list(self._kas_subagent_roster.values()),
-            )
-        ]
+        return _kas_roster_event(self)
 
     # Individual agent-subtask frame (kind == "agent-subtask") → PARENT.
     is_parent = kiro.get(kas_wire.FIELD_KIND) == kas_wire.KIND_AGENT_SUBTASK
@@ -181,18 +180,21 @@ def _handle_kas_subagent(self: AcpSessionHandle, update: dict) -> list[AcpEvent]
                 "status": {"type": status, "message": ""},
                 **_dispatch_details(update, status),
             }
-        return [
-            AcpEvent(
-                kind=EVENT_SUBAGENT_LIST,
-                subagents=list(self._kas_subagent_roster.values()),
-            )
-        ]
+        return _kas_roster_event(self)
 
     # Child nested tool_call/tool_call_update (has agentSubtaskId but NOT
     # kind:"agent-subtask" or pipeline) → return None so the caller falls
     # through to parse_session_update (populates caches + renders tool
     # events). The caller prepends the activity prefix separately.
     return None
+
+
+def _kas_roster_event(handle: AcpSessionHandle) -> list[AcpEvent]:
+    """The KAS roster, after the text each subtask it settles still holds."""
+    rows = list(handle._kas_subagent_roster.values())
+    return flush_closed_child_text(handle, rows) + [
+        AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=rows)
+    ]
 
 
 def _dispatch_details(update: dict, status: str) -> dict[str, str]:
@@ -281,13 +283,7 @@ def _handle_kas_subagent_chunk(self: AcpSessionHandle, update: dict) -> list[Acp
     # Observed child output: the wave did work, so the registration-throttle
     # window closes — the same closure the tool prefix builder applies.
     self._prompt_or_tool_seen = True
-    return [
-        AcpEvent(
-            kind=EVENT_SUBAGENT_ACTIVITY,
-            sub_session_id=subtask_id,
-            text=redact_text(text),
-        )
-    ]
+    return self._child_text_activity(subtask_id, text)
 
 
 def _build_child_tool_activity_prefix(self: AcpSessionHandle, update: dict) -> list[AcpEvent]:
@@ -433,22 +429,55 @@ def _handle_announced_subagent(
 def _child_text_activity(self: AcpSessionHandle, child_sid: str, text: str) -> list[AcpEvent]:
     """One chunk of a routed child's text as card activity.
 
-    An announced child's text goes through that child's own ``StreamRedactor``:
-    a chunk redacted alone would let a credential split across two chunks reach
+    A known child's text goes through that child's own ``StreamRedactor``: a
+    chunk redacted alone would let a credential split across two chunks reach
     the card, so the redactor holds back a tail that could still be the start of
-    one, and an empty list means it held the whole chunk. Only a child in this
-    turn's announced roster, or a claude child with a row
-    (``session_handle_claude_children``), gets a redactor, so the store is bounded by
-    ``NATIVE_CHILD_ROSTER_CAP``. Any other child's chunk passes as it came.
+    one, and an empty list means it held the whole chunk. Only a child this
+    handle admitted (``_note_native_child``), announced, or a claude child with a
+    row (``session_handle_claude_children``) gets a redactor, so the store is
+    bounded by ``NATIVE_CHILD_ROSTER_CAP``. Any other child's chunk is redacted
+    alone.
     """
-    if child_sid in self._announced_subagent_roster or child_sid in self._native_child_rows:
+    if (
+        child_sid in self._native_child_sids
+        or child_sid in self._announced_subagent_roster
+        or child_sid in self._native_child_rows
+    ):
         redactor = self._native_child_redactors.get(child_sid)
         if redactor is None:
             redactor = self._native_child_redactors[child_sid] = StreamRedactor()
         text = redactor.feed(text)
         if not text:
             return []
+    else:
+        text = redact_text(text)
     return [AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id=child_sid, text=text)]
+
+
+def closed_child_sid(row: object) -> str:
+    """The child id of a roster *row* whose card the dashboard closes, else ``""``.
+
+    Read as ``dashboard.chat_turn.native_cards._native_subagent_sync`` reads it: a
+    dict row, a non-empty ``sessionId``, a status type outside
+    :data:`NATIVE_CHILD_RUNNING_STATUSES`. Never raises on a backend row.
+    """
+    if not isinstance(row, dict):
+        return ""
+    sid = str(row.get("sessionId") or "")
+    status = row.get("status")
+    stype = str((status if isinstance(status, dict) else {}).get("type") or "").lower()
+    return sid if sid and stype not in NATIVE_CHILD_RUNNING_STATUSES else ""
+
+
+def flush_closed_child_text(handle: AcpSessionHandle, rows: object) -> list[AcpEvent]:
+    """The text each child a roster closes still holds in its redactor, before that roster."""
+    out: list[AcpEvent] = []
+    redactors = getattr(handle, "_native_child_redactors", None) or {}
+    for row in rows if isinstance(rows, list) else []:
+        sid = closed_child_sid(row)
+        if sid and sid in redactors:
+            out.extend(handle._flush_announced_child_text(sid))
+    return out
 
 
 def _flush_announced_child_text(self: AcpSessionHandle, child_sid: str) -> list[AcpEvent]:

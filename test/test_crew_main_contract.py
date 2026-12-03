@@ -935,6 +935,97 @@ def test_the_session_folds_are_read_from_the_unit_the_slot_writes(_real_log) -> 
     assert data["state"] != NOT_RECORDED
 
 
+@pytest.fixture
+def _no_eager_worker(_real_log, monkeypatch):
+    """The real emitter with the eager worker held off, so only the test moves the cell."""
+    from kiro_crew.crew_log import eager
+
+    monkeypatch.setattr(eager, "note_commit", lambda *args, **kwargs: None)
+    eager.stop_for_tests()
+    yield _real_log
+    eager.stop_for_tests()
+
+
+def _one_turn(emit, unit: str, turn: int) -> None:
+    emit.on_turn_started(unit, turn)
+    emit.on_turn_completed(unit, turn, credits=0.5, stop_reason="end_turn")
+    assert_drained()
+
+
+def test_a_refresh_reads_the_session_folds_from_the_warm_cell(
+    _no_eager_worker, monkeypatch
+) -> None:
+    # The eager folder continues the unit's session folds in memory on every committed
+    # entry, and the card re-reads its numbers on every growth. Resuming the unit from
+    # its savepoint on each of those reads repeats work the cell already holds.
+    from kiro_crew.crew_log import projection, projection_session
+
+    emit = _no_eager_worker
+    emit.on_session_opened("unit-w", slot="root", agent="default", memory="global")
+    _one_turn(emit, "unit-w", 1)
+    projection.fold_session_warm("unit-w")
+    resumed: list[str] = []
+    real_resume = projection_session._resume_from_disk
+
+    def recording(handle, wanted):
+        resumed.append(handle.id)
+        return real_resume(handle, wanted)
+
+    monkeypatch.setattr(projection_session, "_resume_from_disk", recording)
+    reads = card_lifecycle._read_card_folds("root")
+    assert reads["status"]["turns_completed"] == 1
+    assert resumed == []
+
+
+def test_a_refresh_leaves_the_warm_cell_to_the_eager_worker(_no_eager_worker) -> None:
+    # The eager worker publishes a session frame only for the folds its own pass moved.
+    # A card read that advanced or minted the cell first would leave that pass with
+    # nothing moved, so the frame for those entries would never be sent.
+    from kiro_crew.crew_log import projection
+
+    emit = _no_eager_worker
+    emit.on_session_opened("unit-e", slot="root", agent="default", memory="global")
+    _one_turn(emit, "unit-e", 1)
+    projection.fold_session_warm("unit-e")
+    _one_turn(emit, "unit-e", 2)
+    assert card_lifecycle._read_card_folds("root")["status"]["turns_completed"] == 2
+    assert "status" in projection.fold_session_warm("unit-e").changed
+
+
+def test_a_refresh_of_a_forgotten_unit_keeps_no_cell(_no_eager_worker) -> None:
+    # A closed unit's cell is forgotten once its closer is folded. A card read after
+    # that must not hold the unit warm again.
+    from kiro_crew.config.paths import data_home
+    from kiro_crew.crew_log import projection, projection_session_memo
+
+    emit = _no_eager_worker
+    emit.on_session_opened("unit-c", slot="root", agent="default", memory="global")
+    _one_turn(emit, "unit-c", 1)
+    projection.fold_session_warm("unit-c")
+    projection.forget_session_folds("unit-c")
+    assert card_lifecycle._read_card_folds("root")["status"]["turns_completed"] == 1
+    assert (str(data_home()), "unit-c") not in projection_session_memo._session_memos
+
+
+def test_a_refresh_after_growth_counts_the_new_entries(_real_log) -> None:
+    from kiro_crew.crew_log import projection
+
+    emit = _real_log
+    emit.on_session_opened("unit-g", slot="root", agent="default", memory="global")
+    emit.on_turn_started("unit-g", 1)
+    emit.on_turn_completed("unit-g", 1, stop_reason="end_turn")
+    assert_drained()
+    assert card_lifecycle._read_card_folds("root")["status"]["turns_completed"] == 1
+    emit.on_turn_started("unit-g", 2)
+    emit.on_turn_completed("unit-g", 2, stop_reason="end_turn")
+    assert_drained()
+    reads = card_lifecycle._read_card_folds("root")
+    cold = projection.fold_session("unit-g", ("status", "usage", "approvals"))
+    assert reads["status"]["turns_completed"] == 2
+    for name in ("status", "usage", "approvals"):
+        assert reads[name] == cold.projection(name).value, name
+
+
 def test_a_slot_with_no_unit_reads_not_recorded_rather_than_zero(_real_log) -> None:
     emit = _real_log
     emit.on_session_opened("unit-b", slot="other", agent="default", memory="global")

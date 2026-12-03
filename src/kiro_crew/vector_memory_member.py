@@ -186,6 +186,7 @@ def create_member_database(path: Path, *, member_id: str, store_id: str) -> None
         db.executescript(
             "BEGIN IMMEDIATE;" + memory_schema.CREW_SCHEMA_SQL + memory_schema.MEMBER_SCHEMA_SQL
         )
+        db.execute(memory_schema.MEMBER_FTS_PATH_INDEX_SQL)
         record_meta.ensure_schema(db)
         now = _now_iso()
         db.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)")
@@ -211,7 +212,10 @@ def create_member_database(path: Path, *, member_id: str, store_id: str) -> None
 def open_member_database(
     path: Path, *, member_id: str, store_id: str, **vector_options
 ) -> "VectorMemoryStore":
-    """Open a canonically admitted member store without creating or migrating it."""
+    """Open a canonically admitted member store without creating or migrating it.
+
+    A store made before ``memory_schema.MEMBER_FTS_PATH_INDEX_SQL`` gains that index once.
+    """
     store = _member_store(path, member_id=member_id, store_id=store_id, **vector_options)
     store.init()
     return store
@@ -298,7 +302,11 @@ def _write_history(self: VectorMemoryStore, day: str, content: str) -> None:
             "content=excluded.content,revision=excluded.revision,updated_at=excluded.updated_at",
             (day, content, revision, now),
         )
-        self.db.execute("DELETE FROM memory_fts WHERE path=?", (f"history:{day}",))
+        # By rowid through memory_schema.MEMBER_FTS_PATH_INDEX_SQL: `path` is UNINDEXED.
+        self.db.execute(
+            "DELETE FROM memory_fts WHERE rowid IN (SELECT id FROM memory_fts_content WHERE c0=?)",
+            (f"history:{day}",),
+        )
         self.db.execute(
             "INSERT INTO memory_fts(path,content) VALUES (?,?)", (f"history:{day}", content)
         )

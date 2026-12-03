@@ -95,6 +95,9 @@ _GROWTH_KEY = "growth"
 #: (:mod:`kiro_crew.work_ledger_undelivered`).
 _UNDELIVERED_KEY = "undelivered"
 
+#: Prefix for a pending acceptance's recheck wake (``pending_wake_at``).
+_RECHECK_KEY = "recheck"
+
 #: The one terminal item state that means the item's bar was MET. The other two
 #: (``rejected``, ``abandoned``) close an item without meeting it, so a ledger is
 #: only a success when every item ended in THIS state. Pinned against
@@ -536,6 +539,20 @@ class WorkLedgerProbe(irq.Probe):
                         ledger_wake.undelivered_wake_brief(
                             item_id=item.item_id, tool=undelivered["tool"]
                         ),
+                        irq.ResetsOn.NEVER,
+                    )
+                )
+
+        if work_ledger.is_recheck_due(item):
+            # The conductor's ``pending`` verdict named when to look again. Keyed on that
+            # time: a re-read never wakes twice, a later verdict with a new time can.
+            token = f"{_RECHECK_KEY}:{item.pending_wake_at}"
+            if self._spend(conductor_key, item.item_id, token, replaces=f"{_RECHECK_KEY}:"):
+                found.append(
+                    irq.Observation(
+                        f"{_RECHECK_KEY}:{item.item_id}:{item.pending_wake_at}",
+                        irq.Severity.WAKE,
+                        ledger_wake.recheck_brief(item_id=item.item_id),
                         irq.ResetsOn.NEVER,
                     )
                 )

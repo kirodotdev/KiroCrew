@@ -231,7 +231,15 @@ async def run_script_hook(
     # The command the checks below vet and the subprocess runs, read once before
     # any await for the same reason: a dashboard edit rewrites ``hook.command``.
     command = hook.command
-    from kiro_crew.hook_fire_timing import CURRENT_FIRE_TIMING, HookFireTiming
+    # Imported here: ``kiro_crew.hooks`` runs this body on its own globals.
+    import functools
+    from contextvars import copy_context
+
+    from kiro_crew.hook_fire_timing import (
+        CURRENT_FIRE_TIMING,
+        HookFireTiming,
+        hook_prepare_executor,
+    )
 
     # The fire that awaits this run logs these phases; a direct call discards them.
     timing = CURRENT_FIRE_TIMING.get() or HookFireTiming(hook.name or hook.id, firing_event)
@@ -374,9 +382,16 @@ async def run_script_hook(
         # Calling wrap_argv + cgroup_scope_argv directly would give the wrapper
         # the child-safe allowlist and make it fail before a PreToolUse policy
         # hook could run.
+        # The prepare reads the caller's platform scope and governed sandbox
+        # floor, so its own pool runs it in a copy of this task's context.
         prepare_phase = timing.begin("prepare")
         wrapped_argv, env, cleanup_path = await sandboxed_spawn_argv_async(
-            argv, env=env, _prepare=prepare_phase.worker(sandboxed_spawn_argv)
+            argv,
+            env=env,
+            executor=hook_prepare_executor(),
+            _prepare=functools.partial(
+                copy_context().run, prepare_phase.worker(sandboxed_spawn_argv)
+            ),
         )
         timing.end(prepare_phase)
         spawn_phase = timing.begin("spawn")

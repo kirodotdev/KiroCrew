@@ -84,9 +84,16 @@ def _slot_backend_allocation_kwargs(slot: "_ChatSlot") -> dict[str, str]:
     ``get_or_create`` so the one selection gate starts the session on it and the
     warm pool is bypassed, as for ``spawn_run(backend=...)``. Empty for every other
     slot, so their allocation call is unchanged.
-    """
-    from kiro_crew.agent_sdk.backends import backend_from_stored
 
+    A local grant's session is asked for on KAS by name
+    (``crew_api_grant_engine``): the one engine it may run on, and never a pooled
+    child, whose agents were sent before any session key was bound.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, backend_from_stored
+    from kiro_crew.dashboard.crew_api_app_turn import grant_of
+
+    if grant_of(slot):
+        return {"backend_override": ACP_BACKEND_KAS}
     backend = backend_from_stored(getattr(slot, "backend", "") or None)
     return {"backend_override": backend} if isinstance(backend, str) else {}
 

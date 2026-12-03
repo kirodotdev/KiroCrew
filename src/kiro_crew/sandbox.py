@@ -359,6 +359,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _warn_cgroup_unavailable,
     )
     from kiro_crew.sandbox_delegation import (  # noqa: F401
+        _CONNECT_HELPER_WORKSPACE,
         _KIRO_INTERNAL_SANDBOX_KEY,
         _KIRO_INTERNAL_SETTINGS_PATH,
         SANDBOX_LAYER_CREW,
@@ -369,6 +370,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _kiro_delegation_warned,
         _kiro_settings_concat_warned,
         _spawns_kiro_cli,
+        connect_helper_spawn,
         delegated_workspace_exposes_sealed_target,
         kiro_internal_sandbox_enabled,
         kiro_internal_sandbox_switch,
@@ -678,6 +680,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _log_dropped_aws_keys,
         _namespace_launcher_child_is_confined,
         agent_env_scrub_prefixes,
+        applied_sandbox_state,
         cgroup_scope_bus_env,
         corroborate_launcher_refusal,
         credential_mask_applies,

@@ -16,6 +16,11 @@ measurement already counts them. This module is what the ceiling does with them:
   opt-in behind ``session.watchdog_end_leftovers_mid_turn``, off by default: a
   leftover can be work the agent started on purpose, such as a dev server.
 
+Windows has no sessions: there a leftover is a member of the runtime's Job object
+outside its lineage-validated tree, such as a process whose parent exited. Nothing
+ends one mid-turn there (:func:`can_end_leftovers`); ending the runtime ends its
+job, so the notice promises only the recycle after the turn.
+
 The functions take the :class:`~kiro_crew.session_cleanup.SessionCleanup` instance
 as ``cleanup`` and read ``cleanup._owner``, ``cleanup._deps`` and ``cleanup.state``,
 as :mod:`kiro_crew.session_cleanup_spare` does.
@@ -60,13 +65,20 @@ def can_end_leftovers() -> bool:
 
 
 def leftover_notice(
-    leftovers: SessionLeftovers, ceiling_mb: int, ended: int | None, *, can_end: bool
+    leftovers: SessionLeftovers,
+    ceiling_mb: int,
+    ended: int | None,
+    *,
+    can_end: bool,
+    ends_with_session: bool = False,
 ) -> str:
     """The one chat notice a turn gets about its leftovers.
 
     *ended* is None when ending them mid-turn is off, else how many were ended.
     *can_end* is False on a host that cannot end them at all, where the notice
-    promises nothing.
+    promises nothing, unless *ends_with_session* says the session's own teardown
+    ends them (Windows: ending the runtime ends its Job object), where it promises
+    only that.
     """
     total = sum(item.rss_mb for item in leftovers.items)
     lead = (
@@ -75,6 +87,12 @@ def leftover_notice(
         f"{describe(leftovers, NOTICE_MAX_LISTED)}. They are outside the agent's process "
         "tree, so they keep running after the command that started them ended."
     )
+    after_turn = (
+        "The watchdog does not recycle a session during a turn; it ends them with the "
+        "session when it recycles it after this turn."
+    )
+    if not can_end and ends_with_session:
+        return f"{lead} {after_turn}"
     if not can_end:
         return (
             f"{lead} The watchdog cannot end them safely on this host, so they keep "
@@ -82,9 +100,8 @@ def leftover_notice(
         )
     if ended is None:
         return (
-            f"{lead} The watchdog does not recycle a session during a turn; it ends them "
-            "with the session when it recycles it after this turn. To end them during a "
-            "turn, turn on session.watchdog_end_leftovers_mid_turn."
+            f"{lead} {after_turn} To end them during a turn, turn on "
+            "session.watchdog_end_leftovers_mid_turn."
         )
     if ended:
         return f"{lead} {ended} of them were ended (session.watchdog_end_leftovers_mid_turn)."
@@ -95,8 +112,6 @@ async def snapshot(
     cleanup: SessionCleanup, pid: int, loop: asyncio.AbstractEventLoop
 ) -> SessionLeftovers | None:
     """The leftovers of runtime *pid*, read off the loop, or None when unreadable."""
-    if cleanup._deps.is_windows():
-        return None
     try:
         return await loop.run_in_executor(
             cleanup._deps.get_maintenance_executor(), session_pid.find_session_leftovers, pid
@@ -221,6 +236,17 @@ async def report_busy_sessions(
             noticed[key] = pids
             callback = getattr(cleanup._owner, "on_leftover_memory", None)
             if first and callback is not None:
-                callback(key, leftover_notice(leftovers, limit, ended, can_end=can_end))
+                callback(
+                    key,
+                    leftover_notice(
+                        leftovers,
+                        limit,
+                        ended,
+                        can_end=can_end,
+                        # Windows cannot end one mid-turn, but ending the
+                        # runtime ends its Job object.
+                        ends_with_session=cleanup._deps.is_windows(),
+                    ),
+                )
         except Exception:
             cleanup._deps.logger.exception("Leftover-process report failed for session %s", key)

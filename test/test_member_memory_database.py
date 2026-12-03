@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from contextlib import closing
 from datetime import datetime, timezone
 
 # pysqlite3 omits Connection.iterdump; use the same SQL dumper on either driver.
@@ -13,7 +14,7 @@ from sqlite3.dump import _iterdump as iter_sql_dump
 
 import pytest
 
-from kiro_crew import memory_record_metadata, memory_stores
+from kiro_crew import memory_record_metadata, memory_schema, memory_stores
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.memory import MemoryStore
@@ -637,6 +638,69 @@ def test_recall_has_no_database_writes_and_fts_tracks_revision_mutations(member_
     assert list(iter_sql_dump(member_db.db)) == before
     member_db.delete_semantic("project.codename", "user_explicit")
     assert all(row["path"] != "key:project.codename" for row in member_db.search_memory("aurora"))
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda store, text: store.set_semantic("project.codename", text, 1, "user_explicit"),
+        lambda store, text: store.append_history(f"The release codename is {text}."),
+    ],
+    ids=["record", "history"],
+)
+def test_a_write_deletes_its_old_search_row_by_index_lookup(member_db, write):
+    write(member_db, "aurora")
+    statements: list[str] = []
+    member_db.db.set_trace_callback(statements.append)
+    try:
+        write(member_db, "borealis")
+    finally:
+        member_db.db.set_trace_callback(None)
+    deletes = [s for s in statements if s.upper().startswith("DELETE FROM MEMORY_FTS")]
+    assert deletes
+    for statement in deletes:
+        plan = member_db.db.execute(
+            "EXPLAIN QUERY PLAN " + statement, (None,) * statement.count("?")
+        ).fetchall()
+        assert any("INDEX memory_fts_path" in row[-1] for row in plan), (statement, plan)
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_admission_adds_the_search_path_index_to_a_store_made_without_it(
+    tmp_path, monkeypatch, caplog, blocked
+):
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr(memory_stores, "memory_stores_root", lambda: tmp_path / "memory_stores")
+    path = tmp_path / "memory_stores" / "alice-store" / "memory.db"
+    create_member_database(path, member_id="alice-id", store_id="alice-store")
+    with closing(sqlite3.connect(path)) as db:  # every store provisioned before the index
+        db.execute("DROP INDEX memory_fts_path")
+        db.commit()
+    if blocked:  # any OperationalError, as a lock held past busy_timeout raises
+        monkeypatch.setattr(
+            memory_schema, "MEMBER_FTS_PATH_INDEX_SQL", "CREATE INDEX memory_fts_path ON gone(c0)"
+        )
+    with caplog.at_level("WARNING", logger="kiro_crew.vector_memory"):
+        store = open_member_database(path, member_id="alice-id", store_id="alice-store")
+    try:
+        added = store.db.execute("SELECT 1 FROM sqlite_schema WHERE name='memory_fts_path'")
+        assert (added.fetchone() is None) is blocked
+        assert ("will retry" in caplog.text) is blocked
+        store.set_semantic("project.codename", "aurora", 1, "user_explicit")
+        # An older build still writes by path; SQLite keeps the index current.
+        store.db.execute("DELETE FROM memory_fts WHERE path='key:project.codename'")
+        store.db.execute(
+            "INSERT INTO memory_fts(path,content) VALUES ('key:project.codename','borealis')"
+        )
+        store.db.commit()
+        assert store.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert [row["path"] for row in store.search_memory("borealis")] == ["key:project.codename"]
+        store.set_semantic("project.codename", "cassini", 1, "user_explicit")
+        assert not store.search_memory("borealis")
+        assert [row["path"] for row in store.search_memory("cassini")] == ["key:project.codename"]
+    finally:
+        store.close()
+    assert read_member_database_identity(path) == ("alice-id", "alice-store")
 
 
 @pytest.mark.parametrize("query_embedding", [None, [1.0, 0.0, 0.0]])

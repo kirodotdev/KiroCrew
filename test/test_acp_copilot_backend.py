@@ -693,6 +693,39 @@ async def test_a_mode_report_the_start_drain_reads_still_stops_the_session(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_another_sessions_drifted_config_report_still_stops_the_start(tmp_path) -> None:
+    """The config handler leaves this session's options alone for another session's
+    report; the drift check after the start's drain still reads that report."""
+    client = AcpClient(work_dir=tmp_path, acp_backend=COPILOT)
+    client._session_id = "copilot-session-1"
+    client._acp_config_options = _options("off")
+    client._mcp_notifications.append(
+        JsonRpcMessage(
+            method="session/update",
+            params={
+                "sessionId": "another-session",
+                "update": {
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": _options("on"),
+                },
+            },
+        )
+    )
+    client._read_message = AsyncMock(return_value=None)
+    killed: list = []
+
+    async def _kill(force: bool = False) -> None:
+        killed.append(force)
+
+    client._kill_process = _kill  # type: ignore[method-assign]
+    await client._drain_notifications(duration=0.05, idle_exit=0.05)
+    assert client._acp_config_options == _options("off")
+    with pytest.raises(AcpToolGateUnroutable):
+        await client._refuse_session_config_drift()
+    assert killed == [True]
+
+
+@pytest.mark.asyncio
 async def test_the_kiro_drain_keeps_no_mode_reports(tmp_path) -> None:
     client = AcpClient(work_dir=tmp_path, acp_backend=acp_backends.ACP_BACKEND_KIRO)
     client._mcp_notifications.append(

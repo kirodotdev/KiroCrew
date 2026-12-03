@@ -138,7 +138,7 @@ export function useFolderChatCreate({ folders, mode, dispatch, dropSlotMutation,
       // The tab gestures register the slot without activating it, so the
       // tab strip does not replace the current tab -- same `activate: false`
       // contract as the header New button's gestures.
-      return createSlotWithOrigin(dispatch, { agent, mode: mode || '', folder_id: folderId, project, activate: !inNewTab, crewModeDefault: true, ...(memoryMode ? { memory_mode: memoryMode } : {}), ...(prefill ? { prefill } : {}) })
+      return createSlotWithOrigin(dispatch, { agent, mode: mode || '', folder_id: folderId, project, activate: !inNewTab, crewModeDefault: true, previousProject: true, ...(memoryMode ? { memory_mode: memoryMode } : {}), ...(prefill ? { prefill } : {}) })
     },
     onSuccess: ({ slot, origin }: { slot: Slot; origin: ForkOrigin }, { folderId, columnId, focus, attempt, inNewTab: requested }: CreateChatInFolderVars) => {
       const inNewTab = settledTabMode(store, requested ?? false, origin)
@@ -323,7 +323,7 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
   const createChatMutation = useMutation({
     mutationFn: ({ inNewTab }: { inNewTab: NewTabMode }) => {
       setNewChatError('')
-      return createSlotWithOrigin(dispatch, { mode: mode || '', activate: !inNewTab, defaultFolder: true, crewModeDefault: true })
+      return createSlotWithOrigin(dispatch, { mode: mode || '', activate: !inNewTab, defaultFolder: true, crewModeDefault: true, previousProject: true })
     },
     onSuccess: ({ slot, origin }, { inNewTab: requested }) => {
       const inNewTab = settledTabMode(store, requested, origin)
@@ -399,7 +399,7 @@ export function useSessionCreate({ setNewChatError, dispatch, mode, onOpenSlotIn
   const createEphemeralChatMutation = useMutation({
     mutationFn: (memoryMode: 'incognito' | 'temporary') => {
       setNewChatError('')
-      return dispatch(createSlot({ mode: mode || '', memory_mode: memoryMode, defaultFolder: true, startModeDefault: true })).unwrap()
+      return dispatch(createSlot({ mode: mode || '', memory_mode: memoryMode, defaultFolder: true, startModeDefault: true, previousProject: true })).unwrap()
     },
     // Incognito/temporary always activate the new slot, so always leave Split
     // View and show it, then focus the composer (#21935). Guard on the live

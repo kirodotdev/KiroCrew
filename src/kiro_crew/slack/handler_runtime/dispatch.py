@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         is_allowed_user,
         is_owner,
         is_shared_listed,
+        linked_thread_row_pictures,
         logger,
         maybe_apply_privacy_modifiers,
         maybe_route_linked_thread,
@@ -492,6 +493,7 @@ async def maybe_handle_keyword_command(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             return True
 
@@ -512,6 +514,7 @@ async def maybe_handle_keyword_command(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             return True
 
@@ -531,6 +534,7 @@ async def maybe_handle_keyword_command(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             return True
 

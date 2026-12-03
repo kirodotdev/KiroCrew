@@ -79,7 +79,7 @@ interface FileMentionActionsOptions {
   currentProjectRef: MutableRefObject<string | undefined>
   /** Live composer caret (ChatInput keeps it current) and the caret to restore after a splice. */
   voiceCaretRef: MutableRefObject<{ start: number; end: number } | null>
-  voicePendingCaretRef: MutableRefObject<number | null>
+  voicePendingCaretRef: MutableRefObject<number | { start: number; end: number } | null>
   /** Set here to the reconciliation; the draft-commit sink calls it. */
   reconcileFileChipsRef: MutableRefObject<((text: string) => void) | null>
   /**
