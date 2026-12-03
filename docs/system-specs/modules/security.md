@@ -7835,7 +7835,7 @@ browser-triggerable, so once a control does filesystem I/O (the case the
 per-request `items_fn` design exists to keep safe) default-pool I/O would contend
 with the workers the event loop shares for DNS.
 
-**Failure isolation.** A control whose `items_fn` raises degrades to
+**Failure isolation.** A control whose `items_fn` or live summary raises degrades to
 `{"count": null, "unavailable": true, "items": []}` and the remaining controls
 still render. The frontend shows an explicit `unavailable` badge — never `0`,
 which would tell an operator that a live control covers nothing.
