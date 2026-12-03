@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from kiro_crew import memory_graph_layout as gl
-from kiro_crew.memory_graph_sidecar import PAGE_CAP, LayoutSidecar, PlaceItem
+from kiro_crew.memory_graph_sidecar import PAGE_CAP, LayoutSidecar, PlaceItem, _Model, _Slots
 from kiro_crew.testing import synthetic_credentials
 
 DIM = 32
@@ -391,6 +391,77 @@ def test_backfilled_vector_moves_a_tag_placed_row_to_its_topic(two_topics) -> No
     assert side.ids_in_box(EVERYWHERE).count("late") == 1
     assert _nearer(moved["late"], _centre_of(side, "a"), _centre_of(side, "b"))
     assert _placed_by(side, "late") == gl.PLACED_VECTOR
+
+
+def _empty_slots(side: LayoutSidecar, cid: int) -> int:
+    """Slots of topic *cid*'s sunflower with no row of it within half a spacing."""
+    n = side.meta()["slots"][str(cid)]
+    c = next(c for c in side.clusters() if c["id"] == cid)
+    slots = gl.sunflower_disc(n, c["r"]) + np.array([c["x"], c["y"]])
+    every = side.placed(side.ids_in_box(EVERYWHERE)).values()
+    pts = np.array([(x, y) for x, y, k in every if k == cid])
+    tol = 0.5 * math.sqrt(math.pi) * c["r"] / math.sqrt(n)
+    d = np.sqrt(((slots[:, None, :] - pts[None, :, :]) ** 2).sum(-1)).min(1)
+    return int((d > tol).sum())
+
+
+def _blob(store: Path, rid: str) -> bytes:
+    db = sqlite3.connect(store)
+    try:
+        row = db.execute("SELECT embedding FROM episodic_memories WHERE id = ?", (rid,))
+        return row.fetchone()[0]
+    finally:
+        db.close()
+
+
+def test_rows_placed_again_in_their_topic_leave_no_empty_slot(two_topics) -> None:
+    side, _, store = two_topics
+    every = side.placed(side.ids_in_box(EVERYWHERE))
+    cid = every["a0"][2]
+    members = sorted(i for i, (_, _, k) in every.items() if k == cid)
+    assert _empty_slots(side, cid) == 0
+    moved = members[:5]
+    placed = side.place([PlaceItem(rid, "episode", _blob(store, rid)) for rid in moved])
+
+    now = side.placed(list(placed))
+    assert all(now[rid][2] == cid for rid in moved)
+    after = side.placed(side.ids_in_box(EVERYWHERE)).values()
+    assert sum(k == cid for _, _, k in after) == len(members)
+    assert _empty_slots(side, cid) == 0
+
+
+def test_the_slot_a_row_leaves_for_another_topic_is_taken_next(two_topics) -> None:
+    side, rng, store = two_topics
+    cid = side.placed(["a0"])["a0"][2]
+    side.place([PlaceItem("a0", "episode", _topic(rng, 1, 1)[0].tobytes())])
+    assert side.placed(["a0"])["a0"][2] != cid
+    assert _empty_slots(side, cid) == 1
+
+    side.place([PlaceItem("new-a", "episode", _blob(store, "a0"))])
+    assert side.placed(["new-a"])["new-a"][2] == cid
+    assert _empty_slots(side, cid) == 0
+
+
+def test_a_slot_two_rows_share_stays_taken_when_one_leaves() -> None:
+    """An overflow row on a taken slot: re-placing it frees that slot only for
+    itself, so it takes the slot a row left, not its neighbour's."""
+    r = math.sqrt(3) * gl.DISC_UNIT
+    slots = gl.sunflower_disc(3, r)
+    over = slots[0] + 0.1
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE nodes (id TEXT, x REAL, y REAL, cluster INTEGER)")
+    db.executemany(
+        "INSERT INTO nodes VALUES (?, ?, ?, 0)",
+        [("s0", *slots[0]), ("s1", *slots[1]), ("over", *over)],
+    )
+    model = _Model((0, 0), None, [gl.Cluster(0, 0.0, 0.0, r, 3, "t")], {})
+    side = _Slots(db, model, {"0": 3})
+    # The row on slot 2 is placed again (the batch reads the disc without it).
+    assert np.allclose(side.take(0, *slots[2]), slots[2])
+    side.release(0, *slots[1])  # the row on slot 1 leaves for another topic
+    side.release(0, *over)
+    assert np.allclose(side.take(0, *over), slots[1])
+    db.close()
 
 
 def test_row_with_nothing_to_place_it_by_stays_inside_the_layout(two_topics) -> None:

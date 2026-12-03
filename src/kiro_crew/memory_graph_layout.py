@@ -1064,6 +1064,8 @@ def write_layout(layout: Layout, path: Path) -> None:
             "n": len(layout.nodes),
             "embed_dim": layout.proj.dim if layout.proj else 0,
             "incr_count": 0,
+            # Each disc's sunflower has a slot per row the build gave it.
+            "slots": {str(c.id): c.count for c in layout.clusters},
             FORGET_CLEARS_NAMES: 1,
         }
         db.executemany(
