@@ -106,6 +106,35 @@ class TestCurrentDateTimezone:
             ctx = builder.build_session_context()
         date_line = [ln for ln in ctx.splitlines() if ln.startswith("[CURRENT DATE]")][0]
         assert "UTC" in date_line
+        # A zone whose abbreviation is its own name is not named twice.
+        assert "(" not in date_line
+
+    @pytest.mark.parametrize("minimal", [False, True])
+    def test_current_date_names_the_zone_an_abbreviation_shares(
+        self, tmp_path, monkeypatch, minimal
+    ):
+        """``CST`` is both Shanghai and winter Chicago, so the line carries the IANA
+        name: a model converting a UTC stamp must know which one it is."""
+        from datetime import datetime, timezone
+
+        import kiro_crew.context as context_mod
+
+        winter = datetime(2026, 12, 2, 2, 26, tzinfo=timezone.utc)
+
+        class _Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[override]
+                return winter if tz is None else winter.astimezone(tz)
+
+        monkeypatch.setattr(context_mod, "datetime", _Frozen)
+        builder = self._make_builder(tmp_path)
+        lines = {}
+        for zone in ("Asia/Shanghai", "America/Chicago"):
+            with patch("kiro_crew.cron.published_config_timezone", return_value=zone):
+                ctx = builder.build_session_context(minimal_context=minimal)
+            lines[zone] = [ln for ln in ctx.splitlines() if ln.startswith("[CURRENT DATE]")][0]
+        assert lines["Asia/Shanghai"].endswith("10:26 CST (Asia/Shanghai)")
+        assert lines["America/Chicago"].endswith("20:26 CST (America/Chicago)")
 
 
 class TestLoadSteeringResources:

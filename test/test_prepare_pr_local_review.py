@@ -1069,9 +1069,9 @@ def test_default_out_and_stage_dirs_are_unique_per_run(parity_repo, tmp_path, mo
     seen = []
     real = local_review.assemble
 
-    def capture(worktree, base, out_dir, stage_dir, resolved=None, served=None):
+    def capture(worktree, base, out_dir, stage_dir, *rest):
         seen.append((out_dir, stage_dir))
-        return real(worktree, base, out_dir, stage_dir, resolved, served)
+        return real(worktree, base, out_dir, stage_dir, *rest)
 
     monkeypatch.setattr(local_review, "assemble", capture)
     for _ in range(2):

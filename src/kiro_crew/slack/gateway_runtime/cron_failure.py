@@ -15,7 +15,7 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import socket
@@ -36,7 +36,9 @@ if TYPE_CHECKING:
         append_fallback_story,
         channel_namespace_of,
         escape_mrkdwn,
+        inject_cron_run_ending_to_dashboard,
         logger,
+        payload_from_legacy,
         redact,
         redact_credentials,
         redact_exfiltration_urls,
@@ -85,6 +87,20 @@ def _log_held_alert(job: CronJob) -> None:
         )
     except Exception:
         logger.debug("SEL logging failed in cron failure hold path", exc_info=True)
+
+
+def _no_sound_bell(state: Any, title: str, body: str, meta: dict[str, Any]) -> None:
+    """Record a failure in the bell without a sound.
+
+    For a failure the user does not need to hear about now: a repeat of one
+    already told, or one held below ``alert_after_failures``. The note keeps the
+    ``system.cron`` priority, so it still counts on the badge and shows its
+    banner; only the sound is dropped. The first alert keeps its sound. The flag
+    is set on the payload, the way every legacy producer sets a schema field.
+    """
+    payload = payload_from_legacy("cron", title, body, meta)
+    payload.no_sound = True
+    state.notification_bus.push(payload)
 
 
 def _failure_alert_is_duplicate(self: GatewayOrchestrator, job: CronJob, failure_hash: str) -> bool:
@@ -329,11 +345,11 @@ async def _alert_cron_failure(
             )
             try:
                 if self.dashboard_state:
-                    self.dashboard_state.notify(
-                        "cron",
+                    _no_sound_bell(
+                        self.dashboard_state,
                         f"Cron: {label} (failure {streak} of {limit})",
                         f"{headline} (alert held until failure {limit}):\n{text}",
-                        meta={"job_id": job.id, "failure_hash": fh},
+                        {"job_id": job.id, "failure_hash": fh},
                     )
             except Exception:
                 logger.debug(
@@ -354,15 +370,16 @@ async def _alert_cron_failure(
                 "denied" if denied else "failed",
             )
             # Same split the message path draws: the LOCAL bell still
-            # rings (marked suppressed, so a user watching the feed sees
-            # the job is still down) and only the Slack DM is withheld.
+            # records it (marked suppressed, so a user watching the feed
+            # sees the job is still down), without a sound, and only the
+            # Slack DM is withheld.
             try:
                 if self.dashboard_state:
-                    self.dashboard_state.notify(
-                        "cron",
+                    _no_sound_bell(
+                        self.dashboard_state,
                         f"Cron: {label} (repeat)",
                         f"Still failing (suppressed — same reason):\n{text}",
-                        meta={"job_id": job.id, "failure_hash": fh},
+                        {"job_id": job.id, "failure_hash": fh},
                     )
             except Exception:
                 logger.debug(
@@ -678,6 +695,15 @@ async def _cron_single_failure(
         exc_detail = f"{_rerun_detail.rstrip('.')}. The first attempt failed with {exc_detail}"
         exc_detail = exc_detail[:_CRON_FAILURE_DETAIL_CAP]
         _exc_text = f"{_rerun_text.rstrip('.')}. The first attempt failed with {_exc_text}"
+    # The run's tab gets how it ended, whatever the alert below holds back
+    # (``silent``, a repeat). A run ``cancel()`` took posts nothing; a run the
+    # reaper took says so, since the turn only sees its runtime being killed.
+    teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
+    if self.dashboard_state is not None and teardown != "cancelled":
+        ending = exc_detail
+        if teardown == "reaped":
+            ending = f"it ran past its time limit and was stopped ({exc_detail})"
+        inject_cron_run_ending_to_dashboard(self.dashboard_state, job, ending)
     # Dedup hashes the STORY-FREE error text: the walk can differ
     # between two occurrences of the same backend error (a
     # candidate momentarily unadvertised changes `walked`; a
@@ -710,11 +736,11 @@ async def _cron_single_failure(
                 title = f"Cron: {job.name} (failure {streak} of {limit})"
                 title, _ = redact_exfiltration_urls(title)
                 title, _ = redact_credentials(title)
-                self.dashboard_state.notify(
-                    "cron",
+                _no_sound_bell(
+                    self.dashboard_state,
                     title,
                     f"Error: Job failed (alert held until failure {limit}):\n{exc_detail}",
-                    meta={"job_id": job.id, "failure_hash": fh},
+                    {"job_id": job.id, "failure_hash": fh},
                 )
         except Exception:
             logger.debug("Dashboard notify failed in cron failure hold path", exc_info=True)
@@ -748,11 +774,11 @@ async def _cron_single_failure(
                 title = f"Cron: {job.name} (dup failure #{job.consecutive_failures})"
                 title, _ = redact_exfiltration_urls(title)
                 title, _ = redact_credentials(title)
-                self.dashboard_state.notify(
-                    "cron",
+                _no_sound_bell(
+                    self.dashboard_state,
                     title,
                     f"Error: Job failed (suppressed — same error):\n{exc_detail}",
-                    meta={"job_id": job.id, "failure_hash": fh},
+                    {"job_id": job.id, "failure_hash": fh},
                 )
         except Exception:
             logger.debug("Dashboard notify failed in cron failure suppress path", exc_info=True)

@@ -11,12 +11,13 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time as _time
 from datetime import datetime
 from pathlib import Path
 
-from kiro_crew.atomic_write import fsync_dir
+from kiro_crew.atomic_write import fsync_dir, rename_with_retry
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.messaging.link import canonical_key, is_legacy_slack_key, legacy_key
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
@@ -426,6 +427,56 @@ def archive_segment_stem(name: str) -> str | None:
         return None
     split = archive_segment_split(name[: -len(".jsonl")])
     return split[0] if split else None
+
+
+def stage_archive_removal(adir: Path, stem: str) -> list[tuple[Path, Path]]:
+    """Move every archive segment of transcript *stem* aside, for a delete.
+
+    Each segment is renamed to a name the segment glob and the retention sweep
+    do not match, so no reader serves it as history from here on. Returns the
+    ``(original, staged)`` pairs. A rename that fails moves the earlier ones
+    back and raises, so a refused stage leaves the archive as it was.
+    """
+    if not adir.exists():
+        return []
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for segment in archive_segments_of(adir, stem):
+            # Short and independent of the segment's own name, which may already
+            # be near the filesystem's name limit; the pair keeps the original.
+            staged = segment.with_name(f".deleting-{os.getpid()}-{secrets.token_hex(8)}")
+            try:
+                rename_with_retry(segment, staged)
+            except FileNotFoundError:
+                # The retention sweep removed it after the glob: already gone.
+                continue
+            moved.append((segment, staged))
+    except OSError:
+        restore_staged_archive(moved)
+        raise
+    return moved
+
+
+def restore_staged_archive(moved: list[tuple[Path, Path]]) -> None:
+    """Put segments :func:`stage_archive_removal` moved aside back, best effort."""
+    for original, staged in moved:
+        try:
+            rename_with_retry(staged, original)
+        except OSError:
+            logger.warning("archive segment left aside at %s", staged, exc_info=True)
+
+
+def purge_staged_archive(moved: list[tuple[Path, Path]]) -> None:
+    """Delete staged segments once their transcript is gone.
+
+    A segment that cannot be removed is an orphan for an operator: its name no
+    longer matches the segment glob, so it is never served as history.
+    """
+    for _original, staged in moved:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("staged archive segment %s not removed", staged, exc_info=True)
 
 
 def archive_segments_of(adir: Path, stem: str) -> list[Path]:

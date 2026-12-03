@@ -507,7 +507,9 @@ class BrowserCredentialTarget:
     changed since the last apply), ``"context"`` (a chat's new browser context),
     ``"navigate"`` (the optional ``sign_in_for_origin`` is asked because the agent's
     own navigate was sent to a sign-in host) or ``"renew"`` (the page sent itself
-    there, for example when the site's own sign-in ran out).
+    there, for example when the site's own sign-in ran out) or ``"page_request"``
+    (a page's own request named another origin, through the optional
+    ``page_request_origin``).
     """
 
     kind: str
@@ -531,8 +533,9 @@ class BrowserCredentialProvider(Protocol):
 
     OPT-IN: nothing but :meth:`name`, :meth:`default_settings` and
     :meth:`fingerprint` is called while ``browser.credentials.enabled`` is off, and
-    a cookie is set only when its domain is in BOTH :meth:`domains` and
-    ``browser.credentials.domains``. A provider that reads a file should use
+    a cookie from :meth:`cookies` is set only when its domain is in BOTH
+    :meth:`domains` and ``browser.credentials.domains`` (the two lists scope this
+    bulk pull, not ``sign_in_for_origin`` below). A provider that reads a file should use
     ``browser_harness.credential_files`` (``read_source_file``,
     ``source_fingerprint``) and raise its ``CredentialSourceError``: a missing or
     refused file then reads as a status, not a failure.
@@ -561,8 +564,14 @@ class BrowserCredentialProvider(Protocol):
     one there either. When a tab's main frame is sent there for a site, the gateway
     calls ``sign_in_for_origin`` in a worker thread bounded at 15 s
     (``budgets.SIGN_IN_PROVIDER_S``): *origin* is ``https://host[:port]`` of that
-    site, checked against both domain lists and the agent's request; *sign_in_url*
-    the intercepted URL, to hand to the signer as is; *site_cookies* the site's own
+    site. It is NOT checked against :meth:`domains` or ``browser.credentials.domains``
+    and need not be a host the agent asked for: a page may have moved the tab there,
+    a redirect may have led there, or a page's request may have named it. So
+    ``sign_in_for_origin`` MUST refuse (``refused``) an origin its own sign-in
+    service does not serve; the gateway keeps only the sign-in-host fence, ``https``,
+    the caller's URL gate, the governance ceiling and the switch. *sign_in_url* is
+    the intercepted URL, to hand to the signer as is, or EMPTY with ``target.reason
+    == "page_request"`` when the page built it (below); *site_cookies* the site's own
     ``{"name", "value"}`` pairs for that host. Answer ``{"ok": True, "cookies":
     [...]}`` with the cookies the SITE sets for that one origin (``domain`` absent
     or exactly its host; any other is dropped), or ``{"ok": False, "reason": code,
@@ -570,6 +579,23 @@ class BrowserCredentialProvider(Protocol):
     ``device_check_failed``, ``signer_missing``, ``signer_timeout``, ``refused`` or
     ``other``. Refuse a sign-in whose last hop is not *origin*'s host. A raise or a
     timeout is a fixed code; never put a secret in an exception or the message.
+
+    OPTIONAL ``page_request_origin(sign_in_url) -> Optional[str]``, read with
+    ``getattr`` like the two above; absent, nothing changes. A page's own ``fetch``
+    or XHR to a sign-in host is always failed. With this method, the gateway hands
+    it that request's URL and expects the bare ``https://host`` origin the URL would
+    sign in (the API host a console calls), or ``None``. Parse it from memory; never
+    fetch it. The gateway then signs that origin only when it passes every check
+    above plus the caller's URL gate, whichever page named it. It then calls
+    ``sign_in_for_origin`` with ``target.reason == "page_request"`` and an EMPTY
+    *sign_in_url*: the page built that URL, so start the sign-in at *origin*
+    itself and never use the page's URL. With this method present, the gateway
+    also signs a host the tab's main frame moved to by itself, and calls
+    ``sign_in_for_origin`` the same way (``page_request``, empty URL) whenever a
+    script sent the tab to the sign-in host itself, or a host in neither
+    :meth:`domains` nor ``browser.credentials.domains`` answered with its own 3xx
+    (that host wrote the URL). Only a listed host's own 3xx URL is handed on as it
+    is; without this method, a host off the lists is never signed.
 
     The agent must not be able to read whatever this provider reads from. The
     provider runs in the gateway, so its own files need no sandbox access; the

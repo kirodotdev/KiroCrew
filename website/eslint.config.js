@@ -425,7 +425,7 @@ export default [
         allow: [
           // Apps whose stylesheet is a TS template string injected as <style>,
           // so no .css file exists for the linter to follow.
-          'cc-*', 'is-remove',   // apps/crew-companion/styles.ts + panel.css
+          'cc-*',                // apps/crew-companion/panel.css
           'mc-fe-*',             // apps/file-explorer/styles.ts
           'wc-*',                // apps/issue-radar/WelcomeCarousel.tsx <style>
           'spin',                // components/PullRequestPanel.tsx <style>

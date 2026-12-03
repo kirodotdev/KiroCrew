@@ -513,7 +513,7 @@ async def _gateway_start_id() -> str | None:
     MUST treat ``None`` as "identity unavailable" and degrade to the legacy
     reload-on-first-response behaviour rather than waiting forever in
     "restarting". Uses ``_gateway_unit_name()`` so it matches whichever unit
-    ``_restart_gateway`` / ``_make_live`` actually bounce (pod or live).
+    the cutover actually bounces (pod or live).
     """
     svc = _gateway_backend()
     sid = None if svc is None else await svc.start_id()
@@ -586,7 +586,7 @@ def _foreground_eligible(status: str) -> bool:
 
 # --- make-live: switch the live gateway to another worktree ---
 #
-# `_restart_gateway` only bounces the live unit in place — the shipped unit
+# A restart only bounces the live unit in place — the shipped unit
 # file hardcodes WorkingDirectory/ExecStart/PATH, so there is no way to point
 # the live gateway at a DIFFERENT worktree. Make-live closes that gap with a
 # systemd drop-in that OVERRIDES those three fields (the main unit file is
@@ -626,7 +626,7 @@ def _dropin_path() -> Path:
 #: A path/value cannot be safely serialised into a service definition.
 #:
 #: Aliased to the adapter's exception so the systemd renderer below and the
-#: launchd backend raise ONE type: ``_make_live`` catches a single class, and the
+#: launchd backend raise ONE type: the cutover catches a single class, and the
 #: existing ``pytest.raises(mod._UnsafeUnitValue)`` assertions keep working.
 #:
 #: Raised for a value containing a newline, NUL, or any other control character.
@@ -699,7 +699,7 @@ async def _live_user_unit_status() -> str:
     the drop-in would be written and the cutover would "succeed" while the
     detached ``--user restart`` bounces nothing (a silent false success).
     Gate on the unit actually being known to the --user manager
-    (``systemctl --user cat`` rc==0, same plane ``_restart_gateway`` acts on).
+    (``systemctl --user cat`` rc==0, the same plane the cutover's restart acts on).
 
     Returns:
       ``"no_systemd"``   — not Linux / systemctl absent (make-live needs --user systemd);

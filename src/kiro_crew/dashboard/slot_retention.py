@@ -382,17 +382,22 @@ def has_pending_approval(state: "DashboardState", slot: "_ChatSlot") -> bool:
 def subagents_attached_now(state: "DashboardState", slot: "_ChatSlot") -> bool:
     """The in-memory half of the shared attached-sub-agent probe, fail closed.
 
-    Running children and results still being delivered, read without the task
-    store so it can run inside a synchronous re-check. The queued half reads the
+    Running children and results still being delivered, a person's Stop's held
+    reports included, read without the task store so it can run inside a
+    synchronous re-check. The queued half reads the
     store and is asked by :func:`sweep_idle_slots` through
     ``subagents_attached_async`` before that re-check. A probe that raises or
     answers ``None`` counts as attached.
     """
+    from kiro_crew.dashboard import stop_report_hold  # circular: it loads the queue drain
     from kiro_crew.dashboard.chat_utils import (  # circular: chat_utils -> state
         _attached_verdict,
         effective_session_key,
     )
 
+    # Reports a person's Stop set aside wait for the tab's next turn, as queued ones do.
+    if stop_report_hold.kept(slot):
+        return True
     subs = getattr(state, "subagents", None)
     if subs is None:
         return False

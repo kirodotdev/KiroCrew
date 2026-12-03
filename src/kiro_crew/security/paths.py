@@ -842,6 +842,9 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
                         else resolved.crew_home
                     )
                     break
+    # KAS's key store follows ``KIRO_HOME``, as it does in the read gate.
+    if resolved.kiro_home and _KAS_KEYS_DIR in leaves:
+        targets.add(os.path.join(resolved.kiro_home, *_leaf_segments(_KAS_KEYS_DIR)[1:]))
     # An adapter's credential store follows that adapter's own home override.
     adapter_roots = dict(resolved.adapter_roots)
     for leaf, root_envs, under_root in _OVERRIDE_ANCHORED_LEAVES:
@@ -958,6 +961,7 @@ from kiro_crew import _facade_mirror  # noqa: E402
 
 from .paths_lists import (  # noqa: E402
     _CREW_HOME_PREFIXES,
+    _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
     _KEYSTONE_ARTIFACT_SUFFIXES,
     _KIRO_PERMISSION_RULE_LEAVES,

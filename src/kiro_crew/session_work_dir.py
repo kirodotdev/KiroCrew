@@ -272,6 +272,39 @@ def is_subagent_work_dir(path: str | Path) -> bool:
     return marker is not None and marker.home == data_home_id()
 
 
+def conversation_run_dir(cwd: str, conversation_key: str) -> str:
+    """*cwd* resolved, when it is the run directory derived for *conversation_key*; else "".
+
+    A sub-agent conversation that names no cwd runs in
+    ``workspace_root()/<its key as a directory name>``, and a later turn of it is
+    handed that directory back as its ``cwd``. The caller did not choose it, so no
+    directory allowlist names it. The answer is the resolved path, for the caller
+    to start the run in: the path that was compared is the path that is used.
+
+    The directory is derived from the key alone. *cwd* must resolve to exactly
+    ``<resolved workspace root>/<derived name>`` and be a directory. A resolved
+    path has no link left in it, so a link planted at that name, a path that
+    climbs out with ``..``, a directory inside the run directory and a neighbour
+    that only shares its prefix all differ from it. A key that is not a sub-agent
+    conversation's has no run directory.
+    """
+    from kiro_crew.config.loader_locations import workspace_root
+    from kiro_crew.config.paths import _safe_dir_name
+
+    if not cwd or not conversation_key.startswith("subagent:"):
+        return ""
+    try:
+        expanded = os.path.expanduser(cwd)
+        if not os.path.isabs(expanded):
+            return ""
+        resolved = os.path.realpath(expanded)
+        root = os.path.realpath(workspace_root(create=False))
+    except (OSError, ValueError):
+        return ""
+    own = os.path.join(root, _safe_dir_name(conversation_key))
+    return resolved if resolved == own and os.path.isdir(resolved) else ""
+
+
 def _is_disposable_dir_name(name: str) -> bool:
     """Whether *name* has the exact one-run directory shape.
 

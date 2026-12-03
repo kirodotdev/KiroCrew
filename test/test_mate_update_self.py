@@ -958,6 +958,35 @@ def test_a_rename_says_other_mates_still_reach_it_by_its_short_name(monkeypatch)
     assert "other Bots still reach you by your short name, mate" in out
 
 
+@pytest.mark.parametrize(
+    "member, before, after",
+    [(ORDINARY, "Scout", "Ship Captain"), (ASSISTANT_MEMBER_NAME, "Bot", "Ship Captain")],
+)
+def test_a_rename_changes_the_display_name_in_the_identity_block_and_not_the_short_name(
+    member: str, before: str, after: str
+) -> None:
+    from kiro_crew.context_assembly.member import build_member_section
+
+    def identity() -> str:
+        _invalidate_config_cache()
+        section = build_member_section(member, include_briefing=False)
+        return section[: section.index("[HOW YOU WORK]")]
+
+    _seed()
+    state = FakeState()
+    _thread(state, member)
+    short_name = f"Your short name is {member}: it is a system identifier"
+    was = identity()
+    assert f"You are {before}." in was and f"Your display name is {before}:" in was
+    assert short_name in was
+    status, body = _update(state, {"display_name": after})
+    assert status == 200, body
+    now = identity()
+    assert f"You are {after}." in now and f"Your display name is {after}:" in now
+    assert f"Your display name is {before}:" not in now
+    assert short_name in now
+
+
 def test_the_shim_says_nothing_changed_when_the_gateway_refused(monkeypatch) -> None:
     monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: ("dashboard:chat-1", ""))
     monkeypatch.setattr(

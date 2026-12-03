@@ -7,7 +7,7 @@ it first. :func:`kiro_crew.channel._stream_task` answers a member's permission
 requests, so it reads the spec once per turn (:func:`turn_spec`) and asks
 :func:`pre_tool_refusal` before any approval tier. ``kirocrew chat`` asks it on
 each permission request too, before its y/n prompt (``cli_chat._spec_hook_refusal``),
-and so do a native Slack turn and the unattended turns :class:`SessionSpecGate` serves.
+and so do a native Slack turn and the turns :class:`SessionSpecGate` serves.
 
 Only the spec's hooks gate here, through an empty store, so the Hooks page's hooks
 stay out of an agent channel and the CLI. A spec hook blocks on exit 2 or a policy refusal to
@@ -80,10 +80,10 @@ async def pre_tool_refusal(
 
 
 class SessionSpecGate:
-    """:func:`pre_tool_refusal` for an unattended turn on a live session.
+    """:func:`pre_tool_refusal` for a ``stream_and_collect`` turn on a live session.
 
-    The ``spec_hooks`` a ``stream_and_collect`` turn asks on each permission request:
-    a sub-agent report in its parent's session, a plain Slack auto-nudge. Read on each
+    The ``spec_hooks`` a ``stream_and_collect`` turn asks on each permission request,
+    such as a sub-agent report in its parent's session or a plain Slack auto-nudge. Read on each
     request as a native Slack turn reads it, for the agent the session runs, so a
     mid-turn switch is followed. Only the PreToolUse gate; no other spec event fires.
     """

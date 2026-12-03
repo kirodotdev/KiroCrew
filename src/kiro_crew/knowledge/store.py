@@ -271,6 +271,8 @@ class KnowledgeStore:
         # file moved aside), the same channel ``TaskStore.warnings`` is. The
         # gateway shows each one on the dashboard.
         self.warnings: list[str] = []
+        # The name the damaged file was kept under, which that notice names.
+        self.kept_as = ""
         # A read-only store runs neither the schema DDL nor `_migrate()` and opens
         # every connection with SQLite `mode=ro`, so a write is refused by the
         # engine rather than by convention -- see `open_read_only`.
@@ -374,11 +376,12 @@ class KnowledgeStore:
             f" Sidecar(s) left in place: {', '.join(moved.left)}." if moved.left else "",
         )
         store = cls(db_path)
+        store.kept_as = moved.target.name
         # Plain words for the dashboard; the path, the SQLite error and any
         # sidecar detail stay in the log above.
         store.warnings.append(
             "Your knowledge library file was damaged, so a new empty library was started. "
-            f"The old file was kept as {moved.target.name}. Add your sources again."
+            f"The old file was kept as {store.kept_as}. Add your sources again."
         )
         return store
 

@@ -101,7 +101,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
         job_zone_name,
     )
     from kiro_crew.cron_service.model import parked_by_its_run
-    from kiro_crew.cron_service.schedule import backoff_delaying_next_run, never_fires_warning
+    from kiro_crew.cron_service.schedule import backoff_delaying_next_run, never_fires
     from kiro_crew.dashboard.chat_utils_display import _redact_for_display
     from kiro_crew.host_timezone import published_host_timezone
     from kiro_crew.security.redaction_switch import always_scan, credential_pass_bypassed
@@ -149,8 +149,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     elif app:
         jobs = [j for j in jobs if app_owner_name(j.created_by) == app]
         _audit_app_cron(app, "crons.list", "allowed", f"jobs={len(jobs)}")
-    # A crewmate's goal check-ins are controlled only by its Goals tab switches,
-    # so neither the Schedule page nor a crewmate's Schedules tab lists them;
+    # A crewmate's goal check-ins are controlled only by its Proactive switches,
+    # so neither the Schedule page nor a crewmate's schedule list lists them;
     # the store still runs them. The stale-wake job is controlled only by its
     # Feature preview switch, so it is left out too. Only those: every other
     # managed job stays.
@@ -298,7 +298,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "next_run_ts": compute_next_run_ts(j, now=now),
                 # A cron expression that matches no calendar date (`0 0 31 2 *`):
                 # saved as given, so the page says the job never runs.
-                "never_runs": bool(never_fires_warning(j.schedule)),
+                "never_runs": never_fires(j.schedule),
                 # Why `next_run_ts` may sit later than the schedule says: a job
                 # that keeps failing with auto-pause off (or a raised limit) backs
                 # off, and compute_next_run_ts already returns the shifted time.

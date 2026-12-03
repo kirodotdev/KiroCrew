@@ -23,7 +23,11 @@ from kiro_crew.crew_log.projection_kernel import Checkpoint, require_name
 from kiro_crew.crew_log.projection_registry import _FOLDS
 from kiro_crew.crew_log.projection_session import _HeldCheckpoints
 from kiro_crew.crew_log.projection_session_log import _log_identity, open_session_log
-from kiro_crew.crew_log.projection_unit_mark_cache import _forget_unit_marks, _older_unit_mark
+from kiro_crew.crew_log.projection_unit_mark_cache import (
+    _forget_unit_marks,
+    _newest_unit_mark,
+    _older_unit_mark,
+)
 from kiro_crew.crew_log.schema import Entry
 from kiro_crew.crew_log.store import CrewLog, ReadCursor, ResumePoint, log_exception_text
 from kiro_crew.projection import ProjectionRegistry
@@ -131,10 +135,13 @@ def _unit_mark(unit_id: str) -> _UnitMark:
 
 
 def _unit_marks(unit_ids: Sequence[str], home: str) -> "tuple[_UnitMark, ...]":
-    """Every unit's mark, in fold order: the newest, which grows, always read in full, the
-    older ones through the stat cache (:mod:`.projection_unit_mark_cache`)."""
+    """Every unit's mark, in fold order, through the stat cache
+    (:mod:`.projection_unit_mark_cache`): the older ones on every settled read, the
+    newest, which grows, only once a read finds it quiet."""
+    if not unit_ids:
+        return ()
     older = tuple(_older_unit_mark(home, unit_id, _unit_mark) for unit_id in unit_ids[:-1])
-    return older + (_unit_mark(unit_ids[-1]),) if unit_ids else ()
+    return older + (_newest_unit_mark(home, unit_ids[-1], _unit_mark),)
 
 
 #: Stands for "every record in the file" when a digest wants no boundary.

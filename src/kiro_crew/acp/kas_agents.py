@@ -184,6 +184,7 @@ from kiro_crew.acp.kas_prompt import (
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path as _is_unsafe_prompt_path
 from kiro_crew.acp.kas_settings_mcp import include_mcp_json
 from kiro_crew.acp.kas_shell_grant_lift import kas_shell_allowlist
+from kiro_crew.acp.kas_shell_refused import shell_refused_mark
 from kiro_crew.acp.kas_skill_scope import _skill_scope_summary
 from kiro_crew.acp.kas_spec_carry import projected_resources, user_tool_aliases, with_use_aws_denies
 from kiro_crew.acp.kas_spec_denies import commands_lifted_by_denies as _commands_lifted_by_denies
@@ -350,11 +351,13 @@ def spec_keys_without_carrier(
     deny_keys = {f"{key}.deniedCommands" for key in SHELL_SETTINGS_KEYS}
     # JSON preserves structured facts across the existing list[str] notice API.
     # Only the final notice renderer formats the raw rule for a person.
+    refused = shell_refused_mark(authored)
     deny_notices = [
         json.dumps(
             {
                 "deniedCommand": {
                     **with_sent_as(item),
+                    **refused,
                     "key": f"toolsSettings.{as_authored(raw, item['key'])}",
                 }
             }

@@ -65,6 +65,7 @@ from kiro_crew.dashboard.chat_handlers import (  # noqa: F401
     api_chat_slot_agent,
     api_chat_slot_approve,
     api_chat_slot_approve_for_me,
+    api_chat_slot_auto_mode,
     api_chat_slot_autocompact,
     api_chat_slot_close_preview,
     api_chat_slot_color,

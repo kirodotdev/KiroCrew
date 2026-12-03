@@ -109,11 +109,11 @@ def _crew_paused(slot: "_ChatSlot") -> bool:
     return crew_pause.holds_slot(slot)
 
 
-def _crew_paused_response() -> web.Response:
-    return web.json_response(
-        {"error": "this crew is paused; resume it from the Board", "code": "crew_paused"},
-        status=409,
-    )
+def _crew_paused_response(slot: "_ChatSlot") -> web.Response:
+    from kiro_crew import bot_pause
+
+    text = bot_pause.paused_text(slot, "turn")
+    return web.json_response({"error": text, "code": "crew_paused"}, status=409)
 
 
 def _destructive_history_busy(slot: "_ChatSlot") -> web.Response | None:
@@ -212,7 +212,7 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         if busy is not None:
             return busy
         if _crew_paused(slot):
-            return _crew_paused_response()
+            return _crew_paused_response(slot)
 
         msgs = slot.messages
         ai_idx = -1
@@ -685,7 +685,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         if busy is not None:
             return busy
         if _crew_paused(slot):
-            return _crew_paused_response()
+            return _crew_paused_response(slot)
 
         # The session whose native resume identity the discard below clears.
         # Resolved here because the two guards that follow are about THAT
@@ -709,7 +709,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         # The probe awaited a store read: a Pause all that landed meanwhile would
         # drop the edited turn at dispatch after the history was already cut.
         if _crew_paused(slot):
-            return _crew_paused_response()
+            return _crew_paused_response(slot)
         if not kiro_turn:
             signed_out = refuse_rerun_after_signed_out_turn(slot)
             if signed_out is not None:

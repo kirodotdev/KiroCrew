@@ -21,7 +21,8 @@ WRITER OWNERSHIP is the whole design, and it is expressed as two entry points ra
 than one update function with a field allowlist:
 
   * :func:`apply_conductor_action` writes ``title``, ``acceptance``, ``state``,
-    ``verdict``, ``decision``, ``worker_session_key``, ``round`` and ``fails``.
+    ``verdict``, ``decision``, ``worker_session_key``, ``round``, ``fails`` and
+    ``pending_wake_at``.
   * :func:`apply_worker_report` writes ``status``, ``reason``, ``wake_at``,
     ``summary``, ``artifacts``, ``pr``, ``discussion`` and ``last_report_at``.
 
@@ -1120,6 +1121,7 @@ from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     _require_pr,
     _require_text,
     _require_wake_at,
+    _require_wake_time,
     _warn_depth_fallback,
     _worker_owns_next_move,
     child_depth,
@@ -1127,6 +1129,7 @@ from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     is_acceptance_concrete,
     is_orphaned,
     is_pending_overdue,
+    is_recheck_due,
     is_stale,
     max_depth,
     may_conduct,
@@ -1175,8 +1178,12 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     _leaf_identity,
     _Listing,
     _mark_changed,
+    _memo_read,
     _memo_read_bytes,
     _open_lock,
+    _parse_event_bytes,
+    _parse_event_text,
+    _Parsed,
     _read_events_unlocked,
     _read_json_record,
     _read_text_or_none,

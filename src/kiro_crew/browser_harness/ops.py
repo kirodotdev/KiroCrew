@@ -155,6 +155,8 @@ CHANGE_READ_S = 3.0
 _CHANGES_LEFT_OUT = "`changes` left out: the page could not be read around the action"
 SCROLL_DEFAULT_PX = 300
 TEXT_CAP = 20_000
+#: The longest outline ``snapshot`` returns: room for the tool shim's header, as for ``read``.
+SNAPSHOT_OUTLINE_CAP = TEXT_CAP - 2_000
 #: Most steps one ``type {steps}`` call runs: the whole list stays one op inside
 #: the short op budget (``budgets.OP_TIMEOUT_S``).
 STEPS_CAP = 50
@@ -344,8 +346,9 @@ def format_outline(nodes: list[dict[str, Any]]) -> str:
         if not isinstance(n, dict):
             continue
         indent = "  " * _depth(n.get("depth"))
-        role = n.get("role") or "generic"
-        name = "" if n.get("name") is None else str(n.get("name"))
+        # A role or label can hold a newline; one space per whitespace run keeps each node one row.
+        role = " ".join(str(n.get("role") or "generic").split())
+        name = "" if n.get("name") is None else " ".join(str(n.get("name")).split())
         line = f'{indent}- {role} "{name}"'
         if n.get("ref"):
             line += f" [ref={n['ref']}]"
@@ -838,6 +841,15 @@ async def _with_frames(ctx: OpContext, nodes: list[Any]) -> list[Any]:
     return out
 
 
+def fit_outline(outline: str, cap: int = TEXT_CAP) -> tuple[str, int]:
+    """*outline* cut to whole lines within *cap* characters, and how many lines were cut."""
+    if len(outline) <= cap:
+        return outline, 0
+    end = outline.rfind("\n", 0, cap + 1)
+    kept = outline[:end] if end > 0 else ""
+    return kept, outline.count("\n", len(kept)) + (0 if end > 0 else 1)
+
+
 async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     await _step(ctx, "Read the page")
     await _arm_console(ctx)
@@ -845,11 +857,12 @@ async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
         return refusal("snapshot_error", "snapshot walker returned no data")
     nodes = await _with_frames(ctx, data["nodes"])
+    outline, cut = fit_outline(format_outline(nodes), SNAPSHOT_OUTLINE_CAP)
     out: dict[str, Any] = {
         "ok": True,
         "url": data.get("url", ""),
         "title": data.get("title", ""),
-        "snapshot": format_outline(nodes)[:TEXT_CAP],
+        "snapshot": outline,
     }
     unread = sum(1 for n in nodes if isinstance(n, dict) and (n.get("state") or {}).get("unread"))
     if unread:
@@ -863,6 +876,11 @@ async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
         )
     if data.get("error"):
         out["partial"] = str(data["error"])
+    if cut:
+        # A cut line could end inside a ref (`[ref=e712]` as `[ref=e7`), a real ref
+        # of another element, so only whole lines are kept and the cut is said.
+        said = f"{cut} later elements are not listed; their refs are not available"
+        out["partial"] = f"{out['partial']}; {said}" if out.get("partial") else said
     return out
 
 

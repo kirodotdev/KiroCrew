@@ -19,6 +19,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     tighten_live_slot_memory_mode,
 )
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
@@ -36,11 +37,9 @@ from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
-        ACP_BACKEND_KIRO,
         MAX_PROMPT_BYTES,
         KiroCrewConfig,
         ResolvedBindings,
-        Routing,
         SessionBusyError,
         _AppAgentNotLoaded,
         _MemoryUnavailable,
@@ -58,7 +57,6 @@ if TYPE_CHECKING:
         reproject_claimed_session,
         resolve_agent_bindings,
         resolve_session_agent_bindings,
-        routing_for,
         save_slot_off_loop,
         sel,
         slot_switch_session_lock,
@@ -182,38 +180,21 @@ def _require_current_binding(turn, *, project_may_be_staged: bool = False) -> No
 def _check_owner(turn) -> tuple[str | None, str]:
     """The refusal of an app-owned turn (None when it may run) and the launch copy it runs as.
 
-    The copy's name is empty unless the turn runs on kiro-cli.
+    The copy's name is empty unless the turn runs on kiro-cli
+    (``apps.agent_launch.app_agent_launch_plan``, the plan an app's agent turn takes).
     """
     # Only kiro-cli and KAS launch the app's named spec; checked first,
     # since the name check below means nothing on another backend.
-    from kiro_crew.apps.agent_launch import AppAgentLaunchError, publish_app_agent_launch
-    from kiro_crew.apps.manager import (
-        app_agent_backend_refusal,
-        app_agent_launch_refusal,
-        app_command_agent_refusal,
-    )
+    from kiro_crew.apps.agent_launch import app_agent_launch_plan
+    from kiro_crew.apps.manager import app_agent_backend_refusal
 
-    _owner_backend = turn._owner_backend
-    _owner_host_allowed = turn._owner_host_allowed
-    owner_agent = turn.owner_agent
-    owner_app = turn.owner_app
-    if not _owner_host_allowed:
-        return app_agent_backend_refusal(owner_app), ""
+    if not turn._owner_host_allowed:
+        return app_agent_backend_refusal(turn.owner_app), ""
     # Reads the user-level specs. No checkout is consulted: on both allowed
     # backends the turn runs the app's registered file, never a checkout's
-    # same-named spec (apps.manager.app_command_agent_refusal).
-    refused = app_command_agent_refusal(owner_app, owner_agent)
-    if refused:
-        return refused, ""
-    if _owner_backend == ACP_BACKEND_KIRO:
-        try:
-            launch = publish_app_agent_launch(owner_app, owner_agent)
-        except AppAgentLaunchError as exc:
-            return app_agent_launch_refusal(owner_app, exc.detail), ""
-        # kiro-cli reads no checkout spec for the copy's name: it runs from the
-        # empty launch directory (apps.agent_launch.launch_process_cwd).
-        return None, launch
-    return None, ""
+    # same-named spec (apps.manager.app_command_agent_refusal); kiro-cli runs it as
+    # the copy, from the empty launch directory (apps.agent_launch.launch_process_cwd).
+    return app_agent_launch_plan(turn.owner_app, turn.owner_agent, turn._owner_backend)
 
 
 def _channels_judging_turn(turn, slot) -> tuple[str, ...]:
@@ -632,6 +613,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # attached or a record is written.
     if _refuse_app_bot_turn(slot, bindings):
         return _Flow.END
+    # A local grant's session starts only on an engine that asks for every tool call.
+    from kiro_crew.dashboard import crew_api_grant_engine as _grant_engine
+
+    if await _grant_engine.refuse_turn(
+        state, slot, session_key, loaded_cfg, _retire_app_agent_session
+    ):
+        return _Flow.END
     # A session a palette command opened to run as its app's OWN agent runs the
     # app's registered spec and nothing else. Refuse the turn -- before any
     # app-authored prompt reaches the provider -- when that spec is not the one
@@ -661,9 +649,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if app_agent_binding_applies(slot):
         _owner_backend = await _app_agent_turn_backend(state, session_key, loaded_cfg)
         turn._owner_backend = _owner_backend
-        _owner_host_allowed = (
-            _owner_backend is not None and routing_for(_owner_backend) is Routing.AGENT_SPEC
-        )
+        from kiro_crew.apps.agent_launch import app_agent_backend_allowed
+
+        _owner_host_allowed = app_agent_backend_allowed(_owner_backend)
         turn._owner_host_allowed = _owner_host_allowed
 
         refusal, _app_launch_agent = await asyncio.to_thread(_check_owner, turn)
@@ -1316,10 +1304,12 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # app's launch copy and nothing else: the pre-claim read may have chosen
     # another backend, so this turn passed the bare name, which kiro-cli would
     # resolve project-first.
+    from kiro_crew.apps.agent_launch import app_agent_runs_as_copy
+
     _claimed_off_spec = app_agent_binding_applies(slot) and (
         not _app_agent_host_allowed(client)
         or (
-            _provider_backend(client) == ACP_BACKEND_KIRO
+            app_agent_runs_as_copy(_provider_backend(client))
             and not _runs_app_agent_launch(client, _app_launch_agent)
         )
     )
@@ -1359,6 +1349,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # arm above (app + agent names, several variants, some embedding another
         # formatter's message), which a token cannot localize without losing it.
         slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
+        return _Flow.END
+    if _grant_engine.refuse_claimed(slot, session_key, client):
+        needs_session_reset = True
+        turn.needs_session_reset = needs_session_reset
         return _Flow.END
     # This turn holds the session now: the launch copy's skills and prompt are read
     # from the app's registered file, and every other turn of the key reads by name.
@@ -1743,10 +1737,15 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # after a grant went away clears any policy an earlier turn stored.
     state.sessions.set_approval_policy(
         session_key,
-        _persistable_session_policy(
-            slot,
-            state.is_yolo_active()
-            and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+        # A local grant's session stores none: its turn takes no auto-approval.
+        (
+            ""
+            if grant_of(slot)
+            else _persistable_session_policy(
+                slot,
+                state.is_yolo_active()
+                and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+            )
         ),
     )
 

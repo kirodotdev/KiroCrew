@@ -1188,8 +1188,8 @@ async def api_memory_migrate(request: web.Request) -> web.Response:
     if store_name:
         return web.json_response(
             {
-                "error": "Legacy Markdown migration is only available for Global Memory V1. "
-                "Use Choose starting knowledge to copy selected records into a member's memory.",
+                "error": "Markdown import is only available for Global memory. "
+                "To give a bot some records, use Copy from another memory on its memory page.",
                 "code": "migration_requires_global_memory",
             },
             status=400,
@@ -1398,7 +1398,7 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
         target_store = await asyncio.to_thread(store_of_session, state.conversation_log, key)
     except (ValueError, OSError):
         return web.json_response(
-            {"error": "The member memory binding is unavailable.", "code": "store_unavailable"},
+            {"error": "This conversation's memory is unavailable.", "code": "store_unavailable"},
             status=503,
         )
     refusal = await require_private_memory_session(
@@ -1529,6 +1529,9 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
                 },
                 status=429,
             )
+        # A press is a person asking now, so it ends the process-wide wait a refused
+        # start of the shared consolidation session began.
+        state.consolidator._shared_session_wait_until = 0.0
         task = asyncio.create_task(state.consolidator._consolidate(key, include_history))
         dispatched = True
         state.consolidator._tasks.add(task)
@@ -1584,8 +1587,8 @@ async def api_memory_promote(request: web.Request) -> web.Response:
     if store.algorithm_version == "v2":
         return web.json_response(
             {
-                "error": "Automatic episode promotion is not available for member memory. "
-                "Review and edit the member's records explicitly.",
+                "error": "Automatic episode promotion is not available for a bot's memory. "
+                "Review and edit the bot's records yourself.",
                 "code": "promotion_unavailable_for_member_memory",
             },
             status=400,

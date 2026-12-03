@@ -76,6 +76,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Internal secret plus an attested bot turn in its own thread
     # (handlers/member_memory_self.py); reads the bot's own memory, writes nothing.
     ("POST", "/api/member/self/memory/list"): RouteAccess("member.memory.list", UNSTABLE),
+    # Memory owner gate (resolve_requested_memory_store in
+    # handlers/memory_graph_layout_api.py). Each first refreshes the store's layout
+    # file (StoreGraph.refresh: places new rows, and starts a background build when
+    # the file is missing or stale), then answers from it.
+    ("GET", "/api/memory/graph/overview"): RouteAccess("memory.graph.overview.refresh", UNSTABLE),
+    ("GET", "/api/memory/graph/nodes"): RouteAccess("memory.graph.nodes.refresh", UNSTABLE),
+    ("GET", "/api/memory/graph/search"): RouteAccess("memory.graph.search.refresh", UNSTABLE),
+    ("GET", "/api/memory/graph/select"): RouteAccess("memory.graph.select.refresh", UNSTABLE),
     # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     ("GET", "/api/connections/app-manifests"): RouteAccess(
         "connections.app_manifests.read", UNSTABLE
@@ -94,6 +102,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/chat/slots/{slot}/approve-for-me"): RouteAccess(
         "chat.approve_for_me.change", UNSTABLE
     ),
+    # Dashboard or app owning the slot (chat_api/slot_effort.py); moves the live claude
+    # session out of Claude's auto mode, never into it.
+    ("POST", "/api/chat/slots/{slot}/auto-mode"): RouteAccess("chat.auto_mode.leave", UNSTABLE),
     # Loopback or same-user socket plus X-Local-Secret (handlers/core.py); revokes one
     # link's credential family for `kirocrew logout --link`.
     ("POST", "/api/logout/link"): RouteAccess("auth.logout_link.revoke", UNSTABLE),
@@ -237,6 +248,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/approvals/{approval_id}"): RouteAccess(
         "crew_api.public_approvals.resolve", PREVIEW
     ),
+    # A verified app credential that holds the route's artifacts scope, or the owner
+    # gate and then the machine owner alone (crew_api_artifacts). An app sees only what
+    # its own grant created. The read is ``.resolve``: ``ArtifactStore.get`` can write
+    # to the artifact's record. Contract test: test_crew_api_artifacts.py.
+    ("POST", "/v1/crew/artifacts"): RouteAccess("crew_api.artifacts.create", PREVIEW),
+    ("GET", "/v1/crew/artifacts"): RouteAccess("crew_api.artifacts.list", PREVIEW),
+    ("GET", "/v1/crew/artifacts/{artifact_id}"): RouteAccess("crew_api.artifacts.resolve", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
@@ -273,6 +291,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.
     ("GET", "/v1/crew/bots"): RouteAccess("crew_api.bots.list", PREVIEW),
+    # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
+    # checks as the Bot list: a verified app credential reads a Bot of its grant, the
+    # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.
+    ("GET", "/v1/crew/bots/{bot_id}/goals"): RouteAccess("crew_api.bots.goals.read", PREVIEW),
+    ("GET", "/v1/crew/bots/{bot_id}/reports"): RouteAccess(
+        "crew_api.bots.reports.resolve", PREVIEW
+    ),
     # Owner dashboard only (handlers/project_mcp_approve.py); the mcp.project_server
     # card's Apply. Records the approval and restarts open chats.
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(

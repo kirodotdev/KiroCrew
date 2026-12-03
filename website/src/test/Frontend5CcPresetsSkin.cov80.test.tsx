@@ -1,5 +1,5 @@
 /**
- * Crew Companion's preset data model, its theme-derived skin, and the switch row.
+ * Crew Companion's preset data model and its theme-derived skin.
  *
  * `catPresets` is the gate a user-authored preset passes before it is persisted,
  * plus a registry whose constructor filter is what keeps a corrupted settings
@@ -9,8 +9,7 @@
  * fall back to the ink colour when it does not, and change nothing at all when
  * the theme has not loaded yet.
  */
-import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect } from 'vitest'
 
 import {
   PresetRegistry,
@@ -26,7 +25,6 @@ import {
   resolveAccentText,
   skinFor,
 } from '../apps/crew-companion/panelSkin'
-import ToggleRow from '../apps/crew-companion/ToggleRow'
 
 function preset(over: Partial<CatPreset> = {}): CatPreset {
   return {
@@ -188,31 +186,5 @@ describe('crew-companion/panelSkin', () => {
     const el = host({ '--accent': '#000000' })
     resolveAccentText(el)
     expect(el.style.getPropertyValue('--cc-accent-text')).toBe('')
-  })
-})
-
-describe('crew-companion/ToggleRow', () => {
-  it('reports its state through aria-checked and toggles to the opposite', () => {
-    const onChange = vi.fn()
-    render(<ToggleRow label="zz-label" hint="zz-hint" on={false} onChange={onChange} />)
-    const sw = screen.getByRole('switch', { name: 'zz-label' })
-    expect(sw.getAttribute('aria-checked')).toBe('false')
-    fireEvent.click(sw)
-    expect(onChange).toHaveBeenCalledWith(true)
-  })
-
-  it('inverts an on switch and shows the hint', () => {
-    const onChange = vi.fn()
-    render(<ToggleRow label="zz-label" hint="zz-hint" on onChange={onChange} />)
-    expect(screen.getByText('zz-hint')).toBeTruthy()
-    fireEvent.click(screen.getByRole('switch', { name: 'zz-label' }))
-    expect(onChange).toHaveBeenCalledWith(false)
-  })
-
-  it('never reports a change while disabled', () => {
-    const onChange = vi.fn()
-    render(<ToggleRow label="zz-label" hint="zz-hint" on={false} onChange={onChange} disabled />)
-    fireEvent.click(screen.getByRole('switch', { name: 'zz-label' }))
-    expect(onChange).not.toHaveBeenCalled()
   })
 })

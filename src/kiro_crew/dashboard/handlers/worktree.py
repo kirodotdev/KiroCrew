@@ -82,6 +82,7 @@ from aiohttp import web
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.chat_handlers import deny_non_dashboard_caller
 from kiro_crew.dashboard.handlers import worktree_leftovers as leftovers
+from kiro_crew.dashboard.handlers import worktree_listing
 from kiro_crew.git_config_hooks import ConfigHookScanError, config_hook_disable_args_sandboxed
 from kiro_crew.git_dubious_ownership import (
     GIT_DUBIOUS_OWNERSHIP_CODE,
@@ -360,9 +361,9 @@ def _resolve_base_ref(root: str) -> str:
     to ``HEAD`` so a repo with no remote — or no fetched ``origin/HEAD`` — still
     works, at the cost of branching from whatever is currently checked out.
     """
-    probe = _run_git(["rev-parse", "--verify", "--quiet", "origin/HEAD"], root)
+    probe = _run_git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"], root)
     if probe.returncode == 0 and probe.stdout.strip():
-        return "origin/HEAD"
+        return "refs/remotes/origin/HEAD"
     return "HEAD"
 
 
@@ -470,6 +471,51 @@ def _norm_path(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
 
 
+#: The answer for a worktree list git could not give.
+_WORKTREE_LIST_FAILED = "git could not list this repository's worktrees"
+
+
+def _worktree_records(root: str) -> list[list[str]] | str:
+    """Every registered tree's ``worktree list --porcelain`` fields, or why there are none.
+
+    Each record is its fields, ``worktree <path>`` first, spelled as ``-z`` gives
+    them, except that the line form C-quotes a lock reason that needs quoting.
+    ``-z`` because a worktree path may itself contain a newline: in the line
+    form such a path splits across records. A git older than 2.36 refuses ``-z``;
+    there the line form is read instead, and only when it proves itself whole
+    (:mod:`.worktree_listing`). A line listing that does not is refused with the
+    message naming git 2.36. Any other failure is :data:`_WORKTREE_LIST_FAILED`.
+    """
+    listing = _run_git(["worktree", "list", "--porcelain", "-z"], root)
+    if listing.returncode == 0:
+        return worktree_listing.records_from_nul(listing.stdout)
+    version = worktree_listing.git_version(_run_git(["version"], root).stdout)
+    if version is None or version >= worktree_listing.Z_LISTING_GIT:
+        return _WORKTREE_LIST_FAILED
+    common = _run_git(["rev-parse", "--git-common-dir"], root, stdout_decoder=utf8_path_stdout)
+    if common.returncode != 0 or not common.stdout.endswith("\n"):
+        return _WORKTREE_LIST_FAILED
+    common_dir = os.path.join(root, common.stdout[:-1])
+    # The registry is counted on both sides of the listing: a tree added or removed
+    # in between would leave room for one record that a split path made up.
+    # shortcut: a removal and an addition that both land in that window still
+    # balance; compare the listed paths with the gitdir files if that is ever seen.
+    registered = worktree_listing.registered_linked_trees(common_dir)
+    if registered is None:
+        return _WORKTREE_LIST_FAILED
+    lines = _run_git(["worktree", "list", "--porcelain"], root)
+    if lines.returncode != 0 or worktree_listing.registered_linked_trees(common_dir) != registered:
+        return _WORKTREE_LIST_FAILED
+    records = worktree_listing.records_from_lines(lines.stdout, registered)
+    return worktree_listing.UNSAFE_LISTING.format(*version) if records is None else records
+
+
+def _worktree_list_failure(root: str) -> str:
+    """Why :func:`_worktree_branches` answered None, for the user (asked again)."""
+    records = _worktree_records(root)
+    return records if isinstance(records, str) else _WORKTREE_LIST_FAILED
+
+
 def _worktree_branches(root: str) -> dict[str, str] | None:
     """Map ``normalized worktree path -> branch name`` for every registered tree.
 
@@ -478,33 +524,25 @@ def _worktree_branches(root: str) -> dict[str, str] | None:
     "nothing is registered", because cleanup keys destructive decisions off this
     answer.
 
-    Parsed from ``worktree list --porcelain``, whose per-tree block carries a
-    ``branch refs/heads/<name>`` line (absent when detached, which maps to "").
+    Parsed from ``worktree list --porcelain`` (:func:`_worktree_records`), whose
+    per-tree block carries a ``branch refs/heads/<name>`` line (absent when
+    detached, which maps to "").
     The path alone is not enough to identify a worktree for reuse: ``_dir_slug``
     keeps only a branch's LAST segment, so ``feat/foo`` and ``fix/foo`` derive the
     same destination. Matching on path only would hand back the wrong branch's
     worktree as "reused".
     """
-    # `-z` because a worktree path may itself contain a newline: with the
-    # line-oriented form such a path splits across records, never matches its
-    # registered entry, and a retry 409s instead of reporting `reused`.
-    # In `-z` mode git NUL-terminates every
-    # attribute and emits an extra NUL between entries, so empty fields are
-    # simply skipped.
-    listing = _run_git(["worktree", "list", "--porcelain", "-z"], root)
-    if listing.returncode != 0:
+    records = _worktree_records(root)
+    if isinstance(records, str):
         return None
     trees: dict[str, str] = {}
-    current = ""
-    for field in listing.stdout.split("\0"):
-        if not field:
-            continue
-        if field.startswith("worktree "):
-            current = _norm_path(field[len("worktree ") :])
-            trees[current] = ""
-        elif field.startswith("branch ") and current:
-            ref = field[len("branch ") :]
-            trees[current] = ref[len("refs/heads/") :] if ref.startswith("refs/heads/") else ref
+    for record in records:
+        current = _norm_path(record[0][len("worktree ") :])
+        trees[current] = ""
+        for field in record[1:]:
+            if field.startswith("branch "):
+                ref = field[len("branch ") :]
+                trees[current] = ref[len("refs/heads/") :] if ref.startswith("refs/heads/") else ref
     return trees
 
 
@@ -713,15 +751,15 @@ def _c_locale_env() -> dict[str, str]:
 def _lock_reason(root: str, dest: str) -> str | None:
     """The lock reason git records for the worktree at ``dest``, "" when locked
     without one, None when it is not locked, not listed, or the listing failed."""
-    listing = _run_git(["worktree", "list", "--porcelain", "-z"], root)
-    if listing.returncode != 0:
+    records = _worktree_records(root)
+    if isinstance(records, str):
         return None
-    current = ""
-    for field in listing.stdout.split("\0"):
-        if field.startswith("worktree "):
-            current = _norm_path(field[len("worktree ") :])
-        elif current == _norm_path(dest) and (field == "locked" or field.startswith("locked ")):
-            return field[len("locked") :].strip()
+    for record in records:
+        if _norm_path(record[0][len("worktree ") :]) != _norm_path(dest):
+            continue
+        for field in record[1:]:
+            if field == "locked" or field.startswith("locked "):
+                return field[len("locked") :].strip()
     return None
 
 
@@ -1094,7 +1132,7 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
 
     registered = _worktree_branches(root)
     if registered is None:
-        return ({"error": "git could not list this repository's worktrees"}, 503)
+        return ({"error": _worktree_list_failure(root)}, 503)
 
     # Idempotent re-entry: if the destination is ALREADY the registered worktree
     # for this repo ON THIS BRANCH, this may be a retry of a request whose second

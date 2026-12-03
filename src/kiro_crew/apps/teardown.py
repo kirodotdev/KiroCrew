@@ -52,6 +52,7 @@ from kiro_crew.apps.backend import (
 from kiro_crew.apps.bridges import deregister_app
 from kiro_crew.apps.hooks_integration import (
     is_cron_cleanup_removed_note,
+    is_job_cleanup_removed_note,
     loaded_hook_manifest,
     on_app_disable,
     stop_app_startup_hooks,
@@ -474,8 +475,8 @@ async def teardown_app_runtime(
             bounded_startup_cleanup=withdrawing_trust,
             startup_stopped=True,
         )
-        # Two outcome fields, deliberately classified DIFFERENTLY, because they say
-        # different things about the postcondition this teardown exists to reach:
+        # The outcome fields are deliberately classified DIFFERENTLY, because they
+        # say different things about the postcondition this teardown exists to reach:
         #
         # ``cron_cleanup`` failing means scheduled jobs MAY STILL FIRE, while
         # ``startup_cleanup`` failing means a detached startup hook IS STILL
@@ -494,6 +495,14 @@ async def teardown_app_runtime(
         # failure that refuses. Silence was the actual bug: the loop only inspected
         # ``cron_cleanup``, so a failed shutdown hook was neither reported nor acted
         # on and the operator had no way to learn state was dropped.
+        #
+        # ``job_cleanup`` is ``partial:`` when run records remain or job workers
+        # are still running past the cleanup's deadline, and ``failed:`` when the
+        # cleanup raised ``OSError``. Either is surfaced as a WARNING so the
+        # operator learns of it; whether a worker still running should refuse a
+        # trust revocation, as a failed cron cleanup does, is not decided here.
+        # Its success note is the writer's own, as for ``cron_cleanup``, and any
+        # other value still warns, so a new note is seen rather than dropped.
         if hooks_result:
             for key, value in hooks_result.items():
                 if key in _RESIDUAL_EXECUTION and isinstance(value, str):
@@ -503,6 +512,13 @@ async def teardown_app_runtime(
                         # A finished step, not a warning. Any other value of no known
                         # shape still warns below, so a new note is seen, not hidden.
                         logger.info("teardown of %r: cron cleanup %s", name, value)
+                    else:
+                        _warn(value)
+                elif key == "job_cleanup" and isinstance(value, str):
+                    if value.startswith(("failed:", "partial:")):
+                        _warn(f"job cleanup incomplete: {value}")
+                    elif is_job_cleanup_removed_note(value):
+                        logger.info("teardown of %r: job cleanup %s", name, value)
                     else:
                         _warn(value)
                 elif key == "hooks_shutdown" and value == "failed":

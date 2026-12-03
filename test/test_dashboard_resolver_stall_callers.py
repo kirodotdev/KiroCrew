@@ -3,18 +3,25 @@
 Each site here resolves the path itself (``os.path.realpath`` or ``Path.resolve``) on a
 worker and asks the canonical gate about the result, which answers inline off the event
 loop. A stall cooldown over a healthy path's prefix therefore does not read as a
-sensitive match, and a path on the fence is still refused. Every site is run the way the
-dashboard runs it: on a worker thread, or through the HTTP route that offloads it.
+sensitive match, and a path on the fence is still refused. The recents and favourites
+lists ask it only about a stored entry already in its canonical spelling and keep the
+bounded gate for any other. Every site is run the way the dashboard runs it: on a worker
+thread, or through the HTTP handler that offloads it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from test_project_git_status_log import _git  # noqa: F401
+from test_project_git_status_log import _make_app as _git_app
+from test_project_git_status_log import _repo_template, repo  # noqa: F401
 from test_project_tree import (  # noqa: F401
     _make_app,
     mock_sel,
@@ -23,7 +30,8 @@ from test_project_tree import (  # noqa: F401
 )
 from theme_install_helpers import _make_theme
 
-from kiro_crew.dashboard import handlers
+from conftest import make_dir_link
+from kiro_crew.dashboard import chat_handlers, git_repo_touches, handlers
 from kiro_crew.dashboard.handlers import themes
 from kiro_crew.platform.defaults import DefaultPromptSourceProvider
 from kiro_crew.security import paths
@@ -134,3 +142,108 @@ class TestThemeInstall:
         theme, err, status = await self._install(Path(os.path.realpath(_fenced("packs"))))
         assert theme is None and status == 400
         assert err == "local path is not an allowed location"
+
+
+@pytest.fixture
+def config_home(tmp_path: Path):
+    """The favourites and recents files live in tmp_path; the security log is a stub."""
+    with (
+        patch.object(chat_handlers, "config_dir", return_value=tmp_path / "config"),
+        patch.object(chat_handlers, "sel", return_value=MagicMock()),
+    ):
+        (tmp_path / "config").mkdir()
+        yield tmp_path / "config"
+
+
+class TestProjectLists:
+    @staticmethod
+    def _store(home: Path, entries: list[str]) -> None:
+        for name in ("favorite_projects.json", "recent_projects.json"):
+            (home / name).write_text(json.dumps(entries), encoding="utf-8")
+
+    @staticmethod
+    async def _lists() -> tuple[list[str], list[str]]:
+        favourites = await asyncio.to_thread(chat_handlers._read_favorite_projects)
+        resp = await chat_handlers.api_recent_projects(
+            make_mocked_request("GET", "/api/recent-projects")
+        )
+        return favourites, json.loads(resp.body)["dirs"]
+
+    @pytest.mark.asyncio
+    async def test_a_stall_cooldown_lists_a_healthy_favourite_and_recent(
+        self, config_home, tmp_path
+    ):
+        (tmp_path / "proj").mkdir()
+        proj = os.path.realpath(tmp_path / "proj")
+        self._store(config_home, [proj])
+        _stall(Path(proj))
+        assert await self._lists() == ([proj], [proj])
+
+    @pytest.mark.asyncio
+    async def test_a_fenced_favourite_and_recent_stay_hidden(self, config_home):
+        self._store(config_home, [os.path.realpath(_fenced("proj"))])
+        assert await self._lists() == ([], [])
+
+    @pytest.mark.asyncio
+    async def test_an_entry_spelled_under_a_fenced_folder_stays_hidden_where_it_links(
+        self, config_home, tmp_path
+    ):
+        (tmp_path / "proj").mkdir()
+        link = Path(os.path.realpath(_fenced())) / "projx"
+        make_dir_link(link, tmp_path / "proj")
+        self._store(config_home, [str(link)])
+        assert await self._lists() == ([], [])
+
+    @pytest.mark.asyncio
+    async def test_an_entry_that_links_into_a_fenced_folder_stays_hidden(
+        self, config_home, tmp_path
+    ):
+        link = tmp_path / "in-link"
+        make_dir_link(link, Path(os.path.realpath(_fenced("x"))))
+        self._store(config_home, [str(link)])
+        assert await self._lists() == ([], [])
+
+    @pytest.mark.asyncio
+    async def test_an_entry_whose_realpath_fails_keeps_the_bounded_gate(
+        self, config_home, tmp_path, monkeypatch
+    ):
+        (tmp_path / "proj").mkdir()
+        proj = os.path.realpath(tmp_path / "proj")
+        self._store(config_home, [proj])
+
+        def _fails(path, *args, **kwargs):
+            raise OSError("the share dropped")
+
+        asked: list[str] = []
+        monkeypatch.setattr(os.path, "realpath", _fails)
+        monkeypatch.setattr(chat_handlers, "is_sensitive_path", lambda p: asked.append(p))
+        assert await asyncio.to_thread(chat_handlers._read_favorite_projects) == [proj]
+        assert asked == [proj]
+
+
+class TestGitTab:
+    """The Git tab's repository list, the project's branch probe, its status and history."""
+
+    @staticmethod
+    async def _answers(project: Path) -> tuple[list[str], str, int, int]:
+        roots = await asyncio.to_thread(
+            git_repo_touches.resolve_repo_roots, [str(project / "a.txt")]
+        )
+        probe, _base, _info = await asyncio.to_thread(
+            handlers.files._resolve_project_git, str(project)
+        )
+        async with TestClient(TestServer(_git_app(str(project)))) as client:
+            status = await client.get("/api/project/git/status", params={"path": str(project)})
+            log = await client.get("/api/project/git/log", params={"path": str(project)})
+            return roots, probe, status.status, log.status
+
+    @pytest.mark.asyncio
+    async def test_a_stall_cooldown_keeps_a_healthy_repository(self, repo, mock_sel):  # noqa: F811
+        _stall(repo)
+        assert await self._answers(repo) == ([os.path.realpath(repo)], "ok", 200, 200)
+
+    @pytest.mark.asyncio
+    async def test_a_fenced_repository_is_still_refused(self, mock_sel):  # noqa: F811
+        fenced = Path(os.path.realpath(_fenced("repo")))
+        _git(fenced, "init", "-q", "-b", "trunk")
+        assert await self._answers(fenced) == ([], "sensitive", 403, 403)

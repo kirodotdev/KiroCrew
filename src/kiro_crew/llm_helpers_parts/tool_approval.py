@@ -297,8 +297,15 @@ async def _resolve_permission(
     app_run: tuple[str, str] = ("", ""),
     on_decision: Callable[[str, str, str], None] | None = None,
     spec_floor: Callable[[LLMEvent], Awaitable[tuple[str, bool] | None]] | None = None,
+    also_agent: str = "",
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
+
+    *also_agent*, when given, is a second name the hook gate judges the call under,
+    beside *agent*, and the stricter verdict holds: a deny under either name denies,
+    and a call is approved without asking only when both names approve it. An app's
+    turn for a Bot of its own passes the agent the session runs here, since the app
+    chose the Bot's name (``apps/app_members_sdk.py``).
 
     *spec_floor*, when given, is asked first (after a reject-all policy): the
     agent spec's own PreToolUse hooks on a backend that never runs them. A
@@ -946,6 +953,21 @@ async def _resolve_permission(
             # grants — its approver is the card they skip.
             classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
         )
+        if also_agent and also_agent != agent and tool_result.action != TOOL_DENY:
+            # The call's second name, judged the same way; the stricter verdict holds.
+            also_result = await run_in_tool_gate_pool(
+                hooks.on_tool_call,
+                event.title,
+                on_queue_timeout=hook_gate_busy,
+                session_key=session_key,
+                agent=also_agent,
+                app=app,
+                app_run=app_run,
+                **hook_gate_kwargs(event),
+                classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
+            )
+            if also_result.action == TOOL_DENY or tool_result.action == TOOL_AUTO_APPROVE:
+                tool_result = also_result
         if tool_result.action == TOOL_DENY:
             # A hook deny is either a hard security check or the governance
             # ceiling. Only the former says the attempt itself was the problem,

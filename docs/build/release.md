@@ -1004,12 +1004,34 @@ What each consumer does with it:
   is updated. The gateway itself keeps running, and every verification or
   parse failure degrades to the ordinary dismissible prompt: the floor fails
   toward freedom, never toward coercion.
+- **Desktop bundles and containers** take no update verdict from the CLI
+  feed, and read it for this one field. Neither has a channel file, so the
+  lane is the one the running build was cut from (an LTS desktop reads
+  `lts`; a promoted stable build with an rc stamp reads stable). The gateway
+  verifies that lane's `latest-cli.json` the same way and keeps the floor
+  only when it is below it. A desktop bundle's offer and bytes stay the
+  app's own feed's, which is published apart from the CLI's: while the build
+  the app offers is still below the floor, the prompt stays an ordinary one
+  that can be closed. That holds for this feed floor alone: when the policy
+  floor (`updates.min_version`) binds the install, the prompt stays locked. A
+  container keeps the floor only once the newer image can be pulled from
+  GHCR: the prompt then shows the `docker pull` command for that image.
+  Before the image is published the container shows nothing, because a floor
+  with nothing to pull asks for what nobody can do. The signature check runs
+  the system `openssl`, looked up in the system folders only. A plain Windows
+  host has none there, so a Windows desktop app drops the feed floor like any
+  unverified one; the policy floor does not depend on it.
 - **The installer** verifies the field's format and otherwise ignores it — it
   always installs the signed version, which is exactly how a floored install
   gets satisfied.
 - **The enterprise governance pin** (`updates.min_version` in
   `security_policy.json`) is independent and OR'd with the feed floor;
   either alone makes the update mandatory.
+- **The desktop app's "Update ready" dialog**, shown once the app has
+  downloaded a build, reads the same `update_required` verdict: for a build
+  that reaches the floor it cannot be closed until the person sets the build
+  to install on quit
+  ([governance.md](../system-specs/modules/governance.md#update-pins-updates--policy-only)).
 
 Rules for setting the floor:
 
@@ -1018,6 +1040,9 @@ Rules for setting the floor:
 - Never set it in the same release that introduces floor support: clients
   only learn to read the field after updating once, so a floor only moves
   clients that already run a floor-aware build.
+- The floor locks a desktop app's prompt only once the app's own feed offers
+  a build that reaches it. After a floored release, check that feed as in
+  [Verifying a release](#verifying-a-release).
 - Clear or lower it only to roll back a mistake; installs above the floor are
   never affected. `cli-manifest.py` refuses a floor above the manifest's own
   version and any non-bare-release value at publish time.

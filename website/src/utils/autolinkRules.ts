@@ -473,37 +473,72 @@ function probeCharsFor(source: string): string[] {
 /** Subject lengths, smallest first. Exponential backtracking is already
  * unmistakable at these sizes (`(a+)+$` costs ~2^n steps: ~65K at 16, ~16M at
  * 24) while a linear pattern clears every rung in microseconds. The ladder
- * ascends ONLY while under budget, so the largest rung a pathological pattern
- * can ever reach is the one after its first slow rung — that caps the worst
- * single `exec()` at roughly 16x the budget trip point, a few hundred ms,
- * paid once at registration. Subjects large enough to make one exec()
- * effectively non-terminating (2^2048 …) must never appear here: `exec()` is
- * not interruptible, so no wall-clock check can bound a single call.
+ * ascends ONLY while the cost stays linear, so the largest rung a
+ * pathological pattern can ever reach is the one where its growth shows —
+ * that caps the worst single `exec()` at roughly 16x the growth ceiling of
+ * the rung before, a few hundred ms, paid once at registration. Subjects
+ * large enough to make one exec() effectively non-terminating (2^2048 …) must
+ * never appear here: `exec()` is not interruptible, so no wall-clock check
+ * can bound a single call.
  */
 const REDOS_PROBE_LENGTHS: readonly number[] = [8, 12, 16, 20, 24]
 
-/** Total probe budget per rule. Linear scans finish all rungs in well under
- * a millisecond; anything that trips this is refused. */
-const REDOS_PROBE_BUDGET_MS = 20
+/** How far a rung's cost may outgrow its subject, against the first rung's
+ * cost, before the scan counts as super-linear. A linear scan grows with the
+ * subject (25/9 from the first rung to the last); 4x on top of that absorbs
+ * timing noise, while exponential backtracking outgrows it by orders of
+ * magnitude. */
+const REDOS_PROBE_GROWTH_ALLOWANCE = 4
+
+/** Smallest cost a reading counts as, in ms. Below it a reading is timer
+ * resolution (browsers clamp `performance.now()` to 100µs) and scheduler
+ * noise rather than regex work, so a ratio between two such readings means
+ * nothing. */
+const REDOS_PROBE_COST_FLOOR_MS = 1
+
+/** Readings taken where one reading cannot be trusted: the first rung's cost,
+ * which every later rung is judged against, and any rung that looks
+ * super-linear. Their lowest is used, so one scheduler stall cannot refuse a
+ * pattern on its own. */
+const REDOS_PROBE_READINGS = 3
+
+function execCostMs(scan: RegExp, subject: string): number {
+  const start = performance.now()
+  scan.lastIndex = 0
+  scan.exec(subject)
+  return Math.max(performance.now() - start, REDOS_PROBE_COST_FLOOR_MS)
+}
+
+function lowestExecCostMs(scan: RegExp, subject: string, readings: number): number {
+  let lowest = Infinity
+  for (let i = 0; i < readings; i++) lowest = Math.min(lowest, execCostMs(scan, subject))
+  return lowest
+}
 
 /**
  * Reject a pattern whose backtracking grows super-linearly. Walks the length
  * ladder over the pattern's OWN characters (see probeCharsFor) plus the mixed
- * transcript shapes, re-checking the wall clock between EVERY exec — the
- * ladder's small subjects are what keep each individual exec bounded (see
- * REDOS_PROBE_LENGTHS); the clock decides between rungs, never inside one.
- * Each subject carries a failing `!` tail so an almost-match must backtrack.
+ * transcript shapes, and compares each rung's cost with the first rung's for
+ * the same alphabet. The verdict is that ratio, never an absolute time: a
+ * busy or slow host stretches every reading by the same factor, so it cannot
+ * turn a linear scan into a refused one. The ladder's small subjects are what
+ * keep each individual exec bounded (see REDOS_PROBE_LENGTHS); the clock
+ * decides between rungs, never inside one. Each subject carries a failing `!`
+ * tail so an almost-match must backtrack.
  */
 function exceedsScanBudget(pattern: RegExp): boolean {
   const scan = new RegExp(pattern.source, pattern.flags)
   const alphabets = [...probeCharsFor(pattern.source), ...REDOS_PROBE_ALPHABETS]
-  const start = performance.now()
-  for (const length of REDOS_PROBE_LENGTHS) {
-    for (const alphabet of alphabets) {
-      const subject = `${alphabet.repeat(Math.ceil(length / alphabet.length)).slice(0, length)}!`
-      scan.lastIndex = 0
-      scan.exec(subject)
-      if (performance.now() - start > REDOS_PROBE_BUDGET_MS) return true
+  const [firstLength, ...laterLengths] = REDOS_PROBE_LENGTHS
+  for (const alphabet of alphabets) {
+    const subjectOf = (length: number) =>
+      `${alphabet.repeat(Math.ceil(length / alphabet.length)).slice(0, length)}!`
+    const firstCost = lowestExecCostMs(scan, subjectOf(firstLength), REDOS_PROBE_READINGS)
+    for (const length of laterLengths) {
+      const subject = subjectOf(length)
+      const linearCeiling = firstCost * REDOS_PROBE_GROWTH_ALLOWANCE * (length + 1) / (firstLength + 1)
+      if (execCostMs(scan, subject) <= linearCeiling) continue
+      if (lowestExecCostMs(scan, subject, REDOS_PROBE_READINGS - 1) > linearCeiling) return true
     }
   }
   return false
@@ -608,8 +643,8 @@ export function configPatternUnsafe(source: string): boolean {
  * The Settings hint must use THIS rather than `configPatternUnsafe` alone:
  * the probe ladder refuses shapes the structural gates cannot see, and a
  * pattern that saves cleanly but is refused at registration silently never
- * linkifies. Memoized because the probe deliberately burns wall-clock
- * (REDOS_PROBE_BUDGET_MS) and the editor evaluates per keystroke.
+ * linkifies. Memoized because the probe runs dozens of timed scans and the
+ * editor evaluates per keystroke.
  */
 const REFUSAL_MEMO = new Map<string, boolean>()
 export function configPatternRefused(entrySource: string): boolean {

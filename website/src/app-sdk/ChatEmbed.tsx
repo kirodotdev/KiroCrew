@@ -55,6 +55,7 @@ import { Info, Loader2, Paperclip } from 'lucide-react'
 import ChatMessageList, { type VirtualTranscriptHandle } from './ChatMessageList'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import { useUserRowSpeaker } from '../pages/chat/shared-crew/MessageByline'
+import { useEmbedPriorRows } from './embedPriorRows'
 import ErrorNotice from '../components/ErrorNotice'
 import { FilePreviewStrip } from '../components/chat-input/FilePreviewStrip'
 import { buildOutgoingTurn } from '../chat-core/composer/outgoingTurn'
@@ -482,15 +483,18 @@ function ChatEmbed({
   // An embed is as long-lived as a ChatPane, so a one-shot read would leave it
   // on the old size after the user changes the setting elsewhere (ChatPane.tsx
   // follows the same `mc-config-changed`/`focus` reload).
-  // "Show pasted text in full" follows the same reload, so a changed setting
-  // applies to the next paste without a remount.
+  // "Show pasted text in full" and "Paste code as a code block" follow the
+  // same reload, so a changed setting applies to the next paste without a
+  // remount.
   const [messageFontSize, setMessageFontSize] = useState(() => loadChatConfig().messageFontSize)
   const [showFullPastes, setShowFullPastes] = useState(() => loadChatConfig().showFullPastes)
+  const [fencePastedCode, setFencePastedCode] = useState(() => loadChatConfig().fencePastedCode)
   useEffect(() => {
     const reload = () => {
       const cfg = loadChatConfig()
       setMessageFontSize(cfg.messageFontSize)
       setShowFullPastes(cfg.showFullPastes)
+      setFencePastedCode(cfg.fencePastedCode)
     }
     window.addEventListener('focus', reload)
     window.addEventListener('mc-config-changed', reload)
@@ -507,7 +511,7 @@ function ChatEmbed({
   // only re-renders on a connection change, so the cadence moves at once then.
   const slotPush = useSlotPush()
   const [, setPushLive] = useState(() => slotPush?.connected(slotKey) ?? false)
-  const { data: slotData, refetch, isPlaceholderData, isError, isFetching, status, dataUpdatedAt, errorUpdatedAt } = useQuery({
+  const { data: slotData, refetch, isPlaceholderData, isError, isFetching, isFetchedAfterMount, status, dataUpdatedAt, errorUpdatedAt } = useQuery({
     queryKey: ['app-sdk-embed', slotKey, limit],
     // Incremental: the held page's cursor is echoed, and only the rows after
     // it come back while the rest still render the same (see
@@ -834,7 +838,14 @@ function ChatEmbed({
   const embedStreaming = serverMessages[serverMessages.length - 1]?.role === 'streaming' || (shown?.running ?? false)
   const embedApprovals = useMemo(() => pendingApprovalsOf(messages), [messages])
   const embedUserSpeaker = useUserRowSpeaker(embedTail?.meta ?? undefined, slotKey, embedTail?.content)
-  const { announcement, announceSent } = useTranscriptAnnouncement(embedTail, embedStreaming, undefined, slotKey, embedApprovals, messages.length, embedUserSpeaker, shown != null)
+  // One poll can bring several rows; the messages and replies above the tail
+  // are judged too. They are passed only from a page this embed read for the
+  // key it shows since it mounted or switched slot, and not while its reads
+  // fail: a cached or placeholder page is older than that read, and a stalled
+  // poll relabels a half-written reply as settled.
+  const embedPriorRows = useEmbedPriorRows(messages, slotKey)
+  const embedRead = isFetchedAfterMount && !isError && !isPlaceholderData
+  const { announcement, announceSent } = useTranscriptAnnouncement(embedTail, embedStreaming, undefined, slotKey, embedApprovals, messages.length, embedUserSpeaker, shown != null, embedRead ? embedPriorRows.rows : undefined, embedPriorRows.tailSupersedes)
   /** Latest rendered draft, for the async send path to read at settle time
    *  instead of a value closed over at render. */
   const draftRef = useRef(draft)
@@ -851,7 +862,7 @@ function ChatEmbed({
   const noteCaret = useCallback(() => {}, [])
   const ime = useMemo(() => ({ isComposing }), [isComposing])
   const pasteEditor = usePasteTokens({
-    value: draft, onChange: setDraftFromUser, pasteBlocks: pastes.blocks, onPasteBlocksChange: pastes.set, showFullPastes,
+    value: draft, onChange: setDraftFromUser, pasteBlocks: pastes.blocks, onPasteBlocksChange: pastes.set, showFullPastes, fencePastedCode,
     inputRef: textareaRef as React.RefObject<HTMLTextAreaElement>, valueRef: draftRef, valueFromUserRef: draftFromUserRef,
     recordCaret: noteCaret, ime,
   })

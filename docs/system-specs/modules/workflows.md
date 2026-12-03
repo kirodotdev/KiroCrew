@@ -1764,6 +1764,21 @@ never spawns `kiro-cli` in tests. Two production adapters:
   `_MAX_TURNS_PER_STEP` is imported from `agent_exec` rather than duplicated, so
   one edit retunes both paths; `test_workflows_agent_pool.py` pins them equal.
 
+  **A run an app started is governed as that app.** Its execution context carries the
+  app (`ExecutionContext.app`, set by `ctx.workflows`, [app-kit-platform](app-kit-platform.md)
+  §53), and `WorkflowService._runner` hands it to both executors: besides the spawn
+  vetting above, every step streams with `app=<name>` (`agent_exec.step_gate_app_kwargs`),
+  so the gate judges its tool calls under the app's own profile, and every step session
+  opens with `owning_app=<name>` (`shared_nodes.owning_app_kwargs`) on a process of its
+  own, never a chat's shared KAS process. The session-tool-policy route withholds Kiro
+  Crew's own managed servers whole from such a step (`app_workflows.step_session_app`),
+  since a step's key names a run and no app, so nothing a Crew tool starts from it runs
+  as the person; and the auth middleware attributes the step's own internal calls to
+  the run's app (`derive_caller_app`, `app_workflows.live_step_run_app`), so these routes
+  refuse them as they refuse the app, and a step whose run the registry does not hold is
+  `caller_record_missing`. A run nobody attributed to an app passes neither keyword and
+  is unchanged. Pinned by `test/test_app_workflows_sdk.py`.
+
 Named workflow sessions retain their provider and conversation, not their turn
 lease. Both adapters release every successfully acquired named lease in a
 `finally` block with `cleanup=False`, on success, exception and cancellation.
@@ -1845,6 +1860,9 @@ caller class:
   internal caller whose session an app owns, such as a script cron the app
   registered with `ctx.cron.add_job` (`derive_caller_app` reads the job's
   `created_by="app:<name>"`). Pinned by `test/test_workflow_definition_handlers.py`.
+  An app runs the workflows it ships through the in-process `ctx.workflows` seam
+  instead ([app-kit-platform](app-kit-platform.md) §53), which leaves these routes as
+  they are.
 - **Definition create and update, run promotion, and update from a run** (its
   preview included) are owner-only for every caller.
 - **Run list, detail, cancel and rerun** go through `workflow_memory.authorize_run`
@@ -1927,7 +1945,7 @@ webhook-driven run, whose ephemeral session is destroyed when its turn ends),
 instead, titled `Workflow: <name or run_id>` and unfiled. `workflow_run` takes
 two optional arguments that apply ONLY to that fallback slot: `title` sets its
 title (so many runs of one workflow are told apart) and `folder` files it under
-an EXISTING sidebar folder (id or `/`-path, like session_create's `folder`). The
+an EXISTING sidebar folder (an id or a `/`-path). The
 folder is resolved to an id server-side in the `/api/workflows/run` handler,
 AFTER the run body validates and BEFORE the run starts, through the one
 read-only resolver (`_resolve_chat_folder_id`) — NOTHING is created, and a
@@ -1965,7 +1983,10 @@ stays on the run record (`workflow_status`, the Runs view). The test keeps a
 workflow whose origin is gone on every run from filling the slot table, which
 would answer the person's own new chat with 409 `slot_cap_reached`. A re-fire into an
 existing `workflow-<run_id>` slot and delivery into a live originating chat
-allocate nothing and are not tested.
+allocate nothing and are not tested. A slot an app owns or a script cron opened
+under the `workflow-<run_id>` key is never adopted as the fallback
+(`slot_ownership.app_holds_gateway_key`): the delivery returns `False` and the
+result stays on the run record.
 
 Live progress reaches the browser as a `workflow_run_event` WS broadcast carrying
 the redacted event plus the run's `session_key`, and the frontend

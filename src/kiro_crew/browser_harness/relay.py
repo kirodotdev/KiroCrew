@@ -873,6 +873,14 @@ class CdpRelay:
             if isinstance(tid, str):
                 self.forget_target(tid)
             return
+        if method == "Target.detachedFromTarget":
+            # The browser detaches a relay-owned session when its tab closes; the
+            # session's callback and its children leave the table with it.
+            sid = params.get("sessionId")
+            if isinstance(sid, str) and sid in self._own_sessions:
+                self._own_sessions.pop(sid, None)
+                self._drop_children(sid)
+            return
         if method in ("Target.targetCreated", "Target.targetInfoChanged"):
             await self._observe_popup(params.get("targetInfo") or {})
 

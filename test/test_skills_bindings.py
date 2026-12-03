@@ -100,6 +100,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "_pending_root": ("function", False, "skills"),
     "_pending_scripts_verdict": ("function", False, "skills_review"),
     "_pending_scripts_verdict_at": ("function", False, "skills_review"),
+    "_project_catalog_rows": ("function", False, "skills"),
     "_prune_versions": ("function", False, "skills"),
     "_rank_key": ("function", False, "skills"),
     "_read_candidate_pinned": ("function", False, "skills_review"),

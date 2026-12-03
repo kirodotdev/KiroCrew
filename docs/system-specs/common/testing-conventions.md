@@ -3202,6 +3202,14 @@ about the code. Each is a hermeticity gap, and each has one fix:
   spawns and waits for overrides `server_bind` to call `socketserver.TCPServer.server_bind`
   and set `server_name` from the address it already has, as the stand-in in
   `test_decisions_local_runtime_real_spawn.py` and `plumb_cpu.py` do.
+- **The board scrubber asks DNS for this machine's names.** It takes them out of every
+  code-channel and Conductor-thread board row. `board.model._host_names` reads them once
+  per process, and its `socket.getfqdn` is a reverse DNS lookup, so unpinned, the first
+  test on a worker that renders a row waits on the host's resolver, and later ones read
+  the names it cached. `_no_board_host_name_lookup` (`test/conftest_slack.py`) pins
+  made-up names for every test; a test about particular names pins its own on top, and
+  the lookup's own test captures the real function at import (`_REAL_HOST_NAMES` in
+  `test_slack_code_channel_board.py`).
 - **A live ssh-agent is the operator's, not the test's.** A registry git network step
   that keeps the ssh agent repairs a stale `SSH_AUTH_SOCK` from the agent sockets on the
   host (`subprocess_env._git_network_step_env`), so on a developer host with a live
@@ -3422,6 +3430,30 @@ needs about 5 GiB, mostly to collect the suite. A run this narrow is slow, not
 stuck -- free some memory, or run a subset (pytest test/test_thing.py).
 ```
 
+Each limit that lowered the count prints its own line, in the order the budget applies
+them, and names only itself, because each has a different fix:
+
+- **`PYTEST_XDIST_AUTO_NUM_WORKERS` below the core count and `KIROCREW_MAX_TEST_WORKERS`**:
+  `12 of 32 workers -- PYTEST_XDIST_AUTO_NUM_WORKERS=12 in the environment caps this run.`
+  `scripts/local-gate.py` and the agent spawn boundary set it, the spawn boundary by
+  default from the memory free when the agent started. The budget takes the value as
+  given, so the line names the variable and does not ask for memory.
+- **A memory reading below that ceiling**: the line above. Every reading that backs
+  exactly the count it allows binds, and the line asks only for what can raise them
+  all. Installed RAM cannot be raised, so when it binds the remedy is "run a subset". A
+  binding cgroup ceiling is named (`5.0 GiB cgroup limit`) with "raise the cgroup
+  memory limit", and binding free memory adds "free some memory"; when both bind the
+  line asks for both.
+- **Slots other runs hold**:
+  `1 of 10 workers -- other runs hold 9 of this host's 10 worker slots.`
+  The count tells a busy host from a full one. A claim that cannot create a slot file
+  names `KIROCREW_TEST_SLOT_DIR` and the workers it got, and nothing else: its scan
+  stopped early, so it has no count of held slots to give. A slot file the filesystem
+  cannot lock at all (`ENOLCK`, `EINVAL` on some network mounts) is not counted as
+  held either; the claim names the directory the same way. Either line prints last,
+  after the lines for the limits set before the claim, and only when the problem cost
+  the run a worker: a run capped at one gets that worker on the floor.
+
 It bounds the worker count by **two** memory readings, and the split is deliberate:
 
 - **Total RAM and the cgroup ceiling** are constants of the machine, so they shape
@@ -3446,7 +3478,7 @@ The knobs, tightest-wins:
 
 | Knob | Effect |
 |---|---|
-| `-n <N>` on the command line | Skips the memory readings, but still claims N slots from the same host pool (rootdir `pytest_cmdline_main`). Fewer than N free: clamped to what it got, floor 1, with a warning. |
+| `-n <N>` on the command line | Skips the memory readings, but still claims N slots from the same host pool (rootdir `pytest_cmdline_main`). Fewer than N free: clamped to what it got, floor 1, with a warning that counts the slots other runs hold. |
 | `KIROCREW_TEST_SLOTS_BYPASS=1` | Lets an explicit `-n <N>` skip the host pool too. Only for a host you own outright. |
 | `--maxprocesses=<N>` | Clamps *after* the budget, so it can only tighten. |
 | `KIROCREW_MAX_TEST_WORKERS` | Per-run ceiling, default 32. |
@@ -3537,6 +3569,11 @@ modules, and of the helper modules under `test/` they import, when the worker le
 group (`test/conftest_tree_scan.py`). Measured: 361 -> 51 MiB retained after
 `test_facade_mirror_guards.py` (`-n0`, tracemalloc after `gc.collect()`). Outside a
 `tree_scan` group, stream the read or clear the memo from a module-scoped fixture.
+It leaves filled the memos its `KEPT_ACROSS_GROUPS` names, which hold no text and no
+tree and give every group the same answer: `source_corpus._repo_files_under`, the
+checkout's file list behind `repo_files`, is one, and refilling it runs a `git ls-files`
+of 1.2-1.5 s. It is keyed on the checkout root, so a test that points `repo_root` at a
+temporary checkout gets that checkout's files.
 
 A helper module stays in `sys.modules` for the whole worker, so a memo of parsed `ast`
 trees in one is never released unless every test module that imports it is in a
@@ -4037,7 +4074,7 @@ Two more shapes, both MEASURED in a 5x full-suite run on Windows:
   not mean everything the handler *scheduled* has run. `_sse_from_thread` hands the
   terminal `complete`/`failed` event to the loop with `call_soon_threadsafe` from a
   worker thread, so `assert sse.types() == ["complete"]` on the very next line saw `[]`
-  in 1 of 5 runs (`test_auto_research_handlers_coverage`). Wait on the signal the test
+  in 1 of 5 runs. Wait on the signal the test
   asserts on (`await _await_until(lambda: "complete" in sse.types())`), not on the call
   that eventually causes it.
 - **Two clocks: fixtures on one, production on the other.** `NOW = time.time()` at
@@ -4525,10 +4562,11 @@ host can resolve neither. Prove it with a negative control: drop the `os.close` 
 test and the count must move.
 
 **A process-wide verdict cache decides whether the code under test runs at all.**
-`cron_script._shell_is_posix_strict` caches its answer per shell for the life of the
-process. Any earlier test on the same worker that ran the real probe leaves `/bin/sh`
-decided, so the cancel test's probe never ran, the blip it patched in never fired, and
-the cancel had nowhere to land (`assert [] == [True]`, two macOS runs out of two). A
+`cron_script._shell_is_posix_strict` caches a passing answer per shell for the life of
+the process, and a failing one for `_POSIX_STRICT_RETRY_SECS`. Any earlier test on the
+same worker that ran the real probe leaves `/bin/sh` decided, so the cancel test's probe
+never ran, the blip it patched in never fired, and the cancel had nowhere to land
+(`assert [] == [True]`, two macOS runs out of two). A
 test that patches a step behind such a cache rebinds the cache to a fresh dict with
 `monkeypatch.setattr` for its own duration, as `_probe_blip` in
 `test_sandbox_interpreter_enoent_retry.py` does. To prove the fix, pre-fill the cache
@@ -5071,16 +5109,12 @@ Side effects that `asyncio.gather` or `as_completed` workers append land in comp
 order; `gather`'s own return list is in argument order and is fine. Compare such output
 as a `set` or `Counter`, or sort it by a total key first.
 
-Three worked examples:
+Two worked examples:
 
 - `test/test_issue_radar_crew_fabric.py::FoldTest::test_items_are_newest_progress_first`
   separates two crew-log millisecond stamps with `_tick()`, a 4 ms sleep.
   `crew_store.fold_fabric` sorts on `last_progress_at` alone, so on a tie the order falls
   back to insertion: the test and the product share the same gap.
-- `test/test_auto_research.py::TestCRUD::test_list_newest_first` sleeps 10 ms between
-  two campaigns and asserts `camps[0]["created_at"] >= camps[1]["created_at"]`. On a tie
-  it passes with the campaigns in either order, and `list_campaigns` orders by
-  `created_at DESC` with no second key.
 - `test/test_session_control_revive.py::test_a_revive_in_the_close_clock_reading_keeps_the_marker`
   has the structure to copy: it freezes the clock so the tie happens on every OS, pins
   the documented tie-break (a resume inside the close's clock reading keeps the `closed`

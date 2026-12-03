@@ -1092,12 +1092,37 @@ Sender in the prompt. The agent is told who sent a message with one line before
 its text, `[from: <display name> (<login>)]` (`attribution.sender_line`, added in
 `prompt_assembly._turn_build_prompt`). It is added when the turn's user row is by a
 person other than this machine's owner (the local operator's subjects and the
-owner's tailnet login), or when more than one person has written in the session,
-in which case the owner's rows read `[from: owner (<owner login>)]`. It reads the
+owner's tailnet login), when more than one person has written in the session, or
+when others can write in this Crew (`memory_changes.crew_is_shared`, the answer
+`TURN_NOTE` uses), in which case the owner's rows read
+`[from: owner (<owner login>)]`, so an unnamed message never passes for the
+owner's. It reads the
 server-stamped author already on the row; a merged queue row whose entries name
 different people names no one and gets no line. Brackets, parentheses and control
-characters are stripped from the label. Only the prompt carries it: the stored row,
-the transcript the UI shows, the channel mirror and the system prompt are unchanged.
+characters are stripped from the label. On a Crew others can write in
+(`crew_is_shared`), on a turn that carries a sender line, or in a session where a
+person other than the owner wrote (`attribution.others_wrote`, read off the stored
+authors, so it holds after a restart), a line of the tag's shape in text a person wrote (`[from:`
+where a line opens, after markdown marks, in any case, spacing or compatibility
+form) is rewritten to `[marker-removed]` (`markers.neutralize_sender_tag`): by
+`turn.user_turn` when `build_message` is passed `sender_tags=True`, over everything
+from the start of the user's range to the end of the turn (so a quick prompt's
+argument and an `@prompt` turn's `Additional context from user:` text are covered),
+or the whole turn when there is no range or a hook rewrote it; and in the text put
+before the typed text (a cancelled turn's request, queued notices) before the line
+is added, so only the line Crew stamps reads as a tag. `[from:` mid-line is left as
+written. A retry of a person's request (`_queue_recovery`, a requeue before any
+output) keeps the stamped line out of the requeued text and carries it on the queue
+entry; the retry stamps it again before the text, so it reads one intact line. An
+edit that changes the queued retry's text drops the carried line
+(`slot_queue_repository.queue_edit_by_id`): the new words are the editor's. The
+same rewrite covers every other block the prompt puts before the request that can
+hold a person's words: queued context (notes, merge cards), the interrupted request
+a Resume restores, prompt hook output, the cold-start history replay and a linked
+Slack thread's opening post (`turn._sender_tags`, `build_message`'s `sender_tags`). A Crew one person uses, in a session nobody else wrote in, gets no rewrite: its typed text and the text put
+before it reach the prompt as written. Only the prompt carries the line and the
+rewrite: the stored row, the transcript the UI shows, the channel mirror and the
+system prompt are unchanged.
 
 Trigger attribution. A session a schedule, a webhook or the Crew started names
 that trigger instead of a person (`trigger.trigger_of`): `created_by` of
@@ -1284,8 +1309,8 @@ later than it was written.
 
 The turn. A dashboard turn's speaker is named by the `[from: ...]` line put before
 its message (`attribution.sender_line`), when the stamped author is a person other
-than the owner, or for any writer once more than one person has written in the
-session. On a Shared Crew, a dashboard turn a person typed
+than the owner, for any writer once more than one person has written in the
+session, and for the owner on a Shared Crew. On a Shared Crew, a dashboard turn a person typed
 (`dashboard/chat_turn/prompt_assembly.py`) also hands `build_message`
 `shared_crew=True`, so the message carries `TURN_NOTE` before the request: a stored
 fact about a person may be about someone else, apply it to the person typing only
@@ -2263,6 +2288,23 @@ The gateway's shared relay session keeps no cookie jar, so no upstream cookie
 reaches another Crew, app or account.
 Only a click connects one: nothing connects when the list loads, when the menu
 opens or when the dashboard reloads.
+
+In the desktop app a relay Crew's window or pane does not keep sending a token
+the relay refused. A main-frame 401 or 403 mints a new token once and reloads; a
+second one within 30 s stops renewal (`SIGN_IN_FAILED`,
+`electron/relay-crew-renewal.js`).
+The window reports that status from the network hook or, for a reload the page's
+service worker answers, from `did-navigate`, once per load either way
+(`electron/relay-crew-window.js`).
+A renewal stop with a notice (`NOTICE_FOR_CODE`, `electron/relay-crew-notice.js`)
+replaces the page with it: "currently unavailable" for `CREW_OFFLINE`, "no
+longer have access" for `CREW_ACCESS_NOT_GRANTED` and `ACCESS_DENIED`, "remote
+access ... is turned off for this account" with Check again for
+`REMOTE_ACCESS_DISABLED` (the organization does not allow remote access), and
+"refused access to this window" with Check again for `SIGN_IN_FAILED`. A page
+that lands on a 401 or 403 after its renewal stopped with no notice up mints
+again, as choosing its row does; a refused mint for a page still on the relay's
+error page shows the unavailable notice (`electron/relay-crew-open.js`).
 
 ### A relay Crew tab's top bar (desktop app)
 

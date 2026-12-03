@@ -6,7 +6,10 @@ identity constants, ``_stop`` itself and the bounded ``_wait_for_pids_exit``.
 """
 
 import contextlib
+import json
+import socket
 import sys
+import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -768,9 +771,11 @@ class TestStop:
     def test_a_recognised_listener_is_not_asked_over_the_endpoint(self, capsys):
         """The endpoint is the fallback, never a substitute for the usual path.
 
-        A listener the argv check DOES classify keeps the ordinary SIGTERM, and
-        the request is not made at all -- otherwise every stop would depend on an
-        HTTP round trip the pid path never needed.
+        A listener the argv check DOES classify keeps the ordinary SIGTERM on
+        POSIX, and the request is not made at all -- otherwise every stop would
+        depend on an HTTP round trip the pid path never needed. Windows has no
+        SIGTERM and asks the endpoint first; ``test_cli_stop_windows_graceful.py``
+        covers that order.
         """
         from kiro_crew.cli_server import _stop
 
@@ -781,15 +786,15 @@ class TestStop:
             # flake-ok: pre-existing stdlib time.sleep stub scoped to this with block, moved verbatim; tracked for a de-flake pass
             # nosemgrep: kirocrew.test-stdlib-clock-rebound -- pre-existing patch of the stdlib time.sleep the code under test reads, moved verbatim; tracked for a de-flake pass
             patch("time.sleep"),
+            patch("kiro_crew.cli_server.platform_compat.IS_WINDOWS", False),
             patch("kiro_crew.cli_server.platform_compat.pid_exists", return_value=False),
             patch("kiro_crew.cli_server._stop_mcp_gateway_daemon"),
             patch("kiro_crew.cli_server._request_gateway_shutdown") as mock_endpoint,
-            self._kill_patch(),
+            patch("os.kill"),
         ):
             _stop(5476)
         mock_endpoint.assert_not_called()
-        out = capsys.readouterr().out
-        assert "SIGTERM" in out or "Terminated" in out
+        assert "SIGTERM" in capsys.readouterr().out
 
     def test_an_alias_holding_the_name_is_refused_before_the_foreground_path(self, capsys):
         """When ``kirocrew.service`` is an alias of another unit, ``stop_service()``
@@ -868,6 +873,94 @@ class TestStop:
             assert exc.value.code == 1
         mock_alias.assert_not_called()
         assert "No Kiro Crew gateway" in capsys.readouterr().out
+
+    def _held_off_ask(self, answer, *, windows=False):
+        """The gateway's answer to the held-off ask (a body, or the error it raises),
+        and the URLs asked."""
+        asked: list[str] = []
+
+        def send(req, port, timeout, *, operation):
+            asked.append(req.full_url)
+            if isinstance(answer, BaseException):
+                raise answer
+            context = MagicMock()
+            context.__enter__.return_value.read.return_value = json.dumps(answer).encode()
+            return context
+
+        return asked, [
+            patch("kiro_crew.cli_server.read_local_secret", return_value="s3cret"),
+            patch("kiro_crew.cli_server._owner_verified_secret_urlopen", send),
+            self._ports([1234]),
+            self._cmdline("python3 -m kiro_crew gateway"),
+            patch("kiro_crew.cli_server.platform_compat.IS_WINDOWS", windows),
+            patch("kiro_crew.cli_server.platform_compat.pid_exists", return_value=False),
+            patch("kiro_crew.cli_server._stop_mcp_gateway_daemon"),
+        ]
+
+    @pytest.mark.parametrize("windows", [False, True], ids=["sigterm", "windows-api"])
+    @pytest.mark.parametrize("code", ["removal_in_progress", "cutover_in_progress"])
+    def test_a_removal_or_a_cutover_in_progress_holds_the_stop_off(self, capsys, code, windows):
+        """Ending the gateway would cut that work, which its own restarts refuse to do:
+        the stop says why and how to stop it anyway, signals nothing and exits
+        ``EXIT_HELD_OFF``."""
+        from kiro_crew.cli_server import EXIT_HELD_OFF, _stop
+
+        mock_sel = MagicMock()
+        asked, patches = self._held_off_ask(
+            {"idle": True, "turns": 0, "background": 0, "held_off": code}, windows=windows
+        )
+        with contextlib.ExitStack() as stack:
+            for ctx in patches:
+                stack.enter_context(ctx)
+            stack.enter_context(patch("kiro_crew.cli_server.sel", return_value=mock_sel))
+            stack.enter_context(
+                patch("kiro_crew.cli_server._recorded_gateway_pid", return_value=1234)
+            )
+            mock_kill = stack.enter_context(patch("os.kill"))
+            mock_tree = stack.enter_context(
+                patch("kiro_crew.cli_server.platform_compat.kill_process_tree")
+            )
+            with pytest.raises(SystemExit) as exc:
+                _stop(5476)
+        assert exc.value.code == EXIT_HELD_OFF
+        mock_kill.assert_not_called()
+        mock_tree.assert_not_called()
+        # Windows asks before its graceful /api/shutdown, which is never sent.
+        assert asked == ["http://127.0.0.1:5476/api/restart/when-idle"]
+        work = "a worktree removal" if code == "removal_in_progress" else "a cutover"
+        manual = "taskkill /PID 1234 /T" if windows else "kill -TERM 1234"
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[-2:] == [
+            f"❌ Not stopping the gateway on port 5476: {work} is in progress. "
+            "Try again once it has finished.",
+            f"   To stop it anyway, run: {manual}",
+        ]
+        assert [c.kwargs["resources"] for c in mock_sel.log_api_access.call_args_list] == [
+            f"port=5476 reason={code}"
+        ]
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"idle": True, "turns": 0, "background": 0},
+            urllib.error.URLError(socket.timeout("timed out")),
+        ],
+        ids=["nothing-held-off", "no-answer"],
+    )
+    def test_a_gateway_with_nothing_held_off_or_no_answer_is_still_stopped(self, capsys, answer):
+        """Only the gateway's own answer holds a stop off, so a wedged one is still stopped."""
+        from kiro_crew.cli_server import _stop
+
+        asked, patches = self._held_off_ask(answer)
+        with contextlib.ExitStack() as stack:
+            for ctx in patches:
+                stack.enter_context(ctx)
+            stack.enter_context(patch("kiro_crew.cli_server.sel"))
+            mock_kill = stack.enter_context(patch("os.kill"))
+            _stop(5476)
+        assert len(asked) == 1
+        mock_kill.assert_called_once()
+        assert "Sent SIGTERM to gateway (pid 1234)" in capsys.readouterr().out
 
 
 class TestWaitForPidsExit:
