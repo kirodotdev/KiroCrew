@@ -1056,9 +1056,9 @@ class TestBraceExpansionMirrorsBash:
         pair lookup per ``{``, whether it re-derives the table or rescans a suffix)
         reads 16x for 4x the input and fails here at any size, on any host.
         """
-        from kiro_crew.security import shell_normalizer
+        from kiro_crew.security import shell_normalizer_globs
 
-        assert shell_normalizer._brace_pairs("{a,{b}}c{") == {0: 6, 3: 5}
+        assert shell_normalizer_globs._brace_pairs("{a,{b}}c{") == {0: 6, 3: 5}
         assert _glob_to_regex("{{{kirocrew") == re.escape("{{{kirocrew")
 
         # Delegating stand-ins on the two module globals the translation is wired through:
@@ -1069,8 +1069,8 @@ class TestBraceExpansionMirrorsBash:
         # ``count`` scan -- so work done INSIDE a single pass is measured, not only the
         # number of passes: a table built with a scan to the end of the word from each
         # ``{`` visits O(N^2) characters in one call.  Deterministic, unlike a clock.
-        real_pairs = shell_normalizer._brace_pairs
-        real_to_regex = shell_normalizer._glob_to_regex
+        real_pairs = shell_normalizer_globs._brace_pairs
+        real_to_regex = shell_normalizer_globs._glob_to_regex
         visits = [0]
 
         class _CountingStr(str):
@@ -1106,8 +1106,8 @@ class TestBraceExpansionMirrorsBash:
         def counting_to_regex(pattern: str, depth: int = 0, budget: list[int] | None = None) -> str:
             return real_to_regex(_CountingStr(pattern), depth, budget)
 
-        monkeypatch.setattr(shell_normalizer, "_brace_pairs", counting_pairs)
-        monkeypatch.setattr(shell_normalizer, "_glob_to_regex", counting_to_regex)
+        monkeypatch.setattr(shell_normalizer_globs, "_brace_pairs", counting_pairs)
+        monkeypatch.setattr(shell_normalizer_globs, "_glob_to_regex", counting_to_regex)
 
         def judge(braces: int) -> int:
             hostile = "{" * braces + "kirocrew"
