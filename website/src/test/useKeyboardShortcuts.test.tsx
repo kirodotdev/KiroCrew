@@ -29,6 +29,7 @@ const startPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
 afterEach(() => {
   if (startPlatform) Object.defineProperty(navigator, 'platform', startPlatform)
   else Reflect.deleteProperty(navigator, 'platform')
+  consumeComposerRelease() // a macOS jump arms this one-shot; never hand it to the next test
 })
 
 describe('formatShortcut', () => {
