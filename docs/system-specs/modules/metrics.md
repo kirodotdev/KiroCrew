@@ -1629,9 +1629,29 @@ deltas, `by_model`, `by_channel`, `by_category`, `by_purpose`, the context bands
 turn and the occupancy percentiles are all computed over one population and cannot
 contradict each other. A subagent is a fragment of another session's turn rather
 than a session with its own lifecycle, and its usage row carries no field pointing
-back at the session that spawned it, so it can be neither listed nor attributed.
+back at the session that spawned it, so the row can be neither listed nor attributed.
 The consequence is deliberate and worth stating: these totals are the totals of the
 sessions the panel lists, NOT of the account.
+
+**What a session's sub-agents spent is a separate part, read from its fold.** The
+session's crew-log `usage` fold does attribute each child: a `subagent/*` closer bills
+into `credits_by_source["subagent"]` in the log of the session that dispatched it, so a
+child counts once, in that session. `slot_spend` and `cost_breakdown` therefore carry
+`credits_subagents` beside each session's `credits` (and `cost_breakdown` a window
+`credits_subagents` beside its `credits`, summed over every session of the window, not
+only the listed ones), through
+`telemetry_subagent_credits.subagent_credit_parts(slots, prime=...)`. It reads
+`read_slot_projection(slot, "usage", cold=False)`, so a polled request never folds a
+session cold. For a cell with nothing warm, `cost_breakdown` asks one
+`slot_prime.schedule` and leaves that answer out of its cache, since the shard
+fingerprint cannot see the prime land; `slot_spend`, read on the Sessions table's poll
+for every session of its window, primes nothing, so its primes cannot queue ahead of the
+socket baselines that share the prime worker. `null` is "Not reported", never 0: no
+crew log, a cold cell, or a bucket whose `reported` is 0. The part covers the whole session, not the window, because
+the fold keeps no time split. The `subagent` rows stay dropped, so no existing figure
+moves, and a dollar view (`unit: "usd"`, or the nested `usd` block) carries `null`
+because the fold bills children in credits, which also keeps a session listed in both
+views of a mixed window from counting its children twice.
 
 **Read side.** `usage.context_occupancy(days)` aggregates these rows into
 per-turn occupancy percentiles plus a per-session peak ranking (own
@@ -1948,7 +1968,7 @@ from fields the row store already carries — no new instrumentation:
 
 | sub-block | derivation |
 |-----------|-----------|
-| totals | `credits` summed over the window, plus the preceding window of equal length and the delta between them |
+| totals | `credits` summed over the window, plus the preceding window of equal length and the delta between them; `credits_subagents` beside them, never inside them (see "What a session's sub-agents spent" above) |
 | `by_model` | per-`model` credits, share, credits-per-turn, and per-model delta vs the prior window. **Every model, never truncated** — a top-N cut hides exactly the cheap-model-creep this block exists to show. The stored model is keyed through `model_registry.canonicalize_for_provider` with the row's `provider`, the same reading the daily chart and the series use, so a model stored under two ids across a provider's id migration is one row |
 | `by_channel` | same shape, keyed by `telemetry_channel_of(slot)` |
 | `context_bands` | mean credits per turn bucketed by absolute `context_used`, which is what makes the cost/context relationship legible (a turn at 900k costs ~4.7x one at 100k) |
@@ -2030,6 +2050,9 @@ Tests: `test/test_usage.py` (`TestReadContextTokens`,
 `TestBuildTokenRecordContextFields`,
 `TestPersistTokenRecord*`), `test/metrics/test_context_occupancy.py`
 (aggregation, skips, latest-turn wins, historical Task Runner spelling),
+`test/metrics/test_session_subagent_credits.py` (the sub-agent part from a real
+crew-log fold: both readers, "Not reported", one session per child, the dollar view,
+the prime of a cold cell),
 `test/metrics/test_cost_breakdown.py`
 (channel attribution incl. the bare dashboard slot form, no-truncation,
 prior-window deltas, band bucketing, post-compaction slope, growth
