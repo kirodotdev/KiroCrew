@@ -8998,8 +8998,9 @@ the status write's `persist`) run on the hook path's own bounded pool
 (`hook_hop_executor`, threads `mc-hookhop`), never on the loop's default
 executor, so a burst of unrelated default-executor work is not paid once per hop
 per hook before a tool call is approved; every check still runs for each hook.
-`prepare` takes its pool from `sandboxed_spawn_argv_async` and stays on the
-default executor. `other` is the fire's time outside every phase, and `gc runs` counts the
+`prepare` runs in the caller's context on its own small pool
+(`hook_prepare_executor`, threads `mc-hookprep`), apart from the hop pool.
+`other` is the fire's time outside every phase, and `gc runs` counts the
 collector's runs per generation (`0/1/2`) during the fire. A matcher that does not
 match ends that hook's fire and logs the same way when it was slow. The `hooks.json`
 status write after the fire's hooks is timed the same way and logs its own line,
