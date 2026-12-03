@@ -138,6 +138,9 @@ Four cases, and the difference between them is the whole answer:
   workspace, an agent whose own shell or file rules the workspace cannot enforce
   (`acp/kas_subagent_targets.py`). A Kiro Crew server both agents load, and a
   pooled server both set up alike, reach the sub-agent as the chat's own copy.
+  With no `availableAgents`, the notice names only the agents the file lists as
+  kiro-cli V3 `subagent/<name>` entries in `tools` that the chat cannot run; a
+  file that lists none gets no hand-off notice.
   Kiro Crew's own agents (the ones it writes a file for, such as `kirocrew-worker`)
   can never be run as a KAS sub-agent, listed or not. An agent whose
   `excludedTools` name the sub-agent tool (`use_subagent`, `subagent`,

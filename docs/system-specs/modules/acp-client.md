@@ -3796,10 +3796,13 @@ spec the same way kiro-cli v2 does where the wire allows it:
   (`_narrows_tools`: its `tools` is neither `"*"` nor a list holding `@builtin`,
   or an `excludedTools` entry names a built-in), the engine's bundled agents
   whose own tool list reaches further (`ENGINE_WIDE_AGENTS`:
-  `general-task-execution`, `custom-agent-creator`) are denied the same way and
-  named in the notice: KAS runs a sub-agent inside its parent's permission rules
-  but with its own tool list. A parent that sets `availableAgents`, or mounts
-  every built-in, keeps them.
+  `general-task-execution`, `custom-agent-creator`) are denied the same way: KAS
+  runs a sub-agent inside its parent's permission rules but with its own tool
+  list. A parent that sets `availableAgents`, or mounts every built-in, keeps them.
+  The notice then names only the agents the file itself lists as kiro-cli V3
+  `subagent/<name>` entries in `tools` (`_listed_in_tools`) that the roster skips
+  or this deny refuses; a file that lists none gets no hand-off notice, and the
+  denies are the same either way.
   A native KAS sub-agent's request carries the session's own agent's gate limits
   (`_build_permission_event`: the shell and write allowlists, the deny record with
   its grants emptied, the unjudged denies), as a native claude sub-agent's does,

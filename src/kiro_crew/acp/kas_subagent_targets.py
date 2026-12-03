@@ -24,7 +24,8 @@ With no ``availableAgents`` the engine's own roster answers. A parent that leave
 out built-in tools then gets the engine's wide bundled agents
 (:data:`ENGINE_WIDE_AGENTS`) denied, as a refused target is
 (:func:`deny_refused_targets`): those run with their own tool list, not the
-parent's.
+parent's. The notice then names only the agents the parent's own ``tools`` lists
+as ``subagent/<name>`` entries that this chat cannot run.
 
 Three more are not registered. A derived agent (``kirocrew-worker``,
 ``kirocrew-heartbeat``), because the check that its spec did not change while
@@ -405,7 +406,9 @@ def project_subagent_targets(
 
     Nothing when *parent*'s entry does not mount the sub-agent tool. When its spec
     declares no ``availableAgents`` the engine's own roster answers, as before, and
-    the notice names each agent that roster skips (:func:`_skipped_by_engine`). A
+    the notice names each agent that roster skips (:func:`_skipped_by_engine`) or
+    denies, of those the spec's ``tools`` lists as ``subagent/<name>``; a spec that
+    lists none gets no notice. A
     list registers nothing when *parent*'s entry already carries the
     unconditional ``subagent`` deny (:data:`_SPAWNS_NOTHING`). Of the entries
     ``spawn_allowlist`` keeps, an agent named by one with no ``*`` never counts
@@ -450,12 +453,15 @@ def project_subagent_targets(
             if not mounted:
                 return [], ""
             # No list: the engine's own roster answers, and it skips a CLI-only profile.
-            skipped = _skipped_by_engine(parent, work_dir)
+            # The notice names only what the file's own ``subagent/<name>`` entries list.
+            listed = _listed_in_tools(parent_spec)
+            skipped = _skipped_by_engine(parent, work_dir) if listed else {}
             if entry is not None and _narrows_tools(entry):
                 wide = {name: _WIDER_TOOLS for name in ENGINE_WIDE_AGENTS}
                 if refused_out is not None:
                     refused_out.update(wide)
                 skipped = {**skipped, **wide}
+            skipped = {n: why for n, why in skipped.items() if n in listed}
             return [], _notice(parent, skipped, 0)
         if not globs or _spawns_nothing(entry):
             # ``()`` is "spawn nothing": no list to register.
@@ -616,6 +622,19 @@ def _target_names(
             if name not in own and name not in names:
                 names.append(name)
     return names, named, missed
+
+
+def _listed_in_tools(spec: dict[str, Any]) -> frozenset[str]:
+    """The agents *spec*'s ``tools`` names the kiro-cli V3 way, one ``subagent/<name>`` each."""
+    tools = spec.get("tools")
+    if not isinstance(tools, list):
+        return frozenset()
+    prefix = "subagent/"
+    return frozenset(
+        t[len(prefix) :]
+        for t in tools
+        if isinstance(t, str) and t.startswith(prefix) and t != prefix
+    )
 
 
 def _spawns_nothing(entry: dict[str, Any] | None) -> bool:
