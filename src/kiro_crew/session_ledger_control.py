@@ -718,10 +718,15 @@ def newest_work_unit(slot_key: str, *, strict: bool = False) -> str:
         from kiro_crew.crew_log.schema import KIND_SESSION
         from kiro_crew.crew_log.store import CrewLog
 
-        unit = newest_unit_in_succession(slot_key)
+        unit = (
+            newest_unit_in_succession(slot_key, strict=True)
+            if strict
+            else newest_unit_in_succession(slot_key)
+        )
         if unit:
             return unit
-        for unit in reversed(_recorded_unit_order(slot_key, order_file=_WORK_UNIT_ORDER_FILE)):
+        order = _recorded_unit_order(slot_key, order_file=_WORK_UNIT_ORDER_FILE, strict=strict)
+        for unit in reversed(order):
             if CrewLog.exists(KIND_SESSION, unit):
                 return unit
     except Exception as exc:
@@ -828,8 +833,12 @@ def _rewrite_lines(path: Path, lines: "tuple[str, ...]") -> None:
     atomic_write(path, "".join(f"{line}\n" for line in lines), fsync=True)
 
 
-def _recorded_unit_order(slot_key: str, *, order_file: str = _UNIT_ORDER_FILE) -> "tuple[str, ...]":
+def _recorded_unit_order(
+    slot_key: str, *, order_file: str = _UNIT_ORDER_FILE, strict: bool = False
+) -> "tuple[str, ...]":
     """The units this slot recorded into, oldest first. Empty when there is no log.
+
+    A file that cannot be read is empty too, unless *strict*, which raises instead.
 
     DEDUPLICATED, and truncated to the newest :data:`_MAX_ORDERED_UNITS` distinct ids
     after that. The check above this write is not atomic, so two concurrent first
@@ -856,6 +865,8 @@ def _recorded_unit_order(slot_key: str, *, order_file: str = _UNIT_ORDER_FILE) -
                 seen.append(unit)
         return tuple(seen[-_MAX_ORDERED_UNITS:])
     except (ValueError, OSError):
+        if strict:
+            raise
         return ()
 
 

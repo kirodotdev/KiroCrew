@@ -429,6 +429,83 @@ async def test_an_unreadable_conductor_log_refuses_instead_of_releasing_locally(
     assert "release" not in _events(item_id)
 
 
+def _no_live_conductor(monkeypatch) -> None:
+    """The conductor chat is not running, so its unit comes from the crew-log lookup."""
+    units = {WORKER: "u-worker"}
+    monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: units.get(key, ""))
+
+
+def _crew_log_tree_unreadable(monkeypatch) -> None:
+    from kiro_crew.crew_log import store
+
+    def _unreadable(kind):
+        raise OSError("crew log tree unreadable")
+
+    monkeypatch.setattr(store, "_checked_crew_log_root", _unreadable)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item_gone", [False, True])
+async def test_an_unreadable_crew_log_refuses_through_the_real_lookup_and_changes_nothing(
+    monkeypatch, item_gone
+):
+    _real_units(monkeypatch)
+    item_id = await _board()
+    if item_gone:
+        wl.item_path(CONDUCTOR, item_id).unlink()
+    _no_live_conductor(monkeypatch)
+    _crew_log_tree_unreadable(monkeypatch)
+    binding = wl.binding_path(WORKER).read_bytes()
+    item_file = wl.item_path(CONDUCTOR, item_id)
+    item = None if item_gone else item_file.read_bytes()
+
+    resp = await release_deleted_worker(_state(), HISTORY_KEY)
+
+    assert resp is not None and resp.status == 409
+    assert json.loads(resp.text)["code"] == CODE_WORKER_RELEASE_UNRECORDED
+    assert wl.binding_path(WORKER).read_bytes() == binding
+    assert (None if item_gone else item_file.read_bytes()) == item
+
+
+@pytest.mark.asyncio
+async def test_a_purged_conductor_unit_lets_the_delete_through_the_real_lookup(monkeypatch):
+    import shutil
+
+    from kiro_crew.crew_log import KIND_SESSION
+    from kiro_crew.crew_log.store_units import unit_dir_for
+
+    _real_units(monkeypatch)
+    item_id = await _board()
+    wl.item_path(CONDUCTOR, item_id).unlink()
+    _no_live_conductor(monkeypatch)
+    unit_dir = unit_dir_for(KIND_SESSION, "u-conductor")
+    assert unit_dir is not None
+    shutil.rmtree(unit_dir)
+
+    assert await release_deleted_worker(_state(), HISTORY_KEY) is None
+
+
+def test_a_non_strict_lookup_still_reads_an_unreadable_crew_log_as_empty(monkeypatch, tmp_path):
+    from kiro_crew import session_ledger_control
+    from kiro_crew.crew_log import projection_readers
+
+    _crew_log_tree_unreadable(monkeypatch)
+    assert projection_readers.units_in_succession(CONDUCTOR) == ()
+    assert projection_readers.newest_unit_in_succession(CONDUCTOR) == ""
+    assert session_ledger_control.newest_work_unit(CONDUCTOR) == ""
+    with pytest.raises(OSError):
+        session_ledger_control.newest_work_unit(CONDUCTOR, strict=True)
+
+    unreadable = tmp_path / "order"
+    unreadable.mkdir()  # a directory where the order file should be: open() raises
+    from kiro_crew import session_ledger
+
+    monkeypatch.setattr(session_ledger, "_control_file", lambda slot, name: unreadable)
+    assert session_ledger_control._recorded_unit_order(CONDUCTOR) == ()
+    with pytest.raises(OSError):
+        session_ledger_control._recorded_unit_order(CONDUCTOR, strict=True)
+
+
 def _claim(*, verified: bool = False, complete: bool = True):
     from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import _HistoryDeleteClaim
 
