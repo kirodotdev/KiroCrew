@@ -14,6 +14,7 @@ in ``VOCABULARY_PATHS``, which is what lets its ``ACP_BACKEND*`` names be define
 from __future__ import annotations
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_DEEPSEEK,
@@ -454,6 +455,18 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 # array is the one its mirror composes in ``AcpClient`` (a stdio element was mounted
 # and called on 0.1.15), its routing is enforced, and a narrowed server is narrowed
 # by a deny rule in the seed rather than withheld whole (``PerToolDeny.SETTINGS_FILE``).
+#
+# antigravity is a member on the two preconditions, argued on its own evidence:
+# * its array is composed in ``AcpClient`` via ``AntigravityMirror``
+#   (``ACP_BACKENDS_SESSION_MCP_ARRAY``; a stdio server mounted via ``session/new``
+#   ``mcpServers`` was called end-to-end on Antigravity 1.4.4 in
+#   ``test/fixtures/acp_frames/antigravity/turn-live-mcp.jsonl``), and
+#   ``_with_own_ipc_pickups`` attaches agent-socket identity pickups to the child;
+# * its routing (``Routing.SESSION_CONFIG``, ``mode=default`` read back before any prompt,
+#   with unasked MCP calls caught by the tripwire) is enforced
+#   (``tool_gate.is_enforced``).
+# A narrowed or disabled server is still withheld on ``session_projection`` through
+# ``AcpClient._append_member_dispatch_server``.
 ACP_BACKENDS_MEMBER_DISPATCH = frozenset(
     {
         ACP_BACKEND_CLAUDE,
@@ -464,6 +477,7 @@ ACP_BACKENDS_MEMBER_DISPATCH = frozenset(
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_PI,
+        ACP_BACKEND_ANTIGRAVITY,
     }
 )
 
@@ -537,6 +551,14 @@ ACP_BACKENDS_MEMBER_DISPATCH = frozenset(
 # mimocode is a member on the two preconditions above, held for THIS harness as for
 # deepseek: its array is one this core composes (its mirror, in ``AcpClient``), and
 # its routing (``Routing.VERIFIED_SEEDED_SETTINGS``) is enforced.
+#
+# antigravity is a member on the same two preconditions, held for THIS harness on its
+# own evidence (H6) rather than inherited from dispatch: ``AcpClient`` composes its
+# ``mcpServers`` array via ``AntigravityMirror`` (``ACP_BACKENDS_SESSION_MCP_ARRAY``)
+# and attaches its panel IPC pickup through ``_with_own_ipc_pickups``, while its
+# enforced ``Routing.SESSION_CONFIG`` permission surface prevents ungranted verbs
+# from pre-approving themselves; a narrowed or disabled panel server stays withheld in
+# ``AcpClient._append_member_panel_server``.
 ACP_BACKENDS_MEMBER_PANEL = frozenset(
     {
         ACP_BACKEND_CLAUDE,
@@ -547,6 +569,7 @@ ACP_BACKENDS_MEMBER_PANEL = frozenset(
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_PI,
+        ACP_BACKEND_ANTIGRAVITY,
     }
 )
 
