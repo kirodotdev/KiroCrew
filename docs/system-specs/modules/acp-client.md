@@ -2280,6 +2280,39 @@ home directory dispatches its worker on the derived spec instead of refusing it 
 checkout's copy. A project spec under any other name is still the documented
 discovery feature.
 
+**A checkout's own spec never chooses what launches, on kiro-cli too**
+(`acp/project_agent_commands.py`). The rule is `session_mcp._project_mcp_trusted`,
+which no checkout passes today: an array-backed host takes the user-level spec's
+servers instead of the checkout's, the hooks Crew fires skip the checkout's
+(`session_mcp.trusted_project_agent_spec`), and KAS projects only
+`kas_spec_projection.PROJECT_SPEC_HONOURED_KEYS`. kiro-cli reads the spec of the
+agent it runs from `<process cwd>/.kiro/agents` first, by itself, and nothing Crew
+sends removes that file's servers or hooks. So a kiro-cli session whose agent is a
+checkout's spec declaring an MCP server (an `mcpServers` entry with any key besides
+`disabled` and `disabledTools`) or a hook (a `hooks` event with an entry) does not
+start. The refusal names the file and says how to run the agent: copy the spec into
+the user's own agents folder under a name the checkout does not use, or choose an
+agent Kiro Crew installs. A checkout spec with neither field runs as before. The
+check runs wherever kiro-cli reads the spec off disk: both spawns
+(`AcpRuntime._spawn_admitted`, `AcpClient._spawn`), each session start on a kiro-cli
+runtime (`AcpRuntime._refuse_over_ceiling_start`, for create and load) and each
+`session/set_mode` it sends (`_activate_mode_bracketed`, which ends the session
+first). A runtime is judged in its kiro-cli process cwd
+(`kiro_runtime_command_refusal`): an app launch copy runs from its own empty
+directory (`apps.agent_launch.launch_process_cwd`), so a checkout's spec of the same
+name is never read and never refuses it. It scans the checkout through `managed_agent_shadow.scan_project_claims`, so
+every form the managed-name check covers counts here: nested and linked directories,
+JSON and Markdown, a claim by declared name or filename stem, compared
+case-insensitively, with the same refusals for an unreadable spec, a refused link, a
+tree past the caps and a cwd the sensitive-path resolver could not check. A checkout
+whose agents directory is the installed one (the home directory) is the user's own
+and is not checked, and a cwd with no `.kiro` entry is answered by one `lstat`
+before the resolver runs. The session-start and mode-switch sites run for the hosts in
+`ACP_BACKENDS_SPEC_FILE_GRANTS`, the hosts that read the spec file themselves. The
+workspace `.kiro/settings/mcp.json` a spec opts into with
+`includeMcpJson` is held per server at session start
+(`agent_sdk/project_mcp_holds.py`), so it is not part of this refusal.
+
 App command bindings scan no checkout: an app-owned turn runs the app's registered
 file on both backends that allow it (see app-kit-platform). `agents_dir_competing_claim`
 checks that the registered file is the only user-level spec declaring the agent, with
@@ -2296,7 +2329,8 @@ that references either gate or the refusal above; the gate each function does no
 reach, and whether that gap is covered elsewhere; and every function that writes
 `--agent` into a child's argv, together with the admission sites that govern it. A
 governed `--agent` site must count a site that refuses a shadowed managed name among
-its governors. A new start path that references a gate, or that names its spec with
+its governors. The functions that refuse a project agent declaring commands are
+pinned as well (`COMMAND_SITES`). A new start path that references a gate, or that names its spec with
 `--agent`, fails that test until it is classified there. A spawn through a harness
 that selects its spec some other way and references neither gate creates no site,
 so that test does not see it. Mode activation on a shared runtime is the recorded
