@@ -6179,12 +6179,14 @@ below); the third field is the
 child's process-start identity (`_pid_start_token`, colon-free, in-process
 and non-blocking on every platform) as the snapshot captured it, never read
 again at write time (`_recorded_start_token`), and omitted when the snapshot
-could not read it.  On Windows only `AcpRuntime` records: its pass walks
+could not read it.  On Windows both transports' passes walk
 `platform_compat.attributed_descendants(<root>, <the root's spawn start id>)`,
 which attributes every parent-child edge by creation order, so a row there is
-`child:root:<creation FILETIME>` for each attributable descendant, however deep;
-`AcpClient`'s record paths are POSIX-only.  `AcpClient` snapshots in
-`ensure_ready()`.  `AcpRuntime` snapshots in
+`child:root:<creation FILETIME>` for each attributable descendant, however deep.
+`AcpClient`'s three record paths (the early record at spawn, the snapshot in
+`ensure_ready()` and the pre-teardown refresh) all run its guarded add-only
+`refresh_process_tree()` pass there, with no settle wait or retry.  `AcpClient`
+snapshots in `ensure_ready()`.  `AcpRuntime` snapshots in
 `_snapshot_descendants()`, called repeatedly for a reason the one-shot client
 scan does not face: the runtime's registered PID is the sandbox launcher, and
 the tree under it is `launcher -> agent -> agent chat process -> MCP servers`,
