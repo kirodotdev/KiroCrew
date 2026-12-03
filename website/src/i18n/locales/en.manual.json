@@ -9772,10 +9772,18 @@
         "optimize_before_sending": "Optimize Before Sending",
         "optimize_before_sending_desc": "Send runs “Optimize prompt” first and leaves the rewrite in the message input. Check or edit it, then press Send again to send it; {{chord}} brings back what you typed. Slash commands, messages sent by voice and messages sent while the agent is working go out as typed. Each message adds one optimizer call.",
         "optimize_prompt_model": "Optimize Prompt Model",
-        "optimize_prompt_model_hint": "The model “Optimize prompt” runs on. 'Same as Background' runs it on the model your background work uses; pick a model to run only Optimize prompt on it.",
+        "optimize_prompt_model_hint": "The model “Optimize prompt” runs on. Unset, it runs on the Background Model, or on your Default Model while the Background Model is Auto. Pick a model to run only Optimize prompt on it.",
         "optimize_prompt_effort": "Optimize Prompt Effort",
-        "optimize_prompt_effort_hint": "The reasoning effort “Optimize prompt” runs at. 'Same as Background' uses your Background Effort under Model. Applies only on reasoning-capable models.",
+        "optimize_prompt_effort_hint": "The reasoning effort “Optimize prompt” runs at. Unset, it uses the Background Effort; if that is Model default, the model’s own effort applies, and your Default Reasoning Effort is not used. Applies only on reasoning-capable models.",
         "same_as_background": "Same as Background",
+        "same_as_background_model": "Same as Background ({{model}})",
+        "same_as_background_auto": "Same as Background (Auto)",
+        "same_as_background_effort": "Same as Background ({{effort}})",
+        "same_as_background_model_default": "Same as Background (Model default)",
+        "optimize_prompt_instructions": "Optimize Prompt Instructions",
+        "optimize_prompt_instructions_hint": "The rules and examples “Optimize prompt” follows when it rewrites a draft. Edit them to change how it rewrites. The framing shown under See the full prompt stays fixed: it keeps paste placeholders and @ mentions intact.",
+        "failed_to_load_optimize_prompt_instructions": "Failed to load the Optimize prompt instructions",
+        "failed_to_save_optimize_prompt_instructions": "Failed to save the Optimize prompt instructions",
         "show_optimize_prompt": "Show Optimize Prompt",
         "show_optimize_prompt_desc": "Show “Optimize prompt” in the message input’s menu, and let {{chord}} optimize what you typed. Turn it off to hide it; Optimize Before Sending then stays off too.",
         "show_pasted_text_in_full": "Show Pasted Text in Full",
@@ -10061,6 +10069,11 @@
         "recordMetricsEgressKiroOn": "Product usage metrics are being sent to Kiro telemetry.",
         "recordMetricsEgressWaitingOwn": "Your own collectors get nothing until telemetry.enabled: true is written in config.json.",
         "recordMetricsStatusUnavailable": "Could not load the metric-recording setting. The switch is locked until it loads."
+      },
+      "promptInstructionsEditor": {
+        "save": "Save",
+        "reset_to_default": "Reset to default",
+        "see_the_full_prompt": "See the full prompt"
       },
       "notificationsPanel": {
         "deliver_floor_all": "Every priority",

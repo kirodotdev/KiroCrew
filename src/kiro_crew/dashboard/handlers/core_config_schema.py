@@ -67,6 +67,7 @@ from kiro_crew.config.sections import (
     LIVE_QUALITIES,
     MAX_PER_CREATOR_MAX,
     MAX_PER_CREATOR_MIN,
+    OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
     REMOTE_EDITOR_HOST_PATTERN,
     REMOTE_EDITOR_IDS,
     SESSION_SORT_MODES,
@@ -256,6 +257,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # Optimize prompt's rewrite instructions, free text; "" = the built-in ones.
+    "agent.optimizer_instructions": {"type": "str", "max_len": OPTIMIZER_INSTRUCTIONS_MAX_CHARS},
     "agent.approval_mode": {"type": "enum", "values": ["auto", "interactive"]},
     # How long an AD-HOC auto-approve grant lasts. Editable from Settings because
     # every value here still ends: the timed ones are capped at the SafetyOverride

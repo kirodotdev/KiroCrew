@@ -100,6 +100,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/session-control/worker-capabilities"): RouteAccess(
         "session_control.worker_capabilities.read", UNSTABLE
     ),
+    # Owner dashboard only (handlers/optimizer.py); the built-in prompt text, writes nothing.
+    ("GET", "/api/optimizer/instructions"): RouteAccess("optimizer.instructions.read", UNSTABLE),
     # Owner dashboard only (handlers/mcp_project_file.py); adds one server to a chat
     # folder's project MCP file, the Apply of an mcp.server card with target project.
     ("POST", "/api/mcp/project-file"): RouteAccess("mcp.project_file.change", UNSTABLE),

@@ -19,6 +19,7 @@
         "model": "auto",
         "role_models": {},
         "role_efforts": {},
+        "optimizer_instructions": "",
         "model_context_tokens": {},
         "spec_pins": {},
         "fallback_model": "auto",
@@ -262,6 +263,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "agent.optimizer_instructions",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Optimize prompt instructions",
+      "help": "The rewrite rules and examples Optimize prompt follows; blank uses the built-in ones. At most 4000 characters; a longer one is ignored.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "agent.model_context_tokens",

@@ -18277,10 +18277,18 @@
         "optimize_before_sending": "送信前に最適化",
         "optimize_before_sending_desc": "送信を押すと先に「プロンプトを最適化」を実行し、書き換えた文をメッセージ入力欄に残します。確認・編集してからもう一度送信を押すと送信されます。{{chord}} で入力した文に戻せます。スラッシュコマンド、音声で送るメッセージ、エージェントの作業中に送るメッセージは入力したまま送信されます。メッセージごとに最適化の呼び出しが 1 回増えます。",
         "optimize_prompt_model": "「プロンプトを最適化」のモデル",
-        "optimize_prompt_model_hint": "「プロンプトを最適化」が使うモデルです。「バックグラウンドと同じ」はバックグラウンド処理と同じモデルを使います。モデルを選ぶと、「プロンプトを最適化」だけがそのモデルで動きます。",
+        "optimize_prompt_model_hint": "「プロンプトを最適化」が使うモデルです。未設定ならバックグラウンドモデルを使い、バックグラウンドモデルが「自動」の間はデフォルトモデルを使います。モデルを選ぶと、「プロンプトを最適化」だけがそのモデルで動きます。",
         "optimize_prompt_effort": "「プロンプトを最適化」の推論強度",
-        "optimize_prompt_effort_hint": "「プロンプトを最適化」が使う推論強度です。「バックグラウンドと同じ」は［モデル］のバックグラウンドの推論強度を使います。推論対応モデルにのみ適用されます。",
+        "optimize_prompt_effort_hint": "「プロンプトを最適化」が使う推論強度です。未設定ならバックグラウンドの推論強度を使い、それが「モデルデフォルト」ならモデル自身の強度が適用されます。デフォルト推論努力度は使われません。推論対応モデルにのみ適用されます。",
         "same_as_background": "バックグラウンドと同じ",
+        "same_as_background_model": "バックグラウンドと同じ（{{model}}）",
+        "same_as_background_auto": "バックグラウンドと同じ（自動）",
+        "same_as_background_effort": "バックグラウンドと同じ（{{effort}}）",
+        "same_as_background_model_default": "バックグラウンドと同じ（モデルデフォルト）",
+        "optimize_prompt_instructions": "「プロンプトを最適化」の指示",
+        "optimize_prompt_instructions_hint": "「プロンプトを最適化」が下書きを書き直すときに従うルールと例です。編集すると書き直し方が変わります。「プロンプト全体を表示」に出る枠組みは固定で、貼り付けのプレースホルダーと @ メンションをそのまま残します。",
+        "failed_to_load_optimize_prompt_instructions": "「プロンプトを最適化」の指示を読み込めませんでした",
+        "failed_to_save_optimize_prompt_instructions": "「プロンプトを最適化」の指示を保存できませんでした",
         "show_optimize_prompt": "「プロンプトを最適化」を表示",
         "show_optimize_prompt_desc": "メッセージ入力欄のメニューに「プロンプトを最適化」を表示し、{{chord}} で入力内容を最適化できるようにします。オフにすると非表示になり、「送信前に最適化」も無効になります。",
         "show_pasted_text_in_full": "貼り付けたテキストをそのまま表示",
@@ -19175,6 +19183,11 @@
         "recordMetricsSaveFailed": "設定を変更できませんでした。もう一度お試しください。",
         "recordMetricsSaveRefusedEgress": "記録は有効になりませんでした。コレクターが設定されているため、ここで有効にするとメトリクスがこのマシンの外に送信され始めます。代わりに config.json で有効にしてください。",
         "recordMetricsStatusUnavailable": "メトリクス記録の設定を読み込めませんでした。読み込まれるまでスイッチはロックされます。"
+      },
+      "promptInstructionsEditor": {
+        "save": "保存",
+        "reset_to_default": "デフォルトに戻す",
+        "see_the_full_prompt": "プロンプト全体を表示"
       },
       "postureDisclosure": {
         "filter": "{{label}} をフィルター",

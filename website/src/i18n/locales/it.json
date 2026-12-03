@@ -19319,10 +19319,18 @@
         "optimize_before_sending": "Ottimizza prima di inviare",
         "optimize_before_sending_desc": "Invia esegue prima Ottimizza il prompt e lascia la riscrittura nel campo del messaggio. Controllala o modificala, poi premi di nuovo Invia per inviarla; {{chord}} ripristina ciò che hai scritto. I comandi con barra, i messaggi inviati a voce e quelli inviati mentre l'agente lavora partono così come sono. Ogni messaggio aggiunge una chiamata all'ottimizzatore.",
         "optimize_prompt_model": "Modello di Ottimizza il prompt",
-        "optimize_prompt_model_hint": "Il modello su cui viene eseguito “Ottimizza il prompt”. 'Come in background' lo esegue sul modello usato dal tuo lavoro in background; scegli un modello per eseguire solo Ottimizza il prompt su di esso.",
+        "optimize_prompt_model_hint": "Il modello su cui gira «Ottimizza il prompt». Se non impostato, usa il Modello in background, oppure il tuo Modello predefinito finché il Modello in background è automatico. Scegli un modello per far girare solo Ottimizza il prompt su di esso.",
         "optimize_prompt_effort": "Sforzo di Ottimizza il prompt",
-        "optimize_prompt_effort_hint": "Lo sforzo di ragionamento con cui viene eseguito “Ottimizza il prompt”. 'Come in background' usa il tuo sforzo in background della scheda Modello. Si applica solo ai modelli capaci di ragionamento.",
+        "optimize_prompt_effort_hint": "Il livello di ragionamento con cui gira «Ottimizza il prompt». Se non impostato, usa lo Sforzo in background; se quello è Predefinito del modello, vale il livello del modello stesso e il tuo Livello di ragionamento predefinito non viene usato. Vale solo per i modelli con ragionamento.",
         "same_as_background": "Come in background",
+        "same_as_background_model": "Come in background ({{model}})",
+        "same_as_background_auto": "Come in background (automatico)",
+        "same_as_background_effort": "Come in background ({{effort}})",
+        "same_as_background_model_default": "Come in background (predefinito del modello)",
+        "optimize_prompt_instructions": "Istruzioni di Ottimizza il prompt",
+        "optimize_prompt_instructions_hint": "Le regole e gli esempi che «Ottimizza il prompt» segue quando riscrive una bozza. Modificali per cambiare il modo in cui riscrive. La cornice mostrata in Vedi il prompt completo resta fissa: mantiene intatti i segnaposto degli incollaggi e le menzioni con @.",
+        "failed_to_load_optimize_prompt_instructions": "Impossibile caricare le istruzioni di Ottimizza il prompt",
+        "failed_to_save_optimize_prompt_instructions": "Impossibile salvare le istruzioni di Ottimizza il prompt",
         "show_optimize_prompt": "Mostra Ottimizza il prompt",
         "show_optimize_prompt_desc": "Mostra “Ottimizza il prompt” nel menu del campo messaggio e permette a {{chord}} di ottimizzare ciò che hai scritto. Disattivalo per nasconderlo; anche Ottimizza prima di inviare resta disattivato.",
         "show_pasted_text_in_full": "Mostra per intero il testo incollato",
@@ -20227,6 +20235,11 @@
         "recordMetricsEgressLockedNameOff": "{{name}} (incluso in questa build)",
         "recordMetricsEgressLegacyName": "Il tuo collector (config.json)",
         "recordMetricsStatusUnavailable": "Impossibile caricare l'impostazione di registrazione delle metriche. L'interruttore resta bloccato finché non viene caricata."
+      },
+      "promptInstructionsEditor": {
+        "save": "Salva",
+        "reset_to_default": "Ripristina predefinito",
+        "see_the_full_prompt": "Vedi il prompt completo"
       },
       "postureDisclosure": {
         "filter": "Filtra {{label}}",

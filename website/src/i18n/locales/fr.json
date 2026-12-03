@@ -19319,10 +19319,18 @@
         "optimize_before_sending": "Optimiser avant l'envoi",
         "optimize_before_sending_desc": "Envoyer lance d'abord Optimiser le prompt et laisse la réécriture dans le champ de message. Vérifie-la ou modifie-la, puis appuie de nouveau sur Envoyer pour l'envoyer ; {{chord}} rétablit ce que tu as tapé. Les commandes slash, les messages envoyés à la voix et ceux envoyés pendant que l'agent travaille partent tels quels. Chaque message ajoute un appel à l'optimiseur.",
         "optimize_prompt_model": "Modèle d’Optimiser le prompt",
-        "optimize_prompt_model_hint": "Le modèle sur lequel « Optimiser le prompt » s’exécute. « Comme en arrière-plan » l’exécute sur le modèle qu’utilise ton travail en arrière-plan ; choisis un modèle pour n’exécuter qu’Optimiser le prompt sur celui-ci.",
+        "optimize_prompt_model_hint": "Le modèle sur lequel tourne « Optimiser le prompt ». Non défini, il utilise le Modèle en arrière-plan, ou ton Modèle par défaut tant que le Modèle en arrière-plan est automatique. Choisis un modèle pour faire tourner uniquement Optimiser le prompt dessus.",
         "optimize_prompt_effort": "Effort d’Optimiser le prompt",
-        "optimize_prompt_effort_hint": "L’effort de raisonnement avec lequel « Optimiser le prompt » s’exécute. « Comme en arrière-plan » utilise ton effort en arrière-plan de l’onglet Modèle. Ne s’applique qu’aux modèles capables de raisonnement.",
+        "optimize_prompt_effort_hint": "L’effort de raisonnement avec lequel tourne « Optimiser le prompt ». Non défini, il utilise l’Effort en arrière-plan ; si celui-ci est Par défaut du modèle, l’effort propre du modèle s’applique et ton Effort de raisonnement par défaut n’est pas utilisé. S’applique uniquement aux modèles avec raisonnement.",
         "same_as_background": "Comme en arrière-plan",
+        "same_as_background_model": "Comme en arrière-plan ({{model}})",
+        "same_as_background_auto": "Comme en arrière-plan (automatique)",
+        "same_as_background_effort": "Comme en arrière-plan ({{effort}})",
+        "same_as_background_model_default": "Comme en arrière-plan (par défaut du modèle)",
+        "optimize_prompt_instructions": "Instructions d’Optimiser le prompt",
+        "optimize_prompt_instructions_hint": "Les règles et les exemples que suit « Optimiser le prompt » quand il réécrit un brouillon. Modifie-les pour changer sa façon de réécrire. Le cadre affiché sous Voir le prompt complet reste fixe : il conserve tels quels les espaces réservés de collage et les mentions @.",
+        "failed_to_load_optimize_prompt_instructions": "Échec du chargement des instructions d’Optimiser le prompt",
+        "failed_to_save_optimize_prompt_instructions": "Échec de l’enregistrement des instructions d’Optimiser le prompt",
         "show_optimize_prompt": "Afficher Optimiser le prompt",
         "show_optimize_prompt_desc": "Affiche «Optimiser le prompt» dans le menu de la zone de message et permet à {{chord}} d’optimiser ce que tu as écrit. Désactive-le pour le masquer ; Optimiser avant l’envoi reste alors désactivé aussi.",
         "show_pasted_text_in_full": "Afficher le texte collé en entier",
@@ -20227,6 +20235,11 @@
         "recordMetricsSaveRefusedEgress": "L’enregistrement n’a pas été activé : des collecteurs sont configurés, donc l’activer ici commencerait à envoyer des métriques hors de cette machine. Active-le plutôt dans config.json.",
         "recordMetricsSaveFailed": "Impossible de modifier ce réglage. Réessaie.",
         "recordMetricsStatusUnavailable": "Impossible de charger le réglage d'enregistrement des métriques. L'interrupteur reste verrouillé jusqu'au chargement."
+      },
+      "promptInstructionsEditor": {
+        "save": "Enregistrer",
+        "reset_to_default": "Rétablir la valeur par défaut",
+        "see_the_full_prompt": "Voir le prompt complet"
       },
       "postureDisclosure": {
         "filter": "Filtrer {{label}}",
