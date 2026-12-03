@@ -203,8 +203,9 @@ so with one xdist worker per core, starving every other session on a shared box.
 `scripts/run_scoped_tests.py` therefore never escalates to a full suite on its
 own. For the surface it is asked about it runs the union of: test files in the
 diff; `test_<module>.py` / `test_<module>_*.py` (vitest: `<Stem>.*.test.ts`) for
-each changed module; test files that textually reference a changed file; backend
-test files that reference a facade offering names from a changed module (an import
+each changed module; test files that textually reference a changed file (a vitest
+spec reaches a changed Python file only through its path, never its bare name);
+backend test files that reference a facade offering names from a changed module (an import
 flake8 keeps although unused or one listed in `__all__`, an owner-keyed name table
 such as `_EXPORTS_BY_OWNER`, or a mirror or compose facade over it) and name one of
 them; and,
