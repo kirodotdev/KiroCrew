@@ -1417,7 +1417,7 @@ monitor/heartbeat/webhook/taskrunner/workflow) retain their canonical source;
 `taskrunner` when rows are read. Zero-token surfaces (cron `script=`/`command=`
 modes, heartbeat maintenance ticks) never call a model and must not write a row.
 
-**The Bot's Usage reader.** The Goals tab's Usage section
+**The Bot's Usage reader.** The Usage card on the Profile tab's spend page
 (`dashboard/handlers/member_usage.py`, `GET /api/members/{slug}/usage`) reads the
 shards of its period (`usage_store._shards_in_window`, `bounded_records`, bad lines
 skipped) and sums `credits`, `cost`, `turns`, `input` and `output` over the rows whose
@@ -1426,7 +1426,10 @@ skipped) and sums `credits`, `cost`, `turns`, `input` and `output` over the rows
 whose `transcript` is such a run key (a reply typed in a tab linked to the job; rows
 before 2026-11-13 carry no `transcript`), each row once, stamped inside
 the period and at or after the thread binding's `created_ts`; it decides each figure
-with `usage_series._report_cell`'s not-reported rule (crew-mode, Goals tab).
+with `usage_series._report_cell`'s not-reported rule (crew-mode, Usage). It also
+returns `last_used`, the newest counted row's time, chosen by the epoch `_parse_row_ts`
+parses (never by comparing `ts` strings, whose offset changes at a DST change) and
+written as UTC, `null` when no row counts.
 
 **Per-turn injection breakdown (`context/composed`).** Recorded in the crew log
 rather than on this row (see above). Its `sources` are

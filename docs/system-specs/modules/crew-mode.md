@@ -3344,7 +3344,33 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   used** it counts the Bot's own chat and its scheduled jobs too. Worker session
   keys never leave the server. Not counted: a removed job's runs, the workers
   its scheduled runs start, the Bot's channel threads and sub-agent turns; a
-  muted line under the figures says so.
+  muted line under the figures says so. The answer's `last_used` is the time
+  of the newest row the period counts, chosen in the same row pass by the
+  epoch `usage_store._parse_row_ts` parses (a row's `ts` is local time with an
+  offset that changes at a DST change, and an older row may be naive, so the
+  strings are never compared) and sent as a UTC ISO string, `null` when no row
+  counts; no slot, job or session key leaves the server. The card shows it as a
+  **Last used** figure row (`fmtDateTime`), and shows no such row with `null`
+  or while the answer is `partial` (a dropped worker could be newer, and every
+  other figure then reads **At least**). To the owner only, while the Bot's
+  own pause stands, a **Paused since** row (`fmtDateTime`) shows the pause
+  record's `paused_at`: `useCrewWorkerSummary` returns it as `pausedAt` while
+  `rootPaused`, else `''`, from the one worker-list read `MembersPageProfile`
+  already makes under the owner and no-collision gate (`pauseOpen`), passed to
+  `CrewSpendSections` -> `UsageSection`; the card holds no thread key and makes no
+  worker-list read of its own. It is the Schedules tab's read, so while the
+  Bot's own pause is released (`root_released`) the head can still read
+  **Paused** while the card shows no Paused since. `paused_at` is when the
+  current pause record began: a Resume that could not hand back the Bot's own
+  turn, or a restart during a Resume, starts it again, and a Pause, Resume,
+  Pause starts it at the second press. A turn the pause stops still records
+  its usage as it stops (`paused_at` is written before the stops), so Last
+  used can fall just after Paused since, and what the card does not count can
+  run without moving Last used; the card shows the two times side by side and
+  claims neither that something ran after the pause nor that nothing did.
+  Paused since appears only inside the figures list (not while the card reads
+  **Still counting**, has failed, or is hidden) and follows the worker-list
+  poll and push; Last used follows the card's own reads.
   The card reads again on each open of the spend page and each period change;
 - **where they show**: neither card is on the Goals tab. The Profile tab has
   ONE **Credits used** row (`CrewProfilePanel`'s `spendBody` / `spendValue`,

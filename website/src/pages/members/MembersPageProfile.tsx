@@ -38,7 +38,8 @@ import { i18nT } from '../../i18n/t'
 import CrewOnItsOwn, { patrolLoopOf } from './CrewOnItsOwn'
 import ErrorNotice from '../../components/ErrorNotice'
 import CrewProfilePanel, { type ProfileTab } from './CrewProfilePanel'
-import CrewBotPauseControl, { CrewBotPausedLine, useBotPaused } from './CrewBotPauseControl'
+import CrewBotPauseControl, { CrewBotPausedLine } from './CrewBotPauseControl'
+import { useCrewWorkerSummary } from '../chat/command-center/CrewWorkerList'
 import CrewGoalsPane, { CrewSpendSections, spendSummary, useMemberGoals } from './CrewGoals'
 import CrewHeartbeatRow from './CrewHeartbeat'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
@@ -582,7 +583,7 @@ export function MembersPageProfileCard({
   } = schedules
   const { nowTs, reduceMotion, profileDocked, faceFlight, profileAutomation, profileReadFailed } = profileFlight
   // Read only while the card is open, as its Pause pill and paused line read it.
-  const botPaused = useBotPaused(pauseOpen && activeView && profile && !activeCollision ? activeMemberKey : '')
+  const { rootPaused: botPaused, pausedAt } = useCrewWorkerSummary(pauseOpen && activeView && profile && !activeCollision ? activeMemberKey : '')
   const patrolSlot = activeSlot || active?.slot_key || ''
   const patrolLoop = patrolLoopOf(profileAutomation)
   // A failed slot read shows no row (fail closed) but says so: silence here would
@@ -768,7 +769,7 @@ export function MembersPageProfileCard({
       onOpenMemory={memberMemoryDisplay(activeView) === 'private' && activeView.memory_store
         ? () => { const destination = memoryRoute({ store: activeView.memory_store ?? '' }); leave(() => navigate(destination), destination) }
         : undefined}
-      spendBody={activeSlug && activeMemberName ? <CrewSpendSections slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} /> : null}
+      spendBody={activeSlug && activeMemberName ? <CrewSpendSections slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} pausedAt={pausedAt} /> : null}
       spendValue={profileGoalsQuery.isError ? '' : spendSummary(profileGoalsQuery.data?.spend, t)}
       initialTab={profile.tab}
       schedules={schedulesForActive}

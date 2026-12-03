@@ -22884,6 +22884,8 @@
       "goals_usage_model_calls": "Chamadas ao modelo",
       "goals_usage_input_tokens": "Tokens de entrada",
       "goals_usage_output_tokens": "Tokens de saída",
+      "goals_usage_last_used": "Último uso",
+      "goals_usage_paused_since": "Pausado desde",
       "goals_usage_at_least": "Pelo menos {{value}}",
       "goals_usage_hint": "Neste período: o chat de {{name}}, com sua pulsação e seus acompanhamentos, as sessões que fazem suas tarefas, e as execuções e os chats de suas tarefas agendadas. Tokens e chamadas ao modelo contam só os turnos cujo agente os informa. Não são contados: as execuções de uma tarefa agendada removida (uma tarefa única se remove após uma execução bem-sucedida), os ajudantes que suas execuções agendadas iniciam, threads de canal e turnos de subagentes.",
       "goals_usage_load_failed": "Não foi possível carregar o uso.",
