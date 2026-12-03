@@ -288,7 +288,7 @@ case: one build child is left behind, finishing the one build it was started for
 work file, and only a live gateway adopts its own attempt's file, after exit 0,
 so a half-written file is never served. No new child is admitted after the gateway's stop signal is set.
 Each adopted build logs
-its store, rows, seconds and bytes.
+its store, rows, seconds and bytes, at the default log level too.
 
 On Windows none of the above runs (#46207). The build child is the plain one,
 with no tie to the gateway, and there is no build before the first open: the

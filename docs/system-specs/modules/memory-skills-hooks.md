@@ -2502,7 +2502,8 @@ file (the child's connections use SQLite's default `delete` journal); nothing
 depends on that stop. The
 child writes its own time into the built file's meta (`build_seconds`) and its output
 goes to `DEVNULL`; the gateway logs one INFO line when it adopts the file (`memory
-graph layout of store <name> built: <rows> rows in <seconds> s, <bytes> bytes`) and
+graph layout of store <name> built: <rows> rows in <seconds> s, <bytes> bytes`),
+written at the default `agent.log_level` too (`log_gate.info_past_default_gate`), and
 one WARNING when the child fails, both naming the
 store, never its path.
 

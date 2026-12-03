@@ -57,6 +57,7 @@ from kiro_crew import memory_graph_files
 from kiro_crew import memory_graph_layout as gl
 from kiro_crew import shutdown_event
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.log_gate import info_past_default_gate
 from kiro_crew.memory_graph_files import (
     BUILDING_SUFFIX,
     GRAPH_LAYOUT_FILE,
@@ -387,7 +388,10 @@ class StoreGraph:
             tied = memory_graph_files.child_tied_to_gateway()
             built = (LayoutSidecar(build.out).meta() or {}) if tied else {}
             if gl.BUILD_SECONDS in built:
-                logger.info(
+                # Written at the default log level too: a build's time is for the
+                # person who runs with ``agent.log_level`` left at WARNING.
+                info_past_default_gate(
+                    logger,
                     "memory graph layout of store %s built: %s rows in %s s, %s bytes",
                     self.name,
                     built.get("n"),

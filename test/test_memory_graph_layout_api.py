@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import struct
@@ -1571,24 +1572,41 @@ def _graph_lines(caplog) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monkeypatch, caplog):
+async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monkeypatch):
     _tied(monkeypatch, True)
     name = "member-alice"
     _seed(_tier(env, name), 30)
     built = await _built_copy(env, name, 1.25)
     size = built.stat().st_size
     _spawned(monkeypatch, _finished_from(built))
-    caplog.set_level("INFO", logger=memory_graph_service.logger.name)
+    # The gateway log as it runs by default: ``agent.log_level`` leaves the
+    # ``kiro_crew`` gate at WARNING, and its handlers carry no level of their own.
+    records: list[logging.LogRecord] = []
+    gateway_log = logging.Handler()
+    gateway_log.emit = records.append  # type: ignore[method-assign]
+    crew, own = logging.getLogger("kiro_crew"), memory_graph_service.logger
+    levels = (crew.level, own.level)
+    crew.addHandler(gateway_log)
+    crew.setLevel(logging.WARNING)
+    own.setLevel(logging.NOTSET)
+    try:
+        body = await _get(env, api.api_memory_graph_overview, name)
+        assert body["status"] == memory_graph_service.STATUS_BUILDING
+        body = await _get(env, api.api_memory_graph_overview, name)
+        assert body["status"] == memory_graph_service.STATUS_READY
+    finally:
+        crew.removeHandler(gateway_log)
+        crew.setLevel(levels[0])
+        own.setLevel(levels[1])
 
-    body = await _get(env, api.api_memory_graph_overview, name)
-    assert body["status"] == memory_graph_service.STATUS_BUILDING
-    body = await _get(env, api.api_memory_graph_overview, name)
-    assert body["status"] == memory_graph_service.STATUS_READY
-
-    lines = _graph_lines(caplog)
-    assert lines == [
-        f"memory graph layout of store member-alice built: 30 rows in 1.25 s, {size} bytes"
+    written = [(r.levelno, r.getMessage()) for r in records if "memory graph" in r.getMessage()]
+    assert written == [
+        (
+            logging.INFO,
+            f"memory graph layout of store member-alice built: 30 rows in 1.25 s, {size} bytes",
+        )
     ]
+    lines = [line for _level, line in written]
     assert str(env.home) not in lines[0]
 
 
