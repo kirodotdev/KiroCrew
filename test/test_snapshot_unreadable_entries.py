@@ -26,9 +26,9 @@ from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 from conftest import make_dir_link
 from kiro_crew import pinned_fs
 from kiro_crew import snapshot as snap
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 from kiro_crew.staging import STAGING_DIRNAME
-from kiro_crew.cron_service.store import _CRONS_FILE
 
 # Unique enough that the interception below can key on the base name alone, which is
 # what makes it work for a bare name opened relative to a directory descriptor as

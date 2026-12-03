@@ -201,7 +201,7 @@ def member_job_ids_from_disk(member_id: str) -> tuple[set[str], bool]:
 
     if not member_id:
         return set(), True
-    records, loadable = _read_job_records(seams.config_dir() / _CRONS_FILE)
+    records, loadable = _read_job_records(store_path(seams.config_dir()))
     ids = {
         j["id"]
         for j in records
