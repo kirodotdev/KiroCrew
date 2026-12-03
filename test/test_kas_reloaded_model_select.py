@@ -203,3 +203,26 @@ def test_the_catalog_refuses_a_select_naming_only_its_current_model() -> None:
     # An ``auto``-only select is not that shape and is recorded as before.
     assert catalog.record_catalog(_session(["auto"], "auto"), ACP_BACKEND_KAS, identity=_ID)
     assert [r["model_id"] for r in catalog.recorded_catalog_snapshot(_ID) or []] == ["auto"]
+
+
+def test_a_reopened_auto_chat_keeps_the_accounts_recorded_catalog() -> None:
+    # A chat on auto reloads with a select naming auto alone: the picker would
+    # otherwise list auto and nothing else until the next new chat.
+    handle, _ = _handle()
+    handle.store_session_config(_session(_SERVED, "auto"))
+    reopened, _ = _handle()
+    reopened.store_session_config(_session(["auto"], "auto"))
+    rows = catalog.recorded_catalog_snapshot(_ID)
+    assert [row["model_id"] for row in rows or []] == _SERVED
+
+
+def test_an_auto_only_select_replaces_another_accounts_or_an_auto_only_recording() -> None:
+    other = "fingerprint-of-account-b"
+    assert catalog.record_catalog(_session(_SERVED, "auto"), ACP_BACKEND_KAS, identity=other)
+    assert catalog.record_catalog(_session(["auto"], "auto"), ACP_BACKEND_KAS, identity=_ID)
+    assert [r["model_id"] for r in catalog.recorded_catalog_snapshot(_ID) or []] == ["auto"]
+    assert catalog.recorded_catalog_snapshot(other) is None
+    assert catalog.record_catalog(_session(["auto"], "auto"), ACP_BACKEND_KAS, identity=_ID)
+    # A full select still replaces whatever is held.
+    assert catalog.record_catalog(_session(_SERVED, "auto"), ACP_BACKEND_KAS, identity=_ID)
+    assert [r["model_id"] for r in catalog.recorded_catalog_snapshot(_ID) or []] == _SERVED

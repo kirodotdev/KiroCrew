@@ -207,7 +207,10 @@ accepts a `session/set_config_option` for a model outside that one entry. Such a
 select (`select_lists_only_its_current_model`: one entry, not `auto`, equal to its
 `currentValue`) still sets the served model, but it keeps the `_kas_served_ids` an
 earlier response gave and `record_catalog` does not record it, as for a response
-with no select. A reopened chat therefore judges no pin before the turn: a pin the
+with no select. A chat on `auto` reloads with a select naming `auto` alone, which
+that shape leaves out; `record_catalog` keeps a recording of the same account that
+names a concrete model over it, so the picker does not fall to `auto` alone, and
+records it only when nothing better is held for that account. A reopened chat therefore judges no pin before the turn: a pin the
 engine does not serve fails that turn with `InvalidModelError`, and every other pick
 switches the live session.
 
