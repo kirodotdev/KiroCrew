@@ -1062,6 +1062,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/handlers/memory_embeddings.py",
         "dashboard/handlers/memory_graph.py",
         "dashboard/handlers/memory_graph_layout_api.py",
+        # ``memory_recall``'s ``open`` answer: redacted here, then returned to and
+        # sent by memory_member.api_memory_recall, the registered recall sink.
+        "dashboard/handlers/memory_recall_open_route.py",
         "dashboard/handlers/optimizer.py",
         "dashboard/handlers/prompts_authoring.py",
         "dashboard/handlers/prompts_reading.py",
