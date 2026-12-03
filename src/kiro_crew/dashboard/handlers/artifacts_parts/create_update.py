@@ -503,6 +503,24 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
     return _json_response(payload, status=201)
 
 
+async def _push_after_snapshot(request: web.Request, art: Any) -> None:
+    """Push a new version to the published copy of *art* when it syncs.
+
+    The egress half of an update: the ``capabilities.publish`` ceiling is judged first,
+    and a push failure never fails the save (the version is already durable). The Crew
+    API's ``PATCH`` calls this too (``crew_api_artifact_changes``).
+    """
+    if art.publication is None or not art.publication.auto_sync:
+        return
+    provider = art.publication.provider
+    if (await _run_off_loop(lambda: _publish_governance_denied(request, provider))) is not None:
+        return
+    try:
+        await publish_sync.push_version_by_slug(art.slug)
+    except Exception as exc:  # noqa: BLE001 - best-effort egress
+        logger.info("auto-sync push after snapshot failed for %s: %s", art.slug, exc)
+
+
 async def api_artifact_update(request: web.Request) -> web.Response:
     owner_denied = await _non_owner_refusal(request, "artifacts.artifact_update")
     if owner_denied is not None:
@@ -867,16 +885,8 @@ async def api_artifact_update(request: web.Request) -> web.Response:
     # save (the version is already durable); the next snapshot retries.
     # Inert in the public edition (empty registry -> push_version_by_slug's
     # provider resolve raises PublishUnavailableError, swallowed here).
-    if content_changed and snapshot and art.publication is not None and art.publication.auto_sync:
-        if (
-            await _run_off_loop(
-                lambda: _publish_governance_denied(request, art.publication.provider)
-            )
-        ) is None:
-            try:
-                await publish_sync.push_version_by_slug(art.slug)
-            except Exception as exc:  # noqa: BLE001 - best-effort egress
-                logger.info("auto-sync push after snapshot failed for %s: %s", art.slug, exc)
+    if content_changed and snapshot:
+        await _push_after_snapshot(request, art)
     payload = _serialize(art, include_content=True)
     # Same relay as the save path's ``theme_contrast_warning``: a
     # content-carrying update gets the verdict computed here at the

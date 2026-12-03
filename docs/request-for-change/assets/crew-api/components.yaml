@@ -3053,7 +3053,7 @@ components:
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     Conflict:
-      description: '409: response_in_progress, approval_already_resolved. Carries X-Crew-Quota-* on delegated-credential
+      description: '409: response_in_progress, approval_already_resolved, artifact_published. Carries X-Crew-Quota-* on delegated-credential
         requests.'
       headers:
         X-Request-Id:
@@ -3093,7 +3093,7 @@ components:
                     state: allowed
                     decided_at: 1761822030
     ConflictNoQuota:
-      description: '409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota
+      description: '409: response_in_progress, approval_already_resolved, artifact_published. For embed-credential endpoints: no quota
         headers.'
       headers:
         X-Request-Id:

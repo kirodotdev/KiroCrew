@@ -2366,6 +2366,23 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:761
       x-crew-coverage: done
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      description: 'Amendments, proposed: (1) The body takes name, content, description and tags only, and at
+        least one of them; any other field, the kind included, is 400 invalid_request, and nothing is changed. The
+        kind of an artifact an app made does not change, so an app cannot turn its text or json artifact into a kind the
+        dashboard runs in a frame. content is at most 25 MiB in UTF-8, and 413 payload_too_large above it. A body without a
+        Content-Length is 400 invalid_request. (2) Only a change of content is a new version; a change of name,
+        description or tags alone is not. (3) For an app credential, an artifact another grant created, one the
+        owner or an agent created, and an id no artifact has are the same 404 not_found, as on GET. The answer
+        carries no content.'
       requestBody:
         required: true
         content:
@@ -2419,6 +2436,8 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -2431,8 +2450,22 @@ paths:
       x-crew-reuses:
       - None; new work.
       x-crew-coverage: done
-      description: Only an artifact this grant created can be deleted, together with its versions and comments;
-        the user's own artifacts are 404. The deletion is recorded in the user's "capabilities from apps" panel.
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      description: 'Only an artifact this grant created can be deleted, together with its versions and comments;
+        the user''s own artifacts are 404. The deletion is recorded in the user''s "capabilities from apps" panel.
+        Amendments, proposed: (1) The machine owner may delete any artifact of an ArtifactKind. (2) A published
+        artifact is not deleted: 409 conflict_error artifact_published, and nothing is changed or withdrawn; the
+        owner unpublishes it first. (3) An artifact another grant created, one the owner or an agent created, and
+        an id no artifact has are the same 404 not_found for an app credential. (4) The audit row is the record of
+        the deletion; the "capabilities from apps" panel is not built.'
       x-crew-stability: preview
   /v1/crew/artifacts/{artifact_id}/versions:
     get:
@@ -2491,6 +2524,21 @@ paths:
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:764
       x-crew-coverage: done
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      description: 'Amendments, proposed: (1) The list holds the versions the store keeps, newest first; an
+        older one may have been pruned. A version''s created_at is the time of the change that made it, and the
+        artifact''s created_at for version 1 or when the store holds no record of the change. after must name a
+        version of this list, as a decimal string, else 400 invalid_request. (2) For an app credential, an artifact
+        another grant created, one the owner or an agent created, and an id no artifact has are the same 404
+        not_found. The list carries no content.'
       x-crew-stability: preview
   /v1/crew/artifacts/{artifact_id}/comments:
     get:

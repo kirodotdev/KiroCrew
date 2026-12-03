@@ -1478,6 +1478,11 @@ the page's shape in the canonicaliser:
   `ArtifactStore.update` refuses to keep a live pointer when it switches an
   artifact INTO this kind, and `ArtifactStore.relocate` refuses one on an
   artifact already of this kind.
+- **`update` takes `expect_created_at`, the generation the caller decided to change.**
+  Checked under the store lock against the record it loads, a different
+  `created_at` raises `ArtifactReplacedError` and writes nothing, as `delete`
+  does, so a slug deleted and made again since the caller judged it is not
+  overwritten. The Crew API's `PATCH` passes it.
 - **A write naming no snapshot is REFUSED, and that is the whole invariant: a
   record whose CURRENT kind is `dashboard` is never written without a matching
   snapshot token, and an ABSENT token is a refusal.** `ArtifactStore.update`

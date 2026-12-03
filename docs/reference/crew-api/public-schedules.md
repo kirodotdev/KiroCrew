@@ -311,7 +311,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved, artifact_published. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 422 | `capability_unavailable`, `idempotency_key_reused` | 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |

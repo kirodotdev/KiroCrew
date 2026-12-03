@@ -98,6 +98,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         api_artifact_set_pinned,
     )
     from kiro_crew.dashboard.handlers.artifacts_parts.create_update import (  # noqa: F401
+        _push_after_snapshot,
         _validate_inbound_webapp_metadata,
         api_artifact_update,
         api_artifacts_create,
