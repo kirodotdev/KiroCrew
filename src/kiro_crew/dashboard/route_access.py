@@ -191,6 +191,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/workflows/runs/{run_id}/agents/{agent_id}/transcript"): RouteAccess(
         "workflows.step_transcript.read", UNSTABLE
     ),
+    # Owner dashboard or internal caller (artifacts_parts/canvas_assets.py); a restricted
+    # session is refused. Writes one picture into a store-owned canvas's assets folder.
+    ("POST", "/api/artifacts/{slug}/assets"): RouteAccess(
+        "artifacts.canvas_asset.upload", UNSTABLE
+    ),
+    # Gateway auth middleware: 403 without a token; reads one stored picture of a canvas.
+    ("GET", "/api/artifacts/{slug}/assets/{name}"): RouteAccess(
+        "artifacts.canvas_asset.read", UNSTABLE
+    ),
     # Machine owner only (dashboard/handlers/yolo_ack.py); 403 for anyone else.
     ("GET", "/api/chat/yolo-ack"): RouteAccess("chat.yolo_ack.read", UNSTABLE),
     # Machine owner only; writes the owner's yolo_ack.json record.
