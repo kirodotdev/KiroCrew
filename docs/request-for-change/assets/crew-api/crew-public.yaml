@@ -2363,6 +2363,15 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:write
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:761
       x-crew-coverage: done
@@ -2372,6 +2381,14 @@ paths:
           application/json:
             schema:
               $ref: ./components.yaml#/components/schemas/UpdateArtifactRequest
+      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the owner or an
+        agent created, and an id no artifact has are the same 404 not_found. (2) The body takes name, content,
+        description and tags only, at least one of them; any other field, kind included, is 400 invalid_request.
+        The limits are the create''s: content at most 25 MiB in UTF-8 (413 payload_too_large), a body without a
+        Content-Length 400 invalid_request, a body over the content limit plus 1 MiB 413 payload_too_large before
+        it is read. (3) An app credential changes only an artifact whose kind is text or json; one whose kind is
+        now another is 400 invalid_request and is not changed. A change never changes the kind. (4) A change of
+        content is a new version, and the store keeps the 50 newest. The answer carries no content.'
       x-crew-stability: preview
     delete:
       operationId: delete_v1_crew_artifacts_artifact_id
@@ -2419,6 +2436,33 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          description: '409: artifact_published. Carries X-Crew-Quota-* on delegated-credential requests.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                artifact_published:
+                  summary: The artifact is published; the owner withdraws the published copy first.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: artifact_published
+                      message: The artifact is published; the owner withdraws the published copy first.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -2428,11 +2472,25 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:write
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - None; new work.
       x-crew-coverage: done
-      description: Only an artifact this grant created can be deleted, together with its versions and comments;
-        the user's own artifacts are 404. The deletion is recorded in the user's "capabilities from apps" panel.
+      description: 'Only an artifact this grant created can be deleted, together with its versions and comments; the user''s
+        own artifacts are 404. The deletion is recorded in the user''s "capabilities from apps" panel. Amendments,
+        proposed: (1) For an app credential, an artifact another grant created, one the owner or an agent created,
+        and an id no artifact has are the same 404 not_found, answered before the published check below. (2) A
+        published artifact is 409 artifact_published and is not deleted, for every caller: its publication record
+        is the only handle that can withdraw the published copy, and the owner withdraws it first. (3) The
+        "capabilities from apps" panel is not built, so the deletion is recorded in the gateway''s audit log only.'
       x-crew-stability: preview
   /v1/crew/artifacts/{artifact_id}/versions:
     get:
@@ -2473,6 +2531,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/ArtifactVersionList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -2488,9 +2548,24 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:read
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:764
       x-crew-coverage: done
+      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the owner or an
+        agent created, and an id no artifact has are the same 404 not_found. (2) The list holds the versions the
+        store keeps, its 50 newest, oldest first. created_at and source come from the version''s own entry in the
+        artifact''s history; a version whose entry the history no longer keeps reads created_at 0 and no source,
+        and an app''s own change reads source app. after names a version number of this list, else 400
+        invalid_request.'
       x-crew-stability: preview
   /v1/crew/artifacts/{artifact_id}/comments:
     get:

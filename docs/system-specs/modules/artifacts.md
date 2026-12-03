@@ -1010,8 +1010,9 @@ own, because the store lock is not the lock publication state is decided under. 
 decisive one is `publish_sync.publication_guard`, the per-slug lock every path holds when
 it reads whether an artifact has a live publication and then ACTS on that reading. The
 cascade holds it across BOTH the withdrawal and the destruction of each artifact, so a
-publish cannot land between them. It is taken in exactly three places -- `publish`, the
-single-artifact delete route, and the folder-cascade route -- and `unpublish` is
+publish cannot land between them. It is taken in exactly four places -- `publish`, the
+single-artifact delete route, the folder-cascade route, and the Crew API's
+`DELETE /v1/crew/artifacts/{artifact_id}` -- and `unpublish` is
 deliberately not one of them: it clears a record after a network withdrawal while holding
 no guard, so there the identity comparison below is the ONLY thing standing between it and
 clearing a newcomer's handle. The registry backing the guard is refcounted: the count is
@@ -2333,7 +2334,10 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   in a frame that runs scripts, `svg` is drawn into the page, and the markdown
   renderer runs a `<mcwidget>` block in such a frame, so none of those is open
   to an app. The dashboard shows such an
-  artifact like any other and does not name the app.
+  artifact like any other and does not name the app. An app's change of such an
+  artifact keeps its kind and is recorded with the actor `app`, never `user`; an
+  app deletes one through `delete(refuse_if_published=True)`, so a published one
+  stays.
 - **An artifact an installed app created names the app, and only that app's own
   delete reaches it by that name.** A create through `POST /api/artifacts` with
   an app's own token records `created_by_app`, the app claim token auth verified
@@ -2815,7 +2819,10 @@ session as untouched: storage can then be older than what the composer holds.
 source_path dedup-bump paths), content-carrying PATCH (Save / Snapshot /
 MCP update / revert — metadata-only PATCHes do NOT emit), delete
 (`deleted: true`), relocate, and pull-latest (when the pull actually landed a
-new snapshot). Fire-and-forget.
+new snapshot). The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
+`/v1/crew/artifacts` emit the same event under the same rules. Fire-and-forget.
+A Crew API change does not run the dashboard PATCH's `auto_sync` push: content an app
+wrote reaches a published copy only through a snapshot the owner's own surfaces take.
 
 **Live refresh — file-backed artifacts** — the funnel above only covers
 mutations that pass through a handler, so an agent (or any other tool) writing

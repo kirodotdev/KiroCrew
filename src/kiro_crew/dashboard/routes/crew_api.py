@@ -34,7 +34,8 @@ machine owner every Bot (``crew_api_bots``). ``/v1/crew/bots/{bot_id}/goals`` an
 ``/v1/crew/bots/{bot_id}/reports`` read one of those Bots (``crew_api_bot_goals``).
 ``/v1/crew/artifacts`` creates and lists artifacts and ``/v1/crew/artifacts/{artifact_id}``
 reads one, for the machine owner and for an app credential, which sees only what its
-own grant created (``crew_api_artifacts``).
+own grant created (``crew_api_artifacts``). ``PATCH`` and ``DELETE`` of one artifact and
+its ``/versions`` keep that rule (``crew_api_artifact_changes``).
 """
 
 from __future__ import annotations
@@ -46,6 +47,11 @@ from kiro_crew.dashboard import (
     crew_api_conversations,
     crew_api_grant_requests,
     handlers,
+)
+from kiro_crew.dashboard.crew_api_artifact_changes import (
+    api_artifact_delete,
+    api_artifact_update,
+    api_artifact_versions,
 )
 from kiro_crew.dashboard.crew_api_artifacts import (
     api_artifact_create,
@@ -148,3 +154,6 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/crew/artifacts", api_artifact_list)
     app.router.add_post("/v1/crew/artifacts", api_artifact_create)
     app.router.add_get("/v1/crew/artifacts/{artifact_id}", api_artifact_read)
+    app.router.add_patch("/v1/crew/artifacts/{artifact_id}", api_artifact_update)
+    app.router.add_delete("/v1/crew/artifacts/{artifact_id}", api_artifact_delete)
+    app.router.add_get("/v1/crew/artifacts/{artifact_id}/versions", api_artifact_versions)
