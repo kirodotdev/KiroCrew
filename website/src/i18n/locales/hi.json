@@ -5233,6 +5233,8 @@
       "continue_thread": "एजेंट से जारी रखने को कहो",
       "could_not_submit_that_decision_see_the_console_f": "वह निर्णय सबमिट नहीं हो सका — विवरण के लिए कंसोल देखो।",
       "detached_head_at": "{{branch}} पर detached HEAD",
+      "git_branch": "Git ब्रांच",
+      "git_commit": "Git कमिट",
       "drag_to_resize_double_click_to_reset": "आकार बदलने के लिए खींचो (रीसेट करने के लिए डबल-क्लिक करो)",
       "collapse_composer": "संदेश इनपुट संक्षिप्त करो",
       "collapse_composer_desc": "बॉक्स को एक पंक्ति में छोटा करता है; फिर से खोलने के लिए क्लिक करो",

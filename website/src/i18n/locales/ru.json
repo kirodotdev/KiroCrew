@@ -5535,6 +5535,8 @@
       "continue_thread": "Попросить агента продолжить",
       "could_not_submit_that_decision_see_the_console_f": "Не удалось отправить это решение — подробности в консоли.",
       "detached_head_at": "Отсоединённый HEAD на {{branch}}",
+      "git_branch": "ветку Git",
+      "git_commit": "коммит Git",
       "drag_to_resize_double_click_to_reset": "Потяните, чтобы изменить размер (двойной щелчок — сброс)",
       "collapse_composer": "Свернуть поле ввода сообщения",
       "collapse_composer_desc": "Сворачивает поле в одну строку; нажми, чтобы развернуть",

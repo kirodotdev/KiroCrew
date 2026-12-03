@@ -2019,6 +2019,8 @@
       "approve_sub_agent": "Approve sub-agent: {{name}}",
       "branch": "Branch: {{branch}}",
       "detached_head_at": "Detached HEAD at {{branch}}",
+      "git_branch": "Git branch",
+      "git_commit": "Git commit",
       "message_placeholder": "Message {{bot}}… (/command · @file · $skill)",
       "message_placeholder_terminal": "Message {{bot}}… (/command · @file · $skill · ! shell command)",
       "message_placeholder_crewmate": "Message {{bot}}…",

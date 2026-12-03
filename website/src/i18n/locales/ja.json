@@ -5082,6 +5082,8 @@
       "continue_thread": "エージェントに続行を依頼",
       "could_not_submit_that_decision_see_the_console_f": "その決定を送信できません — 詳細はコンソールを参照してください。",
       "detached_head_at": "{{branch}} で HEAD が切り離されています",
+      "git_branch": "Git ブランチ",
+      "git_commit": "Git コミット",
       "drag_to_resize_double_click_to_reset": "ドラッグしてリサイズ (ダブルクリックでリセット)",
       "collapse_composer": "メッセージ入力を折りたたむ",
       "collapse_composer_desc": "入力欄を1行に縮めます。クリックで再表示",

@@ -5233,6 +5233,8 @@
       "continue_thread": "Den Agenten fortsetzen lassen",
       "could_not_submit_that_decision_see_the_console_f": "Entscheidung konnte nicht übermittelt werden — Details in der Konsole.",
       "detached_head_at": "Detached HEAD bei {{branch}}",
+      "git_branch": "Git-Branch",
+      "git_commit": "Git-Commit",
       "drag_to_resize_double_click_to_reset": "Ziehen zum Ändern der Größe (Doppelklick zum Zurücksetzen)",
       "collapse_composer": "Nachrichteneingabe einklappen",
       "collapse_composer_desc": "Verkleinert das Feld auf eine Zeile; zum Öffnen klicken",

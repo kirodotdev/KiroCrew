@@ -5082,6 +5082,8 @@
       "continue_thread": "에이전트에게 계속 진행 요청",
       "could_not_submit_that_decision_see_the_console_f": "해당 결정을 제출하지 못했습니다 — 자세한 내용은 콘솔을 확인하세요.",
       "detached_head_at": "{{branch}}에서 HEAD가 분리되었습니다",
+      "git_branch": "Git 브랜치",
+      "git_commit": "Git 커밋",
       "drag_to_resize_double_click_to_reset": "드래그하여 크기 조절 (더블클릭하면 초기화)",
       "collapse_composer": "메시지 입력 접기",
       "collapse_composer_desc": "입력란을 한 줄로 줄입니다. 클릭하면 다시 열립니다",
