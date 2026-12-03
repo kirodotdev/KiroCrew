@@ -30,8 +30,12 @@ Current status:
 - **Authenticode-signed** — signing runs during the build through AWS Signer and
   the publish lane refuses to publish bytes whose certificate table is empty,
   whose signer is not the pinned publisher, or which carry no RFC3161
-  countersignature (`scripts/verify_windows_installer.py`). Signing removes the
-  unknown-publisher prompt but not SmartScreen's first-download interstitial:
+  countersignature (`scripts/verify_windows_installer.py`). Every `.exe` the app
+  ships is signed, and `win.signExts` adds every `.dll`, `.pyd` and `.node`,
+  the bundled backend's included: Smart App Control refuses to load an unsigned
+  one. The one exception is the pinned ffmpeg decoder, whose digest the runtime
+  checks before each spawn. Signing removes the unknown-publisher prompt but not
+  SmartScreen's first-download interstitial:
   reputation accrues per file hash and per certificate over download volume, and
   a nightly produces a new hash daily.
 - **Auto-update is live on the channels that publish** — win32 is in
