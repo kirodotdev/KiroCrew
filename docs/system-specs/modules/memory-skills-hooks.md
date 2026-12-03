@@ -2651,10 +2651,16 @@ again and leaves its old slot empty until the next full build
 ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)); the round shows
 the topic's colour there. The tab keeps the last store's tiles while it is
 unmounted (`keptTiles`): a return draws every dot it knew at once and reads each
-tile again in place; another store's tab replaces them, a new build drops them,
-and a page reload starts empty. A re-read tile that no longer holds a row keeps
-it drawn at its last place until no stale tile is left, so a row that moved to a
-tile read later never blinks out. Overview clusters still include all
+tile again in place; a tab that mounts for another store drops them, a new
+build drops them, and a page reload starts empty. A re-read tile that no longer
+holds a row keeps it drawn at its last place until the re-read pass ends, so a
+row that moved to a tile read later never blinks out. When a pass has read again
+every tile the current kind filter and bounds need, every other cached tile (of
+another filter, of bounds the layout no longer has, or a whole-store read the
+total has outgrown) is dropped with the rows only it held (`NodeCache.retain`);
+until then the old tiles stay drawn, so a change of filter or bounds never
+empties the picture and the cache holds at most one filter's set of tiles once
+a pass ends. Overview clusters still include all
 kinds until cluster replies carry per-kind counts. A tile is read in the
 background and joins the drawing when it arrives; a fresh cached tile is not read
 again, and no tile is evicted. A store change under one build (a row placed,
@@ -2673,10 +2679,11 @@ fails. During a new build's hold or a running morph it leaves when that ends.
 Another open page of the same store (another browser tab or device) gets no
 event for a forget: its dot leaves when that page's next overview read sees the
 new revision and the tile is read again, which is the page's 30 s poll
-(`MEMORY_PAGE_POLL_MS`) or its return to view, plus one tile read. A forget from
-the Memories tab of the same page reaches the mounted Graph tab the same way,
-through the invalidation of the `memory-graph` queries, within one overview and
-one tile read. A memory moved by a placement can sit at its old place for the
+(`MEMORY_PAGE_POLL_MS`) or its return to view, plus one whole re-read pass (about
+4 s on a 22k store, 11.6 s on a 92,060-row one at full network speed). A forget
+from the Memories tab of the same page reaches the mounted Graph tab the same
+way, through the invalidation of the `memory-graph` queries, within one overview
+read and one whole re-read pass. A memory moved by a placement can sit at its old place for the
 same time. Tiles that arrive within 250 ms join
 in one redraw, and not while the view moves: each redraw uploads every drawn
 mark. A zoom resizes and re-inks the marks together at most every 100 ms, so
