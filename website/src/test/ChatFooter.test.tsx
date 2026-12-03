@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest'
 import type { ReactElement } from 'react'
-import { render, screen, act, fireEvent } from '@testing-library/react'
+import { cleanup, render, screen, act, fireEvent } from '@testing-library/react'
 import ChatFooter, { pickDistinct, resolveLoader, resolveLoaderIcons, SwapCarousel, STREAM_IDLE_MS, STALL_MS, allToolCallsReturned, transcriptActivityKey, turnSentHere } from '../pages/chat/ChatFooter'
 import { TOOL_LOG_CAP } from '../pages/chat/types'
 import { GHOST_POSE_ICONS, GHOST_POSE_URLS } from '../components/GhostPoses'
@@ -9,7 +9,12 @@ import { THEME_LOADER_ICONS } from '../themeLoaderIcons'
 
 const base = { running: false, stopping: false, state: '', lastRole: '', avatar: '/logo.png', botName: 'KiroCrew' }
 
-afterEach(() => document.documentElement.removeAttribute('data-theme'))
+// Unmount first: a mounted footer observes data-theme, and its observer would
+// deliver the reset after the test, outside act().
+afterEach(() => {
+  cleanup()
+  document.documentElement.removeAttribute('data-theme')
+})
 
 describe('ChatFooter', () => {
   it('returns null when not running', () => {
