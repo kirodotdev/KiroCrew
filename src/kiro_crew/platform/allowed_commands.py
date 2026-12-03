@@ -191,18 +191,20 @@ class Pattern:
     ``npm run .*``). ``program`` is set for every other accepted entry: the
     automaton :func:`matches` walks. ``ascii_only`` marks an entry using a
     construct Rust reads by Unicode (``\\d \\w \\s \\b``, ``(?i)``): it matches only
-    an all-ASCII command. ``alternates`` marks an entry using alternation
-    (``a|b``, ``(a|b)``); a ``|`` in a class or escaped is a literal. ``spelled``
-    holds each character a ``\\x`` escape names (``\\x3b`` is ``;``), so a check
-    over the entry's text can count it as if written as itself.
+    an all-ASCII command. ``top_level_alternates`` marks a ``|`` outside every group
+    and class (``a|b``, ``\\Aa|b\\z``), which Rust anchors branch by branch; a ``|``
+    in a group, a class or escaped reads alike in both. ``needs_ungrantable`` marks
+    an entry whose every match holds a character of
+    :data:`UNGRANTABLE_COMMAND_CHARS`, written as itself or as a ``\\x`` escape:
+    such an entry names no plain command, so the deny row can never judge it.
     """
 
     segments: tuple[str, ...] | None = None
     program: tuple[tuple, ...] | None = None
     start: int = 0
     ascii_only: bool = False
-    alternates: bool = False
-    spelled: frozenset[str] = frozenset()
+    top_level_alternates: bool = False
+    needs_ungrantable: bool = False
 
 
 def parse(raw: object) -> Pattern | None:
@@ -288,7 +290,10 @@ def _read_text(raw: str) -> Pattern | str:
     if segments is not None:
         if not any(segments) and len(segments) == 1:
             return "it matches only an empty command"
-        return Pattern(segments=segments)
+        needs_ungrantable = any(
+            UNGRANTABLE_COMMAND_CHARS.intersection(segment) for segment in segments
+        )
+        return Pattern(segments=segments, needs_ungrantable=needs_ungrantable)
     parser = _Parser(body)
     try:
         tree = parser.parse()
@@ -301,8 +306,8 @@ def _read_text(raw: str) -> Pattern | str:
         program=program,
         start=start,
         ascii_only=parser.ascii_only,
-        alternates=parser.alternates,
-        spelled=frozenset(parser.spelled),
+        top_level_alternates=parser.top_level_alternates,
+        needs_ungrantable=_needs_ungrantable(tree),
     )
 
 
@@ -365,9 +370,8 @@ class _Parser:
         self.multi_line = False
         self.dot_newline = False
         self.ascii_only = False
-        self.alternates = False
+        self.top_level_alternates = False
         self.group_names: set[str] = set()
-        self.spelled: set[str] = set()
 
     def parse(self) -> tuple:
         node = self._alternation()
@@ -384,7 +388,10 @@ class _Parser:
         while self._peek() == "|":
             self.pos += 1
             branches.append(self._concat())
-            self.alternates = True
+            # Only a ``|`` outside every group reads differently in Rust, which
+            # anchors it branch by branch (``\\Aa|b\\z``).
+            if self.depth == 0:
+                self.top_level_alternates = True
         return branches[0] if len(branches) == 1 else ("alt", branches)
 
     def _concat(self) -> tuple:
@@ -582,7 +589,6 @@ class _Parser:
         code = self.text[self.pos + 2 : self.pos + 4]
         if nxt == "x" and len(code) == 2 and set(code) <= _HEX_DIGITS and int(code, 16) < 0x80:
             self.pos += 4
-            self.spelled.add(chr(int(code, 16)))
             return chr(int(code, 16))
         if not nxt.isascii() or not nxt.isprintable() or nxt.isalnum() or nxt in "<>":
             raise _Refused(f"the escape \\{nxt}")
@@ -705,6 +711,42 @@ class _Parser:
             return self._escape()
         self.pos += 1
         return ch
+
+
+def _needs_ungrantable(node: tuple) -> bool:
+    """Whether every string *node* matches holds at least one character of
+    :data:`UNGRANTABLE_COMMAND_CHARS`, as itself or as a ``\\x`` escape.
+
+    A deny entry such a pattern describes names no :func:`plain_command`, so the
+    deny row can never refuse, or lift a grant, by it. A concatenation needs one
+    when any of its parts does; an alternation only when every branch does; a
+    repeat that may match nothing (``*``, ``?``, ``{0,}``) never does."""
+    kind = node[0]
+    if kind == "set":
+        negated, chars, ranges = node[1]
+        if negated:
+            # A negated class always reaches past the few characters it excludes.
+            return False
+        if not all(ch in UNGRANTABLE_COMMAND_CHARS for ch in chars):
+            return False
+        return all(_range_only_ungrantable(lo, hi) for lo, hi in ranges)
+    if kind == "cat":
+        return any(_needs_ungrantable(item) for item in node[1])
+    if kind == "alt":
+        return all(_needs_ungrantable(branch) for branch in node[1])
+    if kind == "plus":
+        return _needs_ungrantable(node[1])
+    if kind == "repeat":
+        return node[2] > 0 and _needs_ungrantable(node[1])
+    # An assertion matches no character, and "star"/"opt" may match none.
+    return False
+
+
+def _range_only_ungrantable(lo: str, hi: str) -> bool:
+    """Whether every character of the class range *lo*..*hi* is ungrantable."""
+    if ord(hi) - ord(lo) + 1 > len(UNGRANTABLE_COMMAND_CHARS):
+        return False
+    return all(chr(code) in UNGRANTABLE_COMMAND_CHARS for code in range(ord(lo), ord(hi) + 1))
 
 
 def _fold(
@@ -1222,22 +1264,24 @@ def _run(program: tuple[tuple, ...], start: int, command: str, end: int, budget:
 
 #: Spellings :func:`parse` reads narrower than kiro-cli's Rust engine does, which is
 #: safe for a grant and unsafe for a deny: the word boundaries ``\\<``, ``\\>`` and
-#: ``\\b{`` (literal text here). Plain substring tests, never a pattern. Alternation
-#: is the third (``Pattern.alternates``: ``\\Aa|b\\z`` is "starts with a or ends with
-#: b" in Rust, exactly ``a`` or ``b`` here); a ``|`` in a class or escaped is a
-#: literal in both. An ``ascii_only`` entry, the other narrower reading, is unknown
-#: for a command holding a non-ASCII character (:func:`denied_match`).
+#: ``\\b{`` (literal text here). Plain substring tests, never a pattern. A
+#: top-level alternation is the third (``Pattern.top_level_alternates``:
+#: ``\\Aa|b\\z`` is "starts with a or ends with b" in Rust, exactly ``a`` or ``b``
+#: here); a ``|`` in a group, a class or escaped reads alike in both. An
+#: ``ascii_only`` entry, the other narrower reading, is unknown for a command
+#: holding a non-ASCII character (:func:`denied_match`).
 _DENY_UNSAFE = ("\\<", "\\>", "\\b{")
 
 
 def parse_deny(raw: object) -> Pattern | None:
     """*raw* as a ``deniedCommands`` entry, or ``None`` when :func:`parse` cannot read
-    it as wide as kiro-cli does (:data:`_DENY_UNSAFE`, ``Pattern.alternates``), so
-    the caller treats it as unknown and grants nothing."""
+    it as wide as kiro-cli does (:data:`_DENY_UNSAFE`,
+    ``Pattern.top_level_alternates``), so the caller treats it as unknown and grants
+    nothing."""
     if not isinstance(raw, str) or any(piece in raw for piece in _DENY_UNSAFE):
         return None
     pattern = parse(raw)
-    return None if pattern is None or pattern.alternates else pattern
+    return None if pattern is None or pattern.top_level_alternates else pattern
 
 
 def denied_match(

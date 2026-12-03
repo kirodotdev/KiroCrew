@@ -252,33 +252,77 @@ def test_a_deny_kas_carries_records_nothing() -> None:
     assert CREW_SPEC_DENIES_KEY not in out and grant is None
 
 
+def test_a_grouped_alternation_deny_lifts_the_grant_beside_it() -> None:
+    """A ``|`` inside a group reads alike in both engines, so the deny is checked
+    and the allowed command beside it is answered, while the deny still refuses.
+    A top-level ``|`` stays unread, so a grant beside it keeps the prompt."""
+    shell = {
+        "allowedCommands": ["echo y", "printf y", "make build"],
+        "deniedCommands": ["^(echo|printf) y$"],
+    }
+    out, grant = _project(toolsSettings={"shell": shell})
+    assert grant is not None and grant.commands == ("echo y", "printf y", "make build")
+    assert _judge(_shell("printf y"), out, grant).tier == "spec-denies"
+    assert _judge(_shell("make build"), out, grant).tier == "spec-builtin-grant"
+
+    split = {**shell, "deniedCommands": ["echo y|printf y"]}
+    unread, unread_grant = _project(toolsSettings={"shell": split})
+    assert unread_grant is None
+    assert _judge(_shell("make build"), unread, unread_grant).action == TOOL_ALLOW
+
+
 def test_an_unreadable_uncarried_deny_refuses_nothing_and_is_named() -> None:
-    """A repeated alternation is outside what Crew reads as wide as kiro-cli and
-    has no glob: it refuses nothing, as before, and the notice names it as not
-    refused. The readable entry beside it still refuses, and is not named."""
+    """An entry outside what Crew reads as wide as kiro-cli and with no glob
+    (here the ``\\p{L}`` class) refuses nothing, and the notice names it as not
+    refused. The readable entry beside it still refuses, and is not named as
+    having no effect."""
     from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
 
-    spec = {
-        "toolsSettings": {"shell": {"deniedCommands": ["(curl|wget)+", r"docker\s+push.*"]}},
-    }
+    spec = {"toolsSettings": {"shell": {"deniedCommands": [r"rm \p{L}+", r"docker\s+push.*"]}}}
     out, grant = _project(**spec)
     assert grant is not None and grant.denied_commands == (r"docker\s+push.*",)
-    assert _judge(_shell("curl x"), out, grant).tier != "spec-denies"
+    assert _judge(_shell("rm notes"), out, grant).tier != "spec-denies"
     assert _judge(_shell("docker push x"), out, grant).tier == "spec-denies"
     lost = kas_agents.spec_keys_without_carrier(
         {"name": "a", **spec}, translates_tools_settings=True
     )
     decoded = [json.loads(item)["deniedCommand"] for item in lost]
     assert {(item["entry"], item["conditional"]) for item in decoded} == {
-        ("(curl|wget)+", False),
+        (r"rm \p{L}+", False),
         (r"docker\s+push.*", True),
     }
     notice = spec_keys_notice("a", lost)
-    assert "(curl|wget)+" in notice and "is not refused" in notice
+    assert r"rm \p{L}+" in notice and "is not refused" in notice
     assert "It does not judge any other command" in notice
     assert "a newline, a trailing &, a tab, a ( ) group" in notice
     assert "so such a command runs without a refusal." in notice
     assert "docker" not in notice.split("have no effect")[0]
+
+
+def test_a_grouped_alternation_is_refused_by_the_gate_and_named_as_judged() -> None:
+    """A ``|`` inside a group reads alike in Rust and here, so Crew reads the entry,
+    records it, and refuses what it names even when KAS gets no rule for it (a
+    repeated group has no glob). The notice marks it refused by the gate."""
+    from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
+
+    repeated = "(curl|wget)+"
+    tool_merge = "^.*tool (sub|subcommand) (merge|clone)( .*)?$"
+    spec = {"toolsSettings": {"shell": {"deniedCommands": [repeated, tool_merge]}}}
+    out, grant = _project(**spec)
+    assert grant is not None and grant.denied_commands == (repeated, tool_merge)
+    assert _judge(_shell("curl x"), out, grant).tier == "spec-denies"
+    assert _judge(_shell("wget x"), out, grant).tier == "spec-denies"
+    assert _judge(_shell("tool sub merge x"), out, grant).tier == "spec-denies"
+    assert _judge(_shell("ls"), out, grant).tier != "spec-denies"
+    lost = kas_agents.spec_keys_without_carrier(
+        {"name": "a", **spec}, translates_tools_settings=True
+    )
+    decoded = [json.loads(item)["deniedCommand"] for item in lost]
+    assert {item["conditional"] for item in decoded} == {True}
+    assert {item["entry"] for item in decoded} == set(grant.denied_commands)
+    notice = spec_keys_notice("a", lost)
+    assert "is not refused" not in notice and "no effect" not in notice
+    assert "refuses a plain command they name" in notice
 
 
 @pytest.mark.parametrize(
@@ -318,8 +362,8 @@ def test_an_uncarried_deny_keeps_a_grant_already_in_the_record() -> None:
 
 
 def test_a_carried_dollar_anchored_deny_is_not_named_beside_an_uncarried_one() -> None:
-    """``git push.*$`` reaches KAS as ``git push*``; only the entry neither KAS nor
-    the gate enforces may be named."""
+    """``git push.*$`` reaches KAS as ``git push*``; only the entry KAS gets no rule
+    for may be named, and the gate refuses that one itself."""
     spec = {
         "toolsSettings": {"shell": {"deniedCommands": ["git push.*$", "(curl|wget)+"]}},
     }
@@ -329,7 +373,7 @@ def test_a_carried_dollar_anchored_deny_is_not_named_beside_an_uncarried_one() -
     assert len(lost) == 1
     item = json.loads(lost[0])["deniedCommand"]
     assert item["key"] == "toolsSettings.shell.deniedCommands"
-    assert item["entry"] == "(curl|wget)+" and item["conditional"] is False
+    assert item["entry"] == "(curl|wget)+" and item["conditional"] is True
 
 
 def test_readable_entries_past_the_bound_are_named_as_not_refused() -> None:

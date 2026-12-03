@@ -58,13 +58,14 @@ WORKER_BASE = {
     "mcpServers": {},
 }
 
-#: A reported agent's ``deniedCommands``, as written. The three ``rm`` entries hold
-#: ``|`` inside a group, so neither KAS (globs only) nor the gate can judge them.
-#: The final three entries are checked per command because they use ASCII classes.
+#: A reported agent's ``deniedCommands``, as written. The three ``rm`` entries use a
+#: Unicode property class, which the projection cannot split into a deny glob and
+#: the gate cannot read, so a Bot's worker holds them. The final three entries are
+#: checked per command because they use ASCII classes and groups the gate reads.
 MIXED_DENIED = [
-    ".*rm\\s+-r(f)?\\s+/([^/\\s]+)?/?(\\s|$).*",
-    ".*rm\\s+-r(f)?\\s+~($|\\s|/).*",
-    ".*rm\\s+-r(f)?\\s+\\.($|\\s).*",
+    ".*rm\\s+-r(f)?\\s+/\\p{L}.*",
+    ".*rm\\s+-r(f)?\\s+~\\p{L}.*",
+    ".*rm\\s+-r(f)?\\s+\\./\\p{L}.*",
     ".*mkfs.*",
     ".*dd\\s+if=.*",
     ".*git\\s+push.*",
@@ -624,7 +625,7 @@ def test_authored_notice_text_never_classifies_a_deny(bot, work, tmp_path, alias
 def test_notice_renders_structured_denies_without_reclassifying_authored_text():
     from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
 
-    raw = "(touch.*|mkdir.*)+" + GATE_JUDGED_MARK
+    raw = r"(touch.*|mkdir.*)+\p{L}" + GATE_JUDGED_MARK
     lost = kas_agents.spec_keys_without_carrier(
         {"toolsSettings": {"shell": {"deniedCommands": [raw]}}},
         translates_tools_settings=True,

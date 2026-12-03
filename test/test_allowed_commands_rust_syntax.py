@@ -288,15 +288,17 @@ def test_a_deny_read_by_ascii_is_unknown_for_a_non_ascii_command() -> None:
     assert denied_match([r"^make (?i)CLEAN"], "make clean x", word_bounded=True) is True
 
 
-def test_a_deny_reads_a_literal_pipe_but_not_alternation() -> None:
+def test_a_deny_reads_a_literal_pipe_and_a_grouped_alternation() -> None:
     """A ``|`` in a class or escaped is a literal, read alike here and in Rust, so
-    such a deny is checked; alternation (``\\Aa|b\\z`` reads wider in Rust) is not."""
+    such a deny is checked, and so is a grouped alternation, which Rust anchors as a
+    whole. Only a top-level ``|`` (``\\Aa|b\\z`` reads wider in Rust) is not."""
     deny = r".*[;&|`$<>(){}\\\n].*"
     assert denied_match([deny], "sleep 5") is False
     assert denied_match([deny], 'git commit -m "fix(x)"') is True
     assert denied_match([r"make \|"], "make build") is False
     assert denied_match([r"make clean|npm publish"], "make build") is None
-    assert denied_match([r"(make|npm) publish"], "make build") is None
+    assert denied_match([r"(make|npm) publish"], "make build") is False
+    assert denied_match([r"(make|npm) publish"], "npm publish x") is True
 
 
 @pytest.mark.parametrize("unjudged", [r"make \w+", r"make \p{L}"])
