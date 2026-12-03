@@ -4,7 +4,9 @@ The engine is handed the prompt on the ``customAgents`` definition. From KAS 0.6
 it applies that prompt, so the runtime records it (``template://<agent>#prompt``) and
 a Bot's first message keeps only the header of its ``#prompt`` essential document. An
 engine below that release, or one whose release cannot be read, records nothing and
-the message keeps the whole document. The session head stays on the relay.
+the message keeps the whole document. The session head stays on the relay. A spec
+still pointing at the managed contract file is sent the managed stub on every route,
+so the session-start block is that contract's one copy (kirodotdev/KiroCrew#13305).
 
 The worker case is driven through the real pieces: the engine route's own spawn
 plan, a real ``AcpRuntime`` session against a stub engine, the real message builder
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import member_essential_context_helpers
@@ -40,6 +43,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
+from kiro_crew.agent import _prompt_path
 from kiro_crew.agent_parts.spec_build import _NATIVE_PROMPT_STUB
 
 #: A test-owned home and a Bot whose essentials the builder renders.
@@ -178,3 +182,51 @@ async def test_a_default_chat_on_crews_own_engine_keeps_its_head_in_the_message(
     (prompt,) = [a["prompt"] for a in extras.custom_agents if a["id"] == "kirocrew"]
     assert prompt == _NATIVE_PROMPT_STUB
     assert session_head.parse(prompt) == ()
+
+
+@pytest.mark.parametrize("where", ["current", "older-install"])
+@pytest.mark.asyncio
+async def test_a_spec_on_the_managed_pointer_is_sent_the_stub(
+    crew_agent, tmp_path, monkeypatch, where  # noqa: F811
+):
+    """An owned member that kept the managed ``file://`` pointer: the wire carries the
+    stub, not the contract file's raw text, and a pointer whose older install is gone
+    names no unread prompt file, since the session does not run on that file."""
+    pointer = (
+        _prompt_path() if where == "current" else tmp_path / "gone" / ".kirocrew" / "prompt.md"
+    )
+    (crew_agent / "owned.json").write_text(
+        json.dumps({"name": "owned", "prompt": f"file://{pointer}", "tools": ["fs_read"]}),
+        encoding="utf-8",
+    )
+    _crews_own_engine(monkeypatch, tmp_path, KAS_PIN_VERSION)
+    harness = kas_harness.KasHarness()
+    await harness.resolve_spawn(
+        SpawnContext(agent="owned", work_dir=str(tmp_path), model=None, environ={}, home=tmp_path)
+    )
+    extras = await harness.session_extras(
+        "owned", work_dir=str(tmp_path), session_key="dashboard:owned"
+    )
+    own = extras.custom_agents[0]
+    assert (own["id"], own["prompt"]) == ("owned", _NATIVE_PROMPT_STUB)
+    assert "prompt file" not in extras.withheld_credentials_notice
+
+
+def test_only_the_sessions_own_entry_is_sent_the_stub():
+    """A sub-agent target, or the engine's helper copied from the own entry, gets no
+    session-start block, so each keeps the text it was projected with."""
+    from kiro_crew.acp.kas_prompt import with_managed_stub
+
+    spec = {"prompt": f"file://{_prompt_path()}"}
+    own = {"id": "owned", "prompt": "contract text"}
+    helper = {"id": "helper", "prompt": "contract text\n\nchild note"}
+    target = {"id": "reviewer", "prompt": "You review."}
+    unread = [Path("prompt.md")]
+    sent = with_managed_stub([own, helper, target], "owned", spec, unread)
+    assert sent == [{**own, "prompt": _NATIVE_PROMPT_STUB}, helper, target]
+    assert unread == []
+    # Led by another agent, or a spec with a prompt of its own: left as it is.
+    for agents, spec_prompt in (([target], spec["prompt"]), ([own], "You are Kiro.")):
+        kept = [Path("prompt.md")]
+        assert with_managed_stub(agents, "owned", {"prompt": spec_prompt}, kept) is agents
+        assert kept == [Path("prompt.md")]

@@ -91,7 +91,7 @@ from kiro_crew.acp.kas_parent_limits import (
     projected_parent_limits,
     run_is_held,
 )
-from kiro_crew.acp.kas_prompt import prompt_unread_notice
+from kiro_crew.acp.kas_prompt import prompt_unread_notice, with_managed_stub
 from kiro_crew.acp.kas_settings_mcp import (
     declared_servers,
     excluded_whole,
@@ -1352,6 +1352,7 @@ class KasHarness(MembershipHarness):
             # The own agents the mount left out, denied by name before its deny on
             # every name: the engine's refusal quotes the first deny that matches.
             custom_agents = name_left_out(custom_agents, agent, refused - listed)
+            custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
             # Resolved HERE, in this thread, for the runtime's hoist: the managed
             # launch it stamps the session token onto comes from the ``kirocrew``
             # launcher lookup, which probes the filesystem and PATH.
