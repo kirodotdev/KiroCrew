@@ -18,12 +18,13 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
-from git_maintenance_helpers import git_maintenance_off_entries
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from git_maintenance_helpers import GIT_MAINTENANCE_OFF_CONFIG, git_maintenance_off_entries
 from theme_install_helpers import _VALID_VARS, _write
 
 import kiro_crew.platform.governance_profiles as gov_mod
@@ -444,6 +445,9 @@ def bare_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[
     work = tmp_path / "work"
     bare.mkdir()
     _git("init", "--bare", "--quiet", str(bare), cwd=tmp_path)
+    # A push starts receive-pack in the remote without our env (see git_maintenance_helpers).
+    for key, value in GIT_MAINTENANCE_OFF_CONFIG:
+        _git("config", key, value, cwd=bare)
     _git("init", "--quiet", str(work), cwd=tmp_path)
     url = bare.as_uri()
 
@@ -670,6 +674,54 @@ class TestRefreshRefusals:
 
 
 class TestRefreshAdmission:
+    @pytest.mark.asyncio
+    async def test_a_session_refused_by_the_owner_gate_writes_no_admission_row(
+        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The owner gate runs before the governance admission, so a session that is
+        neither the owner nor a teammate is refused without an admission decision or an
+        ``api_themes_refresh`` audit row."""
+        import kiro_crew.sel as sel_mod
+        from kiro_crew.shared_crew import owner, people
+
+        rows: list[dict] = []
+
+        class _Recorder:
+            def log_governance_decision(self, **kw: object) -> None:
+                rows.append(kw)
+
+            def log_api_access(self, **kw: object) -> None:
+                pass
+
+        admissions: list[object] = []
+
+        def _permits(*a: object, **k: object) -> _Allowed:
+            admissions.append(a)
+            return _Allowed()
+
+        monkeypatch.setattr(sel_mod, "sel", lambda: _Recorder())
+        monkeypatch.setattr(gov_mod, "governance_permits", _permits)
+        people.reset_for_tests()
+        owner.set_owner_subject("U0OWNER")
+        try:
+            app = web.Application()
+            app["state"] = SimpleNamespace(owner_id="U0OWNER")
+            request = make_mocked_request(
+                "POST", "/api/themes/lcars/refresh", app=app, match_info={"slug": "lcars"}
+            )
+            request["app"] = ""
+            request["is_dashboard_user"] = True
+            request["user"] = "U0SOMEONEELSE"
+
+            resp = await th.api_themes_refresh(request)
+        finally:
+            people.reset_for_tests()
+
+        assert resp.status == 403
+        assert json.loads(resp.body or b"{}").get("code") == "owner_only"
+        assert admissions == []
+        assert [r for r in rows if r.get("tool_name") == "api_themes_refresh"] == []
+
     @pytest.mark.asyncio
     async def test_policy_denial_is_403_and_audited_as_a_refresh(
         self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch
