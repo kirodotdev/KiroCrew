@@ -1,4 +1,4 @@
-"""``python -m packaging.build`` -- curate a local crew into a deployable bundle.
+"""``kirocrew crew-bundle`` -- curate a local crew into a deployable bundle.
 
 WHY THIS IS A PORT, NOT A COPY
 ------------------------------
@@ -49,8 +49,10 @@ content still matches what was reviewed. Two guards, both from
 
 INTERFACE (PACKAGING-CONTRACT.md T1)
 ------------------------------------
-    python -m packaging.build --crew <name> --out <dir> [--allow <path>]...
-    python -m packaging.build plan  --crew <name> --out <dir> [--allow <path>]...
+    kirocrew crew-bundle --crew <name> --out <dir> [--allow <path>]...
+    kirocrew crew-bundle plan  --crew <name> --out <dir> [--allow <path>]...
+
+``python -m kiro_crew.crew_packaging.build`` takes the same arguments.
 
 ``build`` (the default verb) writes the four-entry layout into ``<dir>`` and
 prints, as the LAST line, ``SMC_BUNDLE_JSON=<path>`` naming a JSON file with
@@ -70,7 +72,7 @@ locations Kiro Crew uses (``kiro_crew/config/paths.py:604`` ``kiro_agents_dir`` 
 COMPOSITION
 -----------
 This module is the builder's one import path and its ``python -m`` entry point. What it
-runs lives in the private package ``packaging.pipeline``, one owner per responsibility,
+runs lives in the private package ``crew_packaging.pipeline``, one owner per responsibility,
 lowest layer first: ``contract`` (versions, names, the read ceiling, ``ExportRefused``),
 ``scan`` (credential scanning), ``sensitive`` (name and location fences), ``pinned``
 (no-follow reads and walks), ``destination`` (writes to paths derived from ``--out``),
@@ -128,7 +130,7 @@ from typing import IO  # noqa: F401
 #
 # Owners are held as dotted names relative to this module's package, never as module
 # objects, and resolved from ``sys.modules`` per use. ``__package__`` rather than
-# ``__name__``: run as ``python -m packaging.build`` this module is ``__main__``.
+# ``__name__``: run as ``python -m kiro_crew.crew_packaging.build`` this module is ``__main__``.
 
 #: Name -> the owner that DEFINES it, relative to this module's package.
 _EXPORTS: dict[str, str] = {
@@ -531,8 +533,8 @@ if __name__ == "__main__":  # pragma: no cover - the CLI tests run it in a child
     if not __package__:
         # Run by file path there is no package to resolve the owners against.
         print(
-            "refused: run the crew bundle builder as `python -m packaging.build`, with the "
-            "crew directory on the import path; it resolves its pipeline from that package.",
+            "refused: run the crew bundle builder as `kirocrew crew-bundle` or "
+            "`python -m kiro_crew.crew_packaging.build`; it resolves its pipeline from that package.",
             file=sys.stderr,
         )
         raise SystemExit(2)

@@ -1,6 +1,6 @@
-"""The crew bundle builder's owners, behind the one import path ``packaging.build``.
+"""The crew bundle builder's owners, behind the one import path ``crew_packaging.build``.
 
-Private: import the builder as ``packaging.build`` (or its in-package spelling), never an
+Private: import the builder as ``crew_packaging.build`` (or its in-package spelling), never an
 owner directly, and patch it there. The owners, lowest layer first, each importing only the
 ones above it in this list:
 

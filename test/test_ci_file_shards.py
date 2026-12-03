@@ -1059,7 +1059,7 @@ class TestFileShards(unittest.TestCase):
         self.assertTrue(selectors)
         self.write("src/kiro_crew/__init__.py", "")
         code = "def choose(value):\n    if value:\n        return 'yes'\n    return 'no'\n"
-        builder_name = "src/kiro_crew/apps/builtins/aws_control/crew/packaging/build.py"
+        builder_name = "src/kiro_crew/crew_packaging/build.py"
         builder = self.write(builder_name, code)
         logic_name = "src/kiro_crew/logic.py"
         self.write(logic_name, code)
@@ -1207,7 +1207,7 @@ class TestFileShards(unittest.TestCase):
                     [word for word in command.split() if word.startswith("--cov=")],
                     [
                         "--cov=kiro_crew",
-                        "--cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging",
+                        "--cov=src/kiro_crew/crew_packaging",
                     ],
                 )
             else:

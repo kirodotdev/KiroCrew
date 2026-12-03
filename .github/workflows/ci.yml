@@ -2082,7 +2082,7 @@ jobs:
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins.txt \
             --cov=kiro_crew \
-            --cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging \
+            --cov=src/kiro_crew/crew_packaging \
             --cov-report= 2>&1 | tee "$COVERAGE_LOG"
           python scripts/ci/coverage_core.py check "$COVERAGE_LOG"
         # The shard union plus backend-test-ipv6 retains the full test population.
@@ -2112,7 +2112,7 @@ jobs:
         run: |
           python3 scripts/ci_main_red_skip.py measure -q -n0 --dist no --timeout=120 -m "not ipv6_required and not real_venv" \
             --cov=kiro_crew \
-            --cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging \
+            --cov=src/kiro_crew/crew_packaging \
             --cov-report=
 
       - name: Report peak memory
@@ -2165,7 +2165,7 @@ jobs:
           rc=0
           python -m pytest -p scripts.ci_main_red_skip -q -n0 --timeout=120 -m "at_recursion_limit and not ipv6_required and not real_venv" \
             --cov=kiro_crew \
-            --cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging \
+            --cov=src/kiro_crew/crew_packaging \
             --cov-report= --cov-append ${FILES[@]+"${FILES[@]}"} 2>&1 | tee "$COVERAGE_LOG" || rc=$?
           # 5 = pytest selected no test. With a main-red skip plan that is the
           # plan deselecting every marked test, as it does in the shards, and
@@ -2692,7 +2692,7 @@ jobs:
           COVERAGE=(--no-cov)
           if [ "$RUNNER_OS" = "Linux" ] && [ "$ONLY_FRONTEND" != "true" ] && [ "$LEAF_TESTS" != "true" ]; then
             COVERAGE=(--cov=kiro_crew
-              --cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging)
+              --cov=src/kiro_crew/crew_packaging)
             # The same coverage core as the Linux shards, whose data this lane's
             # is combined with (see "Run tests" in backend-test).
             CORE_EXPORTS="$(python scripts/ci/coverage_core.py exports)"
@@ -2793,7 +2793,7 @@ jobs:
           COVERAGE=(--no-cov)
           if [ "$ONLY_FRONTEND" != "true" ] && [ "$LEAF_TESTS" != "true" ]; then
             COVERAGE=(--cov=kiro_crew
-              --cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging)
+              --cov=src/kiro_crew/crew_packaging)
             # The same coverage core as the Linux shards, whose data this lane's
             # is combined with (see "Run tests" in backend-test).
             CORE_EXPORTS="$(python scripts/ci/coverage_core.py exports)"

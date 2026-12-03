@@ -415,7 +415,7 @@ class TestCIProgress(unittest.TestCase):
         self.assertNotIn("-n auto", command)
         self.assertEqual(command.count("-p scripts.ci_file_shards"), 3)
         self.assertIn("--cov=kiro_crew", command.split())
-        self.assertIn("--cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging", command)
+        self.assertIn("--cov=src/kiro_crew/crew_packaging", command)
         # The full-suite run writes its data file and prints no terminal table;
         # the reduced and leaf runs carry --no-cov, so the flag appears once.
         full = command.rsplit("exit 0", 1)[1]

@@ -153,7 +153,7 @@ def refused_by_name(path: Path) -> bool:
 # ``_SENSITIVE_HOME_DIRS``. It is MIRRORED rather than imported on purpose:
 # importing ``kiro_crew.security`` here would drag in ``kiro_crew.executors``,
 # ``kiro_crew.sel`` and more, none of which are importable in this app's
-# deployment venv (boto3 / fastapi / pydantic / pytest only -- see the ``packaging.build``
+# deployment venv (boto3 / fastapi / pydantic / pytest only -- see the ``crew_packaging.build``
 # module docstring and the ``_HARD_PATTERNS`` note in ``scan``). So the guard would pass in a dev
 # venv and fail at real packaging time, or pull the whole framework into the
 # packager. This is a five-name set, not a large denylist, which is the

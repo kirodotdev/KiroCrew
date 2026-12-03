@@ -389,7 +389,7 @@ def test_real_coverage_combine_preserves_both_routes_and_requires_ipv6(jobs, cov
 
     sources = [
         "src/kiro_crew",
-        "src/kiro_crew/apps/builtins/aws_control/crew/packaging",
+        "src/kiro_crew/crew_packaging",
     ]
     for source in sources:
         directory = Path(source)
@@ -405,7 +405,7 @@ def test_real_coverage_combine_preserves_both_routes_and_requires_ipv6(jobs, cov
     write(
         "test_probe.py",
         "import pytest\nfrom kiro_crew import probe as core\n"
-        "from kiro_crew.apps.builtins.aws_control.crew.packaging import probe as packaging\n"
+        "from kiro_crew.crew_packaging import probe as packaging\n"
         "@pytest.mark.parametrize('value', [0, pytest.param(1, marks=pytest.mark.ipv6_required)])\n"
         "def test_branch(value):\n"
         "    for module in (core, packaging):\n"

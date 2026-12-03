@@ -115,9 +115,11 @@ def _source_from(args_source: str | None) -> Path | None:
     return Path(raw).expanduser() if raw else None
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None, *, prog: str = "python -m kiro_crew.crew_packaging.build"
+) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m packaging.build",
+        prog=prog,
         description="Curate a local crew into a deployable bundle (deny-by-default).",
     )
 
