@@ -144,6 +144,9 @@ _ROOT_BACKSLASH_RE = re.compile(r"(?<![\w\\])([A-Za-z]:|~|(?i:\$HOME|\$\{HOME\})
 #: Windows only. PowerShell's line continuation: a backtick right before a newline (LF or
 #: CRLF), which joins the two lines into one command.
 _PS_CONTINUATION_RE = re.compile(r"`\r?\n")
+#: Windows only. A comma next to a quote: whether it was inside the quotes is lost once the
+#: words are read, so array continuation is not trusted on such a line.
+_QUOTED_COMMA_RE = re.compile(r"[\"'],|,[\"']")
 #: A word GNU rm reads as short options only: every letter one of its own (``-rf``,
 #: ``-Rfv``). Any other letter makes it refuse the whole command (``-filter``, ``-fo``).
 _GNU_RM_SHORT_RE = re.compile(r"-[dfiIrRv]+")
@@ -314,7 +317,8 @@ def _rm_wipe_targets(command: str) -> "set[str]":
             break
         name = _shell._program_basename(words[0]) if words else ""
         if platform_compat.IS_WINDOWS:
-            kinds |= _windows_wipe_targets(name.lower(), words[1:])
+            quoted_comma = _QUOTED_COMMA_RE.search(segment) is not None
+            kinds |= _windows_wipe_targets(name.lower(), words[1:], quoted_comma=quoted_comma)
         if not rm_reads:
             continue
         if name not in _RM_WORDS and name.lower() not in _RM_WORDS - {"rm"}:  # Windows: any case
@@ -365,15 +369,22 @@ def _ps_narrows(value: str) -> bool:
     narrow nothing, and neither does a value PowerShell resolves at run time (a variable, a
     backtick, a paren, a brace): it may hold ``*``. ``???`` matches only names of up to
     three characters, so it narrows."""
-    if _PS_UNRESOLVED_RE.search(value):
+    # ``$(...)`` reaches here as the reader's substitution marker, not its text
+    if _PS_UNRESOLVED_RE.search(value) or _SUBST in value:
         return False
     names = [p for piece in value.split(",") if (p := piece.strip("'\" "))]
     return bool(names) and not any(_PS_MATCH_ALL_RE.fullmatch(p) for p in names)
 
 
-def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
+def _windows_wipe_targets(
+    name: str, args: "list[str]", *, quoted_comma: bool = False
+) -> "set[str]":
     """The targets a PowerShell ``Remove-Item -Recurse`` (or an alias) or a cmd
-    ``rd``/``rmdir``/``del``/``erase /s`` wipes. Both readings are tried; each only adds."""
+    ``rd``/``rmdir``/``del``/``erase /s`` wipes. Both readings are tried; each only adds.
+
+    *quoted_comma*: the command has a comma next to a quote, and the words here no longer
+    say whether that comma was quoted (``-Exclude "*.tmp," C:/`` binds ``C:/`` as the
+    target), so no word goes on with the array before it."""
     kinds: set[str] = set()
     # PowerShell's ``rm`` alias shares its name with GNU rm: it is read here only when
     # both ``-Recurse`` and ``-Force`` bind, so a partial ``rm -r ~`` stays allowed
@@ -395,7 +406,12 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
             if done or waiting or arg[:1] != "-" or arg == "-":
                 # ``-Exclude *.tmp, ~`` binds both words to -Exclude: a comma goes on with
                 # the array it ends or begins
-                joined = last is not None and not waiting and (last_comma or arg[:1] == ",")
+                joined = (
+                    not quoted_comma
+                    and last is not None
+                    and not waiting
+                    and (last_comma or arg[:1] == ",")
+                )
                 role = last if joined and last is not None else waiting
                 if role in ("", "path"):
                     operands.extend(arg.split(","))  # ``C:\,D:\`` is a list of two paths

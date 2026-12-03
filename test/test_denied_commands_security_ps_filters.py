@@ -85,6 +85,13 @@ _REFUSED = (
     r"Remove-Item -Path $HOME\* -Recurse -Force -Include {x}",
     r"Remove-Item -Path $HOME\* -Recurse -Force -Include @{a=1}",
     r"Remove-Item -Path $HOME\* -Recurse -Force -Include `*",
+    # a subexpression reaches the floor as the reader's substitution marker
+    r"""Remove-Item -Recurse -Force C:/ -Filter "$('*')" """,
+    r"""Remove-Item -Recurse -Force ~ -Include:"$('*')" """,
+    # a comma inside quotes ends no array: the next word is the target
+    r'Remove-Item -Recurse -Force -Exclude "*.tmp," C:/',
+    r'Remove-Item -Recurse -Force -Exclude:"*.tmp," C:/',
+    r"Remove-Item -Recurse -Force -Exclude '*.tmp,' ~",
     # a comma list on the positional or -Path value is all targets
     r"Remove-Item -Recurse -Force ./build, ~",
     r"Remove-Item -Recurse -Force ./build,~",
