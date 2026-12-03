@@ -92,6 +92,28 @@ def test_canvas_apply_sends_only_the_steps_under_the_strict_key(calls, monkeypat
     assert "version 4" in out and "c1" in out
 
 
+def test_canvas_apply_tells_the_agent_what_the_board_put_right_and_what_is_left(
+    calls, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        mcp_core,
+        "_post",
+        lambda *a, **k: {
+            "version": 5,
+            "steps": 2,
+            "created": ["p"],
+            "fixed": ["moved 'p' right 72 to clear 'q'"],
+            "review": ["page 'p' runs 4 paragraphs without a heading."],
+        },
+    )
+    out = tools.canvas_apply(
+        "canvas_apply", {"steps": [{"op": "add", "id": "p", "kind": "sticky"}]}
+    )
+    assert "leave them as they are:\n- moved 'p' right 72 to clear 'q'" in out
+    assert "Review, to fix in your next call:\n- page 'p'" in out
+    assert out.index("leave them as they are") < out.index("Review, to fix")
+
+
 def test_canvas_apply_says_why_a_batch_was_refused(calls, monkeypatch) -> None:
     monkeypatch.setattr(
         mcp_core,

@@ -20,7 +20,10 @@ The steps it backs, run by :mod:`kiro_crew.surfaces.canvas_ops`:
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
+
+from kiro_crew.surfaces import canvas_metrics as M
 
 MODES = ("whiteboard", "diagram")
 
@@ -99,10 +102,9 @@ def _up(v: float) -> int:
 def role_box(role: str, text: str) -> tuple[int, int, int]:
     """A text role's ``(w, h, text size)`` at the diagram's scale."""
     px, bold, widest = ROLE_PX[role]
-    glyph = px * (0.6 if bold else 0.55)
-    w = min(widest, max(64, len(text) * glyph + 8))
-    per_line = max(1, int((w - 8) // glyph))
-    lines = sum(max(1, math.ceil(len(p) / per_line)) for p in (text or " ").split("\n"))
+    longest = max(M.text_width(p, px, bold) for p in (text or " ").split("\n"))
+    w = min(widest, max(64, longest + 8))
+    lines = M.wrap_count(text, px, w - 8, bold)
     return _up(w), _up(lines * px * 1.3 + 8), px
 
 
@@ -121,14 +123,12 @@ def node_size(kind: str, label: str) -> tuple[int, int]:
     """A node's size for its label at :data:`NODE_TEXT`, every edge on the grid."""
     if kind == "sticky":
         return 192, max(112, _up(math.ceil(len(label) / 26) * 18 + 40))
-    glyph = NODE_TEXT * 0.56
-    one_line = len(label) * glyph + 2 * NODE_PAD
+    one_line = max(M.text_width(p, NODE_TEXT) for p in (label or " ").split("\n")) + 2 * NODE_PAD
     w = min(NODE_MAX_W, max(NODE_MIN_W, one_line))
     if kind in ("ellipse", "diamond"):
         # The text sits in the middle of the shape, which is narrower than its box.
         w = min(NODE_MAX_W + 32, w * 1.3)
-    per_line = max(1, int((w - 2 * NODE_PAD) // glyph))
-    lines = sum(max(1, math.ceil(len(p) / per_line)) for p in (label or " ").split("\n"))
+    lines = M.wrap_count(label, NODE_TEXT, w - 2 * NODE_PAD)
     # The editor pads a shape's text 14 on every side.
     h = lines * NODE_TEXT * 1.35 + 28
     if kind == "diamond":
@@ -138,35 +138,88 @@ def node_size(kind: str, label: str) -> tuple[int, int]:
 
 def page_size(text: str, w: float = PAGE_W) -> tuple[int, int]:
     """A page's size for its markdown at width *w*: tall enough for every line it wraps to."""
-    # Body text sets about 0.34 em a glyph on average; a little over keeps it from clipping.
-    glyph = PAGE["body"] * 0.4
     inner = max(80.0, w - 2 * PAGE["pad"])
     h = 2.0 * PAGE["pad"]
-    in_table = False
+    # Adjacent blocks' margins collapse to the larger, as the editor's do.
+    prev_bottom = 0.0
+    first = True
+    table: list[list[str]] = []
+
+    def block(height: float, top: float, bottom: float) -> None:
+        nonlocal h, prev_bottom, first
+        h += height + (0.0 if first else max(prev_bottom, top))
+        prev_bottom, first = bottom, False
+
+    def flush_table() -> None:
+        if not table:
+            return
+        size = PAGE["body"] - 1
+        ncols = max(len(r) for r in table)
+        cells_of = [[_plain(c) for c in r] + [""] * (ncols - len(r)) for r in table]
+        # A browser gives each column width in proportion to the longest line in it,
+        # and never less than its longest word.
+        want = [
+            max(M.text_width(cells[c], size, i == 0) + 10 for i, cells in enumerate(cells_of))
+            for c in range(ncols)
+        ]
+        least = [
+            max(
+                max((M.text_width(wd, size, i == 0) for wd in cells[c].split()), default=0.0) + 10
+                for i, cells in enumerate(cells_of)
+            )
+            for c in range(ncols)
+        ]
+        spare = inner - sum(least)
+        extra = [max(0.0, w - m) for w, m in zip(want, least)]
+        share = spare / sum(extra) if sum(extra) > 0 and spare > 0 else 0.0
+        widths = [m + e * min(1.0, share) for m, e in zip(least, extra)]
+        rows = 0.0
+        for i, cells in enumerate(cells_of):
+            lines = max(M.wrap_count(cells[c], size, widths[c] - 10, i == 0) for c in range(ncols))
+            rows += lines * size * 1.4 + 7
+        block(rows, 4, 4)
+        table.clear()
+
     for raw in text.split("\n"):
         t = raw.strip()
         if t.startswith("|"):
-            cells = [c for c in t.strip("|").split("|")]
-            if all(set(c.strip()) <= set("-:") and c.strip() for c in cells):
-                continue
-            col = inner / max(1, len(cells))
-            lines = max(math.ceil(len(c.strip()) * glyph / max(col - 12, 20)) or 1 for c in cells)
-            h += lines * PAGE["body"] * 1.4 + 8 + (4 if not in_table else 0)
-            in_table = True
+            cells = [c.strip() for c in t.strip("|").split("|")]
+            if not all(c and set(c) <= set("-:") for c in cells):
+                table.append(cells)
             continue
-        in_table = False
+        flush_table()
         if not t:
-            h += 4
+            block(4, 0, 0)
             continue
-        size, extra = PAGE["body"], 4.0
-        for mark, key, gap in (("### ", "h3", 8), ("## ", "h2", 11), ("# ", "h1", 14)):
+        body, indent = PAGE["body"], 0.0
+        size, bold, lh, top, bottom = body, False, 1.4, 2.0, 2.0
+        for mark, key, line_h, mt, mb in (
+            ("### ", "h3", 1.4, 6, 2),
+            ("## ", "h2", 1.3, 8, 3),
+            ("# ", "h1", 1.25, 10, 4),
+        ):
             if t.startswith(mark):
-                size, extra, t = PAGE[key], gap, t[len(mark) :]
+                size, bold, lh, top, bottom = PAGE[key], True, line_h, mt, mb
+                t = t[len(mark) :]
                 break
-        width = inner - (18 if t[:2] in ("- ", "* ") or t[:1].isdigit() else 0)
-        lines = max(1, math.ceil(len(t) * size * 0.4 / max(width, 40)))
-        h += lines * size * 1.4 + extra
-    return _up(w), min(PAGE_MAX_H, _up(h))
+        else:
+            if re.match(r"^[-*] \[[ xX]\] ", t):
+                indent, t = 17.0, t[6:]
+            elif t[:2] in ("- ", "* "):
+                indent, t = 18.0, t[2:]
+            elif re.match(r"^\d+[.)] ", t):
+                indent, t = 18.0, t.split(" ", 1)[1]
+        lines = M.wrap_count(_plain(t), size, inner - indent, bold)
+        block(lines * size * lh, top, bottom)
+    flush_table()
+    return _up(w), min(PAGE_MAX_H, _up(h + 4))
+
+
+def _plain(text: str) -> str:
+    """*text* as it is drawn: bold marks, code ticks and link addresses dropped."""
+    text = re.sub(r"\[([^\]]+)\]\(https?://[^\s)]+\)", r"\1", text).replace("**", "")
+    # Code spans are wider than the text round them; mark them so they are measured so.
+    return re.sub(r"`([^`]+)`", lambda m: M.mono(m.group(1)), text)
 
 
 def page(text: str, w: Any = None) -> dict[str, Any]:

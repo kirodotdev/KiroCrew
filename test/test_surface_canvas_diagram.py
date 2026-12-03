@@ -207,7 +207,7 @@ def test_a_whole_picture_board_nests_figures_in_sections_with_pages() -> None:
     nodes = _nodes(out)
     # A page is a white card sized to its markdown, kept as markdown.
     assert (nodes["tldr"]["shape"], nodes["tldr"]["format"]) == ("rect", "md")
-    assert nodes["src"]["width"] == D.PAGE_W and nodes["src"]["height"] >= 120
+    assert nodes["src"]["width"] == D.PAGE_W and nodes["src"]["height"] >= 80
     # Frames carry their heading inside, and a frame of frames holds its figures' nodes.
     assert (
         nodes["fig1"]["titleInside"] is True and nodes["fig1"]["subtitle"] == "Where it comes from"
@@ -385,3 +385,253 @@ def test_a_section_whose_centre_falls_in_its_own_figure_is_not_stray() -> None:
         ],
     )
     assert not any("sits apart" in w for w in canvas_review.review(doc))
+
+
+def _sections_doc(n: int, rows: list) -> dict:
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [*_sections(n), {"op": "arrange", "rows": rows}],
+    )
+    return doc
+
+
+def test_review_flags_a_strip_and_a_tower_but_not_a_board_that_fits() -> None:
+    from kiro_crew.surfaces import canvas_review as R
+
+    strip = _sections_doc(8, [[f"s{k}" for k in range(8)]])
+    assert any("wider than tall" in w for w in R.review(strip))
+    tower = _sections_doc(12, [[f"s{k}"] for k in range(12)])
+    assert any("taller than wide" in w for w in R.review(tower))
+    fits = _sections_doc(4, [["s0", "s1"], ["s2", "s3"]])
+    assert not any("than" in w and "wide" in w for w in R.review(fits))
+
+
+def test_review_flags_a_node_nothing_is_connected_to_in_a_figure_that_has_lines() -> None:
+    from kiro_crew.surfaces import canvas_review as R
+
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [
+            {"op": "mode", "mode": "diagram"},
+            {"op": "add", "id": "a", "type": "step", "text": "A"},
+            {"op": "add", "id": "b", "type": "step", "text": "B"},
+            {"op": "add", "id": "c", "type": "step", "text": "C"},
+            {"op": "add", "id": "n", "type": "note", "text": "A word"},
+            {"op": "connect", "from": "a", "to": "b"},
+            {"op": "frame", "id": "fig", "label": "Fig 1", "rows": [["a", "b", "c", "n"]]},
+        ],
+    )
+    warnings = R.review(doc)
+    assert any("'c' in 'fig' has no line" in w for w in warnings)
+    assert not any("'a' in" in w or "'n' in" in w for w in warnings)
+
+
+def test_review_flags_an_unlabelled_frame_and_a_text_standing_in_for_its_heading() -> None:
+    from kiro_crew.surfaces import canvas_review as R
+
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [
+            {"op": "mode", "mode": "diagram"},
+            {"op": "add", "id": "a", "type": "step", "text": "A"},
+            {"op": "frame", "id": "f", "rows": [["a"]]},
+            {"op": "add", "id": "t", "role": "heading", "text": "Power"},
+        ],
+    )
+    by = {n["id"]: n for n in doc["nodes"]}
+    by["t"]["x"] = by["f"]["x"]
+    by["t"]["y"] = by["f"]["y"] - by["t"]["height"] - 8
+    warnings = R.review(doc)
+    assert any("frame 'f' has no label" in w for w in warnings)
+    assert any("text 't' stands in as the heading of frame 'f'" in w for w in warnings)
+
+
+def test_review_flags_a_page_that_is_a_wall_of_paragraphs() -> None:
+    from kiro_crew.surfaces import canvas_review as R
+
+    wall = "\n".join(f"**Point {k}:** a sentence about it." for k in range(5))
+    split = "## One\nfirst\nsecond\n## Two\nthird\nfourth\n- a list\n- of things"
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [
+            {"op": "mode", "mode": "diagram"},
+            {"op": "add", "id": "w", "type": "page", "text": wall},
+            {"op": "add", "id": "s", "type": "page", "text": split},
+        ],
+    )
+    warnings = R.review(doc)
+    assert any(
+        "page 'w' runs 5 paragraphs without a heading" in w and "### heading" in w for w in warnings
+    )
+    assert not any("page 's'" in w for w in warnings)
+
+
+def test_review_flags_text_off_the_type_scale_and_names_the_nearest_role() -> None:
+    from kiro_crew.surfaces import canvas_review as R
+
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [
+            {"op": "mode", "mode": "diagram"},
+            {"op": "add", "id": "ok", "role": "title", "text": "A title"},
+            {"op": "add", "id": "big", "kind": "text", "text": "Loose", "size": "large"},
+        ],
+    )
+    warnings = R.review(doc)
+    assert any("text 'big' is set at 28" in w and "'title'" not in w for w in warnings)
+    assert not any("'ok'" in w for w in warnings)
+
+
+def test_a_kind_that_fires_often_is_described_for_a_few_and_listed_after_that() -> None:
+    from kiro_crew.surfaces import canvas_review as R
+
+    found = [R.Finding("text-size", 8, f"text {k} off", (f"t{k}",)) for k in range(5)]
+    found.append(R.Finding("frames-overlap", 0, "frames overlap", ("a", "b")))
+    out = R._report(found)
+    assert out[0] == "frames overlap"
+    assert out[1:4] == ["text 0 off", "text 1 off", "text 2 off"]
+    assert out[4].startswith("2 more of the same kind") and "'t3'" in out[4] and "'t4'" in out[4]
+    assert len(R._report(found * 6)) <= R.MAX_WARNINGS
+
+
+def test_text_is_measured_with_the_editors_font_not_counted_in_characters() -> None:
+    from kiro_crew.surfaces import canvas_metrics as M
+
+    # Narrow letters take less room than wide ones, and bold more than regular.
+    assert M.text_width("iiiiiiii", 13) < M.text_width("MMMMMMMM", 13)
+    assert M.text_width("Substation", 13, bold=True) > M.text_width("Substation", 13)
+    # Inline code is set wider than the text round it.
+    assert M.text_width(M.mono("helm install"), 12) > M.text_width("helm install", 12)
+    # Words stay whole, a word longer than the line is broken, a newline is a new line.
+    assert M.wrap_count("a b c", 13, 400) == 1
+    assert M.wrap_count("a\nb\nc", 13, 400) == 3
+    assert M.wrap_count("word " * 40, 13, 200) > 3
+    assert M.wrap_count("x" * 200, 13, 100) > 5
+
+
+def test_a_pages_height_matches_what_the_editor_needs_for_its_text() -> None:
+    # Heights the editor needed for these pages, measured in Chrome with the box set to
+    # auto. A page may be a little taller than that but never shorter, or its last line
+    # is cut off; "a little" is under 24 units.
+    questions = (
+        "## Open questions\n"
+        "- Did the first EKS install confirm no Pod Identity mount in crew-hub?\n"
+        "- Is `charts/kiro-crew` set to Public on ghcr yet?\n"
+        "- Who bumps the chart when Kiro Crew moves past 0.14.0?"
+    )
+    short_version = (
+        "## The short version\n"
+        "- **Helm chart** = a recipe box for installing an app on Kubernetes.\n"
+        "- This PR adds that recipe for Kiro Crew, plus a job that publishes it.\n"
+        "- The Kiro console runs `helm install ... kiro-crew --version 0.1.0`. Without this "
+        "chart, that fails.\n"
+        "- One pod: a helper fetches the Crew's ID token; crew-hub uses it.\n"
+        "- It is locked down: no outside door, token hidden from agent commands."
+    )
+    for text, width, measured in ((questions, 320, 157), (short_version, 320, 245)):
+        height = D.page_size(text, width)[1]
+        assert measured <= height < measured + 24, (height, measured)
+
+
+def _page_at(pid: str, x: int, y: int) -> dict:
+    return {"op": "add", "id": pid, "type": "page", "text": f"## {pid}\n- a point", "x": x, "y": y}
+
+
+def _clear(doc: dict) -> bool:
+    boxes = [(n["x"], n["y"], n["width"], n["height"]) for n in doc["nodes"]]
+
+    def holds(a: tuple, b: tuple) -> bool:
+        return (
+            a[0] <= b[0]
+            and a[1] <= b[1]
+            and a[0] + a[2] >= b[0] + b[2]
+            and a[1] + a[3] >= b[1] + b[3]
+        )
+
+    return not any(
+        a[0] < b[0] + b[2]
+        and b[0] < a[0] + a[2]
+        and a[1] < b[1] + b[3]
+        and b[1] < a[1] + a[3]
+        and not holds(a, b)
+        and not holds(b, a)
+        for i, a in enumerate(boxes)
+        for b in boxes[i + 1 :]
+    )
+
+
+def test_a_shape_placed_on_another_is_pushed_clear_and_the_board_says_so() -> None:
+    from kiro_crew.surfaces import canvas_settle as S
+
+    base, _ = ops.apply(
+        {"nodes": [], "edges": []}, [{"op": "mode", "mode": "diagram"}, _page_at("old", 0, 0)]
+    )
+    out, made = ops.apply(base, [_page_at("new", 40, 24)])
+    before = {n["id"]: (n["x"], n["y"]) for n in out["nodes"]}
+    fixed = S.settle(out, set(made))
+    by = {n["id"]: n for n in out["nodes"]}
+    assert (
+        _clear(out)
+        and len(fixed) == 1
+        and "moved 'new'" in fixed[0]
+        and "to clear 'old'" in fixed[0]
+    )
+    # Earlier work stays where it was; the new shape moved on the grid, past the gutter.
+    assert (by["old"]["x"], by["old"]["y"]) == before["old"]
+    assert (by["new"]["x"], by["new"]["y"]) != before["new"]
+    assert by["new"]["x"] % 8 == 0 and by["new"]["y"] % 8 == 0
+
+
+def test_a_push_that_would_shove_earlier_work_is_not_made() -> None:
+    from kiro_crew.surfaces import canvas_settle as S
+
+    base, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [{"op": "mode", "mode": "diagram"}, _page_at("a", 0, 0), _page_at("b", 360, 0)],
+    )
+    out, made = ops.apply(base, [_page_at("new", 40, 10)])
+    # Clearing 'a' to the right runs into 'b', which was there first.
+    positions = {n["id"]: (n["x"], n["y"]) for n in out["nodes"]}
+    fixed = S.settle(out, set(made))
+    after = {n["id"]: (n["x"], n["y"]) for n in out["nodes"]}
+    # So the new shape goes another way, and the shapes that were there stay put.
+    assert after["a"] == positions["a"] and after["b"] == positions["b"]
+    assert len(fixed) == 1 and after["new"] != positions["new"] and _clear(out)
+
+
+def test_overlaps_between_earlier_shapes_are_left_alone() -> None:
+    from kiro_crew.surfaces import canvas_settle as S
+
+    base, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [{"op": "mode", "mode": "diagram"}, _page_at("a", 0, 0), _page_at("b", 40, 20)],
+    )
+    out, made = ops.apply(base, [_page_at("far", 2000, 2000)])
+    assert S.settle(out, set(made)) == []
+    assert not _clear(out)
+
+
+def test_a_frame_moves_with_what_it_holds_and_a_board_with_no_overlaps_is_untouched() -> None:
+    from kiro_crew.surfaces import canvas_settle as S
+
+    base, _ = ops.apply(
+        {"nodes": [], "edges": []}, [{"op": "mode", "mode": "diagram"}, _page_at("old", 0, 0)]
+    )
+    out, made = ops.apply(
+        base,
+        [
+            {"op": "add", "id": "n1", "type": "step", "text": "One", "x": 50, "y": 30},
+            {"op": "frame", "id": "fig", "label": "Fig 1", "rows": [["n1"]], "place": "free"},
+        ],
+    )
+    # Put the new frame on top of the old page, then settle.
+    by = {n["id"]: n for n in out["nodes"]}
+    dx, dy = 30 - by["fig"]["x"], 30 - by["fig"]["y"]
+    for nid in ("fig", "n1"):
+        by[nid]["x"] += dx
+        by[nid]["y"] += dy
+    offset = by["n1"]["x"] - by["fig"]["x"], by["n1"]["y"] - by["fig"]["y"]
+    fixed = S.settle(out, set(made))
+    assert fixed and _clear(out)
+    assert (by["n1"]["x"] - by["fig"]["x"], by["n1"]["y"] - by["fig"]["y"]) == offset
+    assert S.settle(out, set(made)) == []
