@@ -147,9 +147,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cosmosRef = useRef<CosmosGraph | null>(null)
   const originRef = useRef<{ ox: number; oy: number } | null>(null)
   const viewRef = useRef<View>({ cx: 0, cy: 0, k: 1 })
-  /** The camera last handed to the canvas, and the canvas it went to: what cosmos.gl
-   *  draws with, so the names placed after a draw read the same value as its marks. */
-  const drawnViewRef = useRef<{ g: CosmosGraph; view: View; width: number; height: number } | null>(null)
+  /** The camera last handed to the canvas, and the camera of the canvas's last draw
+   *  (copied at kcAfterDraw): the names stand on the picture the canvas shows. */
+  const handedViewRef = useRef<View | null>(null)
+  const drawnViewRef = useRef<View | null>(null)
   const sizeRef = useRef<Size>({ width: 800, height: MIN_CANVAS })
   const shownRef = useRef<Shown>({ mode: 'clusters', items: [] })
   /** The marks' places before the store was read again, kept until the view's new tiles are in. */
@@ -228,7 +229,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // It follows the camera the marks were drawn with, not the newest one the hand
     // asked for: in a frame both layers stand on the same camera.
     const size = sizeRef.current
-    const d = followOffset(from, drawnViewRef.current?.view ?? viewRef.current, size, l.at)
+    const d = followOffset(from, drawnViewRef.current ?? viewRef.current, size, l.at)
     el.style.translate = `${d.x}px ${d.y}px`
     // A name the move carries past the canvas edge fades out instead of showing
     // cut; the settle places it whole again. A name the last placement dropped
@@ -333,11 +334,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const applyView = useCallback(() => {
     const g = cosmosRef.current, o = originRef.current
     if (!g || !o) return
-    const view = viewRef.current, { cx, cy, k } = view, { width: w, height: h } = sizeRef.current
-    // The same camera again asks cosmos.gl for a frame that draws nothing new.
-    const was = drawnViewRef.current
-    if (was && was.g === g && was.width === w && was.height === h && was.view.cx === cx && was.view.cy === cy && was.view.k === k) return
-    drawnViewRef.current = { g, view: { cx, cy, k }, width: w, height: h }
+    const { cx, cy, k } = viewRef.current, { width: w, height: h } = sizeRef.current
+    handedViewRef.current = { cx, cy, k }
     g.setViewTransform({ k, x: w / 2 - k * cx + k * o.ox - (k * w) / 2, y: h / 2 + k * cy - k * o.oy - (k * h) / 2 })
   }, [])
 
@@ -1031,7 +1029,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs).
       kcActivity: activity.uniforms,
       kcAfterDraw: () => {
-        // The names move with the marks in the same frame, not one frame ahead of them.
+        // The draw that just ran used the camera handed over last: the names move
+        // onto it, in the same frame as the marks.
+        if (handedViewRef.current) drawnViewRef.current = handedViewRef.current
         liveFns.current.followLabels()
       },
       onPointMouseOver: (index) => {
@@ -1179,6 +1179,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       el.removeEventListener('pointerdown', notePress, true); el.removeEventListener('pointermove', notePointer, true)
       pickedShownRef.current = null
       g.destroy(); cosmosRef.current = null
+      handedViewRef.current = null; drawnViewRef.current = null
       // destroy() ends a running motion with no signal: nothing waits on this graph.
       resetMotion()
     }
