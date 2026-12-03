@@ -3391,8 +3391,11 @@ read-modify-write). The first such process to count sets it and sends `install`;
 every later operation, in any process, finds it set. So a home sends `install`
 at most once, and exactly once when a process that read it as new counts
 something, whichever process counts first and however close together they
-start. A process that read the home as not new leaves `first_start` as `{}`, and
-its points carry `age=unknown`. A home that existed before reads as not new in
+start. The one exception is `milestones.json` deleted while a process that read
+the home as new is still running: that process sets the start again and sends a
+second `install`. A process that read the home as not new leaves `first_start`
+as `{}`; until a process that read it as new sets the start, every point carries
+`age=unknown`. A home that existed before reads as not new in
 every process, so its start stays `{}` and it sends no `install`. `age` counts
 from the deciding process's first counted operation; points sent before it carry
 `age=unknown`. The install id file's modification time is not used to date an
@@ -3414,7 +3417,9 @@ older home: it would tell a collector an install date it does not otherwise see.
 
 **Limits.** A home copied to a second machine shares its install id, so that
 machine hash can send two points a day per feature. Deleting `milestones.json`
-makes every feature `first` again, with `age=unknown`. A clock moved back reads
+makes every feature `first` again, with `age=unknown` in a process started
+after the deletion; a process still running that had read the home as new sets
+the start again and sends a second `install`. A clock moved back reads
 `age=unknown` while it is before the start, and a clock moved forward and back
 can count a later date twice. A time-zone change can skip a local day. With
 recording on and no product destination (an LTS build, a CI runner) the state is

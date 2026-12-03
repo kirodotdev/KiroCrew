@@ -59,13 +59,16 @@ data was on at that moment. Only a process that read the home as new sets
 transaction: the first such process to count sets it and sends ``install``, and
 every later operation of any process finds it set. So a home sends ``install``
 at most once, and exactly once when a process that read it as new counts
-something, whichever process counts first. A process that read the home as not
-new leaves the start undecided and its points carry ``age=unknown``. A home
-that existed before reads as not new in every process, so its start stays
-undecided and it sends no ``install``. ``age`` counts from the first counted
-operation of the deciding process, and points sent before it carry
-``age=unknown``. The install id file's modification time never dates an older
-home: it would tell a collector an install date it does not otherwise see.
+something, whichever process counts first. The one exception is
+``milestones.json`` deleted while a process that read the home as new is still
+running: that process sets the start again and sends a second ``install``. A
+process that read the home as not new leaves the start undecided; until a
+process that read it as new sets the start, every point carries
+``age=unknown``. A home that existed before reads as not new in every process,
+so its start stays undecided and it sends no ``install``. ``age`` counts from
+the first counted operation of the deciding process, and points sent before it
+carry ``age=unknown``. The install id file's modification time never dates an
+older home: it would tell a collector an install date it does not otherwise see.
 
 **What sums give.**
 
@@ -86,7 +89,9 @@ home: it would tell a collector an install date it does not otherwise see.
 * A home restored from a backup keeps its state; a home copied to a second
   machine shares the first one's install id, so that machine hash can send two
   points a day per feature. Deleting ``milestones.json`` makes every feature
-  ``first`` again (with ``age=unknown``).
+  ``first`` again, with ``age=unknown`` in a process started after the
+  deletion; a process still running that had read the home as new sets the
+  start again and sends a second ``install``.
 * A clock moved back reads ``age=unknown`` while it is before the start. Dates
   more than one day ahead of today are dropped, so a clock moved forward and
   back can count a later date twice.
