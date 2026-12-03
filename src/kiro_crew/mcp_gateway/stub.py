@@ -530,13 +530,19 @@ def _attested_control_plane(args: argparse.Namespace) -> bool:
     then does a confined session keep the broker path, since gatewayd runs that
     launch by attestation and never in the shared sandbox; run here it would lose
     the authenticated gateway path. A reserved name with any other launch runs per
-    chat like a third-party server. Fails closed. Imported only on this branch.
+    chat like a third-party server. The env judged is the server's declared env,
+    not this stub's inherited one. Fails closed. Imported only on this branch.
     """
     from kiro_crew.mcp_gateway import stub_fallback, stub_register
 
     try:
         return stub_fallback._fallback_target_is_own_control_plane(
-            args, stub_register._resolve_target_args(args), dict(os.environ)
+            args,
+            stub_register._resolve_target_args(args),
+            # gatewayd's launch drops every inherited LD_*/DYLD_*/PYTHON* key
+            # (daemon/launch.py env_target_resolver), the only keys the verdict
+            # reads, so only the declared env can deny it.
+            stub_register._parse_env_file(getattr(args, "env_file", "") or ""),
         )
     except Exception:  # noqa: BLE001 -- not attested: the closed side
         return False
