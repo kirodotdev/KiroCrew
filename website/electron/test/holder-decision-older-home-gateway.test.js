@@ -29,8 +29,8 @@ const OLD_PID = 4242;
 const NEW_PID = 5151;
 
 // `idle` is what each kind of idle ask answers (plain, commit, release).
-// `respond` picks the dialog's answer from its options. The shutdown and the
-// port stop each free the port unless told they fail. `orphan` makes the
+// `respond` picks the dialog's answer from its options. The port stop frees
+// the port unless told it fails. `orphan` makes the
 // holder a macOS orphan (parent PID 1, no launchd job) instead of a gateway
 // with a live parent that only this home's lock proves. `replaceAfter` names
 // an event after which a new gateway of the app's own version holds the port.
@@ -44,7 +44,6 @@ function olderHomeGateway({
   gatewayVersion = "0.13.1",
   lockHolder = OLD_PID,
   command = OLD_GATEWAY_COMMAND,
-  shutdownAccepts = true,
   portStopWorks = true,
   orphan = false,
   replaceAfter = "",
@@ -104,11 +103,6 @@ function olderHomeGateway({
       record(`idle:${kind}`);
       return answers[kind];
     },
-    async postShutdown() {
-      record("shutdown");
-      if (shutdownAccepts) port.held = false;
-      return shutdownAccepts;
-    },
     async runPortStop() {
       record("port-stop");
       if (portStopWorks) port.held = false;
@@ -124,7 +118,7 @@ function olderHomeGateway({
     now: () => clock.ms,
   });
   const decision = makeDecision();
-  const stops = () => events.filter((event) => event === "shutdown" || event === "port-stop");
+  const stops = () => events.filter((event) => event === "port-stop");
   const idleAsks = () => events.filter((event) => event.startsWith("idle:"));
   // The log lines about a release, which is all the app does with its answer.
   const releaseLogs = () => logs.filter((line) => /release/.test(line));
@@ -147,16 +141,17 @@ test("this home's idle older lock holder is replaced without a dialog, by the po
   const state = olderHomeGateway();
   assert.strictEqual(await state.decision.resolveGatewayConflict(), "spawn");
   assert.strictEqual(state.dialogs.length, 0, "nothing would be lost, so nobody is asked");
-  assert.deepStrictEqual(state.stops(), ["port-stop"],
-    "no /api/shutdown: it would skip the CLI's refusal of a gateway another app supervises");
+  assert.deepStrictEqual(state.stops(), ["port-stop"]);
   assert.ok(state.statuses.some((text) => text.includes("0.14.0")), "the loading screen names the new version");
 });
 
-test("an idle macOS orphan is replaced without a dialog, asked to shut down first", async () => {
+test("an idle macOS orphan that holds this home's lock is replaced by the port stop alone", async () => {
+  // The harness has no postShutdown: a stop sent through /api/shutdown would
+  // skip the CLI's refusals, so this replacement never sends one.
   const state = olderHomeGateway({ orphan: true });
   assert.strictEqual(await state.decision.resolveGatewayConflict(), "spawn");
   assert.strictEqual(state.dialogs.length, 0);
-  assert.deepStrictEqual(state.stops(), ["shutdown"], "the orphan flushes and exits by itself");
+  assert.deepStrictEqual(state.events, ["idle:plain", "idle:commit", "port-stop"]);
 });
 
 test("the commit is asked before the stop, so no turn starts in between", async () => {
@@ -209,9 +204,12 @@ test("a count of zero is left out of the busy detail", async () => {
 });
 
 test("the default button stops the busy gateway and starts this version's", async () => {
-  const state = olderHomeGateway({ idle: { plain: BUSY }, respond: (options) => options.defaultId });
-  assert.strictEqual(await state.decision.resolveGatewayConflict(), "spawn");
-  assert.deepStrictEqual(state.events, ["idle:plain", "dialog", "port-stop"], "the stop waits for the click");
+  for (const orphan of [false, true]) {
+    const state = olderHomeGateway({ orphan, idle: { plain: BUSY }, respond: (options) => options.defaultId });
+    assert.strictEqual(await state.decision.resolveGatewayConflict(), "spawn", String(orphan));
+    assert.deepStrictEqual(state.events, ["idle:plain", "dialog", "port-stop"],
+      `the stop waits for the click and is the port stop (orphan: ${orphan})`);
+  }
 });
 
 test("a gateway that cannot say whether work is running is asked about, never stopped blind", async () => {
@@ -227,20 +225,6 @@ test("Escape keeps the old gateway and stops nothing", async () => {
   const state = olderHomeGateway({ idle: { plain: BUSY }, respond: (options) => options.cancelId });
   assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
   assert.deepStrictEqual(state.stops(), []);
-});
-
-test("an orphan that refuses the shutdown falls back to the lock-checked port stop", async () => {
-  const state = olderHomeGateway({ orphan: true, shutdownAccepts: false });
-  assert.strictEqual(await state.decision.resolveGatewayConflict(), "spawn");
-  assert.deepStrictEqual(state.stops(), ["shutdown", "port-stop"]);
-  assert.ok(!state.idleAsks().includes("idle:release"), "the gateway is gone, nothing to release");
-});
-
-test("an orphan replaced after a refused shutdown is not port-stopped; the decision runs again", async () => {
-  const state = olderHomeGateway({ orphan: true, shutdownAccepts: false, replaceAfter: "shutdown" });
-  assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse", "the new holder is this version");
-  assert.deepStrictEqual(state.stops(), ["shutdown"]);
-  assert.ok(!state.idleAsks().includes("idle:release"), "the new holder was never asked to hold");
 });
 
 test("a holder that changes between the commit and the stop gets no release", async () => {
@@ -274,8 +258,8 @@ test("Keep lasts while the app runs; a new launch asks again", async () => {
 });
 
 // A gateway that reports a worktree removal or a cutover in progress
-// (`held_off`) must not be stopped: /api/shutdown would skip the refusal that
-// `kirocrew stop` makes for it. The old gateway is kept, with no dialog.
+// (`held_off`) must not be stopped: a stop would cut that work, and
+// `kirocrew stop` refuses it anyway. The old gateway is kept, with no dialog.
 
 const HELD_OFF = "removal_in_progress";
 
@@ -347,15 +331,6 @@ test("the time for a stop with no dialog is counted from before the commit is se
     "past 80 seconds the answer is spent");
 });
 
-test("an orphan whose refused shutdown outlasted the hold is not port-stopped on the old answer", async () => {
-  const state = olderHomeGateway({ orphan: true, shutdownAccepts: false, stallAfter: "shutdown" });
-  assert.strictEqual(await state.decision.resolveGatewayConflict(), "spawn");
-  assert.deepStrictEqual(state.events, [
-    "idle:plain", "idle:commit", "shutdown", "idle:release",
-    "idle:plain", "idle:commit", "shutdown", "port-stop",
-  ]);
-});
-
 test("a launch that is too slow a second time asks the person instead of going round again", async () => {
   const kept = olderHomeGateway({ stallAfter: "idle:commit", stalls: 2, respond: () => 1 });
   assert.strictEqual(await kept.decision.resolveGatewayConflict(), "reuse");
@@ -399,7 +374,7 @@ test("a stop the person clicked has no deadline", async () => {
 
 test("a failed stop with no commit sends no release", async () => {
   const state = olderHomeGateway({
-    idle: { plain: BUSY }, respond: () => 0, shutdownAccepts: false, portStopWorks: false,
+    idle: { plain: BUSY }, respond: () => 0, portStopWorks: false,
   });
   assert.deepStrictEqual(await state.decision.resolveGatewayConflict(), { stopFailed: [OLD_PID] });
   assert.ok(!state.idleAsks().includes("idle:release"));

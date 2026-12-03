@@ -908,11 +908,10 @@ open).
 
 The shell replaces an older gateway only when it is a plain local Kiro Crew
 listener that holds this data folder's `gateway.lock` and that no service runs,
-so nothing would start it again. A macOS orphan (see above) among those is
-asked to exit through `/api/shutdown` first. An older gateway from this app's
-bundle or the previous version's folder that does not hold this home's lock is
-reused as it is, with no dialog, and so is any other older gateway the shell
-may not replace. For one it may replace, the shell first asks the gateway
+so nothing would start it again. An older gateway from this app's bundle or
+the previous version's folder that does not hold this home's lock is reused as
+it is, with no dialog, and so is any other older gateway the shell may not
+replace. For one it may replace, the shell first asks the gateway
 itself, `POST
 /api/restart/when-idle`, with the secret the gateway published for the dialed
 loopback listener (sent in `X-Internal-Secret`, never the home-wide
@@ -930,10 +929,9 @@ described below, keeps using the old gateway, and the next launch decides
 again. Only a committed idle answer replaces the gateway with no dialog, and
 only while that hold can still be in force: the shell starts such a stop no
 later than 80 seconds after it sent the `commit`, which leaves a stop it
-started 40 seconds to reach the gateway (`/api/shutdown` gets 5 seconds for
-each published listener secret, `kirocrew stop` 30). Past the 80 seconds it
-starts none; it sends `release`, under the rule described below, and decides
-again from the start, at most once in a launch. If the launch has already
+started 40 seconds to reach the gateway (`kirocrew stop` gets 30). Past the
+80 seconds it starts none; it sends `release`, under the rule described below,
+and decides again from the start, at most once in a launch. If the launch has already
 rechecked the holder, or that second try is too slow as well, it shows the
 dialog in its could-not-tell form. A stop the person chose in the dialog
 has no such limit. While it replaces the gateway, the loading screen says it is
@@ -952,16 +950,15 @@ it when the chat can be continued.
 
 The stop proves again that the same pid still holds this home's lock (a port
 that emptied is started into, and a different holder goes back through this
-decision); that check is a snapshot taken right before the stop. An orphan is
-then asked to flush and exit through `POST /api/shutdown`; any other lock
-holder is not, because that request skips the CLI's refusal of a gateway that
-another running desktop app supervises, and an orphan's parent is PID 1, so no
-app supervises it. When the shutdown is refused or the port does not clear,
-the holder is proven again, and only then does the shell run `kirocrew stop
---port <port>`, the only stop for a lock holder that is no orphan. That stop
-has no `--expect-pid`: macOS has no pidfd to pin it to, and the CLI treats
-`--expect-pid` as the owning app's stop and would skip that same refusal. The
-CLI still signals only a Kiro Crew listener on that port. While that gateway
+decision); that check is a snapshot taken right before the stop. For every
+gateway the shell replaces, orphan or not, the stop is `kirocrew stop --port
+<port> --keeps-grants`. The shell does not use `POST /api/shutdown` for it:
+that request has none of the CLI's refusals (of a gateway another running
+desktop app supervises, and of one with a worktree removal or a cutover in
+progress). The stop has no `--expect-pid`: macOS has no pidfd to pin it to,
+and the CLI treats `--expect-pid` as the owning app's stop and would skip the
+first of those refusals. The CLI still signals only a Kiro Crew listener on
+that port. While that gateway
 reports a worktree removal or a cutover's writes in progress, the CLI stops
 nothing and exits 75 ([cli](../system-specs/modules/cli.md) → Stop Command),
 which the shell treats as a stop that left the gateway on the port. The shell

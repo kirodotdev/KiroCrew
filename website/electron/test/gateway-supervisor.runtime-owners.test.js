@@ -655,7 +655,7 @@ test("a managed update's previous-version orphan that cannot say whether it is b
   assert.equal(state.dialogs[0].cancelId, 1, "Escape keeps the gateway; it never stops it");
   assert.doesNotMatch(state.dialogs[0].detail, /kirocrew stop/);
   assert.ok(state.logs.some((line) => line.includes("pid 123 on :5476 answered the idle check with down")));
-  assert.ok(state.logs.some((line) => line.includes("pid 123 on :5476 has launchd as its parent but is no launchd job")));
+  // The launchd job list is what makes this gateway a plain local one the app may stop.
   assert.deepStrictEqual(state.launchctl.slice(0, 3), ["gui/501", "user/501", "system"]);
 });
 
@@ -900,9 +900,6 @@ function adoptedGatewayHarness({
     dialogs: [],
     idleAsks: [],
     secretReads: [],
-    // The listener-secret reads made for each shutdown request, after the last idle ask.
-    shutdownSecretReads: [],
-    readsBeforeShutdown: 0,
   };
   const releasePort = () => {
     if (exitsOnStop) state.alive.delete(123);
@@ -978,7 +975,6 @@ function adoptedGatewayHarness({
           // The launch asks this older gateway whether it is idle; by default it is running a chat.
           req.end = (body) => {
             state.idleAsks.push({ body, headers: options.headers });
-            state.readsBeforeShutdown = state.secretReads.length;
             queueMicrotask(() => {
               const res = new EventEmitter();
               res.statusCode = 200;
@@ -991,7 +987,6 @@ function adoptedGatewayHarness({
           return req;
         }
         req.end = () => {
-          state.shutdownSecretReads.push(state.secretReads.slice(state.readsBeforeShutdown));
           state.shutdowns.push({
             method: options.method,
             path: options.path,
@@ -1058,24 +1053,17 @@ test("the update stop shuts down an adopted gateway that runs from this app's bu
   assert.deepStrictEqual(state.signals, [], "a gateway that accepted the stop is never signalled");
 });
 
-test("the launch's shutdown of an idle older orphan reads the listener secret under the supervisor's home", async () => {
+test("at launch an idle older orphan that holds the lock is replaced through the CLI stop, not /api/shutdown", async () => {
   // Parent PID 1 and no launchd job of its own: an orphan nothing restarts.
   const { supervisor, spawnCalls, state } = adoptedGatewayHarness({
-    parentPid: 1, launchdJobs: [310], idleAnswer: { idle: true },
+    parentPid: 1, launchdJobs: [310], idleAnswer: { idle: true }, cliStop: "accept",
   });
   assert.equal(await supervisor.start(), true);
   assert.equal(state.dialogs.length, 0, "an idle gateway is replaced with no dialog");
   assert.deepStrictEqual(state.idleAsks.map(({ body }) => body), ["{}", '{"commit":true}']);
-  assert.deepStrictEqual(state.shutdowns, [
-    { method: "POST", path: "/api/shutdown", secret: "boot-secret" },
-  ], "the orphan is asked to exit by itself");
-  assert.equal(state.shutdownSecretReads.length, 1);
-  assert.ok(state.shutdownSecretReads[0].length > 0, "the shutdown read its own secret");
-  assert.deepStrictEqual(
-    state.shutdownSecretReads[0].filter((file) => !file.startsWith("/virtual/kirocrew-home/run/")), [],
-    "from the home the lock proof and the CLI stop use, whatever the environment says",
-  );
-  assert.deepStrictEqual(state.cliStops, [], "an accepted shutdown needs no port stop");
+  assert.equal(state.cliStops.length, 1, "one CLI stop");
+  assert.ok(state.cliStops[0].includes("--keeps-grants"), "the stop keeps the gateway's grants");
+  assert.deepStrictEqual(state.shutdowns, [], "no POST /api/shutdown at launch");
   assert.equal(spawnCalls.length, 1, "the freed port gets this version's gateway");
 });
 
