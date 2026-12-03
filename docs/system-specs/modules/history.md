@@ -4237,7 +4237,8 @@ Contract:
   equality stays the rule for id-less callers.
 - **`role != "user"`**: an inline image
   is agent output, and a path the user typed names a file of their own.
-  **Ingested channel pictures are the one stored user-row case.** A channel passes
+  **Ingested channel pictures are the one stored user-row case**, apart from a
+  fork's copy of one (below). A channel passes
   the files the gateway itself downloaded for the message (`IngestResult.image_paths`)
   as `ConversationLog.append(ingested_images=...)`. Under the same lock and budgets,
   `store_image_file` copies each one, its bare path line becomes
@@ -4258,6 +4259,13 @@ Contract:
   `record` adapter (`DiscordDispatcher._record_turn`) does the same with the
   pictures its turn downloaded, after its restricted-session check. The other
   channels still persist the temp path.
+- **A fork owns its pictures.** `chat_fork.fork_slot` copies each picture a
+  copied user row names in the attachments directory of a transcript the fork
+  copies from (the source's chain) into the fork's own
+  (`persist_source_attachments`), under the fork's session lock and before the
+  birth save, which copies the other rows' pictures. Deleting the parent then
+  leaves each picture the copy stored, within the usual copy budgets. Any other
+  path a user row names, typed or stored by another session, is left as written.
 - **Bounded scan.** A row with more than `MAX_IMAGE_OPENERS_PER_MESSAGE` (256)
   `![` openers is left as written without scanning: the reference scanner is
   quadratic in the opener count and this runs under the session lock on
