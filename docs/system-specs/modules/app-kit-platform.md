@@ -4210,8 +4210,15 @@ the install clone, the pinned-commit fetch and the fast-forward pull
 `git_clone_failed_strict_ssh_route` with a fixed sentence: the install ran in the
 strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the
 ssh-agent applied, and the operator can clone the repository from their own
-shell and run `kirocrew app install <dir>`. The posture is unchanged; only the
-refusal names it.
+shell and run `kirocrew app install <dir>`. When the row came from a registry an
+operator grant could still lift (`sources._registry_grantable`: a hand-added,
+served registry that is not granted yet and is not build-pinned by name or
+repository), `install_from_registry` swaps in `_STRICT_SSH_ROUTE_REGISTRY_ERROR`,
+which adds one fixed sentence: trusting the registry in Settings > Security >
+Registry trust lets later installs from it clone with the operator's own git and
+ssh setup and run their install scripts. A catalog row, a build-pinned or already
+granted registry, and the builtin adoption fetch keep the plain sentence. The
+posture is unchanged; only the refusal names it.
 
 **The tier is not readable from a cached row, and that is the whole difficulty.**
 By the time a credential decision is made, the row was read from
