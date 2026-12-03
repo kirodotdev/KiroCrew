@@ -220,6 +220,30 @@ async def test_box_search_counts_and_lists_only_matching_memories(env, name):
 
 
 @pytest.mark.asyncio
+async def test_box_search_counts_only_the_matches_the_capped_search_lights(env, monkeypatch):
+    name = "member-alice"
+    _seed(_tier(env, name), 6, every=3)
+    await _ready(env, name)
+    monkeypatch.setattr(api, "SEARCH_CAP", 1)
+
+    searched = await _get(env, api.api_memory_graph_search, name, q="zebra")
+    assert searched["total"] == 2
+    assert len(searched["matches"]) == 1
+    selected = await _get(env, api.api_memory_graph_select, name, bbox=EVERYWHERE, q="zebra")
+    assert selected["count"] == 1
+
+    page = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
+    dim = next(
+        n
+        for n in page["nodes"]
+        if n["id"] in {"user.n0", "user.n3"} and n["id"] != searched["matches"][0]["id"]
+    )
+    box = f"{dim['x'] - 1e-6},{dim['y'] - 1e-6},{dim['x'] + 1e-6},{dim['y'] + 1e-6}"
+    around_dim = await _get(env, api.api_memory_graph_select, name, bbox=box, q="zebra")
+    assert around_dim["count"] == 0
+
+
+@pytest.mark.asyncio
 async def test_a_box_lists_only_the_records_inside_it(env):
     name = "member-alice"
     _seed(_tier(env, name), 40)

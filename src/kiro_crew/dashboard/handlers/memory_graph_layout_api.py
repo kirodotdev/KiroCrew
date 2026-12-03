@@ -238,6 +238,16 @@ async def api_memory_graph_nodes(request: web.Request) -> web.Response:
     return response
 
 
+def _placed_matches(
+    graph: Any, scores: dict[str, float], kinds: list[str] | None
+) -> tuple[list[str], dict[str, tuple[float, float, int]]]:
+    """The laid-out ids of *kinds* among *scores*' matches, best first, and each
+    one's place. A search lights the first :data:`SEARCH_CAP` of them."""
+    ranked = sorted(scores, key=lambda i: -scores[i])
+    at = graph.sidecar.placed(ranked, kinds)
+    return [i for i in ranked if i in at], at
+
+
 async def api_memory_graph_search(request: web.Request) -> web.Response:
     """The list's word-search matches for ``q``, each with its place and cluster."""
     q = request.query.get("q", "")
@@ -256,12 +266,10 @@ async def api_memory_graph_search(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
 
     def read() -> dict:
-        ranked = sorted(scores, key=lambda i: -scores[i])
-        at = graph.sidecar.placed(ranked, kinds)
-        matches = [
+        ranked, at = _placed_matches(graph, scores, kinds)
+        matches: list[dict[str, Any]] = [
             {"id": i, "x": at[i][0], "y": at[i][1], "cluster": at[i][2], "score": scores[i]}
             for i in ranked
-            if i in at
         ]
         # Only the id is text; the numbers and the cluster index carry none.
         salt = graph.sidecar.id_salt()
@@ -293,8 +301,10 @@ async def api_memory_graph_select(request: web.Request) -> web.Response:
     def read() -> dict:
         ids = graph.sidecar.ids_in_box(box, kinds)
         if q:
-            matches = set(memory_edit.matching_scores(tier, {"q": q})[0])
-            ids = [node_id for node_id in ids if node_id in matches]
+            # Only the matches the search lights, so the box never counts a dim mark.
+            scores = memory_edit.matching_scores(tier, {"q": q})[0]
+            lit = set(_placed_matches(graph, scores, kinds)[0][:SEARCH_CAP])
+            ids = [node_id for node_id in ids if node_id in lit]
         return {"status": STATUS_READY, "count": len(ids)}
 
     try:
