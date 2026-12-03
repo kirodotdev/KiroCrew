@@ -169,6 +169,10 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/history_projection_reads.py", "_read_messages_locked"),
         ("kiro_crew/history_projection_reads.py", "_recent_via_tail"),
         ("kiro_crew/history_projection_reads.py", "read_messages_chained"),
+        # The text-pin migration reads its chat's own old state rows (the ids and
+        # texts the person pinned there) to plan the move; no row leaves for a
+        # model, a peer or a file.
+        ("kiro_crew/pinned_memory_migration.py", "read_newest_first"),
         # SEL audit log `recent` (the class binds sel_reader's), not a transcript.
         ("kiro_crew/sel.py", "recent"),
         ("kiro_crew/slack/gateway_runtime/nudge_wiring.py", "read_messages"),

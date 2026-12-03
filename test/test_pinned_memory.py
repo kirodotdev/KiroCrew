@@ -518,6 +518,11 @@ class TestRoute:
         assert learn.pinned_memory("pinned_memory", args).startswith("Nothing pinned")
         assert posts == ["/api/pinned-memory", "/api/lessons"]
 
+    @pytest.mark.parametrize("op", ["add", "remove"])
+    def test_a_removed_op_names_its_replacement(self, world, monkeypatch, op):
+        out = _route_call(world, monkeypatch, {"op": op, "text": "a"})
+        assert out["code"] == "op_removed"
+
     def test_a_full_list_refuses(self, world, monkeypatch):
         store = world.store("")
         for n in range(pm.MAX_PINS):
@@ -1282,6 +1287,14 @@ _PIN_INTERNAL_REFERENCES = {
     ("dashboard/chat_fork_pins.py", "chat_binding"),
     ("dashboard/chat_fork_pins.py", "load"),
     ("dashboard/chat_fork_pins.py", "save"),
+    ("pinned_memory_migration.py", "chat_binding"),
+    ("pinned_memory_migration.py", "still_bound"),
+    ("pinned_memory_migration.py", "load"),
+    ("pinned_memory_migration.py", "save"),
+    ("pinned_memory_migration.py", "read_record"),
+    ("pinned_memory_migration.py", "entry_text"),
+    ("pinned_memory_migration.py", "life_for_pin"),
+    ("pinned_memory_migration.py", "_vectors_for"),
 }
 
 

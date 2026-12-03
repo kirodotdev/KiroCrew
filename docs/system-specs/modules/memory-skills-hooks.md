@@ -5873,7 +5873,8 @@ pin anything.
   not a pin. An episode the store already holds is not written again: the live episode
   its text dedup matches (`episodic_write.duplicate_episode_id`) is pinned and the answer
   says it already existed; when the match was by similarity and cannot be named, the
-  answer says it already exists and to pin it by its id. Every pin and unpin appends one
+  answer says it already exists and to pin it by its id. The old free-text `add` and `remove` answer 400
+  `op_removed` naming `remember_and_pin` and `unpin`. Every pin and unpin appends one
   display-only `notice` row for the person (through the live window on the loop, else
   appended to the transcript off the loop); the state is the metadata line. A chat
   whose slot saves elsewhere (an unbound channel slot: session `dashboard:<name>`,
@@ -5887,6 +5888,31 @@ pin anything.
   run, carries the parent's list into the child's metadata line right after the child's
   birth save when the child reads the same store (`chat_fork_pins.carry_pins`); a child
   on another store starts with none (`test_chat_fork_pinned_memory.py`).
+
+- **Migration of text pins** (`pinned_memory_migration.py`, one-time, no entry point
+  of its own). Before pins named records, a chat kept free-text entries as `notice` or
+  `card` rows with `meta.kind = "session_reminders"`; the newest such row is the set,
+  read from the live transcript, then from its `rotate` archive segments. `plan` reads
+  that set and the store the chat's binding names (never one a caller passes) and
+  writes nothing: for each entry it looks for a
+  live lesson (its rule, and its rule with the NOT clause), fact (a string value) or
+  episode that says the same thing. Both sides are casefolded, whitespace-collapsed and
+  stripped of a leading list marker and edge quotes or punctuation; equal is an
+  `exact` match, and equal once every character that is not a letter or digit is
+  dropped, or a `difflib` ratio of at least 0.95, is a `near` one. One best match is
+  `pin_existing`; two or more at the best level are `review` and nothing is chosen; no
+  match is `save_new`, a fact under `user.pinned_<12 hex of sha256(normalized text)>`
+  written with the store's fact writer (`set_semantic`, never the lesson writer, whose
+  dedup can supersede lessons; a key any row already holds is skipped, so nothing is
+  revived or rewritten; with persistent memory writes turned off nothing is written); an empty entry or a chat that is not persistent is `skip`.
+  `format_plan` shows one line per entry for a person to choose from, and `apply` acts
+  only on the entries named in `include`, under the same pin rules as the route (the
+  chat's own store, a live record, its incarnation, the 20-pin and size caps). Each
+  migrated entry leaves a receipt in the metadata line (`pinned_memories_migrated`,
+  `{old id: "<kind>:<record id>"}`) written in the same compare-and-set as its pin,
+  so a second run does nothing for it. It does not depend on `memory.pinned_memory`.
+  It never merges, edits, deletes or supersedes a memory, and the old rows stay in
+  the transcript.
 
 ### Recurring tool failures (`failure_recurrence.py`)
 
