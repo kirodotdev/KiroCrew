@@ -268,7 +268,11 @@ ledger uses the stricter positive-evidence half: known execution and queued
 sub-agents suppress a false stale verdict, `unknown` does not, and only
 the worker slot's model turn (`slot.turn_running`) can clear an unanswered
 `needs_human` report. `session_read_message`
-and `session_summary` return the same status fields as `session_status`.
+and `session_summary` return the same status fields as `session_status`. The slot
+read (`GET /api/chat/slots/<key>`, `chat_api/slot_detail.py`) carries the same
+`activity` list, read with `session_activity` on the event loop before its
+off-loop render, for a caller that polls one session without these tools (an app
+through `get_slot_history`).
 `queued` means an entry will start on its own: a queue holding only
 cards restored after a restart (`is_held_queue_entry`) reads `idle`, since those
 wait for a person. A tree-backed row absent from the dashboard is `closed` or `lost`: the
