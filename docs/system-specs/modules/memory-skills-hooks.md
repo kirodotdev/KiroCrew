@@ -2643,11 +2643,16 @@ name now shares its grid cell, and adds others only where there is room. Placed 
 the move until their replacements are ready, and each one rides the camera the
 marks were drawn with (`followOffset`, the offset from the camera it was placed
 under, taken at the name's own point, so a title keeps its screen gap from its
-mark), so it stays on its marks while a finger pans or pinches. The names always
-stand on the camera of the canvas's last draw: the tab records the camera it hands
-the canvas, and after each draw (`kcAfterDraw`) copies it as the drawn camera
-(`drawnViewRef`), which every name placement reads, never the newer view a hand
-has asked for. A pan or zoom by hand hands its camera to the canvas at the input.
+mark), so it stays on its marks while a finger pans or pinches. The names stand on
+the camera of the canvas's last draw: the tab records the camera it hands the
+canvas, and after each draw (`kcAfterDraw`) copies it as the drawn camera
+(`drawnViewRef`). A name is placed under the newest view (`viewRef`); every name
+move after that (`followLabel`) reads the drawn camera, never the newer view a hand
+has asked for. Before a graph's first draw there is no drawn camera, and a move reads
+the newest view. After a canvas resize cosmos.gl draws with a camera it re-centred
+itself; the names stand on the drawn camera again from the tab's next hand-over
+after that (normally the size change's own view sync, one or two frames later;
+later when that draw is held or the tab synced first). A pan or zoom by hand hands its camera to the canvas at the input.
 When the browser runs input before the frame's callbacks and the canvas does not
 hold that draw, the marks and the names drawn in that frame show that move; dot
 sizes and the re-pick of memories follow in the tab's own frame, one frame after
@@ -2850,8 +2855,10 @@ hover pick, whose GPU read would hold the following frames of a one-finger pan
 until it returns. Other GPU reads can still hold a single frame. A finger that
 enters the canvas clears the hover a mouse or pen left (cosmos.gl's
 `processHoverResult(null, null)`, which also ends the tab's hover). A tap still
-picks its mark at its click; when that pick cannot run, the tap is a click on
-the background. The same script adds `setLinkColorsNow(rgba)` to cosmos.gl's Graph: it uploads colours for
+picks its mark at its click; when that pick cannot run, an uninterrupted tap is a
+click on the background. On a device with both a mouse and a touch screen, a mouse
+move between the finger's entry and its click can store a hover again, and that
+click then goes to the mark the mouse is over. The same script adds `setLinkColorsNow(rgba)` to cosmos.gl's Graph: it uploads colours for
 the links already drawn and asks for one draw, with no `render()`, so a motion
 that is running keeps running. The next draw uses exactly those as the links'
 own colours (hover, focus and greying still apply on top): a tween of link

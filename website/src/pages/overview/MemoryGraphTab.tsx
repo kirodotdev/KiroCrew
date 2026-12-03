@@ -226,8 +226,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const from = labelViews.current.get(l)
     if (!from) return
     // The name rides its point: a title beside its mark keeps its screen gap from it.
-    // It follows the camera the marks were drawn with, not the newest one the hand
-    // asked for: in a frame both layers stand on the same camera.
+    // A name is placed under the newest view; each move after that follows the camera
+    // the marks were drawn with (the newest view before a graph's first draw), so in a
+    // frame both layers stand on the same camera.
     const size = sizeRef.current
     const d = followOffset(from, drawnViewRef.current ?? viewRef.current, size, l.at)
     el.style.translate = `${d.x}px ${d.y}px`
@@ -1030,8 +1031,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       kcActivity: activity.uniforms,
       kcAfterDraw: () => {
         // The draw that just ran used the camera handed over last: the names move
-        // onto it, in the same frame as the marks.
-        if (handedViewRef.current) drawnViewRef.current = handedViewRef.current
+        // onto it, in the same frame as the marks. The mount hands a camera over before
+        // any draw can run, and before one the drawn camera stays empty either way.
+        drawnViewRef.current = handedViewRef.current
         liveFns.current.followLabels()
       },
       onPointMouseOver: (index) => {
