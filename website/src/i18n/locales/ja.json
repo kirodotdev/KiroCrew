@@ -5820,6 +5820,13 @@
       "updated": "レッスンを更新しました: {{rule}}",
       "review": "レッスンを確認"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "固定しました：{{text}}",
+      "unpinned": "固定を解除しました：{{text}}",
+      "deleted": "固定した記憶が削除されました。今後は送信されません。",
+      "replaced": "固定したレッスンが置き換わりました。新しい方を固定しています。",
+      "expired": "固定した記憶の期限が切れました。固定を解除するまで送信されます。"
+    },
     "selfChange": {
       "changed_display_name": "{{name}} が名前を変更しました",
       "changed_description": "{{name}} が説明を更新しました",

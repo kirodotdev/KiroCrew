@@ -6064,6 +6064,13 @@
       "updated": "Lezione aggiornata: {{rule}}",
       "review": "Rivedi le lezioni"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "Fissato: {{text}}",
+      "unpinned": "Non più fissato: {{text}}",
+      "deleted": "Un ricordo fissato è stato eliminato. Non viene più inviato.",
+      "replaced": "Una lezione fissata è stata sostituita. Ora è fissata quella nuova.",
+      "expired": "Un ricordo fissato è scaduto. Viene inviato finché non lo sblocchi."
+    },
     "selfChange": {
       "changed_display_name": "{{name}} ha cambiato nome",
       "changed_description": "{{name}} ha aggiornato la descrizione",

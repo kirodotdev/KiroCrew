@@ -113,8 +113,9 @@ export function isCrewmateChatRow(m: ChatMessage): boolean {
   // A stop card records the person's own Stop press, so it stays drawn.
   if (m.role === 'system') return isStopCard(m)
   // Runtime notices belong to Sessions, not the conversation with a person
-  // (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md).
-  if (m.role === 'notice') return false
+  // (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md). A
+  // pinned-memory change is one too, though it is written as a card.
+  if (m.role === 'notice' || isPinnedMemoryCard(m)) return false
   // The transient-5xx ladder writes its progress under the `error` role
   // (`meta.notice = transient_retrying | transient_resuming`). A pending link
   // is a runtime notice in all but role — the gateway has already re-queued
@@ -201,7 +202,7 @@ export function awaitingCrewmateReply(all: ChatMessage[], sendId: string | undef
   if (i < 0 || all[i].meta?.deliveryUnconfirmed) return false
   for (let j = i + 1; j < all.length; j += 1) {
     const m = all[j]
-    if (isPendingTransientNotice(m)) continue
+    if (isPendingTransientNotice(m) || isPinnedMemoryCard(m)) continue
     if (m.role === 'assistant' || m.role === 'error' || m.role === CARD_ROW_ROLE || isStopCard(m)) return false
     if (m.role === 'permission' && !m.meta?.resolved) return false
   }
@@ -250,9 +251,15 @@ function chained(
  *  the card store's imports). */
 const CARD_ROW_ROLE = 'card'
 
+/** A pinned-memory change (`chat_cards.pinned_memory_card`): a runtime notice
+ *  written as a card, so this chat treats it as a notice. */
+function isPinnedMemoryCard(m: ChatMessage): boolean {
+  return m.role === CARD_ROW_ROLE && (m.meta?.card as { surface?: unknown } | undefined)?.surface === 'pinned'
+}
+
 /** A row that belongs to the crewmate's run: its speech, or its own proposal. */
 function isRunMember(m: ChatMessage): boolean {
-  return isCrewmateSpeech(m) || m.role === CARD_ROW_ROLE
+  return isCrewmateSpeech(m) || (m.role === CARD_ROW_ROLE && !isPinnedMemoryCard(m))
 }
 
 /** A completion envelope is a turn boundary WHATEVER role carries it: a

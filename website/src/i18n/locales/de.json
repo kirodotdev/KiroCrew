@@ -5942,6 +5942,13 @@
       "updated": "Lektion aktualisiert: {{rule}}",
       "review": "Lektionen ansehen"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "Angepinnt: {{text}}",
+      "unpinned": "Entpinnt: {{text}}",
+      "deleted": "Eine angepinnte Erinnerung wurde gelöscht. Sie wird nicht mehr gesendet.",
+      "replaced": "Eine angepinnte Lektion wurde ersetzt. Jetzt ist die neue angepinnt.",
+      "expired": "Eine angepinnte Erinnerung ist abgelaufen. Sie wird gesendet, bis du sie löst."
+    },
     "selfChange": {
       "changed_display_name": "{{name}} hat den Namen geändert",
       "changed_description": "{{name}} hat die Beschreibung aktualisiert",

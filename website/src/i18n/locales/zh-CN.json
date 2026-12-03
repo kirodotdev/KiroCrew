@@ -5820,6 +5820,13 @@
       "updated": "已更新经验：{{rule}}",
       "review": "查看经验"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "固定了：{{text}}",
+      "unpinned": "已取消固定：{{text}}",
+      "deleted": "一条固定的记忆被删了，不再发送。",
+      "replaced": "一条固定的经验被替代了，现在固定新的那条。",
+      "expired": "一条固定的记忆已过期。取消固定之前仍会发送。"
+    },
     "selfChange": {
       "changed_display_name": "{{name}} 改了名字",
       "changed_description": "{{name}} 更新了简介",

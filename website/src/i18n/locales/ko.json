@@ -5820,6 +5820,13 @@
       "updated": "학습 내용 업데이트됨: {{rule}}",
       "review": "학습 내용 검토"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "고정함: {{text}}",
+      "unpinned": "고정 해제함: {{text}}",
+      "deleted": "고정된 기억이 삭제됐어요. 이제 보내지 않아요.",
+      "replaced": "고정된 학습 내용이 바뀌었어요. 새 내용을 대신 고정했어요.",
+      "expired": "고정된 기억이 만료됐어요. 고정을 해제할 때까지 계속 보내요."
+    },
     "selfChange": {
       "changed_display_name": "{{name}}이(가) 이름을 바꿨습니다",
       "changed_description": "{{name}}이(가) 설명을 업데이트했습니다",

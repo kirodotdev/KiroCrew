@@ -2845,6 +2845,13 @@
       "updated": "Lesson updated: {{rule}}",
       "review": "Review lessons"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "Pinned: {{text}}",
+      "unpinned": "Unpinned: {{text}}",
+      "deleted": "A pinned memory was deleted. It is no longer sent.",
+      "replaced": "A pinned lesson was replaced. The new one is pinned instead.",
+      "expired": "A pinned memory expired. It is still sent until you unpin it."
+    },
     "selfChange": {
       "changed_display_name": "{{name}} changed its name",
       "changed_description": "{{name}} updated its description",
