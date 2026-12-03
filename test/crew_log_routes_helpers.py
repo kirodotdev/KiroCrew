@@ -31,13 +31,9 @@ GATEWAY = "gateway"
 def _isolated_home(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     yield
-    # The unit-door suite writes a real unit through the emitter, and the emitter
-    # KEEPS the handle it wrote through (correct for a live session). A kept handle
-    # holds that unit's write lease, and ``lease._held`` is process-wide -- so
-    # without this, the unit stayed leased in later tests on the same xdist worker
-    # and ``test_eventlog_hooks``' "the holder table is empty after release" read
-    # those leases as its own. Dropping the handles releases the leases through
-    # their finalizers.
+    # The emitter keeps its handle, and a kept handle holds the unit's write lease
+    # process-wide; drop it so a later test on this xdist worker is not handed a
+    # lease another test opened.
     from kiro_crew.crew_log import emit
 
     emit.reset_caches()
