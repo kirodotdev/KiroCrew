@@ -6510,6 +6510,14 @@ mechanism as chips through the shared `apply_options_cap` (`max_buttons=5` — B
 Slack's 10, because Adaptive Card actions render as full-width buttons on mobile —
 and overflow degrades to a numbered text list rather than vanishing).
 
+The approval card shows the request's own `tool_input` when it carries any, between
+the purpose and the auto-approve note: `messaging.approval.approval_input_text`
+screens it, cuts it to 900 characters as written and hides one it cannot show exactly
+as the tool gets it (the WhatsApp and Webex rules), computed off the event loop. It
+sits in a monospace `TextRun` inside a `RichTextBlock`, which renders no markdown, so
+`**x**` or `[a](b)` stays literal. A hidden input reads as the `INPUT_HIDDEN` line; no
+input leaves the card unchanged.
+
 **A chip is turn content, never a command.** The chip re-dispatch passes
 `interpret_commands=False`, exactly as the queue drain does, and that is a security
 boundary rather than a nicety: a label comes from the MODEL's own `[OPTIONS:]`
