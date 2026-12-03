@@ -7250,7 +7250,9 @@
         "knowledge_reset_title": "La libreria delle conoscenze è stata reimpostata",
         "knowledge_reset_body": "Il file della tua libreria delle conoscenze era danneggiato, quindi è stata creata una nuova libreria vuota. Il vecchio file è stato conservato come {{file}}. Aggiungi di nuovo le tue origini.",
         "skill_set_aside_title": "La tua copia della skill \"{{name}}\" è stata messa da parte",
-        "skill_set_aside_body": "Non corrispondeva alla skill integrata \"{{name}}\", quindi la versione integrata ha preso quel nome. La tua copia è stata spostata in {{path}} e non viene più caricata. Per usarla di nuovo, rinomina quella cartella con un nome che nessuna skill integrata usa, senza il punto iniziale."
+        "skill_set_aside_body": "Non corrispondeva alla skill integrata \"{{name}}\", quindi la versione integrata ha preso quel nome. La tua copia è stata spostata in {{path}} e non viene più caricata. Per usarla di nuovo, rinomina quella cartella con un nome che nessuna skill integrata usa, senza il punto iniziale.",
+        "kas_telemetry_unconfirmed_title": "{{productName}} ha chiesto a KAS di disattivare la telemetria",
+        "kas_telemetry_unconfirmed_body": "La tua telemetria di kiro-cli è disattivata, quindi {{productName}} ha chiesto al motore KAS di disattivare anche la propria telemetria. KAS non lo conferma, quindi {{productName}} non può verificare che abbia avuto effetto."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignora notifica",
