@@ -173,7 +173,11 @@ def test_target_the_walk_marks_sensitive_is_not_read(tmp_path, monkeypatch):
     doc = tmp_path / "guide.adoc"
     doc.write_text("include::creds.adoc[]", encoding="utf-8")
     flagged = os.path.realpath(tmp_path / "creds.adoc")
-    monkeypatch.setattr(folder_watcher, "is_sensitive_path", lambda p, *a: p == flagged)
+    monkeypatch.setattr(
+        folder_watcher,
+        "sensitive_path_refusal",
+        lambda p, *a: f"Blocked: access to sensitive path: {p}" if p == flagged else None,
+    )
     text, _meta = _read(doc)
     assert text == "include::creds.adoc[]"
 
@@ -648,7 +652,11 @@ async def test_name_repointed_after_the_walk_cannot_admit_a_rejected_file(tmp_pa
     secret.write_text("SECRET-COOKIE", encoding="utf-8")
     (folder / "README.adoc").write_text("include::cookies.txt[]\n", encoding="utf-8")
     flagged = os.path.realpath(secret)
-    monkeypatch.setattr(folder_watcher, "is_sensitive_path", lambda p, *a: p == flagged)
+    monkeypatch.setattr(
+        folder_watcher,
+        "sensitive_path_refusal",
+        lambda p, *a: f"Blocked: access to sensitive path: {p}" if p == flagged else None,
+    )
     try:
         os.symlink(secret, tmp_path / "probe")
     except OSError:
