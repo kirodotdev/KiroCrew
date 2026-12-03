@@ -1107,8 +1107,14 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             // The one test for the `N tools` button and the open list it controls,
             // so the list only ever hangs under that button. The Tools cell's later
             // branches all need an empty tool list, so they never come first here.
-            const toolsListed = !(s.status === 'error' && s.error) && mcpAuthState(s) !== 'sign_in_required'
+            // A failed probe keeps the last tool list it saw, and the error row
+            // shows it under the error text, so the row says both why it failed
+            // and what it offered.
+            const toolsListed = mcpAuthState(s) !== 'sign_in_required'
               && !(mcpAuthState(s) === 'signed_in' && signInUnsupported) && !!s.tools?.length
+            const toolsToggle = toolsListed && s.tools ? (<div>
+              <button type="button" id={`${toolsPanelId}-toggle`} aria-expanded={expandedTools.has(s.name)} aria-controls={expandedTools.has(s.name) ? toolsPanelId : undefined} className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{i18nT('pages.overview.mcpTab.tools_count', { count: s.tools.length, n: fmtNumber(s.tools.length) })}{!expandedTools.has(s.name) && (s.disabledTools?.length || 0) > 0 && <span className="text-muted ml-1">{i18nT('pages.overview.mcpTab.off_count', { count: s.disabledTools!.length })}</span>}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
+            </div>) : null
             return (<tbody key={s.name} className="group/mcprow">
               <tr className={`${zebra} transition-colors align-top`} style={{ opacity: pendingUninstall ? 0.5 : 1 }} data-disabled-in-config={disabledInConfig ? 'true' : undefined}>
                 <td className={`px-2.5 py-2 border-b border-border text-sm min-w-[180px] ${rowEdge}`} style={dimmedCell}>
@@ -1408,7 +1414,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       </a>
                     </div>
                   )}
-                  {s.status === 'error' && s.error ? (
+                  {s.status === 'error' && s.error ? (<>
                     <span className="text-[12px]">
                       <ErrorNotice variant="inline" message={s.error} askAgent messageClassName="break-all" testId="mcp-probe-error" />
                       {/* A configured Authorization header that the server rejected reads as
@@ -1436,7 +1442,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                         </span>
                       )}
                     </span>
-                  ) : mcpAuthState(s) === 'sign_in_required' ? (
+                    {/* The tools the last good probe saw, under the reason it failed. */}
+                    {toolsToggle && <div className="mt-1">{toolsToggle}</div>}
+                  </>) : mcpAuthState(s) === 'sign_in_required' ? (
                     /* Two paths, split on whether the row has a sign-in target
                        (`signInTarget`, computed at row top): a curated Connections
                        provider, or a remote server in the owner's own config, AND the
@@ -1510,9 +1518,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                     <span className="text-muted text-[12px] break-words" data-testid="mcp-signed-in-no-row-sign-in">
                       {i18nT('pages.overview.mcpTab.signed_in_no_row_sign_in', { name: s.name })}
                     </span>
-                  ) : toolsListed && s.tools ? (<div>
-                    <button type="button" id={`${toolsPanelId}-toggle`} aria-expanded={expandedTools.has(s.name)} aria-controls={expandedTools.has(s.name) ? toolsPanelId : undefined} className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{i18nT('pages.overview.mcpTab.tools_count', { count: s.tools.length, n: fmtNumber(s.tools.length) })}{!expandedTools.has(s.name) && (s.disabledTools?.length || 0) > 0 && <span className="text-muted ml-1">{i18nT('pages.overview.mcpTab.off_count', { count: s.disabledTools!.length })}</span>}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
-                  </div>) : disabledInConfig || notProbedReason ? null : '—'}
+                  ) : toolsListed ? toolsToggle : disabledInConfig || notProbedReason ? null : '—'}
                 </td>
                 {/* Pinned like the header cell, on an OPAQUE `bg-card`. The row
                     states live on the <tr>, which the opaque base would hide, so

@@ -837,6 +837,48 @@ class TestAnnotation:
         assert rows[0]["probeFailing"] is True
         assert rows[0]["probeFailures"] == 3
 
+    def test_a_held_back_row_shows_its_last_failure(self, store):
+        """A quarantined row that no probe ran on keeps the last error and its tools,
+        so it reads the same between a pass that skipped it and one that probed it."""
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        for _ in range(3):
+            mcp_quarantine.record_verdicts(_fail("airbnb", error="Connect call failed"))
+        rows: list[dict] = [{"name": "airbnb", "status": "outdated", "error": "", "tools": ["t"]}]
+        mcp_mod._annotate_quarantine(rows)
+        assert rows[0]["status"] == "error"
+        assert rows[0]["error"] == "Connect call failed"
+        assert rows[0]["tools"] == ["t"]
+
+    def test_a_stored_timeout_reads_as_an_error(self, store):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        for _ in range(3):
+            mcp_quarantine.record_verdicts(_fail("slow", status="timeout", error="timeout"))
+        rows: list[dict] = [{"name": "slow", "status": "outdated", "error": ""}]
+        mcp_mod._annotate_quarantine(rows)
+        assert (rows[0]["status"], rows[0]["error"]) == ("error", "timeout")
+
+    @pytest.mark.parametrize(
+        ("fails", "row"),
+        [
+            # Below the threshold nothing holds the server back.
+            (2, {"name": "airbnb", "status": "outdated", "error": ""}),
+            # A row carrying its own reason (a refused probe) keeps it.
+            (3, {"name": "airbnb", "status": "outdated", "error": "secret ref"}),
+            (3, {"name": "airbnb", "status": "ok"}),
+        ],
+    )
+    def test_other_rows_keep_their_own_reading(self, store, fails, row):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        for _ in range(fails):
+            mcp_quarantine.record_verdicts(_fail("airbnb"))
+        before = dict(row)
+        rows = [row]
+        mcp_mod._annotate_quarantine(rows)
+        assert {k: rows[0][k] for k in before} == before
+
     def test_every_server_is_counted(self, store):
         """Including Kiro Crew's own. An earlier revision filtered these out so no
         badge could claim an unmount that did not happen; nothing is unmounted

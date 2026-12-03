@@ -154,7 +154,7 @@ from kiro_crew.mcp_utils import (
 )
 from kiro_crew.platform import PlatformCompositionError
 from kiro_crew.platform.governance import may_skip_gate_now
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.security import redact, redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.session import process_shutdown_requested
 from kiro_crew.user_json import (

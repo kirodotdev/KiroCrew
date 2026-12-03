@@ -1189,6 +1189,30 @@ describe('McpTab badge hints are keyboard/AT-reachable (#8359)', () => {
   })
 })
 
+describe('McpTab failed-probe row', () => {
+  it('shows the error text and the last tool list together', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      { ...server('local-http'), status: 'error', error: 'Cannot connect to host', tools: ['a', 'b', 'c'], probeFailures: 3, probeFailing: true },
+    ])
+    renderTab()
+    const row = (await screen.findByText('local-http', { selector: 'code' })).closest('tr')!
+    expect(within(row).getByTestId('mcp-probe-error')).toHaveTextContent('Cannot connect to host')
+    const toggle = within(row).getByRole('button', { name: /3 tools/ })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it.each([[['a']], [[]]])('shows a timeout with tools %j', async (tools: string[]) => {
+    mockApi.mcpServers.mockResolvedValue([
+      { ...server('slow'), status: 'error', error: 'timeout', tools, probeFailures: 3, probeFailing: true },
+    ])
+    renderTab()
+    const row = (await screen.findByText('slow', { selector: 'code' })).closest('tr')!
+    expect(within(row).getByTestId('mcp-probe-error')).toHaveTextContent('timeout')
+    expect(within(row).queryAllByRole('button', { name: /1 tool/ })).toHaveLength(tools.length)
+  })
+})
+
 /**
  * #13076: the Kiro Crew badge IS the per-server enable/disable for Kiro Crew
  * sessions, but a coloured word did not read as a control. Every scope badge
