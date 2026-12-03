@@ -92,8 +92,9 @@ def _answer_text_only(segment_text: str, notice_chunks: list[str]) -> str:
     itself guarded on this same accumulator being non-empty, so a notice-only
     turn emitted nothing at all.
 
-    Only the post-compaction gate needs to distinguish a notice from the turn's
-    own ANSWER, so the subtraction happens here, at that single call site, and
+    The post-compaction gate and the record of a cron run a Continue finished
+    (``turn_stats._turn_context_usage``) need to tell a notice from the turn's
+    own ANSWER, so the subtraction happens here, for those two callers, and
     nowhere else. Each recorded chunk is removed ONCE: they are the exact
     strings that were appended, so this reconstructs what the turn contributed
     of its own rather than pattern-matching prose.
