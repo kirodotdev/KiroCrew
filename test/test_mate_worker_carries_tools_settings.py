@@ -512,13 +512,18 @@ def test_which_deny_entries_are_judged_only_for_ascii_commands(
 @pytest.mark.parametrize(
     ("pattern", "command"),
     [
-        (".*touch [a-z]+.*", "touch file > log"),
+        (".*touch [a-z]+.*", "touch file > 'log'"),
         (r".*touch\s+file.*", "touch file # comment && true"),
     ],
 )
 def test_worker_holds_commands_the_shared_deny_judge_declines(
     bot, work, tmp_path, pattern, command
 ) -> None:
+    """A plain redirect comes off before the judge reads the command, so
+    ``touch file > log`` is refused as ``touch file`` is; a quoted one is unknown.
+    A command a redirect came off is never a definite no-match, so the hold stays
+    for one no entry names, and for ``mkdir folder > touch file``, which the entry
+    names as kiro-cli reads the whole line."""
     settings = {"shell": {"deniedCommands": [pattern]}}
     bot(settings)
     batch = _worker_batch(tmp_path)
@@ -526,6 +531,9 @@ def test_worker_holds_commands_the_shared_deny_judge_declines(
     for text, expected in (
         (command, (TOOL_DENY, "spec-unjudged-denies")),
         ("touch file", (TOOL_DENY, "spec-denies")),
+        ("touch file > log", (TOOL_DENY, "spec-denies")),
+        ("mkdir folder > log", (TOOL_DENY, "spec-unjudged-denies")),
+        ("mkdir folder > touch file", (TOOL_DENY, "spec-unjudged-denies")),
         ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
     ):
         event = _own_request(_shell(text), batch, work)
@@ -657,6 +665,8 @@ def test_a_bot_workers_notice_says_its_gate_refuses_what_the_denies_hold(entries
     for said in ("no effect", "runs without a refusal", "is not refused"):
         assert said not in worker
     assert "this Bot's worker refuses" in worker
+    if entries == [r"docker\s+push.*"]:
+        assert "and any command with a redirect, unless it is read-only." in worker
     ordinary = spec_keys_notice("probe", lost)
     assert "this Bot's worker" not in ordinary
     assert ("runs without a refusal" in ordinary) or ("is not refused" in ordinary)
