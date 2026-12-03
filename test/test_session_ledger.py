@@ -1256,14 +1256,19 @@ def _read_through_the_tool(monkeypatch, answer: dict[str, Any]) -> tuple[str, st
     return text, build_tool_response(text)["content"][0]["text"]
 
 
-@pytest.mark.parametrize("text", ["a", '"', "\U0001f600"], ids=["ascii", "escaped", "emoji"])
+@pytest.mark.parametrize(
+    "text",
+    ["a", '"', "\U0001f600", "\n\u0301"],
+    ids=["ascii", "escaped", "emoji", "escape-then-combining-mark"],
+)
 def test_a_full_ledger_reads_back_whole_under_the_reply_cut(monkeypatch, text):
     """A ledger the store accepts reads back as JSON that parses, newest entries kept.
 
     The write caps admit a record several times the tool-reply cut, and the cut keeps
     the head: ``events`` is serialized last, so a cut reply was torn JSON missing its
     newest events. Characters JSON escapes (a quote, an emoji under ``ensure_ascii``)
-    grow the reply past the field caps, which is why those spellings are here.
+    grow the reply past the field caps, and a combining mark after a ``\\n`` escape
+    would compose into it under the reply's NFC pass, which is why those are here.
     """
     from kiro_crew.mcp_tools import ledger as tools
     from kiro_crew.validation import MAX_RESPONSE_LEN
@@ -1320,14 +1325,15 @@ def test_a_trimmed_read_counts_artifact_keys_its_normalization_merges(monkeypatc
     events = [
         {"kind": "progress", "text": f"event {i} " + "e" * sl._MAX_TEXT} for i in range(overflow)
     ]
-    artifacts = {"e\u0301": "decomposed", "\u00e9": "composed", "pr": "1", "pr ": "2", " ": "3"}
+    artifacts = {"\u212a": "kelvin sign", "pr": "1", "pr ": "2", " ": "3", "K": "letter"}
     answer = {"state": {"goal": "g", "artifacts": artifacts}, "events": events}
     assert len(json.dumps(answer, indent=2)) > MAX_RESPONSE_LEN
 
     _text, sent = _read_through_the_tool(monkeypatch, answer)
 
     doc = json.loads(sent)
-    assert doc["state"]["artifacts"] == {"\u00e9": "composed", "pr": "1", "pr ": "2", " ": "3"}
+    kept = [("pr", "1"), ("pr ", "2"), (" ", "3"), ("K", "letter")]
+    assert list(doc["state"]["artifacts"].items()) == kept, "the merged key stays newest"
     assert doc["truncated"]["omitted_oldest_artifacts"] == 1
     assert doc["events"][-1] == events[-1]
 

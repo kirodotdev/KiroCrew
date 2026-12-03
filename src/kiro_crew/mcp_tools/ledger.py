@@ -13,6 +13,8 @@ ledger. Raw HTTP without a recognized session identity is refused (403).
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from collections.abc import Callable
 from typing import Any
 
@@ -98,12 +100,15 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
     server sends: the longer of ``tried`` and ``events`` loses its oldest entry, one
     at a time, until each holds only its newest; then the oldest artifacts go the
     same way. A leading ``truncated`` key counts what each list left out, and is
-    absent when nothing was. The trimmed reply keeps non-ASCII characters
-    unescaped, because an escaped emoji costs twelve characters of the budget, so
-    the artifacts pass through the reply's own normalization first: two keys it
-    would merge are merged here, the later value kept, and counted as left out. Goal,
-    phase, next and one entry of each list always fit: at most 2,000 characters a
-    field, under 40,000 escaped.
+    absent when nothing was.
+
+    The trimmed reply keeps most non-ASCII characters unescaped, because an escaped
+    emoji costs twelve characters of the budget; :func:`_settled` escapes the few
+    the reply's own sanitize pass would drop or compose into the JSON syntax. The
+    artifacts pass through that same pass first, so two keys it would merge (a
+    Kelvin sign and a ``K``) are merged here, in the later one's place, and counted
+    as left out. Goal, phase, next and one entry of each list fit unless their
+    fields are mostly characters that escape to twelve.
     """
     text = json.dumps({"state": state, "events": events}, indent=2)
     if len(text) <= MAX_RESPONSE_LEN:
@@ -112,7 +117,11 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
     tried = list(state.get("tried") or [])
     held = state.get("artifacts") or {}
     counts = {"events": len(events), "tried": len(tried), "artifacts": len(held)}
-    artifacts = json.loads(sanitize_string(json.dumps(held, ensure_ascii=False)))
+    artifacts: dict[str, Any] = {}
+    pairs = json.dumps(list(held.items()), ensure_ascii=False)
+    for key, value in json.loads(sanitize_string(_settled(pairs))):
+        artifacts.pop(key, None)  # a merged key takes its newest pointer's place
+        artifacts[key] = value
 
     def render() -> str:
         doc: dict[str, Any] = {
@@ -129,16 +138,51 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
             doc = {"truncated": note, **doc}
         return json.dumps(doc, indent=2, ensure_ascii=False)
 
-    text = render()
-    while len(text) > _READ_BUDGET_CHARS or len(sanitize_string(text)) > _READ_BUDGET_CHARS:
+    while True:
+        text = render()
+        # Escaping only lengthens the text, so the cheap length rules out most
+        # candidates before the two full passes over it.
+        if len(text) <= _READ_BUDGET_CHARS:
+            text = _settled(text)
+            if len(sanitize_string(text)) <= _READ_BUDGET_CHARS:
+                return text
         if len(tried) > 1 or len(events) > 1:
             (tried if len(tried) >= len(events) else events).pop(0)
         elif len(artifacts) > 1:
             del artifacts[next(iter(artifacts))]
         else:
-            break
-        text = render()
-    return text
+            # shortcut: fields made mostly of astral combining marks or control
+            # characters still overflow here; clip fields if a real one ever does.
+            return _settled(text)
+
+
+_NON_ASCII_RUN = re.compile(r"[^\x00-\x7f]+")
+
+
+def _settled(text: str) -> str:
+    """*text* (JSON) with what ``sanitize_string`` would change in its syntax escaped.
+
+    That pass drops control and format characters and NFC-composes a combining mark
+    with the character before it, which in JSON text can be the ``n`` of a ``\\n``
+    escape or a hex digit, leaving an invalid escape behind. A
+    ``\\uXXXX`` escape decodes to the same character, so escaping every ``C*``
+    character, and every combining mark that follows an ASCII one, loses nothing.
+    """
+
+    def escape(run: re.Match[str]) -> str:
+        out: list[str] = []
+        after_ascii = True  # a run starts the text or follows an ASCII character
+        for ch in run.group():
+            kind = unicodedata.category(ch)[0]
+            if kind == "C" or (kind == "M" and after_ascii):
+                out.append(json.dumps(ch)[1:-1])
+                after_ascii = True
+            else:
+                out.append(ch)
+                after_ascii = False
+        return "".join(out)
+
+    return _NON_ASCII_RUN.sub(escape, text)
 
 
 def session_ledger_record(name: str, args: dict[str, Any]) -> str:
