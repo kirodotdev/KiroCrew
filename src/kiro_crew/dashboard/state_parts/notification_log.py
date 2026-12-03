@@ -11,11 +11,12 @@ import concurrent.futures
 import json
 import logging
 import math
+import os
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import config_dir
@@ -281,13 +282,37 @@ def _persist_notification(note: dict[str, str]) -> bool:
     broadcast) but reported via the return value so callers that need
     durability (the app push endpoint) can surface them.
     """
+    global _seen_file
     path = _notifications_path()
+    row = json.dumps(note) + "\n"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8", opener=owner_only_opener) as f:
-            f.write(json.dumps(note) + "\n")
-        # Trim if file grows too large (keep last N lines)
-        _maybe_trim_notifications(path)
+            before = os.fstat(f.fileno())
+            f.write(row)
+        # Taken once the handle is closed, so a filesystem that stamps the write time
+        # at close does not make every next append look like another writer's change.
+        try:
+            after = os.stat(path)
+        except OSError:
+            # The row is written; only the count is unknown, so the next append reads.
+            _seen_file = None
+            return True
+        # The file is read back only to decide whether to trim it. While it is
+        # exactly as this process last left it, and grew by exactly this row, the
+        # row is one more line and no read is needed until the trim is due.
+        seen = _seen_file
+        if (
+            seen is not None
+            and seen.path == path
+            and seen.signature == _stat_signature(before)
+            and (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+            and after.st_size - before.st_size == _written_size(row)
+            and seen.lines < _MAX_PERSISTED_NOTIFICATIONS * 2
+        ):
+            _seen_file = _SeenFile(path, _stat_signature(after), seen.lines + 1)
+            return True
+        _seen_file = _maybe_trim_notifications(path)
         return True
     except Exception:
         logger.debug("Failed to persist notification", exc_info=True)
@@ -338,8 +363,40 @@ def _unservable_cap() -> int:
     return max(1, _MAX_PERSISTED_NOTIFICATIONS // _UNSERVABLE_NOTIFICATION_CAP_DIVISOR)
 
 
-def _maybe_trim_notifications(path: Path) -> None:
+class _SeenFile(NamedTuple):
+    """What this process last knew for certain about the notifications file."""
+
+    path: Path
+    #: ``_stat_signature`` of the file when ``lines`` was counted.
+    signature: tuple[int, int, int, int]
+    #: Lines ``_read_notification_lines`` finds in it. It may run one high (a row
+    #: appended onto an unterminated last line adds no line), which only brings the
+    #: next read forward.
+    lines: int
+
+
+#: Rebound only by ``_persist_notification``. Each value pairs a signature with the
+#: line count the file had at that signature, so a value the file does not match
+#: (another writer, another thread's append) costs one read, not a wrong count.
+_seen_file: _SeenFile | None = None
+
+
+def _stat_signature(stat: os.stat_result) -> tuple[int, int, int, int]:
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def _written_size(row: str) -> int:
+    """Bytes ``row`` takes on disk through a text-mode handle, which writes ``os.linesep``."""
+    return len(row.replace("\n", os.linesep).encode("utf-8"))
+
+
+def _maybe_trim_notifications(path: Path) -> _SeenFile | None:
     """Trim the notifications file if it exceeds 2x the max.
+
+    Returns the signature and line count of the file it read when it trims nothing.
+    After a trim it returns ``None``, as when the read fails: the next append reads
+    the file the trim left, once per trim, rather than trusting a count of what this
+    call wrote when another writer may have replaced it since.
 
     Expired passive rows are discarded BEFORE the recency cap — the same
     displacement hazard as the load path: trimming the
@@ -370,9 +427,12 @@ def _maybe_trim_notifications(path: Path) -> None:
     a CRLF or bare-CR row still matches the raw dedupe key its source record carries.
     """
     try:
+        before = _stat_signature(os.stat(path))
         lines = _read_notification_lines(path)
         if len(lines) <= _MAX_PERSISTED_NOTIFICATIONS * 2:
-            return
+            # Paired with the signature taken BEFORE the read: a change made during
+            # or after it leaves the file at a signature that does not match it.
+            return _SeenFile(path, before, len(lines))
         live: list[int] = []
         unservable: list[int] = []
         for index, line in enumerate(lines):
@@ -396,5 +456,7 @@ def _maybe_trim_notifications(path: Path) -> None:
             mode=0o600,
             newline="",
         )
+        return None
     except Exception:
         logging.getLogger(__name__).debug("notification trim failed", exc_info=True)
+        return None

@@ -67,3 +67,18 @@ def _isolate_builtin_template_scan(_floor_monkeypatch):
     if catalog is None:
         return
     _floor_monkeypatch.setattr(catalog, "_builtin_memo", None)
+
+
+@per_test_guard
+def _forget_seen_notifications_file(_floor_monkeypatch):
+    """Give each test no remembered notifications-file line count (``_seen_file``).
+
+    A count kept from an earlier test's file would let an append skip the read that
+    decides the trim. Only an imported module can hold one.
+    """
+    module = sys.modules.get("kiro_crew.dashboard.state_parts.notification_log")
+    if module is not None:
+        # ``raising=False``: a tree with the production change reverted (prove.py)
+        # has no such global, and the guard must not turn every test there into a
+        # setup error.
+        _floor_monkeypatch.setattr(module, "_seen_file", None, raising=False)
