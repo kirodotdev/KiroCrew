@@ -1,16 +1,15 @@
 /** Mark activation lives entirely in the point shader, without another canvas. */
 import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
-import type { GraphCluster, GraphNodeRow } from '../../../api/client/memory'
+import type { GraphNodeRow } from '../../../api/client/memory'
 import { HitQueue, byCluster, flash, lightEnd, spread, RISE_MS, FADE_MS, type Light } from './graphActivity'
 export const LIT_GROWTH = 0.12
 export const LINK_BOW = 0.15
 export const MEMORY_ACTIVITY_EVENT = 'mc:memory-activity'
 export type ActivityUniforms = { clock: number[]; centre: number[]; light: number[] }
-export type ActivityFrame = { store: string; kind: string; ids: string[]; ts: number; layout?: string; clusters?: Record<string, number> }
+export type ActivityFrame = { store: string; kind: string; ids: string[]; ts: number }
 export type RunnerDeps = {
   graph: () => CosmosGraph | null
-  shown: () => { mode: 'clusters' | 'nodes'; items: readonly (GraphCluster | GraphNodeRow)[] }
-  layout: () => string | undefined
+  shown: () => { items: readonly GraphNodeRow[] }
   dark: () => boolean; movedAt: () => number; now?: () => number
   /** Draws what was staged; the tab's own never ends a running motion. */
   draw?: () => void
@@ -52,8 +51,9 @@ export class ActivityRunner {
   }
   push(frame: ActivityFrame) {
     if (!this.on || !Array.isArray(frame.ids)) return
-    const clusters = frame.layout && frame.layout === this.deps.layout() ? frame.clusters : undefined
-    this.queue.push(frame.ids.filter(i => typeof i === 'string'), frame.kind, this.now(), clusters)
+    // Ids are salted per layout file, the same across placements, so a frame
+    // lights its memories by id whatever placement it was read at.
+    this.queue.push(frame.ids.filter(i => typeof i === 'string'), frame.kind, this.now())
     this.schedule()
   }
   reset() { this.items = null; this.queue.clear(); this.clearLights() }
@@ -83,10 +83,8 @@ export class ActivityRunner {
     const shown = this.deps.shown()
     if (this.items !== shown.items) {
       this.items = shown.items; this.index = new Map()
-      if (shown.mode === 'nodes') {
-        shown.items.forEach((n, i) => this.index.set((n as GraphNodeRow).id, i))
-        this.members = byCluster(shown.items as GraphNodeRow[])
-      } else this.members = new Map()
+      shown.items.forEach((n, i) => this.index.set(n.id, i))
+      this.members = byCluster(shown.items as GraphNodeRow[])
     }
     return shown
   }
@@ -96,19 +94,10 @@ export class ActivityRunner {
     const shown = this.indexed()
     for (const [i, l] of this.lights) if (lightEnd(l) <= now) this.lights.delete(i)
     const litClusters = new Set<number>()
-    for (const { id, kind, cluster: hitCluster } of hits) {
-      if (shown.mode === 'clusters') {
-        const disc = shown.items.findIndex(c => (c as GraphCluster).id === hitCluster)
-        if (disc >= 0) {
-          const s = flash(disc, now)
-          for (const [i, l] of s.lights) this.lights.set(i, l)
-          this.end = Math.max(this.end, s.end)
-        }
-        continue
-      }
+    for (const { id, kind } of hits) {
       const hit = this.index.get(id)
       if (hit === undefined) continue
-      const cluster = (shown.items[hit] as GraphNodeRow).cluster
+      const cluster = shown.items[hit].cluster
       // One origin per cluster per batch, even if recall returns many matches.
       if (kind === 'recall' && litClusters.has(cluster)) continue
       if (kind === 'recall') litClusters.add(cluster)

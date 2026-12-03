@@ -26,6 +26,15 @@ describe('lit marks in cosmos.gl point shader', () => {
     expect(out.split('this._kcPickOnClick || this.findHoveredItem(!0)')).toHaveLength(2)
     expect(out.split('!this._isDestroyed && ((this.config.onContextMenu || this.config.onPointContextMenu')).toHaveLength(2)
     expect(out.split('this._kcPickOnClick && (this._kcPickOnClick = !1, this.findHoveredItem(!0));')).toHaveLength(2)
+    // A finger entering or moving on the canvas is no hover pointer: no hover pick holds a
+    // pan's frames. Its entry clears the hover a mouse or pen left. Pinned whole, so any
+    // extra condition on either handler shows here.
+    const enter = '.on("pointerenter.cosmos", (i) => {\n      i.isPrimary && (this._isPointerOnCanvas = i.pointerType !== "touch", this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, i.pointerType === "touch" && (this.currentEvent = i, this.processHoverResult(null, null)), this.requestRender());\n    })'
+    const move = '        if (this._isPointerOnCanvas = i.pointerType !== "touch", this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, this.currentEvent = i, this.updateMousePosition(i),'
+    expect(out.split(enter)).toHaveLength(2)
+    expect(out.split(move)).toHaveLength(2)
+    expect(out.split('this._isPointerOnCanvas = i.pointerType !== "touch"')).toHaveLength(3)
+    expect(out).not.toContain('this._isPointerOnCanvas = !0')
     expect(ACTIVITY_GLSL).toContain('flash * 0.45')
     expect(out).toContain('  vec4 kcLight;\n} drawVertex;')
     expect(out).toContain('uniform vec4 kcClock;')

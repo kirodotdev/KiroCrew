@@ -40,9 +40,23 @@ This RFC proposes:
   file, `graph_layout.sqlite`, next to each store's database.
 - **Keep the file current by placing each new or changed row.** Nothing else
   moves. A full rebuild runs in the background when drift is large.
-- **Serve the graph by zoom level.** Zoomed out, the server sends clusters with
-  counts. Zoomed in, the browser asks for the nodes inside the view box. Search
-  and box select run on the server over every node.
+- **Draw memories at every zoom.** The browser asks for the nodes inside the
+  view box at every zoom and draws each box as soon as its last page lands; there is no
+  cluster stage. A store of any size is read whole and every dot is drawn at
+  every zoom. The overview's clusters name the topics, colour and ink their
+  dots, and draw each topic's own round, dim, under its dots, so a topic reads
+  as one whole round from the first frame. Search and box select run on the server
+  over every node. This replaced "zoomed out, the server sends clusters" on
+  2026-12-03, after Ray's finding on a real 22k store: the discs carried no
+  meaning for him, and while vectors were being filled they hid the dots
+  through two zoom-ins, because every store change threw the arrived pages
+  away. A change under one build now keeps every drawn page and replaces each
+  as its new read lands.
+
+  <!-- MEASURED: the 22k and 92k far-view table from the dots-only timing run goes here. -->
+  | store | far view: first dots / all dots | pan and pinch frame p95 | load |
+  |---|---|---|---|
+  | to be filled from the measuring run | | | |
 - **Place rows with no vector by their tags.**
 - **Draw with cosmos.gl 3.x** instead of sigma 3, in a lazy chunk. On an NVIDIA
   T4 it spends about 0.7 ms per frame against sigma's 6.2 ms at 23k, which is
@@ -188,7 +202,7 @@ scoping as today's graph route, and none of it is tied to a renderer:
 
 | Route | Returns |
 |---|---|
-| `GET /api/memory/graph/overview?store=` | clusters with position, radius and count, plus totals, bounds, `layout` and `revision` (moves whenever a node page could differ, so the browser reads nodes again only then) |
+| `GET /api/memory/graph/overview?store=` | clusters with position, radius and count (the topic names and rounds, the dots' colour and ink), plus totals, bounds, `layout` and `revision` (moves whenever a node page could differ, so the browser reads nodes again only then) |
 | `GET /api/memory/graph/nodes?store=&bbox=&kinds=&cursor=&limit=` | nodes in the box, heaviest first, at most 2,000 per page, with a cursor |
 | `GET /api/memory/graph/search?store=&q=&mode=&kind=` | id and position of every record the Memories list lists for the same words |
 | `GET /api/memory/graph/select?store=&bbox=&kind=` | how many nodes the box holds, loaded or not |
@@ -376,6 +390,13 @@ decisions were made while building it, in
   UMAP, PaCMAP or openTSNE, by the measurements in §5.2.
 - **Cluster labels: yes.** The build names each cluster by its most
   distinctive tokens, with no model call, and the overview shows them.
+- **Dots at every zoom, no cluster discs** (Ray, 2026-12-03, §1). Every
+  loaded dot is drawn for a store of any size, over its topic's own dim round,
+  so each topic reads as one whole round from the first frame. A tap on a
+  topic's name flies into the topic, as a tap on its disc did. A touch screen
+  has no hover, so a tapped memory's detail names its topic and that topic's
+  count. A memory forgotten from the Graph tab leaves the canvas when the
+  forget succeeds, before any read.
 - **What it shows:** facts, lessons and experiences only (§5.7).
 - **V2 stores do not fade.** V2 recall is age-neutral by default
   (`memory_v2.rank_score`: no decay; an opt-in recency boost only lifts recent

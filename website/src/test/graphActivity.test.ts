@@ -61,7 +61,7 @@ describe('one outward activation, flashed then faded together', () => {
     const store = [...items, ...Array.from({ length: 23006 }, (_, i) => ({ id: `other${i}`, x: i, y: 10, cluster: 1 }))]
     const runner = new ActivityRunner({
       graph: () => ({ setPointActivity: upload, requestRender: render }),
-      shown: () => ({ mode: 'nodes', items: store }), layout: () => 'L1',
+      shown: () => ({ items: store }),
       dark: () => false, movedAt: () => -1000, now: () => now,
     } as unknown as RunnerDeps)
     try {
@@ -93,7 +93,7 @@ describe('one outward activation, flashed then faded together', () => {
     const store = Array.from({ length: 23010 }, (_, i) => ({ id: `m${i}`, x: i, y: 0, cluster: i % 200 }))
     const runner = new ActivityRunner({
       graph: () => ({ setPointActivity: upload, requestRender: render }),
-      shown: () => ({ mode: 'nodes', items: store }), layout: () => 'L1',
+      shown: () => ({ items: store }),
       dark: () => false, movedAt: () => -1000, now: () => now,
     } as unknown as RunnerDeps)
     const runFrames = () => { const due = frames.splice(0); for (const cb of due) cb(now) }
@@ -122,7 +122,7 @@ describe('one outward activation, flashed then faded together', () => {
     let shown = items
     const runner = new ActivityRunner({
       graph: () => ({ setPointActivity: upload, requestRender: render }),
-      shown: () => ({ mode: 'nodes', items: shown }), layout: () => 'L1',
+      shown: () => ({ items: shown }),
       dark: () => false, movedAt: () => -1000, now: () => now,
     } as unknown as RunnerDeps)
     try {

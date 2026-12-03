@@ -21,13 +21,17 @@ import { MemoryRecordDetail } from './MemoryRecordDetail'
 /** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
 const PANEL_PX = 360
 
-export function MemoryGraphDetail({ store, record, nodeRef, phone, onClose, onRefresh }: {
+export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, onClose, onRefresh, onForgotten }: {
   store: string
   /** The memory to open, and its `memory_record_facets.record_ref` to read it by. */
   record: MemoryRecordRef; nodeRef: string
+  /** Its topic on the graph and how many memories that holds: a touch screen has no hover line to say it. */
+  topic?: string | null
   phone: boolean
   onClose: () => void
   onRefresh: () => void
+  /** The forget applied: the graph takes the memory off the canvas before any read. */
+  onForgotten?: () => void
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -57,7 +61,10 @@ export function MemoryGraphDetail({ store, record, nodeRef, phone, onClose, onRe
   }
   const edit = useMemoryRecordEdit({
     store, refresh, selection,
-    onApplied: changed => { setFeedback(t('memoryEditing.applied', { count: fmtNumber(changed) })); refresh() },
+    onApplied: (changed, operation) => {
+      if (operation === 'forget' && changed > 0) onForgotten?.()
+      setFeedback(t('memoryEditing.applied', { count: fmtNumber(changed) })); refresh()
+    },
   })
   // Gone from the store (forgotten here or elsewhere): nothing is left to show.
   const gone = !!read.data && !row && !read.error
@@ -65,7 +72,7 @@ export function MemoryGraphDetail({ store, record, nodeRef, phone, onClose, onRe
   const closeButton = <IconButton aria-label={t('components.modal.close')} className="flex h-8 w-8 shrink-0 items-center justify-center" onClick={onClose}><X className="lucide-inline" aria-hidden="true" /></IconButton>
   let content
   if (row) {
-    content = <MemoryRecordDetail store={store} row={row} phone={phone} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
+    content = <MemoryRecordDetail store={store} row={row} phone={phone} topic={topic} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
       onEdit={() => edit.begin({ type: 'set', row })} onForget={() => edit.begin({ type: 'forget', row })}
       onRestore={revisionId => edit.restore(row, revisionId)} onKeepCurrent={() => edit.keepCurrent(row)}
       onProposal={(proposal, operation) => edit.takeProposal(row, proposal, operation)} />
