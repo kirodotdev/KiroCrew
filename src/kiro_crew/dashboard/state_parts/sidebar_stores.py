@@ -883,14 +883,18 @@ def _load_tag_boards(self: DashboardState) -> None:
                 # facade would then serve.
                 from kiro_crew.dashboard.tag_vocabulary_read import (
                     known_tag_ids,
-                    prune_tag_ids,
+                    split_tag_ids,
                 )
 
                 known = known_tag_ids(self)
+                # Hidden, not dropped: written back by `_boards_to_persist`.
+                self._hidden_board_tag_ids = {}
                 for col in self._tag_boards:
                     tag_ids = col.get("tag_ids")
                     if isinstance(tag_ids, list):
-                        col["tag_ids"] = prune_tag_ids(tag_ids, known)
+                        col["tag_ids"], hidden = split_tag_ids(tag_ids, known)
+                        if hidden:
+                            self._hidden_board_tag_ids[col["id"]] = hidden
         self._tag_boards_load_failed = not boards_ok
     except Exception:
         logger.warning("Failed to load sidebar columns", exc_info=True)
@@ -974,9 +978,24 @@ def save_tag_boards(self: DashboardState) -> None:
     unparsed = getattr(self, "_unparsed_tag_board_entries", [])
     self._atomic_write_json(
         config_dir() / self._TAG_BOARDS_FILE,
-        [*self._tag_boards, *unparsed],
+        [*_boards_to_persist(self, self._tag_boards), *unparsed],
     )
     self.bump_tags_generation()
+
+
+def _boards_to_persist(self: DashboardState, boards: list[dict]) -> list[dict]:
+    """*boards* with each column's hidden tag ids (see the boot load) written back."""
+    from kiro_crew.dashboard.tag_vocabulary_read import with_hidden
+
+    hidden = getattr(self, "_hidden_board_tag_ids", {})
+    return [
+        (
+            {**col, "tag_ids": with_hidden(col.get("tag_ids") or [], hidden[col.get("id")])}
+            if col.get("id") in hidden and isinstance(col.get("tag_ids", []), list)
+            else col
+        )
+        for col in boards
+    ]
 
 
 def save_tag_boards_snapshot(self: DashboardState, snapshot: list[dict]) -> None:
@@ -998,7 +1017,10 @@ def save_tag_boards_snapshot(self: DashboardState, snapshot: list[dict]) -> None
     """
     _refuse_write_after_failed_load(self, "_tag_boards_load_failed", self._TAG_BOARDS_FILE)
     unparsed = getattr(self, "_unparsed_tag_board_entries", [])
-    self._atomic_write_json_strict(config_dir() / self._TAG_BOARDS_FILE, [*snapshot, *unparsed])
+    self._atomic_write_json_strict(
+        config_dir() / self._TAG_BOARDS_FILE,
+        [*_boards_to_persist(self, snapshot), *unparsed],
+    )
     self.bump_tags_generation()
 
 

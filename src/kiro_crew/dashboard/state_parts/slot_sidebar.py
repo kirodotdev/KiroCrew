@@ -192,6 +192,9 @@ def init_sidebar_fields(self: _ChatSlot) -> None:
     # on the client. Tool-approval prompts stay exempt. Durable like ``pinned``; never set by an agent.
     self.muted = False
     self.tags = []  # assigned tag ids (see DashboardState._tags)
+    # Persisted ids the vocabulary does not list: hidden, written back on save
+    # (`tag_vocabulary_read.split_tag_ids`).
+    self._hidden_tag_ids = []
     # Change identity for tag snapshots. Orderable (see mint_tags_revision):
     # equality identifies a specific frame, and the sequence prefix lets a
     # client classify an unseen older snapshot as stale rather than newer.
