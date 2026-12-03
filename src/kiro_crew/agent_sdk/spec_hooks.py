@@ -1543,8 +1543,11 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     (``kas_unread_commands.over_limit_notice``), and so do the read and write
     ``allowedPaths`` past theirs (``kas_unread_commands.allowed_paths_notice``).
     A Bot's worker gets its own deny wording (``kas_tool_view.deny_sentences``).
+    No sentence says a command runs or is not refused for an agent whose own rules
+    refuse every shell command (``kas_shell_refused.keys_say_shell_refused``).
     """
     from kiro_crew.acp.kas_deny_cli_forms import split_sent_as_cli
+    from kiro_crew.acp.kas_shell_refused import keys_say_shell_refused
     from kiro_crew.acp.kas_unread_commands import allowed_paths_notice, over_limit_notice
     from kiro_crew.agent_sdk.kas_tool_view import (
         allow_exclude_limit,
@@ -1556,6 +1559,7 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     from kiro_crew.mcp_oauth_projection import oauth_servers_in
     from kiro_crew.platform.allowed_commands import UNREADABLE_ENTRY_MARK as MARK
 
+    shell_refused = keys_say_shell_refused(keys)
     # A deny entry sent as kiro-cli sends it says what it refuses, never "no effect".
     sent_as_cli, keys = split_sent_as_cli(agent, keys, agent == MATE_WORKER_AGENT)
     judged, deny_rest, keys = split_deny_notices(keys)
@@ -1599,7 +1603,8 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
             "receive. Kiro Crew's own approval gate still enforces them: it refuses what "
             "they do not cover, and what they cover may ask for approval."
         )
-    sentences.extend(deny_sentences(agent, judged, deny_rest if worker else [], worker))
+    unjudged = deny_rest if worker else []
+    sentences.extend(deny_sentences(agent, judged, unjudged, worker, shell_refused))
     if unmet:
         matchers = [k[len(_UNMET_POST_TOOL_KEY_PREFIX) : -1] for k in unmet]
         sentences.append(unmet_post_tool_matchers_sentence(agent, matchers))
@@ -1623,7 +1628,7 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
             f"or one whose exclude list has more than {allow_exclude_limit()} "
             "patterns, is not sent, so what it allows asks for approval."
         )
-    if any(".deniedCommands: " in key for key in rest):
+    if not shell_refused and any(".deniedCommands: " in key for key in rest):
         notice += (
             " Kiro Crew does not check those deniedCommands entries, so a command only they "
             "name is not refused on this backend."
