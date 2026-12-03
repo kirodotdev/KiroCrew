@@ -2509,6 +2509,22 @@ written once before the child exists. No AWS variable is set, so plain `aws`
 reads what it read before. The hand-out is used only through the prefix the
 tool's reply gives, which names that config file.
 
+**What a host that is not served is told** (`resolve.NOT_SERVED`). The refusal
+is not a dead end: it says the host may reach AWS another way that its
+administrator set up, and the agent's copy adds the step
+(`resolve.NOT_SERVED_STEP`): tell the person what it ran and ask which way the
+host uses. The text names no route and no tool, because Kiro Crew points an
+agent at no credential tool it does not own. The person's card shows the same
+reason, and in place of the sign-in step (`identity.SIGN_IN_STEP`), which changes
+nothing there, it says to tell the agent the host's other way
+(`identity.OTHER_WAY_STEP`). Both readers are chosen by a flag, not by the
+sentence: `Resolved.served` is carried on the ask (`state.Ask.served`) to the
+card and to the refusal. `AWS_HANDOUT_LINE` in `deny_guidance.py` says a refusal
+gives no access through that call and does not mean the host has no AWS access.
+No text Kiro Crew sends an agent tells it to act on what the tool's answer
+says: the agent reports the answer, and
+`test_deny_guidance_aws_no_profile_push.py` holds every surface to that.
+
 **Only a person answers the first ask for an identity** (`person_ask`,
 `aws_vend.hold`). Four mechanisms, each needed:
 
