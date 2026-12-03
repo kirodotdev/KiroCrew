@@ -100,10 +100,13 @@ function createHomeLock({
   }
 
   // Run the very command the stale and orphan dialogs name for PORT, for a
-  // gateway nothing restarts. No --expect-pid: it pins its signal with a pidfd,
-  // which only Linux has, and these holders are macOS orphans. The CLI still
-  // signals only a Kiro Crew listener on PORT and refuses one the desktop app
-  // runs. The caller re-proves the holder right before it calls this.
+  // gateway nothing restarts: a macOS orphan, or this home's lock holder with
+  // no service behind it. No --expect-pid, for two reasons: it pins its signal
+  // with a pidfd, which macOS lacks, and the CLI treats it as the owning app's
+  // stop, so it would skip the refusal of a gateway that another running
+  // desktop app supervises. The CLI still signals only a Kiro Crew listener on
+  // PORT and refuses one the desktop app runs. The caller re-proves the holder
+  // right before it calls this.
   // It is a "Stop and restart", so the gateway's kept YOLO and chat trust are
   // kept (`--keeps-grants`): only a Quit or Stop the user chose ends them.
   function runPortStop() {

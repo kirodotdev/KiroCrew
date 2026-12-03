@@ -10,6 +10,7 @@ const { test } = require("node:test");
 const assert = require("node:assert");
 
 const { createHolderDecision } = require("../runtime/gateway/holder-decision");
+const { createHomeLock } = require("../runtime/gateway/home-lock");
 
 const OTHER_TREE_COMMAND = "/opt/kirocrew-runtime/0.13.1/bin/python3.12 -m kiro_crew gateway --no-open --port 5476";
 const STOP_BUTTONS = ["Stop and restart", "Continue with existing gateway", "Quit"];
@@ -48,7 +49,9 @@ function homeHolder({
         dialogs.push(options);
         dialogShown = true;
         if (lockPidAfterDialog === 0) port.held = false;
-        return { response: Math.max(0, options.buttons.indexOf(choose)) };
+        const response = options.buttons.indexOf(choose);
+        assert.notStrictEqual(response, -1, `the dialog has no "${choose}" button`);
+        return { response };
       },
     },
     path: path.posix,
@@ -100,6 +103,13 @@ test("Stop and restart stops this home's older gateway and starts the bundled ba
   }
 });
 
+test("a holder replaced while the dialog was open is not stopped on the first answer; the app asks again", async () => {
+  const { decision, dialogs, stops } = homeHolder({ choose: "Stop and restart", lockPidAfterDialog: 5151 });
+  assert.strictEqual(await decision.resolveGatewayConflict(), "spawn");
+  assert.strictEqual(dialogs.length, 2, "the new holder gets its own dialog");
+  assert.deepStrictEqual(stops, ["port"], "one stop, after the second answer");
+});
+
 test("Quit aborts and stops nothing", async () => {
   const { decision, stops } = homeHolder({ choose: "Quit" });
   assert.strictEqual(await decision.resolveGatewayConflict(), "abort");
@@ -129,4 +139,29 @@ test("an unproven, service-owned, same-version or unpackaged holder keeps today'
     assert.strictEqual(dialogs.length, 0, JSON.stringify(options));
     assert.deepStrictEqual(stops, []);
   }
+});
+
+// --expect-pid is the owning app's stop: with it the CLI would not refuse a
+// gateway that another running desktop app supervises.
+test("the port stop is the command the dialog names, with no pid pin", async () => {
+  const calls = [];
+  const lock = createHomeLock({
+    fs: {},
+    path: path.posix,
+    execFile(file, args, options, callback) {
+      calls.push(args);
+      callback(null, "", "");
+    },
+    app: { isPackaged: true },
+    processObj: { platform: "linux", env: {} },
+    home: "/virtual/home",
+    port: 5476,
+    isWindows: false,
+    log: () => {},
+    lsofHoldsFile: async () => false,
+    snapshotGatewayPortPids: async () => [],
+    resolveGatewayBin: () => "/opt/kc/bin/kirocrew",
+  });
+  assert.strictEqual(await lock.runPortStop(), true);
+  assert.deepStrictEqual(calls, [["stop", "--port", "5476", "--keeps-grants"]]);
 });

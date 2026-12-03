@@ -922,12 +922,17 @@ same warning when it is a plain local Kiro Crew listener proven to hold this
 data folder's `gateway.lock` (the lock names its pid and it has the file
 open), and the warning always offers Stop and restart for it: the stop proves
 the same pid holds the lock again, then runs the same `kirocrew stop --port
-<port>`. Without that stop, quitting and reopening the app would find the
-same gateway every time, because the app stops only a gateway it spawned.
-Unknown owners, remote tunnels, a service-managed gateway of a separate
-install (on Linux, also one whose cgroup names a systemd unit), a gateway that holds no lock for this home, same or newer versions,
-Windows, and moved AppImages keep the existing reuse behavior. The shell does not restart or force-stop a stale gateway without
-the user's choice.
+<port>`. That stop has no `--expect-pid` on Linux either: the CLI treats
+`--expect-pid` as the owning app's stop and would skip its refusal of a gateway
+that another running desktop app supervises. Without that stop,
+quitting and reopening the app would find the same gateway every time, because
+the app stops only a gateway it spawned. Unknown owners, remote tunnels, a
+service-managed gateway of a separate install (on Linux, also one whose cgroup
+ends in a `.service` unit or cannot be read, which leaves out a gateway started
+from a shell that itself runs as a user service), a gateway that holds no lock
+for this home, same or newer versions, Windows, and moved AppImages keep the
+existing reuse behavior. The shell does not restart or force-stop a stale
+gateway without the user's choice.
 
 On Windows a gateway left running from another install folder (an older
 install, or another copy of the app) reads as `foreign`, because only this
