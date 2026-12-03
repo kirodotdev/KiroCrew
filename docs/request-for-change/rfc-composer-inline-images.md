@@ -5,7 +5,7 @@ author: hanhtd2
 created: 2026-12-03
 last-audited: 2026-12-03
 audited-at: 38b93a7d
-doc-pr: null
+doc-pr: 46639
 implementation-prs: []
 tracking-issues: [46573]
 supersedes: []
