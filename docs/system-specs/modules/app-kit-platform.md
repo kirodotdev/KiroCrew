@@ -9184,9 +9184,12 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   the wheel copy does (E9, `builtin_adoption_checks.widening_refusal`), and the pin tool
   counts it at level 44.
 * **Backed before it starts.** An unattended task must name its agent, whose spec must
-  approve no call itself (`preapproves`, as for an allowlist); it needs the gateway's hook
-  manager (none refuses the call) and works in its `work_dir`, the app's data directory
-  when none is given (no data directory refuses). Once it has a place in the bound it
+  approve no call itself (`preapproves`, as for an allowlist, judged again of the spec the
+  turn launches); it needs the gateway's hook manager (none refuses the call) and names
+  its `work_dir`, a directory under the app's data directory and never that directory
+  itself (`work_dir_root_refusal`): the top of the data directory holds the app's own
+  files the gateway reads, `agent_mcp_policy.json` among them, which builds the agent's
+  spec, so an unattended write there would choose the agent's later grants. Once it has a place in the bound it
   holds a grant of its own, the grant chat's worker auto-approve uses
   (`hold_task_grant`, `worker_auto_approve.hold_turn_grant`, scope
   `app:<app>:turn:<label>-<hex>:autoapprove`, beside the slot grants' namespace):
@@ -9210,7 +9213,9 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   the work dir (the session's directory, which Kiro and KAS resolve a relative path
   against) and resolved through every link and `..`, bounded
   (`paths_resolver._resolved_forms_bounded`); every resolved spelling must be the work
-  dir or below it, and on Windows a path with no drive, or a UNC path, cannot be told.
+  dir or below it, compared case and all (a volume may tell names apart by case alone, so
+  a case-variant of the work dir is not taken for it), and on Windows a path with no
+  drive, or a UNC path, cannot be told.
   A refusal is `unattended_grant` or `unattended_work_dir`. Then a critical
   `approval_pending` row (`source=app_agent_turn`, `metadata.app`, `metadata.unattended`)
   is written before anything else runs, and an unwritable one refuses

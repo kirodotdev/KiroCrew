@@ -325,10 +325,10 @@ class AgentTurnPool:
         steps and *max_credits* the credits billed, and either stops the task, which
         :attr:`PooledTurn.stopped` then names. Level 44 (``agent_turn_unattended``): with
         *unattended* (an app that declares ``permissions.unattended``), a call on the
-        allowlist whose every path is inside the work dir (the app's data directory when
-        none is given) and that the hook gate does not deny is approved without a prompt,
-        and every other call is refused, never asked. *tools* and *unattended* need
-        *agent*.
+        allowlist whose every path is inside the work dir (a directory under the app's
+        data directory, never the data directory itself) and that the hook gate does not
+        deny is approved without a prompt, and every other call is refused, never asked.
+        *tools* needs *agent*; *unattended* needs *agent* and *work_dir*.
 
         Raises :class:`AgentTurnRefused` for a work dir, a spawn ceiling, an allowlist
         or an unattended grant that refuses, ``ValueError`` for a malformed label, model,
@@ -367,10 +367,8 @@ class AgentTurnPool:
         if controls.unattended:
             if sdk._hooks() is None:
                 raise _refuse(app, agent, "no tool gate can judge an unattended task's calls")
-            # Unattended, the session always works in the app's own tree.
-            work_dir = sdk._data_dir if work_dir is None else work_dir
             if work_dir is None:
-                raise _refuse(app, agent, "this app has no data directory to run a task in")
+                raise _refuse(app, agent, "an unattended task names its work dir")
         open_kwargs: dict[str, Any] = {}
         if model:
             open_kwargs["model"] = model
@@ -378,6 +376,10 @@ class AgentTurnPool:
             open_kwargs["reasoning_effort_override"] = effort
         if work_dir is not None:
             cwd, reason = await asyncio.to_thread(work_dir_refusal, sdk._data_dir, work_dir)
+            if not reason and controls.unattended:
+                from kiro_crew.apps.agent_turn_unattended import work_dir_root_refusal
+
+                reason = await asyncio.to_thread(work_dir_root_refusal, sdk._data_dir, cwd)
             if reason:
                 raise _refuse(app, agent, reason)
             open_kwargs["cwd"] = controls.root = cwd

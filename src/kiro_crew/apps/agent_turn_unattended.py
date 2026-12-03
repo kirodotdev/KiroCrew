@@ -11,6 +11,9 @@ auto-approve (``worker_auto_approve``), whose grant this reuses.
 * **Declared, approved, enabled.** ``permissions.unattended`` (``unattended_grant``: shown
   at install, held on an update that adds it), read before every task with the owner's
   approval and sealed enable (``flag_grant.FlagGrant.refusal``).
+* **Its own work dir.** The task names a work dir, a directory under the app's data
+  directory and never that directory itself, whose top holds the app's own files the
+  gateway reads (:func:`work_dir_root_refusal`).
 * **A grant of the task's own.** :func:`hold_task_grant` holds
   ``worker_auto_approve.hold_turn_grant``: ``SafetyOverride.activate_scoped``, refused when
   the approval-mode policy denies ``yolo``, SEL-audited before it exists, capped at 24h
@@ -29,6 +32,7 @@ Nothing here names an app.
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -66,16 +70,17 @@ def _is_shell(event: Any, names: tuple[str, ...]) -> bool:
 
 
 def _real_forms(path: str) -> set[str] | None:
-    """Every link-resolved spelling of *path*, compared in one form; None when unknown.
+    """Every link-resolved spelling of *path*, normalized; None when it cannot be told.
 
     The bounded resolver the gates share (``paths_resolver._resolved_forms_bounded``,
-    which resolves a path that does not exist yet through its existing parents), folded
-    as ``mate_held_scope`` compares paths. Unknown for a blank path, a resolution that
-    stalls or gives nothing (a UNC path), and on Windows a path with no drive.
+    which resolves a path that does not exist yet through its existing parents). The
+    spellings keep their case: this answer approves a call, and a volume may tell two
+    names apart by case alone, so a case-variant spelling of the work dir is not taken
+    for it. Unknown for a blank path, a resolution that stalls or gives nothing (a UNC
+    path), and on Windows a path with no drive.
     """
     import ntpath
 
-    from kiro_crew.mate_held_scope import _fold
     from kiro_crew.platform import allowed_paths
     from kiro_crew.security.paths_resolver import PathResolutionStalled, _resolved_forms_bounded
 
@@ -85,7 +90,12 @@ def _real_forms(path: str) -> set[str] | None:
         resolved = _resolved_forms_bounded(path)
     except PathResolutionStalled:
         return None
-    return {_fold(form) for form in resolved} or None
+    return {os.path.normpath(form) for form in resolved} or None
+
+
+def _within(path: str, root: str) -> bool:
+    """Whether the normalized *path* is *root* or below it, compared case and all."""
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
 def work_dir_refusal_for_call(event: Any, root: str) -> str:
@@ -99,9 +109,10 @@ def work_dir_refusal_for_call(event: Any, root: str) -> str:
     whose paths cannot be told, so they are not inside. Each path is anchored at the
     task's work dir *root* (the session's directory, which Kiro and KAS resolve a
     relative path against) and resolved through every link, ``..`` included, bounded;
-    every resolved spelling must be *root* or below it.
+    every resolved spelling must be *root* or below it, compared case and all
+    (:func:`_real_forms`), so a case-variant name is refused, never taken for *root*.
     """
-    from kiro_crew.mate_held_scope import _anchored, _inside, _names_unscanned_targets
+    from kiro_crew.mate_held_scope import _anchored, _names_unscanned_targets
     from kiro_crew.platform.tool_paths import edit_target_candidates
 
     call = call_names(event)
@@ -133,8 +144,32 @@ def work_dir_refusal_for_call(event: Any, root: str) -> str:
         forms = _real_forms(anchored) if anchored else None
         if forms is None:
             return "a path in the call could not be resolved"
-        if not all(any(form == base or _inside(form, base) for base in roots) for form in forms):
+        if not all(any(_within(form, base) for base in roots) for form in forms):
             return "a path in the call is outside the app's work dir"
+    return ""
+
+
+def work_dir_root_refusal(data_dir: str | os.PathLike[str] | None, cwd: str) -> str:
+    """Why the checked work dir *cwd* cannot hold an unattended task, or ``""``. Blocking.
+
+    It must be a directory below the app's data directory, never that directory
+    itself: the gateway reads the app's own files at its top (``agent_mcp_policy.json``,
+    which builds the agent's spec), and an unattended write there would choose the
+    agent's later grants with nobody asked.
+    """
+    from pathlib import Path
+
+    if data_dir is None:
+        return "this app has no data directory to run a task in"
+    try:
+        root = Path(os.fspath(data_dir)).resolve(strict=True)
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return "the app's data directory could not be resolved"
+    if Path(cwd) == root:
+        return (
+            "an unattended task's work dir is a directory under the app's data "
+            "directory, never the data directory itself"
+        )
     return ""
 
 
@@ -206,4 +241,5 @@ __all__ = [
     "hold_task_grant",
     "unattended_refusal",
     "work_dir_refusal_for_call",
+    "work_dir_root_refusal",
 ]

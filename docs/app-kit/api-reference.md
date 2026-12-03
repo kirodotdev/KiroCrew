@@ -3125,8 +3125,9 @@ done = await pool.run(
 `unattended=True` is for an app that declares `"unattended": true` under `permissions`
 (shown at install; an update that adds it waits for the owner). A tool call is approved
 without a prompt only when its tool is on `tools` (when given), every path it touches is
-inside `work_dir` (your `ctx.data_dir` when `None`) and your owner's policy does not deny
-it. Any other call is refused and nobody is asked: a shell command, a tool whose files
+inside `work_dir` and your owner's policy does not deny it. `work_dir` is required: a
+directory under `ctx.data_dir`, never `ctx.data_dir` itself, whose top holds your app's
+own files the gateway reads (`agent_mcp_policy.json`). Any other call is refused and nobody is asked: a shell command, a tool whose files
 cannot be told from the call, a path outside `work_dir` or through a link out of it, a
 call your owner's policy denies or that only a person may approve. It needs `agent` and
 the gateway's tool gate, and an agent whose spec approves no call itself; a task the

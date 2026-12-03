@@ -213,13 +213,32 @@ def test_an_unattended_task_approves_only_within_its_limits_and_never_asks(
     assert waa._held == {}
 
 
-def test_an_unattended_task_without_a_work_dir_works_in_the_apps_data(
-    monkeypatch, work: Path, spec, declared, sel_rows
+def test_an_unattended_task_works_below_the_apps_data_directory_never_at_its_top(
+    monkeypatch, work: Path, spec, declared, denials
 ) -> None:
+    """The top of the data directory holds the app's own files the gateway reads."""
     streaming(monkeypatch, [])
     manager = Manager()
-    run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, unattended=True))
+    pool = sdk(manager, work.parent, Gate()).pool()
+    for top in (None, work.parent):
+        with pytest.raises(AgentTurnRefused):
+            run(pool.run("x", agent=AGENT, unattended=True, work_dir=top))
+    assert manager.opened == [] and len(denials) == 2
+    run(pool.run("x", agent=AGENT, unattended=True, work_dir=work))
     assert manager.opened[0]["cwd"] == str(work)
+
+
+def test_a_case_variant_of_the_work_dir_is_not_the_work_dir(tmp_path: Path) -> None:
+    """A volume may tell names apart by case; containment never folds case away."""
+    root = tmp_path / "data" / "Work"
+    root.mkdir(parents=True)
+    twin = tmp_path / "data" / "work"
+    if twin.exists():
+        pytest.skip("this volume does not tell names apart by case")
+    twin.mkdir()
+    (twin / "private.txt").write_text("x\n", encoding="utf-8")
+    event = read("twin", twin / "private.txt")
+    assert una.work_dir_refusal_for_call(event, str(root.resolve()))
 
 
 def test_an_approval_that_cannot_be_recorded_is_refused(
@@ -228,7 +247,8 @@ def test_an_approval_that_cannot_be_recorded_is_refused(
     sel_rows.log_tool_invocation.side_effect = _raise_on_critical
     streaming(monkeypatch, [read("r1", work / "src" / "a.py")])
     manager = Manager()
-    run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, unattended=True))
+    pool = sdk(manager, work.parent, Gate()).pool()
+    run(pool.run("x", agent=AGENT, unattended=True, work_dir=work))
     assert manager.provider.approved == [] and manager.provider.rejected == ["r1"]
     mechanisms = [
         (r.get("metadata") or {}).get("mechanism")
@@ -245,7 +265,7 @@ def test_an_unattended_task_its_backing_cannot_hold_is_refused_before_a_session_
     streaming(monkeypatch, [])
     manager = Manager()
     gate: Any = Gate()
-    data_dir: Path | None = work
+    data_dir: Path | None = work.parent
     if setup == "undeclared":
         declared["refusal"] = "not_declared"
     elif setup == "no_gate":
@@ -254,8 +274,9 @@ def test_an_unattended_task_its_backing_cannot_hold_is_refused_before_a_session_
         data_dir = None
     else:
         spec["allowedTools"] = ["@gh"]
+    pool = sdk(manager, data_dir, gate).pool()
     with pytest.raises(AgentTurnRefused):
-        run(sdk(manager, data_dir, gate).pool().run("x", agent=AGENT, unattended=True))
+        run(pool.run("x", agent=AGENT, unattended=True, work_dir=work))
     assert manager.opened == [] and len(denials) == 1
     assert waa._held == {}
 
@@ -289,9 +310,10 @@ def test_the_approval_mode_ceiling_refuses_an_unattended_task(
     )
     ctx_mod.set_context(dataclasses.replace(base, governance=ceiling))
     manager = Manager()
+    pool = sdk(manager, work.parent, Gate()).pool()
     try:
         with pytest.raises(AgentTurnRefused):
-            run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, unattended=True))
+            run(pool.run("x", agent=AGENT, unattended=True, work_dir=work))
     finally:
         ctx_mod.reset_context()
     assert manager.opened == [] and len(denials) == 1
