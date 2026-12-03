@@ -843,7 +843,7 @@ def record(milestone_id: str) -> None:
     """Count one event for *milestone_id*. Call only after the action succeeded."""
     _submit(_op_count(milestone_id))
     # A non-string id is not a dict key; this helper never raises.
-    feature = _FEATURE_OF_MILESTONE.get(milestone_id) if isinstance(milestone_id, str) else None
+    feature = _FEATURE_OF_MILESTONE.get(milestone_id) if type(milestone_id) is str else None
     if feature is not None:
         feature_days.record_feature(feature)
 

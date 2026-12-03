@@ -31,8 +31,9 @@ reviewed change after a privacy sign-off.
 **State.** Three keys in the owner-only ``milestones.json``, written in the
 milestones transaction (one cross-process lock, one read-modify-write):
 
-* ``first_start``: ``{"known": true, "at": <epoch>}`` for a home first counted
-  as new, ``{"known": false}`` for any other home, ``{}`` until decided.
+* ``first_start``: ``{"known": true, "at": <epoch>}`` once a process that read
+  the home as new counts, ``{}`` until then and, on a home that existed before,
+  for good. A stored ``{"known": false}`` (an unreadable ``at``) stays decided.
 * ``tracking_since``: the local date this home began counting.
 * ``feature_days``: per feature, the local date it was first counted and the
   local dates of use in the last 28 days.
@@ -48,15 +49,23 @@ already counted today. Only the first call per feature per local day per process
 queues an operation, so a feature costs at most one milestones write a day per
 process, however often it runs.
 
-**Which home is new.** ``first_start`` is known only when, at the start of the
-process that first counts a feature on the home (the first milestones read, the
-first milestones lock or the first install id mint, whichever comes first), none
-of these existed: the install id file, ``milestones.json`` or its lock,
+**Which home is new.** Each process reads the home once, at its first milestones
+read, its first milestones lock or its first install id mint, whichever comes
+first. It reads the home as new only when none of these existed then: the
+install id file (a corrupt one included), ``milestones.json`` or its lock,
 ``crons.json``, and any ``*.jsonl`` in ``sessions/`` or its archive; and usage
-data was on at that moment. Every other home reads ``age=unknown`` for good and
-sends no ``install`` point. The install id file's modification time never dates
-an older home: it would tell a collector an install date it does not otherwise
-see.
+data was on at that moment. Only a process that read the home as new sets
+``first_start``, at its first counted operation, inside the milestones
+transaction: the first such process to count sets it and sends ``install``, and
+every later operation of any process finds it set. So a home sends ``install``
+at most once, and exactly once when a process that read it as new counts
+something, whichever process counts first. A process that read the home as not
+new leaves the start undecided and its points carry ``age=unknown``. A home
+that existed before reads as not new in every process, so its start stays
+undecided and it sends no ``install``. ``age`` counts from the first counted
+operation of the deciding process, and points sent before it carry
+``age=unknown``. The install id file's modification time never dates an older
+home: it would tell a collector an install date it does not otherwise see.
 
 **What sums give.**
 
@@ -89,8 +98,10 @@ see.
   for features already counted.
 * A process with no installed platform context counts nothing (the milestones
   policy gate), which leaves out a CLI process.
-* A home whose install id was minted by another process before the counting
-  process started reads as not new.
+* A fresh home whose every process that read it as new ends before counting
+  anything (a first boot stopped before the first use, then a restart) sends no
+  ``install``: the next process finds the install id and reads it as not new, so
+  the start stays undecided and every point carries ``age=unknown``.
 * A home used only by processes that count nothing, with usage data off, reads
   as new when it leaves none of the traces above: what such use leaves (the
   config files, ``memory.db``, ``workspace/``) a first boot writes too, so no
@@ -349,16 +360,18 @@ def _point(feature: str, use: str, age: str, days_28: str) -> tuple[str, dict[st
 
 
 def _settle_start(st: dict[str, Any], now: float, today: date, events: list) -> None:
-    """Decide once per home whether its start is known; a new home sends ``install``."""
+    """Set the start once, in a process that read the home as new; it sends ``install``."""
     if not st["tracking_since"]:
         st["tracking_since"] = today.isoformat()
     if "known" in st["first_start"]:
         return
+    # Only a process that read the home as new decides, inside the milestones
+    # transaction: the first of them to count wins, and any later one finds the
+    # start set. A process that read it as not new leaves it undecided, so a
+    # process on the same fresh home that read it as new can still decide later.
     if _home_was_new():
         st["first_start"] = {"known": True, "at": now}
         events.append(_point(INSTALL, "first", age_bucket(st, now), "1"))
-    else:
-        st["first_start"] = {"known": False}
 
 
 def _consent() -> bool:

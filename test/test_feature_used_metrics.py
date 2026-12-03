@@ -251,7 +251,7 @@ def test_a_home_that_existed_before_is_never_read_as_new(home, points, existed):
         make(home)
     _use("chat")
     assert points == [{"feature": "chat", "use": "first", "age": "unknown", "days_28": "unknown"}]
-    assert _state(home)["first_start"] == {"known": False}
+    assert _state(home)["first_start"] == {}  # no process decided a start
 
 
 def test_a_new_home_sends_install_once_and_ages_from_its_start(home, points, clock):
@@ -316,7 +316,7 @@ def test_a_trace_of_earlier_use_marks_the_home_as_not_new(home, points, make):
     make(home)
     _use("chat")
     assert _features(points) == [("chat", "first")]
-    assert _state(home)["first_start"] == {"known": False}
+    assert _state(home)["first_start"] == {}  # no process decided a start
 
 
 def test_a_home_used_with_usage_data_off_before_milestones_existed_is_not_new(home, points):
@@ -328,7 +328,7 @@ def test_a_home_used_with_usage_data_off_before_milestones_existed_is_not_new(ho
     (home / "workspace" / "memory").mkdir(parents=True)
     (home / "workspace" / "memory" / "preferences.md").write_text("x\n", encoding="utf-8")
     _use("chat")
-    assert _state(home)["first_start"] == {"known": False}
+    assert _state(home)["first_start"] == {}  # no process decided a start
     assert ("install", "first") not in _features(points)
 
 
@@ -344,7 +344,7 @@ def test_a_process_that_started_with_usage_data_off_reads_its_home_as_not_new(
     _write_config(home, telemetry={"enabled": True})
     consent.on = True
     _use("chat")
-    assert _state(home)["first_start"] == {"known": False}
+    assert _state(home)["first_start"] == {}  # no process decided a start
     assert ("install", "first") not in _features(points)
 
 
@@ -382,6 +382,143 @@ def test_a_new_home_is_still_new_when_the_beacon_mints_the_id_first(home, points
     assert (home / beacon.INSTALL_ID_FILE).exists()
     _use("chat")
     assert _features(points) == [("install", "first"), ("chat", "first")]
+
+
+def _process(reading: "bool | None" = None) -> None:
+    """Another process on the same home; *reading* stands in for one it took earlier."""
+    feature_days.reset_for_testing()
+    if reading is not None:
+        feature_days._home_new_at_start = reading
+
+
+def _installs(seen: "list[dict]") -> int:
+    return sum(1 for p in seen if p["feature"] == "install")
+
+
+@pytest.mark.parametrize("not_new_counts_first", [True, False], ids=["not_new_first", "new_first"])
+def test_two_processes_on_a_fresh_home_send_install_once_in_either_order(
+    home, points, not_new_counts_first
+):
+    _process()
+    beacon.install_id(create=True)  # A mints the id: it read the home as new
+    assert feature_days._home_new_at_start is True
+    _process()
+    milestones.load()  # B starts after the mint: it reads the home as not new
+    assert feature_days._home_new_at_start is False
+
+    def b_counts() -> None:
+        _process(False)
+        _use("chat")
+        _use("memory_recall")
+
+    def a_counts() -> None:
+        _process(True)
+        _use("chat")
+        _use("subagent")
+
+    for step in (b_counts, a_counts) if not_new_counts_first else (a_counts, b_counts):
+        step()
+    assert _state(home)["first_start"]["known"] is True
+    assert _installs(points) == 1
+    ages = {(p["feature"], p["age"]) for p in points}
+    if not_new_counts_first:
+        # B counted before the start was set: its points carry no age.
+        assert ages == {
+            ("chat", "unknown"),
+            ("memory_recall", "unknown"),
+            ("install", "lt_15m"),
+            ("subagent", "lt_15m"),
+        }
+    else:
+        assert {age for _, age in ages} == {"lt_15m"}
+
+
+def test_of_three_processes_two_that_read_new_still_send_install_once(home, points):
+    _process()
+    milestones.load()  # A reads the empty home as new
+    _process()
+    milestones.load()  # so does C, before anything is written
+    _process()
+    beacon.install_id(create=True)  # B mints: B read new too
+    _process()
+    milestones.load()  # D starts after the mint
+    assert feature_days._home_new_at_start is False
+    for reading, feature in ((False, "chat"), (True, "subagent"), (True, "lesson"), (True, "chat")):
+        _process(reading)
+        _use(feature)
+    assert _state(home)["first_start"]["known"] is True
+    assert _installs(points) == 1
+    assert _features(points) == [
+        ("chat", "first"),
+        ("install", "first"),
+        ("subagent", "first"),
+        ("lesson", "first"),
+    ]
+
+
+def test_the_new_reader_counting_days_later_ages_from_its_own_first_count(home, points, clock):
+    _process()
+    beacon.install_id(create=True)  # A reads new
+    _process(False)
+    _use("chat")  # B, on day 0
+    clock.days(3)
+    _process(True)
+    _use("subagent")  # A, three days later: it sets the start now
+    clock.days(1)
+    _process(False)
+    _use("chat")  # B again, a day after the start
+    assert points == [
+        {"feature": "chat", "use": "first", "age": "unknown", "days_28": "unknown"},
+        {"feature": "install", "use": "first", "age": "lt_15m", "days_28": "1"},
+        {"feature": "subagent", "use": "first", "age": "lt_15m", "days_28": "1"},
+        {"feature": "chat", "use": "again", "age": "1d_2d", "days_28": "2_3"},
+    ]
+
+
+def test_a_fresh_home_whose_new_reader_never_counts_sends_no_install(home, points, clock):
+    """The named limit: a first boot that ends before any use, then a restart."""
+    _process()
+    beacon.install_id(create=True)  # the first process reads new, mints, and exits
+    _process()
+    _use("chat")  # the next process finds the id
+    clock.days(1)
+    _process()
+    _use("chat")
+    assert _installs(points) == 0
+    assert _state(home)["first_start"] == {}
+    assert {p["age"] for p in points} == {"unknown"}
+
+
+def test_an_existing_home_stays_undecided_across_processes_and_days(home, points, clock):
+    _crons_file(home)
+    for _ in range(3):
+        _process()
+        _use("chat")
+        _use("subagent")
+        clock.days(1)
+    assert _installs(points) == 0
+    assert _state(home)["first_start"] == {}
+    assert {p["age"] for p in points} == {"unknown"}
+
+
+@pytest.mark.parametrize("content", [b"", b"not-a-valid-id\n"], ids=["empty", "garbage"])
+def test_a_corrupt_install_id_file_marks_the_home_as_not_new(home, points, content):
+    (home / beacon.INSTALL_ID_FILE).write_bytes(content)
+    fresh = beacon.install_id(create=True)  # the recorder's mint replaces it
+    assert len(fresh) == 32
+    _use("chat")
+    assert _installs(points) == 0
+    assert _state(home)["first_start"] == {}
+
+
+def test_a_read_only_id_call_leaves_a_corrupt_file_for_the_next_process(home, points):
+    path = home / beacon.INSTALL_ID_FILE
+    path.write_bytes(b"not-a-valid-id")
+    assert beacon.install_id(create=False) == ""
+    assert path.read_bytes() == b"not-a-valid-id"
+    _process()
+    _use("chat")
+    assert _installs(points) == 0
 
 
 def test_the_install_id_is_read_before_the_recorder_mints_it(home, consent):
@@ -528,6 +665,15 @@ def test_only_an_exact_str_passes_a_closed_check(home, points):
 def test_the_webhook_and_milestone_hooks_never_raise_on_an_unhashable_value(home, points, value):
     webhooks.count_request(value)
     milestones.record(value)
+    assert points == []
+
+
+class _UnhashableStr(str):
+    __hash__ = None  # type: ignore[assignment]
+
+
+def test_the_milestone_hook_never_raises_on_an_unhashable_str_subclass(home, points):
+    milestones.record(_UnhashableStr("widgets"))
     assert points == []
 
 

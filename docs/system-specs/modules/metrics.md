@@ -3373,17 +3373,29 @@ use.
 counted today, so a feature queues at most one milestones write per local day per
 process, however hot its path.
 
-**Which home is new.** `first_start` is known only when, at the start of the
-process that first counts a feature on the home (its first milestones read, its
-first milestones lock or its first install id mint, whichever comes first), none
-of these existed: the install id file, `milestones.json` or its lock,
-`crons.json`, and any `*.jsonl` in `sessions/` or `sessions/archive/` (a channel
-chat, an incognito chat or a cron run leaves one); and usage data was on at that
-moment, read from config as the recorder build reads it. A link or a leftover
-counts as existing. Every other home reads `age=unknown` for good and sends no
-`install` point. A first gateway boot writes `memory.db`, `sessions/.index/`,
-`workspace/`, `tasks/` and the config files before that reading, so none of them
-is in the list. The install id file's modification time is not used to date an
+**Which home is new.** Each process reads the home once, at its first
+milestones read, its first milestones lock or its first install id mint,
+whichever comes first. It reads the home as new only when none of these existed
+then: the install id file (a corrupt one too: only the call that replaces it
+removes it, after the reading), `milestones.json` or its lock, `crons.json`, and
+any `*.jsonl` in `sessions/` or `sessions/archive/` (a channel chat, an incognito
+chat or a cron run leaves one); and usage data was on at that moment, read from
+config as the recorder build reads it. A link or a leftover counts as existing.
+A first gateway boot writes `memory.db`, `sessions/.index/`, `workspace/`,
+`tasks/` and the config files before that reading, so none of them is in the
+list.
+
+Only a process that read the home as new sets `first_start`, at its first
+counted operation, inside the milestones transaction (the cross-process lock and
+read-modify-write). The first such process to count sets it and sends `install`;
+every later operation, in any process, finds it set. So a home sends `install`
+at most once, and exactly once when a process that read it as new counts
+something, whichever process counts first and however close together they
+start. A process that read the home as not new leaves `first_start` as `{}`, and
+its points carry `age=unknown`. A home that existed before reads as not new in
+every process, so its start stays `{}` and it sends no `install`. `age` counts
+from the deciding process's first counted operation; points sent before it carry
+`age=unknown`. The install id file's modification time is not used to date an
 older home: it would tell a collector an install date it does not otherwise see.
 
 **Reading the sums.**
@@ -3407,11 +3419,13 @@ makes every feature `first` again, with `age=unknown`. A clock moved back reads
 can count a later date twice. A time-zone change can skip a local day. With
 recording on and no product destination (an LTS build, a CI runner) the state is
 written and nothing is sent. A process with no installed platform context (the
-CLI) counts nothing. A home whose install id another process minted before the
-counting process started reads as not new. A home used only by processes that
-count nothing, with usage data off, reads as new when it left none of the files
-above: what such use leaves (the config files, `memory.db`, `workspace/`) a first
-boot writes too.
+CLI) counts nothing. A fresh home whose every process that read it as new ends
+before counting anything (a first boot stopped before the first use, then a
+restart) sends no `install`: the next process finds the install id, reads the
+home as not new, and the start stays undecided. A home used only by processes
+that count nothing, with usage data off, reads as new when it left none of the
+files above: what such use leaves (the config files, `memory.db`, `workspace/`) a
+first boot writes too.
 
 **On the dashboard.** `GET /api/telemetry/startup` reads the local shards and
 answers a Shared Crew teammate as well as the owner, so its shard reader
