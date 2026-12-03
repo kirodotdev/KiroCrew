@@ -122,6 +122,7 @@ async def _run_inner_impl(
     info._exec_started_mono = time.monotonic()
     info._first_stream_started = None
     info._first_stream_mono = None
+    info._timed_out_start_sample = 0
     info._startup_cotenant_frames = 0
     # The paused part of the clock belongs to THIS attempt: a recovery respawn
     # re-runs the same info, and a queue wait the previous attempt accumulated
