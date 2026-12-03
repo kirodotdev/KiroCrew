@@ -8855,6 +8855,16 @@ legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the home/profile
 `KIROCREW_HOME` data-home vars, temp-dir and locale vars, and TLS-trust
 (`SSL_CERT_*`, `NO_PROXY`) — plus the hook-metadata vars set last (`KIROCREW_HOOK_*`,
 and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known).
+The hook's `PATH` is the gateway's own followed by
+the user tool directories `kiro_crew.env.augmented_path` adds for the kiro-cli
+and MCP spawns (`~/.local/bin`, Homebrew, `/usr/local/bin` and the like), so a
+desktop-app or service gateway's bare `PATH` still finds a CLI installed there.
+They are appended, never prepended, and the inherited `PATH` keeps its order, so
+an added directory never shadows an inherited one. A guard hook that must run a
+specific system binary names it by absolute path. The allowlist snapshot is taken
+on the event loop and only the directory probe runs on the hook hop pool. With the
+gateway's `PATH` unset, the hook's stays unset too, as before, so the shell uses
+its own default; no tool directories are added then.
 `HTTP(S)_PROXY` is deliberately dropped (it commonly embeds userinfo credentials).
 The consequence for operators: a hook that relied on an ambient var outside that
 set (e.g. `VIRTUAL_ENV`, `PYTHONPATH`, `JAVA_HOME`, `AWS_PROFILE`, nvm/pyenv vars)
@@ -8906,10 +8916,10 @@ A slow fire logs one WARNING (`hook_fire_timing.py`). When one hook's fire in
 `ScriptHookStore.fire`, from its matcher to its verdict, takes 1 s or more
 (`SLOW_FIRE_WARN_MS`), the line `Slow hook fire: <hook> (<event>) took <n>ms: ...`
 names every phase in order: `matcher`, `gov_capability`, `gov_event`, `gov_hook`,
-`deny_list`, `prepare`, `spawn`, `communicate`. Each thread-pool hop is split into
+`deny_list`, `hook_path`, `prepare`, `spawn`, `communicate`. Each thread-pool hop is split into
 `wait` (until a pool worker started it), `run` (in the worker) and `resume` (until
 the event loop resumed the fire), so a busy pool or a stalled loop shows apart from
-slow work. Those hops (`matcher`, the three governance checks, `deny_list` and
+slow work. Those hops (`matcher`, the three governance checks, `deny_list`, `hook_path` and
 the status write's `persist`) run on the hook path's own bounded pool
 (`hook_hop_executor`, threads `mc-hookhop`), never on the loop's default
 executor, so a burst of unrelated default-executor work is not paid once per hop
