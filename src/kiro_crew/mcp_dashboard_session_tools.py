@@ -140,7 +140,8 @@ def _session_tools() -> tuple[Tool, ...]:
                             "Sidebar folder to file the new session into, atomically with "
                             "creation — a folder id or a '/'-separated human path. Missing "
                             "path segments are created (mkdir -p), like chat_folder_create's "
-                            "`parent`. Omit to leave the session at the top level."
+                            "`parent`. Omit to file it in your own session's folder; './x' is "
+                            "below your folder, '/' the top level."
                         ),
                     },
                     "model": {
@@ -273,9 +274,8 @@ def _session_tools() -> tuple[Tool, ...]:
                         "type": "string",
                         "description": (
                             "Sidebar folder to file the new session into — a folder id or a "
-                            "'/'-separated human path, created if missing (mkdir -p), the same "
-                            "as session_create's `folder`. Omit to leave it in the source's "
-                            "folder."
+                            "'/'-separated human path, created if missing (mkdir -p). Omit to "
+                            "leave it in the source's folder."
                         ),
                     },
                     "at_message_index": {
@@ -674,7 +674,7 @@ def _session_tools() -> tuple[Tool, ...]:
                         "description": (
                             "Sidebar folder to file the revived session into once it is live "
                             "— a folder id or a '/'-separated human path; missing path "
-                            "segments are created (mkdir -p), like session_create's `folder`. "
+                            "segments are created (mkdir -p). "
                             "Filing is best-effort AFTER the revive has landed: the result's "
                             "`filed` says whether it happened, and a revive whose filing "
                             "failed still succeeds (the session is live, unfiled). Omit to "
