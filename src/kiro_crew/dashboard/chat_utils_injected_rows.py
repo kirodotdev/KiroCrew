@@ -360,6 +360,14 @@ SIGN_IN_REQUIRED_KIND = "sign_in_required"
 #: copy edit or a translation moves).
 USAGE_LIMIT_KIND = "usage_limit"
 
+#: Row-level kind for the terminal `error` row a KAS model-gateway refusal whose
+#: fix is a gateway key produces: no key is stored for the organization's gateway,
+#: or the gateway rejected the stored one (``AcpError.gateway_key_needed``, set
+#: from the frame's ``data.errorType`` by ``acp/kas_gateway_errors.py``). A retry
+#: sends the same missing or rejected key, so the card offers key entry in
+#: Settings beside Resume. Decided from the error's tag, never from the prose.
+GATEWAY_KEY_KIND = "gateway_key"
+
 #: Row-level kind for the terminal `error` row a SESSION START that never
 #: answered produces (``session/new`` / ``session/load`` timed out -- the
 #: ``session_start_failed`` tag both ACP exception families carry). Unlike the

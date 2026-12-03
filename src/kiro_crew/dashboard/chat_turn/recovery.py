@@ -300,6 +300,10 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
 
+    A KAS model-gateway refusal whose fix is a gateway key
+    (``gateway_key_needed``) carries ``gateway_key``, after the sign-in kinds:
+    the card links to key entry in Settings.
+
     A sign-in failure on a harness that is neither KAS nor kiro-cli
     (``llm_helpers.acp_error_needs_sign_in``: ``AcpAuthRequired``, a
     ``sign_in_needed`` frame or an expired-token code) carries
@@ -349,6 +353,10 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         from kiro_crew.dashboard.chat_utils_injected_rows import SIGN_IN_REQUIRED_KIND
 
         return {"kind": SIGN_IN_REQUIRED_KIND}
+    if getattr(exc, "gateway_key_needed", False) is True:
+        from kiro_crew.dashboard.chat_utils_injected_rows import GATEWAY_KEY_KIND
+
+        return {"kind": GATEWAY_KEY_KIND}
     if getattr(exc, "usage_limit", False):
         return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc)}
     if getattr(exc, "image_dimension_wedge", False) is True:

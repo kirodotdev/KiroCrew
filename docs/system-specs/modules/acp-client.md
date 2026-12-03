@@ -5198,6 +5198,71 @@ error that carries it, and the dashboard runner's reset-and-requeue gate reads a
 prompt through `is_prompt_busy`. Untyped frames and KAS's other types take the formatter as
 before.
 
+`GatewayKeyMissingError` and `GatewayKeyRejectedError` also set
+`AcpError.gateway_key_needed`: no key is stored for the gateway, or the gateway
+rejected it. The dashboard's terminal error row then carries the `gateway_key` kind
+(`dashboard/chat_turn/recovery.py::_terminal_error_meta`), and its card offers
+**Enter gateway key** beside Resume, which opens the Model gateway card (below).
+
+### KAS model-gateway key
+
+KAS stores the user's gateway keys in one file in the Kiro home
+(`keys/gateway.json`), which every KAS process on the computer reads and the
+organization's scripts may write. Crew never stores a key. `acp/kas_gateway_key.py`
+keeps what a local KAS reported and hands KAS a key the user entered:
+
+- **Status.** KAS pushes the gateway on every `_kiro/governance/state`
+  notification, with or without a `sessionId`: `params.gateway` is
+  `{state, url, enforcedDate?, key?}`, where `state` is `disabled`, `grace` (calls
+  go through the gateway once a key is stored, and must from `enforcedDate`) or
+  `enforced`, and `key` is `{stored: false}` or `{stored: true, updatedBy,
+  updatedAt?}`, never the key. A push with no `gateway` field is `disabled`; a value
+  Crew cannot read is `unknown`. `AcpRuntime._reader_loop` hands each such push to
+  `note_push` before routing it as before, from an engine whose
+  `agentCapabilities._meta.kiro.extensionMethods` lists `_kiro/gateway/setKey`
+  (`serves_gateway_key`). A cloud sandbox's push (`AcpRuntime.is_cloud_sandbox`)
+  describes another machine's key file and is ignored, and so is a runtime whose
+  answer cannot be read. Each local runtime's latest push is kept in memory, the
+  runtime held weakly with the loop its reader runs on. The gateway shown is the
+  newest push that carried a `gateway` field from a live runtime, else the last such
+  push of one that has ended, so an engine without the field never hides a gateway
+  another reports. The log names a gateway URL only by a digest (`url_digest`).
+- **Writes.** `set_key(url, key)` sends `_kiro/gateway/setKey {url, key}` and
+  `remove_key(url)` sends `_kiro/gateway/removeKey {url}` to every live, initialized
+  local KAS runtime that lists the method, all at once, each on its runtime's own
+  loop and bounded at 15 seconds (the 10-second answer wait plus the write). Every
+  process gets the write because each forgets the key it holds only after its own
+  `setKey` or `removeKey`. A write succeeds when one process answered; otherwise it
+  raises `KeyWriteError` with a reason: `no_agent`, `key_file_unreadable`,
+  `key_file_unwritable` (from the answer's `data.errorType`), `refused` (another
+  error answer) or `failed` (a timeout or an ended process). No reason, log line or
+  exception names the key or the URL. The frame recorder replaces the key in a
+  recorded `setKey` (`_frame_record._omit_gateway_key`).
+
+`/api/gateway-key` (`dashboard/handlers/gateway_key.py`) is the machine owner's
+only: a Shared Crew teammate is refused (`teammate_access.GATEWAY_KEY_PATHS`).
+`GET` returns `{state, url, enforcedDate, key, canEnterKey, insecureUrl, relayed}`:
+the URL and key state only while the gateway is in `grace` or `enforced`, and
+`canEnterKey` when a live local KAS takes `setKey`, the URL is `https://`
+(`insecureUrl` otherwise) and the request did not come through the Kiro relay
+(`relayed`), so the dashboard says why before a key is typed. `PUT {url, key}` and
+`DELETE {url}` refuse, before
+KAS sees anything, a request the Kiro relay delivered (403
+`enter_key_on_this_computer`), a key that is empty after trimming, longer than 8,192
+characters or holds a character no HTTP header carries (400 `invalid_body`), a URL
+other than the one KAS reported last (409 `url_changed`) and a URL that does not
+start with `https://` (409 `insecure_url`). A `KeyWriteError` answers 503
+(`no_agent`), 409 (the key-file reasons), 502 (`refused`) or 504 (`failed`). Every
+write is audited with the URL's digest, a write the caller abandoned as
+`cancelled`.
+
+The dashboard shows the gateway under Settings → Kiro account → Model gateway
+(`website/src/pages/developer/ModelGatewayCard.tsx`), only while the gateway is in
+`grace` or `enforced`: the URL, whether a key is saved and by whom, and the key field
+with Save, Replace and Remove (Remove asks first). When no key can be entered it shows
+the key state and the reason: start a chat (no running KAS), enter the key on the
+computer that runs Kiro Crew (relayed), or the gateway address is not `https://`.
+
 ### `AcpProcessDied` on a stalled stdin write
 
 | Constant | Value | Governs |

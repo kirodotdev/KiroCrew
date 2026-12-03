@@ -12047,7 +12047,9 @@
         "copy_details_hint": "Kopiert nur den Fehlercode und die Uhrzeit",
         "host_sandbox_teammate_named": "Der Computer dieser Crew kann gerade keine Chats starten. Bitte {{owner}} (Besitzer der Crew), das zu prüfen.",
         "repeated_in_a_row_one": "{{count}} Mal hintereinander aufgetreten, zuletzt am {{time}}",
-        "repeated_in_a_row_other": "{{count}} Mal hintereinander aufgetreten, zuletzt am {{time}}"
+        "repeated_in_a_row_other": "{{count}} Mal hintereinander aufgetreten, zuletzt am {{time}}",
+        "gateway_key": "Gateway-Schlüssel eingeben",
+        "gateway_key_hint": "Öffne Einstellungen → Kiro-Konto → Modell-Gateway, um den Schlüssel zu speichern, den das Gateway deiner Organisation braucht."
       },
       "folderPanel": {
         "back": "Zurück",
@@ -15349,6 +15351,28 @@
       },
       "kiroAccountCredits": {
         "title": "Credits"
+      },
+      "modelGateway": {
+        "title": "Modell-Gateway",
+        "intro_enforced": "Deine Organisation leitet die Modellanfragen von Kiro über ihr Gateway, das einen Schlüssel braucht. Gib den Schlüssel ein, den du von deiner Organisation bekommen hast.",
+        "intro_grace": "Deine Organisation leitet die Modellanfragen von Kiro über ihr Gateway, sobald ein Schlüssel gespeichert ist. Ab {{date}} ist ein Schlüssel erforderlich.",
+        "intro_grace_no_date": "Deine Organisation leitet die Modellanfragen von Kiro über ihr Gateway, sobald ein Schlüssel gespeichert ist.",
+        "url_line": "Gateway-Adresse: {{url}}",
+        "key_label": "Gateway-Schlüssel",
+        "key_not_saved": "Kein Schlüssel gespeichert.",
+        "key_saved_by_you": "Von dir gespeichert.",
+        "key_saved_by_you_at": "Von dir gespeichert am {{time}}.",
+        "key_saved_by_admin": "Von deiner Organisation gespeichert.",
+        "key_saved_by_admin_at": "Von deiner Organisation gespeichert am {{time}}.",
+        "remove_confirm": "Gateway-Schlüssel entfernen? Kiro kann das Gateway erst wieder nutzen, wenn ein Schlüssel gespeichert ist.",
+        "save_failed": "Der Gateway-Schlüssel konnte nicht gespeichert werden. Versuche es erneut.",
+        "remove_failed": "Der Gateway-Schlüssel konnte nicht entfernt werden. Versuche es erneut.",
+        "error_url_changed": "Das Gateway deiner Organisation hat sich geändert. Prüfe das hier angezeigte Gateway und versuche es erneut.",
+        "error_insecure_url": "{{productName}} sendet einen Schlüssel nur an eine Gateway-Adresse, die mit https:// beginnt. Bitte deine Administration, die Gateway-Einstellung zu prüfen.",
+        "error_no_agent": "Starte einen Chat und gib den Schlüssel dann hier ein. Der Schlüssel geht an den Agenten von Kiro, der noch nicht läuft.",
+        "error_key_file_unreadable": "Kiro kann seine Gateway-Schlüsseldatei nicht lesen. Prüfe die Berechtigungen der Datei und versuche es erneut.",
+        "error_key_file_unwritable": "Kiro kann seine Gateway-Schlüsseldatei nicht schreiben. Prüfe die Berechtigungen des Ordners und versuche es erneut.",
+        "error_relayed": "Gib den Gateway-Schlüssel auf dem Computer ein, auf dem {{productName}} läuft."
       }
     },
     "developerPage": {

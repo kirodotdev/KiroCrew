@@ -12,7 +12,7 @@ const clipboard = vi.hoisted(() => ({ copyCode: vi.fn<(text: string) => Promise<
 vi.mock('../utils/clipboard', async (importOriginal) => ({ ...(await importOriginal<object>()), ...clipboard }))
 
 import { ApiError } from '../api/apiError'
-import { ErrorCard, capabilityRefusal, isAuthRequired, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, retryProse, sessionStartFailureStreak } from '../pages/chat/ErrorCard'
+import { ErrorCard, capabilityRefusal, isAuthRequired, isContextOverflow, isGatewayKey, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, retryProse, sessionStartFailureStreak } from '../pages/chat/ErrorCard'
 import type { ChatMessage } from '../types'
 import { FEATURE_REQUEST_FORM_URL } from '../prompts/featureRequest'
 import { i18nT } from '../i18n/t'
@@ -872,6 +872,42 @@ describe('sessionStartFailureStreak mirrors the server scan', () => {
   it('never counts an untagged timeout -- the kind decides, not the prose', () => {
     const untagged = () => row('error', { content: 'Request session/new timed out after 90s' })
     expect(sessionStartFailureStreak([row('user', { content: 'hi' }), untagged(), resumed(), untagged()])).toBe(0)
+  })
+})
+
+/**
+ * KAS refused the turn because no gateway key is stored for the organization's
+ * gateway, or the gateway rejected it. Resume after the key is saved finishes the
+ * turn, so the card offers key entry beside Resume.
+ */
+describe('ErrorCard — gateway key needed', () => {
+  it('reads both kind carriers and nothing from the prose', () => {
+    expect(isGatewayKey({ kind: 'gateway_key' })).toBe(true)
+    expect(isGatewayKey({ meta: { kind: 'gateway_key' } })).toBe(true)
+    expect(isGatewayKey({ kind: 'error', meta: {} })).toBe(false)
+  })
+
+  it('offers Resume and key entry side by side', () => {
+    const onContinue = vi.fn()
+    const onOpenGatewayKey = vi.fn()
+    render(
+      <ErrorCard
+        content="Enter your gateway key to use Kiro through your organization's gateway."
+        onContinue={onContinue}
+        onOpenGatewayKey={onOpenGatewayKey}
+      />,
+    )
+    const card = screen.getByTestId('error-card')
+    expect(card).toHaveAttribute('data-gateway-key', 'true')
+    expect(card).toHaveTextContent('Enter your gateway key')
+    const entry = screen.getByTestId('error-card-gateway-key')
+    expect(entry).toHaveTextContent(i18nT('pages.chat.errorCard.gateway_key'))
+    fireEvent.click(entry)
+    expect(onOpenGatewayKey).toHaveBeenCalledTimes(1)
+    expect(onContinue).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('error-card-continue'))
+    expect(onContinue).toHaveBeenCalledTimes(1)
+    cleanup()
   })
 })
 

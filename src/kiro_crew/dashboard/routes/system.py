@@ -22,6 +22,7 @@ from kiro_crew.constants import env_flag_enabled
 from kiro_crew.dashboard import handlers
 from kiro_crew.dashboard.handlers import agent_plugins_list
 from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
+from kiro_crew.dashboard.handlers import gateway_key as gateway_key_handlers
 from kiro_crew.dashboard.handlers import redaction as redaction_handlers
 from kiro_crew.dashboard.handlers import restart_gate as restart_gate_handlers
 from kiro_crew.dashboard.handlers.remote_control import (
@@ -105,6 +106,9 @@ def register(app: web.Application) -> None:
     # (handlers/gateway_cutover.py). The cutover is the machine owner's alone; the
     # other two answer only an app token holding the route's exact entry.
     gateway_cutover_handlers.register(app)
+    # The organization's model gateway as KAS reports it, and the owner's gateway
+    # key (handlers/gateway_key.py). Owner only; a relayed write is refused.
+    gateway_key_handlers.register(app)
     # Only expose the simulation endpoint in dev/debug environments. Both are local
     # developer switches, which an LTS build ignores (RFC D3).
     _is_dev_env = os.environ.get("KIROCREW_HOME", "").endswith("-dev")

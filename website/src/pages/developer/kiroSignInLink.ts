@@ -30,6 +30,15 @@ export const KIRO_SIGN_IN_TARGET = {
 } as const
 export const KIRO_SIGN_IN_PATH = settingsPath(KIRO_SIGN_IN_TARGET)
 
+/** The `data-setting-key` anchor of the Model gateway card on the same tab
+ *  (`ModelGatewayCard`), which a chat error row's key-entry link rings. */
+export const MODEL_GATEWAY_ANCHOR = 'model-gateway'
+/** Route of that card: Settings opened on the Kiro account tab, ringing the card. */
+export const MODEL_GATEWAY_PATH = settingsPath({
+  tab: KIRO_ACCOUNT_SETTINGS_TAB,
+  highlight: `key:${MODEL_GATEWAY_ANCHOR}`,
+})
+
 /**
  * Whether a `highlight` value asks for the sign-in card: the chat's deep link
  * (`key:<anchor>`), a Settings search hit (the registry id), or the registry id

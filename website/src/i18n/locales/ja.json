@@ -11767,7 +11767,9 @@
         "copy_details": "詳細をコピー",
         "copy_details_hint": "エラーコードと時刻だけをコピーします",
         "host_sandbox_teammate_named": "この Crew のコンピューターは今チャットを開始できません。{{owner}}（Crew のオーナー）に確認を頼んでください。",
-        "repeated_in_a_row_other": "{{count}} 回連続で発生しました。最後は {{time}}"
+        "repeated_in_a_row_other": "{{count}} 回連続で発生しました。最後は {{time}}",
+        "gateway_key": "ゲートウェイキーを入力",
+        "gateway_key_hint": "「設定 → Kiro アカウント → モデルゲートウェイ」を開いて、組織のゲートウェイに必要なキーを保存します。"
       },
       "folderPanel": {
         "back": "戻る",
@@ -14931,6 +14933,28 @@
       },
       "kiroAccountCredits": {
         "title": "クレジット"
+      },
+      "modelGateway": {
+        "title": "モデルゲートウェイ",
+        "intro_enforced": "組織は Kiro のモデルリクエストを自社のゲートウェイ経由で送信しており、ゲートウェイにはキーが必要です。組織から受け取ったキーを入力してください。",
+        "intro_grace": "キーが保存されると、組織は Kiro のモデルリクエストを自社のゲートウェイ経由で送信します。{{date}} からはキーが必須です。",
+        "intro_grace_no_date": "キーが保存されると、組織は Kiro のモデルリクエストを自社のゲートウェイ経由で送信します。",
+        "url_line": "ゲートウェイのアドレス: {{url}}",
+        "key_label": "ゲートウェイキー",
+        "key_not_saved": "キーは保存されていません。",
+        "key_saved_by_you": "あなたが保存しました。",
+        "key_saved_by_you_at": "{{time}} にあなたが保存しました。",
+        "key_saved_by_admin": "組織が保存しました。",
+        "key_saved_by_admin_at": "{{time}} に組織が保存しました。",
+        "remove_confirm": "ゲートウェイキーを削除しますか？キーを再度保存するまで、Kiro はゲートウェイを使用できません。",
+        "save_failed": "ゲートウェイキーを保存できませんでした。もう一度お試しください。",
+        "remove_failed": "ゲートウェイキーを削除できませんでした。もう一度お試しください。",
+        "error_url_changed": "組織のゲートウェイが変更されました。ここに表示されているゲートウェイを確認して、もう一度お試しください。",
+        "error_insecure_url": "{{productName}} は https:// で始まるゲートウェイのアドレスにのみキーを送信します。管理者にゲートウェイの設定を確認してもらってください。",
+        "error_no_agent": "チャットを開始してから、ここでキーを入力してください。キーは Kiro のエージェントに渡されますが、エージェントはまだ起動していません。",
+        "error_key_file_unreadable": "Kiro がゲートウェイキーのファイルを読み取れません。ファイルの権限を確認して、もう一度お試しください。",
+        "error_key_file_unwritable": "Kiro がゲートウェイキーのファイルに書き込めません。フォルダーの権限を確認して、もう一度お試しください。",
+        "error_relayed": "{{productName}} が動作しているコンピューターでゲートウェイキーを入力してください。"
       }
     },
     "developerPage": {

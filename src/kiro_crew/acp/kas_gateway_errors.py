@@ -48,6 +48,12 @@ KAS_GATEWAY_ERROR_TYPES: frozenset[str] = frozenset(
     }
 )
 
+#: The types whose fix is a gateway key: none is stored for the gateway, or the
+#: gateway rejected the stored one. Their error offers key entry.
+KAS_GATEWAY_KEY_ERROR_TYPES: frozenset[str] = frozenset(
+    {"GatewayKeyMissingError", "GatewayKeyRejectedError"}
+)
+
 #: Longest KAS message the core raises, in characters, after cleaning.
 GATEWAY_MESSAGE_MAX_CHARS = 500
 
@@ -98,6 +104,7 @@ def kas_gateway_error(error: object) -> AcpError | None:
     err = AcpError(gateway_message(error, error_type), transient=False, user_worded=True)
     err.connection_failure = err.throttle = err.server_error = False
     err.kas_gateway_error = error_type
+    err.gateway_key_needed = error_type in KAS_GATEWAY_KEY_ERROR_TYPES
     # The frame, redacted, for the log line: its ``requestId`` is how support finds it.
     err.raw_detail = raw_error_detail(error)
     return err

@@ -7,6 +7,7 @@ import { useKasLoginStatus } from '../../hooks/useKasLogin'
 import { api, type KasLoginSources } from '../../api/client'
 import { ACP_BACKEND_KIRO, configuredAcpBackend, type AcpBackendConfig } from '../../api/acpBackend'
 import { KiroCreditsCard } from './KiroCreditsCard'
+import { ModelGatewayCard } from './ModelGatewayCard'
 import { signInLapsed } from './kiroSignInState'
 import { useSignedInAccount } from './kiroSignedInAccount'
 import { creditsShowIdentity, creditsVisible } from './kiroCreditsVisibility'
@@ -26,8 +27,9 @@ const KiroAccountUnlocksCard = lazy(() =>
 
 /**
  * Settings > Kiro account: one centered column with the account header
- * (`KiroSignInCard`) on top, the Credits card under it, and what the sign-in
- * unlocks (`KiroAccountUnlocksCard`) at the foot once signed in. When the Credits
+ * (`KiroSignInCard`) on top, the Credits card under it, the Model gateway card
+ * (`ModelGatewayCard`, only while the organization's gateway is in use), and what
+ * the sign-in unlocks (`KiroAccountUnlocksCard`) at the foot once signed in. When the Credits
  * card shows is `creditsVisible`; whether it names the account itself is
  * `creditsShowIdentity`. A build with no Kiro sign-in shows only the Credits
  * card. Loaded lazily from SettingsPage so this tab's reads stay out of the
@@ -94,6 +96,12 @@ export function KiroAccountPanel({ signInOffered, usage, showCredits }: {
           />
         </ErrorBoundary>
       )}
+      {/* Its own boundary: a failure here must not take the sign-in card down.
+          Renders nothing unless KAS sends model requests through a gateway, so it
+          needs no gate of its own: a chat error row's key-entry link lands here. */}
+      <ErrorBoundary scope="settings-model-gateway">
+        <ModelGatewayCard />
+      </ErrorBoundary>
       {signInOffered && (
         // Its own boundary: a failure here must not take the sign-in card down.
         // No skeleton: the card renders nothing until it is signed in.

@@ -10,7 +10,7 @@ import { useAppSelector } from '../../../store'
 import { i18nT } from '../../../i18n/t'
 import { selectContinuable, selectResumeInterrupted, selectTrailingSendUnconfirmed } from '../../../store/chatSlice'
 import type { ChatMessage } from '../../../types'
-import { KIRO_SIGN_IN_PATH } from '../../developer/kiroSignInLink'
+import { KIRO_SIGN_IN_PATH, MODEL_GATEWAY_PATH } from '../../developer/kiroSignInLink'
 import type { CapabilityFix, FreshSessionState, RepairImagesState } from '../ErrorCard'
 import { authRequiredIsNewest, newestErrorOwnsRecovery } from '../transcriptRenderers'
 
@@ -118,6 +118,12 @@ export function useTurnRecovery({
   // Default Model link above.
   const openKiroSignIn = useCallback(() => {
     navigate(KIRO_SIGN_IN_PATH)
+  }, [navigate])
+  // A `gateway_key` row's fix: the Model gateway card on the same Kiro account
+  // tab, where the key the organization's gateway needs is saved. Same surface
+  // rule as the Default Model link above.
+  const openGatewayKeySetting = useCallback(() => {
+    navigate(MODEL_GATEWAY_PATH)
   }, [navigate])
   // A `turn_timeout` row's fix: the Turn Time Limit field on Settings → Chat →
   // Advanced. Same surface rule as the Default Model link above.
@@ -266,6 +272,7 @@ export function useTurnRecovery({
   return {
     continuable, interrupted, sendUnconfirmed, continuing, handleContinue,
     openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openTurnLimitSetting,
+    openGatewayKeySetting,
     cardOwnsRecovery, resumeAfterSignIn,
     freshSession, handleFreshSession,
     repairImages, handleRepairImages,
