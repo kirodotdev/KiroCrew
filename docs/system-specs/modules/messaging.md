@@ -5298,6 +5298,19 @@ time, which is what retires a resolved card — Webex refuses to edit a message
 carrying an attachment, so its buttons stay clickable forever otherwise. A card
 is always accompanied by the text form, which works on its own.
 
+The approval prompt shows the request's own `tool_input` when it carries any, in
+both forms, since a client that renders the card may show it alone:
+`messaging.approval.approval_input_text` screens it, cuts it to 900 characters as
+written and hides one it cannot show exactly as the tool gets it (the WhatsApp
+rules), computed off the event loop. The text form puts it in a code block
+(`approval_input_block`: a zero-width space after every `<` and after each backtick
+that meets another, so no `<@all>` or fence forms); the card puts it in a monospace
+`TextRun` inside a `RichTextBlock`, which renders no markdown, with the title's word
+joiner after each `:` and `&` and before each `.` or `。` (`_card_tool_label`). The
+input skips the title's NFKC fold, which would change its text, so a compatibility dot
+(`．`, `｡`) in it gets no joiner. A hidden input reads as the `INPUT_HIDDEN` line in both; no input leaves both
+forms unchanged.
+
 **Geo routing.** A Hydra id names a CLUSTER, and synthesising `us` makes a
 non-US-resident org drop every inbound message silently: the REST fetch resolves
 nothing and the failure surfaces as no reply behind a green badge. The cluster is
