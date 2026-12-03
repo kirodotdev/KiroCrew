@@ -3500,7 +3500,10 @@ the previous text or resurrect a forgotten row. Owner corrections use
 A single episode's content edit retains its id, creation time, tags, importance
 and provenance. Apply records the before/after event and revision atomically,
 sets the V2 source to `user_explicit`, and clears the stale vector when text
-changes. Invalid text and stale record revisions refuse without mutation. The
+changes. Invalid text and stale record revisions refuse without mutation. On
+the crew lineage a record's revision hash also covers its `scope`, `surface`,
+`crew` and `session_key` facets, which the record does not carry, so a
+facet-only stamp makes a revision held before it stale. The
 signed preview binds the store and selection; retrying an applied preview
 returns its persisted receipt without another edit.
 
