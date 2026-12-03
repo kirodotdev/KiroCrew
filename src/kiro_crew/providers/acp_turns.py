@@ -58,6 +58,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         stop_reason=e.stop_reason,
         refusal=e.refusal,
         synthetic_completion=e.synthetic_completion,
+        # Set only by the stale-turn watchdog. Dropping it here hides the stalled-turn
+        # warning from every consumer that reads the stream through the provider.
+        stale_idle_secs=e.stale_idle_secs,
         request_id=e.request_id,
         options=e.options,
         tool_input=e.tool_input,

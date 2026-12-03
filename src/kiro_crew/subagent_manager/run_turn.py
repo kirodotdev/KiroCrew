@@ -1736,6 +1736,7 @@ async def _run_inner_impl(
                     logger.warning("PostToolUse hook error in subagent", exc_info=True)
         elif event.kind == EVENT_COMPLETE:
             _complete_event = event
+            info.stale_idle_secs = getattr(event, "stale_idle_secs", None)
             usage.settle(event)
             break
 

@@ -4595,7 +4595,10 @@ A retired walk that fails afterwards has its exception consumed via a done-callb
 The compatibility reap emits `EVENT_COMPLETE` with `stop_reason=end_turn` so
 existing consumers finalize normally, but also sets `synthetic_completion=true`.
 The provenance distinguishes it from the provider's genuine `end_turn` result;
-accounting consumers must reject the synthetic form. Its `Stale turn detected`
+accounting consumers must reject the synthetic form. Only a watchdog cutoff sets
+`stale_idle_secs` to the measured silence; other completions leave it unset.
+The value resets under the turn lock so it cannot carry into the next turn.
+Its `Stale turn detected`
 WARNING names the request id and the client's session key, because one gateway
 log carries every session and a request id alone maps to none of them.
 
