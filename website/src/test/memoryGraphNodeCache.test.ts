@@ -116,6 +116,16 @@ describe('the memory graph node cache across a store change', () => {
     expect(cache.tileCount).toBe(1)
   })
 
+  it('keeps a tile of another filter that was read since the last store change', () => {
+    const cache = new NodeCache()
+    cache.add('all|whole', rows('n', 3))
+    cache.add('fact|whole', rows('n', 1))
+    // No store change between the two reads: going back to All reads nothing.
+    expect(cache.retain(new Set(['fact|whole']))).toBe(false)
+    expect(cache.fresh('all|whole')).toBe(true)
+    expect(cache.tileCount).toBe(2)
+  })
+
   it('names one build for every placement of it', () => {
     expect(sameBuild('1796284740.9979916.5', '1796284740.9979916.31')).toBe(true)
     expect(sameBuild('1796284740.9979916.5', '1796290000.12.5')).toBe(false)

@@ -106,15 +106,17 @@ export class NodeCache {
   }
 
   /** Every tile in `needed` was read since the last store change: drop every
-   *  other tile (another kind filter, other bounds, a whole-store read) and every
-   *  row no needed tile holds. True when anything went. Until then the old tiles
-   *  stay drawn, so a change of filter or bounds never empties the picture. */
+   *  other tile read before that change (another kind filter, other bounds, a
+   *  whole-store read), which no pass reads again, and every row no tile holds.
+   *  True when anything went. Until then the old tiles stay drawn, so a change of
+   *  filter or bounds never empties the picture. Another filter's tile read since
+   *  the last change stays: going back to that filter reads nothing. */
   retain(needed: ReadonlySet<string>): boolean {
     if (!needed.size) return false
     for (const key of needed) if (!this.fresh(key)) return false
     let changed = false
     for (const [key, ids] of this.tiles) {
-      if (needed.has(key)) continue
+      if (needed.has(key) || !this.stale.has(key)) continue
       this.tiles.delete(key); this.stale.delete(key); this.drop(ids); changed = true
     }
     for (const id of this.moving) if (!this.refs.has(id)) { this.nodes.delete(id); changed = true }
