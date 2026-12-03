@@ -17,6 +17,7 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useJumpToMemories, type GraphBoxPick } from './memoryPage/memoryJump'
+import { CopyToMenu, boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
 import { MemoryGraphDetail } from './memoryPage/MemoryGraphDetail'
 import { KindPills } from './memoryPage/KindPills'
 import { SearchModeSwitch } from './memoryPage/MemoryListParts'
@@ -218,6 +219,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const fadeRef = useRef<Fade>({ from: null, to: null, t: 1 })
   const [box, setBox] = useState<Box | null>(null)
   const [picked, setPicked] = useState<GraphBoxPick | null>(null)
+  const copy = useMemoryCopy(store)
   const [selectPending, setSelectPending] = useState(false)
   const cancelGesture = useRef<(() => void) | null>(null)
   /** Bumped when a box count in flight no longer matches what is on screen. */
@@ -1460,6 +1462,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     {liveError && <ErrorNotice askAgent testId="memory-graph-read-error" className="mb-3 w-full" messagePlacement="below"
       title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(liveError.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
       actions={<button type="button" onClick={() => { const { retry } = liveError; setLiveError(null); retry() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
+    {copy.status && <div className="mb-3">{copy.status}</div>}
     <div ref={wrapRef} className="relative">
       {/* Under the canvas: the topics' rounds on the canvas's own background (drawUnderlay). */}
       <canvas ref={underlayRef} aria-hidden="true" data-testid="memory-graph-underlay" className="pointer-events-none absolute left-px top-px rounded-md bg-bg-elevated" style={{ width: 'calc(100% - 2px)', height: height - 2 }} />
@@ -1500,6 +1503,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         {picked && <div role="status" className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text shadow-sm">
           <span className="tabular-nums">{i18nT('memoryPage.graph_selected', { count: picked.count, formatted: fmtNumber(picked.count) })}</span>
           {jump && <Btn primary className="min-h-8 whitespace-nowrap" onClick={() => jump([], undefined, picked)}>{i18nT('memoryPage.show_in_memories')}</Btn>}
+          <CopyToMenu store={store || 'default'} count={picked.count} disabled={copy.running} className="min-h-8 whitespace-nowrap" onPick={target => {
+            const pick = picked
+            setPicked(null); setBox(null)
+            void copy.start(target, { selection: boxSelection(pick), count: pick.count })
+          }} />
         </div>}
       </div>
     </div>

@@ -708,21 +708,37 @@ async def test_invalid_source_or_destination_never_writes(env, source, target):
 
 
 @pytest.mark.asyncio
+async def test_a_repeated_selection_is_refused_before_any_copy(env):
+    env.tiers[""].set_semantic("project.database", "PostgreSQL", 1.0, "user_explicit")
+    item = {"kind": "fact", "id": "project.database"}
+    response = await memory_member.api_memory_seed(
+        request(env, body=seed_body(item, item), owner=True)
+    )
+    assert response.status == 400
+    assert env.tiers["member-alice"].get_all_semantic() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "last",
+    "last,reason",
     [
-        {"kind": "fact", "id": "missing"},
-        {"kind": "directive", "id": "project.database"},
-        {"kind": "fact", "id": "project.database"},
+        ({"kind": "fact", "id": "missing"}, "source_forgotten"),
+        ({"kind": "directive", "id": "project.region"}, "kind_mismatch"),
     ],
 )
-async def test_stale_or_invalid_selection_is_checked_before_any_copy(env, last):
+async def test_a_stale_or_mismatched_item_fails_alone(env, last, reason):
     env.tiers[""].set_semantic("project.database", "PostgreSQL", 1.0, "user_explicit")
+    env.tiers[""].set_semantic("project.region", "us-east", 1.0, "user_explicit")
     response = await memory_member.api_memory_seed(
         request(env, body=seed_body({"kind": "fact", "id": "project.database"}, last), owner=True)
     )
-    assert response.status in {400, 409}
-    assert env.tiers["member-alice"].get_all_semantic() == []
+    assert response.status == 200
+    data = json.loads(response.text)
+    assert data["imported"] == 1
+    assert data["failed"] == [{"kind": last["kind"], "id": last["id"], "reason": reason}]
+    assert [row["key"] for row in env.tiers["member-alice"].get_all_semantic()] == [
+        "project.database"
+    ]
 
 
 @pytest.mark.asyncio
