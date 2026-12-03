@@ -5987,8 +5987,20 @@ count or the bare fact.
   re-queues every frame it read on the way, and this drain then discards them. The id
   clears only once the answer arrives or the grace ends, so a turn cancelled while it
   waits, or one that fails to send the cancel, leaves the id set and the next turn
-  closes the abandoned turn again. Permission REQUESTS are answered rather than dropped; everything else
-  is discarded. Between-turn state notifications are counted apart
+  closes the abandoned turn again. A background helper turn cut by its caller's
+  timeout is closed earlier: `llm_helpers.background_turn` and `run_bg_oneliner`
+  call the public `close_abandoned_turn` before they account for the turn and hand
+  the session on, which is the same close with the same cancel and grace. It also
+  bills what it reads to the cut turn's own stats (`_kiro.dev/metadata` credits, a
+  KAS `turn_completion`, the answer's token usage; never a frame the runtime fanned
+  out to every co-tenant), because the backend bills a prompt only as it ends and
+  this drain bills nothing. That turn's row is then written once, under its
+  `bg:<task>` surface; a cut turn whose close reads no billing writes none. This
+  holds for a caller that reads the stream itself (auto-title, the one-liners): a
+  `stream_and_collect` turn cut by a cancel keeps the total it published before
+  the close. For every caller, kiro-cli's metadata frame that follows a cancelled
+  answer is not read. Permission REQUESTS are answered rather than dropped;
+  everything else is discarded. Between-turn state notifications are counted apart
   (`_is_between_turn_state`), by an allowlist measured on KAS: a notification
   `classify_notification` skips (for example a backend's own MCP status, tool
   list or sessions report), which no turn reads either, a standard `session/update` of
