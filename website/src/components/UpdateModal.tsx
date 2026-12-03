@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Download, Loader2, X } from 'lucide-react'
 
@@ -12,6 +12,7 @@ import { editionOwnsUpdatePrompts, gatewayStopCommand } from '../hooks/useUpdate
 import { useInstallDispatch } from '../hooks/useInstallDispatch'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { CopyCommand } from './agentHarness/CopyCommand'
 import ErrorNotice from './ErrorNotice'
 
@@ -32,9 +33,8 @@ function isolateKeys(e: ReactKeyboardEvent) {
  * The "update ready" dialog node. Mounted only while the dialog is open, so the
  * focus trap's focus-in and focus-restore run on the dialog's own open and close.
  */
-function UpdateReadyDialog({ label, children }: { label: string; children: ReactNode }) {
+function UpdateReadyDialog({ label, dialogRef, children }: { label: string; dialogRef: RefObject<HTMLDivElement>; children: ReactNode }) {
   // Tab stays inside and focus returns on close.
-  const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
   // Focus lands on the dialog node rather than its first control: the dialog
   // can open by itself mid-typing, and a Space or Enter meant for the composer
@@ -42,7 +42,7 @@ function UpdateReadyDialog({ label, children }: { label: string; children: React
   // after the trap's focus-in and the trap still holds the element to restore.
   useEffect(() => {
     dialogRef.current?.focus({ preventScroll: true })
-  }, [])
+  }, [dialogRef])
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the handler only stops keystrokes reaching page shortcuts; it performs no action, so there is nothing for a keyboard user to reach
     <div
@@ -155,9 +155,12 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
   // backdrop-click affordance and keeping the overlay keyboard-accessible. It
   // answers through the page-wide Escape stack (#25202), so one press closes
   // the dialog and leaves a flyout or menu open underneath. During an install
-  // the press passes to the layer below, as it reached the page before.
+  // the press passes to the layer below, as it reached the page before. A
+  // press from inside another dialog in front (the command bar) is that
+  // dialog's.
+  const readyRef = useRef<HTMLDivElement>(null)
   useEscapeLayer(open && !locked, e => {
-    if (e.isComposing) return 'yield'
+    if (e.isComposing || escapeFromAnotherDialog(e, readyRef.current)) return 'yield'
     if (installing) return 'pass'
     setDismissed('ready')
     return 'take'
@@ -290,7 +293,7 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
       onClick={e => { if (e.target === e.currentTarget) dismiss() }}
       onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); dismiss() } }}
     >
-      <UpdateReadyDialog label={header}>
+      <UpdateReadyDialog label={header} dialogRef={readyRef}>
         <div className="flex items-center justify-between px-4 py-2.5 border-b border-border bg-bg-elevated">
           <div className="flex items-center gap-2">
             <Download className="lucide-inline text-accent" size={16} />

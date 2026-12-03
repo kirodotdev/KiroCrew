@@ -16,6 +16,7 @@ import { Toggle, SearchInput, FilteredEmpty } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { useKeyboardLayout } from '../hooks/useNavShortcutHint'
 import { shortcutPlatform, useShortcutBindings } from '../hooks/useKeyboardShortcuts'
 import { matchShortcutEvent } from '../lib/shortcutRegistry'
@@ -438,19 +439,19 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const queryWithoutPlus = normalizedQuery.replace(/\+/g, ' ').replace(/\s+/g, ' ').trim()
 
+  // Tab stays inside the dialog and focus returns to the opener on close.
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
   // Escape answers through the page-wide Escape stack (#25202): the modal is
   // the newest layer, so one press clears its search or closes it, and a
-  // flyout or menu still open underneath stays open.
+  // flyout or menu still open underneath stays open. A press from inside
+  // another dialog in front is that dialog's.
   useEscapeLayer(true, e => {
-    if (e.isComposing) return 'yield'
+    if (e.isComposing || escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
     if (searchQuery) setSearchQuery('')
     else onClose()
     return 'take'
   }, ESCAPE_PRIORITY.dialog)
-
-  // Tab stays inside the dialog and focus returns to the opener on close.
-  const dialogRef = useRef<HTMLDivElement>(null)
-  useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
   // The search box takes the first focus, not the trap's first control (the
   // close button). Declared after the trap, so it runs after the trap's
   // focus-in, which has already captured the opener to restore.

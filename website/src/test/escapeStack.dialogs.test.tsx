@@ -30,6 +30,17 @@ const LOWER = [
   { name: 'list menu', priority: ESCAPE_PRIORITY.menu },
 ]
 
+/** A dialog that is not a stack layer and answers Escape from its own
+ *  onKeyDown, as the command bar does, rendered in front with focus inside. */
+function ForeignDialog({ log }: { log: string[] }) {
+  return (
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only
+    <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') log.push('foreign') }}>
+      <input aria-label="foreign field" />
+    </div>
+  )
+}
+
 /** Upper bound on the cache notification that opens the update dialog. */
 const DIALOG_WAIT_MS = 5000
 
@@ -85,5 +96,24 @@ describe('one Escape closes only the top dialog', () => {
 
     await press(document.body)
     expect(log).toEqual(['below'])
+  })
+
+  it('the shortcuts modal leaves a press from inside another dialog in front to that dialog', async () => {
+    const log: string[] = []
+    const onClose = vi.fn()
+    renderWithProviders(<><ShortcutsModal onClose={onClose} /><ForeignDialog log={log} /></>)
+    await press(screen.getByRole('textbox', { name: 'foreign field' }))
+    expect(log).toEqual(['foreign'])
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('the update dialog leaves a press from inside another dialog in front to that dialog', async () => {
+    const log: string[] = []
+    const rendered = renderWithProviders(<><UpdateModal /><ForeignDialog log={log} /></>)
+    await act(async () => { rendered.queryClient.setQueryData(['update-state'], { state: 'downloaded', version: '9.9.9' }) })
+    await screen.findByRole('dialog', { name: i18nT('components.updateModal.update_ready') }, { timeout: DIALOG_WAIT_MS })
+    await press(screen.getByRole('textbox', { name: 'foreign field' }))
+    expect(log).toEqual(['foreign'])
+    expect(screen.getAllByRole('dialog')).toHaveLength(2)
   })
 })
