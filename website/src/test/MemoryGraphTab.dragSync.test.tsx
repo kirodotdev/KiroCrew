@@ -128,14 +128,16 @@ beforeEach(() => {
   vi.mocked(api.memoryRecordHistory).mockResolvedValue({ entries: [], has_more: false, current_revision: 1 } as never)
 })
 
-/** The tab zoomed in on its three memories, at rest with their names placed, and a clock the test owns. */
+/** The tab zoomed in one step on its three memories, which stay on screen, at rest with their names
+ *  placed, and a clock the test owns. Zoomed in further, no memory is on screen and the topic gets no
+ *  name: a topic name stands on one of its memories on screen. */
 async function atRest() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
   await waitFor(() => expect(cosmos.instances.at(-1)?.positions.length).toBe(NODES.length * 2), LAZY_INIT)
   const g = cosmos.instances.at(-1)!
   const canvas = screen.getByTestId('memory-graph-canvas')
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 1; i++) {
     const k = g.view.k
     fireEvent.keyDown(canvas, { key: '+' })
     await waitFor(() => expect(g.view.k).toBeGreaterThan(k))
@@ -166,8 +168,16 @@ const finger = (type: string, target: EventTarget, x: number, y: number) => {
 const shift = (el: HTMLElement) => el.style.translate.split(' ').map(v => parseFloat(v) || 0)
 /** Each shown name's shift right after a draw, against the shift of the camera that draw used. */
 function watch(g: FakeGraph, names: () => HTMLElement[], rest: Camera) {
+  // A settle keeps the names already shown, so a name at rest can still ride the camera it was
+  // placed under: each name's shift is counted from its own shift at rest.
+  const atRest = new Map(names().map(el => [el, shift(el)]))
   const seen: { drawn: Camera; off: number[]; raw: number[]; el: HTMLElement }[] = []
-  g.onDraw = drawn => { for (const el of names()) { const [x, y] = shift(el); seen.push({ drawn, el, raw: [x, y], off: [x - (drawn.x - rest.x), y - (drawn.y - rest.y)] }) } }
+  g.onDraw = drawn => {
+    for (const el of names()) {
+      const [x, y] = shift(el), [x0, y0] = atRest.get(el) ?? [0, 0]
+      seen.push({ drawn, el, raw: [x, y], off: [x - x0 - (drawn.x - rest.x), y - y0 - (drawn.y - rest.y)] })
+    }
+  }
   return seen
 }
 
@@ -232,13 +242,24 @@ describe('names and marks during a drag', () => {
       expect(g.draws.length).toBe(before + 1)
       expect(g.draws.at(-1)!.k).toBeLessThan(k)
     }
-    // After each zoom's draw the topic's name is centred where that draw puts the topic's
-    // centre (0, 0): cosmos.gl's transform x = w/2 - k*cx + k*2048 - k*w/2 on the 800 px canvas.
+    // After each zoom's draw a memory's title keeps its screen gap from where that draw puts
+    // the memory: cosmos.gl's transform x = w/2 - k*cx + k*2048 - k*w/2 (y likewise, flipped)
+    // on the 800 x 420 canvas jsdom gives the tab.
     expect(new Set(seen.map(r => r.drawn.k)).size).toBe(4)
-    for (const r of seen) {
-      const { k, x } = r.drawn, cx = (400 + k * 2048 - k * 400 - x) / k
-      const centre = parseFloat(r.el.style.left) + parseFloat(r.el.style.width) / 2 + r.raw[0]
-      expect(centre).toBeCloseTo(400 + (0 - cx) * k, 3)
+    const mark = (r: typeof seen[number]) => {
+      const n = NODES.find(m => r.el.textContent!.startsWith(m.id))!
+      const { k, x, y } = r.drawn, cx = (400 + k * 2048 - k * 400 - x) / k, cy = (y - 210 + k * 2048 + k * 210) / k
+      return [400 + (n.x - cx) * k, 210 - (n.y - cy) * k]
+    }
+    const titles = seen.filter(r => NODES.some(m => r.el.textContent!.startsWith(m.id)))
+    expect(titles.length).toBeGreaterThan(4)
+    const gap = new Map<HTMLElement, number[]>()
+    for (const r of titles) {
+      const [mx, my] = mark(r), at = [parseFloat(r.el.style.left) + r.raw[0] - mx, parseFloat(r.el.style.top) + r.raw[1] - my]
+      const was = gap.get(r.el) ?? at
+      gap.set(r.el, was)
+      expect(at[0]).toBeCloseTo(was[0], 3)
+      expect(at[1]).toBeCloseTo(was[1], 3)
     }
   })
 
