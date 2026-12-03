@@ -767,7 +767,7 @@ def _ownerless_hint(job: object) -> str:
     if cadence == member_goals.CADENCE_HEARTBEAT:
         return "turned on and off by the Heartbeat row on the bot's Schedules tab"
     if cadence is not None:
-        return "turned on and off on the bot's Goals tab"
+        return "turned on and off by its switch on the bot's Schedules tab"
     if is_stale_wake_job(job):
         return (
             "turned on and off by 'Wake bots to update out-of-date fields' "

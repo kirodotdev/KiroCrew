@@ -1,6 +1,7 @@
 """A crewmate's check-ins: Daily Goal Reminder, Weekly report, Monthly review, Heartbeat.
 
-The Goals tab's four switches (``PUT /api/members/{slug}/goals/schedules``) are
+The four switches in a crewmate's Proactive section (its Schedules tab,
+``PUT /api/members/{slug}/goals/schedules``) are
 stored in the goal record (:mod:`kiro_crew.member_goals`), and each switch keeps
 exactly ONE gateway-owned schedule in step with it, through the cron store's
 installer key (``managed_by``, ``goal-<cadence>:<slug>``), so no switch can ever
@@ -107,9 +108,9 @@ def cadence_of(job: Any) -> str | None:
 def is_reminder_job(job: Any) -> bool:
     """Whether *job* is one of a crewmate's goal check-ins (daily, weekly, monthly, heartbeat).
 
-    The one predicate every list that leaves them out reads: the Goals tab's
-    switches are their only control, so ``GET /api/crons`` (the Schedule page and
-    a crewmate's Schedules tab, which filters that same list) omits them while
+    The one predicate every list that leaves them out reads: the Proactive
+    section's switches are their only control, so ``GET /api/crons`` (the
+    Schedule page and a crewmate's schedule list, which filters it) omits them while
     the cron store keeps running them.
     """
     return cadence_of(job) is not None

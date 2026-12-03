@@ -468,7 +468,7 @@ export function useMembersPageProfileFlight({
 }
 
 /**
- * The Schedules tab's "On its own" row: the crewmate's patrol over the tasks it
+ * The Schedules tab's patrol row, under "Proactive": the crewmate's patrol over the tasks it
  * handed out (`patrolLoopOf`), with its open-task count from the crew board and
  * the one control, Pause / Resume. The board read is a masked projection and
  * 404s for a session that never conducted anything: that is a gap (no count),
@@ -600,15 +600,15 @@ export function MembersPageProfileCard({
     : patrolLoop
       ? <CrewPatrolRow key={patrolSlot} loop={patrolLoop} slotKey={patrolSlot} nowTs={nowTs} onBusyChange={setPatrolBusy} />
       : null
-  // What wakes this crewmate without being a schedule row: its goal check-ins
-  // (listed on the Goals tab) and its Heartbeat or patrol (rows above the list).
-  // Both empty lines below say so rather than "nothing wakes this bot".
+  // What wakes this crewmate without being a schedule row: its Heartbeat, goal
+  // check-ins or patrol (the Proactive rows above the list). Both empty lines
+  // below say so rather than "nothing wakes this bot".
   const goalSchedules = profileGoalsQuery.data?.schedules
   const heartbeatOn = !!goalSchedules?.heartbeat
   const checkInsOn = !!(goalSchedules?.daily || goalSchedules?.weekly || goalSchedules?.monthly)
-  const schedulesEmptyLine = checkInsOn
-    ? t('pages.membersPage.schedule_none_check_ins')
-    : heartbeatOn || selfBody ? t('pages.membersPage.schedule_none_self_waking') : t('pages.membersPage.schedules_empty')
+  const schedulesEmptyLine = heartbeatOn || checkInsOn || selfBody
+    ? t('pages.membersPage.schedule_none_self_waking')
+    : t('pages.membersPage.schedules_empty')
   // Notes — the crewmate's own standing notes, read-only (no editor:
   // see CrewNotesTab). Its briefing read is gated on the tab being on
   // screen, like the work log's reads.

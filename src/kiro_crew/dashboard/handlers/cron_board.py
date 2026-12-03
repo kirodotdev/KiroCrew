@@ -149,8 +149,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     elif app:
         jobs = [j for j in jobs if app_owner_name(j.created_by) == app]
         _audit_app_cron(app, "crons.list", "allowed", f"jobs={len(jobs)}")
-    # A crewmate's goal check-ins are controlled only by its Goals tab switches,
-    # so neither the Schedule page nor a crewmate's Schedules tab lists them;
+    # A crewmate's goal check-ins are controlled only by its Proactive switches,
+    # so neither the Schedule page nor a crewmate's schedule list lists them;
     # the store still runs them. The stale-wake job is controlled only by its
     # Feature preview switch, so it is left out too. Only those: every other
     # managed job stays.

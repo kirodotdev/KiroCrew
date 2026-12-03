@@ -412,7 +412,7 @@ describe('CrewProfilePanel Schedules tab', () => {
     const order = Array.from(pane.querySelectorAll('[data-testid]')).map((el) => el.getAttribute('data-testid'))
     const at = (id: string) => order.indexOf(id)
     expect(at('crew-schedule-heading-self')).toBeGreaterThanOrEqual(0)
-    // The Heartbeat keeps the first row (decided 2026-10-22); the patrol follows it.
+    // The Heartbeat and check-ins lead the Proactive section (decided 2026-12-02); the patrol follows.
     expect(at('crew-schedule-heading-self')).toBeLessThan(at('host-heartbeat-row'))
     expect(at('host-heartbeat-row')).toBeLessThan(at('host-self-row'))
     expect(at('host-self-row')).toBeLessThan(at('crew-schedule-heading-yours'))
@@ -420,7 +420,7 @@ describe('CrewProfilePanel Schedules tab', () => {
     expect(within(pane).getByTestId('crew-schedule-empty')).toHaveTextContent('No schedules yet.')
     expect(within(pane).getByTestId('crew-schedule-empty')).not.toHaveTextContent('Nothing wakes')
     expect(at('crew-schedule-heading-yours')).toBeLessThan(at('crew-schedule-list'))
-    expect(within(pane).getByTestId('crew-schedule-heading-self')).toHaveTextContent('On its own')
+    expect(within(pane).getByTestId('crew-schedule-heading-self')).toHaveTextContent('Proactive')
     expect(within(pane).getByTestId('crew-schedule-heading-yours')).toHaveTextContent('Your schedules')
   })
 
