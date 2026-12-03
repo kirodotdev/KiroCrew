@@ -916,6 +916,9 @@ def test_repair_probe_does_not_construct_or_warm_an_absent_model(monkeypatch):
     backend.embed.assert_not_called()
 
 
+# should_stop() reads the live resource probe, so a runner short on free memory
+# would answer True; pin the host to ample.
+@pytest.mark.usefixtures("ample_host_resources")
 def test_member_repair_revalidates_and_rotates_past_an_unavailable_member(env, monkeypatch):
     gateway = _gateway(monkeypatch)
     gateway.vector_memory = None
@@ -956,6 +959,7 @@ def test_member_repair_revalidates_and_rotates_past_an_unavailable_member(env, m
         gateway._stop_memory_startup()
 
 
+@pytest.mark.usefixtures("ample_host_resources")
 def test_repair_rotates_across_active_global_and_cached_v1_v2_without_opening(monkeypatch):
     gateway = _gateway(monkeypatch)
     gateway._memory_startup.complete()
