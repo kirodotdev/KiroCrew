@@ -533,6 +533,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # guard protects is served by `dashboard/handlers/memory_edit.py`, the
         # registered sink for the records surface.
         "memory_edit.py",
+        # Builds the text a `memory_recall` mode returns, applying the redactor
+        # the recall route hands it to each row before the row is cut and the
+        # reply bounded. It emits nothing: the reply is served by
+        # `dashboard/handlers/memory_member.py`, listed with the dashboard
+        # handlers below.
+        "memory_recall_tools.py",
         # Redacts cluster labels and node names while it BUILDS the graph layout
         # file, so the stored layout never holds unredacted text. It emits
         # nothing: the layout is served by `dashboard/handlers/memory_graph_layout_api.py`,
