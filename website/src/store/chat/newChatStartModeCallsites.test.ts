@@ -40,7 +40,7 @@ const PINNED: Record<string, Counts> = {
   'src/pages/chat/page/composerSend.ts': { startMode: 1, other: 0 },
   'src/pages/chat/page/launchIntake.ts': { startMode: 0, other: 1, reason: 'error hand-off' },
   'src/pages/chat/page/paneLayout.tsx': { startMode: 2, other: 0 },
-  'src/pages/chat/startFromInitialPrompt.ts': { startMode: 0, other: 2, reason: 'hand-off from another session' },
+  'src/pages/chat/startFromInitialPrompt.ts': { startMode: 0, other: 1, reason: 'hand-off from another session' },
   'src/pages/chat/useChatPageSessionController.ts': { startMode: 1, other: 1, reason: 'an app draft' },
   'src/pages/overview/AgentTemplatesTab.tsx': { startMode: 1, other: 0 },
   'src/pages/useArtifactDetailPageCompanion.ts': { startMode: 0, other: 1, reason: 'artifact companion chat' },

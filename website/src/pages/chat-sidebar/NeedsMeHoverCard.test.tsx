@@ -41,6 +41,7 @@ import { store } from '../../store'
 import { sseSlots } from '../../store/dashboardSlice'
 import { clearQuestionCard, setQuestionCard } from '../../store/chatSlice'
 import { sendRaceNoticeFor } from '../../api/sendRace'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 
 const LONG_COMMAND = "npx playwright test tests/auth --project=chromium --workers=2 --reporter=line --grep '@redirect' && git log --oneline -3"
 
@@ -88,9 +89,15 @@ function Sidebar() {
   )
 }
 
-function mount() {
+function mount(below?: string[]) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<Provider store={store}><QueryClientProvider client={qc}><Sidebar /></QueryClientProvider></Provider>)
+  return render(<Provider store={store}><QueryClientProvider client={qc}>{below && <FlyoutBelow log={below} />}<Sidebar /></QueryClientProvider></Provider>)
+}
+
+/** A lower Escape layer, as the sidebar flyout the rows sit in registers one. */
+function FlyoutBelow({ log }: { log: string[] }) {
+  useEscapeLayer(true, () => { log.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+  return null
 }
 
 function hover(key: string) {
@@ -476,6 +483,34 @@ describe('NeedsMeHoverCard', () => {
     fireEvent.keyDown(box, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
     expect(row).toHaveFocus()
+  })
+
+  it('one Escape in the reply closes only the card over the flyout; the next reaches the flyout', async () => {
+    const log: string[] = []
+    mount(log)
+    const row = screen.getByTestId('row-gate')
+    row.focus()
+    fireEvent.keyDown(row, { key: 'ArrowRight' })
+    const box = await screen.findByTestId('needs-me-reply')
+    await waitFor(() => expect(box).toHaveFocus())
+    fireEvent.keyDown(box, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
+    expect(row).toHaveFocus()
+    expect(log).toEqual([])
+    fireEvent.keyDown(row, { key: 'Escape' })
+    expect(log).toEqual(['flyout'])
+  })
+
+  it('one Escape outside the card closes only the card over the flyout', async () => {
+    const log: string[] = []
+    mount(log)
+    hover('gate')
+    await screen.findByTestId('needs-me-card')
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('needs-me-card')).toBeNull())
+    expect(log).toEqual([])
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(log).toEqual(['flyout'])
   })
 
   it('closes when the pointer leaves the sidebar', async () => {

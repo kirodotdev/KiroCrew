@@ -22,6 +22,7 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import Any, cast
 
+from kiro_crew.acp import kas_mcp_apps
 from kiro_crew.acp import session_handle_lifecycle as _handle_lifecycle
 from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
 from kiro_crew.acp import session_provider_claim as _sp_claim
@@ -1278,6 +1279,10 @@ class AcpSessionProvider(LLMProvider):
     def session_id(self) -> str:
         """The ACP session ID."""
         return self._handle.session_id
+
+    def kas_mcp_app_channel(self) -> Any:
+        """See LLMProvider. ``kas_mcp_apps.AppChannel`` for this session, or None."""
+        return kas_mcp_apps.app_channel(self._runtime, self._handle.session_id)
 
     @property
     def session_activity_at(self) -> float | None:

@@ -128,6 +128,8 @@ interface AppPermissions {
   mcpInventory?: boolean
   /** `permissions.awsCli`: the AWS CLI operations it runs with the person's profiles. */
   awsCli?: string[]
+  /** `permissions.hostData`: the gateway's own records it reads or edits (profiles, artifacts). */
+  hostData?: string[]
   /** Bot scopes, `"read"` and `"wake"`. */
   bots?: string[]
   [key: string]: unknown

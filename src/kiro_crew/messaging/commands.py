@@ -440,8 +440,8 @@ DEFAULT_DASHBOARD_TTL_SECS = 3600
 #: Clamping rather than falling back to the default is what keeps the reply
 #: honest: the caller renders the GRANTED value with :func:`format_ttl`, which can
 #: then never print ``0m``. Enforced HERE, in the shared parser, so it holds for
-#: every channel that mints a link rather than for whichever one last had it
-#: audited.
+#: every channel that resolves its TTL through :func:`parse_dashboard_ttl` rather
+#: than for whichever one last had it audited.
 MIN_DASHBOARD_TTL_SECS = 60
 
 #: ``"<N>h"`` / ``"<N>m"`` -> seconds, or None. Injected, see below.
@@ -501,13 +501,14 @@ COMPACT_FOCUS_LIMIT = 500
 def clean_compact_focus(text: str, limit: int = COMPACT_FOCUS_LIMIT) -> str:
     """One clean line of what a person typed after ``/compact``, or ``""`` when nothing.
 
-    Every channel reads the words after its command token and hands them to
-    ``provider.compact(...)`` as the focus the compaction should keep. Runs of
+    A channel that takes a focus reads the words after its command token and
+    hands them to ``provider.compact(...)`` as the focus the compaction should
+    keep; a channel that does not calls ``provider.compact()`` bare. Runs of
     whitespace (newlines and tabs included) collapse to single spaces, other
     control characters are dropped, and the result is cut at *limit* characters
     so a pasted wall of text cannot become the compaction prompt. An empty result
     means a bare ``/compact``: the caller then calls ``provider.compact()`` with
-    no argument, exactly as before.
+    no argument.
     """
     line = " ".join(text.split())
     return "".join(ch for ch in line if ch.isprintable())[: max(limit, 0)].rstrip()
@@ -1014,7 +1015,12 @@ def _cron_list(cron_service: "CronService | Any", running: dict[str, float]) -> 
         # A cron that matches no calendar date (`0 0 31 2 *`) saves as given and
         # never runs: ⚠ in place of ✅, as `kirocrew cron list` shows it.
         dateless = job.enabled and never_fires(job.schedule)
-        status = "⏸️" if not job.enabled else "⚠" if dateless else "✅"
+        if not job.enabled:
+            status = "⏸️"
+        elif dateless:
+            status = "⚠"
+        else:
+            status = "✅"
         schedule = _redact(format_schedule(job.schedule, tz_name=job_zone_name(job) or tz_name))
         last = ""
         if job.last_status == "ok":
@@ -1183,12 +1189,12 @@ async def task_arg_reply(
     which cannot exist — so a leading ``run`` is absorbed HERE, once, rather than
     at each channel's call site.
 
-    ``session_key`` is keyword-only and defaults to empty so the positional
-    signature every existing caller uses is unchanged. It names the conversation
+    ``session_key`` is keyword-only and defaults to empty, so
+    ``task_arg_reply(arg, runner)`` is a complete call. It names the conversation
     the command arrived in and is forwarded to the runner, which hands it to its
     notify sink; that is what lets an approval notice go back to the channel the
-    operator is watching rather than only to the Slack owner DM. A caller that
-    omits it keeps exactly the previous behaviour.
+    operator is watching rather than only to the Slack owner DM. Empty, it is not
+    passed to ``start_background`` at all; the comment at that call says why.
 
     Reads ``runner.running``, ``runner.status()``, ``runner.cancel()`` and
     ``runner.start_background(path, source=, session_key=)``.

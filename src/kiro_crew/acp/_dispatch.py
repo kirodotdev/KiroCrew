@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror, mcp_apps_render, session_directive  # noqa: F401
-from kiro_crew.acp import kas_memory
+from kiro_crew.acp import kas_mcp_apps, kas_memory  # noqa: F401
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback
 from kiro_crew.acp.harness_tool_names import (  # noqa: F401
@@ -758,6 +758,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _antigravity_named_paths,
         _antigravity_other_commands,
         _antigravity_stated_commands,
+        _bounded_harness_tool_name,
         _harness_identifier,
         _kiro_mcp_server_name,
         _kiro_tool_name,

@@ -144,7 +144,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-A Bot outside the grant's bots is 404. bot_id is the Bot's id in GET /v1/crew/bots. Proposed amendment, 2026-12-01, waiting for a maintainer's sign-off: for an app credential, a goal's text and a key result's text, target, current and history values that hold something shaped like a credential are each replaced by a fixed mask. The owner is sent them with that part cut out.
+A Bot outside the grant's bots is 404. bot_id is the Bot's id in GET /v1/crew/bots. Amendment, 2026-12-01, accepted by a maintainer on 2026-12-02: for an app credential, a goal's text and a key result's text, target, current and history values that hold something shaped like a credential are each replaced by a fixed mask. The owner is sent them with that part cut out.
 
 Path parameters:
 
@@ -205,7 +205,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Read only; bots:read includes the report body. A Bot outside the grant's bots is 404. bot_id is the Bot's id in GET /v1/crew/bots. Proposed amendments, 2026-12-01, waiting for a maintainer's sign-off: (1) The list is oldest first. (2) A report whose saved page was deleted is not listed. (3) content is a string in the JSON body, for an html report too. (4) For an app credential, a title or a content that holds something shaped like a credential is replaced by a fixed mask. The owner is sent it with that part cut out. (5) A query value the parameters do not allow, or an after that names no report of the list, is 400 invalid_request. (6) Read only describes the Bot's goals and reports: opening a saved report can write to that page's own record. The reports the call opens are those of the Bot the caller named.
+Read only; bots:read includes the report body. A Bot outside the grant's bots is 404. bot_id is the Bot's id in GET /v1/crew/bots. Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02: (1) The list is oldest first. (2) A report whose saved page was deleted is not listed. (3) content is a string in the JSON body, for an html report too. (4) For an app credential, a title or a content that holds something shaped like a credential is replaced by a fixed mask. The owner is sent it with that part cut out. (5) A query value the parameters do not allow, or an after that names no report of the list, is 400 invalid_request. (6) Read only describes the Bot's goals and reports: opening a saved report can write to that page's own record. The reports the call opens are those of the Bot the caller named.
 
 Path parameters:
 

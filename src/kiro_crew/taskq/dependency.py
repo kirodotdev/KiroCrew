@@ -305,8 +305,16 @@ def classify_exception(exc: BaseException, scope: str = "") -> DependencySignal 
     An ambiguous-delivery death (``AcpProcessDied.ambiguous_delivery``) is never
     a dependency wait, whatever its text says: the wait ends in a re-run of the
     same work, and that work may already have run.
+
+    Nor is a KAS model-gateway error (``AcpError.kas_gateway_error``,
+    ``acp/kas_gateway_errors.py``): its text is the organization's gateway's, so an
+    ``HTTP 429`` or ``503`` in it would park the work on ``http`` or ``provider:acp``
+    and re-run a prompt KAS already retried, and a 401 would read as Kiro's sign-in.
     """
     if getattr(exc, "ambiguous_delivery", False) is True:
+        return None
+    gateway_error = getattr(exc, "kas_gateway_error", "")
+    if isinstance(gateway_error, str) and gateway_error:
         return None
     pre = getattr(exc, SIGNAL_ATTR, None)
     if isinstance(pre, DependencySignal):

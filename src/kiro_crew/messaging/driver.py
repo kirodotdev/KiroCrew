@@ -107,6 +107,7 @@ from kiro_crew.tool_call_title import derive_tool_call_title
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
 from kiro_crew.tracing import steps as trace_steps
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.wrapper_chain import effective_agent
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +171,8 @@ def directive_event_observer(tracker: DirectiveTracker) -> Callable[[Any], Await
         kind = getattr(event, "kind", "")
         if kind == EVENT_TOOL_CALL:
             tracker.record_tool_call(event)
+        elif kind == EVENT_TOOL_CALL_UPDATE:
+            tracker.record_tool_call_update(event)
         elif kind == EVENT_SUBAGENT_ACTIVITY:
             tracker.on_subagent_activity(event)
         elif kind == EVENT_TOOL_RESULT:
@@ -604,10 +607,11 @@ class TurnDriver:
         its return value is ignored, and an exception it raises is logged and
         swallowed, so a broken observer can never change or end the turn.
     hook_agent:
-        The agent the session runs, whose spec's own ``hooks`` Crew fires on a
-        backend whose harness never receives them
-        (:mod:`kiro_crew.messaging.tool_hooks`). ``""`` reads the agent the
-        session recorded.
+        The agent the channel resolved for this turn, whose spec's own ``hooks``
+        Crew fires on a backend whose harness never receives them
+        (:mod:`kiro_crew.messaging.tool_hooks`). The agent the provider's session
+        was started with wins when it names one, and a KAS batch's recorded
+        agent wins over both.
     is_new_session:
         This attempt opened a new session, so ``AgentSpawn`` hooks fire.
     """
@@ -1022,7 +1026,7 @@ class TurnDriver:
         # check refuses, or a turn the closing gate refuses, has still fired it.
         hooks = await ChannelTurnHooks.prepare(
             self.provider,
-            self.hook_agent,
+            effective_agent(self.provider) or self.hook_agent,
             self.script_hooks or ScriptHookTurn(self.audit_session_key, message, store_hooks=False),
             admits_tools=not self.deny_all_tools,
         )
@@ -1169,6 +1173,8 @@ class TurnDriver:
                     directives.record_tool_call(event)
                 await hooks.on_tool_call(event)
             elif kind == EVENT_TOOL_CALL_UPDATE:
+                if directives is not None:
+                    directives.record_tool_call_update(event)
                 # The call's real title, for the card its tool_call opened: the
                 # same derivation as that call's, from the update's redacted
                 # ``tool_input`` (never ``raw_tool_params``), with the call's

@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import os
 import signal
 import subprocess
 import sys
@@ -39,8 +38,11 @@ from kiro_crew.session_memory_guard import (
     pick,
     scan,
 )
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
-GATEWAY = os.getpid()
+# A gateway pid no fake tree uses: the worker's real pid can equal a fake one
+# (Windows pids are multiples of 4), and a protected fake pid hides its tree.
+GATEWAY = UNALLOCATABLE_PID
 PYTEST = b"/venv/bin/python\x00-m\x00pytest\x00-n\x002\x00test"
 XDIST = b"/venv/bin/python\x00-c\x00import sys;exec(eval(sys.stdin.readline()))"
 
@@ -439,6 +441,8 @@ def two_sessions(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeManager, list[Can
         return host.view()
 
     monkeypatch.setattr(session_memory_guard, "host_view", view_off_the_loop)
+    # The pass protects its own process: give it the stand-in pid, not the worker's.
+    monkeypatch.setattr(session_memory_guard, "os", SimpleNamespace(getpid=lambda: GATEWAY))
     stops: list[Candidate] = []
 
     def fake_stop(candidate: Candidate, protected: frozenset[int]) -> tuple[int, str]:

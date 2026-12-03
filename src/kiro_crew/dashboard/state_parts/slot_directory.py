@@ -36,6 +36,7 @@ from kiro_crew.dashboard.slot_buffers import MAX_SLOT_KEY_CHARS
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.dashboard_services import _registry_for
 from kiro_crew.dashboard.state_parts.transcript_rows import chat_message_note
+from kiro_crew.dashboard.system_notices import is_restart_notice
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
     is_channel_session_key,
@@ -916,13 +917,17 @@ def _record_member_row(self: DashboardState, slot_key: str, msg: dict) -> None:
     crewmate's DM.
 
     Nothing outside a member DM slot is recorded: ``member_slug_for_slot``
-    answers ``None`` for every other key.
+    answers ``None`` for every other key. Nor is a boot's row about the thread's
+    Trust (``system_notices.is_restart_notice``): the roster's recency is when
+    the thread last moved, and nobody wrote in it.
 
     Best-effort throughout, deliberately: a logging fault must not break a
     message the user has already sent.
     """
     role = msg.get("role", "")
     content = msg.get("content", "")
+    if is_restart_notice(role, msg.get("meta")):
+        return
     try:
         from kiro_crew import eventlog_hooks
         from kiro_crew.eventlog.types import MEMBER_MESSAGE

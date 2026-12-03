@@ -4,6 +4,7 @@
 // When the user does send pre-filled text, the turn is tagged meta.origin=widget.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { TranscriptOrigin } from '../hooks/useVoiceInput'
+type TranscriptParts = { parts: readonly string[]; finals: number }
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -45,10 +46,15 @@ const voice = vi.hoisted(() => {
     // to reconstruct (and roll back) the dictated region, so a test exercising
     // the discard path has to set it alongside firing onPartial.
     partial: '',
-    onPartial: null as ((t: string) => void) | null,
+    /** The composer whose capture this is. Null leaves every capture unowned, so
+     *  the composer shows no recording state. */
+    sessionOwner: null as string | null,
+    /** Transport of the capture in flight, as the engine reports it. */
+    transport: null as 'stream' | 'batch' | null,
+    onPartial: null as ((t: string, parts: TranscriptParts) => void) | null,
     onEndpoint: null as (() => void) | null,
     onCaptureStop: null as (() => void) | null,
-    onText: null as ((t: string, sessionId: string | null, origin: TranscriptOrigin) => void) | null,
+    onText: null as ((t: string, sessionId: string | null, origin: TranscriptOrigin, parts?: TranscriptParts) => void) | null,
     /** Mode the page configured, so a delivered transcript can carry the origin
      *  the real hook would attach to it. */
     streaming: false,
@@ -64,8 +70,8 @@ voice.start = vi.fn(() => { voice.recording = true })
 voice.stop = vi.fn(() => { voice.recording = false })
 voice.cancel = vi.fn(() => { voice.recording = false })
 vi.mock('../hooks/useVoiceInput', () => ({
-  useVoiceInput: (onText: (t: string, sessionId: string | null, origin: TranscriptOrigin) => void, opts?: { onPartial?: (t: string) => void; onEndpoint?: () => void; onCaptureStop?: () => void; streaming?: boolean }) => {
-    voice.onPartial = opts?.onPartial ?? null
+  useVoiceInput: (onText: (t: string, sessionId: string | null, origin: TranscriptOrigin, parts?: TranscriptParts) => void, opts?: { onPartial?: (t: string, session: string | null, parts: TranscriptParts) => void; onEndpoint?: () => void; onCaptureStop?: () => void; streaming?: boolean }) => {
+    voice.onPartial = opts?.onPartial ? (text, parts) => opts.onPartial?.(text, null, parts) : null
     voice.onEndpoint = opts?.onEndpoint ?? null
     voice.onCaptureStop = opts?.onCaptureStop ?? null
     voice.onText = onText
@@ -73,7 +79,8 @@ vi.mock('../hooks/useVoiceInput', () => ({
     return ({
     recording: voice.recording,
     transcribing: false,
-    sessionOwner: null,
+    sessionOwner: voice.sessionOwner,
+    transport: voice.transport,
     streamEnabled: !!opts?.streaming,
     toggle: voice.toggle,
     start: voice.start,
@@ -94,9 +101,16 @@ vi.mock('../hooks/useVoiceInput', () => ({
   voiceInputSupported: true,
 }))
 
-/** Hand ChatPage a transcript exactly as `useVoiceInput` would: the origin is the
- *  capture path that produced it, which is the mode the page is configured for. */
-const deliverText = (text: string) => voice.onText?.(text, null, voice.streaming ? 'stream' : 'batch')
+const liveParts = (text: string): TranscriptParts => ({ parts: [text], finals: 0 })
+const finalParts = (text: string): TranscriptParts => ({ parts: [text], finals: 1 })
+const streamPartial = (text: string, parts = liveParts(text)) => voice.onPartial?.(text, parts)
+const streamFinal = (text: string, parts = finalParts(text)) => voice.onPartial?.(text, parts)
+const deliverText = (text: string, parts = finalParts(text)) => voice.onText?.(
+  text,
+  null,
+  voice.streaming ? 'stream' : 'batch',
+  voice.streaming ? parts : undefined,
+)
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAgent: 'default' }) }))
 vi.mock('../components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <span>{content}</span> }))
@@ -210,7 +224,7 @@ describe('ChatPage — sending while dictating', () => {
 
     // 1. user types a prefix, then dictates a word: frozen prefix = 'note: '
     await act(async () => { fireEvent.change(ta, { target: { value: 'note: ' } }) })
-    await act(async () => { voice.onPartial?.('first') })
+    await act(async () => { streamPartial('first') })
     expect(ta.value).toBe('note: first')
 
     // 2. Enter sends (the affordance the panel advertises)
@@ -220,7 +234,7 @@ describe('ChatPage — sending while dictating', () => {
 
     // 3. a partial still in flight arrives. It must be DROPPED. Without the fix
     //    it rebuilds 'note: ' + text and the sent prefix reappears.
-    await act(async () => { voice.onPartial?.('late') })
+    await act(async () => { streamPartial('late') })
     expect(ta.value).toBe('')
   })
 
@@ -244,7 +258,7 @@ describe('ChatPage — sending while dictating', () => {
     expect(voice.toggle).not.toHaveBeenCalled()
     expect(voice.recording).toBe(true)
     // The partial that was in flight still lands.
-    await act(async () => { voice.onPartial?.('still here') })
+    await act(async () => { streamPartial('still here') })
     expect(ta.value).toBe('still here')
   })
 
@@ -421,7 +435,7 @@ describe('ChatPage — sending while dictating', () => {
 
     // A fast partial lands while the press is still arming.
     voice.partial = 'hello'
-    await act(async () => { voice.onPartial?.('hello') })
+    await act(async () => { streamPartial('hello') })
     expect(ta.value).toBe('hello')
 
     // Released under the threshold: in hold-only mode a tap means nothing, so the
@@ -465,7 +479,7 @@ describe('ChatPage — sending while dictating', () => {
 
     // A fast partial splices in at the caret before the press resolves.
     voice.partial = 'there'
-    await act(async () => { voice.onPartial?.('there') })
+    await act(async () => { streamPartial('there') })
     expect(ta.value).toBe('Hello there world')
 
     // Sub-threshold release in hold-only mode: discarded, and the draft must be
@@ -479,11 +493,9 @@ describe('ChatPage — sending while dictating', () => {
     voice.partial = ''
   })
 
-  it('still drops the draining final once partials have populated the composer', async () => {
-    // The guard being narrowed is real, so pin it: with the speech already in
-    // the composer the draining final is redundant, and letting it land rebuilds
-    // the value from the stale pre-dictation snapshot — clobbering whatever the
-    // user typed while the socket drained.
+  it('lands only a taken-segment remainder from the draining final', async () => {
+    // Once an edit takes over the visible partial, the close-time cumulative
+    // final contributes only words after that visible segment.
     setStt(true)
     const store = makeStore('chat-main', [{ key: 'chat-main' }])
     await renderAndWaitForInput(store)
@@ -491,14 +503,14 @@ describe('ChatPage — sending while dictating', () => {
 
     const mic = screen.getByRole('button', { name: /voice input/i })
     await act(async () => { fireEvent.click(mic) })
-    await act(async () => { voice.onPartial?.('hello') })
+    await act(async () => { streamPartial('hello') })
     expect(ta.value).toBe('hello')
     await act(async () => { fireEvent.click(mic) })
 
     // The user edits while the socket drains, then the final arrives.
     await act(async () => { fireEvent.change(ta, { target: { value: 'edited by hand' } }) })
     await act(async () => { deliverText('hello there') })
-    expect(ta.value).toBe('edited by hand')
+    expect(ta.value).toBe('edited by hand there')
   })
 
   it('lets a drain-time correction replace the hypothesis after a manual stop', async () => {
@@ -515,27 +527,25 @@ describe('ChatPage — sending while dictating', () => {
 
     const mic = screen.getByRole('button', { name: /voice input/i })
     await act(async () => { fireEvent.click(mic) })
-    await act(async () => { voice.onPartial?.('remind me to') })
+    await act(async () => { streamPartial('remind me to') })
     expect(ta.value).toBe('remind me to')
 
     await act(async () => { fireEvent.click(mic) })
     expect(voice.recording).toBe(false)
 
     // Drain: Transcribe finalises the segment, adding the tail the release cut off.
-    await act(async () => { voice.onPartial?.('remind me to call Ana') })
+    await act(async () => { streamFinal('remind me to call Ana') })
     expect(ta.value).toBe('remind me to call Ana')
 
-    // The close-time route still APPENDS, so it must stay suppressed — otherwise
-    // the composer would read "remind me to call Ana remind me to call Ana".
+    // The matching close-time cumulative final rewrites the same frozen span
+    // and therefore adds nothing.
     await act(async () => { deliverText('remind me to call Ana') })
     expect(ta.value).toBe('remind me to call Ana')
   })
 
-  it('keeps text typed after the release when a drain correction lands', async () => {
-    // Release the key and the user reasonably starts typing straight away —
-    // dictation is over as far as they can tell. A drain-time replace must take
-    // the correction WITHOUT deleting what they typed, so the region is verified
-    // and the suffix carried across rather than rebuilt from the snapshot.
+  it('keeps text typed after release when the final remainder lands', async () => {
+    // A stopped edited segment stays frozen while live. Its final remainder
+    // lands once at the caret after the text the user typed.
     setStt(true)
     const store = makeStore('chat-main', [{ key: 'chat-main' }])
     await renderAndWaitForInput(store)
@@ -543,16 +553,16 @@ describe('ChatPage — sending while dictating', () => {
 
     const mic = screen.getByRole('button', { name: /voice input/i })
     await act(async () => { fireEvent.click(mic) })
-    await act(async () => { voice.onPartial?.('remind me to') })
+    await act(async () => { streamPartial('remind me to') })
     expect(ta.value).toBe('remind me to')
     await act(async () => { fireEvent.click(mic) })
 
     // Typing immediately after the release.
     await act(async () => { fireEvent.change(ta, { target: { value: 'remind me to — urgent' } }) })
     // The drain then finalises the segment.
-    await act(async () => { voice.onPartial?.('remind me to call Ana') })
+    await act(async () => { streamFinal('remind me to call Ana') })
 
-    expect(ta.value).toBe('remind me to call Ana — urgent')
+    expect(ta.value).toBe('remind me to — urgent call Ana')
   })
 
   it('protects typed text and disables auto-send when cold capture stops itself', async () => {
@@ -566,21 +576,22 @@ describe('ChatPage — sending while dictating', () => {
     await act(async () => {
       voice.recording = false
       voice.onCaptureStop?.()
-      voice.onPartial?.('请处理')
+      streamPartial('请处理')
     })
     await act(async () => { fireEvent.change(ta, { target: { value: '请处理，明天再做' } }) })
     await act(async () => {
-      voice.onPartial?.('请处理这个任务')
+      streamFinal('请处理这个任务')
     })
-    expect(ta.value).toBe('请处理这个任务，明天再做')
+    expect(ta.value).toBe('请处理，明天再做这个任务')
     await act(async () => { voice.onEndpoint?.() })
     expect(api.sendChat).not.toHaveBeenCalled()
 
     await act(async () => {
-      voice.onPartial?.('请处理这个任务。谢谢。')
-      deliverText('请处理这个任务。谢谢。')
+      const final = { parts: ['请处理这个任务', '。谢谢。'], finals: 2 }
+      streamFinal('请处理这个任务。谢谢。', final)
+      deliverText('请处理这个任务。谢谢。', final)
     })
-    expect(ta.value).toBe('请处理这个任务。谢谢。，明天再做')
+    expect(ta.value).toBe('请处理，明天再做这个任务。谢谢。')
   })
 
   it('leaves the composer alone when the dictated region was edited', async () => {
@@ -594,22 +605,19 @@ describe('ChatPage — sending while dictating', () => {
 
     const mic = screen.getByRole('button', { name: /voice input/i })
     await act(async () => { fireEvent.click(mic) })
-    await act(async () => { voice.onPartial?.('remind me to') })
+    await act(async () => { streamPartial('remind me to') })
     await act(async () => { fireEvent.click(mic) })
 
     // The user replaces the dictation entirely.
     await act(async () => { fireEvent.change(ta, { target: { value: 'never mind' } }) })
-    await act(async () => { voice.onPartial?.('remind me to call Ana') })
+    await act(async () => { streamPartial('remind me to call Ana') })
 
     expect(ta.value).toBe('never mind')
   })
 
-  it('keeps a mid-draft correction and everything after it', async () => {
-    // Dictation splices at the caret, so it can land in the MIDDLE of a draft
-    // with an existing tail after it — and typing after the release goes to the
-    // restored caret, i.e. between the dictated words and that tail. The drain
-    // correction must replace only the dictated region: both the typed text and
-    // the original tail have to come through untouched.
+  it('keeps a mid-draft edit and lands the final remainder at the live caret', async () => {
+    // The visible partial and the user's mid-draft text stay unchanged while the
+    // edited segment is live. Its final remainder lands where the caret remains.
     setStt(true)
     const store = makeStore('chat-main', [{ key: 'chat-main' }])
     await renderAndWaitForInput(store)
@@ -622,7 +630,7 @@ describe('ChatPage — sending while dictating', () => {
 
     const mic = screen.getByRole('button', { name: /voice input/i })
     await act(async () => { fireEvent.click(mic) })
-    await act(async () => { voice.onPartial?.('remind me') })
+    await act(async () => { streamPartial('remind me') })
     expect(ta.value).toBe('hello remind me world')
     await act(async () => { fireEvent.click(mic) })
 
@@ -630,17 +638,14 @@ describe('ChatPage — sending while dictating', () => {
     await act(async () => {
       fireEvent.change(ta, { target: { value: 'hello remind me NOW world' } })
     })
-    await act(async () => { voice.onPartial?.('remind me to call Ana') })
+    await act(async () => { streamFinal('remind me to call Ana') })
 
-    expect(ta.value).toBe('hello remind me to call Ana NOW world')
+    expect(ta.value).toBe('hello remind me NOW world to call Ana')
   })
 
-  it('carries the user caret across a drain correction', async () => {
-    // Not arming the caret is not the same as leaving it alone: React replaces the
-    // textarea value and the browser resets the DOM caret to the END. Mid-draft
-    // that end is past the tail, i.e. nowhere near where the user was. Their
-    // logical position must be re-armed, shifted by how much the region ahead of
-    // it grew.
+  it('lands a stopped-segment remainder at the live caret', async () => {
+    // The final remainder is inserted at the current caret and the pre-existing
+    // tail remains untouched.
     setStt(true)
     const store = makeStore('chat-main', [{ key: 'chat-main' }])
     await renderAndWaitForInput(store)
@@ -652,7 +657,7 @@ describe('ChatPage — sending while dictating', () => {
     })
     const mic = screen.getByRole('button', { name: /voice input/i })
     await act(async () => { fireEvent.click(mic) })
-    await act(async () => { voice.onPartial?.('remind') })
+    await act(async () => { streamPartial('remind') })
     expect(ta.value).toBe('call remind later')
     await act(async () => { fireEvent.click(mic) })
 
@@ -660,24 +665,17 @@ describe('ChatPage — sending while dictating', () => {
     await act(async () => {
       fireEvent.change(ta, { target: { value: 'call remind NOW later', selectionStart: 15, selectionEnd: 15 } })
     })
-    // The correction grows the region from 'call remind' (11) to
-    // 'call remind me to call Ana' (26) — a shift of 15.
-    await act(async () => { voice.onPartial?.('remind me to call Ana') })
-    expect(ta.value).toBe('call remind me to call Ana NOW later')
+    // The final remainder lands at the caret left after ' NOW'.
+    await act(async () => { streamFinal('remind me to call Ana') })
+    expect(ta.value).toBe('call remind NOW me to call Ana later')
 
     await act(async () => { await new Promise(r => requestAnimationFrame(() => r(null))) })
-    // 15 + 15 = 30, right after ' NOW'. A caret left unarmed would have been
-    // reset to the end of the value (36), past the ' later' tail.
-    expect(ta.selectionStart).toBe('call remind me to call Ana NOW'.length)
+    expect(ta.selectionStart).toBe('call remind NOW me to call Ana'.length)
   })
 
-  it('does not reclaim the caret on a later correction in the same drain', async () => {
-    // A drain emits several corrections as segments stabilise. The first one sees
-    // the typed suffix and leaves the caret alone — but it also rewrites the
-    // composer to include that suffix, so a per-update "was it edited?" test
-    // would say no on the SECOND correction and pull the caret back to the end of
-    // the dictation, in front of the user's text. The edited state has to stay
-    // sticky for the whole drain.
+  it('holds a stopped live segment until its final lands at the live caret', async () => {
+    // Live revisions of an edited segment stay frozen. Its final remainder lands
+    // once where the user left the caret.
     setStt(true)
     const store = makeStore('chat-main', [{ key: 'chat-main' }])
     await renderAndWaitForInput(store)
@@ -685,23 +683,19 @@ describe('ChatPage — sending while dictating', () => {
 
     const mic = screen.getByRole('button', { name: /voice input/i })
     await act(async () => { fireEvent.click(mic) })
-    await act(async () => { voice.onPartial?.('remind me') })
+    await act(async () => { streamPartial('remind me') })
     await act(async () => { fireEvent.click(mic) })
 
     await act(async () => { fireEvent.change(ta, { target: { value: 'remind me NOW' } }) })
-    // First drain correction: carries the suffix, must not steer the caret.
-    await act(async () => { voice.onPartial?.('remind me to call') })
-    expect(ta.value).toBe('remind me to call NOW')
-    // Second correction, user has not touched anything since.
-    await act(async () => { voice.onPartial?.('remind me to call Ana') })
-    expect(ta.value).toBe('remind me to call Ana NOW')
+    // A live revision remains frozen after the edit.
+    await act(async () => { streamPartial('remind me to call') })
+    expect(ta.value).toBe('remind me NOW')
+    // The segment final lands its remainder once and keeps the typed suffix.
+    await act(async () => { streamFinal('remind me to call Ana') })
+    expect(ta.value).toBe('remind me NOW to call Ana')
 
-    // Let the caret-restore frame run. Nothing should have armed it, so the
-    // caret is wherever the value commit left it — NOT at the end of the
-    // dictated region ('remind me to call Ana' = offset 21), which sits in
-    // front of the typed ' NOW'.
     await act(async () => { await new Promise(r => requestAnimationFrame(() => r(null))) })
-    expect(ta.selectionStart).not.toBe('remind me to call Ana'.length)
+    expect(ta.selectionStart).toBe('remind me NOW to call Ana'.length)
   })
 
   it('inserts a cold-stream transcript where the user was speaking', async () => {
@@ -727,7 +721,7 @@ describe('ChatPage — sending while dictating', () => {
     // Typing lands at the end (a fresh change resets the caret there), so the
     // release-time caret and the live caret genuinely disagree.
     await act(async () => { fireEvent.change(ta, { target: { value: 'call later today' } }) })
-    await act(async () => { voice.onPartial?.('Ana') })
+    await act(async () => { streamPartial('Ana') })
 
     // Dictation goes where they were speaking (offset 5), not after 'today'.
     expect(ta.value).toBe('call Ana later today')
@@ -752,7 +746,7 @@ describe('ChatPage — sending while dictating', () => {
 
     // Prepend 'Hi, ' — everything after it shifts right by 4.
     await act(async () => { fireEvent.change(ta, { target: { value: 'Hi, call later' } }) })
-    await act(async () => { voice.onPartial?.('remind') })
+    await act(async () => { streamPartial('remind') })
 
     // Offset rebased 5 -> 9, so the transcript lands before 'later' as intended.
     // Trusting the stale 5 would have produced 'Hi, c remind all later'.
@@ -778,7 +772,7 @@ describe('ChatPage — sending while dictating', () => {
 
     // The user types over the selection, replacing 'Bob' with 'Ana'.
     await act(async () => { fireEvent.change(ta, { target: { value: 'call Ana later' } }) })
-    await act(async () => { voice.onPartial?.('remind') })
+    await act(async () => { streamPartial('remind') })
 
     // 'Ana' must survive: the transcript is inserted at the selection start
     // rather than overwriting the range that no longer exists.
@@ -786,11 +780,9 @@ describe('ChatPage — sending while dictating', () => {
     expect(ta.value).toBe('call remind Ana later')
   })
 
-  it('keeps post-release typing through a cold-stream drain', async () => {
-    // Cold-stream stop: no partial landed, so the append route stays armed on
-    // purpose. The drain still delivers the utterance through onPartial, and the
-    // suffix-preservation branch must engage there too — gating it on the append
-    // flag would skip it in exactly this case and delete the typed text.
+  it('keeps post-release typing while an edited segment finishes', async () => {
+    // The first cold-stream partial starts a live span. After the user types,
+    // live revisions stay frozen and the segment final lands its remainder once.
     setStt(true)
     const store = makeStore('chat-main', [{ key: 'chat-main' }])
     await renderAndWaitForInput(store)
@@ -806,21 +798,17 @@ describe('ChatPage — sending while dictating', () => {
     await act(async () => { fireEvent.click(mic) })
 
     // The drain's first partial lands after the release and seeds the anchor.
-    await act(async () => { voice.onPartial?.('remind me') })
+    await act(async () => { streamPartial('remind me') })
     expect(ta.value).toBe('draft remind me')
     // The user types, then a later correction arrives.
     await act(async () => { fireEvent.change(ta, { target: { value: 'draft remind me NOW' } }) })
-    await act(async () => { voice.onPartial?.('remind me to call Ana') })
+    await act(async () => { streamFinal('remind me to call Ana') })
 
-    expect(ta.value).toBe('draft remind me to call Ana NOW')
+    expect(ta.value).toBe('draft remind me NOW to call Ana')
 
-    // The socket then closes and delivers its final. On the streaming path
-    // applyVoiceText re-splices from frozenInputRef and OVERWRITES — it does not
-    // append — so letting it through here would delete the typed ' NOW'. The
-    // drain already put the stabilised text in the composer, so the final has
-    // nothing to add and must be suppressed.
+    // The matching close-time cumulative final adds nothing.
     await act(async () => { deliverText('remind me to call Ana') })
-    expect(ta.value).toBe('draft remind me to call Ana NOW')
+    expect(ta.value).toBe('draft remind me NOW to call Ana')
   })
 
   it('keeps typing added after a fatal stream frame while socket close is deferred', async () => {
@@ -831,7 +819,7 @@ describe('ChatPage — sending while dictating', () => {
 
     const mic = screen.getByRole('button', { name: /voice input/i })
     await act(async () => { fireEvent.click(mic) })
-    await act(async () => { voice.onPartial?.('remind me') })
+    await act(async () => { streamPartial('remind me') })
     expect(ta.value).toBe('remind me')
 
     // The hook emits this synchronously with the fatal frame, before the native
@@ -881,11 +869,62 @@ describe('ChatPage — sending while dictating', () => {
 
     const mic = screen.getByRole('button', { name: /voice input/i })
     await act(async () => { fireEvent.click(mic) })
-    await act(async () => { voice.onPartial?.('send this later') })
+    await act(async () => { streamPartial('send this later') })
     expect(ta.value).toBe('send this later')
     await act(async () => { fireEvent.click(mic) })
 
     await act(async () => { voice.onEndpoint?.() })
     expect(vi.mocked(api.sendChat)).not.toHaveBeenCalled()
+  })
+})
+
+describe('ChatPage — typing into a submit-on-release capture', () => {
+  const HINT_SENDS = 'Esc to cancel, Shift-click keeps a draft, click the mic to send'
+  const HINT_KEEPS = 'Esc to cancel, Enter to send'
+  beforeEach(() => {
+    vi.mocked(api.sttConfig).mockResolvedValue({
+      enabled: true, streaming: true, dictation_panel: true, provider: 'transcribe', available: true, submit_on_release: true,
+    } as unknown as Awaited<ReturnType<typeof api.sttConfig>>)
+    voice.recording = false
+    voice.partial = ''
+    voice.sessionOwner = 'chat-main'
+    voice.transport = 'stream'
+    vi.mocked(api.sendChat).mockClear()
+  })
+  afterEach(() => {
+    voice.sessionOwner = null
+    voice.transport = null
+  })
+
+  /** Start a capture from the mic and land one partial. */
+  async function dictate(text: string) {
+    const store = makeStore('chat-main', [{ key: 'chat-main' }])
+    await renderAndWaitForInput(store)
+    const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    const mic = screen.getByRole('button', { name: /voice input/i })
+    await act(async () => { fireEvent.click(mic) })
+    if (text) await act(async () => { voice.partial = text; streamPartial(text) })
+    return { ta, mic }
+  }
+
+  it('says a mic click keeps the draft as soon as the user types after a partial', async () => {
+    const { ta, mic } = await dictate('hello')
+    expect(ta.value).toBe('hello')
+    expect(screen.getByText(HINT_SENDS)).toBeTruthy()
+    expect(mic.getAttribute('aria-label')).toBe('Stop and send (Shift-click keeps a draft)')
+    await act(async () => { fireEvent.change(ta, { target: { value: 'hello!' } }) })
+    expect(screen.getByText(HINT_KEEPS)).toBeTruthy()
+    expect(mic.getAttribute('aria-label')).toBe('Stop recording')
+    await act(async () => { fireEvent.click(mic) })
+    expect(voice.recording).toBe(false)
+    expect(ta.value).toBe('hello!')
+    expect(vi.mocked(api.sendChat)).not.toHaveBeenCalled()
+  })
+
+  it('says a mic click keeps the draft when the user types before the first partial', async () => {
+    const { ta, mic } = await dictate('')
+    await act(async () => { fireEvent.change(ta, { target: { value: 'my note' } }) })
+    expect(screen.getByText(HINT_KEEPS)).toBeTruthy()
+    expect(mic.getAttribute('aria-label')).toBe('Stop recording')
   })
 })

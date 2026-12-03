@@ -155,6 +155,8 @@ CHANGE_READ_S = 3.0
 _CHANGES_LEFT_OUT = "`changes` left out: the page could not be read around the action"
 SCROLL_DEFAULT_PX = 300
 TEXT_CAP = 20_000
+#: The longest outline ``snapshot`` returns: room for the tool shim's header, as for ``read``.
+SNAPSHOT_OUTLINE_CAP = TEXT_CAP - 2_000
 #: Most steps one ``type {steps}`` call runs: the whole list stays one op inside
 #: the short op budget (``budgets.OP_TIMEOUT_S``).
 STEPS_CAP = 50
@@ -244,6 +246,11 @@ class OpContext:
     #: The app's approved ``browserSites`` when the session is an app's own, so an
     #: app browser recipe judges them again inside its click call; empty otherwise.
     sites: tuple[str, ...] = ()
+    #: The request-stage gate for one navigation (``browser_harness.nav_guard``):
+    #: called at the op, it returns a :class:`NavigationGuard` for the caller's tab,
+    #: or ``None`` where no relay is wired (tests): then only the post-commit check
+    #: applies.
+    nav_guard: Callable[[], Any] = lambda: None
     screenshot_dir: Path = field(default_factory=lambda: Path(os.getcwd()))
     sleep: _SleepFn = _no_sleep
     now: Callable[[], float] = time.monotonic
@@ -344,8 +351,9 @@ def format_outline(nodes: list[dict[str, Any]]) -> str:
         if not isinstance(n, dict):
             continue
         indent = "  " * _depth(n.get("depth"))
-        role = n.get("role") or "generic"
-        name = "" if n.get("name") is None else str(n.get("name"))
+        # A role or label can hold a newline; one space per whitespace run keeps each node one row.
+        role = " ".join(str(n.get("role") or "generic").split())
+        name = "" if n.get("name") is None else " ".join(str(n.get("name")).split())
         line = f'{indent}- {role} "{name}"'
         if n.get("ref"):
             line += f" [ref={n['ref']}]"
@@ -713,10 +721,14 @@ async def navigate_to(ctx: OpContext, url: str, *, label: str) -> dict[str, Any]
     except Exception:  # noqa: BLE001 - an unstampable old page still navigates
         logger.debug("navigate: could not stamp the old document", exc_info=True)
     start_href = await _href_now(ctx)
-    started = await ctx.helper("goto", url=url)
-    if isinstance(started, dict) and started.get("errorText"):
-        return refusal("nav_error", str(started["errorText"]))
-    committed = await _wait_for_commit(ctx, token, url, start_href)
+
+    async def _go() -> dict[str, Any]:
+        started = await ctx.helper("goto", url=url)
+        if isinstance(started, dict) and started.get("errorText"):
+            return refusal("nav_error", str(started["errorText"]))
+        return await _wait_for_commit(ctx, token, url, start_href)
+
+    committed = await _guarded_move(ctx, _go)
     if not committed["ok"]:
         return committed
     refused = await _refuse_committed_url(ctx, committed["url"])
@@ -726,7 +738,19 @@ async def navigate_to(ctx: OpContext, url: str, *, label: str) -> dict[str, Any]
     return {"ok": True, "url": committed["url"], "title": committed.get("title", "")}
 
 
-async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | None:
+async def _guarded_move(
+    ctx: OpContext, move: Callable[[], Awaitable[dict[str, Any]]]
+) -> dict[str, Any]:
+    """:func:`~kiro_crew.browser_harness.nav_guard.guarded_move`, imported at the call so
+    loading this module (the MCP listing does) does not load the guard."""
+    from kiro_crew.browser_harness.nav_guard import guarded_move
+
+    return await guarded_move(ctx, move)
+
+
+async def _refuse_committed_url(
+    ctx: OpContext, url: str, *, before_send: bool = False
+) -> dict[str, Any] | None:
     """The gate, one hop past the request: judge where the navigation LANDED.
 
     The shim judged the URL the agent asked for; a public page that redirects to a
@@ -740,11 +764,12 @@ async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | No
         await ctx.helper("goto", url="about:blank")
     except Exception:  # noqa: BLE001 - the refusal stands even if the blank page fails
         logger.debug("navigate: could not leave the refused page", exc_info=True)
+    sent = "; the request was not sent" if before_send else ""
     return refusal(
         "redirect_refused",
         f"the page redirected to {url[:120]}, which is not a public http(s) URL other "
         "than this dashboard or a loopback origin the user listed (or, for an app's own "
-        "session, not one of the pages the app may browse); the tab was moved to "
+        f"session, not one of the pages the app may browse){sent}; the tab was moved to "
         "about:blank",
     )
 
@@ -766,10 +791,14 @@ async def _back(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     token = _stamp_token(ctx)
     await _page(ctx, "stamp", token)
     start_href = await _href_now(ctx)
-    went = await _page(ctx, "back")
-    if not isinstance(went, dict) or not went.get("ok"):
-        return refusal("no_history", "no previous page in history")
-    committed = await _wait_for_commit(ctx, token, None, start_href)
+
+    async def _go() -> dict[str, Any]:
+        went = await _page(ctx, "back")
+        if not isinstance(went, dict) or not went.get("ok"):
+            return refusal("no_history", "no previous page in history")
+        return await _wait_for_commit(ctx, token, None, start_href)
+
+    committed = await _guarded_move(ctx, _go)
     if not committed["ok"]:
         return committed
     refused = await _refuse_committed_url(ctx, committed["url"])
@@ -838,6 +867,15 @@ async def _with_frames(ctx: OpContext, nodes: list[Any]) -> list[Any]:
     return out
 
 
+def fit_outline(outline: str, cap: int = TEXT_CAP) -> tuple[str, int]:
+    """*outline* cut to whole lines within *cap* characters, and how many lines were cut."""
+    if len(outline) <= cap:
+        return outline, 0
+    end = outline.rfind("\n", 0, cap + 1)
+    kept = outline[:end] if end > 0 else ""
+    return kept, outline.count("\n", len(kept)) + (0 if end > 0 else 1)
+
+
 async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     await _step(ctx, "Read the page")
     await _arm_console(ctx)
@@ -845,11 +883,12 @@ async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
         return refusal("snapshot_error", "snapshot walker returned no data")
     nodes = await _with_frames(ctx, data["nodes"])
+    outline, cut = fit_outline(format_outline(nodes), SNAPSHOT_OUTLINE_CAP)
     out: dict[str, Any] = {
         "ok": True,
         "url": data.get("url", ""),
         "title": data.get("title", ""),
-        "snapshot": format_outline(nodes)[:TEXT_CAP],
+        "snapshot": outline,
     }
     unread = sum(1 for n in nodes if isinstance(n, dict) and (n.get("state") or {}).get("unread"))
     if unread:
@@ -863,6 +902,11 @@ async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
         )
     if data.get("error"):
         out["partial"] = str(data["error"])
+    if cut:
+        # A cut line could end inside a ref (`[ref=e712]` as `[ref=e7`), a real ref
+        # of another element, so only whole lines are kept and the cut is said.
+        said = f"{cut} later elements are not listed; their refs are not available"
+        out["partial"] = f"{out['partial']}; {said}" if out.get("partial") else said
     return out
 
 
@@ -1343,71 +1387,6 @@ def _screenshot_path(ctx: OpContext) -> Path:
     return directory / f"shot-{stamp}-{secrets.token_hex(3)}.png"
 
 
-def _shot_options(args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """The valid optional ``screenshot`` arguments (``full``, ``max_dim``, ``ref``, ``region``)
-    and a note for each one that is left out.
-
-    No option makes a screenshot fail: an option that is not valid is left out, and
-    when more than one of ``full``, ``ref`` and ``region`` is given, all of them are
-    left out. The screenshot is then taken as without them, the visible page by
-    default, and the notes go back to the agent as the result's ``warning``.
-    """
-    out: dict[str, Any] = {}
-    notes: list[str] = []
-    full = args.get("full")
-    if full is not None:
-        if isinstance(full, bool):
-            out["full"] = full
-        else:
-            notes.append("`full` ignored: it must be true or false")
-    max_dim = args.get("max_dim")
-    if max_dim is not None:
-        size = _number(max_dim)
-        if size is not None and SHOT_MIN_DIM <= size <= SHOT_MAX_DIM:
-            out["max_dim"] = int(size)
-        else:
-            notes.append(f"`max_dim` ignored: it must be {SHOT_MIN_DIM} to {SHOT_MAX_DIM} pixels")
-    ref = args.get("ref")
-    if ref is not None:
-        if _is_ref(ref):
-            out["ref"] = ref
-        else:
-            notes.append("`ref` ignored: it is not a ref from a snapshot")
-    region = args.get("region")
-    if region is not None:
-        box = _region_box(region)
-        if box is not None:
-            out["region"] = box
-        else:
-            notes.append(
-                "`region` ignored: it needs [x, y, width, height] with x, y >= 0 and "
-                "width, height > 0, in the same page pixels as click x,y"
-            )
-    chosen = [k for k in ("full", "ref", "region") if k in out and out[k] is not False]
-    if len(chosen) > 1:
-        for key in chosen:
-            del out[key]
-        names = ", ".join(f"`{k}`" for k in chosen)
-        notes.append(f"{names} ignored: give only one of `full`, `ref` and `region`")
-    return out, notes
-
-
-def _region_box(region: Any) -> list[float] | None:
-    """``[x, y, width, height]`` as four numbers, or ``None`` if not a box.
-
-    A list, not an object: the ``browser`` tool passes only scalars and lists of
-    them (``_args_are_scalar``), so an object-valued ``region`` never gets here.
-    """
-    if not isinstance(region, list) or len(region) != 4:
-        return None
-    x, y, width, height = (_number(value) for value in region)
-    if x is None or y is None or width is None or height is None:
-        return None
-    if x < 0 or y < 0 or width <= 0 or height <= 0:
-        return None
-    return [x, y, width, height]
-
-
 async def _shot_clip(ctx: OpContext, options: dict[str, Any]) -> tuple[list[float] | None, str]:
     """The viewport box ``[x, y, width, height]`` to photograph, or ``None`` for the
     page itself, and a note when ``ref`` could not be used and the page is taken."""
@@ -1426,7 +1405,9 @@ async def _shot_clip(ctx: OpContext, options: dict[str, Any]) -> tuple[list[floa
 
 
 async def _screenshot(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
-    options, notes = _shot_options(args)
+    from kiro_crew.browser_harness.ops_shot_options import shot_options
+
+    options, notes = shot_options(args)
     # A field the person filled through `ask` would be in the pixels (a code, an
     # email; a password once a "show" toggle is clicked). The snapshot withholds it.
     refused = await _refuse_current_url(ctx)

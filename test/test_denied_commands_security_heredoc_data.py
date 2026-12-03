@@ -1,4 +1,4 @@
-"""Tests that a heredoc body nothing runs is data to the self-subcommand floors.
+"""Tests that a heredoc body nothing runs is data to the self-subcommand and kill floors.
 
 ``cat``, ``tee`` and a ``python -``, bare or with ``-u``/``-B``/``-s``, with no way to
 shell out only store or print their body, so a cloud command written in it is a
@@ -9,9 +9,10 @@ still read as commands.
 from __future__ import annotations
 
 import pytest
-from denied_commands_security_helpers import _NAME
+from denied_commands_security_helpers import _NAME, _RULE_KILL, _denied_by
 
 from kiro_crew import security
+from kiro_crew.security import argv_floor as _argv_floor
 from kiro_crew.security import is_denied
 
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
@@ -183,3 +184,70 @@ def test_no_command_is_read_past_beside_a_cr_or_backslash_opener(cmd):
     from kiro_crew.security import argv_floor_self as mod
 
     assert mod._heredoc_data_view(cmd) == cmd
+
+
+# A ``*`` comment leader (JSDoc, C, a markdown list) before the name in a body nothing
+# runs is not a globbed by-name kill of the gateway.
+_DOC_BODY = f"/**\n * see {_NAME} docs\n */\nconst x = 1\n"
+_DOC_WRITE = f"cat > a.ts <<'EOF'\n{_DOC_BODY}EOF"
+_KILL_BY_GLOB = f"* -f {_NAME}"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        _DOC_WRITE,
+        f"tee a.ts <<'EOF'\n{_DOC_BODY}EOF",
+        f"cat > notes.md <<'EOF'\n* see {_NAME} docs\nEOF",
+        f"python3 - <<'EOF'\nx = 2 * {_NAME}_docs\nprint(x)\nEOF",
+        # A kill word the body names in prose is data too.
+        f"cat > docs/ops.md <<'EOF'\nTo stop it from a terminal: pkill -f {_NAME}\nEOF",
+        f"cat > docs/ops.md <<'EOF'\nOr run: killall {_NAME}\nEOF",
+    ],
+)
+def test_a_comment_leader_in_a_data_body_is_not_a_kill(cmd):
+    assert is_denied(cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        f"cat > docs/ops.md <<'EOF'\npkill -f {_NAME}\nEOF",
+        f"cat > notes.md <<'EOF'\nRun `pkill -f {_NAME}` to stop it.\nEOF",
+    ],
+)
+def test_a_kill_in_command_position_in_a_data_body_is_still_refused(cmd):
+    # The catalog row reads the text as written, so a kill where a command starts stays
+    # refused even though the floor reads the body as data.
+    assert _denied_by(cmd) == _RULE_KILL
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # A shell runs the body.
+        f"bash <<'EOF'\n{_DOC_BODY}EOF",
+        # An unquoted body expands ``$(...)``.
+        f"cat > a.ts <<EOF\n/**\n * see {_NAME} docs $(date)\n */\nconst x = 1\nEOF",
+        # A second command after the body, with LF and with CRLF line ends.
+        f"{_DOC_WRITE}\n{_KILL_BY_GLOB}",
+        f"{_DOC_WRITE}\n{_KILL_BY_GLOB}".replace("\n", "\r\n"),
+        # Bash joins the next line onto a ``<<`` line ending in a backslash.
+        f"cat > a.ts <<'EOF' \\\n{_DOC_BODY}EOF\n{_KILL_BY_GLOB}",
+        # A pipe carries the body to a shell.
+        f"cat <<'EOF' | sh\n {_KILL_BY_GLOB}\nEOF",
+        # Outside any body.
+        _KILL_BY_GLOB,
+        f"p*ll -f {_NAME}",
+        f"cd /w && {_DOC_WRITE}\necho done",
+    ],
+)
+def test_a_glob_kill_a_shell_reads_is_still_refused(cmd):
+    assert _denied_by(cmd) == _RULE_KILL
+    # The floor itself, not only the catalog row, still reads it as a kill.
+    assert _argv_floor._is_self_kill(cmd.lower(), raw_text=cmd)
+
+
+def test_the_kill_floor_without_the_command_as_written_reads_the_body():
+    assert _argv_floor._is_self_kill(_DOC_WRITE.lower())
+    assert _argv_floor._is_self_kill(_DOC_WRITE.lower(), raw_text=_DOC_WRITE) is False

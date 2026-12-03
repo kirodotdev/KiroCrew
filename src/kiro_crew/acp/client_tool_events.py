@@ -795,7 +795,7 @@ def _extract_tool_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None
             mcp_identity_trusted=event_mcp_trusted,
             diff_path=_diff_path,
             harness_tool_id=_event_tool_id,
-            claude_mcp_tool_name=claude_mcp_stamp(update, _stated_tool_name, backend=self.backend),
+            claude_mcp_tool_name=claude_mcp_stamp(update, backend=self.backend),
             # Off the RAW kind: the argument naming the file this call reads, for the
             # row's thumbnail strip (``acp.read_path_arg``).
             read_path_arg=read_path_arg(self.backend, update.get("kind")),
@@ -1154,6 +1154,7 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
         is_shell=is_shell,
         diff_path=_diff_path,
+        claude_mcp_tool_name=claude_mcp_stamp(update, backend=self.backend),
     )
     # The refined input may be the first to carry the shell command, so the
     # batch window classifies the call again (``acp.batch_guard``).
@@ -1163,7 +1164,11 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
 
 
 async def _read_new_tool_results(self: AcpClient) -> list[AcpEvent]:
-    results = await asyncio.to_thread(self._read_new_tool_results_sync)
+    # The session file is kiro-cli's own: the read offset is seeded for it alone
+    # (``client_start``), so no other harness has a file here to read.
+    results: list[AcpEvent] = []
+    if self._is_kiro:
+        results = await asyncio.to_thread(self._read_new_tool_results_sync)
     if results:
         for event in results:
             batch_guard.note_settled(

@@ -19,7 +19,7 @@ from dashboard_owner_helpers import as_owner
 
 from kiro_crew import mcp_grant
 from kiro_crew.agent_sdk import backends
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk.capabilities import UNKNOWN_BACKEND_CAPABILITIES, capabilities_for
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.connections import get_provider, mint, status
@@ -222,6 +222,74 @@ def test_an_unreadable_config_claims_no_kas_chat(monkeypatch) -> None:
 
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(_boom))
     assert status.chat_backend_is_kas() is False
+
+
+# ── a DCR card while chats run on a backend without the capability ──
+
+
+def _with_atlassian(monkeypatch: pytest.MonkeyPatch) -> None:
+    atlassian = get_provider("atlassian")
+    assert atlassian is not None
+    monkeypatch.setattr(status, "get_visible_providers", lambda: [*_visible(), atlassian])
+
+
+def test_claude_is_a_bridged_backend_without_the_capability() -> None:
+    # The fixtures below lean on this record, never on the backend's name.
+    assert capabilities_for(ACP_BACKEND_CLAUDE).honors_remote_mcp_oauth is False
+    assert ACP_BACKEND_CLAUDE in backends.ACP_BACKENDS_CREW_OAUTH_BRIDGE
+
+
+@pytest.mark.asyncio
+async def test_a_claude_chat_backend_flags_a_dcr_card(isolated, monkeypatch):
+    _on_backend(monkeypatch, ACP_BACKEND_CLAUDE)
+    _with_atlassian(monkeypatch)
+    rows = _by_slug(await status.collect_connection_statuses())
+
+    assert rows["atlassian"].get("backendLacksOauth") is True
+    assert "signInInChat" not in rows["atlassian"]
+    assert rows["notion"].get("backendLacksOauth") is True
+    # The pre-registered card keeps the flag it had.
+    assert rows["github"]["backendLacksOauth"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_connected_dcr_card_keeps_the_flag_on_claude(isolated, monkeypatch):
+    _on_backend(monkeypatch, ACP_BACKEND_CLAUDE)
+    _with_atlassian(monkeypatch)
+    _grants.add(get_provider("atlassian")["mcp_url"])
+    atlassian = _by_slug(await status.collect_connection_statuses())["atlassian"]
+
+    assert atlassian["status"] == status.STATUS_CONNECTED
+    assert atlassian.get("backendLacksOauth") is True
+
+
+@pytest.mark.asyncio
+async def test_a_dcr_card_crew_manages_drops_the_flag_on_claude(isolated, monkeypatch):
+    from kiro_crew.connections import crew_oauth
+
+    _on_backend(monkeypatch, ACP_BACKEND_CLAUDE)
+    _with_atlassian(monkeypatch)
+    monkeypatch.setattr(crew_oauth, "manages", lambda slug: slug == "atlassian")
+    monkeypatch.setattr(crew_oauth, "owns", lambda slug: slug == "atlassian")
+    monkeypatch.setattr(crew_oauth, "holds_grant", lambda slug: False)
+    rows = _by_slug(await status.collect_connection_statuses())
+
+    assert "backendLacksOauth" not in rows["atlassian"]
+    assert rows["atlassian"]["crewHeld"] is True
+    assert rows["notion"].get("backendLacksOauth") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", [ACP_BACKEND_KAS, ACP_BACKEND_KIRO])
+async def test_kas_and_kiro_cli_leave_a_dcr_card_alone(isolated, monkeypatch, backend):
+    _on_backend(monkeypatch, backend)
+    _with_atlassian(monkeypatch)
+    _grants.add(get_provider("atlassian")["mcp_url"])
+    atlassian = _by_slug(await status.collect_connection_statuses())["atlassian"]
+
+    assert "backendLacksOauth" not in atlassian
+    # KAS keeps the note it had on a connected DCR card; kiro-cli none.
+    assert atlassian.get("signInInChat") is (True if backend == ACP_BACKEND_KAS else None)
 
 
 # ── the mint route ──

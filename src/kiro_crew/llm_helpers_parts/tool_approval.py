@@ -298,8 +298,15 @@ async def _resolve_permission(
     on_decision: Callable[[str, str, str], None] | None = None,
     spec_floor: Callable[[LLMEvent], Awaitable[tuple[str, bool] | None]] | None = None,
     also_agent: str = "",
+    turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
+
+    *turn_floor*, when given, is asked first of all (after a reject-all policy): the
+    turn's own limits on what it may call (an app's pooled task, its allowlist and
+    budget, ``apps/agent_turn_limits.py``). A
+    ``(reason, mechanism)`` it returns refuses the call under that ``mechanism``, as
+    surface policy, before any other check runs. It only ever refuses.
 
     *also_agent*, when given, is a second name the hook gate judges the call under,
     beside *agent*, and the stricter verdict holds: a deny under either name denies,
@@ -403,6 +410,15 @@ async def _resolve_permission(
         )
         await provider.reject_tool(event.request_id)
         return False
+
+    if turn_floor is not None:
+        floor_refusal = await turn_floor(event)
+        if floor_refusal is not None:
+            floor_reason, floor_mechanism = floor_refusal
+            _log("denied", error=floor_reason, metadata={"mechanism": floor_mechanism})
+            await _steer_host_deny(provider, event, floor_reason, cause=DENY_CAUSE_SURFACE_POLICY)
+            await provider.reject_tool(event.request_id)
+            return False
 
     if spec_floor is not None:
         spec_refusal = await spec_floor(event)

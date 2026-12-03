@@ -171,11 +171,27 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: local-assignment value helpers into the new sibling ``security.shell_normalizer_values``
 #: to stay under the 2,000-line cap, and imports them back; the module count rose by that
 #: one file and nothing new loads.
+#: Raised by 1 for each server: ``mcp_gateway.claim`` reads a claim's start token on its
+#: own pool, ``kiro_crew.mcp_gateway.claim_pool`` (so busy teardown work cannot hold a
+#: claim), which it imports at its top; every module that pool imports was loaded
+#: already, so that one file is the whole rise.
+#: Raised by 2 for each server: the line-cap split of ``security.argv_floor_ssh`` moved its
+#: word helpers into the owner ``security.argv_floor_ssh_words`` and its option grammar
+#: into the owner ``security.argv_floor_ssh_options``, which the facade imports with the
+#: rest of its owners; the module count rose by those two files and nothing new loads.
+#: Raised by 1 for each server: the line-cap split of ``security.argv_floor_git_tar`` moved
+#: its reads of a carried command into the owner ``security.argv_floor_git_tar_carried``,
+#: which the facade imports with the rest of its owners; the module count rose by that one
+#: file and nothing new loads.
+#: Raised by 2 for each server: the line-cap split of ``security.shell_normalizer`` moved
+#: its glob reading of a program name into the sibling ``security.shell_normalizer_globs``
+#: and its nested-shell option run into ``security.shell_normalizer_options``, and imports
+#: them back; the module count rose by those two files and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 513,
-    "mcp-cron": 377,
-    "mcp-guide": 371,
-    "mcp-mate": 374,
+    "mcp-core": 519,
+    "mcp-cron": 383,
+    "mcp-guide": 377,
+    "mcp-mate": 380,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -472,8 +488,9 @@ def loaded_snapshots(
 ) -> tuple[set[str], tuple[str, set[str]], set[str]]:
     tmp_path = tmp_path_factory.mktemp("loaded_snapshots")
     (tmp_path / "home").mkdir()
+    # "keep" carries a starter, so the load cleans one (kiro_crew.control_chars).
     (tmp_path / "home" / "config.json").write_text(
-        json.dumps({"agents": {"../x": {}, "keep": {}}}), encoding="utf-8"
+        json.dumps({"agents": {"../x": {}, "keep": {"starters": ["Hi"]}}}), encoding="utf-8"
     )
     handler_module, _ = mcp_entry.SLIM_SERVERS["mcp-core"]
     done = subprocess.run(

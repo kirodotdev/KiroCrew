@@ -30,8 +30,12 @@ Current status:
 - **Authenticode-signed** — signing runs during the build through AWS Signer and
   the publish lane refuses to publish bytes whose certificate table is empty,
   whose signer is not the pinned publisher, or which carry no RFC3161
-  countersignature (`scripts/verify_windows_installer.py`). Signing removes the
-  unknown-publisher prompt but not SmartScreen's first-download interstitial:
+  countersignature (`scripts/verify_windows_installer.py`). Every `.exe` the app
+  ships is signed, and `win.signExts` adds every `.dll`, `.pyd` and `.node`,
+  the bundled backend's included: Smart App Control refuses to load an unsigned
+  one. The one exception is the pinned ffmpeg decoder, whose digest the runtime
+  checks before each spawn. Signing removes the unknown-publisher prompt but not
+  SmartScreen's first-download interstitial:
   reputation accrues per file hash and per certificate over download volume, and
   a nightly produces a new hash daily.
 - **Auto-update is live on the channels that publish** — win32 is in
@@ -118,12 +122,20 @@ Current status:
   installed one. Before it runs, `KiroClearUnmovableFiles` in
   `website/electron/build/installer.nsh` measures every installed file against
   that limit. A too-deep bytecode cache (a `.pyc` in `__pycache__`) is deleted,
-  since Python compiles the module from its source. Any other too-deep file stops
+  since Python compiles the module from its source, and so is a too-deep file of
+  the bundled engine's Node distribution (`resources\backend-dist\kas\<version>\node`),
+  since the engine runs only its `node.exe` (never deleted, nor the `LICENSE`
+  beside it). Any other too-deep file stops
   the installer with exit code 2 before anything moves, naming the file: the
   installed version keeps working, and uninstalling then installing again (which
   keeps your sessions and settings) gets the update. The release build also drops
   over-budget caches and fails on any other over-budget file
-  (`packaging/check_windows_path_budget.py --prune-caches`).
+  (`packaging/check_windows_path_budget.py --prune-caches`), and measures the
+  staged engine the same way; a file also counts as over budget when its
+  directory is. The budget leaves room for a profile folder name of up to 32
+  characters in `%TEMP%`. An install of an earlier release that ships the
+  sketch-pad fonts keeps them deeper, so its first update with a name of 27
+  characters or more still stops as above.
 - **Uninstall removes the app and its caches, and keeps your data.** Removed:
   the install directory, the Start Menu shortcut, the uninstall registry key,
   and any “start with Windows” Run entry left by an earlier custom installer,
@@ -143,6 +155,10 @@ Current status:
   it carries over your update channel, remote hosts, hotkey and window position,
   so an Insider install is not quietly moved to Stable. A preference you have
   already changed is never overwritten.
+  That `customUnInstall` macro deletes the app's executable before the install
+  directory goes, retrying for up to 10 seconds while another program holds it
+  open (a desktop shell reading its icon, for example), so an executable held
+  only for a moment does not leave the directory behind.
   **Deliberately kept:** `~/.kiro/crew` — sessions, memory,
   the database and config. Delete it by hand to remove Kiro Crew's data too.
   Also kept, because it belongs to a different product:
@@ -477,7 +493,7 @@ on native Windows.
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |
 | LLM cron jobs (the `message` kind) | works |
 | Script cron jobs | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) — they run through `wrap_argv`, which permits them on Windows because no backend is installable. With that opt-out declared the job fails with a message naming the setting |
-| Command cron jobs (`sh -c "…"`) | not supported on Windows — the stored command is vetted under POSIX-sh semantics, and Windows ships no shell whose language matches: cmd.exe is not POSIX at all, and Git-for-Windows's `sh.exe` is bash. Routing a string vetted for one language through a shell that widens it is the hazard, so the resolver refuses rather than picking a shell. (Brace expansion is refused separately, at storage time and on every fire; the refusal here rests on the shell language being wider than the one the vet was written against.) Creating one (`cron_add`, `kirocrew cron add --command`, an app's manifest or cron SDK) is refused up front with that explanation and stores nothing; a command cron that arrives by import is kept and fails closed with the same explanation when it fires. Use a **script cron** or an LLM `message` cron on this platform |
+| Command cron jobs (`sh -c "…"`) | not supported on Windows — the stored command is vetted under POSIX-sh semantics, and Windows ships no shell whose language matches: cmd.exe is not POSIX at all, and Git-for-Windows's `sh.exe` is bash. Routing a string vetted for one language through a shell that widens it is the hazard, so the resolver refuses rather than picking a shell. (Brace expansion is refused separately, at storage time and on every fire; the refusal here rests on the shell language being wider than the one the vet was written against.) Creating one (`cron_add`, `kirocrew cron add --command`, an app's manifest or cron SDK) is refused up front with that explanation and stores nothing; a command cron that arrives by import is kept paused, `kirocrew restore` lists it apart from the jobs you can resume, and it fails closed with the same explanation if it is resumed and fires. Use a **script cron** or an LLM `message` cron on this platform |
 | Script hooks (Customize → Hooks) | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) (like script crons — the hook command routes through `wrap_argv`, which permits them on Windows because no backend is installable; with that opt-out declared the hook returns that message as its `error`). They run in **cmd.exe** language: a hook `command` runs as `%ComSpec% /c "<command>"`, so read the context env vars as `%KIROCREW_HOOK_EVENT%` / `%KIROCREW_HOOK_CONTEXT%` (not `$VAR`), and group arguments with double quotes only (cmd.exe gives `'…'` no meaning). The line reaches cmd.exe verbatim, so a quoted interpreter path with a space works. A hook authored on macOS/Linux is not portable and must be rewritten |
 | Pull-request source drawer provider fetch/check/resolve | runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it), like script crons and hooks. The drawer keeps its own async, sandbox-routed spawn (`source_providers.runner._run_json`); Windows has no OS sandbox backend, so it reaches the same no-backend policy, and `sandbox_allow_unsandboxed_exec` resolves true on win32. With that opt-out declared, `sandboxed_spawn_argv` refuses with a message naming the setting. The provider-CLI **trust** check applies here too (see Issue Radar below), and the allowlisted executable, env allowlist, output cap, timeout and audit still bound every call |
 | Issue Radar | works — its `gh` spawn is not sandbox-routed, so the trust check is the only gate, and that is answered by reading the binary's Windows ACL (`kiro_crew.windows_acl`) in place of the POSIX `st_uid` + write-bit walk, which reports nothing on this platform. Refused when any principal outside `{you, SYSTEM, Administrators, TrustedInstaller}` can replace the binary or a parent directory, or when the security descriptor is unreadable. An **elevated** gateway (the built-in `Administrator` account, or a "Run as administrator" launch) is not refused for being elevated: Windows has no OS sandbox in this codebase, so the agent's shell already holds the gateway's full token and a refusal would remove the feature without removing any exposure — the same ACL walk applies, keyed on the gateway user's SID. GitHub only on this platform unless `glab` is installed. **If a `gh` you trust is refused**, the override variables (`KIROCREW_ISSUE_RADAR_GH`, `KIROCREW_GH_BIN`) re-enter the same check rather than bypassing it, so the recourse is to install `gh` somewhere only you and the system can write — a per-user `%LOCALAPPDATA%` install is accepted — or to file an issue quoting the refusal, which names the offending principal or the ACE type it could not evaluate |
@@ -929,7 +945,18 @@ validates every parent->child edge against exact creation/exit times across two
 snapshots, and treats an unreadable tree as `None` → 0 MiB so the ceiling never
 fires on a guess. The cost is one enumeration per candidate instead of the single
 shared `/proc` scan the POSIX sweep does per tick; `_build_child_map` therefore
-deliberately has no Windows branch. macOS sums each process's footprint over
+deliberately has no Windows branch.
+
+A process whose parent exited (a server a `cmd.exe` wrapper started, then left) is
+out of that walk's reach, but it is still in the runtime's Job object, which
+allows no breakaway. So the tick's reading adds the working sets of the job's
+members outside the tree: one job query (`JobObjectBasicProcessIdList`) per
+candidate on top of its one enumeration, still one enumeration per candidate. The
+same members are the session's leftovers: a turn over the ceiling because of them
+logs them with pid, size and name and posts one notice per turn, and ending the
+runtime ends them with its job. Nothing ends one during a turn on Windows. A
+runtime whose ceiling was not applied has no job, and is measured by its tree
+alone. macOS sums each process's footprint over
 libproc's live child lists (`platform_compat.darwin_footprint_tree_mb`).
 
 ## Directory links on Windows

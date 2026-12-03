@@ -32,6 +32,9 @@ One trap worth knowing before you trust a green run:
 - **`npm test` is wider than it looks.** It runs the Electron suite as well as the
   website suite, and the `pretest` hook runs a jscpd duplication check first, so
   `npm test` can fail on copy-paste before a single test executes.
+- **One vitest spec needs Python.** `src/test/releasesFixtures.feedNotes.test.ts`
+  runs `scripts/feed_release_notes.py`, so `python3` (or `PYTHON=<interpreter>`)
+  must be on PATH.
 
 ## Choosing a layer
 
@@ -459,6 +462,14 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   the gesture, for example at the end of a drag. A release on the window or the
   document, or on an element the press removed, counts: a browser sends it to the
   pressed element.
+- **A production check that acts on a measured box is off under test.** happy-dom
+  lays nothing out, so every `getBoundingClientRect()` reads 0 x 0, and a check
+  that closes what it measures as empty acts in every test, after a delay a loaded
+  shard can outlast. The side panel's on-screen check (`useSidePanelHealth`) closed
+  the open panel about half a second in, before a lazy tab chunk had mounted.
+  `integration/setup.ts` mocks that hook to a no-op for every file; its own spec
+  `vi.unmock`s it and sizes each box by hand. A new check of that kind gets the
+  same treatment in setup, not a mock per file.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
   the host. Assert the work (calls, items, frames) instead.

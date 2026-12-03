@@ -45,6 +45,7 @@ An item is the unit of dispatch. It holds:
 | `decision` | conductor | what the conductor decided and why |
 | `verdict` | conductor | the acceptance evaluator's answer |
 | `fails` | conductor | how many acceptance attempts came back `fail` |
+| `pending_wake_at` | conductor | on a `pending` verdict, when to recheck the acceptance: an ISO-8601 time with a zone, at most 24 hours ahead |
 | `state` | conductor | `open`, or terminal: `accepted` / `rejected` / `abandoned` |
 | `status` | worker | `progress` / `done` / `blocked` / `question`, and `reply` while `work_ledger.remote_dispatch` is on |
 | `reason` | worker | on `blocked` / `question`, when only a person can move it: `approval` / `needs_human` |
@@ -340,6 +341,13 @@ shell for an older spec. The verdicts are:
   the first time it keeps waiting, which starts a fresh 24 hours, and says so;
   the second time it drops the item and reports it. A `human_approval` bar is
   never overdue: it waits for your answer.
+  A `pending` verdict may carry `pending_wake_at`, when the conductor expects the
+  condition to have settled. Its `work-ledger` patrol then wakes it once, at the
+  first tick at or after that time, while the item is still `done` and `pending`,
+  rather than at the patrol's next floor turn. The wake names the
+  item with `reason=recheck_due`. Every verdict replaces the field and `accept`
+  clears it; it follows `wake_at`'s time rules and refusal codes, and on any other
+  action or verdict it is refused `invalid_value`.
 - `refused` — the evaluator will not answer the condition as written, and no
   amount of waiting changes that. A **draft** pull request whose checks have not
   finished lands here, because a draft is the author's own "not ready" and a

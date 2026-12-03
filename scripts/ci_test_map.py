@@ -39,7 +39,9 @@ The map
      "files": {executed file: [index into sorted(tests)]},
      "functions": {listed file: {qualname: [first line, last line,
                                             [index into sorted(tests)]]}},
-     "import_only": {executed file: [index into sorted(tests)]}}
+     "import_only": {executed file: [index into sorted(tests)]},
+     "import_edges": {executed file: [file, ...]},
+     "preloaded": [file, ...]}
 
 Paths are repository-relative POSIX paths. Files are the unit CI shards and
 runs, so a node id counts for its test FILE. `functions` holds the files in
@@ -48,6 +50,16 @@ the recorder saw run during an import (its parts' `<import time>` list).
 `import_only` is the part of `files` no part saw run outside an import: the
 test file reached the file only while a repository module was being imported
 (the recorder's docstring says what counts). Nothing reads it to select yet.
+
+`import_edges` names the files each module or test file imported while the
+recorder ran, loaded already or not; `preloaded`, the files imported before it
+started, which every test file needs (the recorder's docstring says what it
+cannot see). Read within those limits, the test files that need a file's
+import-time code are all of them when it is preloaded, else those `files`
+links to it or to a file that imports it, through `import_edges` as many steps
+as it takes (a test file is linked to its own file), and every test file under
+the directory of a `conftest.py` met on the way. Nothing selects on these
+tables yet.
 
 The bundle (gzip JSON)
 ----------------------
@@ -171,9 +183,11 @@ NO_GUARD = "corpus_gates found no guard test"
 # these is not a test pytest would run, so it falls back like any other file.
 TESTPATHS = ("test/", "src/kiro_crew/apps/builtins/")
 
-# Shared with the recorder (`scripts/ci_test_file_map.py`), which names the same two.
+# Shared with the recorder (`scripts/ci_test_file_map.py`), which names the same four.
 CORE_LIST = "scripts/ci_test_map_core.txt"
 IMPORT_TIME = "<import time>"
+IMPORT_EDGES = "<import edges>"
+PRELOADED = "<preloaded>"
 CORE_REACH = 0.5
 # A def with one of these decorators runs once; later callers read the kept result.
 CACHES = frozenset({"cache", "lru_cache", "cached_property"})
@@ -209,7 +223,8 @@ def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, An
     """Fold plugin parts (`{test file: {"nodes": N, "files": [...], "functions": [...],
     "import_only": [...]}}`) into the map. One qualname run from two places (a
     property's getter and setter) keeps the span of both; one any part ran during
-    an import is left out. A link is import-only when every part that has it says so."""
+    an import is left out. A link is import-only when every part that has it says so.
+    The import edges and preloaded files of all parts are joined."""
     nodes: dict[str, int] = {}
     links: dict[str, set[str]] = {}
     called: dict[str, set[str]] = {}
@@ -217,10 +232,15 @@ def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, An
     # the square of the test files that ran it, which on the nightly parts is minutes.
     functions: dict[str, dict[str, tuple[list[int], set[str]]]] = {}
     imported: set[tuple[str, str]] = set()
+    edges: dict[str, set[str]] = {}
+    preloaded: set[str] = set()
     for part in parts:
         imported.update((path, name) for path, name in part.get(IMPORT_TIME, ()))
+        for path, to in part.get(IMPORT_EDGES, {}).items():
+            edges.setdefault(path, set()).update(to)
+        preloaded.update(part.get(PRELOADED, ()))
         for test_file, entry in part.items():
-            if test_file == IMPORT_TIME:
+            if test_file in (IMPORT_TIME, IMPORT_EDGES, PRELOADED):
                 continue
             nodes[test_file] = nodes.get(test_file, 0) + int(entry["nodes"])
             import_only = set(entry.get("import_only", ()))
@@ -261,6 +281,8 @@ def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, An
             for path, linked in sorted(links.items())
             if (only := linked - called.get(path, set()))
         },
+        "import_edges": {path: sorted(to) for path, to in sorted(edges.items())},
+        "preloaded": sorted(preloaded),
     }
 
 
@@ -805,6 +827,15 @@ def import_only_line(doc: Mapping[str, Any]) -> str:
     )
 
 
+def import_edges_line(doc: Mapping[str, Any]) -> str:
+    """How many import edges the map holds, and how many files were preloaded."""
+    edges = doc["import_edges"]
+    return (
+        f"import edges: {sum(len(to) for to in edges.values())} from {len(edges)} files; "
+        f"{len(doc['preloaded'])} files imported before the recorder started"
+    )
+
+
 def _cmd_build(args: argparse.Namespace) -> int:
     doc = merge_parts(read_parts(Path(args.parts)), args.commit)
     text = json.dumps(doc, separators=(",", ":"), sort_keys=True)
@@ -815,6 +846,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         f"{nodes} test node ids, {len(text.encode()) / 1e6:.2f} MB"
     )
     print(import_only_line(doc))
+    print(import_edges_line(doc))
     if not doc["files"]:
         print("::error::the parts recorded no executed file")
         return 1

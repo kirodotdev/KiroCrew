@@ -748,6 +748,7 @@ if _typing.TYPE_CHECKING:
         _KILL_GRACE_PERIOD,
         _STRICT_SSH_ROUTE_CODE,
         _STRICT_SSH_ROUTE_ERROR,
+        _STRICT_SSH_ROUTE_REGISTRY_ERROR,
         _clone_origin_matches,
         _clone_origin_url,
         _communicate_with_timeout,
@@ -761,6 +762,7 @@ if _typing.TYPE_CHECKING:
         _names_a_missing_ref,
         _resolved_clone_commit,
         _rmtree_force_settled,
+        _rmtree_force_waiting,
         _strict_ssh_route_failure,
         _with_network_hint,
     )
@@ -981,6 +983,7 @@ if _typing.TYPE_CHECKING:
         _operator_granted_owner,
         _owner_designated_repo_target,
         _pinned_registries,
+        _registry_grantable,
         _registry_identity_key,
         _registry_trust_tier,
         _registry_trust_tier_of,

@@ -188,6 +188,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # emitted here; the chat routes that act on the answer are the sinks.
         "members_parts/member_space.py",
         "members_parts/self_edit.py",
+        # Gate-side: `clean_starters` asks whether a Bot's conversation starter
+        # WOULD need redaction and leaves the starter out when it would, naming it
+        # only by its place in the list. Nothing it returns is redacted text.
+        "member_starters.py",
         # Gate-side, like `link_meta.py` above: the UI-guide catalog asks whether
         # the redactor WOULD change a proposed crewmate name/goal or MCP command,
         # args or url, and REFUSES the guide when it would. Nothing it returns is
@@ -368,6 +372,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # README requires rather than a boundary's own guarantee. The surfaces
         # that SHOW frame-derived text are the registered sinks.
         "acp/_frame_record.py",
+        # Capture-side the same way: `kirocrew eval capture` scrubs each user turn
+        # and tool name of a recorded chat as it WRITES the scenario file the
+        # operator named (or ./evals/), so a credential never lands in a file they
+        # may commit beside their evals. No transport and no audience: the file is
+        # on the operator's own disk and the command prints only counts and the path.
+        "eval/capture.py",
         # Internal coordinator partitions behind the single registered subagent
         # output boundary, ``subagent_parts/run_output.py``.  They redact lifecycle
         # payloads before handing them to facade-owned event/completion callbacks,
@@ -1361,17 +1371,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "deploy/profiles.py",
         "deploy/scan.py",
         # Bundled app backends: each app's own surface, not core egress.
-        "apps/builtins/auto_research/handlers.py",
-        # A behavior-preserving decomposition of the Research Lab backend. These
-        # modules feed the same app-owned HTTP/SSE surface as handlers.py; the
-        # split adds no transport or audience and therefore no posture sink.
-        "apps/builtins/auto_research/campaign/agent_mode.py",
-        "apps/builtins/auto_research/campaign/exploration.py",
-        "apps/builtins/auto_research/campaign/lifecycle.py",
-        "apps/builtins/auto_research/campaign/publication.py",
-        "apps/builtins/auto_research/campaign/storage.py",
-        "apps/builtins/auto_research/campaign/untrusted.py",
-        "apps/builtins/auto_research/campaign/workflow_mode.py",
         "apps/builtins/code_review_sage/sage_lib/learning.py",
         "apps/builtins/code_review_sage/sage_lib/pipeline.py",
         "apps/builtins/code_review_sage/sage_lib/report.py",

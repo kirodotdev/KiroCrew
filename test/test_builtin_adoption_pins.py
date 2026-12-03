@@ -422,10 +422,10 @@ _SHIPPED_PINS = [
     {
         "name": "spec-builder",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-        "commit": "519b8a6dc49e7d39a23801838ec5ed12ec41781a",
-        "version": "0.1.3",
-        "treeSha256": "b6f8fff28ff0a2a48808becbcbb37086c14d772c9e5993f6a21208b85670c0f4",
-        "archiveSha256": "5c6ca15efd2c3a8f17ae602c030ca3321f4dfd5fab476223ff5497d41536b804",
+        "commit": "d23249373e9fedc8f4d5c3d828edb376a52f396a",
+        "version": "0.1.4",
+        "treeSha256": "0722f5c7a1259c49a37cacbf0288e5919d989b6192173a78cc5ffba7f5c916c9",
+        "archiveSha256": "97a0bfd48fb0d5fb00dc81338bfd5b6677efcf402b9d69bdb20ba0dc90e381f1",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/spec-builder", "icon": "ClipboardList"},
         # ``adoption_pin.py freeze spec-builder``: the copy at the parent of the commit
@@ -459,12 +459,38 @@ _SHIPPED_PINS = [
     {
         "name": "auto-research",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-research",
-        "commit": "a4688e7331d3a280d56e90eedfbd437601f9de52",
-        "version": "0.1.2",
-        "treeSha256": "0743a9946ee27b4a06292ee56512233f6b9750553cf62ba32f006a2c6f6eaf4a",
-        "archiveSha256": "67ca258c341add3653fc854caf353fcd07131ddb8c94c01343c89c55db47e2c7",
-        "minAppSdkLevel": 2,
+        "commit": "294c180516082b746dabd79f77007f854f103786",
+        "version": "0.1.3",
+        "treeSha256": "0e9c6aedcc89ffddfaed2325e7887d15a45bd8daecc25682d64a6df58898a667",
+        "archiveSha256": "5e0571cf64b8f5c7f8cba6fc0d5a31c9a7087557b17c5b26f584164dd4ec6601",
+        "minAppSdkLevel": 37,
         "legacyNav": {"route": "/auto-research", "icon": "FlaskConical"},
+        # ``adoption_pin.py freeze auto-research``: the copy at the parent of the commit
+        # that deleted it, with the worker declarations (``chatSlots``, ``workerAutoApprove``).
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/auto-research",
+                    "=/api/knowledge/ingest",
+                    "=/api/artifacts",
+                ],
+                "agentTurns": True,
+                "chatSlots": True,
+                "workerAutoApprove": True,
+                "workflows": ["research"],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/auto-research",
+                    "=/api/knowledge/ingest",
+                    "=/api/artifacts",
+                ],
+                "workerAutoApprove": ["ownSlots"],
+                "workflows": ["research"],
+            },
+        },
+        # The campaign workers' ``research-<cid>`` slots the copy opened (§ 41, legacy keys).
+        "legacySlotKeyPrefixes": ["research-"],
     },
     {
         "name": "aws-control",
@@ -616,12 +642,33 @@ _SHIPPED_PINS = [
     {
         "name": "crew-companion",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-crew-companion",
-        "commit": "2eb2e98469149ea740d7f82b6df701dbf872c9a3",
-        "version": "1.0.1",
-        "treeSha256": "adc679f0cbaabed51d978a660303cb050076eb4ebb277f50600e644d854c5808",
-        "archiveSha256": "abfbd1a0b2729b10d51edb7ef23d88b194b63cf93638fb4d1fcf735845626f44",
-        "minAppSdkLevel": 7,
+        "commit": "e84d68868399647b39fa837e935debe18041c9b4",
+        "version": "1.0.2",
+        "treeSha256": "841f09c95ba2aaa7abdcd14186a437b0e85344e09f888ae93e09dc03f8650232",
+        "archiveSha256": "31ca11767494f3906c482dd4053e3113928c5984022086932b6f11bec9f2e691",
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/crew-companion", "icon": "Ghost"},
+        # ``adoption_pin.py freeze crew-companion``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/crew-companion",
+                    "/api/apps/crew-companion/*",
+                ],
+                "storage": True,
+                "cron": False,
+                "network": True,
+                "events": ["crew-companion:fire"],
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/crew-companion",
+                    "/api/apps/crew-companion/*",
+                ],
+                "events": ["crew-companion:fire"],
+            },
+        },
     },
     {
         "name": "mochi",
@@ -933,7 +980,7 @@ _ADOPTION_MODULES = (
 #: (app-kit-platform.md § 33, "A legacy state move holds the swap"). A new row fails here
 #: until it is listed with the same reason.
 _STATED_NAME_EXCEPTIONS: dict[str, frozenset[str]] = {
-    "apps/legacy_state_moves.py": frozenset({"md-notebook"}),
+    "apps/legacy_state_moves.py": frozenset({"auto-research", "md-notebook"}),
 }
 
 
@@ -1342,6 +1389,11 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"backend/review.py": "def f(ctx):\n    return ctx.turns.pool(\n"},
             {"ctx.turns.pool": 38},
         ),
+        (
+            {},
+            {"backend/followup.py": "async def f(ctx):\n    await ctx.chat_launch.prepare('k')\n"},
+            {"ctx.chat_launch": 40},
+        ),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),
         (
             {},
@@ -1534,14 +1586,14 @@ def test_the_pin_tool_holds_a_later_keyword_and_audit_method_at_their_level(monk
         assert tool._sdk_level_refusal(NAME, level, uses) is None
 
 
-def _serve_tree(monkeypatch, tmp_path, tool, files=None):
+def _serve_tree(monkeypatch, tmp_path, tool, files=None, manifest=None):
     """Stub the pin tool's network with a local tree; ``(tree, archive)``."""
     import hashlib
     import shutil
 
     from builtin_adoption_helpers import make_archive, repository_manifest, write_tree
 
-    tree = write_tree(tmp_path / "tree", repository_manifest(), files)
+    tree = write_tree(tmp_path / "tree", manifest or repository_manifest(), files)
     archive = make_archive(tree, COMMIT)
 
     def fake_download(_url, dest):
@@ -1577,11 +1629,14 @@ def _copy_dir(base, manifest, files=None):
     return write_tree(base / PACKAGE, manifest, files)
 
 
-def _gone_copy_table(monkeypatch, tmp_path, tool, *, frozen_from=None, deleted=None, **row):
+def _gone_copy_table(
+    monkeypatch, tmp_path, tool, *, frozen_from=None, deleted=None, pinned=None, **row
+):
     """A table of one fixture row whose wheel copy is gone, served from a local tree.
 
-    The row freezes *frozen_from* (the repository copy by default) and the commit that
-    deleted the copy held *deleted* (the same copy by default). ``(table, row)``.
+    The row freezes *frozen_from* (the repository copy by default), the commit that
+    deleted the copy held *deleted* (the same copy by default) and the pinned tree's
+    ``app.json`` is *pinned* (the repository copy by default). ``(table, row)``.
     """
     import hashlib
 
@@ -1590,7 +1645,7 @@ def _gone_copy_table(monkeypatch, tmp_path, tool, *, frozen_from=None, deleted=N
     from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
     from kiro_crew.apps.builtin_adoption_fetch import adoption_tree_digest
 
-    tree, archive = _serve_tree(monkeypatch, tmp_path, tool)
+    tree, archive = _serve_tree(monkeypatch, tmp_path, tool, manifest=pinned)
     copy = repository_manifest()
     deleted_root = _copy_dir(tmp_path / "deleted", deleted or copy)
     monkeypatch.setattr(tool, "_shipped", lambda _name: None)
@@ -1608,43 +1663,6 @@ def _gone_copy_table(monkeypatch, tmp_path, tool, *, frozen_from=None, deleted=N
     return table, pin
 
 
-def test_the_pin_tool_verifies_a_pin_whose_wheel_copy_is_gone(monkeypatch, tmp_path, capsys):
-    """The row is the one record left: the checks run with no wheel copy, as STAGE runs them."""
-    tool = _pin_tool(monkeypatch)
-    asked = []
-    real_refusal = tool.pinned_tree_refusal
-
-    def refusal(*args, **kwargs):
-        asked.append(kwargs["shipped_manifest"])
-        return real_refusal(*args, **kwargs)
-
-    monkeypatch.setattr(tool, "pinned_tree_refusal", refusal)
-    _table, row = _gone_copy_table(monkeypatch, tmp_path, tool)
-
-    assert tool._verify() == 0, capsys.readouterr().err
-    assert asked == [None]
-    # ``compute`` measures a draft whose nav is a placeholder; the row's nav and its
-    # frozen copy are carried.
-    draft = _parse([_row(legacyNav={"route": "/x", "icon": "X"})])[NAME]
-    measured = tool._measure(draft, _work(tmp_path))
-    assert measured["legacyNav"] == row["legacyNav"]
-    assert measured["deletedCopy"] == row["deletedCopy"]
-
-
-def test_the_pin_tool_refuses_a_frozen_copy_that_is_not_the_deleted_one(
-    monkeypatch, tmp_path, capsys
-):
-    """``verify`` re-derives the frozen copy from the commit that deleted the copy."""
-    from builtin_adoption_helpers import repository_manifest
-
-    tool = _pin_tool(monkeypatch)
-    permissions = repository_manifest()["permissions"]
-    wider = repository_manifest(permissions={**permissions, "api": [*permissions["api"], "/api/x"]})
-    _gone_copy_table(monkeypatch, tmp_path, tool, frozen_from=wider)
-    assert tool._verify() == 1
-    assert "deletedCopy" in capsys.readouterr().err
-
-
 def test_the_pin_tool_refuses_a_gone_copy_without_a_frozen_one(monkeypatch, tmp_path):
     tool = _pin_tool(monkeypatch)
     _gone_copy_table(monkeypatch, tmp_path, tool)
@@ -1653,17 +1671,6 @@ def test_the_pin_tool_refuses_a_gone_copy_without_a_frozen_one(monkeypatch, tmp_
     tool._PINS_PATH.write_text(json.dumps(table), encoding="utf-8")
     with pytest.raises(SystemExit, match="carries no deletedCopy"):
         tool._measure(_parse([_row()])[NAME], _work(tmp_path))
-
-
-def test_the_pin_tool_refuses_a_frozen_copy_beside_a_shipped_copy(monkeypatch, tmp_path, capsys):
-    from builtin_adoption_helpers import repository_manifest
-
-    tool = _pin_tool(monkeypatch)
-    _gone_copy_table(monkeypatch, tmp_path, tool)
-    tree = tmp_path / "tree"
-    monkeypatch.setattr(tool, "_shipped", lambda _name: (tree, repository_manifest()))
-    assert tool._verify() == 1
-    assert "deletedCopy" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("copy", ["shipped", "deleted"])

@@ -511,7 +511,7 @@ _FLOOR_READ: "ContextVar[tuple[set[str] | None, list[tuple[str, str | None]] | N
 def _reentered_floor_hit(command: str) -> "tuple[str, str | None] | None":
     """``_self_protection_floor_hit`` on a *command* another command runs.
 
-    A floor reading a carried command (``argv_floor_git_tar``) re-enters the
+    The git/tar floor's carried-command reader (``argv_floor_git_tar_carried``) re-enters the
     dispatcher here, with the row set of the read in progress, so a row the
     operator disabled stays off for carried commands too.  The hit is kept for
     that read, which reports it under the inner row's own id and pattern.
@@ -600,7 +600,7 @@ def _self_protection_floor_hit(
     The one dispatcher of every self-protection argv floor, in evaluation order: the
     row-backed floors first, each run only while its pattern is in *floor_enabled*,
     then the ungated subcommand floors, whose hit carries no pattern. *raw_text* is
-    the command as submitted, for the credential-mint, ssh and git/tar predicates. ``None`` for
+    the command as submitted, for the credential-mint, kill, ssh and git/tar predicates. ``None`` for
     *floor_enabled* runs every row-backed floor.  A floor refusing *lower* because a
     command it carries was refused on re-entry (``_reentered_floor_hit``) reports
     that inner hit, so the refusal names the row that matched.
@@ -628,12 +628,13 @@ def _self_protection_floor_hit(
             # lower-casing every other predicate reads.  The git/tar predicate too:
             # tar's ``L`` takes a value and ``l`` does not.  So does the ssh one: a
             # wrapper's option words keep their case there (``sudo -H`` is not
-            # ``sudo -h``).
+            # ``sudo -h``).  The kill one reads here-document bodies as written, as the mint.
             hit = (
                 predicate(lower, raw_text=raw_text)
                 if predicate
                 in (
                     _argv._is_credential_mint,
+                    _argv._is_self_kill,
                     _argv._reaches_self_over_ssh,
                     _argv._is_git_tar_to_self,
                 )
@@ -1008,7 +1009,7 @@ def is_denied(
         # (``İ`` U+0130 -> two) drops to the whole-command span.
         span: "tuple[int, int] | None" = None
         if rule_id == "self-protection-kill":
-            span = _argv._self_kill_span(lower)
+            span = _argv._self_kill_span(lower, raw_text=tool_name)
             if span is not None and len(lower) != len(tool_name):
                 span = None
         # A row-backed hit reports the rule's own pattern, exactly as the regex

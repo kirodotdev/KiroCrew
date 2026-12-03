@@ -406,3 +406,86 @@ it('withholds publishing while the row is still being reviewed', async () => {
   }
   expect(mockApi.submitPullRequestReview).not.toHaveBeenCalled()
 })
+
+const NO_DRAFT = {
+  reviewId: '', comments: [], body: '', commitId: '', headSha: '',
+  stale: false, contentRedacted: false, autoMergeArmed: false, contentDigest: '', staleDismissalEnabled: false,
+}
+
+/** The bar mounts as soon as the review finishes, BEFORE "Draft all" posts, and
+ *  the dashboard's queries never go stale on their own. So it is mounted here with
+ *  no draft on the pull request, then handed the run's delivery evidence the way
+ *  the run list's refresh hands it over. */
+function mountThenDeliver(deliveredReviewId: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const bar = (delivered: boolean, id: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DraftReviewActions url={PR_URL} draftDelivered={delivered} expectedReviewId={id} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+  const view = render(bar(false, ''))
+  return { deliver: () => view.rerender(bar(true, deliveredReviewId)) }
+}
+
+it('shows the draft this run posted after it was mounted with none', async () => {
+  mockApi.pullRequestPendingReview.mockResolvedValue(NO_DRAFT)
+  const { deliver } = mountThenDeliver('4242')
+  expect(await screen.findByText('No draft review on this pull request.')).toBeTruthy()
+
+  mockApi.pullRequestPendingReview.mockResolvedValue({
+    reviewId: '4242', comments: [], body: '[code-review-sage] draft',
+    commitId: 'abcdef123456', headSha: 'abcdef123456',
+    stale: false, contentRedacted: false, autoMergeArmed: false, contentDigest: 'd1', staleDismissalEnabled: true,
+  })
+  deliver()
+  expect(await screen.findByText(/\[code-review-sage\] draft/)).toBeTruthy()
+  expect(screen.queryByText('No draft review on this pull request.')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Submit as comment' })).toBeTruthy()
+})
+
+it('still refuses a pending draft the run did not create after it delivers', async () => {
+  mockApi.pullRequestPendingReview.mockResolvedValue(NO_DRAFT)
+  const { deliver } = mountThenDeliver('4242')
+  expect(await screen.findByText('No draft review on this pull request.')).toBeTruthy()
+
+  mockApi.pullRequestPendingReview.mockResolvedValue({
+    reviewId: '9999', comments: [], body: 'a draft started by hand',
+    commitId: 'abcdef123456', headSha: 'abcdef123456',
+    stale: false, contentRedacted: false, autoMergeArmed: false, contentDigest: 'd9', staleDismissalEnabled: true,
+  })
+  deliver()
+  expect(await screen.findByText(/a later review replaced/)).toBeTruthy()
+  for (const name of ['Submit as comment', 'Request changes', 'Approve']) {
+    expect(screen.queryByRole('button', { name })).toBeNull()
+  }
+  expect(mockApi.submitPullRequestReview).not.toHaveBeenCalled()
+})
+
+it('disarms when this run delivers a newer draft under an armed verdict', async () => {
+  // Posting more findings replaces the draft, and the bar re-reads it. A verdict armed
+  // for the old draft must not carry over: the next click would publish the new one.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const bar = (id: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DraftReviewActions url={PR_URL} draftDelivered expectedReviewId={id} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+  const view = render(bar('4242'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+  expect(await screen.findByText('Approve this pull request?')).toBeTruthy()
+
+  mockApi.pullRequestPendingReview.mockResolvedValue({
+    reviewId: '5151', comments: [], body: '[code-review-sage] newer draft',
+    commitId: 'abcdef123456', headSha: 'abcdef123456',
+    stale: false, contentRedacted: false, autoMergeArmed: false, contentDigest: 'd2', staleDismissalEnabled: true,
+  })
+  view.rerender(bar('5151'))
+  expect(await screen.findByText(/newer draft/)).toBeTruthy()
+  expect(screen.queryByText('Approve this pull request?')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
+  expect(mockApi.submitPullRequestReview).not.toHaveBeenCalled()
+})

@@ -28,13 +28,14 @@ from dev_fleet_app_helpers import _checkout
 from kiro_crew import platform_compat
 from kiro_crew.apps.builtins.dev_fleet import (
     fleet_state,
-    gateway_service,
     http_api,
     live,
     repository,
     runtime,
     worktree_ops,
 )
+from kiro_crew.gateway_cutover import target as cutover_target
+from kiro_crew.service import gateway_backends as gateway_service
 
 
 # doubles
@@ -860,9 +861,9 @@ def test_dropin_path_falls_back_to_home_config(monkeypatch, tmp_path):
     )
 
 
-# _restart_gateway
+# service-backend double
 class _FakeBackend:
-    """Service-backend double for the restart paths."""
+    """Service-backend double for the service probes."""
 
     def __init__(self, *, active: bool = True, ok: bool = True, err: str = "") -> None:
         self._active = active
@@ -879,105 +880,6 @@ class _FakeBackend:
     async def restart_detached(self) -> tuple[bool, str]:
         self.restarts += 1
         return self._ok, self._err
-
-
-@pytest.mark.asyncio
-async def test_restart_gateway_refuses_when_cutover_committed(monkeypatch):
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", True)
-    monkeypatch.setattr(live, "_gateway_backend", lambda: pytest.fail("must not probe"))
-
-    out = await live._restart_gateway()
-
-    assert out["ok"] is False
-    assert "cutover is in progress" in out["error"]
-
-
-@pytest.mark.asyncio
-async def test_restart_gateway_refuses_while_make_live_lock_held(monkeypatch):
-    lock = asyncio.Lock()
-    monkeypatch.setattr(live, "_MAKE_LIVE_LOCK", lock)
-    monkeypatch.setattr(live, "_gateway_backend", lambda: pytest.fail("must not probe"))
-
-    async with lock:
-        out = await live._restart_gateway()
-
-    assert out["ok"] is False
-    assert "cutover is in progress" in out["error"]
-
-
-@pytest.mark.asyncio
-async def test_restart_gateway_uses_service_backend(monkeypatch):
-    svc = _FakeBackend(active=True, ok=True)
-    monkeypatch.setattr(live, "_gateway_backend", lambda: svc)
-    monkeypatch.setattr(live, "_gateway_start_id", AsyncMock(return_value="stamp-1"))
-
-    out = await live._restart_gateway()
-
-    assert out == {"ok": True, "start_id": "stamp-1"}
-    assert svc.restarts == 1
-    # Latched so a second restart cannot race the pending one.
-    assert live._MAKE_LIVE_COMMITTED is True
-
-
-@pytest.mark.asyncio
-async def test_restart_gateway_reports_service_failure_without_latching(monkeypatch):
-    svc = _FakeBackend(active=True, ok=False, err="Job failed")
-    monkeypatch.setattr(live, "_gateway_backend", lambda: svc)
-    monkeypatch.setattr(live, "_gateway_start_id", AsyncMock(return_value=None))
-
-    out = await live._restart_gateway()
-
-    assert out == {"ok": False, "error": "Job failed"}
-    assert live._MAKE_LIVE_COMMITTED is False
-
-
-@pytest.mark.asyncio
-async def test_restart_gateway_falls_back_to_foreground(monkeypatch):
-    """No drivable manager: the detached foreground respawn is the last resort."""
-    monkeypatch.setattr(live, "_gateway_backend", lambda: None)
-    monkeypatch.setattr(live, "_live_user_unit_status", AsyncMock(return_value="no_user_unit"))
-    fg = _FakeBackend(ok=True)
-    monkeypatch.setattr(live, "_foreground_backend", lambda: fg)
-    monkeypatch.setattr(live, "_gateway_start_id", AsyncMock(return_value="pid-77"))
-
-    out = await live._restart_gateway()
-
-    assert out == {"ok": True, "start_id": "pid-77"}
-    assert fg.restarts == 1
-
-
-@pytest.mark.asyncio
-async def test_restart_gateway_reports_foreground_failure(monkeypatch):
-    monkeypatch.setattr(live, "_gateway_backend", lambda: _FakeBackend(active=False))
-    monkeypatch.setattr(live, "_live_user_unit_status", AsyncMock(return_value="no_agent"))
-    monkeypatch.setattr(
-        live, "_foreground_backend", lambda: _FakeBackend(ok=False, err="no marker")
-    )
-    monkeypatch.setattr(live, "_gateway_start_id", AsyncMock(return_value=None))
-
-    out = await live._restart_gateway()
-
-    assert out == {"ok": False, "error": "no marker"}
-    assert live._MAKE_LIVE_COMMITTED is False
-
-
-@pytest.mark.asyncio
-async def test_restart_gateway_refuses_confined_status(monkeypatch):
-    """A mis-set-up manager keeps its named remedy instead of a blind respawn."""
-    monkeypatch.setattr(live, "_gateway_backend", lambda: _FakeBackend(active=False))
-    monkeypatch.setattr(
-        live, "_live_user_unit_status", AsyncMock(return_value="user_unit_inactive")
-    )
-    monkeypatch.setattr(live, "_foreground_backend", lambda: pytest.fail("not eligible"))
-
-    out = await live._restart_gateway()
-
-    assert out["ok"] is False
-    # The error message now comes from _make_live_status_error, surfacing the
-    # specific reason the gateway cannot be restarted, plus the manual remedy.
-    assert "user service" in out["error"]
-    assert "not running" in out["error"]
-    assert "kirocrew restart" in out["error"]
 
 
 class _NullSel:
@@ -1000,16 +902,14 @@ def _body_request(raw: bytes) -> MagicMock:
 
 @pytest.mark.asyncio
 async def test_make_live_refuses_missing_worktree_path(monkeypatch, tmp_path):
-    """A known worktree whose directory is gone is refused before any mutation."""
+    """A target the check accepted whose directory is gone is refused before any mutation."""
     gone = tmp_path / "removed"
     monkeypatch.setattr(
-        repository,
-        "_find_worktree_by_path",
-        AsyncMock(return_value=({"name": "removed", "path": str(gone)}, None)),
+        cutover_target, "verify_cutover_target", AsyncMock(return_value=(gone, "", ""))
     )
     monkeypatch.setattr(live, "_in_pod", lambda: pytest.fail("checked too late"))
 
-    out = await live._make_live(str(gone))
+    out = await live.make_live(str(gone))
 
     assert out["ok"] is False
     assert out["code"] == "missing_path"

@@ -103,6 +103,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.apps.agent_turn_pool import AgentTurnPool
+    from kiro_crew.apps.agent_turn_limits import TaskControls
 
 from kiro_crew.apps.app_redaction import redacted_for_app_off_loop
 
@@ -657,13 +658,14 @@ class AgentTurnSDK:
         another app's, ``asyncio.TimeoutError`` for the budget and ``TurnRefused`` for
         admission.
         """
-        return await self._gated_turn(
+        reply, _provider = await self._gated_turn(
             self.check_key(key),
             text,
             agent=agent,
             timeout_secs=timeout_secs,
             cancel_ack_secs=cancel_ack_secs,
         )
+        return reply
 
     async def _gated_turn(
         self,
@@ -675,14 +677,17 @@ class AgentTurnSDK:
         cancel_ack_secs: float,
         open_kwargs: dict[str, Any] | None = None,
         observer: Callable[[Any], Awaitable[None]] | None = None,
-    ) -> str:
-        """One gated, admitted turn on the checked key *key*; its reply.
+        controls: TaskControls | None = None,
+    ) -> tuple[str, Any]:
+        """One gated, admitted turn on the checked key *key*; the reply and its provider.
 
         :meth:`run`'s whole path, shared with the pool (``agent_turn_pool``):
         *open_kwargs* adds the session-open options a pooled turn names (its model,
         work dir and reasoning effort, :data:`_POOL_OPEN_KEYS` and nothing else) to
         ``get_or_create``, and *observer* is awaited
-        with every raw provider event after the person-only directive refuser. The
+        with every raw provider event after the person-only directive refuser. A pooled
+        task's *controls* (``agent_turn_limits``: its allowlist and budget) are bound to
+        the claimed session and asked by :meth:`_drive`. The
         turn lease is released on every path; the session is kept.
 
         The turn runs the agent's registered spec by its path: the launch copy on
@@ -705,6 +710,12 @@ class AgentTurnSDK:
 
         async with _claim_lock(key):
             launch = await self._require_launch(sessions, key, asked)
+            if controls is not None and controls.needs_spec:
+                # The spec a task's limits are judged by is the one this turn launches,
+                # read once its copy is published and while the key's claim is held.
+                over_limits = await asyncio.to_thread(controls.spec_refusal, asked, launch)
+                if over_limits:
+                    raise self._refuse(asked, over_limits, by="task limits")
             # On kiro-cli the process runs the app's launch copy, from the empty launch
             # directory, while the session works in its own cwd (``apps.agent_launch``).
             try:
@@ -724,6 +735,10 @@ class AgentTurnSDK:
             # Before the claimed-session check, so another agent's session is never reset.
             running = await self._require_session_agent(sessions, key, asked)
             refused = await asyncio.to_thread(_claim_refusal, self._app, provider, launch)
+            if not refused and controls is not None and controls.needs_spec:
+                # The session has loaded its spec: a write to it since the limits read
+                # it means the agent may run a spec nobody judged.
+                refused = await asyncio.to_thread(controls.spec_moved)
             if refused:
                 # Started off the registered spec: never serves a turn, so the next
                 # claim of the key cold-starts.
@@ -746,10 +761,12 @@ class AgentTurnSDK:
                 _own_agent_by_session[key] = (self._app, running, own_agent)
             else:
                 own_agent = _recorded_own_agent(key, self._app, running)
+            if controls is not None:
+                controls.bind(provider)
         except BaseException:
             sessions.release(key)
             raise
-        return await self._drive(
+        reply = await self._drive(
             provider,
             sessions,
             key,
@@ -759,7 +776,9 @@ class AgentTurnSDK:
             timeout_secs=timeout_secs,
             cancel_ack_secs=cancel_ack_secs,
             observer=observer,
+            controls=controls,
         )
+        return reply, provider
 
     async def run_member_turn(
         self,
@@ -856,6 +875,7 @@ class AgentTurnSDK:
         gate_agent: str = "",
         release: bool = True,
         observer: Callable[[Any], Awaitable[None]] | None = None,
+        controls: TaskControls | None = None,
     ) -> str:
         """Stream *text* on the held session *key* through the gate, admitted; the reply.
 
@@ -864,6 +884,9 @@ class AgentTurnSDK:
         alone. With *release* the turn lease is released at the end, never the session.
         *observer* (a pooled turn's tool feed) is awaited with every raw provider event,
         after the person-only directive refuser.
+
+        A pooled task's *controls* add their floor to every permission request
+        (``stream_and_collect``'s ``turn_floor``) and read what the turn was billed.
         """
         app = self._app
         hooks = self._hooks()
@@ -900,7 +923,10 @@ class AgentTurnSDK:
                 on_event=_on_event,
                 # The session agent's own spec PreToolUse hooks, asked first.
                 spec_hooks=SessionSpecGate(provider, key),
+                **(controls.stream_options() if controls is not None else {}),
             )
+            if controls is not None:
+                controls.settle()
             # A directive tool result the reply quotes is protocol, not reply text.
             reply = "\n\n".join([*refusals, strip_quoted_markers(reply)])
             # The app's code is never the owner alone: a secret the model repeats is masked.

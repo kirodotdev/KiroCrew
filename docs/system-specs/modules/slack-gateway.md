@@ -255,7 +255,8 @@ own probe, and says which
 engine the pick runs on by the floor's own rule: KAS only when v3
 is supported and KAS is selectable, kiro-cli's v2 engine otherwise. After `_init_dashboard`,
 `kiro_on_kas_notice.schedule` waits for the floor task, then posts one bell note
-(`system.agent`, linking `/settings/agent`) when the stored pick is Kiro CLI and it
+(`system.agent`, linking `/settings/agent`, in the dashboard's language as
+`kiro_cli_on_kas`) when the stored pick is Kiro CLI and it
 loads as KAS (`kiro_cli_pick_backend`); an `O_EXCL` marker in the data home makes it once per
 install. A defaulted role waits until
 the floor task finishes, including
@@ -297,7 +298,7 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 | `slack/gateway.py` | `GatewayOrchestrator` — the composition facade: the class declares the orchestrator's fields and binds the methods its owners define. Entry point: `run_gateway()`, defined in `gateway_runtime/process_entry.py` and importable from here. See [Composition](#composition) |
 | `slack/gateway_runtime/` | Private owners the facade composes, one responsibility each (see [Composition](#composition)); nothing else imports them |
 | `slack/events.py` | Socket Mode event routing — dedup (`SeenCache`), slash commands, `member_joined_channel` tracking, message dispatch. The import path and patch surface of the `events_*` owners beside it; see [Event and interaction owners](#event-and-interaction-owners) |
-| `slack/socket_mode_proxy.py` | The Socket Mode client `init_socket_mode` builds (`events.WSSocketModeClient`): slack_sdk's websockets client with an explicit proxy choice. See "Socket Mode proxy choice" |
+| `slack/socket_mode_proxy.py` | The Socket Mode client `init_socket_mode` builds (`events.WSSocketModeClient`): slack_sdk's websockets client with an explicit proxy choice. See "Socket Mode proxy choice". Importing it sets the `slack_sdk.socket_mode.websockets` logger to WARNING and adds a filter that lowers the one ERROR the SDK recovers from by itself, the idle connection drop its receive loop reports (`Failed to receive or enqueue a message: ConnectionClosed...`, a missed keepalive pong included), to WARNING; a recv failure of another kind, a failed reconnect, a failed WSS URL request and a listener exception keep ERROR. The filter matches the SDK's preformatted text; `test_slack_sdk_idle_drop_log_level.py` drives the real receive loop so a reworded line fails there |
 | `slack/interactions.py` | Block Kit button routing — tool approval, OPTIONS choices, cron/subagent ack, session resume, track channel approve/deny. The import path and patch surface of the `interactions_*` owners beside it; see [Event and interaction owners](#event-and-interaction-owners) |
 | `slack/blocks.py` | Reusable Block Kit dict builders for slash command UIs (session list). Action IDs: `mc_<command>_<action>[_<id>]`. The Stop and working cards (`build_stopping_blocks`, `build_stopped_blocks`, `build_stop_failed_blocks`, `build_working_blocks`) are card specs rendered by `messaging/cards` (see messaging.md, "Channel cards"); goldens hold them to their hand-built payloads |
 | `slack/allowlist.py` | Tracking-channel allowlist prompts (`prompt_allowlist`, `prompt_track_channel`) + config persistence (`persist_allowed_user`, `persist_tracking_channel`) |
@@ -323,7 +324,7 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 | `slack/thread_replies.py` | Thread replies a turn has not seen yet, bounded, redacted and injection-screened, for the fenced `[SLACK THREAD REPLIES — UNTRUSTED DATA]` prompt block (see "Thread replies since the last turn") |
 | `slack/code_channels/workspace/` | A code channel's workspace: per-channel git worktree, the Code-tab diff (`setView type=diff`), the context bar (repo/branch/PR/CI). See [Code-channel workspace](#code-channel-workspace) |
 | `slack/code_channels/board/` | A conductor-led code channel's work board: the pinned, edited-in-place board message, its needs-you replies and the context bar's Workers item. See [Conductor work board](#conductor-work-board) |
-| `slack/code_channels/tabs.py` | The channel's own view tabs: native `pull_request` tabs for its newest open PRs and the interactive Workers `block_kit` tab, inside the five-tab budget of `views.py` |
+| `slack/code_channels/tabs.py` | The channel's own view tabs: native `pull_request` tabs for its newest open PRs and the interactive Workers `block_kit` tab, inside the view budget of `views.py` |
 | `slack/code_channels/worker_stop.py` | The Workers tab's Stop: one helper's turn and its sub-agents (through `stop_helpers.stop_one_helper`), after the channel-button gates, a check that the click came from this channel's own Workers tab, and the channel Stop's authorization |
 
 ## Composition
@@ -348,7 +349,7 @@ there; the responsibilities below live in private owners under
 | `slack/gateway_runtime/update_apply.py` | Staging an update unattended: the managed-venv wheel built beside the running install. Nothing here rewrites the running tree or restarts |
 | `slack/gateway_runtime/nudge_wiring.py` | Building and starting AutoNudge: the fire and monitor dispatchers, the observer that persists and publishes loop transitions, the wake judge's evidence readers, the held and expired notices |
 | `slack/gateway_runtime/nudge_dashboard_fire.py` | One nudge or monitor wake into a dashboard slot: the slot turn, the work-ledger wake steer, the fire-time mode and crew-boundary refusals |
-| `slack/gateway_runtime/nudge_channel_fire.py` | One unattended nudge turn into a channel session: a Slack thread, or a DM channel through the shared DM adapter, with the monitor completion accounting (`_delivery_result` and `_monitor_completion_hook`, which the dashboard fire path uses too). Both Slack branches apply the turn's session directives as the loop's own wake (`build_directive_consumer(wake_loop_id=loop.id)`): the structured wake through its `TurnDriver`, the plain prompt-loop wake by handing a `messaging.directive_tracker.DirectiveTracker` to `stream_and_collect(on_event=...)`, so `autonudge_stop`, `monitor_update` and `nothing_to_do` take effect inside the wake turn instead of being reported as requested and dropped. A plain wake has no human-steer path: an applied terminal directive suppresses its collected reply, including text streamed after the directive; nothing is posted to Slack and replay records an empty assistant response while retaining the wake and turn accounting. Refused or nonterminal directives do not suppress replies. The plain wake's collected reply loses each line that only quotes a directive marker (`session_directive.strip_quoted_markers`) before it is posted or logged. The plain wake asks the thread agent's own spec PreToolUse hooks first on each permission request (`channel_spec_hooks.SessionSpecGate`) |
+| `slack/gateway_runtime/nudge_channel_fire.py` | One unattended nudge turn into a channel session: a Slack thread, or a DM channel through the shared DM adapter, with the monitor completion accounting (`_delivery_result` and `_monitor_completion_hook`, which the dashboard fire path uses too). Both Slack branches apply the turn's session directives as the loop's own wake (`build_directive_consumer(wake_loop_id=loop.id)`): the structured wake through its `TurnDriver`, the plain prompt-loop wake by handing a `messaging.directive_tracker.DirectiveTracker` to `stream_and_collect(on_event=...)`, so `autonudge_stop`, `monitor_update` and `nothing_to_do` take effect inside the wake turn instead of being reported as requested and dropped. A plain wake has no human-steer path: an applied terminal directive suppresses its collected reply, including text streamed after the directive; nothing is posted to Slack and replay records an empty assistant response while retaining the wake and turn accounting. Refused or nonterminal directives do not suppress replies. The plain wake's collected reply loses each line that only quotes a directive marker (`session_directive.strip_quoted_markers`) before it is posted or logged. The plain wake asks the spec PreToolUse hooks of the agent the thread's live session runs first on each permission request (`channel_spec_hooks.SessionSpecGate`). The structured wake's `TurnDriver` fires the spec hooks of that same agent (`read_effective_agent`; on KAS the projected agent), and those of the thread's configured agent only when the session records none |
 | `slack/gateway_runtime/turn_approvals.py` | The tool-approval callbacks unattended and channel turns ask: the interactive approval that races the dashboard prompt against the Slack owner DM, the attached-client check, and the heartbeat's read-only gate |
 | `slack/gateway_runtime/service_boot.py` | Constructing the long-lived services and running the gateway: the memory, skills, hooks, context, history and session stack, the task runner, the dashboard or API-only server, `run` from boot to shutdown, and the post-bind session-start sizing log |
 | `slack/gateway_runtime/heartbeat_turns.py` | Building and starting the heartbeat service and each heartbeat turn, with `_persist_turn_row`, the per-turn usage row the background surfaces record |
@@ -812,7 +813,11 @@ take the hold in `cli.main` after argument parsing.
   whether a restart now would cut work. A plain ask reads the one quiescence census
   (`DashboardState._quiescence_probe`, `quiescence.assess`) and answers `{idle,
   turns, background, service_managed}`, where queued messages and approval cards
-  fold into `background`. It pauses nothing and holds nothing, so an `idle` answer is
+  fold into `background`, plus `held_off` (`removal_in_progress` or
+  `cutover_in_progress`, from `restart_pending.refusal(committed=False)`) while a
+  worktree removal or a cutover's writes are in progress, which `kirocrew stop` and
+  the CLI's stop and spawn read before they end the gateway ([cli](cli.md) → Stop
+  Command). It pauses nothing and holds nothing, so an `idle` answer is
   only a snapshot. The CLI asks an `idle` answer a second time at once, and that ask
   sets `commit`: the handler then runs `restart_admission.admit_restart(force=False)`,
   the same pause, drain, census and fence as the dashboard restart below, so a turn
@@ -874,8 +879,9 @@ take the hold in `cli.main` after argument parsing.
   refused caller is named by the middleware's `app` claim, else as `session` or
   `unknown`. The records are best-effort (not `critical=True`), as
   `POST /api/shutdown`'s are: refusing the restart over a record that could not be
-  written would not stop it, because the CLI answers any refusal with the stop and
-  spawn through `/api/shutdown`; it would only cost the supervisor. A committed
+  written would not stop it, because the CLI answers every refusal but a removal's or
+  a cutover's with the stop and spawn through `/api/shutdown`; it would only cost the
+  supervisor. A committed
   hold (`_restart_commit_hold`, from `--when-idle`) is taken over: the restart
   calls `_restart_gateway(admission_held=True)`, which does not ask
   `admit_restart` again (that would refuse `pause_held_elsewhere`), is not
@@ -886,7 +892,10 @@ take the hold in `cli.main` after argument parsing.
   and its timer as they were. Without a hold the restart is forced, like the
   dashboard Restart button's default. Refusals that need no side effect answer
   before the 200 as `409 {"ok": false, "error", "code"}`: the restart target
-  (`restart_launcher_invalid`, `restart_interpreter_missing`) and, without a
+  (`restart_launcher_invalid`, `restart_interpreter_missing`), a removal lease or a
+  cutover the restart must not cut (`removal_in_progress`, `cutover_in_progress`, read
+  after the last await with no await before the task's hold; the CLI reports these two
+  and stops nothing, see [cli](cli.md) → Restart Command) and, without a
   hold, the preflight (`shutting_down`, `pause_held_elsewhere`; with a hold,
   `shutting_down` only). Accepted:
   `200 {"ok": true, "status": "restarting"}`. A restart already running (its
@@ -1717,7 +1726,7 @@ task copies them, so two commands handled at once never read each other's.
 | `/<command> #channel` | `_handle_slash` | Tracking-channel prompt (Track/Ignore) to owner |
 | `/<command> sessions [all\|ended]` | `_handle_slash` | List the last `slack.sessions_limit` recent sessions as task cards; each card's Resume button (`mc_session_resume_<key>`) resumes it in the current thread |
 | `/<command> dashboard` | `_handle_slash` | Generate presigned dashboard link (DM'd to user) |
-| `/<command> restart` | `_handle_restart` | Restart the gateway (owner-only; requires an `INVOCATION_ID` / systemd supervisor, else refuses). SEL-audited (approved/denied). Best-effort `save_all_slots_to_history`, the cron service's stop (`stop_cron_before_restart`, see [learn-cron-dashboard](learn-cron-dashboard.md#gateway-restart)), `close_all` + `sel.flush` (the save and the flush bounded by `wait_for`, the cron stop by its own bound, `close_all` by `close_sessions_for_restart`'s 5 s owned-task wait), then `platform_compat.hard_exit(1)` (cancels any apply in flight, then `os._exit(1)`) so the supervisor respawns |
+| `/<command> restart` | `_handle_restart` | Restart the gateway (owner-only; requires an `INVOCATION_ID` / systemd supervisor, else refuses; refuses `reason=removal_in_progress` or `reason=cutover_in_progress` while a removal lease is live or a cutover holds the live target, and otherwise holds `restart_pending` through its teardown, given back only if the teardown raises; see [app-kit-platform](app-kit-platform.md) § 52). SEL-audited (approved/denied). Best-effort `save_all_slots_to_history`, the cron service's stop (`stop_cron_before_restart`, see [learn-cron-dashboard](learn-cron-dashboard.md#gateway-restart)), `close_all` + `sel.flush` (the save and the flush bounded by `wait_for`, the cron stop by its own bound, `close_all` by `close_sessions_for_restart`'s 5 s owned-task wait), then `platform_compat.hard_exit(1)` (cancels any apply in flight, then `os._exit(1)`) so the supervisor respawns |
 
 #### Owner-Only `!` Commands (`handler.py`)
 
@@ -1873,7 +1882,7 @@ When a message arrives while a session is actively processing, it never spawns a
 
 Bidirectional message mirroring between dashboard chat sessions and Slack threads:
 
-- **Slack → Dashboard**: `handle_message()` asks `maybe_route_linked_thread` (`slack/handler_runtime/inbound.py`), which checks `_slack_to_slot` reverse lookup; if linked, routes message to dashboard slot's `_run_chat()` queue. The slot's turn runs after the Slack handler task has deleted the message's downloaded files, so `route_linked_thread` first stores each picture in the linked session's attachments (`slack/linked_thread_images.py`, `ConversationLog.store_ingested_images`) and the turn and the row name the copy. Only a download that keeps a sniffed raster suffix (`messaging/attachments.INLINEABLE_IMAGE_SUFFIXES`: `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`) counts as a picture, because the ingest renames any other file that carries one; an SVG keeps its line as written, the same as a PDF. The event path records the files with `set_inbound_files` after the code-channel dispatch (which hands its own files to the bound session) and the queue drain records each entry's own `image_temp_paths`; non-picture files keep their temp paths. A turn the route starts for a Slack message carries that message's voice settings (`_slack_voice`: the session key the Slack handler resolved for the thread, the sender, and whether it was a voice memo), and once the mirror has posted the answer it hands it to `_reply_by_voice` (`dashboard/chat_turn/recipient.py::_speak_linked_reply`), so the thread is spoken to as an unlinked thread is, inside the CHANNELS redaction seam like the thread's text. The settings ride only that turn's call, not a queue entry: a queued message (behind a running turn or a Pause all), an answer a retry or continuation turn gives, a code channel's message and a turn typed in the dashboard are mirrored as text only
+- **Slack → Dashboard**: `handle_message()` asks `maybe_route_linked_thread` (`slack/handler_runtime/inbound.py`), which checks `_slack_to_slot` reverse lookup; if linked, routes message to dashboard slot's `_run_chat()` queue. The slot's turn runs after the Slack handler task has deleted the message's downloaded files, so `route_linked_thread` first stores each picture in the linked session's attachments (`slack/linked_thread_images.py`, `ConversationLog.store_ingested_images`) and the turn and the row name the copy. Only a download that keeps a sniffed raster suffix (`messaging/attachments.INLINEABLE_IMAGE_SUFFIXES`: `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`) counts as a picture, because the ingest renames any other file that carries one; an SVG keeps its line as written, the same as a PDF. The event path records the files with `set_inbound_files` after the code-channel dispatch (which hands its own files to the bound session) and the queue drain records each entry's own `image_temp_paths`; non-picture files keep their temp paths. When the linked chat's tab is closed there is no slot, so the plain route runs the reply under the chat's `dashboard:` key inside the handler task, and each write of its user row (`slack/transport_dispatch.py`, `slack/handler_runtime/delivery.py`, and the `spawn` / `run` / `cron` keyword replies in `slack/handler_runtime/dispatch.py`, which only the transport answers under the chat's key) passes the recorded pictures as `ConversationLog.append(ingested_images=...)` (`linked_thread_images.pictures_for_row`), except that the native route's main write stores them first with `store_ingested_images`, as Telegram does, so a tab reopened mid-turn is shown the same row; a Slack-born conversation's row keeps the temp path. A turn the route starts for a Slack message carries that message's voice settings (`_slack_voice`: the session key the Slack handler resolved for the thread, the sender, and whether it was a voice memo), and once the mirror has posted the answer it hands it to `_reply_by_voice` (`dashboard/chat_turn/recipient.py::_speak_linked_reply`), so the thread is spoken to as an unlinked thread is, inside the CHANNELS redaction seam like the thread's text. The settings ride only that turn's call, not a queue entry: a queued message (behind a running turn or a Pause all), an answer a retry or continuation turn gives, a code channel's message and a turn typed in the dashboard are mirrored as text only
 - **A channel's configured agent holds on linked threads.** `channel_agent_mismatch` (`slack/handler_runtime/inbound.py`) compares resolved agent identities, not raw names: the channel's `slack.channels.<id>.agent` is a Bot when it is a `config.agents` key, else a template; the slot resolves as `_resolve_agent_selection` does (a Bot key not picked as a template is that Bot, any other name a template, no name `default_template`), read from the published alias snapshot with no I/O. Where a turn is about to run (a linked-thread reply and turn admission), the slot is compared by the execution record the turn will run on instead, read off the event loop (`linked_slot_channel_mismatch`); an unreadable record counts as a mismatch. A config error or an unpublished snapshot counts as a mismatch. Every writer that links a channel thread refuses a mismatch before any Slack write, judging the slot by the execution record its turns run on when it has one (`read_link_record`, read off the loop once and reused by the no-await re-check): `dashboard/chat_slack.py::link_slot_to_slack` (an existing thread or a new anchor) answers 409 `channel_agent_mismatch` with the channel's agent in `agent`, and the dashboard's signed-link landing then shows a notice naming it and leaves the prompt unsent; the Slack-side import (`!link-to-dashboard`, the Link to Dashboard button, `slack/interactions_options.py::_import_thread_to_slot`) raises `ChannelAgentMismatchError` and tells the sender; a thread-mode resume (`slack/interactions.py::_handle_resume_choice`) checks a live dashboard slot the same way, and refuses any other session (a closed tab, a Slack-born session) in a pinned channel because its agent cannot be read there (`channel_pinned_agent`); the owner is told to resume in a DM. A session linked to such a channel's thread cannot switch to another agent (`dashboard/chat_api/agent_switch.py`, 409 `channel_agent_pinned`, the same refusal for the dashboard picker and an in-turn `/agent`), checked again in the no-await commit window with the resolved namespace; a first send that would adopt an agent on an agent-less linked slot (`dashboard/chat_api/chat_send.py`, `dashboard/openai_compat.py`) is refused the same way, and an imported slot is bound to the channel's template; a provider-side switch mid-turn is vetoed the same way, before it is recorded and again just before it is committed (`dashboard/chat_turn/session_events.py`, notice `agent_switch_blocked_channel`, session reset); and `link_slot_to_slack` and the thread-mode resume re-check the slot's agent with no await just before they publish the link. A message typed in the linked Slack thread is also checked at turn admission under the same dispatch lock the switch routes hold (`dashboard/chat_turn/turn_admission.py`), so a turn never captures an agent other than the channel's. The queue drain does not judge the agent; admission does, by the record, so a change of the global default never drops a queued reply. Unlinking lifts the switch refusal. When the thread's owner is a dashboard session with no live slot (its tab is closed), the reply is checked against that owner's execution record before the plain route runs it (`closed_dashboard_owner_refused`); a missing or unreadable record is refused, and Slack-born owners keep their routing. A pinned OPTIONS answer whose asker has no live slot is checked the same way against the asker's session (`slack/handler_runtime/dispatch.py`). A reply in a thread already linked to a mismatched slot is stopped after the `!` command and `sessions` fall-through: it is audited `linked_thread_intercept` denied, the sender gets a notice naming the channel's agent, and it does not fall through, because normal routing would resolve the same thread owner. A typed `/agent <the channel's agent>` itself reaches the slot (an OPTIONS answer never does), and a pinned route is checked too. DMs and unpinned channels are unchanged. Queue merging never folds entries with different source channels into one turn, so a refusal takes only that channel's words.
 - **On plain Slack paths the channel's agent is a default, not a lock.** The rule above holds on dashboard-linked threads only. On the plain Slack route the channel's `slack.channels.<id>.agent` is the starting agent, which an operator can still change: an explicit `!ta` (`!agent`) switch in the thread overrides it (the thread override wins over the channel's agent, as "agent resolution order" below says), and a reply whose linked dashboard tab is closed and whose recorded agent is the channel's falls back to the plain runner, which does not veto a provider-side agent switch mid-turn. Whether a channel's agent should be a lock on these paths too is an open product decision, tracked in a public follow-up issue.
 - **Dashboard → Slack**: the dashboard turn (`_run_chat()` and its phases) mirrors user messages and agent responses to the linked thread. The prompt echo is the redacted, 500-char `_prepare_mirror_msg` text (a cut echo ends in `…` so it does not read as a message that broke mid-word) rendered by `slack.format.mirror_prompt_echo` as a `> *Sent from Kiro Crew:* …` quote (the bold label is host-written and comes first, so a reader in Slack can tell a person typed it in the dashboard, and a prompt that spells the label is only quoted text after it; the non-Slack leg sends the same `messaging.renderer.MIRROR_ECHO_LABEL` as plain text): `escape_mrkdwn_keep_links` keeps `<https://…>` / `<https://…|label>` links and `<#C…>` channel refs live, flattens `<@U…>` / `<@W…>` mentions to plain `@…` so the echo never re-pings, and escapes every other entity (`<!channel>`, `<!here>`, `<!subteam^…>`, …) and stray or truncated bracket. Only a prompt a person typed in the dashboard is echoed, by an allowlist (`chat_turn.recipient._prompt_typed_in_dashboard`, which also gates the non-Slack cross-surface echo): the turn must be stamped `_directive_user_origin`, not `_directive_channel_origin`, with actor `user` (no producer `_turn_actor`, not a loop self-wake), and not a runner payload, recovery requeue or disk-restored entry; the one recovery let through is a verbatim replay of a dashboard prompt whose turn died before its echo point (`_recovery_echo_owed`, from the entry's `MIRROR_ECHO_OWED_META_KEY` stamp), so it is echoed exactly once. A script cron's `/api/chat` send is stamped actor `cron` by the send handler. Every input defaults to "not the person", so monitor / work-ledger wakes, cron, sub-agent completions, task-runner turns, `session_send`, app sends and any later producer are never echoed, nor is a message typed in the linked Slack thread or code channel itself (channel origin; a merged queue batch is channel-origin when any entry is). Nor is the prompt a channel challenge link carries: the dashboard auto-sends it with `meta.origin = "channel_challenge"` (`website/src/utils/channelChallengeSend.ts`; the mark is keyed to the page's own pending auto-send, so a page left before it sends tags nothing), and `dashboard/channel_prompt.py` turns that into the turn's `_prompt_on_channel` for an immediate send, or a `promptOnChannel` queue-entry meta for a queued or held one that the drain hands back. A merge run stops where the mark changes, so a typed message never folds into a skipped echo, and an edit that changes a queued entry's words drops the mark. The mark only withholds the quote, so a sender who forges it loses nothing but that quote; a recovery replay needs no mark, because a turn whose echo was never owed is never stamped as owing one. Tool steps with no purpose line are labelled by `tool_call_title.derive_tool_call_title`, the same derivation the dashboard's tool rows use, never the raw `@server/tool` id. Each step title is scrubbed as the channel renderer scrubs its step labels (`slack.step_labels.slack_step_label`, relative to the session's working directory) before redaction, and after it cut to one line as the renderer cuts its card titles (`tool_call_title.format_raw_command`: the first line, at most 80 characters on a word boundary, `…` when more followed), so a long or multi-line purpose does not run past the collapsed step's one visible line. On a backend that refines tool-call titles (`refines_tool_call_titles`, claude), the `tool_call_update` that renames the open step's dashboard row also renames that step in place (`tool_rows._refine_mirror_step`: `append_task` again under the same task id), as the channel task cards do, deriving the title with the call's own title, kind and identity where the update omits them; an unchanged title sends nothing, an update with no title, purpose or input sends nothing, a step a purpose line titles keeps it, a step already closed (or moved to a new stream) keeps what it showed, and a Heartbeat wake renames nothing. A `_Thinking…_` placeholder follows the echo; the task stream (`start_stream()` / `append_task()` / `stop_stream()`) opens on the first mirrored tool call, naming the owner as its recipient (the only person the gateway answers on Slack; an org-wide install refuses a stream that names none), and the placeholder is deleted when that stream opens, before the answer is posted, or at turn end, so no stale "Thinking…" stays above Slack's plan header. After a person writes in the thread, the next tool call closes that stream and opens a fresh one under their message (*A stream moves below a newer message*, above). A turn that ends on an applied quiet end (`nothing_to_do`) with no answer text gets that outcome line (`Nothing new to report.` plus the model's note) posted as its reply (`_turn_stop_hook`), with no options control, and the channel-neutral leg to a linked non-Slack channel sends the same line: the dashboard shows it on the tool card, but on the thread the only other trace is a task step inside the collapsed stream, so a quiet patrol or auto-nudge cycle read there as one that never ran. A Bot's Heartbeat wake is the exception (`goal_reminder.fire` passes `mirror_reply_only` to `mate_welcome.dispatch_hidden_turn`, carried as the turn's `_mirror_reply_only`, and onto a recovery retry of the wake by its queue entry's `MIRROR_REPLY_ONLY_META_KEY`): it posts no placeholder and opens no task stream, and a quiet one posts no outcome line, on this leg or the channel-neutral one, because a quiet wake is meant to post nothing; its answer, when it has one, posts as usual. The answer is posted as mrkdwn `text` (`render_for_slack`), except one that holds a table: mrkdwn has no table, so it goes out as `markdown` blocks (`slack.format.markdown_table_parts`, posted with `no_stream_reply.post_markdown`), where Slack draws the table. It stays text when the redactor changes anything in the reply, asked of the text render first (its bullets write a name beside each table value, the column's or the row's leading cell, which a raw table lacks, and it settles each post as cut), or when a cut between posts falls inside a table, and a block Slack refuses outright is posted as text
@@ -2839,7 +2848,8 @@ one coalescing worker. No store is added: the board's pointers (`board_ts`,
   `ciCounts` marker `chip_refresh._fetch_check_status` adds (passed/total/running,
   skipped checks not counted; stripped before the dashboard's chip cache). The
   summary line ends `· N PR(s) open` when any are. A failing forge read leaves the
-  rows without PR and CI; the board still goes out.
+  rows without PR and CI; the board still goes out. A read whose checks part did not
+  answer (`ci_settled` false) leaves the row's `pr_ci` empty and its `pr_ci_settled` false.
 - **Combined Code tab (`workspace/worker_diff.py`, `workspace/code_tab.py`).** With a board, the tab is the
   channel's own diff under `Channel branch <branch> (conductor)`, then one group per
   worker with commits of its own under `Helper agent <n> of <total>: <title> · branch
@@ -3296,24 +3306,36 @@ the hooks never fire, and `kirocrew-core` lists none of the tools.
   dropped reads as new; a canvas created before read-back has its existing comments,
   and all older than them, baselined. At most 20 per read, 1,000 chars each.
 - **View tabs (`views.py`).** Every tab this gateway opens is recorded on the surface
-  record; that record is the only proof a view is ours (`listViews` carries no owner).
-  The five-tab budget has three tiers: the channel's own tabs (Plan `plan`, the Code
-  tab's diff, Workers `workers`) are never removed to make room; then the native PR
-  tabs (`pr-<n>`, type `pull_request`, at most two); then the agent's html/block_kit
-  tabs. A `setView` refused `too_many_views` reads `listViews`, drops record entries
-  Slack no longer lists (a vanished Plan tab is re-attached on the next publish),
-  removes ONE listed view of ours -- an agent tab first (least recently written), the
-  oldest PR tab only to fit a channel tab -- and sends the write once more; a PR tab
-  never displaces another PR tab or makes room for an agent tab. With nothing of ours
-  to remove the tool says so. The agent's tool refuses the reserved keys (`plan`,
-  `workers`, `diff`, `pr-*`) and `type=pull_request`.
+  record; that record is the only proof a view is ours. `listViews` is read from its
+  `session_views` list (every view of every type; the older `views` list, html views
+  only, is read only when `session_views` is absent).
+  Slack counts a channel's views in two groups, and the budget follows it: up to 10
+  native PR tabs (`pr-<n>`, type `pull_request`; `views.MAX_PR_TABS`), and the other
+  views -- the channel's own tabs (Plan `plan`, the Code tab's diff, Workers
+  `workers`), never removed to make room, and the agent's html/block_kit tabs. A PR
+  tab is never removed to fit another kind of tab, and no other tab is removed to fit
+  a PR tab. A `setView` refused `too_many_views` reads `listViews`, drops record
+  entries Slack no longer lists (a vanished Plan tab is re-attached on the next
+  publish), removes ONE listed agent tab of ours (least recently written) and sends
+  the write once more. A PR tab's `setView` refused `too_many_pull_request_views`
+  (another app's PR tabs count too) removes ONE listed PR tab of ours that the caller
+  named -- held by no wanted PR, for an older PR, and under the same fence as the tab
+  being written, so a worker's tab never gives way to the channel's own PR -- and
+  sends the write once more. With nothing of ours to remove the tool says so (a PR
+  tab is held for 10 minutes and logged once). The record holds up to 24 entries. The
+  agent's tool refuses the reserved keys (`plan`, `workers`, `diff`, `pr-*`) and
+  `type=pull_request`.
 - **PR tabs and the Workers tab (`tabs.py`).** Published by the workspace refresh on
   its own snapshot, before the board. PR tabs: the channel's own PR and the board's
-  worker PRs, open or draft and forge-confirmed, newest two by number
+  worker PRs, open or draft and forge-confirmed, the newest ten by number
   (`tabs.wanted_prs`); upserted by `pr-<n>` (name `PR #<n>`, `pr_url`), removed by
-  recorded view id only on evidence -- the PR seen merged/closed, or two newer open
+  recorded view id only on evidence -- the PR seen merged/closed, or ten newer open
   PRs seen -- so a pass whose board or forge read failed removes nothing; nothing is
-  sent while the record already holds the wanted set. Recorded tabs are re-checked against `listViews` at most every
+  sent while the record already holds the wanted set. A removal Slack refuses with
+  `not_view_owner` leaves the view to its owner and drops it from the record. A tab
+  the record does not hold is removed by key once its PR settles; when a view of
+  another type shares the key (`ambiguous_view_key`) the PR view is taken from
+  `listViews` and removed by its id. Recorded tabs are re-checked against `listViews` at most every
   15 minutes so a tab someone removed is reopened. The Workers tab: a `block_kit` view
   (`render.workers_view_blocks`) from the board's own snapshot (so its text is the
   board's redacted, de-pinged, host-scrubbed set), per worker the title, a status line
@@ -3328,9 +3350,14 @@ the hooks never fire, and `kirocrew-core` lists none of the tools.
   does every removal the tab paths make (a stale PR tab, or a view removed to make
   room). A refusal is logged once per channel/tab/code
   and never breaks the channel: `invalid_view_type` is not asked again in the process
-  for that channel and view type, `invalid_pr_url` for that PR, `too_many_views` with
-  nothing of ours to remove after 10 minutes. A diff publish that displaced a PR tab
-  runs one more refresh so the board drops the link.
+  for that channel and view type, `invalid_pr_url`, `unsupported_pr_host` (a PR not on
+  github.com) and `not_view_owner` for that PR, `too_many_views` or
+  `too_many_pull_request_views` with nothing of ours to remove after 10 minutes.
+  `pr_link_failed` (the view is saved; Slack asks for the same call again) is repeated
+  on the back-off five times, then not again in the process. The
+  `github_not_connected` warning comes on an `ok` answer: the tab is recorded and not
+  sent again, and the Code tab's diff is published beside it as always. A PR tab
+  removed to fit a newer PR runs one more refresh so the board drops the link.
 - **Tab deep links.** A `rich_text` `channel` element with `tab_id` = the `setView`
   `view_id` (the Code tab's static `code`), only ever from ids recorded as ours and
   shaped like Slack ids. The board (plan look) gets a `Tabs: Plan · Workers · Code` line and
@@ -3380,7 +3407,20 @@ the hooks never fire, and `kirocrew-core` lists none of the tools.
   `Done: <title> · PR #N · CI x/y` lines, the PR linking its tab.
 - **Resource and live summary.** A channel PR sets `agent_resource`
   (`pull_request`, `github`, `<title> (#N[, merged|closed|draft])`, redacted, within
-  Slack's limits), resent only when it changes. The work board message is recorded as
+  Slack's limits), resent only when it changes. The channel-wide
+  `code_channel.pr_status` (`publishing.publish_pr_status`, a `setProperties` call of
+  its own) is Slack's rollup (`context_bar.pr_status_rollup`: `blocked`, `open`,
+  `draft`, `merged`, `closed`, first match) over the channel's own PR and the worker
+  PRs on the pass's board. A worker's PR counts by its state and checks, and only
+  while the board's scope admits the channel: a value it is part of asks that scope
+  again right before the send, and a channel with no board (none kept, or the scope
+  refuses it for good) follows the own PR alone. A pass that could not read the board
+  while the scope still admits it, or refuses it only in passing, leaves a status a
+  worker's PR was part of as it is (`pr_status_hash` ends `+workers:<session key>`
+  for such a value, so a channel bound to another session since holds nothing for
+  the old session's workers). A worker's row carries `pr_ci_settled` (the read's
+  `ci_settled`, which `pull_request_by_number` reports), and an open worker PR whose
+  checks no read settled sends no status that pass, so the stored value stays. The work board message is recorded as
   `code_channel.summary_message` when it is posted (once per message), unless a current
   wrap-up is the summary.
 - **Refusal notices (`notices.py`).** `not_agent_channel` / `not_authorized`, which

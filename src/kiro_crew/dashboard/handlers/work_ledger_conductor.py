@@ -220,6 +220,7 @@ async def _record_conductor_write(
         closed_at=_WIDEST_STAMP,
         decided_at=_WIDEST_STAMP,
         pending_since=_WIDEST_STAMP,
+        pending_wake_at=_WIDEST_STAMP,
         # The record this request would commit, at its widest stamp.
         ask=(
             {
@@ -260,6 +261,7 @@ async def _record_conductor_write(
             closed_at=_WIDEST_STAMP,
             decided_at=_WIDEST_STAMP,
             pending_since=_WIDEST_STAMP,
+            pending_wake_at=_WIDEST_STAMP,
         ):
             return _refuse_item_too_large(key, operation, str(cleaned.get("item_id")))
         _audit(key, operation, "denied", resources=action, error="work_entry_too_large")
@@ -404,6 +406,9 @@ async def _record_conductor_write(
                 decided_at=getattr(item, "decided_at", None) if action == "decide" else None,
                 pending_since=(
                     getattr(item, "pending_since", None) if action == "verdict" else None
+                ),
+                pending_wake_at=(
+                    getattr(item, "pending_wake_at", None) if action == "verdict" else None
                 ),
                 ask=getattr(item, "ask", None) if "ask" in sets else None,
             ),
@@ -1353,4 +1358,5 @@ def _write(key: str, action: str, cleaned: dict[str, Any]) -> dict[str, Any]:
         fails=cleaned.get("fails"),
         concurrency_cap=cleaned.get("concurrency_cap"),
         new_goal=cleaned.get("new_goal"),
+        pending_wake_at=cleaned.get("pending_wake_at"),
     )

@@ -19,6 +19,8 @@ export type GestureTarget = {
   panBy(delta: Point): void
   /** Zoom by `factor` (above 1 zooms out), keeping the point under `at` in place. */
   zoomAt(at: Point, factor: number): void
+  /** A hand holds the view (a pan drag or a finger is down) or lets it go. */
+  hold?(down: boolean): void
 }
 export type Box = { x: number; y: number; width: number; height: number }
 
@@ -60,14 +62,15 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     else target.panBy(delta)
   }
   const down = (event: PointerEvent) => {
-    if (event.pointerType === 'touch') { touches.set(event.pointerId, local(event)); return }
+    if (event.pointerType === 'touch') { if (!touches.size) target.hold?.(true); touches.set(event.pointerId, local(event)); return }
     const pan = event.button === 1 || (event.button === 0 && space)
     if (!pan && (event.button !== 0 || handlers.overNode())) return
     event.preventDefault()
     const at = local(event)
     drag = { mode: pan ? 'pan' : 'box', start: at, last: at, moved: false, pointerId: event.pointerId }
     container.setPointerCapture?.(event.pointerId)
-    if (!pan) handlers.onBox(rectOf(at, at))
+    if (pan) target.hold?.(true)
+    else handlers.onBox(rectOf(at, at))
     cursor()
   }
   const touchMove = (event: PointerEvent) => {
@@ -98,13 +101,13 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     drag.last = at
   }
   const up = (event: PointerEvent) => {
-    if (event.pointerType === 'touch') { touches.delete(event.pointerId); return }
+    if (event.pointerType === 'touch') { if (touches.delete(event.pointerId) && !touches.size) target.hold?.(false); return }
     if (!drag) return
     const done = drag
     drag = null
     container.releasePointerCapture?.(event.pointerId)
     cursor()
-    if (done.mode !== 'box') return
+    if (done.mode !== 'box') { target.hold?.(false); return }
     handlers.onBox(null)
     // A plain click on empty canvas clears the selection.
     if (done.moved) handlers.onSelect(rectOf(done.start, local(event)))
@@ -114,6 +117,7 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     const done = drag
     drag = null
     if (done) container.releasePointerCapture?.(done.pointerId)
+    if ((done && done.mode === 'pan') || touches.size) target.hold?.(false)
     touches.clear()
     cursor()
     handlers.onBox(null)

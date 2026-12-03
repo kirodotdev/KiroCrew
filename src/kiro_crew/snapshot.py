@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import logging
 import os
 import shutil  # noqa: F401 - facade re-exports (tests patch snapshot.shutil)
 import socket
@@ -248,6 +249,9 @@ if TYPE_CHECKING:
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.snapshot_scratch import scratch_tree
 
+# The import-time port the restore guard probes as a floor beside the port the client
+# port chain resolves at call time, and alone when that chain cannot be consulted (see
+# ``_gateway_probe_ports``).
 try:
     from kiro_crew.config.loader import DASHBOARD_PORT as _DASHBOARD_PORT
 except Exception:  # pragma: no cover - optional during early/standalone import
@@ -303,8 +307,6 @@ def _audit(event_type: str, resources: str) -> None:
             )
         )
     except Exception as e:
-        import logging
-
         logging.getLogger(__name__).warning("SEL audit event '%s' failed: %s", event_type, e)
 
 
@@ -422,7 +424,52 @@ def _redacted_upload_copy(
         ) from e
     if not redact:
         return None
+    try:
+        return redacted_bundle_copy(outfile, workdir)
+    except RedactionFailed as e:
+        advice = _upload_advice(e.__cause__)
+        if not advice:
+            raise
+        raise RedactionFailed(f"{e}{advice}") from e.__cause__
 
+
+def _upload_advice(cause: BaseException | None) -> str:
+    """What the operator can do about a refused UPLOAD, by the redaction's own reason.
+
+    The advice names the upload's own controls (``--components``, the backup directory's
+    redaction switch), so it is added here and not in :func:`redacted_bundle_copy`, whose
+    other caller (an app's export, which always redacts) offers neither.
+    """
+    if isinstance(cause, _redactor().PayloadDatabaseUnprovable):
+        return (
+            ". It was NOT removed — uploading the remainder would report success and "
+            "restore nothing. Your local snapshot is complete and unaffected. Re-run "
+            "`kirocrew snapshot` once the database is readable, or turn the switch off in "
+            "your backup directory to upload the bundle complete and unredacted"
+        )
+    if isinstance(cause, _redactor().OpaqueFilesPresent):
+        return (
+            ". They were NOT removed — a restore that silently lacks your own files is "
+            "worse than an upload that stops. Narrow the selection with --components, or "
+            "turn redaction off in your backup directory to upload the bundle complete and "
+            "unredacted"
+        )
+    return ""
+
+
+def redacted_bundle_copy(
+    outfile: Path, workdir: Path, *, for_app: bool = False
+) -> "tuple[Path, snapshot_redact.RedactionReport]":
+    """A redacted copy of the bundle *outfile*, built inside *workdir*, and its report.
+
+    Always redacts, whatever the operator's upload switch says: a caller that hands the
+    copy to an app's own folder (``apps/host_exports_sdk.py``) redacts every time.
+    Raises `RedactionFailed` when the pass cannot complete, naming what could not be
+    shown clean and no remedy: each caller has its own (:func:`_upload_advice`).
+    *workdir* must be a directory the caller controls and removes. *for_app* marks a copy
+    bound for an app's own folder: the pass then also runs the active credential policy,
+    a loaded companion's patterns included (``snapshot_redact.for_app_policy``).
+    """
     stage = workdir / "redacted"
     try:
         with tarfile.open(outfile) as tf:
@@ -444,26 +491,20 @@ def _redacted_upload_copy(
         raise RedactionFailed(f"expected one bundle root to redact, found {len(roots)}")
 
     try:
-        report = _redactor().redact_bundle_for_egress(roots[0])
+        with _redactor().for_app_policy(for_app):
+            report = _redactor().redact_bundle_for_egress(roots[0])
     except _redactor().PayloadDatabaseUnprovable as e:
         shown = ", ".join(_safe_name(x) for x in sorted(e.details))
         raise RedactionFailed(
             f"the database this backup exists to carry cannot be shown free of "
-            f"credentials: {shown}. It was NOT removed — uploading the remainder would "
-            "report success and restore nothing. Your local snapshot is complete and "
-            "unaffected. Re-run `kirocrew snapshot` once the database is readable, or "
-            "turn the switch off in your backup directory to upload the bundle complete and "
-            "unredacted"
+            f"credentials: {shown}"
         ) from e
     except _redactor().OpaqueFilesPresent as e:
         shown = ", ".join(_safe_name(p) for p in sorted(e.paths)[:10])
         more = "" if len(e.paths) <= 10 else f" (+{len(e.paths) - 10} more)"
         raise RedactionFailed(
             f"{len(e.paths)} file(s) are not text, so they cannot be shown free of "
-            f"credentials: {shown}{more}. They were NOT removed — a restore that "
-            "silently lacks your own files is worse than an upload that stops. Narrow "
-            "the selection with --components, or turn redaction off in your backup directory to "
-            "upload the bundle complete and unredacted"
+            f"credentials: {shown}{more}"
         ) from e
     except (OSError, ValueError) as e:
         # Any failure inside the pass means the copy cannot be proven clean. Letting it
@@ -616,8 +657,17 @@ def _archive_bound_from_args(args: argparse.Namespace) -> int | None:
 
 
 def snapshot_main(
-    argv: list[str] | None = None, *, parsed: argparse.Namespace | None = None
+    argv: list[str] | None = None,
+    *,
+    parsed: argparse.Namespace | None = None,
+    scratch_dir: Path | None = None,
 ) -> int:
+    """Build a snapshot bundle; the exit code is the command's.
+
+    *scratch_dir* is ``_build_snapshot``'s: the existing directory the unredacted staging
+    tree is made in, by default one of its own under the masked staging root
+    (``snapshot_scratch.scratch_tree``).
+    """
     if parsed is None:
         p = argparse.ArgumentParser(
             prog="kirocrew-snapshot",
@@ -666,9 +716,9 @@ def snapshot_main(
     if archive_bound is None:
         return 1
 
-    # `--to s3://…` never worked, and the off-host destination it was replaced by is now
-    # the AWS Control app's. Kept as an explicit refusal rather than dropped, because
-    # silently accepting it would write the bundle into a local directory named `s3:`.
+    # The off-host destination is the AWS Control app's, so any `--to` is refused. Kept
+    # as an explicit refusal rather than dropped, because silently accepting
+    # `--to s3://…` would write the bundle into a local directory named `s3:`.
     if getattr(args, "to", None):
         print(
             f"❌ --to is no longer accepted (you passed {args.to!r}).\n"
@@ -779,6 +829,7 @@ def snapshot_main(
             allow_unpinned=allow_unpinned,
             skipped_out=omissions,
             max_archive_bytes=archive_bound,
+            scratch_dir=scratch_dir,
         )
     except _ArchiveTooLarge as e:
         # Refused while staging, before any tarball existed: nothing is published under
@@ -932,19 +983,81 @@ def snapshot_main(
 # ── Restore ───────────────────────────────────────────────────────────────────
 
 
+#: The ``source`` :func:`_gateway_probe_port` reports when the client chain could not
+#: answer and the guard probes the import-time port instead.
+_PROBE_PORT_FALLBACK_SOURCE = "import-time default"
+
+#: The ``source`` the guard's debug line names for its second probe: the import-time
+#: port, probed as a floor whenever the chain resolved a different one (see
+#: :func:`_gateway_probe_ports`).
+_PROBE_PORT_FLOOR_SOURCE = "import-time default floor"
+
+
+def _gateway_probe_port() -> tuple[int, str]:
+    """The loopback port the client chain names for the restore guard, and the step that named it.
+
+    Resolved at call time through the chain every client command uses
+    (``kiro_crew.port_resolution``: ``KIROCREW_PORT``, ``KIROCREW_BOUND_PORT``, the
+    port written in ``dashboard.url``, on POSIX the verified run marker, then the
+    default), so a gateway on a configured port is found without the user also
+    exporting ``KIROCREW_PORT``. The chain fails soft by design (an unreadable config or marker
+    falls through to the next step), so an exception out of it is unexpected; the
+    guard protects a restore and must not crash it, and must not answer "not
+    running" without probing anything, so it then probes :data:`_DASHBOARD_PORT`, the
+    import-time port, which is what the guard probes when the chain is unavailable.
+    """
+    try:
+        from kiro_crew import port_resolution
+
+        return port_resolution.resolve_client_port_src(None)
+    except Exception as e:
+        logging.getLogger(__name__).warning(
+            "Could not resolve the gateway port (%s); the restore guard probes port %d",
+            e,
+            _DASHBOARD_PORT,
+        )
+        return _DASHBOARD_PORT, _PROBE_PORT_FALLBACK_SOURCE
+
+
+def _gateway_probe_ports() -> list[tuple[int, str]]:
+    """Every loopback port the restore guard probes, each with the step that named it.
+
+    The port the client chain resolves comes first (:func:`_gateway_probe_port`). Then,
+    when that port differs from :data:`_DASHBOARD_PORT`, the import-time port follows as
+    a floor: before the guard resolved anything it probed that port and nothing else, so
+    keeping it in the list means the guard refuses in every case it refused before.
+    Without the floor, a ``dashboard.url`` that names one port while this home's gateway
+    still listens on the default one (started with ``--port``, or the config changed and
+    the gateway never restarted) would let a restore run under a live gateway. When the
+    two ports are the same, as they are whenever the chain fell through to its default or
+    the chain itself failed, the port is probed once.
+    """
+    port, source = _gateway_probe_port()
+    ports = [(port, source)]
+    if port != _DASHBOARD_PORT:
+        ports.append((_DASHBOARD_PORT, _PROBE_PORT_FLOOR_SOURCE))
+    return ports
+
+
 def _is_gateway_running() -> bool:
-    """Check if the KiroCrew gateway is listening on its dashboard port."""
+    """Check if the Kiro Crew gateway is listening on its dashboard port.
+
+    Probes every port :func:`_gateway_probe_ports` names and answers True as soon as one
+    accepts the connection; a refused connect on each of them reads as not running.
+    """
     # Deterministic override (used by tests / scripted restores) — avoids a real
     # socket probe whose result is environment-dependent.
     override = os.environ.get("KIROCREW_ASSUME_GATEWAY_RUNNING")
     if override is not None:
         return override.strip().lower() not in ("", "0", "false", "no")
-    port = _DASHBOARD_PORT
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
-        return False
+    for port, source in _gateway_probe_ports():
+        logging.getLogger(__name__).debug("restore guard probes 127.0.0.1:%d (%s)", port, source)
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _hold_back_executables(
@@ -956,8 +1069,8 @@ def _hold_back_executables(
     command or script cron is restored paused (a command failing the ``cron_add``
     vet is dropped), and a script hook is restored disabled. Message-only crons and
     skill-only hooks run nothing and are left as they are. Returns the names, for
-    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``hooks``, plus
-    ``kept_crons``: the names a merge's destination already has.
+    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
+    ``hooks``, plus ``kept_crons``: the names a merge's destination already has.
     """
     # Imported here: the portability family imports this module at load time.
     from kiro_crew import portability
@@ -965,11 +1078,17 @@ def _hold_back_executables(
     _disable_imported_script_hooks = portability._disable_imported_script_hooks
     _sanitize_imported_crons = portability._sanitize_imported_crons
 
-    held: dict[str, list[str]] = {"dropped": [], "paused": [], "hooks": [], "kept_crons": []}
+    held: dict[str, list[str]] = {
+        "dropped": [],
+        "paused": [],
+        "unrunnable": [],
+        "hooks": [],
+        "kept_crons": [],
+    }
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
         # replace validates it), so only the vet and the pause are applied here.
-        held["dropped"], held["paused"] = _sanitize_imported_crons(
+        held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
             snap / "crons.json", drop_malformed=False
         )
         if mode == "merge":
@@ -1010,9 +1129,10 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
     was not there before: a merge skips a same-named job and can refuse the whole
     cron file, and neither installs anything to switch on.
     """
-    if held["paused"]:
+    if held["paused"] or held["unrunnable"]:
         installed = _cron_names(mc / "crons.json") - set(held["kept_crons"])
-        held["paused"] = [name for name in held["paused"] if name in installed]
+        for key in ("paused", "unrunnable"):
+            held[key] = [name for name in held[key] if name in installed]
     if held["dropped"]:
         print(
             "⚠️  Not restored: these cron jobs have a command that fails the check "
@@ -1025,6 +1145,11 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
         for name in held["paused"]:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print("   Check each one, then resume it on the dashboard's Schedules page.")
+    if held["unrunnable"]:
+        print("⏸  Restored PAUSED, cannot run on Windows: these cron jobs run a shell command:")
+        for name in held["unrunnable"]:
+            print(f"     {_safe_name(_terminal_safe(name))}")
+        print("   Recreate each one as a script cron or a message cron.")
     if held["hooks"]:
         print("⏸  Restored DISABLED: these hooks run a shell command:")
         for name in held["hooks"]:
@@ -1161,7 +1286,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
     # moves; the destination integrity check further down reports on the result and is not
     # what makes a bundle safe to apply.
     if str(args.snapshot).startswith("s3://"):
-        # Fetching is the AWS Control app's job now: it owns the drive bucket, the
+        # Fetching is the AWS Control app's job: it owns the drive bucket, the
         # consent grant and the transport, and its restore deliberately lands the
         # archive in a staging folder rather than hot-swapping live state. This command
         # then restores from that local path. Refused explicitly rather than treated as

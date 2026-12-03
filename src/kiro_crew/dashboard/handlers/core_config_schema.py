@@ -43,6 +43,7 @@ from kiro_crew.config.loader import (
     SOFT_STOP_BUDGET_MIN,
     SWEEP_CHUNK_BUDGET_MAX,
     _clamp_compact_wait_secs,
+    _safe_float,
 )
 from kiro_crew.config.sections import (
     BROWSER_CHOICES,
@@ -59,6 +60,8 @@ from kiro_crew.config.sections import (
     EXTERNAL_TERMINAL_APPS,
     FEATURE_PREVIEW_FLAGS,
     FOLDER_SORT_MODES,
+    IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX,
+    IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
     JUDGE_PROVIDERS,
     LIVE_MAX_FPS_CHOICES,
     LIVE_QUALITIES,
@@ -80,8 +83,9 @@ from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
 from kiro_crew.dashboard.handlers.core_config_models import _validate_role_model
 from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.instances.crew_ref import MAX_CREW_REF_LEN
+from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
 from kiro_crew.update_deferral import MAX_SKIPPED_VERSIONS
-from kiro_crew.validation import QUALIFIED_MODEL_PATTERN
+from kiro_crew.validation import BEDROCK_MODEL_ARN_PATTERN, QUALIFIED_MODEL_PATTERN
 
 
 # Allowed editable config paths and their validators
@@ -119,13 +123,27 @@ def _acp_backend_patch_values() -> list[str]:
 
 # The grammar of every model PIN a Settings picker writes and `_validate_role_model`
 # then checks against the account's entitlement. The pickers list the advertised
-# model names, which OpenCode spells `provider/model`, so a pin accepts a bare id
-# OR a provider-qualified id (`validation.QUALIFIED_MODEL_PATTERN`, the branch the
-# spawn, task-batch and cron model-name check shares); the empty value (INHERIT /
-# disabled, per key) still matches. Malformed segments (`a//b`, `/a`, `a/`) and
-# shell metacharacters are refused. One constant so a picker cannot offer an id a
-# sibling pin refuses.
-_MODEL_PIN_PATTERN = rf"(?:[A-Za-z0-9][A-Za-z0-9._\-\[\]]*|{QUALIFIED_MODEL_PATTERN})?\Z"
+# model names, which OpenCode spells `provider/model` and Claude Code on Bedrock
+# spells as the inference profile's ARN, so a pin accepts a bare id, a
+# provider-qualified id (`validation.QUALIFIED_MODEL_PATTERN`) OR a Bedrock model
+# ARN (`validation.BEDROCK_MODEL_ARN_PATTERN`), the two branches the spawn,
+# task-batch and cron model-name check shares, so a saved pin is never dropped by
+# the boundary that reads it back; the empty value (INHERIT / disabled, per key)
+# still matches. Malformed segments (`a//b`, `/a`, `a/`) and shell metacharacters
+# are refused. One constant so a picker cannot offer an id a sibling pin refuses.
+#
+# A pin's `max_len` is the bound `model_registry` keeps on an advertised id, the
+# same one `_MODEL_NAME_RE` keeps on a qualified id or an ARN (a global
+# inference-profile ARN runs to 94 characters). The bare and qualified branches
+# keep the 64-character bound they always had, through the lookahead, so the only
+# input the longer field admits is an ARN.
+_MODEL_PIN_NAME_MAX_LEN = 64
+_MODEL_PIN_MAX_LEN = ADVERTISED_MODEL_ID_MAX_CHARS
+_MODEL_PIN_PATTERN = (
+    rf"(?:(?=.{{1,{_MODEL_PIN_NAME_MAX_LEN}}}\Z)"
+    rf"(?:[A-Za-z0-9][A-Za-z0-9._\-\[\]]*|{QUALIFIED_MODEL_PATTERN})"
+    rf"|{BEDROCK_MODEL_ARN_PATTERN})?\Z"
+)
 
 
 _EDITABLE_CONFIG: dict[str, dict] = {
@@ -179,7 +197,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # (provider-qualified on OpenCode) — and an unknown-but-well-formed id is
     # rejected downstream by kiro itself rather than silently accepted here.
     # "auto"/"" = defer to the agent config / kiro's own default.
-    "agent.model": {"type": "str", "max_len": 64, "pattern": _MODEL_PIN_PATTERN},
+    "agent.model": {"type": "str", "max_len": _MODEL_PIN_MAX_LEN, "pattern": _MODEL_PIN_PATTERN},
     # Per-task-class model overrides. The model-pin grammar (the real
     # vocabulary is whatever the backend advertises, provider-qualified on
     # OpenCode). "" / "auto" defers to the chat default. `validate_fn`
@@ -187,25 +205,25 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # account's entitlement cannot honor.
     "agent.role_models.background": {
         "type": "str",
-        "max_len": 64,
+        "max_len": _MODEL_PIN_MAX_LEN,
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
     "agent.role_models.subagent": {
         "type": "str",
-        "max_len": 64,
+        "max_len": _MODEL_PIN_MAX_LEN,
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
     "agent.role_models.subagent_light": {
         "type": "str",
-        "max_len": 64,
+        "max_len": _MODEL_PIN_MAX_LEN,
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
     "agent.role_models.optimizer": {
         "type": "str",
-        "max_len": 64,
+        "max_len": _MODEL_PIN_MAX_LEN,
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
@@ -216,7 +234,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # always allow), so the dropdown and the wire cannot disagree.
     "agent.fallback_model": {
         "type": "str",
-        "max_len": 64,
+        "max_len": _MODEL_PIN_MAX_LEN,
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
@@ -227,7 +245,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # "auto" always allow), so the dropdown and the wire cannot disagree.
     "agent.refusal_fallback_model": {
         "type": "str",
-        "max_len": 64,
+        "max_len": _MODEL_PIN_MAX_LEN,
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
@@ -296,6 +314,27 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "min": COMPACT_WAIT_SECS_MIN,
         "max": COMPACT_WAIT_SECS_MAX,
         "clamp_fn": lambda v: _clamp_compact_wait_secs(v, 0.0),
+    },
+    # Opt-in, because each idle compaction is a model call the user pays for.
+    # The live config watcher applies a change: turning it off ends every
+    # pending idle timer, so no restart is needed.
+    "session.idle_compaction": {"type": "bool"},
+    # CLAMPS to 40-90 through the load path's own ``_safe_float`` read instead
+    # of rejecting: a value below the floor is a request for the cheapest
+    # setting, which is the floor, and the stored value is exactly what a load
+    # of it produces. The response's ``clamp_notice`` lets the Settings row say
+    # what was saved. The value is already a finite non-bool number here, so
+    # the coercer's fallback argument is never used.
+    "session.idle_compaction_min_context_pct": {
+        "type": "float",
+        "min": IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
+        "max": IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX,
+        "clamp_fn": lambda v: _safe_float(
+            v,
+            IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
+            IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
+            IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX,
+        ),
     },
     "session.pool_size": {"type": "int", "min": 0, "max": 10},
     # How many live sessions one creator may hold (Settings → Chat → Sessions).
@@ -603,7 +642,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # every id the picker offers. ``agent.model`` takes the same grammar-only spec.
     "knowledge.extraction_model": {
         "type": "str",
-        "max_len": 64,
+        "max_len": _MODEL_PIN_MAX_LEN,
         "pattern": _MODEL_PIN_PATTERN,
     },
     "knowledge.extraction_effort": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
@@ -748,7 +787,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
 for _tier in DECISION_MODEL_ROUTE_TIERS:
     _EDITABLE_CONFIG[f"decisions.model_route.{_tier}"] = {
         "type": "str",
-        "max_len": 64,
+        "max_len": _MODEL_PIN_MAX_LEN,
         # OpenCode's picker advertises provider/model ids. Allow those while
         # retaining the empty INHERIT value and rejecting malformed segments.
         "pattern": _MODEL_PIN_PATTERN,
@@ -814,7 +853,7 @@ _EDITABLE_CONFIG["decisions.nudge_wake.llm_model"] = {
 # withholds an id the account cannot run, as it does for every other pin.
 _APP_MODEL_SPEC: dict = {
     "type": "str",
-    "max_len": 64,
+    "max_len": _MODEL_PIN_MAX_LEN,
     "pattern": _MODEL_PIN_PATTERN,
     "validate_fn": _validate_role_model,
 }

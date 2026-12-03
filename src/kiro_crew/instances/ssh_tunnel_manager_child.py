@@ -279,6 +279,9 @@ class _SshTunnel:
         # it, so _terminate addresses a survivor through this id.
         self._child_pgid: int | None = None
         self._child_path = ""  # the PATH the last spawned child was given
+        # The environment ssh_spawn_argv_env returned with the ssh argv. _build_argv
+        # leaves it here and _spawn_argv_env takes it off again.
+        self._ssh_spawn_env: dict[str, str] | None = None
         self._refused_plugin = ""  # refused_plugin_message() at the last ssh spawn
         self._refused_aws = RefusedAws("", "")  # refused_aws_message() at the last ssh spawn
         self._refused_plugin_dir = RefusedAws("", "")  # refused_plugin_folder() likewise
@@ -302,7 +305,11 @@ class _SshTunnel:
         return self._transport
 
     def _build_argv(self) -> list[str]:
-        """Build the transport-specific supervised child argv."""
+        """Build the transport-specific supervised child argv.
+
+        For ssh it also leaves the environment ``ssh_spawn_argv_env`` returned on
+        ``_ssh_spawn_env``, for :meth:`_spawn_argv_env` to spawn with.
+        """
         if self._transport == "ssm":
             return _build_ssm_tunnel_argv(
                 self._ssm_target,
@@ -311,7 +318,7 @@ class _SshTunnel:
                 profile=self._aws_profile,
                 region=self._aws_region,
             )
-        argv, _env = ssh_spawn_argv_env(
+        argv, self._ssh_spawn_env = ssh_spawn_argv_env(
             _build_ssh_tunnel_argv(
                 self._ssh_host, self._local_port, self._remote_port, compression=self._compression
             )
@@ -321,6 +328,33 @@ class _SshTunnel:
         self._refused_aws = refused_aws_message()
         self._refused_plugin_dir = refused_plugin_folder(self._refused_plugin)
         return argv
+
+    def _spawn_argv_env(self) -> tuple[list[str], dict[str, str]]:
+        """The child's argv and the environment to spawn it with, as one worker-thread step.
+
+        The ssh child starts with the environment ``ssh_spawn_argv_env`` returned
+        with its argv. The SSM child starts with ``tool_spawn_env`` of the resolved
+        ``aws`` head, without the gateway's Python interpreter settings: aws-cli v1
+        is Python, and they would make it import the gateway's packages instead.
+
+        ``_build_argv`` leaves the ssh environment on ``_ssh_spawn_env`` and this
+        takes it off again, so ``_build_argv`` keeps returning only the argv. Two
+        starts of one tunnel object at the same time would share that field; every
+        connection attempt builds its own object.
+        """
+        self._ssh_spawn_env = None
+        try:
+            argv = self._build_argv()
+            env = self._ssh_spawn_env
+        finally:
+            # Only the child needs it: nothing stays on the tunnel, also when
+            # _build_argv raises after leaving it here.
+            self._ssh_spawn_env = None
+        if env is None:
+            env = tool_spawn_env(argv[0])
+        if self._transport == "ssm":
+            env = without_python_env(env)
+        return argv, env
 
     async def start(self) -> bool:
         """Spawn the tunnel child and wait until the local forward is reachable.
@@ -339,8 +373,9 @@ class _SshTunnel:
         # absolutely (aws: PATH scan + well-known install dirs; ssh: PATH scan),
         # which probes the filesystem — synchronous work that must not run on the
         # gateway event loop, where a stalled network mount on PATH would
-        # freeze every request and heartbeat.
-        argv = await asyncio.to_thread(self._build_argv)
+        # freeze every request and heartbeat. The environment to spawn with comes
+        # back from the same step.
+        argv, spawn_env = await asyncio.to_thread(self._spawn_argv_env)
         target = self._ssm_target if self._transport == "ssm" else self._ssh_host
         logger.info(
             "Opening %s tunnel for %s: 127.0.0.1:%d -> %s:%d",
@@ -350,11 +385,6 @@ class _SshTunnel:
             target,
             self._remote_port,
         )
-        spawn_env = tool_spawn_env(argv[0])
-        if self._transport == "ssm":
-            # aws-cli v1 is Python: the gateway's PYTHONPATH/PYTHONHOME would make
-            # it import the gateway's packages instead.
-            spawn_env = without_python_env(spawn_env)
         # Kept for the exit classifier: a ProxyCommand whose program is missing
         # is reported with the PATH this child actually searched.
         self._child_path = spawn_env.get("PATH", "")
@@ -1260,11 +1290,12 @@ class _SshTunnel:
         """Signal the group recorded at spawn until the child settles (POSIX).
 
         Reached only for a child that has not settled, which needs a recorded
-        group with a live member, or on Windows an SSM pipe still open; the
-        latter is only logged. SIGTERM first unless this teardown already
-        sent one, then SIGKILL, each followed by a bounded wait to settle. The id
-        was read while the leader was un-reaped and a group id is not reused
-        while any member lives, so it still names this tunnel's group.
+        group with a live member or, with no group, a child still running or on
+        Windows an SSM pipe still open; those two are only logged. SIGTERM first
+        unless this teardown already sent one, then SIGKILL, each followed by a
+        bounded wait to settle. The id was read while the leader was un-reaped
+        and a group id is not reused while any member lives, so it still names
+        this tunnel's group.
         """
         pgid = self._child_pgid
         if pgid is None:
@@ -1274,6 +1305,16 @@ class _SshTunnel:
                 logger.warning(
                     "SSM forwarder for %s still holds its pipes after stop; "
                     "port 127.0.0.1:%d may still be held",
+                    self._id,
+                    self._local_port,
+                )
+            else:
+                # Unsettled with no group means the child itself is still
+                # running: _terminate's single-process kill was the last signal.
+                logger.warning(
+                    "%s forwarder for %s did not exit after kill; "
+                    "port 127.0.0.1:%d may still be held",
+                    self._transport.upper(),
                     self._id,
                     self._local_port,
                 )

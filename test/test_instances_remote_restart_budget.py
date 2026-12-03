@@ -125,3 +125,117 @@ class TestRestartBudget:
         budget = inspect.signature(ops._run_remote_subcommand).parameters["timeout_secs"]
         assert budget.kind is inspect.Parameter.KEYWORD_ONLY
         assert budget.default is inspect.Parameter.empty
+
+
+#: What a crew with an update armed on it reports in its ``/api/status``.
+_ARMED = (True, {"update_armed_at": 1764650000.0})
+
+
+@pytest.mark.asyncio
+class TestArmedUpdateBudget:
+    """A crew that reports an armed update gets the apply budget on every restart command.
+
+    Its new gateway applies the update before it serves, so a foreground or
+    in-place restart there waits the apply bound before its ready window. The
+    hub reads the crew's ``/api/status`` once per route call and once per idle
+    wait; anything but a positive number in ``update_armed_at`` keeps the
+    plain restart budget.
+    """
+
+    async def test_the_restart_routes_idle_gated_and_forced_restarts(self, tmp_path, monkeypatch):
+        from kiro_crew.instances.remote_update import REMOTE_RESTART_APPLY_TIMEOUT_SECS
+
+        reg, mgr = _manager(tmp_path, status=_ARMED)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((0, ""), (0, ""))
+        _patch_runner(monkeypatch, runner)
+
+        idle = await mgr.restart_remote("box")
+        forced = await mgr.restart_remote("box", force=True)
+
+        assert idle["ok"] is True and forced["ok"] is True
+        assert [sub for sub, _ in runner.calls] == [_WHEN_IDLE, "restart"]
+        assert [kw["timeout_secs"] for _, kw in runner.calls] == [
+            REMOTE_RESTART_APPLY_TIMEOUT_SECS
+        ] * 2
+        assert mgr.status_reads == ["box", "box"]
+        await mgr.shutdown()
+
+    async def test_the_update_jobs_restart_now(self, tmp_path, monkeypatch):
+        from kiro_crew.instances.remote_update import REMOTE_RESTART_APPLY_TIMEOUT_SECS
+
+        reg, mgr = _manager(tmp_path, status=_ARMED)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((0, ""))
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box", force=True)
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "succeeded"
+        assert [sub for sub, _ in runner.calls] == ["restart"]
+        assert runner.calls[0][1]["timeout_secs"] == REMOTE_RESTART_APPLY_TIMEOUT_SECS
+        assert mgr.status_reads == ["box"]
+        await mgr.shutdown()
+
+    async def test_every_ask_of_the_update_jobs_idle_gated_restart(self, tmp_path, monkeypatch):
+        from kiro_crew.instances.remote_update import (
+            REMOTE_RESTART_APPLY_TIMEOUT_SECS,
+            REMOTE_UPDATE_TIMEOUT_SECS,
+        )
+
+        reg, mgr = _manager(tmp_path, status=_ARMED)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((0, ""), _busy(1, 0), (0, ""))
+        _patch_runner(monkeypatch, runner)
+
+        await mgr.start_remote_update("box")
+        job = await _finished(mgr, "box")
+
+        assert job["state"] == "succeeded"
+        assert runner.calls[0][0].startswith("update")
+        assert runner.calls[0][1]["timeout_secs"] == REMOTE_UPDATE_TIMEOUT_SECS
+        assert [sub for sub, _ in runner.calls[1:]] == [_WHEN_IDLE, _WHEN_IDLE]
+        assert [kw["timeout_secs"] for _, kw in runner.calls[1:]] == [
+            REMOTE_RESTART_APPLY_TIMEOUT_SECS
+        ] * 2
+        assert mgr.status_reads == ["box"]
+        await mgr.shutdown()
+
+    @pytest.mark.parametrize(
+        "status",
+        [
+            (True, {}),
+            (True, {"update_armed_at": None}),
+            (True, {"update_armed_at": 0}),
+            (True, {"update_armed_at": True}),
+            (True, {"update_armed_at": "1"}),
+            (True, ["update_armed_at"]),
+            (False, {"code": "capability_peer_not_connected"}),
+            RuntimeError("peer read failed"),
+        ],
+        ids=["empty", "null", "zero", "bool", "string", "not-a-dict", "failed-read", "raises"],
+    )
+    async def test_anything_but_an_armed_crew_keeps_the_restart_budget(
+        self, tmp_path, monkeypatch, status
+    ):
+        from kiro_crew.instances.remote_update import REMOTE_RESTART_TIMEOUT_SECS
+
+        reg, mgr = _manager(tmp_path, status=status)
+        reg.add(name="Box", ssh_host="box-alias", instance_id="box")
+        runner = _Runner((0, ""), (0, ""))
+        _patch_runner(monkeypatch, runner)
+
+        assert (await mgr.restart_remote("box"))["ok"] is True
+        assert (await mgr.restart_remote("box", force=True))["ok"] is True
+        assert [kw["timeout_secs"] for _, kw in runner.calls] == [REMOTE_RESTART_TIMEOUT_SECS] * 2
+        assert mgr.status_reads == ["box", "box"]
+        await mgr.shutdown()
+
+    def test_the_apply_budget_is_the_restart_budget_plus_the_apply_bound(self):
+        from kiro_crew import update_next_start
+        from kiro_crew.instances import remote_update as ru
+
+        assert ru.REMOTE_RESTART_APPLY_TIMEOUT_SECS == (
+            ru.REMOTE_RESTART_TIMEOUT_SECS + update_next_start.APPLY_BOUND_SECS
+        )

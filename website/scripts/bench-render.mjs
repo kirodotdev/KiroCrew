@@ -24,7 +24,7 @@
 // passes `--fail-on dispatches,selectorCalls`.
 //
 // Usage (from website/):
-//   node ./node_modules/vite/bin/vite.js build --config scripts/vite.profiling.config.mjs
+//   npm run bench:render:build                             # the profiling build
 //   node scripts/bench-render.mjs                          # all scenarios, 3 runs each
 //   node scripts/bench-render.mjs --scenario s2 --runs 1 --why ChatPage,ChatInput
 //   node scripts/bench-render.mjs --check perf-budgets.json   # exit 1 over budget
@@ -74,7 +74,7 @@ const SETTLE_MS = Number(process.env.SETTLE_MS || 3000)
 
 for (const s of scenarios) if (!SCENARIOS[s]) throw new Error(`unknown scenario ${s}; one of ${Object.keys(SCENARIOS).join(', ')}`)
 if (!existsSync(join(PROFILING_DIST, 'index.html'))) {
-  console.error(`No profiling build at ${PROFILING_DIST}.\nBuild it first: node ./node_modules/vite/bin/vite.js build --config scripts/vite.profiling.config.mjs`)
+  console.error(`No profiling build at ${PROFILING_DIST}.\nBuild it first: npm run bench:render:build`)
   process.exit(2)
 }
 mkdirSync(OUT, { recursive: true })

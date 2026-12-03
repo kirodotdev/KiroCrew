@@ -1,6 +1,6 @@
 import { safeSetItem } from '../utils/safeStorage'
 import { useState, useEffect, useCallback, useRef, useMemo, Fragment } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import { useImeGuard } from '../hooks/useImeGuard'
 import Clickable from '../components/Clickable'
@@ -45,6 +45,7 @@ import CronFolderHeader from '../components/CronFolderHeader'
 import CronBatchActionsMenu from '../components/CronBatchActionsMenu'
 import { useScheduleBatchActions, BatchRunConfirmDialog, TelegramResultNotice } from './SchedulePageBatchActions'
 import ScheduleCrewmateRosterNotice from './ScheduleCrewmateRosterNotice'
+import ScheduleBotSections, { crewmateForJob, crewmateLabel } from './ScheduleBotSections'
 import { JobRunText } from './SchedulePageJobRunText'
 import CronRowActions from '../components/CronRowActions'
 import AddJobSplitButton from '../components/AddJobSplitButton'
@@ -298,46 +299,6 @@ export function EmptyFolderChip({ folder, onRename, onDelete, error }: { folder:
   )
 }
 
-/** The roster row a job's `member_id` names. Creation stores the durable id
- *  (`bind_cron_memory`), which is the roster row's `slug` (`member_slug`), so the
- *  match is on the slug alone, as `wakesCrew` does. A slug two rows share (a
- *  legacy name-derived slug can equal another crewmate's id) names nobody, as
- *  the roster itself treats it, rather than whichever row comes first. */
-function crewmateForJob(memberId: string | undefined, roster: MemberRosterRow[]): MemberRosterRow | undefined {
-  if (!memberId) return undefined
-  const bySlug = roster.filter(r => r.slug === memberId)
-  return bySlug.length === 1 ? bySlug[0] : undefined
-}
-
-/** What a crewmate job's Type cell shows for its crewmate: the display name, or
- *  the raw id when no roster row resolves. */
-function crewmateLabel(memberId: string, roster: MemberRosterRow[]): string {
-  const row = crewmateForJob(memberId, roster)
-  return row ? crewDisplayName(row) : memberId
-}
-
-/** Type cell for a crewmate's own schedule (`member_id` set): the kind on line 1,
- *  the crewmate's face and name on line 2, linking to its Crewmates page. With no
- *  roster row (still loading, or the crewmate is gone) the raw id shows and
- *  nothing links. */
-function CrewmateTypeCell({ job, row }: { job: CronJob; row: MemberRosterRow | undefined }) {
-  return (
-    <>
-      <span className="text-muted">{i18nT('pages.schedulePage.type_crewmate')}</span>
-      {row ? (
-        <Link
-          to={`/members?member=${encodeURIComponent(row.name)}`}
-          onClick={e => e.stopPropagation()}
-          className="flex items-center gap-1 min-w-0 text-[11px] text-muted hover:text-text"
-        >
-          <CrewAvatar seed={row.name} avatar={row.avatar} size={14} className="shrink-0" />
-          <span className="truncate underline decoration-dotted underline-offset-2">{crewDisplayName(row)}</span>
-        </Link>
-      ) : <span className="block truncate text-[11px] text-muted">{job.member_id}</span>}
-    </>
-  )
-}
-
 export default function SchedulePage() {
   const [jobs, setJobs] = useState<CronJob[]>([])
   const dispatch = useAppDispatch()
@@ -448,6 +409,17 @@ export default function SchedulePage() {
     [queryClient],
   )
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(loadCollapsedFolders)
+  // Collapsed Bot groups, keyed by `member_id` (not persisted). Held here, not
+  // in ScheduleBotSections, so select-all reads the same rule the body renders.
+  const [collapsedBots, setCollapsedBots] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleBotCollapse = useCallback((memberId: string) => {
+    setCollapsedBots(prev => {
+      const next = new Set(prev)
+      if (next.has(memberId)) next.delete(memberId)
+      else next.add(memberId)
+      return next
+    })
+  }, [])
   const [folderModal, setFolderModal] = useState<{ mode: 'create'; resolve?: (id: string | undefined) => void } | null>(null)
   const [folderModalName, setFolderModalName] = useState('')
   const folderNameIme = useImeGuard()
@@ -644,14 +616,18 @@ export default function SchedulePage() {
   const { sorted: sortedScheduleJobs, sort: schedSort, toggle: toggleSchedSort } = useSortableTable(filteredJobs, 'cron-schedule', scheduleComparators, { key: 'nextRun', dir: 'asc' })
 
   // ── Batch selection helpers (operate over the currently visible/filtered rows) ──
-  // Rows actually visible in the table: jobs inside a collapsed folder render
-  // no row (collapse is bypassed while a filter is active), so select-all must
-  // not silently include them.
+  // Rows actually visible in the table, by the rule the body renders: a Bot
+  // job is hidden only by its collapsed Bot group (it sits there even with a
+  // folder_id, so folder collapse does not apply), the user's own job only by
+  // its collapsed folder; a filter bypasses both. Select-all must not silently
+  // include a hidden row, nor skip a shown one.
   const visibleScheduleJobs = useMemo(
     () => filterActive
       ? sortedScheduleJobs
-      : sortedScheduleJobs.filter(j => !(j.folder_id && collapsedFolders.has(j.folder_id))),
-    [sortedScheduleJobs, filterActive, collapsedFolders],
+      : sortedScheduleJobs.filter(j => j.member_id
+        ? !collapsedBots.has(j.member_id)
+        : !(j.folder_id && collapsedFolders.has(j.folder_id))),
+    [sortedScheduleJobs, filterActive, collapsedFolders, collapsedBots],
   )
   const allVisibleSelected = visibleScheduleJobs.length > 0 && visibleScheduleJobs.every(j => selectedIds.has(j.id))
   const someVisibleSelected = visibleScheduleJobs.some(j => selectedIds.has(j.id))
@@ -1093,9 +1069,9 @@ export default function SchedulePage() {
               ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><EmptyState icon={<ClipboardList className="lucide-inline" />} title={i18nT('pages.schedulePage.no_cron_jobs')} /></TableCell></TableRow>
               : sortedScheduleJobs.length === 0
               ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><FilteredEmpty query={cronFilter || (activeCrewmate ? crewDisplayName(activeCrewmate) : '')} onClear={() => { setCronFilter(''); setCrewmateFilter('') }} noun={i18nT('pages.schedulePage.jobs_noun')} /></TableCell></TableRow>
-              : (() => {
-                const groups = groupJobsByFolder(sortedScheduleJobs, cronFolders, { omitEmpty: filterActive })
-                const hasFolders = cronFolders.length > 0
+              : <ScheduleBotSections jobs={sortedScheduleJobs} roster={roster} colSpan={SCHEDULE_COLUMNS} filterActive={filterActive} collapsed={collapsedBots} onToggleCollapse={toggleBotCollapse} renderJobs={(list, withFolders) => {
+                const groups = groupJobsByFolder(list, withFolders ? cronFolders : [], { omitEmpty: filterActive })
+                const hasFolders = withFolders && cronFolders.length > 0
                 return groups.map(group => {
                   const folderId = group.folder?.id
                   // Fix #3: bypass persisted collapse state while filter is active
@@ -1174,7 +1150,8 @@ export default function SchedulePage() {
                 <TableCell className="truncate" title={j.script ? j.script : j.command ? j.command : `${j.member_id ? crewmateLabel(j.member_id, roster) : agentOrDefaultLabel(j.agent, defaultAgent)}${j.model ? ` · ${j.model}` : ''}`}>
                   {j.script ? <span className="font-medium text-[var(--accent)]">{i18nT('pages.schedulePage.script_python')}</span>
                     : j.command ? <span className="font-medium text-[var(--warn)]">{i18nT('pages.schedulePage.command_shell')}</span>
-                    : j.member_id ? <CrewmateTypeCell job={j} row={crewmateForJob(j.member_id, roster)} />
+                    // The Bot's face and name sit on its group header.
+                    : j.member_id ? <span className="text-muted">{i18nT('pages.schedulePage.type_crewmate')}</span>
                     : <>
                         <span className="text-muted">{i18nT('pages.schedulePage.agent')}</span>
                         <span className="block truncate text-[11px] text-muted">{agentOrDefaultLabel(j.agent, defaultAgent)}</span>
@@ -1320,7 +1297,7 @@ export default function SchedulePage() {
                     ))}</Fragment>
                   )
                 })
-              })()}</TableBody></Table>
+              }} />}</TableBody></Table>
             {/* Seam cue for the pinned Actions column, same measured treatment
                 as the strips that already ship it (SessionRefStrip, FollowUpBar,
                 SidePanelLayout): a gradient says columns continue beneath the

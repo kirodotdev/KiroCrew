@@ -283,8 +283,10 @@ class TestRepoLock:
 
 class TestResolveBaseRefAndCommit:
     def test_origin_head_is_preferred(self, git):
-        git.table = {("rev-parse", "--verify", "--quiet", "origin/HEAD"): (0, "abc123\n", "")}
-        assert wt._resolve_base_ref("/srv/repo") == "origin/HEAD"
+        git.table = {
+            ("rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"): (0, "abc123\n", "")
+        }
+        assert wt._resolve_base_ref("/srv/repo") == "refs/remotes/origin/HEAD"
 
     @pytest.mark.parametrize(
         "reply",

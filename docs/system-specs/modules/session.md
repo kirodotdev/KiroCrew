@@ -802,6 +802,29 @@ crewmate's conductor chat or worker is skipped when its Profile
 recorded mode back at its next turn (`crewmate_approval.seed_for_turn`); a Profile that
 seeds less still gets the notice.
 Both notices name the live chat's own title, never text from the record.
+Neither row is activity to the readers that place or badge a chat: a boot wrote it while
+nobody wrote in the chat, so the slot
+row's `last_turn_ts` (what the session list orders an idle chat by), `last_activity_ts`
+and `unread_ts` skip both kinds (`system_notices.is_restart_notice`, read by
+`slot_row_memo.summarize_rows`); a chat whose only rows are a boot's (Trust picked before
+its first message) is ordered by its creation (`created`), since an empty `last_turn_ts`
+would send the dashboard on to `last_ts`, which is that row; the
+live `chat_message` badges neither (`chatMessageMarksUnread`, whose
+`RESTART_NOTICE_KINDS` is the twin of `system_notices.RESTART_NOTICE_KINDS`), and the
+chat keeps its place in the list and its read state across the restart. A kept row an
+earlier release wrote (`meta.approval_mode` and no `meta.kind`) counts as one too, so
+a chat that restarted on such a release does not stay ranked by that restart; a sidebar
+row restored without its window keeps that row's `approval_mode` in its tail
+(`restore_drivers._TAIL_META_KEYS`), so the lazy and the loaded summary classify it alike. A
+crewmate DM thread's row is likewise not recorded as a `member/message`, and the roster's
+cold read (`last_speech_info`) skips it, so the Crewmates roster's recency stays
+([member-event-log](member-event-log.md)). The command palette's Recents and the other
+`slotRecency` readers rank an idle chat by `last_turn_ts` and a running one by its live
+`last_ts`, so they stay put too. `last_ts` still counts the row, so a read covers it. The
+lifecycle readers of the newest durable row (`is_interruption_stale`, the idle expiry and
+window release in `slot_retention` / `slot_window_release`, `session_status`'s activity
+age) still count it; a chat restarted more often than their windows is kept by them. The kept system row carries
+`meta.kind = "trust_kept_notice"` and `meta.approval_mode`; no card reads that kind.
 The turned-off system row carries `meta.kind = "trust_reset_notice"` and `meta.approval_mode`;
 the dashboard draws it as a localized card (`pages/chat/TrustResetNoticeCard.tsx`)
 with one **Turn Trust back on** (or **Turn Reads back on**) button, gone once the chat holds
@@ -811,7 +834,8 @@ every caller check, and the inherited-posture walk re-raises the chat's workers 
 creation edge the crew log records, exactly as a picker pick does. A conductor mode lead
 is an ordinary owner chat here, so it gets the card. A crew window's peer rows leave
 it out (`PEER_SAFE_ROWS`), because the pick would go to this gateway.
-`test_chat_trust_restart_notice.py`, `test_kept_grants.py` and
+`test_chat_trust_restart_notice.py`, `test_kept_grants.py`,
+`test_to_dict_board_fields.py` (the row times and the kind-set twin) and
 `TrustResetNoticeCard.test.tsx` pin it.
 
 **A person's steer is a ledger event.** The work ledger accepts a `steer` event
@@ -2775,8 +2799,15 @@ against sweep completeness, and are torn down at `close_all`.
   the runtime's process group under `set -m`) counts against its runtime's
   ceiling. macOS counts the same members in `darwin_footprint_tree_mb`: xnu has
   no `KERN_PROC_SESSION` listing (`sysctl_prochandle` answers ENOTSUP), so the
-  members are `KERN_PROC_ALL` filtered by `getsid`. Windows has no sessions and
-  measures live descendants only. The orphan kill paths build their own map
+  members are `KERN_PROC_ALL` filtered by `getsid`. Windows has no sessions: there
+  the runtime's session is the Job object its admitted cleanup tree keeps
+  (`platform_compat.windows_tree_job_member_pids`, read only while that tree pins
+  the root), which every descendant joins and stays in after its parent exits. The
+  tick's reading (`get_session_rss_mb(pid, session_members=True)`, the
+  `CleanupDeps.get_session_rss_mb` wiring) is the lineage-validated tree plus the
+  working sets of the job's members outside it, from one walk and one job read;
+  `get_session_rss_mb` without the flag, which the background recycle reads, stays
+  the tree alone. The orphan kill paths build their own map
   without session members. **Leftovers** (`session_pid.find_session_leftovers`:
   members of the runtime's session outside its live parent tree, read twice
   around their start identities while the root is alive) are then handled by
@@ -2802,6 +2833,12 @@ against sweep completeness, and are torn down at `close_all`.
   on a Linux host that refuses it (a kernel before 5.3, a seccomp filter),
   `can_end_leftovers` is False, so the turn's notice says they cannot be ended
   and promises neither the recycle nor the opt-in, and teardown leaves them running.
+  Windows reads the leftovers as the Job object's members outside the
+  lineage-validated tree (pid, working set, image name) and logs them and posts the
+  notice the same way. `can_end_leftovers` is False there too, so nothing ends one
+  mid-turn, opt-in or not; but ending the runtime ends its job, so the notice keeps
+  only its promise of the recycle after the turn. A runtime whose ceiling was not
+  applied has no job, and its leftovers stay unreadable.
   Resident pages are summed across the
   tree and converted to MiB once at the end. The tree RSS is measured once per
   distinct runtime pid per tick (`rss_by_pid`), since co-tenants share one tree,
@@ -2965,7 +3002,7 @@ against sweep completeness, and are torn down at `close_all`.
 | Method | Purpose |
 |--------|---------|
 | `start_pool(blocking=True)` | Pre-spawn warm sessions, and the background session on backends without a shared runtime; on a shared-runtime backend (`kiro`) the background session is created by `get_or_create` on its first turn. It is always created as the background agent (`kirocrew-lite`), whatever agent the first caller names, and concurrent first users share one cold start. `blocking=False` for non-blocking mode. |
-| `get_or_create(key, agent=None, channel_id=None, approval_policy="", model=None, cwd=None, extra_env=None, speculative=False, speculative_resume=False, wait_if_busy=True, start_priority=BACKGROUND, identity_checked=False, focus_resume=False, **extra_factory_kwargs)` | Returns `(LLMProvider, is_new, resumed)`. `start_priority` orders a cold start in the start queues; only a caller a person is waiting on passes FOREGROUND ([acp-client](acp-client.md) § Session-start gate). `focus_resume` marks the dashboard owner's return to a saved chat (set only by `ws._handle_slot_focused`): it changes no queue and is copied to `provider.focus_resume` beside `start_priority`, where the re-open reads it as a start a person is about to wait on ([acp-client](acp-client.md) § Which servers the first prompt waits for). Uses warm pool for new sessions (default agent only). Sessions with a resume mapping skip warm pool (cold start needed for `session/load`). A `reasoning_effort_override` is applied post-claim via `provider.change_effort` (updating `_effort_per_model` and the `cli.json` overlay write) rather than bypassing the warm pool, recovering pool-hit startup latency. Every decision is counted via `_record_pool_decision` (`kirocrew.session.pool.decision`) with the single disqualifying reason, so the pool's hit rate and the frequency of the `bypass_resume` case are observable. Before that decision, a `cwd` inside a directory bound in `aws.project_profiles` sets `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` in `extra_env` unless the caller already set `AWS_PROFILE` / `AWS_DEFAULT_PROFILE`, so such a session takes `bypass_env`; an empty map or an unbound `cwd` hands the caller's `extra_env` through unchanged ([config](config.md) § Project AWS profiles). A caller that names no `model` gets the session layer's own default-model ladder, `session._session_model`, which answers through `config.loader.resolve_effective_model` (the resolver the model chip reads) from the manager's watcher-refreshed `_cfg`, never a fresh load: the crew's pin, then its template's pin (the named template when there is no crew; `kirocrew` tracks the global), then `apps.<name>.model` for an `app_name=` the caller passes (taken out of the factory kwargs), then `agent.model`, then the installed agent file; `""` and `"auto"` inherit at every tier. Each tier is scoped to the backend the factory will select for this key (`members.select_provider_backend`: a `backend_override`, the member-DM route, else the configured one). It runs off the event loop; every tier deferring, or a resolver error (logged), passes `model=None` and leaves the factory's own fallback to choose, so the ladder never fails a cold start. The value is the allocation's `requested_model` stamp. `approval_policy` is persisted on the new `_Session` — callers (e.g. subagent) pass parent policy so the session inherits it. `speculative=True` (eager spawn) pre-creates ahead of a real first turn: the one-shot `_Session.first_turn` observation — a single three-member `FirstTurnState` enum (`NOTHING_ARMED` / `FRESH` / `RESUMED`), so a resume marker on an already-claimed session is unrepresentable rather than forbidden by convention — is registered ARMED (`FRESH`) and never consumed by speculative callers, and a resumable key raises `SpeculativeResumeRefused` — unless `speculative_resume=True` (resume prefetch) opts in, in which case the speculative creator performs the `session/load` and registers the observation as `RESUMED` when the load restored the transcript. A load the provider would replace with a fresh session plus replay (Tool Search on, kiro backend, direct dashboard key — `resume_takes_tool_search_replay`, providers.md → Native-resume compatibility) never reaches this call speculatively: `chat_turn.eager_spawn._eager_spawn` reads that predicate first and leaves the slot to its first turn, because such a load can only come back `resumed=False` and be refused after a full spawn. The observation is consumed in one read-then-clear by the first real claimant under the per-session semaphore (fast path and won-race path alike), with the returned booleans derived from it at the return boundary — so that turn observes `(is_new=True, resumed=True)` exactly as if it had resumed itself, preserving its history-injection decision. While a speculative allocation for the key is still starting (`SessionRegistryState.speculative_starts`), a real claim that finds no live session waits for it and claims what it registered instead of cold-starting a second process, and cold-starts as it would have when that start registered nothing. A FOREGROUND claim does not wait on a BACKGROUND start, which waits in every start queue at its own priority. A BACKGROUND resume prefetch (`speculative_resume=True`) past its spawn door (its reservation token, the announcement's last field, is in `spawning_reservations`) is joined all the same: it holds its cold-start permit and is starting the process that takes the saved session's per-session lock, so a second start could only wait that lock out and fall back to a fresh session plus history replay. One still short of the door (queued for its permit behind background starts, say) has no process and no lock yet, so the claim does not wait for it: it records the prefetch's token in `superseded_speculative_starts` and cold-starts at its own priority, and the prefetch stands down at its spawn door with `SpeculativeResumeRefused` instead of starting a second process for the saved session (`test_session_get_or_create.py::TestRealClaimJoinsAnInFlightEagerStart`, `test_session_resume_prefetch_join.py`). A resume prefetch left with nothing to restore is refused the same way before it spends a start, because its fresh start would be refused once it ended and a claim joined to it would wait that out: when the `SessionMap.get` lookup pruned the entry its hint named, before it claims a warm-pool process; when the memory mode or a provider switch cleared the saved session, or its harness takes no fork, at its spawn door. A cold start that names an agent records it for the time it is in flight (`SessionRegistryState.starting_agents`: the key, the start's reservation token and the agent the session will register as), written only by that start once its agent is fixed and removed when the session is registered and at every exit of the start, a failure and a cancellation included. `SessionManager.starting_agent(key)` answers it only while the start still holds that reservation, and `""` otherwise. Its one reader is the tool-listing request a starting session's own MCP servers make before the session is registered ([mcp](../../architecture/mcp.md), "A session that is still starting"); `get_agent` and every other reader of a session's agent are unchanged (`test_session_starting_agent.py`). |
+| `get_or_create(key, agent=None, channel_id=None, approval_policy="", model=None, cwd=None, extra_env=None, speculative=False, speculative_resume=False, wait_if_busy=True, start_priority=BACKGROUND, identity_checked=False, focus_resume=False, **extra_factory_kwargs)` | Returns `(LLMProvider, is_new, resumed)`. `start_priority` orders a cold start in the start queues; only a caller a person is waiting on passes FOREGROUND ([acp-client](acp-client.md) § Session-start gate). `focus_resume` marks the dashboard owner's return to a saved chat (set only by `ws._handle_slot_focused`): it changes no queue and is copied to `provider.focus_resume` beside `start_priority`, where the re-open reads it as a start a person is about to wait on ([acp-client](acp-client.md) § Which servers the first prompt waits for). Uses warm pool for new sessions (default agent only). Sessions with a resume mapping skip warm pool (cold start needed for `session/load`). A `reasoning_effort_override` is applied post-claim via `provider.change_effort` (updating `_effort_per_model` and the `cli.json` overlay write) rather than bypassing the warm pool, recovering pool-hit startup latency. Every decision is counted via `_record_pool_decision` (`kirocrew.session.pool.decision`) with the single disqualifying reason, so the pool's hit rate and the frequency of the `bypass_resume` case are observable. Before that decision, a `cwd` inside a directory bound in `aws.project_profiles` sets `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` in `extra_env` unless the caller already set `AWS_PROFILE` / `AWS_DEFAULT_PROFILE`, so such a session takes `bypass_env`; an empty map or an unbound `cwd` hands the caller's `extra_env` through unchanged ([config](config.md) § Project AWS profiles). A caller that names no `model` gets the session layer's own default-model ladder, `session._session_model`, which answers through `config.loader.resolve_effective_model` (the resolver the model chip reads) from the manager's watcher-refreshed `_cfg`, never a fresh load: the crew's pin, then its template's pin (the named template when there is no crew; `kirocrew` tracks the global), then `apps.<name>.model` for an `app_name=` the caller passes (taken out of the factory kwargs), then `agent.model`, then the installed agent file; `""` and `"auto"` inherit at every tier. Each tier is scoped to the backend the factory will select for this key (`members.select_provider_backend`: a `backend_override`, the member-DM route, else the configured one). It runs off the event loop; every tier deferring, or a resolver error (logged), passes `model=None` and leaves the factory's own fallback to choose, so the ladder never fails a cold start. The value is the allocation's `requested_model` stamp. `approval_policy` is persisted on the new `_Session` — callers (e.g. subagent) pass parent policy so the session inherits it. `speculative=True` (eager spawn) pre-creates ahead of a real first turn: the one-shot `_Session.first_turn` observation — a single three-member `FirstTurnState` enum (`NOTHING_ARMED` / `FRESH` / `RESUMED`), so a resume marker on an already-claimed session is unrepresentable rather than forbidden by convention — is registered ARMED (`FRESH`) and never consumed by speculative callers, and a resumable key raises `SpeculativeResumeRefused` — unless `speculative_resume=True` (resume prefetch) opts in, in which case the speculative creator performs the `session/load` and registers the observation as `RESUMED` when the load restored the transcript. A load the provider would replace with a fresh session plus replay (Tool Search on, kiro backend, direct dashboard key — `resume_takes_tool_search_replay`, providers.md → Native-resume compatibility) never reaches this call speculatively: `chat_turn.eager_spawn._eager_spawn` reads that predicate first and leaves the slot to its first turn, because such a load can only come back `resumed=False` and be refused after a full spawn. The observation is consumed in one read-then-clear by the first real claimant under the per-session semaphore (fast path and won-race path alike), with the returned booleans derived from it at the return boundary — so that turn observes `(is_new=True, resumed=True)` exactly as if it had resumed itself, preserving its history-injection decision. While a speculative allocation for the key is still starting (`SessionRegistryState.speculative_starts`), a real claim that finds no live session waits for it and claims what it registered instead of cold-starting a second process, and cold-starts as it would have when that start registered nothing. A FOREGROUND claim does not wait on a BACKGROUND start, which waits in every start queue at its own priority. A BACKGROUND resume prefetch (`speculative_resume=True`) past its spawn door (its reservation token, the announcement's last field, is in `spawning_reservations`) is joined all the same: it holds its cold-start permit and is starting the process that takes the saved session's per-session lock, so a second start could only wait that lock out and fall back to a fresh session plus history replay. That FOREGROUND wait is bounded by `agent.session_start_timeout_secs` (`session_allocation_parts.joined_start`), because the prefetch's own spawn and `session/new` queue waits are outside its start budget: when it passes, the claim logs a WARNING naming the key and the wait, records the prefetch's token in `superseded_speculative_starts` (so no later claim joins it), cancels the task the announcement names (its start guard ends the provider it started; its `finally` clears the announcement, the reservation and the spawn-door mark), waits up to `PREFETCH_UNWIND_WAIT_SECS` for that unwind, and cold-starts at its own priority. A Stop of the waiting turn cancels only the wait, and the prefetch keeps starting. One still short of the door (queued for its permit behind background starts, say) has no process and no lock yet, so the claim does not wait for it: it records the prefetch's token in `superseded_speculative_starts` and cold-starts at its own priority, and the prefetch stands down at its spawn door with `SpeculativeResumeRefused` instead of starting a second process for the saved session (`test_session_get_or_create.py::TestRealClaimJoinsAnInFlightEagerStart`, `test_session_resume_prefetch_join.py`). A resume prefetch left with nothing to restore is refused the same way before it spends a start, because its fresh start would be refused once it ended and a claim joined to it would wait that out: when the `SessionMap.get` lookup pruned the entry its hint named, before it claims a warm-pool process; when the memory mode or a provider switch cleared the saved session, or its harness takes no fork, at its spawn door. A cold start that names an agent records it for the time it is in flight (`SessionRegistryState.starting_agents`: the key, the start's reservation token and the agent the session will register as), written only by that start once its agent is fixed and removed when the session is registered and at every exit of the start, a failure and a cancellation included. `SessionManager.starting_agent(key)` answers it only while the start still holds that reservation, and `""` otherwise. Its one reader is the tool-listing request a starting session's own MCP servers make before the session is registered ([mcp](../../architecture/mcp.md), "A session that is still starting"); `get_agent` and every other reader of a session's agent are unchanged (`test_session_starting_agent.py`). |
 | `check_context_usage(key, provider)` | Returns %. Triggers compaction at configured threshold (default 70%), warns one `CONTEXT_WARN_MARGIN_PCT` below it. |
 | `compact_if_needed(key)` | Awaitable twin of the `check_context_usage` trigger for callers that must not start their next turn while a compaction is pending (the task runner's between-steps check). Same gates in the same order — both entry points consume the shared `_compaction_gate_decision` ladder, the single owner of the gate order (its docstring documents each rung) — then AWAITS `_compact_session`. Returns the outcome: `"absent"`, `"reset"` (the settled verdict on the prior attempt was ineffective-and-still-critical and the promoted escalation reset the session here, awaited), `"cc_managed"` (checked before the threshold, mirroring `check_context_usage`), `"below_threshold"`, `"compact_unsupported"` (the provider names a backend outside `ACP_BACKENDS_COMPACT`, so no `/compact` is dispatched and no semaphore is taken — checked AFTER the threshold so a declined backend keeps its per-turn usage log), `"unconfirmed"`, `"in_progress"`, `"cooldown"`, `"ok"`, `"busy"`, `"recycled"`, `"failed"`. A `"busy"` decline means a turn holds the semaphore — the caller leaves the session alone and retries later, never falls back to a direct `provider.compact()`. |
 | `record_success(key)` / `record_failure(key)` | Circuit breaker tracking. |
@@ -6037,7 +6074,16 @@ deadline, a startup stall, a dashboard Stop -- through
 run's terminal record and audit are written: a caller held at the door wakes to a
 key whose run is RECORDED, never to one that is neither being ended nor recorded
 (runtime and durable state agreeing; a registration after the passes is a new life
-under the key, not the run's process, and it follows the record). It raises
+under the key, not the run's process, and it follows the record). `ending_key(key,
+refuse_sends=<code>)` is the same fence, and while it holds it also answers
+`SessionManager.send_refusal(key)` with that code (`SessionRegistryState.send_refusals`,
+dropped by `end_ending`), which the dashboard send route reads to refuse a person's send
+before it reserves the slot. The chat-launch resume (`dashboard/app_chat_launch_resume`,
+app-kit-platform §44) holds it so, with `resume_in_progress`, on a newborn chat's key,
+which has no run whose ending could hold it, from the chat's mint until the create that
+made it stands or has withdrawn it: a send in between is a named 409, and a first message
+or an eager or focus start held at the door wakes to a key whose seed is on disk and
+kept, or gone, never to one only memory holds. It raises
 synchronously on entry (`SessionAllocationService.begin_ending`, before the
 holder's first await) and lifts however the block ends (`end_ending`). While it
 is up, a claim or a cold start under the key is HELD at the front door of
@@ -6133,7 +6179,14 @@ below); the third field is the
 child's process-start identity (`_pid_start_token`, colon-free, in-process
 and non-blocking on every platform) as the snapshot captured it, never read
 again at write time (`_recorded_start_token`), and omitted when the snapshot
-could not read it.  `AcpClient` snapshots in `ensure_ready()`.  `AcpRuntime` snapshots in
+could not read it.  On Windows both transports' passes walk
+`platform_compat.attributed_descendants(<root>, <the root's spawn start id>)`,
+which attributes every parent-child edge by creation order, so a row there is
+`child:root:<creation FILETIME>` for each attributable descendant, however deep.
+`AcpClient`'s three record paths (the early record at spawn, the snapshot in
+`ensure_ready()` and the pre-teardown refresh) all run its guarded add-only
+`refresh_process_tree()` pass there, with no settle wait or retry.  `AcpClient`
+snapshots in `ensure_ready()`.  `AcpRuntime` snapshots in
 `_snapshot_descendants()`, called repeatedly for a reason the one-shot client
 scan does not face: the runtime's registered PID is the sandbox launcher, and
 the tree under it is `launcher -> agent -> agent chat process -> MCP servers`,
@@ -6286,6 +6339,36 @@ every manager-started user service holds the manager's PID as its PPid for
 its whole life and the marker is tree-wide, inherited even by intentional
 survivors.  Any other PPid means recycled: pruned without killing.
 
+**Windows arm** (`session_pid_orphan_kill._end_windows_orphan_children`).  A
+Windows child keeps its exited parent's pid and there is no reparenting, so
+every Windows `child:parent` row is judged in one pass of its own, under the
+same lock and after the same unretired-pin skip.  A dead child is pruned.  A live
+child is ended only when all of these hold:
+
+- the row carries a token, the child's live identity reads, and it equals the
+  token (once the parent is gone, a different one prunes the row without a
+  signal; a token-less row or an unreadable identity keeps the row and signals
+  nothing, where the POSIX arm would fall through to a pid-addressed kill);
+- its parent is gone: the parent pid is dead, or its live holder was created
+  after the child (`created_after`), so it cannot be the child's ancestor;
+- its live parent pid, from ONE `_windows_process_parent_map()` read taken only
+  once such a row exists, is the row's parent, a process this pass ended, or a
+  pid gone by the same test.  A live parent the pass does not end vetoes the
+  kill, and an unreadable table keeps every row the pass would end.  That parent
+  needs no row of its own: a Windows pid's parent never changes and the recorder
+  writes only processes it reached through the tree, so an intermediate that
+  exited, whose row is gone (the recorder drops an exited process, the sweep
+  prunes a dead child), still links its descendants.  Rows are re-checked until
+  a pass acts on none, so a parent is judged before the rows that depend on it.
+
+The kill is `open_process_termination_handle(child, token)` (the creation
+FILETIME compared on the handle), `terminate_process_handle`, then a bounded
+wait on that same handle (`_WINDOWS_ORPHAN_EXIT_WAIT_SECS`) and a close; an
+ended child's row is pruned.  A handle that does not open keeps the row unless
+the child has meanwhile exited.  A root that is still alive is ended by the
+session-row pass with `taskkill /T`; a recorded grandchild under an intermediate
+that already exited is then ended at the first periodic tick, not at boot.
+
 **Why not ancestor walk?** MCP servers are spawned in separate process groups
 and immediately reparented to init (ppid=1) even while the session is alive.
 Walking the process tree would always conclude they are orphaned.  Storing the
@@ -6298,7 +6381,9 @@ parent PID explicitly avoids this.
 - Bare PID lines (kiro-cli parents) are ignored by MCP cleanup
 
 **Invocation**:
-- **At startup**: `cleanup_orphaned_sessions()` calls it after PID-file cleanup
+- **At startup**: `cleanup_orphaned_sessions()` calls it after PID-file cleanup; on
+  Windows it runs first, before the session-row pass, so a tree it ended is gone
+  when that pass judges the root's row (same order at force exit and shutdown)
 - **Periodic**: every cleanup tick, alongside idle session expiry; the tick is
   `min(max(timeout_secs // 6, 60), MAX_TICK_INTERVAL_SECS)` seconds, or
   `MAX_TICK_INTERVAL_SECS` (300) when idle expiry is off
@@ -6941,7 +7026,9 @@ caught there rather than by a sweep failing to recognise the process the adapter
 The recorded start token is SUBTRACTIVE EVIDENCE ONLY, the same rule `kiro_pids.txt`
 follows. A live value that differs from the recorded one proves the PID was recycled
 and prunes the entry without a signal; an unreadable live value is "unknown" and
-retains the entry for the next pass; a value that MATCHES authorizes nothing, because
+retains the entry for the next pass; a value that MATCHES authorizes nothing alone (the
+Windows arm of `kiro_pids.txt` holds it only as the exact identity of a process its
+own conditions end, see "Orphaned MCP Server Cleanup"), because
 the tracking file is same-uid-writable and the token is readable from `/proc` for any
 introspectable PID, so the file's contents may not confer a capability. A settled
 token does remove the weaker PPid recycle test in the session-root arm, which predates this
@@ -6953,17 +7040,24 @@ rather than a wrong kill. `platform_compat._own_identity_token` is the reboot-un
 form should a future change need one.
 
 A row whose root reads DEAD is pruned, with one INFO line, except on Windows, where a
-tree is reached only through its root's `taskkill /T` and an exited root cannot be handed
-to it, so the row is the only record naming its children. There
+tree is reached through its root's `taskkill /T`, which an exited root cannot be handed,
+or through the `kiro_pids.txt` lines that name its recorded descendants. There
 `_DeadRootPruneLog.kept`, called by the startup sweep and `cleanup_orphaned_session_roots`
 (not by the periodic sweep's dry-run arm, which reads only this gateway's own rows), keeps
 a token-bearing row while a live process lists the root as its parent and is not provably
 older than the recorded token, or while the process table cannot be read. It reads the
 one snapshot that sweep already takes for the INFO line, signals nothing, and logs one
-line: a WARNING in the startup sweep, a DEBUG line on the periodic tick. The token still
-authorizes nothing; it only rules a process out, and a child is never ended on it: once
-the root's pid can be reused, a parent link plus a creation time cannot prove a process
-belongs to the tree. Residuals: the kept processes are not ended, so a person ends them;
+line: a WARNING in the startup sweep, a DEBUG line on the periodic tick. `kept` itself
+ends nothing. What it meets is only what the record does not name: on Windows the
+`AcpRuntime` recorder writes the tree's attributable descendants to `kiro_pids.txt`, and
+`cleanup_orphaned_sessions` runs the Windows arm of `_cleanup_orphaned_mcp_servers` (see
+"Orphaned MCP Server Cleanup") BEFORE this pass, so a recorded tree it ended is gone and
+the row is pruned with its INFO line. The token still authorizes nothing alone: the
+Windows kill needs a gone parent, the live parent link and the exact identity held on the
+handle that terminates. Residuals: kept processes (an `AcpClient` tree, a descendant
+created after the last recorded pass, a token-less row, a process the recorder's walk never
+reached) are not
+ended, so a person ends them;
 a grandchild under an exited intermediate names that intermediate as its parent, so with
 no live child left the row is pruned; an unrelated process whose own dead parent held the
 root's pid can keep the row, which is why the line names only possible children; and a

@@ -208,7 +208,11 @@ class TestSpawnWarning:
                 env = {"KRB5_CONFIG": str(conf)}
                 env_mod.resolve_krb5_ccname(env)
                 assert "KRB5CCNAME" not in env
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == keyring_mod.logger.name and r.levelno == logging.WARNING
+        ]
         assert len(warnings) == 1
         message = warnings[0].getMessage()
         assert "'KEYRING:persistent:4242'" in message
@@ -221,14 +225,24 @@ class TestSpawnWarning:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.env_krb5_keyring"):
             env_mod.resolve_krb5_ccname(env)
         assert env["KRB5CCNAME"] == "FILE:/tmp/krb5cc_4242"
-        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name in (env_mod.logger.name, keyring_mod.logger.name)
+            and r.levelno == logging.WARNING
+        ]
 
     def test_no_warning_without_keyring_default(self, linux, monkeypatch, tmp_path, caplog) -> None:
         self._no_file_cache(monkeypatch)
         conf = _conf(tmp_path, "[libdefaults]\n dns_lookup_kdc = true\n")
         with caplog.at_level(logging.WARNING, logger="kiro_crew.env_krb5_keyring"):
             env_mod.resolve_krb5_ccname({"KRB5_CONFIG": str(conf)})
-        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name in (env_mod.logger.name, keyring_mod.logger.name)
+            and r.levelno == logging.WARNING
+        ]
 
     def test_failing_config_read_never_breaks_the_spawn(self, linux, monkeypatch) -> None:
         self._no_file_cache(monkeypatch)

@@ -39,8 +39,18 @@ posture tables are core's audit of the app's code.
 builtin-owned swaps it in place onto that tree at a restart, keeping `data/` (the drive, the library and the
 backup state), `.app_secret`, the approved grants and `enabled`; the rail keeps
 `/aws-control` and the `Cloud` glyph. The repository's `app.json` declares the same
-`permissions` as the wheel copy (its own namespace, `storage`, `network` and `jobs`), so
-E9 holds nothing back. The adopted tree's own seams module fills the three seams above while
+`permissions` as the wheel copy (its own namespace, `storage`, `network`, `jobs`, `awsCli`
+and `hostData`), so E9 holds nothing back. `hostData` lists `awsProfiles.read`,
+`awsProfiles.edit`, `artifacts.read`, `export.snapshot`, `export.sessions` and
+`export.conversations`: the accounts pane's deploy profile registry, read and edited only
+inside the registry's own lock, the Library pane's read-only artifact listing and read, and
+the backups' redacted snapshot, sessions and conversation exports the gateway writes into
+the app's own folder, through `ctx.aws_profiles`, `ctx.artifact_library` and
+`ctx.host_exports`
+([app-kit-platform.md § 55](app-kit-platform.md#55-the-gateways-own-records-an-app-reads-or-edits-the-profile-registry-and-the-artifact-library-seam-level-39)),
+in place of `deploy.profiles`, `deploy.iam`, `artifacts`, `snapshot`, the session paths and the
+conversation store reader by private name. The exports always redact, so a backup made through
+them no longer carries the unredacted bundle the operator's upload switch allowed. The adopted tree's own seams module fills the three seams above while
 it is loaded, and an unload (disable, update, uninstall) hands each back to the provider
 the wheel copy registered (`seams.release_app`). A fix to the app lands in that
 repository first; a change to the wheel copy needs its `App repo:` line.

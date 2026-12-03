@@ -42,6 +42,13 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    never try to route around a
    refusal. `error` is a broken spec or environment — fix the spec.
 
+   When you record `pending`, set `pending_wake_at` to when the condition should
+   have settled (a check run: a few minutes ahead), and your patrol wakes you then
+   to run `accept_eval` again. If it reads `pending` again, set a later time,
+   doubling the wait; after about an hour, leave the field off so the patrol's
+   floor turn rechecks it. Never set it on a `human_approval` item, which reads
+   `pending` until the person answers.
+
    **Two-phase acceptance: the server omits the item, you promote the value.** A
    condition may name a value that only exists after the item starts — a PR number for
    `pr_checks` is the common case. Store the condition with the value marked TBD

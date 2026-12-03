@@ -363,7 +363,7 @@ class TestRestartIndeterminateLock:
 
 
 class TestStopOnWindows:
-    """The Windows branch kills the whole tree via ``platform_compat``."""
+    """The Windows tree kill, for a gateway that refused the authenticated shutdown."""
 
     @pytest.fixture(autouse=True)
     # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- pre-existing class-scoped autouse fixture moved verbatim and no test in the cli_server coverage files calls monkeypatch.undo()
@@ -377,6 +377,7 @@ class TestStopOnWindows:
         # flake-ok: pre-existing time.sleep stub moved verbatim; the stop path's exit poll returns at once and no test waits on real time
         # nosemgrep: kirocrew.test-stdlib-clock-rebound -- pre-existing time.sleep stub moved verbatim so the stop path's exit poll returns at once
         monkeypatch.setattr("time.sleep", lambda s: None)
+        monkeypatch.setattr(cli_server, "_request_gateway_shutdown", lambda port: False)
 
     def test_tree_kill_reports_terminated(self, monkeypatch, sel_rec, capsys) -> None:
         seen: list[int] = []

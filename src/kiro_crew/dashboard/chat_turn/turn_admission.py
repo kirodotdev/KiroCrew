@@ -19,6 +19,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     tighten_live_slot_memory_mode,
 )
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
@@ -611,6 +612,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # whether or not a record already names it. Refused here, before the store is
     # attached or a record is written.
     if _refuse_app_bot_turn(slot, bindings):
+        return _Flow.END
+    # A local grant's session starts only on an engine that asks for every tool call.
+    from kiro_crew.dashboard import crew_api_grant_engine as _grant_engine
+
+    if await _grant_engine.refuse_turn(
+        state, slot, session_key, loaded_cfg, _retire_app_agent_session
+    ):
         return _Flow.END
     # A session a palette command opened to run as its app's OWN agent runs the
     # app's registered spec and nothing else. Refuse the turn -- before any
@@ -1342,6 +1350,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # formatter's message), which a token cannot localize without losing it.
         slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
         return _Flow.END
+    if _grant_engine.refuse_claimed(slot, session_key, client):
+        needs_session_reset = True
+        turn.needs_session_reset = needs_session_reset
+        return _Flow.END
     # This turn holds the session now: the launch copy's skills and prompt are read
     # from the app's registered file, and every other turn of the key reads by name.
     from kiro_crew.skill_scope_pin import pin_session_skill_spec
@@ -1725,10 +1737,15 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # after a grant went away clears any policy an earlier turn stored.
     state.sessions.set_approval_policy(
         session_key,
-        _persistable_session_policy(
-            slot,
-            state.is_yolo_active()
-            and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+        # A local grant's session stores none: its turn takes no auto-approval.
+        (
+            ""
+            if grant_of(slot)
+            else _persistable_session_policy(
+                slot,
+                state.is_yolo_active()
+                and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+            )
         ),
     )
 

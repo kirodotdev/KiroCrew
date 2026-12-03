@@ -1,14 +1,14 @@
 """The cutover's entry point (``gateway_cutover.cutover.make_live``), without Dev Fleet.
 
-``make_live`` checks its target with the gateway's own check unless its caller passes
-another, refuses ``wrong_process`` in a process that installed a pointer provider
-(whose pointer is hidden), refuses ``busy`` while a removal lease lives, and refuses
-``restart_pending`` once a cutover has committed, before it reads any target. The
-restart behind it refuses while either holds.
+``make_live`` checks its target with the gateway's own check and no other (it takes no
+caller's check), refuses ``wrong_process`` in a process that installed a pointer
+provider (whose pointer is hidden), refuses ``busy`` while a removal lease lives, and
+refuses ``restart_pending`` once a cutover has committed, before it reads any target.
 """
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -26,7 +26,7 @@ def _clean(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def core_check(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    check = AsyncMock(return_value=(None, "no_live_checkout", "no repository"))
+    check = AsyncMock(return_value=(None, "unknown_path", "not a worktree"))
     monkeypatch.setattr(target, "verify_cutover_target", check)
     return check
 
@@ -35,17 +35,15 @@ def core_check(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 @pytest.mark.parametrize("dry_run", [True, False])
 async def test_the_gateways_own_check_decides_the_target(dry_run: bool, core_check) -> None:
     result = await cutover.make_live("/wt/feat", dry_run)
-    assert result == {"ok": False, "code": "no_live_checkout", "error": "no repository"}
+    assert result == {"ok": False, "code": "unknown_path", "error": "not a worktree"}
     core_check.assert_awaited_once_with("/wt/feat")
 
 
-@pytest.mark.asyncio
-async def test_a_callers_own_check_replaces_it(core_check) -> None:
-    own = AsyncMock(return_value=(None, "unknown_path", "not one of ours"))
-    result = await cutover.make_live("/wt/feat", True, target_check=own)
-    assert result["code"] == "unknown_path"
-    own.assert_awaited_once_with("/wt/feat")
-    core_check.assert_not_awaited()
+def test_no_caller_can_pass_its_own_target_check() -> None:
+    """The target is the gateway's to judge: neither entry point takes a check."""
+    for entry in (cutover.make_live, cutover._make_live_inner):
+        assert "target_check" not in inspect.signature(entry).parameters
+    assert not hasattr(cutover, "TargetCheck")
 
 
 @pytest.mark.asyncio
@@ -68,7 +66,7 @@ async def test_a_live_lease_refuses_the_cutover_but_not_its_preview(core_check) 
     assert token is not None
     assert (await cutover.make_live("/wt/feat"))["code"] == "busy"
     core_check.assert_not_awaited()
-    assert (await cutover.make_live("/wt/feat", True))["code"] == "no_live_checkout"
+    assert (await cutover.make_live("/wt/feat", True))["code"] == "unknown_path"
     leases.release_removal_lease(token)
 
 
@@ -83,28 +81,17 @@ async def test_a_committed_cutover_refuses_before_any_target_is_read(
 
 
 @pytest.mark.asyncio
-async def test_the_restart_refuses_while_a_removal_or_cutover_holds_it(monkeypatch) -> None:
-    def _no_backend() -> None:
-        raise AssertionError("the service backend must not be consulted")
-
-    from kiro_crew.gateway_cutover import service
-
-    monkeypatch.setattr(service, "_gateway_backend", _no_backend)
-    token = cutover.acquire_removal_lease("/wt/being-removed")
-    result = await cutover._restart_gateway()
-    assert result["ok"] is False and "removal is in progress" in result["error"]
-    leases.release_removal_lease(token or "")
-    monkeypatch.setattr(cutover, "_MAKE_LIVE_COMMITTED", True)
-    result = await cutover._restart_gateway()
-    assert result["ok"] is False and "cutover is in progress" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_a_target_check_that_accepts_reaches_the_cutover_checks(
-    tmp_path, monkeypatch
-) -> None:
+async def test_a_target_the_check_accepts_reaches_the_cutover_checks(tmp_path, monkeypatch) -> None:
     """An accepted target that has since gone is refused ``missing_path``, not cut over."""
     gone = tmp_path / "gone"
-    accept = AsyncMock(return_value=(Path(gone), "", ""))
-    result = await cutover.make_live(str(gone), True, target_check=accept)
+    monkeypatch.setattr(
+        target, "verify_cutover_target", AsyncMock(return_value=(Path(gone), "", ""))
+    )
+    result = await cutover.make_live(str(gone), True)
     assert result["code"] == "missing_path"
+
+
+def test_the_cutover_has_no_restart_of_its_own() -> None:
+    """The restart on its own is the dashboard's ``POST /api/restart``; the cutover
+    restarts the gateway only as its last step, under its own lock."""
+    assert not hasattr(cutover, "_restart_gateway")

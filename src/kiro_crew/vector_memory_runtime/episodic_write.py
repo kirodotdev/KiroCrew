@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_schema
+from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime.write_outcomes import EpisodicWriteOutcome, SemanticRejectCode
 
 if TYPE_CHECKING:
@@ -385,7 +386,7 @@ def write_episodic_outcome(
         # lookup IndexErrors and similarity results desync. Append the id first
         # (a cheap, reliable list op), then add the vector, and roll the id back
         # if the add raises so the two structures stay atomically in sync.
-        self._invalidate_episodic_scoring()
+        _episodic_search.patch_episodic_scoring(self, inserted=mem_id)
         if embedding_blob is not None and self._faiss_index is not None:
             vec = np.frombuffer(embedding_blob, dtype=np.float32).reshape(1, -1)
             self._faiss_id_map.append(mem_id)
@@ -474,7 +475,7 @@ def delete_episodic(self: VectorMemoryStore, mem_id: str, source: str = "user_ex
         )
         self._record_mutation("episode", mem_id, existing, source, operation="forget")
         self.db.commit()
-        self._invalidate_episodic_scoring()
+        _episodic_search.patch_episodic_scoring(self, removed=(mem_id,))
     self._log_event("delete", "episodic", mem_id, existing["text"][:200], None, source)
     return True
 
@@ -497,7 +498,7 @@ def _delete_episodic_row(self: VectorMemoryStore, mem_id: str) -> None:
             "episode", mem_id, dict(before) if before else None, "dedup", operation="forget"
         )
         self.db.commit()
-        self._invalidate_episodic_scoring()
+        _episodic_search.patch_episodic_scoring(self, removed=(mem_id,))
 
 
 def _enforce_episodic_cap(self: VectorMemoryStore) -> None:
@@ -523,4 +524,4 @@ def _enforce_episodic_cap(self: VectorMemoryStore) -> None:
             )
             self._record_mutation("episode", row["id"], dict(row), "capacity", operation="forget")
         self.db.commit()
-        self._invalidate_episodic_scoring()
+        _episodic_search.patch_episodic_scoring(self, removed={row["id"] for row in rows})

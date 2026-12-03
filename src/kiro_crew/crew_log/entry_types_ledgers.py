@@ -702,6 +702,14 @@ TYPES: tuple[EntryType, ...] = (
                 ),
             ),
             Field(
+                "pending_wake_at",
+                JSON_STRING,
+                note=(
+                    "When the patrol rechecks the item's acceptance, carried by a pending "
+                    "verdict that named one; a verdict without it, or an accept, clears it."
+                ),
+            ),
+            Field(
                 "ask",
                 JSON_OBJECT,
                 note=(

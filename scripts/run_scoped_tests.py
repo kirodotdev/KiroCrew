@@ -765,9 +765,10 @@ def _name_matched_tests(surface: str, paths: list[str], tree: tuple[str, ...]) -
 
     The frontend mirror is vitest's own convention -- ``Foo.test.ts`` and
     ``Foo.<aspect>.test.ts`` beside ``Foo.tsx`` -- so the join is on the stem
-    followed by a dot, not on a bare substring.
+    followed by a dot, not on a bare substring. A spec is never named after a
+    Python file, so a ``.py`` stem joins the backend tree only.
     """
-    stems = {PurePosixPath(p).stem for p in paths}
+    stems = {PurePosixPath(p).stem for p in paths if surface == "backend" or not p.endswith(".py")}
     stems = {s for s in stems if s}
     if not stems:
         return []
@@ -785,16 +786,25 @@ def _name_matched_tests(surface: str, paths: list[str], tree: tuple[str, ...]) -
     return out
 
 
-def _referencing_tests(paths: list[str], tree: tuple[str, ...], root: Path) -> list[str]:
+def _referencing_tests(
+    surface: str, paths: list[str], tree: tuple[str, ...], root: Path
+) -> list[str]:
     """(c) Test files that textually reference a changed file.
 
     The heuristic an earlier revision removed, restored deliberately and with a
     different job: it no longer decides whether a test may be SKIPPED (CI runs
     everything either way), only which tests are worth running first, locally.
+
+    A vitest spec cannot import a Python module, and one that reads Python source
+    names its path, so on the frontend a ``.py`` file's bare stem is dropped:
+    ``render.py`` would otherwise select every spec that calls ``render(``.
     """
     tokens: set[str] = set()
     for path in paths:
-        tokens |= reference_tokens(path)
+        found = reference_tokens(path)
+        if surface == "frontend" and path.endswith(".py"):
+            found.discard(PurePosixPath(path).stem)
+        tokens |= found
     matcher = _reference_matcher(tokens)
     if matcher is None:
         return []
@@ -907,7 +917,7 @@ def related_targets(
     for label, found in (
         ("in the diff", _diff_tests(surface, paths)),
         ("name-matched", _name_matched_tests(surface, paths, tree)),
-        ("referencing a changed file", _referencing_tests(paths, tree, tree_root)),
+        ("referencing a changed file", _referencing_tests(surface, paths, tree, tree_root)),
         ("reaching a changed module through a facade", _facade_tests(surface, paths, tree, root)),
     ):
         fresh = {f for f in found if f not in selected}

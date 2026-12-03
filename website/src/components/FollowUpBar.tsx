@@ -2,7 +2,7 @@ import { memo, useRef, useState, useEffect, useLayoutEffect, useCallback } from 
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useWheelToHorizontal } from '../hooks/useWheelToHorizontal'
 import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
-import { ChevronLeft, ChevronRight, ArrowUp, Loader2, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ArrowUp, Loader2, StickyNote, X } from 'lucide-react'
 import { InstantTip, useInstantTip as useSharedInstantTip } from './InstantTip'
 import ErrorNotice from './ErrorNotice'
 import { reportUiControlClick } from '../lib/uiControlTelemetry'
@@ -12,7 +12,7 @@ import { dispatchIsCommandShaped } from '../app-sdk/protocol/dispatchShape'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import type { OfferedAction } from '../app-sdk/protocol/optionActionTag'
+import { MAX_NOTE_OFFERS, type OfferedAction } from '../app-sdk/protocol/optionActionTag'
 
 export type FollowUpLayout = 'multiline' | 'scroll'
 
@@ -93,6 +93,13 @@ interface FollowUpBarProps {
   /** The session the action acts on. Part of the chip's reset identity, so an armed chip
    *  never carries over to another session whose reply has the same `sourceKey` (a fork). */
   actionScope?: string | null
+  /** The labels the reply's `<!-- option-action:note=… -->` tags offer. Rendered after the
+   *  content chips and before the close; like the close, never part of `picked`. */
+  notes?: readonly string[]
+  /** The ONLY callback a note chip reaches: write *label* into the session as the person's
+   *  note. A rejection keeps the offer and shows the failure; the host spends the offer on
+   *  success. */
+  onNote?: (label: string) => Promise<unknown>
 }
 
 /**
@@ -742,12 +749,107 @@ function ActionChip({ action, onAction, needsSecondClick, className, index, anim
 }
 
 /**
+ * A chip that writes its label into the session as the person's note, starting no turn.
+ *
+ * Like `ActionChip` it closes over neither `onSelect` nor `onSend`, so no click,
+ * double-click or `▲` segment can send the label as chat text. One click is enough: the
+ * note is a visible line the person can read back, and nothing is lost by it. The fixed
+ * prefix on screen says the click notes rather than sends.
+ */
+function NoteChip({ label, onNote, busy, pending, className, index, animating }: {
+  label: string
+  onNote: (label: string) => void
+  /** A note from this offer is in flight, so no chip in the group takes a click. */
+  busy: boolean
+  pending: boolean
+  className: string
+  index: number
+  animating: boolean
+}) {
+  const entrance = chipEntrance(index, animating)
+  const name = i18nT('components.followUpBar.action_note', { label })
+  return (
+    <Glass
+      as="button"
+      variant="chip"
+      radius={CHIP_RADIUS}
+      type="button"
+      data-option-action="note"
+      data-pending={pending ? '' : undefined}
+      // Keep keyboard focus in the textarea, as every chip does.
+      onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
+      onClick={() => { if (!busy) onNote(label) }}
+      aria-disabled={busy || undefined}
+      aria-busy={pending || undefined}
+      className={`${className} ${busy ? 'cursor-default' : 'cursor-pointer'}${busy && !pending ? ' opacity-60' : ''} ${entrance.className}`}
+      style={entrance.style}
+    >
+      <span className="flex items-center gap-1.5 min-w-0">
+        {pending
+          ? <Loader2 size={13} aria-hidden="true" className="shrink-0 animate-spin" />
+          : <StickyNote size={13} aria-hidden="true" className="shrink-0" />}
+        <span className="block min-w-0 break-words">{name}</span>
+      </span>
+    </Glass>
+  )
+}
+
+/** The note chips' own palette: the content chip's glass, so a note reads as an answer
+ *  and not as the close's danger. */
+function noteChipClassName({ shrink0 = false }: { shrink0?: boolean } = {}) {
+  return `${shrink0 ? 'shrink-0 ' : ''}${ACTION_CHIP_MAX_WIDTH} ${CHIP_BASE} rounded-lg focus-visible:outline-offset-[-2px] [--lg-focus-offset:-2px] glass-hover text-muted hover:text-text`
+}
+
+/** One offer's note chips, single-flight: while one note is in flight no other chip of the
+ *  offer posts, and a failed note leaves every chip live again under its error. */
+function NoteChips({ notes, onNote, animating, firstIndex, shrink0 }: {
+  notes: readonly string[]
+  onNote: (label: string) => Promise<unknown>
+  animating: boolean
+  firstIndex: number
+  shrink0: boolean
+}) {
+  const [pending, setPending] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const post = (label: string) => {
+    setPending(label); setFailed(false)
+    onNote(label).then(
+      () => setPending(null),
+      () => { setPending(null); setFailed(true) },
+    )
+  }
+  return (
+    <>
+      {notes.map((label, i) => (
+        <NoteChip
+          key={label}
+          label={label}
+          onNote={post}
+          busy={pending !== null}
+          pending={pending === label}
+          className={noteChipClassName({ shrink0 })}
+          index={firstIndex + i}
+          animating={animating}
+        />
+      ))}
+      {failed && (
+        // Last in the row, so the note and close chips stay side by side above it.
+        <span className="basis-full order-last">
+          {/* No hand-off: it navigates away and would drop the composer's unsent message quote, which the draft store does not keep. */}
+          <ErrorNotice variant="inline" className="pt-1" message={i18nT('components.followUpBar.action_note_failed')} />
+        </span>
+      )}
+    </>
+  )
+}
+
+/**
  * The action chip, in its OWN group rather than as a sibling of the content chips.
  * `max-two-buttons-per-row` reads a run of peer buttons as one row, and an action chip
  * is not a peer of a content option: one sends text, the other closes the tab.
  */
 function ActionGroup({
-  action, onAction, needsSecondClick, scope, animating, sourceKey, optionCount, shrink0 = false,
+  action, onAction, needsSecondClick, scope, animating, sourceKey, optionCount, shrink0 = false, notes, onNote,
 }: {
   action: OfferedAction | null
   onAction?: (action: OfferedAction, armInstead?: () => void) => void
@@ -757,8 +859,11 @@ function ActionGroup({
   sourceKey?: string | null
   optionCount: number
   shrink0?: boolean
+  notes?: readonly string[]
+  onNote?: (label: string) => Promise<unknown>
 }) {
-  if (!action) return null
+  const noteLabels = onNote && notes ? notes : []
+  if (!action && noteLabels.length === 0) return null
   return (
     <div
       // The divider is a LEFT border only in the scroll layout, which is one row that
@@ -766,16 +871,29 @@ function ActionGroup({
       // row instead of making a three-button row with two short options.
       className={`${shrink0 ? 'shrink-0 ' : ''}flex min-w-0 max-w-full flex-wrap items-end ${CHIP_ROW_GAP} ${optionCount > 0 ? (shrink0 ? 'followup-action-group @[32rem]/followup:ml-1 @[32rem]/followup:pl-2 @[32rem]/followup:border-l border-border' : 'basis-full') : (shrink0 ? '' : 'basis-full')}`}
     >
-      <ActionChip
-        // A new offer or another session starts unarmed: a first click never carries over.
-        key={`${scope ?? ''}\u0000${sourceKey ?? ''}\u0000close=${action.label}`}
-        action={action}
-        onAction={onAction}
-        needsSecondClick={needsSecondClick}
-        className={armed => actionChipClassName(armed, { shrink0 })}
-        index={optionCount}
-        animating={animating}
-      />
+      {onNote && noteLabels.length > 0 && (
+        <NoteChips
+          // A new offer or another session starts with no note in flight and no error.
+          key={`${scope ?? ''}\u0000${sourceKey ?? ''}\u0000note=${noteLabels.join('\u0000')}`}
+          notes={noteLabels}
+          onNote={onNote}
+          animating={animating}
+          firstIndex={optionCount}
+          shrink0={shrink0}
+        />
+      )}
+      {action && (
+        <ActionChip
+          // A new offer or another session starts unarmed: a first click never carries over.
+          key={`${scope ?? ''}\u0000${sourceKey ?? ''}\u0000close=${action.label}`}
+          action={action}
+          onAction={onAction}
+          needsSecondClick={needsSecondClick}
+          className={armed => actionChipClassName(armed, { shrink0 })}
+          index={optionCount + noteLabels.length}
+          animating={animating}
+        />
+      )}
     </div>
   )
 }
@@ -784,7 +902,7 @@ function ActionGroup({
  *  layout switch cannot restart an entrance that already played. */
 type LayoutProps = Omit<FollowUpBarProps, 'layout' | 'multi'> & { animating: boolean, multi: boolean }
 
-function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope }: LayoutProps) {
+function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope, notes, onNote }: LayoutProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [attachEdges, edges, remeasure] = useScrollEdges<HTMLDivElement>()
   // Whether the CHIPS overflow, measured without the gutters: the gutters are
@@ -964,6 +1082,8 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
         sourceKey={sourceKey}
         optionCount={options.length}
         shrink0
+        notes={notes}
+        onNote={onNote}
       />
       </div>
       {error != null && <ChipError error={error} />}
@@ -971,7 +1091,7 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
   )
 }
 
-function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope }: LayoutProps) {
+function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, animating, sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope, notes, onNote }: LayoutProps) {
   return (
     // Bottom-aligned for the same reason as the scroll layout: with the
     // one-line clamp every chip is already the same height, so this only
@@ -1013,6 +1133,8 @@ function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, 
         animating={animating}
         sourceKey={sourceKey}
         optionCount={options.length}
+        notes={notes}
+        onNote={onNote}
       />
     </div>
     {error != null && <ChipError error={error} />}
@@ -1020,7 +1142,7 @@ function MultilineLayout({ options, picked, onSelect, onSend, quickSend, multi, 
   )
 }
 
-function FollowUpBar({ options, picked, onSelect, onSend, quickSend, multi = true, layout = 'multiline', sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope }: FollowUpBarProps) {
+function FollowUpBar({ options, picked, onSelect, onSend, quickSend, multi = true, layout = 'multiline', sourceKey, pendingOptions, refusedOptions, error, action, onAction, actionNeedsSecondClick, actionScope, notes, onNote }: FollowUpBarProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Content-keyed, not identity-keyed: the caller rebuilds the array on every
   // render, so an identity comparison would restart the entrance constantly.
@@ -1031,14 +1153,16 @@ function FollowUpBar({ options, picked, onSelect, onSend, quickSend, multi = tru
   // empty string for every such row and the second one in a session would never
   // play its entrance. Byte-identical when there is no action, so no existing
   // row's entrance changes.
+  // The action group holds one note and the close at most: two buttons in one row.
+  const noteLabels = onNote && notes ? notes.slice(0, MAX_NOTE_OFFERS) : []
   const animating = useChipEntrance(
     // An empty entry marks where the action starts: no option label is empty.
-    [...options, ...(action ? ['', action.label] : [])].join('\u0000'),
+    [...options, ...(action ? ['', action.label] : []), ...(noteLabels.length ? ['', 'note', ...noteLabels] : [])].join('\u0000'),
   )
   if (layout === 'scroll') {
-    return <ScrollLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} action={action} onAction={onAction} actionNeedsSecondClick={actionNeedsSecondClick} actionScope={actionScope} />
+    return <ScrollLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} action={action} onAction={onAction} actionNeedsSecondClick={actionNeedsSecondClick} actionScope={actionScope} notes={noteLabels} onNote={onNote} />
   }
-  return <MultilineLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} action={action} onAction={onAction} actionNeedsSecondClick={actionNeedsSecondClick} actionScope={actionScope} />
+  return <MultilineLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} action={action} onAction={onAction} actionNeedsSecondClick={actionNeedsSecondClick} actionScope={actionScope} notes={noteLabels} onNote={onNote} />
 }
 
 export default memo(FollowUpBar)

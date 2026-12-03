@@ -303,6 +303,10 @@ def register_app_routes(app: web.Application) -> None:
     app.router.add_put("/api/apps/{name}/bot-grants", handle_bot_grants)
     # An app's calls to its approved Kiro operations (`permissions.kiroOperations`).
     register_kiro_call_routes(app)
+    # An app's delete of an artifact its own token created.
+    from kiro_crew.apps.own_artifacts_routes import register_own_artifact_routes
+
+    register_own_artifact_routes(app)
     # The owner's edits of the pages the app's own agent may browse.
     from kiro_crew.apps.browser_sites_routes import register_browser_sites_routes
 

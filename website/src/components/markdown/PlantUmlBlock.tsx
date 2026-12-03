@@ -57,8 +57,8 @@ export const PlantUmlBlock = memo(function PlantUmlBlock({ code, children }: { c
   const [render, setRender] = useState<Render | null>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const sourceRef = useRef<HTMLDetailsElement>(null)
-  // A picture that lands while the reader works in the code block (its scratch
-  // editor, its buttons) leaves the source open rather than folding it shut.
+  // A picture that lands while the reader works in the code block (its
+  // buttons) leaves the source open rather than folding it shut.
   const [keepOpen, setKeepOpen] = useState(false)
 
   useEffect(() => {
@@ -83,11 +83,11 @@ export const PlantUmlBlock = memo(function PlantUmlBlock({ code, children }: { c
 
   const svg = render?.svg
   // `children` keeps one place in the tree in every state: moving it would
-  // remount the code block and drop an edit the reader started before the
+  // remount the code block and drop the focus the reader put on it before the
   // picture arrived. Without a picture the disclosure is open and its summary
   // hidden, so the block reads as the plain code block it is.
   return (
-    <div className={svg ? 'my-3' : undefined}>
+    <div data-fills-bubble="" className={svg ? 'my-3' : undefined}>
       {/* No hand-off: this renderer is embedded in hosts that hold unsaved
           drafts and cannot tell which (the file panel's editor buffer, the
           composer's markdown preview), so the navigation could discard what

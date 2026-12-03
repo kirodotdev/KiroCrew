@@ -210,6 +210,9 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("GET", "/v1/crew/bots/{bot_id}/reports"),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
+        ("GET", "/v1/crew/artifacts"),
+        ("POST", "/v1/crew/artifacts"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}"),
     }
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC and not ROUTES[key].entitlements
@@ -279,7 +282,7 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
         # The row admits it, and no route serves an app: refused, and the row says why.
         (
             "GET",
-            "/v1/crew/artifacts/{artifact_id}",
+            "/v1/crew/artifacts/{artifact_id}/versions",
             "artifacts:read",
             "owner_only",
             "owner_only:no-app-route",
@@ -287,7 +290,7 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
         ),
         (
             "GET",
-            "/v1/crew/artifacts/{artifact_id}",
+            "/v1/crew/artifacts/{artifact_id}/versions",
             "responses:write",
             "insufficient_scope",
             "insufficient_scope",

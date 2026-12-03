@@ -10,6 +10,7 @@ import { screen, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ProjectPicker from '../components/ProjectPicker'
 import { api, ApiError } from '../api/client'
+import { pressMouse } from './mousePress'
 
 const rect = (top: number, left: number, width = 80, height = 24): DOMRect => ({
   top, left, width, height, bottom: top + height, right: left + width, x: left, y: top, toJSON: () => ({}),
@@ -54,7 +55,7 @@ async function expectInAppPickerIntact() {
   expect(await screen.findByText('/home/u/projA')).toBeInTheDocument()
   expect(screen.getByText('Favorites')).toBeInTheDocument()
   expect(screen.getByText('Recent')).toBeInTheDocument()
-  fireEvent.mouseDown(screen.getByText('Browse'))
+  pressMouse(screen.getByText('Browse'))
   expect(await screen.findByRole('combobox', { name: 'Project directory path' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Select' })).toBeInTheDocument()
 }
