@@ -123,7 +123,17 @@ pool default changes. A recorded directory that no longer exists is forwarded
 anyway, so `spawn` refuses it, with one exception: the run's own per-run scratch
 directory (`workspace_root()/<its session key>`, recorded only by a run spawned
 without a cwd and reclaimed when that run ends) is omitted, so the follow-up
-goes where a spawn without a cwd goes (`recorded_cwd_impl`).
+goes where a spawn without a cwd goes (`recorded_cwd_impl`). While that scratch
+directory is still on disk (the gateway stopped with the run in flight, or the
+run left a file in it) it is forwarded like any other directory, and the spawn
+gate admits it although no allowed root holds the workspace: a continuation's
+`cwd` that resolves to exactly `<resolved workspace root>/<the directory name
+derived from its conversation key>` and is a directory passes
+(`session_work_dir.conversation_run_dir`), and the run starts in that resolved
+path. The directory is derived from the key, never from the path handed in, so a
+link at that name, a path that climbs out with `..`, a directory inside it, a
+neighbour sharing its prefix, another conversation's directory and a spawn that
+is not a continuation are refused by the allowlist as before.
 
 A run whose parent session is bound to a remote session environment inherits it
 before its session starts (`coder.session_launch.inherit_environment_for_subagent`):
