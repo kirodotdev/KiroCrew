@@ -1067,7 +1067,11 @@ def apply_import_zip(
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
-                    _do_replace(snap, mc, None, allow_unpinned=not staging_pinned)
+                    # Every component but `dashboard`: this import adds the archive's
+                    # chat folders itself, without overwriting this install's
+                    # (`import_folders` below).
+                    replaced = [c for c in COMPONENTS if c != "dashboard"]
+                    _do_replace(snap, mc, replaced, allow_unpinned=not staging_pinned)
                 finally:
                     host_local_installable.reset(token)
             summary["items"].append("full replace")
