@@ -381,6 +381,117 @@ async def test_a_bulk_clear_reports_a_row_it_could_not_release_and_keeps_it(tmp_
     assert not other_path.exists()
 
 
+@pytest.mark.asyncio
+async def test_a_release_whose_snapshot_read_raises_refuses_instead_of_a_500(monkeypatch):
+    _real_units(monkeypatch)
+    item_id = await _board()
+    binding = wl.binding_path(WORKER).read_bytes()
+
+    def _unreadable_events(*args, **kwargs):
+        raise OSError("events file unreadable")
+
+    monkeypatch.setattr(wl, "snapshot_for_write", _unreadable_events)
+
+    resp = await release_deleted_worker(_state(), HISTORY_KEY)
+
+    assert resp is not None and resp.status == 409
+    assert json.loads(resp.text)["code"] == CODE_WORKER_RELEASE_UNRECORDED
+    assert wl.binding_path(WORKER).read_bytes() == binding
+    assert "release" not in _events(item_id)
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_clear_whose_release_raises_reports_the_row_and_cleans_up_the_rest(tmp_path):
+    from kiro_crew.dashboard.handlers import api_sessions_clear
+
+    log = ConversationLog(base_dir=tmp_path / "history")
+    await asyncio.to_thread(log.append, HISTORY_KEY, "user", "worker")
+    await asyncio.to_thread(log.append, "dashboard_chat-9-other", "user", "other")
+    worker_path = tmp_path / "history" / f"{HISTORY_KEY}.jsonl"
+    other_path = tmp_path / "history" / "dashboard_chat-9-other.jsonl"
+    before = worker_path.read_bytes()
+
+    async def _raise_for_the_worker(state, key):
+        if key != HISTORY_KEY:
+            return None
+        raise OSError("events file unreadable")
+
+    with (
+        patch(
+            "kiro_crew.dashboard.handlers.work_ledger.release_deleted_worker",
+            _raise_for_the_worker,
+        ),
+        patch(
+            "kiro_crew.dashboard.handlers.sessions._remove_slot_for_history_key",
+            new_callable=AsyncMock,
+        ) as remove_slot,
+        patch("kiro_crew.dashboard.handlers.sel"),
+    ):
+        resp = await api_sessions_clear(_delete_request(log, ""))
+
+    assert resp.status == 200, resp.text
+    body = json.loads(resp.text)
+    assert body["undeletable"] == [{"id": HISTORY_KEY, "code": CODE_WORKER_RELEASE_UNRECORDED}]
+    assert body["cleared"] == 1 and body["ok"] is False
+    assert worker_path.read_bytes() == before
+    assert not other_path.exists()
+    # The row that was deleted still had its slot cleanup run.
+    assert [c.args[1] for c in remove_slot.await_args_list] == ["dashboard_chat-9-other"]
+
+
+@pytest.mark.asyncio
+async def test_a_slotless_delete_keeps_the_binding_while_another_transcript_shares_it(
+    monkeypatch, tmp_path
+):
+    from dataclasses import replace
+
+    _real_units(monkeypatch)
+    item_id = await _board()
+    log = ConversationLog(base_dir=tmp_path / "history")
+    state = _state()
+    state.conversation_log = log
+    stacked = f"dashboard_{HISTORY_KEY}"
+    await asyncio.to_thread(log.append, HISTORY_KEY, "user", "canonical")
+    await asyncio.to_thread(log.append, stacked, "user", "stacked")
+    slotless = replace(_claim(), registry_key=None, slot=None, path_match_verified=True)
+
+    # The canonical transcript survives the stacked one's delete and keeps the binding.
+    assert await delete_routes._release_work_binding(state, stacked, slotless) is None
+    assert wl.read_binding(WORKER) == (CONDUCTOR, item_id)
+    assert "release" not in _events(item_id)
+
+    # With no other transcript left, deleting the last one releases it.
+    (tmp_path / "history" / f"{HISTORY_KEY}.jsonl").unlink()
+    assert await delete_routes._release_work_binding(state, stacked, slotless) is None
+    assert wl.read_binding(WORKER) is None
+    assert _events(item_id)[-1] == "release"
+
+
+@pytest.mark.asyncio
+async def test_a_slotless_delete_refuses_when_other_transcripts_cannot_be_looked_for(
+    monkeypatch, tmp_path
+):
+    from dataclasses import replace
+
+    _real_units(monkeypatch)
+    item_id = await _board()
+    log = ConversationLog(base_dir=tmp_path / "history")
+    state = _state()
+    state.conversation_log = log
+
+    def _unreadable(key):
+        raise OSError("history folder unreadable")
+
+    monkeypatch.setattr(log, "has_log", _unreadable)
+    slotless = replace(_claim(), registry_key=None, slot=None, path_match_verified=True)
+
+    resp = await delete_routes._release_work_binding(state, HISTORY_KEY, slotless)
+
+    assert resp is not None and resp.status == 409
+    assert json.loads(resp.text)["code"] == CODE_WORKER_RELEASE_UNRECORDED
+    assert wl.read_binding(WORKER) == (CONDUCTOR, item_id)
+
+
 def test_the_delete_routes_spell_the_refusal_code_the_release_answers():
     assert delete_routes.WORKER_RELEASE_UNRECORDED_CODE == CODE_WORKER_RELEASE_UNRECORDED
 

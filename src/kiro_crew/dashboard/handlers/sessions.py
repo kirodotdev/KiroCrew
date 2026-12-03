@@ -136,7 +136,9 @@ if TYPE_CHECKING:
         _remove_slot_for_history_key,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.delete_routes import (  # noqa: F401
+        _STACKED_PREFIX_DEPTH,
         WORKER_RELEASE_UNRECORDED_CODE,
+        _another_transcript_shares_worker,
         _claim_history_delete,
         _clear_history_rows,
         _clearable_history_keys,

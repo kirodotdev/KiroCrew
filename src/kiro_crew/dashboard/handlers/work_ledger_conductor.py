@@ -1502,14 +1502,21 @@ async def _release_deleted_worker_locked(
             return _refuse_release(worker, "the local release could not be written")
         logger.info("History delete: released item %s of board %s locally", item_id, board)
         return None
-    resp = await _record_conductor_write(
-        state,
-        board,
-        unit,
-        "release",
-        {"action": "release", "item_id": item_id, "worker_session_key": worker},
-        operation="history_delete.release",
-    )
+    try:
+        resp = await _record_conductor_write(
+            state,
+            board,
+            unit,
+            "release",
+            {"action": "release", "item_id": item_id, "worker_session_key": worker},
+            operation="history_delete.release",
+        )
+    except Exception:  # noqa: BLE001 - nothing is unlinked yet, so a refusal is safe
+        # A storage read that raises before the write (``snapshot_for_write`` on an
+        # unreadable events file) is a refusal, not a 500: a bulk clear then reports this
+        # row and still runs the cleanup of the rows it already deleted.
+        logger.warning("History delete: recording the release failed for %s", worker, exc_info=True)
+        return _refuse_release(worker, "the release could not be recorded")
     if resp.status == 200:
         logger.info("History delete: released item %s of board %s from %s", item_id, board, worker)
         return None
