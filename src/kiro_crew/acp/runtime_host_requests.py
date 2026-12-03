@@ -625,15 +625,7 @@ async def _answer_open_external_url(self: AcpRuntime, request_id: int | str, par
         )
         # Made here, so the reader never saw it: folded as the reader folds one.
         self._fold_mcp_frame(session_id, consent)
-        hook = self._mcp_consent_hooks.get(session_id)
-        delivered = False
-        if hook is not None:
-            try:
-                delivered = hook(consent) is True
-            except Exception:  # noqa: BLE001 -- a display hook never breaks the runtime
-                logger.warning("MCP consent hook failed; the link is queued", exc_info=True)
-        if not delivered:
-            await queue.put(consent)
+        await _lazy_sign_in.offer_consent(self, session_id, queue, consent)
     try:
         if refusal:
             logger.info("MCP consent URL not opened: %s", refusal)
