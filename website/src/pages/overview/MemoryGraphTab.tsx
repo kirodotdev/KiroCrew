@@ -22,8 +22,8 @@ import { KindPills } from './memoryPage/KindPills'
 import type { KindTab } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
-  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, screenRectToBox, showsNodes, drawnInBox, DRAW_MARGIN, followOffset,
-  morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type View,
+  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, showsNodes, drawnInBox, DRAW_MARGIN, followOffset,
+  morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, PAGE_ROWS, gridStep, tilesFor } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
@@ -347,6 +347,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     }
     return w
   }, [])
+  /** The memory each topic name stood on in the last placement (scanOnScreen), by topic. */
+  const topicAnchorRef = useRef(new Map<number, string>())
   const placeOverlay = useCallback((keepPrevious = false) => {
     const shown = shownRef.current, view = viewRef.current, size = sizeRef.current
     // A topic is named over its cluster in a deeper shade of the cluster's colour, as data maps do.
@@ -360,8 +362,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const lit = fadeRef.current.to
     // The names on screen now: a settle keeps them first and adds others only where there is room.
     const shownIds = new Set(labelsRef.current.map(l => l.id))
-    const topics = () => {
-      const named = clusters.filter(c => c.label && c.count > 0 && (!lit || lit.clusters.has(c.id)))
+    // `anchors` stands each name on a drawn memory of its topic instead of the topic's
+    // centre, and leaves out a topic with none on screen.
+    const topics = (anchors?: Map<number, TopicAnchor>) => {
+      const named = clusters.filter(c => c.label && c.count > 0 && (!lit || lit.clusters.has(c.id)) && (!anchors || anchors.has(c.id)))
       const order = topicOrder(named, view, size, boundsRef.current, zoom)
       const px = topicPx(size.width)
       return named.map((c, i) => {
@@ -369,26 +373,26 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const lines = topicLinesFor(hits ? litTopic(c.label!, fmtNumber(hits)) : c.label!, line => widthOf(line, px, true), topicLinePx(size.width), 2 * c.r * view.k)
         // A name already shown keeps its place while its cluster stays in view and big enough.
         const keep = shownIds.has(`c${c.id}`) && 2 * c.r * view.k >= KEEP_TOPIC_PX
-        return { id: `c${c.id}`, at: toScreen(view, size, c), text: lines.join(' '), lines, rank: -order[i] + (keep ? KEEP_RANK : 0), kept: keep, px, color: tint.get(c.id), centred: true, room: 2 * c.r * view.k }
+        const a = anchors?.get(c.id)
+        return { id: `c${c.id}`, at: a?.at ?? toScreen(view, size, c), anchor: a?.id, text: lines.join(' '), lines, rank: -order[i] + (keep ? KEEP_RANK : 0), kept: keep, px, color: tint.get(c.id), centred: true, room: 2 * c.r * view.k }
       })
     }
     let cands: LabelCandidate[]
     let marks: ScreenMark[] = []
+    // In the memories view a topic's name stands on one of its memories on screen:
+    // its centre may lie between them (a small topic's, or any zoomed in close).
+    let anchors: Map<number, TopicAnchor> | undefined
     if (shown.mode === 'clusters') cands = topics()
     else {
       const markPx = dotPx(view, size, boundsRef.current)
       // Only what is on screen is counted and named: cutting a label for each of
       // tens of thousands of memories cost a settle hundreds of ms on a phone.
       // While a set is lit, only its hits are named.
-      const seen: { n: GraphNodeRow; at: { x: number; y: number } }[] = []
-      for (const n of shown.items) {
-        if (lit && !lit.glow.has(n.id)) continue
-        const at = toScreen(view, size, n)
-        if (at.x >= 0 && at.y >= 0 && at.x <= size.width && at.y <= size.height) seen.push({ n, at })
-        if (seen.length > DENSE_LABELS) break
-      }
+      const scan = scanOnScreen(shown.items, view, size, new Map(clusters.map(c => [c.id, toScreen(view, size, c)])), topicAnchorRef.current, DENSE_LABELS + 1, lit ? n => !lit.glow.has(n.id) : undefined)
+      const seen = scan.seen
+      anchors = scan.anchors
       // A dense view names its topics; single memories get names once few are on screen.
-      if (seen.length > DENSE_LABELS) cands = topics()
+      if (scan.count > DENSE_LABELS) cands = topics(anchors)
       else {
         // Each memory is named by its short title over at most two lines, never
         // cut: one that does not fit, or would cover others, is left unnamed.
@@ -407,10 +411,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const grid = labelGrid(size, topicLinePx(size.width), nameH)
     const placed = placeLabels(cands, size, budget, widthOf, marks, marks.length ? undefined : grid, avoid)
     // A sparse view can have no title that fits; keep naming its topics then.
-    const next = placed.length ? placed : placeLabels(topics(), size, MAX_LABELS, widthOf, [], grid, avoid)
+    const next = placed.length ? placed : placeLabels(topics(anchors), size, MAX_LABELS, widthOf, [], grid, avoid)
     // A camera move may leave every topic anchor off screen before any title
     // fits. Hold the last names until there is a replacement, not an empty set.
-    if (next.length || !keepPrevious) setLabels(next)
+    if (next.length || !keepPrevious) {
+      topicAnchorRef.current = new Map(next.flatMap(l => (l.anchor ? [[Number(l.id.slice(1)), l.anchor] as const] : [])))
+      setLabels(next)
+    }
   }, [clusters, setLabels, widthOf])
 
   const linksRef = useRef<DrawnLink[]>([])
@@ -1404,7 +1411,7 @@ function GraphLabels({ sink, initial, track }: { sink: React.MutableRefObject<(l
   const reduced = useReducedMotion()
   useLayoutEffect(() => { sink.current = setLabels; return () => { sink.current = () => {} } }, [sink])
   return <div data-testid="memory-graph-labels"><AnimatePresence initial={false}>
-    {labels.map(l => <GraphLabel key={`${l.id}:${l.text}`} label={l} reduced={reduced} track={track} />)}
+    {labels.map(l => <GraphLabel key={`${l.id}:${l.anchor ?? ''}:${l.text}`} label={l} reduced={reduced} track={track} />)}
   </AnimatePresence></div>
 }
 
