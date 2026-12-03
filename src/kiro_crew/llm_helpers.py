@@ -85,6 +85,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TRANSIENT_RETRIES,
         PromptBusyExhaustedError,
         _is_transient_acp_error,
+        _kas_gateway_worded,
         acp_error_after_tool_activity,
         acp_error_is_capacity_or_throttle,
         acp_error_is_connection_failure,

@@ -5,7 +5,9 @@ from another machine (the Remote Crew "Update" and "Restart" actions run that
 command over SSH or SSM) waits for the turns, subagents and workflows that a
 restart would cut. A plain ask is a READ of the one quiescence census
 (:mod:`kiro_crew.quiescence`): it pauses nothing and holds nothing, so its
-answer is only a snapshot. The CLI's last ask sets ``commit``, which takes the
+answer is only a snapshot. It also names a worktree removal or a cutover in
+progress (``held_off``), which ``kirocrew stop`` and the CLI's stop and spawn
+read before they end the gateway. The CLI's last ask sets ``commit``, which takes the
 same pause, drain and fence as a dashboard restart
 (:func:`kiro_crew.restart_admission.admit_restart`, never forced): a turn that
 starts after the answer is spooled, not cut, and the restart that follows
@@ -40,7 +42,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, restart_pending
 from kiro_crew.config.loader import launched_as_managed_service
 from kiro_crew.dashboard.handlers.updates_apply import _start_gateway_restart
 from kiro_crew.dashboard.handlers.updates_step_up import _loopback_peer
@@ -67,7 +69,10 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
     """POST /api/restart/when-idle — ``{idle, turns, background, service_managed}``.
 
     ``idle: true`` means nothing a restart would interrupt is running right now;
-    admission is left alone. ``idle: false`` carries the counts. The
+    admission is left alone. ``idle: false`` carries the counts. ``held_off``
+    names a worktree removal or a cutover's writes in progress, the work a stop of
+    this gateway would cut (:func:`kiro_crew.restart_pending.refusal` without the
+    committed latch), present only while one is. The
     optional body ``{"commit": true}`` makes an idle answer a promise: admission
     stays closed (paused and fenced) for the restart that follows, and the answer is
     ``idle: false`` when that could not be taken. ``{"release": true}`` reopens it.
@@ -199,6 +204,9 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
         answer["service_identity"] = identity
     if reason:
         answer["reason"] = reason
+    held_off = restart_pending.refusal(committed=False)
+    if held_off is not None:
+        answer["held_off"] = held_off[0]
     return web.json_response(answer)
 
 

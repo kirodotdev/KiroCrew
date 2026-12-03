@@ -599,20 +599,23 @@ class TestHeldOffByARemovalOrACutover:
             }
         ]
 
-    def test_off_posix_the_refusal_is_never_asked_for(self, host, monkeypatch):
-        """Off POSIX the command never asks the gateway: ``False`` sends the caller to its
-        stop and spawn through ``/api/shutdown``, which a removal or a cutover does not
-        hold."""
-        monkeypatch.setattr(platform_compat, "IS_POSIX", False)
-        host.answer = _held_off("removal_in_progress")
+    @pytest.mark.parametrize("shape", ["off-posix", "unsupervised"])
+    def test_a_stop_and_spawn_the_stop_holds_off_spawns_nothing(self, host, monkeypatch, shape):
+        """A gateway that does not restart in place gets the stop and spawn, and the stop
+        asks the gateway first: during a removal or a cutover it exits ``EXIT_HELD_OFF``
+        having stopped nothing (``test_cli_stop.py``), and the restart exits with it."""
+        if shape == "off-posix":
+            monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+        else:
+            host.answer = _http_error(403, {"code": "restart_in_place_unsupervised"})
+        host.stop.side_effect = SystemExit(cli_restart_in_place.EXIT_HELD_OFF)
 
-        def asked(*_a, **_k):
-            raise AssertionError("_ask_restart is reached off POSIX")
+        with pytest.raises(SystemExit) as exited:
+            cli_server._restart(_PORT)
 
-        monkeypatch.setattr(cli_restart_in_place, "_ask_restart", asked)
-
-        assert cli_restart_in_place.restart_in_place(_PORT, headless=False) is False
-        assert host.sent == []
+        assert exited.value.code == cli_restart_in_place.EXIT_HELD_OFF
+        host.stop.assert_called_once_with(_PORT)
+        host.spawn.assert_not_called()
 
 
 class TestWhenIdle:

@@ -1,0 +1,59 @@
+"""The rootdir floor keeps the ssh self-target floor's own-host set off the network.
+
+``_pin_own_host_names`` in ``test/conftest_floor_seams.py`` pins the set for every
+test, so a test that vets a shell command or boots the gateway never runs the
+seed's route probe or the DNS enrichment worker for this machine's names.
+"""
+
+from __future__ import annotations
+
+import socket
+import threading
+
+import pytest
+
+from kiro_crew.security import argv_floor, is_denied
+
+
+@pytest.fixture
+def no_own_host_network(monkeypatch):
+    """Fail the test on any seed probe, worker start or lookup of this host's names."""
+
+    def _refused(*_args, **_kwargs):
+        raise AssertionError("the own-host set reached the network")
+
+    started: list[str] = []
+    real_start = threading.Thread.start
+
+    def _recording_start(self):
+        started.append(self.name)
+        return real_start(self)
+
+    monkeypatch.setattr(argv_floor, "_own_interface_addresses", _refused)
+    monkeypatch.setattr(socket, "getfqdn", _refused)
+    monkeypatch.setattr(threading.Thread, "start", _recording_start)
+    return started
+
+
+def test_the_own_host_set_is_the_pinned_seed(no_own_host_network):
+    names = argv_floor._own_host_names()
+    short = socket.gethostname().strip().lower()
+    assert names == frozenset({"127.0.0.1", "::1", short, short.split(".", 1)[0]} - {""})
+    assert "kirocrew-own-host-resolve" not in no_own_host_network
+
+
+def test_the_gateway_warm_starts_no_resolver(no_own_host_network):
+    argv_floor.warm_own_host_names()
+    assert "kirocrew-own-host-resolve" not in no_own_host_network
+
+
+def test_ssh_to_this_host_is_still_refused(no_own_host_network):
+    host = socket.gethostname().strip().lower().split(".", 1)[0]
+    assert is_denied(f"ssh {host} uptime")
+    assert "kirocrew-own-host-resolve" not in no_own_host_network
+
+
+def test_a_test_that_resets_the_cache_reseeds_through_its_own_stub(monkeypatch):
+    monkeypatch.setattr(argv_floor, "_OWN_HOST_NAMES_CACHE", None)
+    monkeypatch.setattr(argv_floor, "_own_interface_addresses", lambda: {"203.0.113.7"})
+    assert "203.0.113.7" in argv_floor._own_host_names()

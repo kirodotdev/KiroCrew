@@ -77,6 +77,18 @@ removes:
 No key grants a capability, and voice stays off. `ChatEmbed.hide.test.tsx`
 checks each key both ways and compiles the union against an unknown key.
 
+`ChatPanel` takes `hide` too, as `ChatPanelHideKey` values: the subset of
+`CHAT_EMBED_HIDE_KEYS` the full chat honors (`followUps`). The panel provides them
+through `ChatPanelHideContext`, so only the chat it mounts reads them. Each composer
+that chat can mount, `ComposerDockView` for the single chat and `ChatPane` for a
+Split View cell, passes its options through `useShownFollowUps`, which returns none
+when `followUps` is hidden: `ChatInput` then mounts no `FollowUpBar` and shows no Tab
+suggestion. A side chat (`SideChat`) keeps its chips: it is its own conversation,
+and the app's option bar draws the panel's choices, not the side chat's. An app
+detects a host that honors `hide` by `APP_SDK_LEVEL` 42. `ChatPanel.hide.test.tsx`
+checks the chips and the suggestion both ways on the real chat page, and
+`ChatPane.followUpOptions.test.tsx` checks a Split View cell.
+
 ## Embedded chat `renderers`
 
 `ChatEmbed`'s `renderers` prop (`readonly MessageRenderer[]`) is handed
@@ -3335,7 +3347,11 @@ that ignored `permissions.sessionApproval` and never had a consent moment.
 `_read_installed` reads such a record as pending when the live manifest
 declares the grant, so `app_can_manage_session_approvals` refuses it; that
 check decides from one manifest read and one record read, and also refuses a
-record it cannot read. `_write_installed` judges the record on disk, not the
+record it cannot read. `list_apps`, `get_app` and the frame-sources scan hand
+`_read_installed` a reader of the app's manifest (`_manifest_reader`), so the
+consent check and their own use share one read of a manifest that parses, made
+after the record is read; nothing is kept between calls.
+`_write_installed` judges the record on disk, not the
 caller's copy: it never turns one that is key-less or already pending into
 "no consent needed" unless the write is `enable_app`'s consent write or the
 live manifest is readable and does not declare the grant, so no save path (a
@@ -8697,7 +8713,8 @@ resume of a transcript the gateway recorded as the app's own pooled turn
 (`keep_transcript`), and the `resume` the page's create carries, which the create alone
 applies to the new chat it makes (§44);
 level 41 adds `ctx.host_exports`, redacted copies of the person's data the gateway makes into
-the app's own `exports` folder, behind three more `permissions.hostData` entries (§55).
+the app's own `exports` folder, behind three more `permissions.hostData` entries (§55);
+level 42 adds `ChatPanel`'s `hide` (Embedded chat `hide`).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -14048,10 +14065,21 @@ same refusal where it asks the gateway first: a supervised POSIX gateway's in-pl
 restart answers `409 removal_in_progress` or `409 cutover_in_progress`, and the CLI
 prints the gateway's sentence, writes a denied `gateway_restart` row and exits 75 with
 the gateway still running. It never turns those two codes into its stop and spawn, and
-it does not wait for the work to finish. The stop and spawn itself is not held
-(`/api/shutdown` has no such check, as before; #46230): `kirocrew stop`, `kirocrew
-restart` of a gateway that does not restart in place (an unsupervised or a Windows
-gateway, a service restart) and the service manager stop the gateway from outside.
+it does not wait for the work to finish. A stop from outside reads the work a stop
+would cut: the plain `POST /api/restart/when-idle` read names it as `held_off`
+(`restart_pending.refusal(committed=False)`: a live removal lease or a held
+`_MAKE_LIVE_LOCK`, never the committed latch, since a committed cutover has finished
+its writes). `kirocrew stop`, the stop and spawn of a `kirocrew restart` whose gateway
+does not restart in place (an unsupervised or a Windows gateway) and the desktop app's
+"Stop and restart" of an orphaned gateway ask it right before they signal the gateway
+or request `/api/shutdown`, then exit 75 with nothing stopped while it names one, and
+name the manual stop command. A gateway that does not answer is stopped as before.
+The gateway's own foreground restart spawns `kirocrew restart --port N` under
+`_MAKE_LIVE_LOCK` and releases the lock as soon as the spawn returns, long before that
+command reaches its stop, so the stop finds nothing named. Not
+held: the `/api/shutdown` route itself (the desktop app's quit), the desktop app's
+pinned stop (`kirocrew stop --expect-pid`, a pidfd SIGTERM) and the service manager's
+stop or restart.
 
 **Dev Fleet on the routes** (owner ruling D9 = A, row F8b-2). Its page calls Make live,
 its staged cancel and Switch back on `POST /api/gateway/live-target/cutover` and

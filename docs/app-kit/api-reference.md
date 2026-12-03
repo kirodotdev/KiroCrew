@@ -862,11 +862,32 @@ its steps toggle. An older host ignores the prop and keeps its rows collapsed.
 <ChatPanel slotKey="coder-abc123" conversationOnly expandSteps />
 ```
 
+Set `hide` to remove parts of this panel's chat, for an app that draws them itself. It takes
+`ChatPanelHideKey` values, the keys of [`ChatEmbed`'s `hide`](#hiding-parts) the full chat
+honors; any other string is a type error. A hidden part is not mounted, and only this panel
+changes: the chat page and other panels keep theirs.
+
+| Key | What goes away |
+|---|---|
+| `followUps` | The follow-up option chips above the composer, and the grey suggestion of the first option that Tab writes into an empty box. The reply's options are unchanged, so the app can read them from the transcript and draw its own. |
+
+An older host ignores `hide` and keeps showing the chips, so an app that draws its own options
+checks the level before it does: a host at `APP_SDK_LEVEL` 42 or later honors `followUps`.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+
+const ownOptions = sdk.APP_SDK_LEVEL >= 42
+<sdk.ChatPanel slotKey="coder-abc123" conversationOnly hide={ownOptions ? ['followUps'] : undefined} />
+{ownOptions && <MyOptionBar slotKey="coder-abc123" />}
+```
+
 | Prop | Type | Required | Purpose |
 |---|---|---|---|
 | `slotKey` | `string` | yes | Select the Kiro Crew session rendered by the panel |
 | `conversationOnly` | `boolean` | no | Hide ChatPage's sessions rail and disable ChatPage URL synchronization |
 | `expandSteps` | `boolean` | no | Show the transcript's reasoning and tool steps expanded in this panel, without changing the user's settings |
+| `hide` | `readonly ChatPanelHideKey[]` | no | Parts of this panel's chat not to mount (level 42) |
 
 ## Pull Request Panel
 
@@ -3372,8 +3393,10 @@ route all the same.
   `DELETE {token}` releases it. `granted: false` is a normal answer: a cutover is in
   flight or has committed, a restart of the Gateway is under way, or a start from that
   checkout runs. A lease delays a cutover and a restart of the Gateway (`POST
-  /api/restart` answers `409 removal_in_progress` while one is live); keep the token to
-  yourself, since it is what renews and releases the lease.
+  /api/restart` answers `409 removal_in_progress` while one is live), and a `kirocrew
+  stop` or `kirocrew restart` that ends the Gateway itself (not a service manager's stop,
+  the desktop app's quit or its pinned `--expect-pid` stop); keep the token to yourself,
+  since it is what renews and releases the lease.
 - `POST /api/gateway/live-target/cutover` is the cutover itself, with
   `{path, dry_run?, expected_staged?, undo?}`. It is the machine owner's alone: your
   page calls it with the person's session through a declared
@@ -3667,7 +3690,8 @@ loops (`update` on the [chat slots'](#chat-slots-ctxchat_slots) `nudges()` view)
 [profile registry](#profile-registry-ctxaws_profiles) and the
 [artifact library](#artifact-library-ctxartifact_library) behind `permissions.hostData`, and level 40 adds
 [`ctx.chat_launch`](#chat-launch-ctxchat_launch), the pool's `keep_transcript` and
-`createChat`'s `resume`, and level 41 the [host exports](#host-exports-ctxhost_exports);
+`createChat`'s `resume`, and level 41 the [host exports](#host-exports-ctxhost_exports),
+and level 42 adds `ChatPanel`'s [`hide`](#native-chat-panel);
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

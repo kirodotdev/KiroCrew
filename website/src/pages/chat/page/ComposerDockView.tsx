@@ -39,6 +39,7 @@ import { FOLLOWUP_START_SENDS_KEY } from '../followupStartSends'
 import type { OfferedAction } from '../../../app-sdk/protocol/optionActionTag'
 import { closeAskFor, closeSessionAsking } from '../../../hooks/useSessionActions'
 import { useNoteChips } from '../../../components/chat/noteChips'
+import { useShownFollowUps } from '../../../app-sdk/chatPanelHideContext'
 import { Input } from '../../../components/ui'
 import { KnowledgeBubbleChip } from '../ChatPageMessageContent'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
@@ -392,6 +393,8 @@ export default function ComposerDockView({
   const crewModeNoteId = useId()
   // A note chip's pick spends the whole offer, as a sent reply does.
   const noteChips = useNoteChips(activeSlot, followUpSourceKey)
+  const shownFollowUpOptions = useShownFollowUps(noteChips.spent ? NO_OPTIONS : followUpOptions)
+  const shownFollowUpNotes = useShownFollowUps(noteChips.spent ? NO_OPTIONS : followUpNotes)
   // "Send follow-ups with one click": browser-local, off unless stored as '1'
   // (followupStartSends.ts). The card renders its footer and its Start mode
   // from this one value.
@@ -513,7 +516,7 @@ export default function ComposerDockView({
               {!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'subagents') && <SubagentProgressBar slot={activeSlot} />}
               {!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'workflows') && <WorkflowProgressBar slot={activeSlot} />}
               <SubagentDeliveryProgress count={systemDeliveryCount} />
-              <QueueStack key={activeSlot} messages={queuedMessages} onCancel={handleCancelQueued} onCancelAll={handleCancelAllQueued} onInterrupt={handleInterruptQueued} onEdit={handleEditQueued} onEditOpen={handleEditOpenQueued} onReorder={handleReorderQueued} pendingIds={queuePendingIds} fuseBelow={followUpOptions.length === 0 && !knowledgeFetch.pendingKnowledge} />
+              <QueueStack key={activeSlot} messages={queuedMessages} onCancel={handleCancelQueued} onCancelAll={handleCancelAllQueued} onInterrupt={handleInterruptQueued} onEdit={handleEditQueued} onEditOpen={handleEditOpenQueued} onReorder={handleReorderQueued} pendingIds={queuePendingIds} fuseBelow={shownFollowUpOptions.length === 0 && !knowledgeFetch.pendingKnowledge} />
               </div>
               {flyingQuote && <FlyingQuote text={flyingQuote.text} from={flyingQuote.from} targetRef={inputAreaRef} onComplete={endQuoteFlight} />}
               <div ref={inputAreaRef} className="relative z-10 dock-inert">
@@ -906,7 +909,7 @@ export default function ComposerDockView({
               memoryMode={currentSlot?.memory_mode ?? 'persistent'}
               sentMessages={sentMessages}
               onEditLastRequest={handleEditLastRequest}
-              followUpOptions={noteChips.spent ? NO_OPTIONS : followUpOptions}
+              followUpOptions={shownFollowUpOptions}
               followUpPicked={followUpPicked}
               quickSend={dashCfg?.quick_send}
               followUpLayout={chatConfig.followUpLayout}
@@ -915,7 +918,7 @@ export default function ComposerDockView({
               // Only the main chat page offers the close; an embedded panel's host owns its lifetime.
               followUpAction={embedded || noteChips.spent ? null : followUpAction}
               // An embedded panel offers notes too: a note leaves the panel's host in charge.
-              followUpNotes={noteChips.spent ? NO_OPTIONS : followUpNotes}
+              followUpNotes={shownFollowUpNotes}
               onFollowUpNote={noteChips.postNote}
               // The close's own final check decides: where it would ask nothing, the chip arms.
               onFollowUpAction={(_action, armInstead) => closeSessionAsking(dispatch, activeSlot, armInstead)}

@@ -1191,6 +1191,10 @@ class AcpEvent:
     child_calls_marked: bool = False
     #: KAS ``_meta.kiro.autoApproval.by`` (``classifier``/``preset``) on a request, else ``""``.
     kas_auto_approval: str = ""
+    #: True when the shell this request's command would run in on Windows is KNOWN
+    #: to start without loading a profile (``kas_engine_features.engine_shell_loads_no_profile``).
+    #: False keeps the name-grant profile refusal.
+    shell_loads_no_profile: bool = False
     # Canonical, NON-model-authored tool identity from adapter-authored
     # ``_meta.kiro`` or ``_meta.goose`` (see ``_dispatch._kiro_tool_name``).
     # ``title`` is LLM-authored prose — for shell tools ``select_tool_title``

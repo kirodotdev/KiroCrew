@@ -41,6 +41,7 @@ from kiro_crew.acp.image_dimension_wedge import (
     format_many_image_dimension_message,
     is_many_image_dimension,
 )
+from kiro_crew.acp.kas_gateway_errors import kas_gateway_error
 from kiro_crew.acp.malformed_request_errors import (
     _RE_MALFORMED_REQUEST,
     ADAPTER_INVALID_JSON_BODY_TEXT,
@@ -245,6 +246,9 @@ class AcpError(Exception):
         self.auth_error_code: str = ""
         # Redacted harness frame behind curated wording; see error_frames.raw_error_detail.
         self.raw_detail: str = ""
+        # The ``data.errorType`` of a KAS model-gateway error, whose text is KAS's and
+        # the gateway's, so no text rule may read it (``acp/kas_gateway_errors.py``).
+        self.kas_gateway_error: str = ""
 
 
 class AcpTimeoutError(AcpError):
@@ -1808,7 +1812,13 @@ def _raise_acp_error(
     runtime, and both harnesses there resolve tokens from kiro-cli's own store,
     so kiro's message is the right answer for it. The retry verdict does not
     depend on it.
+
+    A KAS model-gateway error skips all of this and raises in KAS's own words
+    (``acp/kas_gateway_errors.py``).
     """
+    gateway_error = kas_gateway_error(error)
+    if gateway_error is not None:
+        raise gateway_error
     formatted, worded = _format_acp_error_worded(error, available_models, backend=backend)
     # Detect prompt-busy from the raw error (before formatting rewrites it)
     raw_data = ""

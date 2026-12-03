@@ -209,9 +209,7 @@ function CheckInTile({ icon: Icon, tone, label, status, on, testId }: { icon: Lu
  *  metered. Never a zero for "nobody measured": that reads Not reported. */
 function SpendCard({ spend, name }: { spend: NonNullable<MemberGoals['spend']>; name: string }) {
   const { t } = useTranslation()
-  const value = spend.status === 'pending' ? t('pages.membersPage.goals_spend_pending')
-    : spend.status === 'not_reported' ? t('pages.membersPage.goals_spend_not_reported')
-      : t(spend.partial ? 'pages.membersPage.goals_spend_at_least' : 'pages.membersPage.goals_spend_value', { credits: fmtCredits(spend.credits) })
+  const value = spendSummary(spend, t)
   return (
     <Section title={t('pages.membersPage.goals_spend')} icon={Coins} tone="quiet" testId="crew-goals-spend">
       <span className={cn('block text-[15px] font-semibold leading-snug tabular-nums', spend.status === 'reported' ? 'text-text' : 'text-muted')} data-testid="crew-goals-spend-value">{value}</span>
@@ -298,6 +296,33 @@ function UsageSection({ slug, member, name }: { slug: string; member: string; na
         <span className="block mt-2 text-[12px] text-muted leading-snug">{t('pages.membersPage.goals_usage_hint', { name })}</span>
       </div>
     </Section>
+  )
+}
+
+/** The Credits used line as the Profile tab's row reads it: the same words the
+ *  card shows, or nothing when the gateway could not read it. */
+export function spendSummary(spend: MemberGoals['spend'] | undefined, t: (key: string, opts?: Record<string, unknown>) => string): string {
+  if (!spend) return ''
+  if (spend.status === 'pending') return t('pages.membersPage.goals_spend_pending')
+  if (spend.status === 'not_reported') return t('pages.membersPage.goals_spend_not_reported')
+  return t(spend.partial ? 'pages.membersPage.goals_spend_at_least' : 'pages.membersPage.goals_spend_value', { credits: fmtCredits(spend.credits) })
+}
+
+/** What the Bot spends, on the page the Profile tab's Credits used row pushes:
+ *  Credits used, then Usage. It reads the same goal record the Goals tab does
+ *  (one query key, so a write there keeps the spend line here); a failed or
+ *  pending goal read shows no Credits used card, a failed one says so in its
+ *  place (never a figure kept from an earlier read), and Usage keeps its own rules. */
+export function CrewSpendSections({ slug, member, name }: { slug: string; member: string; name: string }) {
+  const { t } = useTranslation()
+  const goals = useMemberGoals(slug, member)
+  const spend = goals.isError ? undefined : goals.data?.spend
+  return (
+    <div className="flex flex-col gap-3 px-4 py-4" data-testid="crew-spend-sections">
+      {goals.isError && <ErrorNotice message={t('pages.membersPage.goals_spend_load_failed')} askAgent testId="crew-spend-error" />}
+      {spend && <SpendCard spend={spend} name={name} />}
+      <UsageSection slug={slug} member={member} name={name} />
+    </div>
   )
 }
 
@@ -807,10 +832,6 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
         </ul>
       </Section>
       {newGoalModal}
-
-      {goals.spend && <SpendCard spend={goals.spend} name={name} />}
-
-      <UsageSection slug={slug} member={member} name={name} />
 
       <Section
         flush

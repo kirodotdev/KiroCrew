@@ -173,6 +173,9 @@ the version selector (channel tags track their channel; version tags pin).
 version and GHCR confirms that version's image can be pulled, About names it
 ("Version X is available as a container image") with a Release notes link.
 Nothing is applied from there; you still pull the new image as above.
+Below a required minimum version the dashboard shows that `docker pull`
+command in a prompt that cannot be closed. Pulling alone does not end it:
+recreate the container as above, and it starts on the new image.
 
 ## Networking and security model
 
