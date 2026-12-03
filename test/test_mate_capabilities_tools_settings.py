@@ -20,9 +20,9 @@ from kiro_crew import mate_capabilities, mate_spec_policy, mate_worker
 from kiro_crew.agent_capabilities import CapabilityError
 from kiro_crew.config import paths
 
-# A group with a class inside: the projection cannot split it into deny globs, so
-# it stays one nobody can check.
-UNJUDGED = "(touch|mk[a-z]+).*"
+# A Unicode property class: the projection cannot split it into deny globs and the
+# gate cannot read it, so it stays one nobody can check.
+UNJUDGED = "(touch|mk\\p{L}+).*"
 SETTINGS = {"shell": {"deniedCommands": [UNJUDGED]}, "read": {"deniedPaths": ["/secret"]}}
 FILE = {"name": "pixel", "tools": [], "mcpServers": {}, "toolsSettings": SETTINGS}
 
