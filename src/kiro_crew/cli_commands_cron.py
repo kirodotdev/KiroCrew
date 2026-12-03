@@ -1254,6 +1254,10 @@ def _cron_preview(args: argparse.Namespace) -> None:
             self._suppressed("set_session_mode", slot=slot, mode=mode)
             return {"ok": True, "mode": mode}
 
+        def close_session(self, slot: str) -> dict:
+            self._suppressed("close_session", slot=slot)
+            return {"ok": True}
+
         def crew_log_append(self, type: str, data: dict, *, max_age_s: int | None = None) -> dict:
             self._suppressed("crew_log_append", type=type, data=data, max_age_s=max_age_s)
             recorded = {"type": type, "writer": f"cron:{self.job.id}", "member": ""}

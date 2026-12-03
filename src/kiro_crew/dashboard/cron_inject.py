@@ -19,7 +19,7 @@ from kiro_crew.dashboard.chat_persistence import (
 from kiro_crew.dashboard.chat_utils import CRON_NOTIFICATION_KIND, redact_display_content
 from kiro_crew.dashboard.chat_utils_slots import cron_tab_name
 from kiro_crew.dashboard.display_floor import DISPLAY_FLOOR_KEY, clip_to_floor, read_display_floor
-from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
+from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key, gateway_key_holder
 from kiro_crew.dashboard.slot_persistence.metadata_values import (
     _mark_source_links_off_unread,
     _restore_source_links_off,
@@ -698,8 +698,9 @@ def _bind_cron_slot(
     """
     link_key = session_key or f"cron:{job.id}"
     name = cron_tab_name(link_key)
-    # An app-owned slot under the job's key is never adopted: linking it would
-    # hand the app the job's transcript. Nothing is bound or surfaced instead.
+    # A slot an app owns or a script cron opened under the job's key is never
+    # adopted: linking it would hand that holder the job's transcript. Nothing is
+    # bound or surfaced instead.
     if app_holds_gateway_key(state, name, "cron.bind_slot"):
         return None
     # Whether this call MINTS the tab decides whether it is filed into the job's
@@ -1035,10 +1036,9 @@ def inject_cron_result_to_dashboard(
     state.push_slots_update()
 
 
-def _app_owned(slot: Any) -> bool:
-    """Whether *slot* carries an owner app, which the cron binder never adopts."""
-    owner = getattr(slot, "_app", "") if slot is not None else ""
-    return isinstance(owner, str) and bool(owner)
+def _held_by_another(slot: Any) -> bool:
+    """Whether an app or a script cron holds *slot*, which the cron binder never adopts."""
+    return bool(gateway_key_holder(slot)[0])
 
 
 #: The ``closed_id`` of the close the person made with the tab's own close button.
@@ -1126,7 +1126,7 @@ async def prefetch_cron_history(
     slot already exists AND is already linked, because that is exactly the state
     in which the injection does not consume ``history`` at all. ``None`` is a
     legal value for the parameter, so the skip needs no special handling at the
-    call site. Also skipped when an app owns the slot under that key: the binder
+    call site. Also skipped when an app or a script cron holds the slot under that key: the binder
     stands down there (``slot_ownership.app_holds_gateway_key``) and consumes
     nothing either. ``session_key`` reads one ``new_chat_per_run`` run's
     transcript instead of the job's.
@@ -1141,7 +1141,7 @@ async def prefetch_cron_history(
         return None
     history_key = session_key or f"cron:{job_id}"
     slot = state.get_slot(cron_tab_name(history_key))
-    if slot is not None and (slot.linked_session_key or _app_owned(slot)):
+    if slot is not None and (slot.linked_session_key or _held_by_another(slot)):
         return None
     if fresh and not session_key and slot is None:
         try:
@@ -1179,8 +1179,8 @@ async def prefetch_cron_dismissed(state: DashboardState, job_id: str) -> object:
     slot_name = f"cron-{job_id}"
     history_key = f"cron:{job_id}"
     slot = state.get_slot(slot_name)
-    if _app_owned(slot):
-        # The binder stands down on an app-owned slot; nothing to restore into.
+    if _held_by_another(slot):
+        # The binder stands down on such a slot; nothing to restore into.
         return _DISMISSED_UNREAD
     binding = slot.linked_session_key if slot is not None else ""
     if slot is not None and binding and (binding != history_key or slot._dismissed_hydrated):
@@ -1264,7 +1264,7 @@ async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:
     # tab in the workspace the turn runs in, an already linked tab included.
     workspace = await asyncio.to_thread(cron_tab_workspace, job)
     slot = state.get_slot(f"cron-{job.id}")
-    if _app_owned(slot):
+    if _held_by_another(slot):
         # Never adopted (see _bind_cron_slot). Returned before any transcript
         # read, and with no audit row: the result injection records the one
         # refusal per run.

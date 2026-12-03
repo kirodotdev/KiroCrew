@@ -164,7 +164,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
     if app_denied is not None:
         return app_denied
     slot_name = f"cron-{job_id}"
-    # The job's tab key is held by an app's slot: it is not adopted (see
+    # The job's tab key is held by an app's or a script cron's slot: it is not adopted (see
     # slot_ownership.app_holds_gateway_key), so there is no tab to open.
     if app_holds_gateway_key(
         state, slot_name, "cron.to_chat", actor=str(request.get("app") or "dashboard")

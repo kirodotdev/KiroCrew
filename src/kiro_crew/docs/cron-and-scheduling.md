@@ -172,8 +172,27 @@ A script can also drive dashboard sessions. Each method raises `RuntimeError` ca
 - `ctx.open_session(name, folder_id=..., agent=..., model=...)` opens a session and returns its slot key. Omitted arguments take the gateway's defaults. A non-empty `name` is also the session's title, so the sidebar shows it instead of an auto-generated one. The title is set only when the session is created; reopening the same name keeps its current title, including one you renamed.
 - `ctx.send_to_session(slot, message)` queues the message as that slot's next turn and returns at once: `{"ok": True, "slot": <key>}` when the slot was idle, or `{"ok": True, "queued": True, "queue_id": <id>}` when it was busy.
 - `ctx.set_session_mode(slot, mode)` sets that session's tool approval mode to `trust` or `trust_reads` and returns `{"ok": True, "mode": <mode>}`. Any other mode is refused with `mode_not_allowed` and an unnamed slot with `slot_required`.
+- `ctx.close_session(slot)` closes a session this job opened, the way closing its tab does, and returns `{"ok": True}`. The session moves to History, where you can reopen it, and its agent session ends instead of idling until `session.timeout_secs`, which frees the agent process that session held. Nothing is deleted. A turn still running on it is stopped, so close a session once its work is done. It also closes a session you have since typed in; your messages are archived with it.
 
-Folder names, session names and messages are redacted like `notify()` text. With `agent.session_control` off, `open_session`, `send_to_session` and `set_session_mode` are refused with `session_control_disabled`; `send_to_session` or `set_session_mode` on a slot another creator made is refused with `not_creator`. A cron bound to a Bot is refused on `open_session` and `send_to_session`. These calls use the cron's own internal credential: do not shell out to `kirocrew token` for a dashboard token.
+One run opens a session and hands it its work. `send_to_session` returns at once and the turn runs on the gateway, so this run does not close it:
+
+```python
+def run(ctx):
+    slot = ctx.open_session("On-shift check 09:15")
+    ctx.send_to_session(slot, "Check the queue and report.")
+```
+
+A later run of the same job closes it, once that work is done. `open_session` with the same name returns the same session while it is open:
+
+```python
+def run(ctx):
+    slot = ctx.open_session("On-shift check 09:15")
+    ctx.close_session(slot)
+```
+
+A job that opens a session on every run and never closes it leaves each one idle, with its agent process, for `session.timeout_secs` (an hour by default). Close them as above. To end them sooner without changing the script, set [`session.automated_idle_timeout_secs`](configuration.md): it is the idle timeout of a session whose last turn a job sent, and it is off by default.
+
+Folder names, session names and messages are redacted like `notify()` text. A session name that starts with `cron-` or `workflow-` is refused with `not_creator`: the gateway keeps those names for the tabs of scheduled runs. With `agent.session_control` off, `open_session`, `send_to_session` and `set_session_mode` are refused with `session_control_disabled`; `send_to_session` or `set_session_mode` on a slot another creator made is refused with `not_creator`. `close_session` on a slot another creator made is refused with `not_creator`, or with `owner_only` when the script runs in its sandbox, and the session stays open; on a slot that is not open, one already closed included, it is refused with `slot_not_found`, or `owner_only` in the sandbox. A cron bound to a Bot is refused on `open_session` and `send_to_session`. These calls use the cron's own internal credential: do not shell out to `kirocrew token` for a dashboard token.
 
 Preview a script cron locally with real MCP tools. Notifications are printed instead of delivered. The session calls above and `ctx.crew_log_append()` are printed instead of made, and each returns a stand-in of the shape the real call returns: `list_session_folders()` returns no folders, and the gateway's refusals are not simulated:
 

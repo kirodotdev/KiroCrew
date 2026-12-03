@@ -32,6 +32,18 @@ The final group pins ``ScriptContext.set_session_mode`` and the cron rules on
 slot and is refused every other mode, the owner's slot, another job's slot and
 the route itself while the switch is off, each refusal audited, while the owner
 keeps every mode on every slot.
+
+The close group pins ``ScriptContext.close_session`` and the creator fence on
+``DELETE /api/chat/slots/{slot}``. A script job that opens a session per run and
+closes it leaves no session of its own open, its agent process ended and its
+transcript closed in History, where the owner reopens it. The owner's slot and
+another job's slot are refused and stay open, a second close is refused, and a
+close reaches a running turn, a session the owner typed in, a session a crashed
+run left open and a session restored by a restart.
+
+The switch group pins what ``agent.session_control`` does not gate: with it off,
+a sandboxed cron still reaches project, workspace, agent, fork and close on a
+slot it opened, and is still refused opening a chat or sending a turn.
 """
 
 from __future__ import annotations
@@ -779,3 +791,507 @@ async def test_a_switched_off_gateway_refuses_a_cron_key_resetting_a_session(
         key = (await gw.post_json("/api/chat/slots", {"name": "Owner tab"}))["key"]
 
         await _assert_switched_off_refusal(await _cron_resets(gw, key))
+
+
+# ── closing a cron-opened session ──
+
+#: Wakes of the reported job inside one ``session.timeout_secs`` window.
+_SHIFT_RUNS = 3
+
+#: Where the kernel places the script, and the code a slot it may not close answers.
+#: ``sandbox`` is a scheduled script on Linux and macOS, judged first by the
+#: sandboxed-caller checkpoint; ``host`` is Windows, or a script run outside the sandbox.
+_PLACEMENTS = [("sandbox", "owner_only"), ("host", "not_creator")]
+
+
+def _set_session_timeout(home: Path, secs: int) -> None:
+    """Pin ``session.timeout_secs`` in the operator's override file, keeping the rest."""
+    path = home / "config.local.json"
+    doc = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    doc.setdefault("session", {})["timeout_secs"] = secs
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _place_cron_calls(monkeypatch: pytest.MonkeyPatch, placement: str) -> None:
+    """Answer the kernel placement read for this test's cron calls.
+
+    This process cannot enter the script sandbox, so the placement is set at its one
+    read, as ``test/test_sandboxed_internal_chat_caller.py`` sets it.
+    """
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.token_auth_sessionless._caller_on_host",
+        lambda request: placement == "host",
+    )
+
+
+def _history_key(key: str) -> str:
+    """The key History knows slot *key*'s transcript by."""
+    from kiro_crew.dashboard.chat_utils import slot_transcript_key
+
+    return slot_transcript_key(key)
+
+
+async def _cron_closes(gw, key: str, job_id: str = _JOB_ID):
+    """``DELETE /api/chat/slots/{key}`` as the script job *job_id*."""
+    return await gw.delete(
+        f"/api/chat/slots/{key}", auth=False, headers=gw.mcp_headers(f"cron:{job_id}")
+    )
+
+
+async def _shift_run(
+    gw, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: int, *, close: bool
+) -> tuple[str, str, object]:
+    """One wake of the reported script, with its own context as each run has.
+
+    Opens a session, seeds it, waits for the turn to end and, with *close*, closes
+    it. Returns the slot key, its session key and the provider that ran the turn.
+    """
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    with _script_context(gw, tmp_path, monkeypatch) as ctx:
+        key = await asyncio.to_thread(ctx.open_session, f"On-shift check {run}")
+        await asyncio.to_thread(ctx.send_to_session, key, f"On-shift check {run}.")
+        slot = gw.state._slots[key]
+        await async_wait_until(
+            lambda: not slot.running, describe=lambda: f"run {run} is still running"
+        )
+        session_key = effective_session_key(slot)
+        provider = gw.state.sessions.get_provider(session_key)
+        # The idle session keeps its agent process: this is what piles up.
+        assert provider is not None and provider.is_alive(), session_key
+        if close:
+            assert await asyncio.to_thread(ctx.close_session, key) == {"ok": True}
+    return key, session_key, provider
+
+
+async def _assert_closed_into_history(gw, key: str, session_key: str, provider: object) -> None:
+    """The slot is gone, its agent process ended, and History holds the transcript."""
+    assert key not in gw.state._slots
+    assert not gw.state.sessions.has_session(session_key)
+    await async_wait_until(
+        lambda: not provider.is_alive(),  # type: ignore[attr-defined]
+        describe=lambda: f"the agent process of {key!r} is still alive",
+    )
+    meta = await _persisted_meta(gw, key)
+    assert meta.get("closed") is True, meta
+    assert meta.get("created_by") == f"cron:{_JOB_ID}", meta
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placement", [p for p, _ in _PLACEMENTS])
+async def test_a_15_minute_script_cron_that_closes_its_sessions_leaves_none_idle(
+    gateway_boot,
+    integration_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    placement: str,
+) -> None:
+    """The reported setup: a script job every 15 minutes, ``session.timeout_secs`` 3600.
+
+    Each wake opens a session. Without a close, every wake inside the hour leaves its
+    session open with an idle agent process. With ``ctx.close_session`` none is left
+    and each one is in History, where the owner can reopen it.
+
+    ``sandbox`` is where a scheduled script runs on Linux and macOS: there the close
+    also needs the checkpoint to admit a cron on a slot it opened. ``host`` does not.
+    """
+    _set_session_timeout(integration_home, 3600)
+    _place_cron_calls(monkeypatch, placement)
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        gw.state.crons._jobs[-1].schedule.every_secs = 900
+        cron_key = f"cron:{_JOB_ID}"
+
+        def _open_cron_slots() -> set[str]:
+            return {k for k, s in gw.state._slots.items() if s._created_by == cron_key}
+
+        # A script that never closes: one idle session, and one agent process, per wake.
+        left = [
+            await _shift_run(gw, tmp_path, monkeypatch, run, close=False)
+            for run in range(_SHIFT_RUNS)
+        ]
+        assert _open_cron_slots() == {key for key, _, _ in left}
+        assert all(gw.state.sessions.has_session(session) for _, session, _ in left)
+        assert all(provider.is_alive() for _, _, provider in left)  # type: ignore[attr-defined]
+
+        # The same script calling close once its turn ended: none of its own is left.
+        closed = [
+            await _shift_run(gw, tmp_path, monkeypatch, _SHIFT_RUNS + run, close=True)
+            for run in range(_SHIFT_RUNS)
+        ]
+        assert _open_cron_slots() == {key for key, _, _ in left}
+        for key, session_key, provider in closed:
+            await _assert_closed_into_history(gw, key, session_key, provider)
+
+        # Archived, not deleted: History lists each one and the owner reopens it.
+        listed = [s["key"] for s in (await gw.get_json("/api/sessions"))["sessions"]]
+        for key, _, _ in closed:
+            assert any(key in entry for entry in listed), (key, listed)
+        history_key = _history_key(closed[0][0])
+        resumed = await gw.post_json(
+            f"/api/chat/slots/{history_key}/resume",
+            {"name": history_key, "key": history_key, "title": history_key},
+        )
+        assert resumed["ok"] is True, resumed
+        assert f"On-shift check {_SHIFT_RUNS}." in [m["content"] for m in resumed["messages"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("placement", "code"), _PLACEMENTS)
+async def test_a_cron_key_cannot_close_the_owners_slot(
+    gateway_boot, monkeypatch: pytest.MonkeyPatch, placement: str, code: str
+) -> None:
+    _place_cron_calls(monkeypatch, placement)
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        key = (await gw.post_json("/api/chat/slots", {"name": "Owner tab"}))["key"]
+        await _seed_and_settle(gw, key, "Owner notes.")
+        slot = gw.state._slots[key]
+        rows_before = list(slot.messages)
+
+        resp = await _cron_closes(gw, key)
+
+        body = await resp.text()
+        assert resp.status == 403, body
+        assert json.loads(body).get("code") == code, body
+        assert gw.state._slots[key] is slot
+        assert list(slot.messages) == rows_before
+        assert not (await _persisted_meta(gw, key)).get("closed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("placement", "code"), _PLACEMENTS)
+async def test_a_cron_key_cannot_close_another_jobs_slot(
+    gateway_boot, monkeypatch: pytest.MonkeyPatch, placement: str, code: str
+) -> None:
+    _place_cron_calls(monkeypatch, placement)
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        _register_script_job(gw, _OTHER_JOB_ID)
+        key = await _cron_opens(gw, "Nightly triage")
+        slot = gw.state._slots[key]
+
+        resp = await _cron_closes(gw, key, _OTHER_JOB_ID)
+
+        body = await resp.text()
+        assert resp.status == 403, body
+        assert json.loads(body).get("code") == code, body
+        assert gw.state._slots[key] is slot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("placement", "status", "code"),
+    [("sandbox", 403, "owner_only"), ("host", 404, "slot_not_found")],
+)
+async def test_a_second_close_is_refused_and_changes_nothing(
+    gateway_boot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    placement: str,
+    status: int,
+    code: str,
+) -> None:
+    _place_cron_calls(monkeypatch, placement)
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        key, session_key, provider = await _shift_run(gw, tmp_path, monkeypatch, 0, close=True)
+        await _assert_closed_into_history(gw, key, session_key, provider)
+        closed_at = (await _persisted_meta(gw, key)).get("closed_at")
+
+        with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            with pytest.raises(RuntimeError, match=rf"HTTP {status}.*{code}"):
+                await asyncio.to_thread(ctx.close_session, key)
+
+        assert key not in gw.state._slots
+        assert (await _persisted_meta(gw, key)).get("closed_at") == closed_at
+
+
+@pytest.mark.asyncio
+async def test_a_close_stops_a_turn_that_is_still_running(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tab's ✕ on a busy session: the turn is stopped and what it wrote is kept."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.testing.fake_acp_backend import SLOW_TRIGGER
+
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            key = await asyncio.to_thread(ctx.open_session, "On-shift check")
+            await asyncio.to_thread(ctx.send_to_session, key, f"{SLOW_TRIGGER} On-shift check.")
+            slot = gw.state._slots[key]
+            await async_wait_until(
+                lambda: slot.running and gw.state.sessions.has_session(effective_session_key(slot)),
+                describe=lambda: "the slow turn never started",
+            )
+            session_key = effective_session_key(slot)
+            provider = gw.state.sessions.get_provider(session_key)
+
+            assert await asyncio.to_thread(ctx.close_session, key) == {"ok": True}
+
+        await _assert_closed_into_history(gw, key, session_key, provider)
+        await async_wait_until(
+            lambda: not slot.running, describe=lambda: "the stopped turn kept running"
+        )
+        rows = await gw.get_json(f"/api/sessions/{_history_key(key)}")
+        assert any(SLOW_TRIGGER in str(r.get("content")) for r in rows), rows
+
+
+@pytest.mark.asyncio
+async def test_a_close_archives_a_session_the_owner_took_over(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's follow-up in a cron-opened session is archived with it, not lost."""
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        key, session_key, provider = await _shift_run(gw, tmp_path, monkeypatch, 0, close=False)
+        await _seed_and_settle(gw, key, "Owner follow-up.")
+
+        with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            assert await asyncio.to_thread(ctx.close_session, key) == {"ok": True}
+
+        await _assert_closed_into_history(gw, key, session_key, provider)
+        history_key = _history_key(key)
+        resumed = await gw.post_json(
+            f"/api/chat/slots/{history_key}/resume",
+            {"name": history_key, "key": history_key, "title": history_key},
+        )
+        assert "Owner follow-up." in [m["content"] for m in resumed["messages"]], resumed
+
+
+@pytest.mark.asyncio
+async def test_a_later_run_closes_a_session_a_crashed_run_left_open(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that raises before its close leaves the session as today; the next run closes it."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        with pytest.raises(RuntimeError, match="the script crashed"):
+            with _script_context(gw, tmp_path, monkeypatch) as ctx:
+                key = await asyncio.to_thread(ctx.open_session, "On-shift check")
+                await _seed_and_settle(gw, key, "On-shift check.", _JOB_ID)
+                raise RuntimeError("the script crashed")
+        session_key = effective_session_key(gw.state._slots[key])
+        provider = gw.state.sessions.get_provider(session_key)
+        assert provider is not None and provider.is_alive()
+
+        with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            # The same name returns the open session, which is how a later run finds it.
+            assert await asyncio.to_thread(ctx.open_session, "On-shift check") == key
+            assert await asyncio.to_thread(ctx.close_session, key) == {"ok": True}
+
+        await _assert_closed_into_history(gw, key, session_key, provider)
+
+
+@pytest.mark.asyncio
+async def test_a_cron_closes_its_session_after_a_gateway_restart(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart between the open and the close keeps the session the job's to close."""
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        key = await _cron_opens(gw, "On-shift check")
+        await _seed_and_settle(gw, key, "On-shift check.", _JOB_ID)
+
+        await gw.restart()
+        _register_script_job(gw)
+        assert gw.state._slots[key]._created_by == f"cron:{_JOB_ID}"
+
+        with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            assert await asyncio.to_thread(ctx.close_session, key) == {"ok": True}
+
+        assert key not in gw.state._slots
+        meta = await _persisted_meta(gw, key)
+        assert meta.get("closed") is True, meta
+
+
+# ── the session-control switch and a cron's own slot ──
+
+#: The own-slot routes of ``sandboxed_internal_caller.OWN_SLOT_ROUTES``, as
+#: ``(method, path after the slot, body, the handler's own answer)``. The fork
+#: handler answers an empty chat with its own ``no_messages_to_fork``, which a
+#: caller only reaches once the checkpoint has admitted it.
+_OWN_SLOT_ROUTES = [
+    ("POST", "/project", {"project": ""}, (200, None)),
+    ("POST", "/workspace", {"workspace": "default"}, (200, None)),
+    ("POST", "/agent", {"agent": "kirocrew"}, (200, None)),
+    ("POST", "/fork", {}, (400, "no_messages_to_fork")),
+    ("DELETE", "", None, (200, None)),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "suffix", "body", "answer"),
+    _OWN_SLOT_ROUTES,
+    ids=["project", "workspace", "agent", "fork", "close"],
+)
+async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_slot(
+    gateway_boot,
+    integration_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    suffix: str,
+    body: dict | None,
+    answer: tuple[int, str | None],
+) -> None:
+    """With ``agent.session_control`` off the five own-slot routes still admit a cron
+    on a slot it opened, while opening a chat and sending a turn stay refused."""
+    from kiro_crew.dashboard.state import SlotOrigin
+
+    _switch_session_control_off(integration_home)
+    _place_cron_calls(monkeypatch, "sandbox")
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        # The switch refuses the cron's open, so its slot is placed the way a run
+        # before the switch was turned off left it.
+        slot = gw.state.get_or_create_slot("nightly-triage", origin=SlotOrigin.CRON)
+        slot._created_by = f"cron:{_JOB_ID}"
+        headers = gw.mcp_headers(f"cron:{_JOB_ID}")
+
+        resp = await gw.request(
+            method,
+            f"/api/chat/slots/{slot.key}{suffix}",
+            json_body=body,
+            auth=False,
+            headers=headers,
+        )
+
+        text = await resp.text()
+        assert (resp.status, json.loads(text).get("code")) == answer, text
+        await _assert_switched_off_refusal(
+            await _cron_post(gw, "/api/chat/slots", {"name": "Another triage"})
+        )
+        await _assert_switched_off_refusal(
+            await _cron_post(gw, "/api/chat?ws=1", {"slot": slot.key, "message": "Triage."})
+        )
+
+
+#: A second job, with the shape of a minted id, and the tab the gateway names for it.
+_TAB_JOB_ID = "0badf00d"
+_TAB_NAME = f"cron-{_TAB_JOB_ID}"
+_TAB_JOB_RESULT = "Weekly digest: 3 open items."
+
+#: Names the gateway gives its own tabs, in the spellings a request can carry.
+_GATEWAY_TAB_NAMES = [
+    _TAB_NAME,
+    f"cron-{_TAB_JOB_ID}-1ee7c0de",
+    f"Cron-{_TAB_JOB_ID.upper()}",
+    f"dashboard:{_TAB_NAME}",
+    "workflow-r1",
+]
+
+
+def _register_tab_job(gw):
+    """Record the second job, one that gets a ``cron-<id>`` tab at its run start."""
+    from kiro_crew.cron import CronJob
+
+    job = CronJob(id=_TAB_JOB_ID, name="weekly digest", message="", script="digest.py:run")
+    gw.state.crons._jobs.append(job)
+    return job
+
+
+async def _run_start_and_delivery(gw, job) -> None:
+    """What the gateway does for *job*'s tab around one run: pre-create, then deliver."""
+    from kiro_crew.dashboard import cron_inject
+
+    await cron_inject.ensure_cron_slot(gw.state, job)
+    cron_inject.inject_cron_result_to_dashboard(
+        gw.state,
+        job,
+        _TAB_JOB_RESULT,
+        history=await cron_inject.prefetch_cron_history(gw.state, job.id),
+        dismissed=await cron_inject.prefetch_cron_dismissed(gw.state, job.id),
+        stored_folder=await cron_inject.stored_cron_folder(gw.state, job.id),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", _GATEWAY_TAB_NAMES)
+async def test_a_cron_key_cannot_open_a_slot_under_a_gateway_tab_name(gateway_boot, name) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        _register_tab_job(gw)
+        slots_before = set(gw.state._slots)
+
+        resp = await _cron_post(gw, "/api/chat/slots", {"name": name})
+
+        await _assert_not_creator_refusal(resp)
+        assert set(gw.state._slots) == slots_before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", _GATEWAY_TAB_NAMES)
+async def test_a_cron_key_cannot_seed_a_slot_under_a_gateway_tab_name(gateway_boot, name) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        _register_tab_job(gw)
+        slots_before = set(gw.state._slots)
+
+        resp = await _cron_post(gw, "/api/chat?ws=1", {"slot": name, "message": "Seed."})
+
+        await _assert_not_creator_refusal(resp)
+        assert set(gw.state._slots) == slots_before
+
+
+@pytest.mark.asyncio
+async def test_a_cron_key_still_opens_a_slot_whose_name_only_starts_like_cron(gateway_boot) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+
+        key = await _cron_opens(gw, "cronjob-notes")
+
+        assert gw.state._slots[key]._created_by == f"cron:{_JOB_ID}"
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_still_mints_a_jobs_tab_and_delivers_into_it(gateway_boot) -> None:
+    async with gateway_boot() as gw:
+        job = _register_tab_job(gw)
+
+        await _run_start_and_delivery(gw, job)
+
+        tab = gw.state._slots[_TAB_NAME]
+        assert tab.linked_session_key == f"cron:{_TAB_JOB_ID}"
+        assert _TAB_JOB_RESULT in json.dumps(tab.messages, default=str)
+
+
+@pytest.mark.asyncio
+async def test_a_jobs_tab_is_never_made_from_another_jobs_slot(gateway_boot) -> None:
+    """A slot one job's script holds under another job's tab name stays that script's own
+    session: the other job's run does not attach to it, so the script's mode change
+    and its turn do not land in the other job's session."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.state import SlotOrigin
+
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        job = _register_tab_job(gw)
+        # The create route refuses this name, so the slot is placed directly:
+        # this checks the binder on its own, apart from admission.
+        slot = gw.state.get_or_create_slot(_TAB_NAME, origin=SlotOrigin.CRON)
+        slot._created_by = f"cron:{_JOB_ID}"
+
+        await _run_start_and_delivery(gw, job)
+
+        assert gw.state._slots[_TAB_NAME] is slot
+        assert slot.linked_session_key == ""
+        assert _TAB_JOB_RESULT not in json.dumps(slot.messages, default=str)
+
+        resp = await _cron_sets_mode(gw, _TAB_NAME, "trust")
+        assert resp.status == 200, await resp.text()
+        await _seed_and_settle(gw, _TAB_NAME, "The dispatcher's own turn.", _JOB_ID)
+
+        # Both landed on the script's own session, not on the other job's.
+        assert effective_session_key(slot) == f"dashboard:{_TAB_NAME}"
+        log = gw.state.conversation_log
+        job_key = f"cron:{_TAB_JOB_ID}"
+        job_rows = (
+            await asyncio.to_thread(log.read_messages, job_key)
+            if await asyncio.to_thread(log.has_log, job_key)
+            else []
+        )
+        assert "The dispatcher's own turn." not in json.dumps(job_rows, default=str)
