@@ -18,6 +18,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Row, TONE } from './profileRow'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { useGuideRevealScope } from '../../guide/GuideRevealScope'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from '../../components/chat-input/escapeOwners'
 
 /** The card's four tabs, in strip order (crewmate-panel IA sketch). */
 export const PROFILE_TABS = ['sessions', 'schedule', 'goals', 'profile'] as const
@@ -259,19 +261,21 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
   }, [setTabStack])
 
   // Escape belongs to this card only. A key event in the roster switcher,
-  // the chat composer, or another overlay never reaches it.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !rootRef.current?.contains(e.target as Node)) return
-      const target = e.target as HTMLElement
-      if (!pushed && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
-      e.stopPropagation()
-      if (pushed) p.onRequestBack(popPage)
-      else p.onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [pushed, p, popPage])
+  // the chat composer, or another overlay never reaches it. It answers through
+  // the Escape stack (#25202), ranked with the flyouts, so a press inside the
+  // card pops or closes it and never also reaches a layer under it. A dialog,
+  // a menu, IME composition and a `[data-escape-owner]` keep their own press.
+  useEscapeLayer(true, e => {
+    const target = e.target
+    if (!(target instanceof HTMLElement) || !rootRef.current?.contains(target)) return 'pass'
+    // A dialog that holds the whole card (a phone sheet) is not another dialog.
+    if (e.isComposing || escapeFromAnotherDialog(e, rootRef.current.closest('[role="dialog"]'))) return 'yield'
+    if (target.closest('[data-escape-owner], [role="menu"]')) return 'yield'
+    if (!pushed && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return 'pass'
+    if (pushed) p.onRequestBack(popPage)
+    else p.onClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
 
   const push = (page: Pushed) => {
     openerRef.current = captureOpener()

@@ -1148,6 +1148,12 @@ class AcpProvider(LLMProvider):
         if isinstance(self._client, AcpSessionProvider):
             self._client.set_mcp_consent_hook(hook)
 
+    def kas_mcp_app_channel(self) -> Any:
+        # Only the shared runtime's session talks to KAS, as above.
+        if isinstance(self._client, AcpSessionProvider):
+            return self._client.kas_mcp_app_channel()
+        return None
+
     def mcp_sign_in_ended(self, server_name: str) -> bool:
         return isinstance(self._client, AcpSessionProvider) and self._client.mcp_sign_in_ended(
             server_name

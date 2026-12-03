@@ -3347,10 +3347,17 @@ that ignored `permissions.sessionApproval` and never had a consent moment.
 `_read_installed` reads such a record as pending when the live manifest
 declares the grant, so `app_can_manage_session_approvals` refuses it; that
 check decides from one manifest read and one record read, and also refuses a
-record it cannot read. `list_apps`, `get_app` and the frame-sources scan hand
-`_read_installed` a reader of the app's manifest (`_manifest_reader`), so the
-consent check and their own use share one read of a manifest that parses, made
-after the record is read; nothing is kept between calls.
+record it cannot read. `list_apps` and `get_app` hand `_read_installed` a
+reader of the app's manifest (`_manifest_reader`), so the consent check and
+their own use share one read of a manifest that parses, made after the record
+is read; nothing is kept between calls. Two readers that never read the flag
+pass `check_consent=False`, which skips the check and its manifest read, so the
+flag they get is only the value decoded from the file: `builtin_owns_installed`
+(it reads `source` and `origin`, so a built-in's `app.json`, missing or one whose
+stat fails, never changes its ownership answer) and the frame-sources scan's
+first read of each record (it skips a disabled app, which costs no manifest
+read). The scan reads an enabled app's record again as `list_apps` does, with a
+reader of the manifest. The owner's disable still applies.
 `_write_installed` judges the record on disk, not the
 caller's copy: it never turns one that is key-less or already pending into
 "no consent needed" unless the write is `enable_app`'s consent write or the
@@ -7990,7 +7997,12 @@ issue 32727: approve once on the install card, ask again only on change, on by d
 once approved). Any other installed app is third party, and its block is read from its
 data-home `app.json` by `app_agent_tools.third_party_tools`, which keeps a tool only
 when the app's approved set holds the tool's entry in the `agentTools` grant family
-(`apps/agent_tool_grants.py`). An entry is `<tool name>@<digest>`, the digest the first
+(`apps/agent_tool_grants.py`). The shipped names are checked first
+(`app_agent_tools._third_party_names`): a shipped name (one the shipped roots hold, or
+the app of a tool `shipped_tools` returns) is never third party, so the first-party
+names, which read every built-in's install record, are read only when another name is
+asked, as for a third-party app's row in `list_apps`. An entry is
+`<tool name>@<digest>`, the digest the first
 12 hex characters of SHA-256 over the canonical JSON of the block's `route` and the
 tool's `title`, `description`, input schema, `timeoutSeconds`, `result`, `strictSession`
 and `maxResultChars`, so any change to those is a new entry. The family is a top-level

@@ -80,10 +80,15 @@ def _no_managed_agent_shadow_scan(_floor_monkeypatch):
     # resolver, which fails closed when a loaded runner misses its budget. These
     # tests own spawn lifecycle, not that gate, whose contract
     # test_managed_agent_shadow covers; stub it as test_kiro_acp_engine_pin does.
-    from kiro_crew.acp import managed_agent_shadow
+    # The project-agent command gate resolves it the same way;
+    # test_project_agent_commands covers that one.
+    from kiro_crew.acp import managed_agent_shadow, project_agent_commands
 
     _floor_monkeypatch.setattr(
         managed_agent_shadow, "managed_agent_shadow_refusal", lambda agent, work_dir: None
+    )
+    _floor_monkeypatch.setattr(
+        project_agent_commands, "project_agent_command_refusal", lambda agent, work_dir: None
     )
 
 
