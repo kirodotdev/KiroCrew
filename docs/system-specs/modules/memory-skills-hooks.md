@@ -2282,7 +2282,8 @@ its first overview read is still in flight. Under the line it shows the shared
 `Progress` bar in its indeterminate state (`memoryGraph/GraphLoading.tsx`): the
 answer carries no count to fill it. The bar holds its place from the first frame
 and rises in after 300 ms (`animate-rise-late`), so a quick answer never shows
-it. Under reduced motion it appears still after the same wait. Each node carries
+it. Under reduced motion it appears still after the same wait, as a row of
+dashes along the track, which cannot be read as a fill. Each node carries
 `weight`, recall's weight for it (`episodic_search.recall_weight`, the same age
 decay recall ranks by, computed for the start of the current UTC day by
 `memory_graph_service._weight_day`, the same day that keys the refresh), refreshed at the UTC day change (seen by the first refresh after it), when the tier's effective
