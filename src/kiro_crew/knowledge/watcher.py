@@ -164,9 +164,14 @@ class KnowledgeWatcher:
             nonlocal sweep_chunks_used
 
             # Folder sources (local_folder, obsidian_vault), least-recently-
-            # ATTEMPTED first, the same rotation as the single-file loop below:
-            # the loop stops once the shared budget is spent, so a busy folder
-            # served first on every sweep would starve the folders behind it.
+            # ATTEMPTED first, by the single-file loop's order key: the loop
+            # stops once the shared budget is spent, so a busy folder served
+            # first on every sweep would starve the folders behind it. A folder
+            # is stamped only when its scan charged chunks, one that then
+            # reported an error included. An idle scan, or one that raised
+            # before charging, starves no one and is not stamped: stamping it
+            # would rewrite its sources row (and move ``updated_at``, which
+            # orders the sources list) on every sweep.
             folder_rows = await self._store_rows(
                 "SELECT id, uri, source_type, properties, sync_status, last_synced "
                 "FROM sources WHERE source_type IN ({})".format(
@@ -208,22 +213,20 @@ class KnowledgeWatcher:
                         else:
                             budget = min(budget, remaining)
 
+                    charged = 0
                     try:
                         stats = await self._folder_watcher.scan_source(
                             source,
                             chunk_budget=budget,
                             embed_priority=PRIORITY_BULK,
                         )
-                    except Exception:
-                        # A scan that raised was a turn too, so it rotates back
-                        # like the single-file loop's failed rows; the row-level
-                        # handler logs the error.
-                        await self._stamp_attempt(source["id"])
-                        raise
-                    # Charged before the stamp, whose write can raise on a
-                    # locked database, so a spent scan is never left uncharged.
-                    sweep_chunks_used += stats.get("chunks_ingested", 0)
-                    await self._stamp_attempt(source["id"])
+                        charged = stats.get("chunks_ingested", 0)
+                        # Charged before the stamp, whose write can raise on a
+                        # locked database, so a spent scan is never left uncharged.
+                        sweep_chunks_used += charged
+                    finally:
+                        if charged:
+                            await self._stamp_attempt(source["id"])
                     if stats.get("error"):
                         logger.warning("Folder scan error for %s: %s", source["uri"], stats["error"])
                     elif any(stats.get(k, 0) for k in ("new", "changed", "deleted")):

@@ -475,10 +475,14 @@ property, 0 = unbounded), capped in turn by the watcher's global
 decides how fast. It applies to the confirm- and resume-triggered scans as well as the sweep,
 because the confirm scan is the largest burst — nothing is ingested yet, so every
 discovered file is new. The sweep serves folder sources **least-recently-attempted
-first**, the same rotation and order key as the single-file loop below: each scanned
-folder, one whose scan raised included, stamps `sweep_attempted_at` and moves to the
-back, so a busy folder that spends the whole global budget cannot starve the folders
-added after it. Paused and `pending_confirmation` rows are skipped before the scan and
+first**, by the same order key as the single-file loop below. A folder is stamped
+(`sweep_attempted_at`) and moves to the back only when its scan charged chunks to the
+sweep (`chunks_ingested > 0`), including a scan that charged and then reported an
+error, so a busy folder that spends the whole global budget cannot starve the folders
+added after it. An idle scan, or one that raised before charging, starves no one and
+is not stamped: an idle folder's sources row is left untouched, so its `updated_at`,
+which orders the sources list and the Library's by-source listing, does not move on
+every sweep. Paused and `pending_confirmation` rows are skipped before the scan and
 keep their place. A key later than the sweep's start (a bundle imported from another
 clock) counts as never attempted, so it cannot hold a row at the back for good.
 

@@ -111,16 +111,57 @@ async def test_folders_that_fit_the_budget_are_all_scanned_every_sweep(store, tm
 
 
 @pytest.mark.asyncio
-async def test_a_folder_scan_that_raises_still_takes_its_turn(store, tmp_path):
+async def test_an_idle_folder_scan_leaves_its_source_row_untouched(store, tmp_path):
+    [sid] = _add_folders(store, tmp_path, 1)
+    watcher, served = _watcher(store, DEFAULT_SWEEP_BUDGET, backlog={sid: 0})
+    query = "SELECT properties, updated_at FROM sources WHERE id = ?"
+    before = dict(store.db.execute(query, (sid,)).fetchone())
+
+    await _sweep(watcher)
+
+    assert served == [sid] * SWEEPS
+    assert dict(store.db.execute(query, (sid,)).fetchone()) == before
+
+
+@pytest.mark.asyncio
+async def test_a_folder_scan_that_raises_before_charging_leaves_its_row_untouched(store, tmp_path):
     [sid] = _add_folders(store, tmp_path, 1)
     watcher, _ = _watcher(store, DEFAULT_SWEEP_BUDGET)
     watcher._folder_watcher.scan_source = AsyncMock(  # type: ignore[method-assign]
         side_effect=RuntimeError("scan failed")
     )
+    query = "SELECT properties, updated_at FROM sources WHERE id = ?"
+    before = dict(store.db.execute(query, (sid,)).fetchone())
 
     await watcher._scan()
 
-    row = store.db.execute("SELECT properties FROM sources WHERE id = ?", (sid,)).fetchone()
+    assert watcher._folder_watcher.scan_source.await_count == 1
+    assert dict(store.db.execute(query, (sid,)).fetchone()) == before
+
+
+@pytest.mark.asyncio
+async def test_a_folder_scan_that_charged_then_errored_is_stamped_and_charged(store, tmp_path):
+    # Never-attempted rows tie on the empty key and are served in id order.
+    first, second = sorted(_add_folders(store, tmp_path, 2))
+    sweep_budget = 5
+    spent = 3
+    assert DEFAULT_FOLDER_BUDGET >= sweep_budget
+    watcher, _ = _watcher(store, sweep_budget)
+    offered: dict[str, int] = {}
+
+    async def scan_source(source, *, chunk_budget=None, **_kw):
+        offered[source["id"]] = chunk_budget
+        if source["id"] == first:
+            return {"error": "boom", "failed": 1, "chunks_ingested": spent}
+        return {"new": 0, "changed": 0, "deleted": 0, "chunks_ingested": 0}
+
+    watcher._folder_watcher.scan_source = scan_source  # type: ignore[method-assign]
+
+    with patch.object(watcher_mod, "folder_chunk_budget", lambda props: DEFAULT_FOLDER_BUDGET):
+        await watcher._scan()
+
+    assert offered == {first: sweep_budget, second: sweep_budget - spent}
+    row = store.db.execute("SELECT properties FROM sources WHERE id = ?", (first,)).fetchone()
     assert isinstance(json.loads(row["properties"] or "{}").get("sweep_attempted_at"), str)
 
 
