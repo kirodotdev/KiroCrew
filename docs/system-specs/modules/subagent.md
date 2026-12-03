@@ -5389,14 +5389,20 @@ the hint the parent re-spawns from scratch and pays for the same tool calls twic
 [learn-cron-dashboard](learn-cron-dashboard.md), "A stop records the chats it cuts")
 also writes the runs it cuts to `<data home>/resume-subagents-after-restart.json`
 (`{"ids", "kind": "restart"|"stop", "build"}`): started (`_exec_started` set), not
-done, not stopped, with a parent, persistent memory mode. A stop that finds no run
+done, not stopped, with a parent, persistent memory mode. Two runs are left out
+because continuing them would run work twice: one whose parent chat the same
+record resumes (that chat's resumed turn repeats the `spawn_sub_agents` call that
+never returned), and one with a live child of its own (the child is not kept across
+the restart, and the run's conversation cannot find it). A stop that finds no run
 leaves an earlier record alone. The next start's `_reconcile_orphans` takes the
 record once (`take_for_boot`: read, then deleted), and resumes from it only what the
 chats' record would: a restart's record while it is 30 minutes old or less, a
 stop's only when this start runs another build. A crash writes no record. After the
 notice hold is released, each recorded orphan goes to `resume_and_settle` before
-its notice. `resume_orphan` refuses a run whose result is whole, whose parent has no
-dashboard surface (a nested run's parent is `subagent:<id>`), on a shared crew that
+its notice. `resume_orphan` refuses a run whose result is whole, one that ended
+before the stop and is owed its report (`tombstone.cleared.json`, the shutdown
+drain's mark), one whose parent is not in `dashboard_surfaced_keys()` (a restored
+tab; a nested run's parent is `subagent:<id>`), on a shared crew that
 enforces admission (no request to admit the resumed run under), whose conversation
 is not resumable by `session_files_resumable`, or whose conversation was resumed
 `MAX_AUTOMATIC_RESUMES` (2) times in the last day
@@ -5408,12 +5414,14 @@ RESUME_TASK, parent_session_key=<parent>, cwd=<recorded cwd>)`, the
 so a finished tool call is not replayed, and `RESUME_TASK` tells the run that the
 call the restart landed in may not have finished. A tool that needs approval asks
 again through the same gate. The parent tab gets one line
-(`resumed_line`, through `_try_inject_orphan_notification` without a card) and the
-old run is tombstoned `recovery_action: "resumed"`, `resumed_as: <new id>`. Known
+(`resumed_line`, through `_try_inject_orphan_notification` without a card; the
+owner DM when no tab takes it) and the old run is tombstoned `recovery_action: "resumed"`, `resumed_as: <new id>`. Known
 limits: a backend that writes a turn to disk only when it ends (the fake ACP
 backend in resume mode) leaves a first turn cut mid-way unresumable, so that run
 gets the notice; the old run's task-queue row still settles `unknown_side_effect`
-under the queue's own rule. Pinned by `test_subagent_restart_resume.py`.
+under the queue's own rule; a continued run that is admitted and then fails to load
+its session reports that failure instead of the notice; the continuation runs in
+the conversation owner's recorded cwd, as `spawn_continue` does. Pinned by `test_subagent_restart_resume.py`.
 
 ### Tombstone Lifecycle
 

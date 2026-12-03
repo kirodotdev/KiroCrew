@@ -73,24 +73,38 @@ def counts_path() -> Path:
     return config_dir() / COUNTS_NAME
 
 
-def running_ids(subagents: Any) -> list[str]:
-    """The runs a restart would cut: started, not finished, not stopped, with a parent.
+def running_ids(subagents: Any, resumed_chats: frozenset[str] = frozenset()) -> list[str]:
+    """The runs a restart would cut and the next start may continue.
 
-    A run that has not started has no conversation to continue (the task queue
+    Started, not finished, not stopped, with a parent and persistent memory. A
+    run that has not started has no conversation to continue (the task queue
     re-dispatches a queued row itself), and a run with no parent has no chat to
     report back to.
+
+    Two more are left to today's notice, because continuing them would run work
+    twice. A run whose parent chat is in *resumed_chats* (the session keys of the
+    chats the same record resumes): that chat's own resumed turn repeats the
+    spawn call that never returned. A run with a live child of its own: the child
+    is not kept across the restart, and nothing in the run's conversation lets it
+    find the child, so it would spawn the child's task again.
     """
     agents = getattr(subagents, "_agents", None)
     if not isinstance(agents, dict):
         return []
+    live = [info for info in list(agents.values()) if not getattr(info, "done", True)]
+    child_parents = {str(getattr(info, "parent_session_key", "") or "") for info in live}
     ids = []
     for agent_id, info in list(agents.items()):
+        parent = str(getattr(info, "parent_session_key", "") or "")
+        own_keys = {f"subagent:{agent_id}", str(getattr(info, "conversation_key", "") or "")}
         if (
             getattr(info, "done", True)
             or getattr(info, "user_stopped", False)
             or getattr(info, "_exec_started", None) is None
-            or not getattr(info, "parent_session_key", "")
+            or not parent
+            or parent in resumed_chats
             or getattr(info, "memory_mode", "persistent") != "persistent"
+            or (own_keys - {""}) & child_parents
         ):
             continue
         ids.append(str(agent_id))
@@ -252,7 +266,8 @@ async def resume_orphan(manager: Any, agent_id: str, state: dict[str, Any]) -> s
     from kiro_crew.session_map import session_files_resumable
     from kiro_crew.subagent_persistence_layout import subagent_id_from_conversation_key
 
-    reason = _refusal(state)
+    # Off the loop: it checks a file in the run folder.
+    reason = await asyncio.to_thread(_refusal, state)
     owner = subagent_id_from_conversation_key(str(state.get("conversation_key") or "")) or agent_id
     sid = str(state.get("session_id") or "")
     if not reason and not sid:

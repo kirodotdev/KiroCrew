@@ -105,6 +105,39 @@ def test_the_record_holds_started_unfinished_runs_with_a_parent():
     assert rr.running_ids(subagents) == ["run"]
 
 
+def test_the_record_leaves_runs_whose_work_would_run_twice():
+    def info(parent, **kw):  # type: ignore[no-untyped-def]
+        base = dict(
+            done=False,
+            user_stopped=False,
+            _exec_started=1.0,
+            parent_session_key=parent,
+            memory_mode="persistent",
+            conversation_key="",
+        )
+        return SimpleNamespace(**{**base, **kw})
+
+    subagents = SimpleNamespace(
+        _agents={
+            # Its parent chat is resumed too, and repeats the spawn that never returned.
+            "under_resumed_chat": info("dashboard:waiting-chat"),
+            # It waits on a child the restart does not keep.
+            "has_child": info(PARENT),
+            "child": info("subagent:has_child"),
+            # A continued run's child names the conversation owner.
+            "continued": info(PARENT, conversation_key="subagent:owner"),
+            "child_of_owner": info("subagent:owner"),
+            "plain": info(PARENT),
+        }
+    )
+    # The nested children are recorded; the next start refuses them (no open tab).
+    assert rr.running_ids(subagents, frozenset({"dashboard:waiting-chat"})) == [
+        "child",
+        "child_of_owner",
+        "plain",
+    ]
+
+
 @pytest.mark.parametrize(
     ("kind_stop", "build", "age", "expected"),
     [
@@ -200,7 +233,7 @@ async def test_a_failed_continuation_falls_back_to_the_notice(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stop", [False, True])
-async def test_the_restart_record_writes_the_runs_it_cuts(stop):
+async def test_the_restart_record_writes_the_runs_it_cuts(monkeypatch, stop):
     from kiro_crew.dashboard.restart_resume import record_running_slots
 
     running = SimpleNamespace(
@@ -210,7 +243,17 @@ async def test_the_restart_record_writes_the_runs_it_cuts(stop):
         parent_session_key=PARENT,
         memory_mode="persistent",
     )
-    state = SimpleNamespace(_slots={}, subagents=SimpleNamespace(_agents={"cut1": running}))
+    blocked = SimpleNamespace(**{**vars(running), "parent_session_key": "dashboard:busy"})
+    busy_chat = SimpleNamespace(
+        key="busy", _turn_in_flight_generation=1, session_key="dashboard:busy"
+    )
+    state = SimpleNamespace(
+        _slots={"busy": busy_chat},
+        subagents=SimpleNamespace(_agents={"cut1": running, "blocked": blocked}),
+    )
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_utils.effective_session_key", lambda slot: slot.session_key
+    )
     await record_running_slots(state, stop=stop)  # type: ignore[arg-type]
     record = json.loads(rr.record_path().read_text())
     assert record == {"ids": ["cut1"], "kind": "stop" if stop else "restart", "build": BUILD}

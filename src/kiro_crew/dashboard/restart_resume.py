@@ -163,7 +163,10 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
         # start's orphan reconciliation (``kiro_crew.subagent_restart_resume``).
         from kiro_crew import subagent_restart_resume
 
-        run_ids = subagent_restart_resume.running_ids(getattr(state, "subagents", None))
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+
+        cut_chats = frozenset(effective_session_key(s) for n, s in slots if n in names)
+        run_ids = subagent_restart_resume.running_ids(getattr(state, "subagents", None), cut_chats)
         await asyncio.wait_for(
             asyncio.to_thread(
                 subagent_restart_resume.write_record, run_ids, stop=stop, build=running_build()
