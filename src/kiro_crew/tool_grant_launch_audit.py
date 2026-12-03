@@ -28,8 +28,9 @@ as before this change.
 
 shortcut: only the dashboard chat stamps ``resolved_agent`` today, so on other
 surfaces (Slack, cron, subagents, the task runner) a bound grant is not enforced;
-upgrade by stamping the served agent at those gate sites. The default template is
-never assumed for them: it can mount a different server of the same name.
+upgrade by stamping the served agent at those gate sites (#46801). The default
+template is never assumed for them: it can mount a different server of the same
+name.
 
 Stage 1 (unbound grants, observe only). A grant with no record -- every grant
 written before stage 2, and every ``auto_approve_tools`` pattern -- approves as

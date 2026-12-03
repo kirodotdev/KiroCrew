@@ -7679,7 +7679,7 @@ cron, subagents, the task runner) has no known spec to check, so its binding is
 not checked and the grant approves it as an unbound one does. That is an accepted
 residual, not a design: a server swapped under the same name is approved on those
 surfaces until the gate is given the session's agent spec at every call (follow-up:
-pass the served agent at every gate call site). The default template is never
+[#46801](https://github.com/kirodotdev/KiroCrew/issues/46801), pass the served agent at every gate call site). The default template is never
 assumed for such a call: it can mount a different server of the same name. The
 settings files are parsed as JSONC like the session's own reader, re-read on
 each check and cached by content digest, never by mtime and size, which a
