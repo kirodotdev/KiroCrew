@@ -1223,7 +1223,9 @@ is stdio.
       `probeMode: "declared"` into the cache and the API payload, and the
       dashboard renders it as a **warn `Declared` badge rather than a green
       `Online`** — colour carries the distinction, because a scan of a dozen
-      rows reads colour long before it reads small print. Third-party servers
+      rows reads colour long before it reads small print. `kirocrew doctor`'s
+      MCP Tools row says the same: `⚠️  N tools (declared list; the server was
+      not started to check it)`, advisory, never an issue. Third-party servers
       have no declaration to
       read and keep the honest `mcp_probe_sandbox_unavailable` error.
     - Modules are imported **lazily** (they pull in the validation/artifacts graph,
