@@ -307,8 +307,6 @@ def _audit(event_type: str, resources: str) -> None:
             )
         )
     except Exception as e:
-        import logging
-
         logging.getLogger(__name__).warning("SEL audit event '%s' failed: %s", event_type, e)
 
 
@@ -718,9 +716,9 @@ def snapshot_main(
     if archive_bound is None:
         return 1
 
-    # `--to s3://…` never worked, and the off-host destination it was replaced by is now
-    # the AWS Control app's. Kept as an explicit refusal rather than dropped, because
-    # silently accepting it would write the bundle into a local directory named `s3:`.
+    # The off-host destination is the AWS Control app's, so any `--to` is refused. Kept
+    # as an explicit refusal rather than dropped, because silently accepting
+    # `--to s3://…` would write the bundle into a local directory named `s3:`.
     if getattr(args, "to", None):
         print(
             f"❌ --to is no longer accepted (you passed {args.to!r}).\n"
@@ -1288,7 +1286,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
     # moves; the destination integrity check further down reports on the result and is not
     # what makes a bundle safe to apply.
     if str(args.snapshot).startswith("s3://"):
-        # Fetching is the AWS Control app's job now: it owns the drive bucket, the
+        # Fetching is the AWS Control app's job: it owns the drive bucket, the
         # consent grant and the transport, and its restore deliberately lands the
         # archive in a staging folder rather than hot-swapping live state. This command
         # then restores from that local path. Refused explicitly rather than treated as
