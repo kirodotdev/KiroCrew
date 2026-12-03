@@ -32,7 +32,7 @@ def pass_turn_checks(mp: pytest.MonkeyPatch) -> None:
     """The pool's launch, ownership and admission checks pass (their own files pin them)."""
     mp.setattr(agent_turn_sdk, "_default_agent", lambda: "host-default")
     mp.setattr(agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None)
-    mp.setattr(agent_turn_sdk, "_launch_plan", lambda _app, _agent, _backend: (None, ""))
+    mp.setattr(agent_turn_sdk, "_launch_plan", lambda _app, _agent, _backend, **_kw: (None, ""))
     # Every claim lands on KAS, which asks for each read, grep, write and shell call.
     mp.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=ACP_BACKEND_KAS))
     mp.setattr(agent_turn_sdk, "_claim_refusal", lambda _app, _provider, _copy: None)
