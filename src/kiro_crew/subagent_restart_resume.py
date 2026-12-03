@@ -284,8 +284,17 @@ async def resume_orphan(manager: Any, agent_id: str, state: dict[str, Any]) -> s
         return None
     parent = str(state.get("parent_session") or "")
     cwd = await asyncio.to_thread(manager.recorded_cwd, owner)
+    # The owner already inherits its own model and effort. Naming a model instead
+    # asks the continuation to resolve effort for that model again.
+    model = state.get("pinned_model") if agent_id != owner else None
+    max_turns = state.get("max_turns")
     info = await manager.continue_conversation_async(
-        owner, RESUME_TASK, parent_session_key=parent, cwd=cwd
+        owner,
+        RESUME_TASK,
+        parent_session_key=parent,
+        cwd=cwd,
+        model=model if isinstance(model, str) and model else None,
+        max_turns=max_turns if type(max_turns) is int and max_turns > 0 else 0,
     )
     if info is None or (info.done and info.error):
         logger.warning(

@@ -173,12 +173,27 @@ async def test_a_recorded_run_continues_and_its_parent_agent_is_told(monkeypatch
     # The parent agent is told, with no row for the person to read.
     assert sent == [(PARENT, rr.resumed_notice("run1", "new-run1"), False)]
     tomb = sp.read_tombstone("run1")
+    assert tomb is not None
     assert (tomb["recovery_action"], tomb["resumed_as"]) == ("resumed", "new-run1")
     # The folder is settled: a later start neither resumes nor announces it again.
     manager2, sent2, continued2 = _boot(monkeypatch)
     await manager2._reconcile_orphans()
     continued2.assert_not_awaited()
     assert sent2 == []
+
+
+@pytest.mark.asyncio
+async def test_a_cut_continuation_keeps_its_model_and_turn_limit(monkeypatch):
+    _cut_run("followup")
+    assert sp.update_state(
+        "followup", conversation_key="subagent:owner", pinned_model="m-b", max_turns=5
+    )
+    rr.write_record(["followup"], stop=False, build=BUILD)
+    manager, _sent, continued = _boot(monkeypatch)
+    await manager._reconcile_orphans()
+    continued.assert_awaited_once_with(
+        "owner", rr.RESUME_TASK, parent_session_key=PARENT, cwd="/work", model="m-b", max_turns=5
+    )
 
 
 @pytest.mark.asyncio
@@ -201,7 +216,8 @@ async def test_a_run_that_must_not_resume_gets_the_notice(monkeypatch, case):
     manager, sent, continued = _boot(monkeypatch)
     await manager._reconcile_orphans()
     continued.assert_not_awaited()
-    assert sp.read_tombstone("run2")["recovery_action"] != "resumed"
+    tomb = sp.read_tombstone("run2")
+    assert tomb is not None and tomb["recovery_action"] != "resumed"
     assert all(visible for _p, _msg, visible in sent), "a refused run gets today's notice"
 
 
@@ -233,7 +249,8 @@ async def test_a_failed_continuation_falls_back_to_the_notice(monkeypatch):
         id="x", done=True, error="conversation_gone: no files"
     )
     await manager._reconcile_orphans()
-    assert sp.read_tombstone("run3")["recovery_action"] != "resumed"
+    tomb = sp.read_tombstone("run3")
+    assert tomb is not None and tomb["recovery_action"] != "resumed"
     assert sent and all(visible for _p, _msg, visible in sent)
 
 
