@@ -244,14 +244,17 @@ declare global {
   }
 
   /**
-   * The OS-native folder chooser (desktop shell only). Neither call takes an
-   * argument: the dialog's options are fixed in the main process.
+   * The OS-native folder chooser (desktop shell only). The dialog's options are
+   * fixed in the main process; the page can only suggest where it starts.
    */
   interface FolderPickAPI {
     /** Whether this window's gateway runs on this machine, so a pick can work. */
     available: () => Promise<boolean>
-    /** The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown. */
-    pick: () => Promise<string | null>
+    /**
+     * The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown.
+     * `startFolder` is where the dialog opens; the shell uses the home folder unless it is an existing local directory.
+     */
+    pick: (startFolder?: string) => Promise<string | null>
   }
 
   interface WakaTimeConnectAPI {
