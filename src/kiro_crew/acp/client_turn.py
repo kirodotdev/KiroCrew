@@ -40,6 +40,7 @@ from kiro_crew.acp import (
     disposed_session,
     harness_notices,
     launch_tuning,
+    mcp_block_refresh,
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
@@ -1705,6 +1706,10 @@ async def _send_prompt(
     # What the model is told is seen by the batch guard (``acp.batch_guard``),
     # which reads its setting off the event loop first.
     await batch_guard.refresh_feeding(getattr(self, "_batch_window", None))
+    # The [MCP SERVERS] block was built with the turn's context: a server that
+    # connected since must not be named as still starting. Last, so the
+    # servers are read as close to the write as the build allows.
+    await mcp_block_refresh.refresh(self, blocks)
     batch_guard.note_prompt(getattr(self, "_batch_window", None), blocks)
     params = {
         "sessionId": self._session_id,
