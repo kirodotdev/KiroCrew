@@ -284,6 +284,14 @@ menu. Both menus are opt-in and fail closed per path: a host that declares
 only `/api/slash-commands` gets the `/` menu and an `@` that stays plain text,
 with no file search sent. Tests: `ChatEmbed.pickers.test.tsx`.
 
+`ChatEmbed` keeps draft text and paste blocks per slot in the full chat's
+stores, so a remount or a `slotKey` change restores the same composer state.
+Each read records an exclusive timestamp barrier at the last whole millisecond
+before the read. A writer stamped in the read's millisecond is concurrent and
+may still be merged; a write-back from another tab that carries its older stamp
+does not restore a draft after the slot was emptied. Staged files remain local
+to the mounted embed.
+
 Long pastes collapse through the same chat-core Paste atom the main composer
 uses, not a copy: `ChatEmbed` binds its textarea to
 `chat-core/composer/pasteEditor.ts` (`usePasteTokens`, which `ChatInput` also

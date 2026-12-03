@@ -1864,8 +1864,10 @@ A failed approval decision, a refused tool-output copy and a failed MCP sign-in 
 navigation would drop passes `handOff={false}` to `ChatMessageList`: those notices then render
 without the button, and renderers see `ctx.handOff === false`. The failed sign-in banner then
 names where to sign in again (MCP Servers) as plain text, not a link,
-so it still offers a next step without navigating away. `ChatEmbed` does this because its
-composer draft lives only in the embed; `ChatPane` does too, for its staged message quote. `ToolCallPill` takes the same switch as `askAgent`.
+so it still offers a next step without navigating away. `ChatEmbed` does this because staged
+files live only in the embed (its draft text and paste chips are parked per slot in the same
+stores the full chat uses, so `ChatPanel` or a re-mounted embed on that slot shows them);
+`ChatPane` does too, for its staged message quote. `ToolCallPill` takes the same switch as `askAgent`.
 Default is `true`, so a host with nothing to lose keeps the hand-off.
 
 ### Exports
