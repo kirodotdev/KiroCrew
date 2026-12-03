@@ -49,13 +49,13 @@ def _rows(db: Path) -> list[str]:
 
 
 @pytest.fixture(autouse=True, params=["pinned", "by-name"])
-def _copy_branch(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def _copy_branch(request: pytest.FixtureRequest, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """Run each test through both of `_backup_and_copy`'s branches.
 
     The by-name branch is what a host without directory descriptors takes.
     """
     if request.param == "by-name":
-        monkeypatch.setattr(snap, "_staging_is_pinned", lambda **_k: False)
+        _floor_monkeypatch.setattr(snap, "_staging_is_pinned", lambda **_k: False)
 
 
 def _home_with_uncheckpointed_wal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -189,10 +189,10 @@ def test_a_rollback_that_cannot_reinstall_the_database_keeps_its_saved_log(
             raise OSError("disk full during recovery")
         return real_copy(src, *a, **k)
 
-    monkeypatch.setattr(snap.shutil, "rmtree", boom)
-    monkeypatch.setattr(snap_restore.pinned_fs, "copy_file_pinned", full_disk_on_rollback)
-    rc = _restore(bundle)
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(snap.shutil, "rmtree", boom)
+        mp.setattr(snap_restore.pinned_fs, "copy_file_pinned", full_disk_on_rollback)
+        rc = _restore(bundle)
 
     assert rc != 0
     (saved,) = home.glob("pre-restore-*/memory.db")
