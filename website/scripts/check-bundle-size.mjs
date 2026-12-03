@@ -133,7 +133,7 @@ export const CHUNK_BUDGETS = {
   // the two hash-named chunks are its font-subsetting payload for PNG/SVG
   // export (the large one is embedded font data) plus internals shared with
   // the subsetting worker. Canvas DISPLAY fonts are separate emitted assets
-  // (dist/vendor/excalidraw/fonts/**, ~14MB, self-hosted by vite.config's
+  // (dist/vendor/ex/fonts/**, ~14MB, self-hosted by vite.config's
   // excalidrawFontsPlugin with EXCALIDRAW_ASSET_PATH pointed at them) — they
   // are not JS chunks, so this gate never sees them; without that plugin the
   // library fetches them from a third-party CDN at text-tool time.
