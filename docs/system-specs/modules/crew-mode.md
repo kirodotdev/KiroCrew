@@ -3936,7 +3936,12 @@ change start with no goal and every check-in off.
 The record is held to `member_goals._RECORD_MAX_BYTES` (64 KiB) at write time,
 measured on the exact UTF-8 payload written, which is also the read cap: the
 oldest readings are dropped until it fits, and a write that still does not fit
-is refused `record_too_large`, so a record is never too large to read. Every
+is refused `record_too_large`, so a record is never too large to read. `goal_read`
+answers the record's view unindented, as the record is stored, so the same cap keeps
+that answer under the 100,000-character tool-result cut (`MAX_RESPONSE_LEN`), with
+about 34,000 characters to spare; the cap is measured before the scrubbers below, so
+only strings they lengthen (credential-shaped URLs), readings above all, eat into
+that margin. Every
 goal string leaves the record through the dashboard's exfiltration-URL and
 credential scrubbers (`member_goals.scrub_text`): the Goals tab and `goal_read`
 view (`public_view`) and the saved report's title and Markdown. The goal
