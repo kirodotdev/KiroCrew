@@ -186,6 +186,26 @@ async def test_the_cutover_answers_the_machine_owner(audit, make_live) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_cutover_row_names_the_targets_repository(audit, make_live, monkeypatch) -> None:
+    """The target may be a worktree of any repository, so the record says which one."""
+    from kiro_crew.gateway_cutover import target
+
+    monkeypatch.setattr(target, "repository_of", AsyncMock(return_value="/repos/other/.git"))
+    await _call("owner", "POST", CUTOVER, {"path": "/wt/feat", "dry_run": True})
+    make_live.return_value = {"ok": False, "code": "unknown_path", "error": "not a worktree"}
+    await _call("owner", "POST", CUTOVER, {"path": "/wt/feat/docs"})
+    monkeypatch.setattr(target, "repository_of", AsyncMock(return_value=""))
+    await _call("owner", "POST", CUTOVER, {"path": "/nowhere"})
+    assert [
+        (row["outcome"], row["resources"]) for row in _rows(audit, routes.CUTOVER_OPERATION)
+    ] == [
+        ("planned", "/wt/feat repository=/repos/other/.git"),
+        ("denied", "/wt/feat/docs repository=/repos/other/.git"),
+        ("denied", "/nowhere repository=unknown"),
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("identity", ["teammate", "app", "internal", "other-session"])
 async def test_every_caller_but_the_machine_owner_is_refused_the_cutover(
     identity: str, audit, make_live, monkeypatch, tmp_path

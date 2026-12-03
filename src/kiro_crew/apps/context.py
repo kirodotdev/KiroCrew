@@ -40,8 +40,10 @@ from kiro_crew.apps.host_data_grants import (
     ARTIFACTS_READ,
     AWS_PROFILES_EDIT,
     AWS_PROFILES_READ,
+    EXPORT_ENTRIES,
     declared_host_data,
 )
+from kiro_crew.apps.host_exports_sdk import HostExportsSDK
 from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
@@ -212,6 +214,9 @@ class AppContext:
     # own pooled turn (seam level 40, ``chat_launch_sdk``). None unless the manifest
     # declares a well-formed ``permissions.chatLaunch``.
     chat_launch: ChatLaunchSDK | None = None
+    # Redacted copies of the person's data the gateway makes into ``data_dir/exports``
+    # (``host_exports_sdk``). None unless the manifest declares an ``export.*`` entry.
+    host_exports: HostExportsSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -679,6 +684,8 @@ def build_app_context(
         if parse_chat_launch(perms.get("chatLaunch")) is not None
         else None
     )
+    exporting = host_data & set(EXPORT_ENTRIES)
+    host_exports = HostExportsSDK(app_name, Path(data_dir)) if exporting else None
 
     members = None
     if perms.get("members") is True and turn_host is not None:
@@ -716,4 +723,5 @@ def build_app_context(
         aws_profiles=aws_profiles,
         artifact_library=artifact_library,
         chat_launch=chat_launch,
+        host_exports=host_exports,
     )

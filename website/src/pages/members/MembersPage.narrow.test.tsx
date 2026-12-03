@@ -455,6 +455,18 @@ describe('MembersPage default member, memory and URL', () => {
       expect(toggle).toHaveAttribute('aria-expanded', 'true')
     })
 
+    it('the chat runs to the page gutter: the card row adds its right inset only from md up', async () => {
+      localStorage.setItem(LAST_MEMBER_KEY, 'beta')
+      await renderPage(alphaBeta())
+      const pane = await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      // The row holding the thread: below md its own right padding would sit on
+      // top of the chat column's px-4 and leave the right edge wider than the left.
+      const row = screen.getByTestId('member-main-column').parentElement!
+      expect(row).toContainElement(pane)
+      expect(row).toHaveClass('md:pr-2')
+      expect(row).not.toHaveClass('pr-2')
+    })
+
     it('a never-chatted Mate opens below md too; its header Back slides the roster in and Mate stays open', async () => {
       localStorage.setItem(LAST_MEMBER_KEY, 'beta')
       await renderPage([...alphaBeta(), assistantRow({ has_dm_message: false })])

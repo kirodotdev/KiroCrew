@@ -158,7 +158,9 @@ def _cleanup_deps(self: SessionManager) -> CleanupDeps:
         # counts against its runtime's ceiling. Measurement only.
         build_child_map=lambda: _build_child_map(session_members=True),
         rss_mb_from_tree=lambda pid, child_map: _rss_mb_from_tree(pid, child_map),
-        get_session_rss_mb=lambda pid: get_session_rss_mb(pid),
+        # The Windows tick's reading, with the same session members: the job's
+        # members outside the runtime's lineage tree.
+        get_session_rss_mb=lambda pid: get_session_rss_mb(pid, session_members=True),
         is_windows=lambda: platform_compat.IS_WINDOWS,
         getpid=lambda: os.getpid(),
         monotonic=lambda: time.monotonic(),

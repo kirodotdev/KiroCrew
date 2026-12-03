@@ -190,6 +190,7 @@ worst case is one dropped export cycle rather than a corrupt shard.
 | `export_interval_seconds` | `60` | Flush interval (floored to 1). |
 | `retention_days` | `30` | Prune shards older than this many days. `0` disables age pruning; an upgraded install that stored `0` keeps it (reported by `doctor` as a superseded default) (rec #14). |
 | `max_total_mb` | `100` | Opportunistic directory budget; protected active writers can temporarily exceed it. `0` disables the size cap; an upgraded install that stored `0` keeps it (reported by `doctor` as a superseded default) (rec #14). |
+| `personal_app_ids` | `true` | While a build destination lists `personal` in `named_entity_namespaces`, a personal app (installed, no public id) is labelled `personal.<16 hex>` instead of `private`: a random id kept in `<data home>/metrics_personal_app_ids.json` per app name and `installedAt` (`metrics/personal_app_ids.py`). Only that destination receives it, in that exact shape, at most 50 ids per UTC day (the rest `personal.other`); every other destination, `otlp_endpoint*` entries included, gets `private`. `false` keeps every personal app `private`. |
 | `otlp_endpoint` | `""` | Opt-in OTLP/HTTP metrics endpoint (e.g. `http://localhost:4318/v1/metrics`). **Empty = no network egress (default).** When set, aggregated metrics are ALSO pushed to this collector in addition to the local JSONL sink; requires `pip install "opentelemetry-exporter-otlp-proto-http==1.44.0"` (rec #1). Metrics signal only (spans go to `traces_otlp_endpoint`), so `_build_otlp_reader` logs a WARNING (destination name only, never the URL) when the endpoint path ends in `/v1/traces` or `/v1/logs`, and still builds the reader. |
 | `otlp_endpoints` | `[]` | Opt-in list of further OTLP/HTTP metrics destinations, each with its own headers, temporality and allowlist. See "OTLP endpoint entries" below. |
 | `traces_enabled` | `false` | Record OpenTelemetry spans of agent turns to `~/.kiro/crew/traces`, independent of `enabled`. See [Traces](#traces-srckiro_crewtracing). |
@@ -608,7 +609,7 @@ narrowing, so a destination that sets none of them gets the full payload.
 | `allow: frozenset[str] \| None` | `None` | A metric whose name is not in the set is dropped before encoding. `None` sends every metric collected. Full instrument names, `kirocrew.` prefix included. |
 | `point_attributes: Mapping[str, str]` | empty | Fixed pairs added to every exported data point of this destination. |
 | `resource_allow: frozenset[str] \| None` | `None` | This destination's batches carry a `Resource` reduced to these keys. A key the shared resource does not set is simply absent. |
-| `named_entity_namespaces: frozenset[str]` | empty | The namespaces whose `<namespace>.<app>` `Entity` values (apps from a registry the edition named) this destination may see. Any other namespaced `Entity` is sent as `private`, with that point's `entity_version`; empty names nothing. The local sink and `telemetry.otlp_endpoint*` entries keep names. Counter points left with the same attributes are summed into one, so the destination sees one `private` series. |
+| `named_entity_namespaces: frozenset[str]` | empty | The namespaces whose `<namespace>.<app>` `Entity` values (apps from a registry the edition named) this destination may see. Any other namespaced `Entity` is sent as `private`, with that point's `entity_version`; empty names nothing. The local sink and `telemetry.otlp_endpoint*` entries keep names. `personal` is special: a `personal.*` value is sent only to a destination that lists it, only as `personal.<16 hex>` or `personal.other`, and the `otlp_endpoint*` entries do not keep it (`telemetry.personal_app_ids`). Counter points left with the same attributes are summed into one, so the destination sees one `private` series. |
 
 `metrics/destination_filter.py` enforces all four as an exporter WRAPPER that
 `_build_otlp_reader` puts around that destination's own exporter. The descriptor
@@ -782,7 +783,7 @@ not PATCH-writable; the config view masks it).
 | `kirocrew.turn.timeout.cause` | counter | `path` (`provider_timeout` / `dashboard_ceiling`), `awaiting_permission` (bool), `children_announced` (bool) | `_on_complete` in `dashboard/chat_turn/turn_stats.py` and `dashboard/turn_dispatch.py`; attributes the two timeout exits to a pending permission prompt and announced child work. |
 | `kirocrew.session.idle_expired` | counter | `turn_active` (bool), `orphaned` (bool) | `session_cleanup.py`; emitted after an idle/orphan sweep successfully resets a session. |
 | `kirocrew.session.runtime_reconcile` | counter | `unowned_alive`, `owned_dead`, `owned_alive`, `killed`, `would_kill`, `forgotten`, `leaked_untracked`, `leaked_rss_bytes`, each a bool (that count was non-zero) | `session_cleanup.py::_reconcile_runtimes_hook`, one point per runtime-reconcile pass whose reading is supported (`runtime_reconcile.py`, `as_counter_fields`). Each field is a bool rather than the count, so a byte sum or pid count does not open a new series on nearly every pass; the counts stay on the reading the dashboard serves. |
-| `kirocrew.session.startup.duration` | histogram (ms) | `outcome` (`ready` / `cancelled` / `timeout` / `auth_required` / `error`, plus the named start failures listed in acp-client.md), `spawned` (bool), `backend` (`kiro`) + `phase` (`total` / `spawn_init` / `session_new` / `session_load` / `set_model`), `channel` (conversation source), `resumed` (bool) on the kiro path | Two sites. **claude**: `acp/client_start.py::AcpClient.ensure_ready()` — times cold-start (spawn + session init) and emits in a `finally` so every exit path is measured, with no `phase` attr. **kiro** (default): `providers/acp_runtime_start.py::_emit_kiro_startup_metric` — one `phase=total` point PLUS one point per internal phase; `spawned` is unconditionally `True` because `_start_kiro_runtime_impl` always spawns a fresh runtime (the warm fast-path returns before reaching either site and is NOT measured). `outcome` defaults to `"error"` so an unexpected exception is never mislabeled `"ready"`, and is `"cancelled"` when an `asyncio.CancelledError` ended a start that was not already failing (Stop, a closed chat, a reset), or `"timeout"` when that cancel is a caller's expired `kiro_crew/startup_deadline.py::startup_deadline` (both ready waits in `connections/mint.py` and `agent_sdk/drivers/acp.py::run_kiro_native_commands`). The dashboard's startup-fault count excludes `ready` and `cancelled`, as the turn fault rate excludes a cancelled turn, and counts `timeout`. Consumers MUST treat only the end-to-end point (`phase` absent or `total`) as a startup — the phase points are components of one startup. `channel` comes from `messaging.link::telemetry_channel_of`, a closed label set (an unrecognised key classifies as `other`, never the key itself) answering WHICH surface paid the cost; `resumed` separates the `session/load` path from `session/new`. `session_load` is recorded only when a resume was attempted, and `session_new` only when `create_session` actually ran, so a resumed startup never reports a near-zero `session_new`. `set_model` is the configured pin's write, except on a KAS start that sent the pin during its MCP wait (`providers/kas_start_pin.py`): there it is only the part of the pin's write that ran after `create_session` returned, without the effort write that follows it. |
+| `kirocrew.session.startup.duration` | histogram (ms) | `outcome` (`ready` / `cancelled` / `timeout` / `auth_required` / `error`, plus the named start failures listed in acp-client.md), `spawned` (bool), `channel` (conversation source), `backend` (harness id; Kiro CLI's `""` files as `kiro`) on both sites, + `phase` (`total` / `spawn_init` / `session_new` / `session_load` / `set_model`), `resumed` (bool) on the kiro path | Two sites. **`AcpClient`** (claude, the other `AcpClient`-spawned harnesses, and the knowledge pool's `AcpWorker`): `acp/client_start.py::AcpClient.ensure_ready()` — times cold-start (spawn + session init) and emits in a `finally` so every exit path is measured, with no `phase` attr; a client built with no session key files under `channel=unknown`. **kiro** (default): `providers/acp_runtime_start.py::_emit_kiro_startup_metric` — one `phase=total` point PLUS one point per internal phase; `spawned` is unconditionally `True` because `_start_kiro_runtime_impl` always spawns a fresh runtime (the warm fast-path returns before reaching either site and is NOT measured). `outcome` defaults to `"error"` so an unexpected exception is never mislabeled `"ready"`, and is `"cancelled"` when an `asyncio.CancelledError` ended a start that was not already failing (Stop, a closed chat, a reset), or `"timeout"` when that cancel is a caller's expired `kiro_crew/startup_deadline.py::startup_deadline` (both ready waits in `connections/mint.py` and `agent_sdk/drivers/acp.py::run_kiro_native_commands`). The dashboard's startup-fault count excludes `ready` and `cancelled`, as the turn fault rate excludes a cancelled turn, and counts `timeout`. Consumers MUST treat only the end-to-end point (`phase` absent or `total`) as a startup — the phase points are components of one startup. `channel` comes from `messaging.link::telemetry_channel_of`, a closed label set (an unrecognised key classifies as `other`, never the key itself) answering WHICH surface paid the cost; `resumed` separates the `session/load` path from `session/new`. `session_load` is recorded only when a resume was attempted, and `session_new` only when `create_session` actually ran, so a resumed startup never reports a near-zero `session_new`. `set_model` is the configured pin's write, except on a KAS start that sent the pin during its MCP wait (`providers/kas_start_pin.py`): there it is only the part of the pin's write that ran after `create_session` returned, without the effort write that follows it. |
 | `kirocrew.chat.first_token.duration` | histogram (ms) | `channel`, `first_turn` (bool), `resumed` (bool) | `dashboard/chat_turn/turn_stats.py::_emit_ttft_metric`; user-message-to-first-visible-token latency for top-level user prompts. Own bucket family `_STARTUP_BUCKETS_MS`. |
 | `kirocrew.session.pool.decision` | counter | `outcome` (`hit` / `miss_empty` / `bypass_member_capabilities` / `bypass_resume` / `bypass_stateless` / `bypass_member` / `bypass_app_launch` / `bypass_restricted_context` / `bypass_member_context` / `bypass_cwd` / `bypass_env` / `bypass_shared_scratch` / `bypass_backend_override` / `bypass_effort` / `bypass_crew_oauth_bridge` / `bypass_subagent_mcp` / `bypass_parent_denies` / `bypass_session_masks` / `bypass_model_at_launch` / `disabled` / `other`), `channel` | `session_parts/runtimes.py::SessionManager._record_pool_decision`, one point per `get_or_create` warm-pool decision. Exactly one reason is reported per decision — the disqualifiers form a disjunction, so branch order picks the reported reason, not the outcome. Deliberately a counter rather than an attribute on the startup histogram: "was the pool used" and "how long did startup take" are separate questions, and crossing them would multiply every phase series. `bypass_resume` quantifies how often a `resume_sid` disqualifies a session from the pool, and `bypass_shared_scratch` how often a dedicated subagent cold-starts to mount its parent's scratch. `bypass_model_at_launch` counts model-pinned chats on a harness that takes its model only at launch (`ACP_BACKENDS_MODEL_AT_LAUNCH`): the pooled process cannot switch, so it is discarded and the chat cold-starts on its pin. `bypass_crew_oauth_bridge` counts chats that cold-start because they would reach a Crew-owned Connection through the gateway bridge, which a pooled process (projected with no session key) does not carry. `bypass_session_masks` counts sessions whose edition `SandboxPolicy.session_masks` answer hides anything, which a process spawned for no session cannot carry. Values are pinned by `session.POOL_DECISIONS`, which lists every reason `get_or_create` assigns (a test reads the assignments), so no reason folds into `other`. |
 | `kirocrew.session.resume.outcome` | counter | `outcome` (`loaded` / `fallback_replay` / `no_session_file`), `channel` | `providers/acp_runtime_start.py::_emit_kiro_startup_metric`, emitted only when a resume was attempted. Distinguishes a lossless native resume from the degraded fallback (fresh `session/new` plus history replay on the Kiro Crew side, taken when `session/load` exhausts `_RESUME_MAX_ATTEMPTS` against a stale lock) and from a resume skipped because the session file was gone. |
@@ -1416,7 +1417,7 @@ monitor/heartbeat/webhook/taskrunner/workflow) retain their canonical source;
 `taskrunner` when rows are read. Zero-token surfaces (cron `script=`/`command=`
 modes, heartbeat maintenance ticks) never call a model and must not write a row.
 
-**The Bot's Usage reader.** The Goals tab's Usage section
+**The Bot's Usage reader.** The Usage card on the Profile tab's spend page
 (`dashboard/handlers/member_usage.py`, `GET /api/members/{slug}/usage`) reads the
 shards of its period (`usage_store._shards_in_window`, `bounded_records`, bad lines
 skipped) and sums `credits`, `cost`, `turns`, `input` and `output` over the rows whose
@@ -1425,7 +1426,10 @@ skipped) and sums `credits`, `cost`, `turns`, `input` and `output` over the rows
 whose `transcript` is such a run key (a reply typed in a tab linked to the job; rows
 before 2026-11-13 carry no `transcript`), each row once, stamped inside
 the period and at or after the thread binding's `created_ts`; it decides each figure
-with `usage_series._report_cell`'s not-reported rule (crew-mode, Goals tab).
+with `usage_series._report_cell`'s not-reported rule (crew-mode, Usage). It also
+returns `last_used`, the newest counted row's time, chosen by the epoch `_parse_row_ts`
+parses (never by comparing `ts` strings, whose offset changes at a DST change) and
+written as UTC, `null` when no row counts.
 
 **Per-turn injection breakdown (`context/composed`).** Recorded in the crew log
 rather than on this row (see above). Its `sources` are
@@ -1628,9 +1632,33 @@ deltas, `by_model`, `by_channel`, `by_category`, `by_purpose`, the context bands
 turn and the occupancy percentiles are all computed over one population and cannot
 contradict each other. A subagent is a fragment of another session's turn rather
 than a session with its own lifecycle, and its usage row carries no field pointing
-back at the session that spawned it, so it can be neither listed nor attributed.
+back at the session that spawned it, so the row can be neither listed nor attributed.
 The consequence is deliberate and worth stating: these totals are the totals of the
 sessions the panel lists, NOT of the account.
+
+**What a session's sub-agents spent is a separate part, read from its fold.** The
+session's crew-log `usage` fold does attribute each child: a `subagent/*` closer bills
+into `credits_by_source["subagent"]` in the log of the session that dispatched it, so a
+child counts once, in that session. `cost_breakdown` therefore carries
+`credits_subagents` beside each session's `credits`, and a window `credits_subagents`
+beside its `credits`, summed over every session of the window, not only the listed
+ones, through `telemetry_subagent_credits.subagent_credit_parts(slots)`. A row's slot
+is mapped to the name its crew log is filed under (`chat_utils.crew_log_slots_for`, the
+first name with a unit), since a cron row says `cron:<job>` while its log says
+`cron-<job>`. The fold is read with `read_slot_projection(..., "usage", cold=False)`, so
+a polled request never folds a session cold: a cell with nothing warm asks one
+`slot_prime.schedule`, and while that prime is queued or running the answer is left out
+of the cache, since the shard fingerprint cannot see the prime land. Several rows can
+resolve to one crew log (every run of a stateless cron job reads its job tab's log), so
+a log's part goes to the costliest of its rows and the others read `null`: a child
+counts once. `null` is "Not reported", never 0: no crew log, a cold cell, a log another
+row already carries, or a bucket whose `reported` is 0. The part covers the whole
+session, not the window, because the fold keeps no time split.
+`slot_spend` carries no such part: its one reader, the Sessions table, does not show it,
+and it would cost a fold read per session on every poll. The `subagent` rows stay dropped, so no existing figure
+moves, and a dollar view (`unit: "usd"`, or the nested `usd` block) carries `null`
+because the fold bills children in credits, which also keeps a session listed in both
+views of a mixed window from counting its children twice.
 
 **Read side.** `usage.context_occupancy(days)` aggregates these rows into
 per-turn occupancy percentiles plus a per-session peak ranking (own
@@ -1947,7 +1975,7 @@ from fields the row store already carries — no new instrumentation:
 
 | sub-block | derivation |
 |-----------|-----------|
-| totals | `credits` summed over the window, plus the preceding window of equal length and the delta between them |
+| totals | `credits` summed over the window, plus the preceding window of equal length and the delta between them; `credits_subagents` beside them, never inside them (see "What a session's sub-agents spent" above) |
 | `by_model` | per-`model` credits, share, credits-per-turn, and per-model delta vs the prior window. **Every model, never truncated** — a top-N cut hides exactly the cheap-model-creep this block exists to show. The stored model is keyed through `model_registry.canonicalize_for_provider` with the row's `provider`, the same reading the daily chart and the series use, so a model stored under two ids across a provider's id migration is one row |
 | `by_channel` | same shape, keyed by `telemetry_channel_of(slot)` |
 | `context_bands` | mean credits per turn bucketed by absolute `context_used`, which is what makes the cost/context relationship legible (a turn at 900k costs ~4.7x one at 100k) |
@@ -2029,6 +2057,9 @@ Tests: `test/test_usage.py` (`TestReadContextTokens`,
 `TestBuildTokenRecordContextFields`,
 `TestPersistTokenRecord*`), `test/metrics/test_context_occupancy.py`
 (aggregation, skips, latest-turn wins, historical Task Runner spelling),
+`test/metrics/test_session_subagent_credits.py` (the sub-agent part from a real
+crew-log fold: both readers, "Not reported", one session per child, the dollar view,
+the prime of a cold cell),
 `test/metrics/test_cost_breakdown.py`
 (channel attribution incl. the bare dashboard slot form, no-truncation,
 prior-window deltas, band bucketing, post-compaction slope, growth

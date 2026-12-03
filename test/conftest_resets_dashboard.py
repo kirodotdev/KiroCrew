@@ -28,3 +28,42 @@ def _no_full_chat_lapse_timers():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_creator_titles():
+    """Give every test an EMPTY last-known-title registry (``dashboard.creator_titles``).
+
+    Every lineage join remembers the titles of the live rows it sees, process-wide, and
+    a remembered title rides any later ``parent`` that cites that slot as closed. Left
+    over, one test's titles would add a ``title`` key to another test's exact-payload
+    assertion -- and the module that writes them is not the one that misreads them.
+    Read from ``sys.modules`` rather than imported, so a test that pins what a code
+    path imports never sees this fixture load the module for it.
+    """
+    import sys as _sys
+
+    def _reset() -> None:
+        mod = _sys.modules.get("kiro_crew.dashboard.creator_titles")
+        if mod is not None:
+            mod._reset_for_tests()
+
+    _reset()
+    try:
+        yield
+    finally:
+        _reset()
+
+
+@per_test_guard
+def _isolate_builtin_template_scan(_floor_monkeypatch):
+    """Give each test no kept shipped-template scan (``dashboard_templates.catalog``).
+
+    A kept scan is keyed on its folder's names and stats, so a test that counts or
+    patches the loader would otherwise see an earlier test's scan answer for it. Only
+    an imported module can hold one, so a run that never imports it pays nothing.
+    """
+    catalog = sys.modules.get("kiro_crew.dashboard_templates.catalog")
+    if catalog is None:
+        return
+    _floor_monkeypatch.setattr(catalog, "_builtin_memo", None)

@@ -227,9 +227,10 @@ def _operation(raw: Any) -> dict:
     raise MemoryEditError("Unsupported editing operation.")
 
 
-def _record(row: Any) -> dict:
+def _record(row: Any, facets: dict | None = None) -> dict:
+    """*row* with its revision hash, which also covers *facets*, axes the record does not carry."""
     value = dict(row)
-    value["revision"] = hashlib.sha256(_json(value).encode()).hexdigest()
+    value["revision"] = hashlib.sha256(_json({**value, **(facets or {})}).encode()).hexdigest()
     return value
 
 
@@ -299,7 +300,8 @@ def _rows(
     if store._lineage == memory_schema.LINEAGE_CREW:
         sql = (
             f"SELECT b.*, p.derived_from, p.source AS _source, p.updated_at AS _updated, "
-            f"p.surface AS _surface, p.crew AS _crew{search_meta} "
+            f"p.surface AS _surface, p.crew AS _crew, p.scope AS _scope, "
+            f"p.session_key AS _session_key{search_meta} "
             f"FROM ({sql}) b JOIN memory_items p ON p.id = "
             f"CASE WHEN b.kind='episode' THEN b.id ELSE 'key:' || b.id END{search_join} ORDER BY b.kind,b.id"
         )
@@ -348,10 +350,15 @@ def _rows(
                 "_m_revision",
                 "_m_updated",
                 "_m_source_ref",
-                "_surface",
-                "_crew",
             ):
                 record.pop(column, None)
+            # A facet stamp can change these without touching the value or updated_at,
+            # so the revision covers them; the record itself does not carry them.
+            facets = {
+                column: record.pop(column)
+                for column in ("_surface", "_crew", "_scope", "_session_key")
+                if column in record
+            }
             record["source"] = record.pop("_source", record["source"] or meta.get("source_ref", ""))
             record["updated_at"] = record.pop("_updated", record["updated_at"])
             if (
@@ -362,7 +369,7 @@ def _rows(
                 record["updated_at"] = meta.get("updated_at", record["updated_at"])
             record["metadata"] = meta
             record["email_addresses"] = meta.get("email_addresses", [])
-            assembled = _record(record)
+            assembled = _record(record, facets)
             # After the revision hash: strength moves with the day, the record does not.
             if decays and row["kind"] == "episode":
                 assembled["decay"] = memory_decay.record_decay(store, row, now)
@@ -642,44 +649,31 @@ def _cached_summaries(store: Any, base: dict) -> list[dict]:
     return everything
 
 
-def matching_ids(store: Any, query: dict, *, meaning: bool = False) -> list[str]:
-    """The id of every record the list shows for *query*, across all its pages.
+def matching_scores(store: Any, query: dict) -> tuple[dict[str, float], bool]:
+    """The list's word-search matches, each fully lit on the memory graph.
 
-    The memory graph's search: the same words, meaning cut-off and filters as
-    :func:`list_records`, so the graph highlights exactly what the list would
-    list. An id here is the graph's id for a record (an experience's id, a
-    fact's or lesson's key).
+    Use the same query, row matcher and filters as :func:`list_records` across
+    all pages. The graph has no meaning-mode control, so it must not add the
+    matches from the list's separate meaning search. Scores describe brightness
+    only; every word match scores 1 and the bool reports that meaning did not run.
+    Reads the cached light summaries, so no full record is built under the lock.
     """
     query = _query(query)
     if not query["q"]:
         raise MemoryEditError("Search needs search words.")
-    vector = None
-    if meaning:
-        try:
-            vector = memory_record_meaning.embed_query(store, query["q"])
-        except memory_record_meaning.MeaningUnavailable:
-            raise MemoryEditError(
-                "Search by meaning needs the embedding model, which is not ready. Search by words instead.",
-                code="meaning_unavailable",
-                status=409,
-            ) from None
     filters = _with_box(store, query.get("filters", {}))
     with store._db_lock, _read_snapshot(store):
-        everything = _cached_summaries(store, {"q": "" if meaning else query["q"], "kind": "all"})
-        scores = memory_record_meaning.score_rows(store, vector) if vector is not None else None
-        out = []
-        for summary in everything:
-            if scores is not None and (
-                memory_record_meaning.summary_score(scores, summary)
-                < memory_record_meaning.MEANING_CUTOFF
-            ):
-                continue
-            if (query["kind"] == "all" or summary["kind"] == query["kind"]) and (
-                memory_record_facets.matches(summary, filters)
-            ):
-                if isinstance(summary["id"], str) and summary["id"]:
-                    out.append(summary["id"])
-    return out
+        everything = _cached_summaries(store, {"q": query["q"], "kind": "all"})
+        # The strength filter reads today's band, as the list does.
+        memory_decay.refresh(everything, datetime.now(timezone.utc))
+        return {
+            summary["id"]: 1.0
+            for summary in everything
+            if (query["kind"] == "all" or summary["kind"] == query["kind"])
+            and memory_record_facets.matches(summary, filters)
+            and isinstance(summary["id"], str)
+            and summary["id"]
+        }, False
 
 
 def list_records(

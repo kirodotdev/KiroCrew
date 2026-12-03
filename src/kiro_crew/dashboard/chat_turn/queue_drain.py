@@ -156,7 +156,8 @@ def _arm_queued_delivery_settlement(
     *consumed* is a cell owned by THIS armed turn, never slot-wide state: a turn's
     tail-drain starts its successor before the predecessor's callback runs, so a
     shared field would be reset by the successor and leave the earlier — already
-    consumed — completion unsettled and re-injected after a restart.
+    consumed — completion unsettled and re-injected after a restart. The tab
+    route's failure notice reads this same cell (``_STARTED_TURN_CONSUMPTION``).
 
     An unconsumed turn settles nothing, which is the fail-safe side: the folder
     survives for the replay to read and the next start's reconciliation recovers
@@ -378,6 +379,14 @@ _RESTORED_DRAIN_IDS: ContextVar[dict[str, frozenset[str]]] = ContextVar(
 # An idle delivery collects the ids of the entries its drain started here, so it
 # can tell its own entry starting from a sweep dropping it while another starts.
 _STARTED_QUEUE_IDS: ContextVar[list[str] | None] = ContextVar("started_queue_ids", default=None)
+
+# Beside those ids, each started entry's consumption cell, by entry id: the very
+# cell ``_arm_queued_delivery_settlement`` reads, so the tab route's failure
+# notice reads the evidence the ``delivered`` tombstone does. Only a turn the
+# drain wired a consumption hook for has a cell.
+_STARTED_TURN_CONSUMPTION: ContextVar[dict[str, list[bool]] | None] = ContextVar(
+    "started_turn_consumption", default=None
+)
 
 
 async def _drain_parked_queues(state: DashboardState, slot_keys: list[str]) -> None:
@@ -924,6 +933,9 @@ async def _start_next_queued_turn(
         started_queue_ids.extend(item["id"] for item in consumed)
         # The turn spawned below copies this context, and its own drains report to nobody.
         _STARTED_QUEUE_IDS.set(None)
+    started_consumption = _STARTED_TURN_CONSUMPTION.get()
+    if started_consumption is not None:
+        _STARTED_TURN_CONSUMPTION.set(None)
     _record_queued_crew_steers(state, consumed)
 
     # A successor turn is now certain to dispatch (every no-successor path above
@@ -1619,6 +1631,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_mirror_reply_only"] = True
     if _settleable or _delivery_callbacks:
         _run_kwargs["_on_consumed"] = _note_consumed
+        if started_consumption is not None:
+            started_consumption.update((item["id"], _consumed) for item in consumed)
     if _irreversible_delivery_callbacks:
         _run_kwargs["_on_irreversibly_consumed"] = _note_irreversibly_consumed
     # The row this turn runs carried its attachment lists through the queue, and this

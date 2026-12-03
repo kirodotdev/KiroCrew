@@ -1391,7 +1391,15 @@ resolves to no crew and is unaffected.
 
 A member agent file that changed since its last review (its digest no longer
 matches the stamped `materialized`) makes `prepare_member_capabilities` raise
-`materialization_changed`. The chat error row carries that code and the
+`materialization_changed`. That check runs before the governance-generation
+check: only a save stamps the generation, and the fork refresh never saves a
+changed file, so a changed file with a stale generation still reads
+`materialization_changed`, never `governance_reconciliation_pending`. An outside
+edit that adds an approval leaves the `permissions` block Crew derived for the
+reviewed approvals; `_align_permissions` accepts a block equal to the one the
+review is about to write, and still refuses one that is neither derivation
+(`alternate_permissions_require_review`). The chat error row carries
+`materialization_changed` and the
 member, withholds Resume (a retry repeats the same check), and offers a fix
 that opens `/capabilities?tab=crews&crew=<member>&pane=capabilities`, which
 opens that Bot's editor on its **Approvals** section
@@ -1481,6 +1489,11 @@ manager (`crew_removal._destroy_member_thread_sessions`),
 which also ends a live process for the thread, unless another live crew still
 derives the slug. `kirocrew agent delete` leaves them: it has no session manager,
 and the map is the gateway's to rewrite.
+The same deletes drop a paused Bot's pause record for those thread keys under the same
+conditions (`crew_removal._remove_member_leftovers`, `crew_pause.forget_root`),
+continuing nothing, so a Bot re-made under that slug does not start paused;
+`kirocrew agent delete` leaves it, as it leaves the map, since the gateway holds the
+pause state in memory.
 A template has no workspace of its own, so a worker template a crew opens with
 `session_create` (`agent="kirocrew-worker"`) inherits the crew's workspace along
 with its store; naming another crew bound elsewhere stays refused
@@ -1914,17 +1927,87 @@ not retried for that fault: the conversation is already cleared and only the rec
 missing. A refused press shows a notice by cause:
 `slot_queue_pending` says to wait, `turn_in_flight` says to stop the turn first.
 
+**Pause.** A Bot's pause IS conductor mode's Pause all with the Bot's own pinned
+thread as the root: one record in `crew_pause.py`, no store of its own
+(decision 2026-12-01). A quiet **Pause** pill sits beside Fresh start in the
+Profile card head (`CrewBotPauseControl.tsx`), in the same pill grammar, for a Bot
+this gateway holds (none while the slug's thread belongs to another crew), shown to
+the owner only, as Make a copy is: the routes are owner-only, so a teammate's card
+draws no pill or paused line and its pause read does not start (the Sessions tab's
+worker list still reads the same route). Pressing
+it opens the page's themed confirm, which says it stops the Bot's current turn and
+the N running workers now (N from the worker-list read for the thread), that its
+Heartbeat, check-ins and own schedules skip and messages wait until Resume, and
+what is not held: a scheduled run already going, a schedule that runs several agents
+in turn, and chats that run the Bot elsewhere. A thread not open yet is opened first
+with `POST /api/members/{slug}/thread`; the pill then calls
+`POST /api/chat/slots/{key}/crew-workers/pause` for the returned key. While paused
+the head reads **Paused** with a **Resume** pill (`.../resume`), one pill whose word
+changes; the state is the worker-list query's `paused`, re-read after each press,
+and a failure renders through `ErrorNotice` under the pills. A failed read whose last
+answer did not say paused offers no pill and says the state could not be checked;
+the read polls again on its own. The Schedules tab shows one muted line above its lists while
+the root's own pause stands (`useBotPaused`: the answer's `paused` less one with
+`root_released`, as `crew_pause.root_paused` reads it; the head keeps Resume while
+a resumed Bot still holds a worker), and each schedule the pause skips
+(`CrewScheduleList`'s `botPaused`: a listed job whose agent sequence does not run
+several agents; a script or command job ignores its sequence) reads **Paused**
+with no next run and is never Up next; a running one keeps **Running**.
+The Bots page row (`CrewmateRowBody`, roster and switcher) shows a **Paused** chip
+where the Stopped chip sits, from the row's `paused: true` (`GET /api/members`, in
+memory, omitted otherwise). The notice row Pause writes on the thread carries
+`meta.bot`, and its fallback text (for a linked channel's mirror and SSE readers)
+says "You paused this bot ... Resume from its profile."; `CrewPausedNoticeCard`
+draws the Bot string from that meta wherever notice rows are drawn. The Bot's own
+chat draws none (`isCrewmateChatRow`, decision 2026-10-09 "the crewmate chat draws messages
+only"), so there the card head and the roster chip say it is paused. Each
+`crew_paused` refusal on a Bot's chat or one of its workers names the Bot's profile
+instead of the Board (`bot_pause.paused_text`).
+
+What it holds, beyond the conductor mode hold (the turn and every running worker at
+every depth stopped with the Stop mechanism, a turn waiting on the person left as it
+is, sends queued, no new session): the Bot's thread is held by its own slot mode
+(`crew_pause.slot_is_pause_root`, the `mode == "member"` rule of
+`crew_mode._row_is_mate_root`), never by the memory-only `known_mate_roots()`, so a
+restart does not free it -- in `crew_pause.holds_slot`, the session-create refusal
+and the paused-root Continue refusal. Hidden wakes wait: `mate_thread_wakes._flush`
+takes nothing while the thread is held (`wake_held`), a goal-setup nudge waits on
+the same hold (`goal_setup`), `mate_welcome.dispatch_hidden_turn` starts nothing, an
+app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. Its
+Heartbeat and goal check-ins record `skipped: the Bot is paused`
+(`goal_reminder.fire`), and a schedule that runs as this Bot alone skips too,
+leaving its last outcome and failure count as they were (`learn-cron-dashboard`);
+nothing skipped is run on Resume. When the thread open rebinds a paused Bot to a
+new thread key, the pause record moves to the new key in the same step
+(`crew_pause.rename_root`), and the old
+thread's stopped turn is not continued there. A move that fails writes the old
+binding back and fails the open (`member_binding_write_failed`), so the pause still
+stands on the bound thread and the next open retries the move. A Fresh start on a paused
+Bot's thread saves the drop of the Bot's own stopped turn from what Resume continues
+(`crew_pause.release`) before it clears, so Resume starts no turn on the cleared
+conversation; its stopped workers are still continued. A drop that cannot be saved
+refuses the Fresh start with nothing cleared (`pause_file_unsaved`), and a clear that
+stays queued puts the turn back (`crew_pause.rehold`). A restart keeps the
+record, the queued messages and the owed turns, and drops the worker reports, app
+wakes and notes that waited in memory, as after a Stop.
+
 A Bot created on the New Bot card owes a goal welcome (`kind: "goal"`).
 Its first turn runs the same once-only claim, emptiness and busy checks and the
 same "no transcript row" dispatch, with the hidden kickoff
 `mate_welcome.goal_kickoff` (`GOAL_WELCOME`): the Bot's first message is
-two short sentences of everyday words, a hello with its name and then a question
-asking what its goal is, with no plan until they answer. The user chose a name
+short and in everyday words, a hello with its name and then a question
+asking what its goal is, with no plan until they answer. The kickoff tells the
+Bot to read its name: a name that points at work ("Release Watcher") gets two or
+three goal guesses, and the user may pick one or give a goal of their own; a
+name that points at no work ("Alex") gets no guess, only the question. The first
+Bot never runs this kickoff: its welcome kind is Mate's, whatever it has been
+renamed to, so its hello asks what to call it and guesses nothing. The user chose a name
 and a look, not a template, so the kickoff also keeps its template, role and
 agent type out of that message. When the record carries a `description`, or
 failing that the Bot's goal record already holds goals (what a
 `crewmate.create` card writes), the kickoff appends it as a first draft of the
-goal, which the Bot restates and asks the user to confirm or change. An
+goal, which the Bot restates first and asks the user to confirm or change;
+guesses from the name follow that draft and never replace it. An
 unreadable goal record only means the kickoff asks for the goal. Once the user
 states or confirms the goal, the Bot proposes it with `set_goal` (a
 `crewmate.goal` card) rather than offering a schedule: follow-up on a goal is
@@ -2217,7 +2300,7 @@ the provider template. A legacy schedule carrying only `agent_id` stays in Globa
 Memory V1 even when that string matches a member alias. The editor lists private
 member jobs by exact `member_id`, and an existing job's member is immutable.
 Legacy jobs retain their previous template/sequence display attribution and show
-Global Memory V1 in the member's Profile Schedules pane. Displaying an old schedule there
+"Uses Global memory" in the member's Profile Schedules pane. Displaying an old schedule there
 does not migrate it or grant access to that member's member store.
 
 `resolve_effective_model` is the single source of truth for what model a new
@@ -2533,7 +2616,11 @@ of the viewport's centre (`useBarStackCap.ts`): the nearer side's innermost
 control, counted at its 44px touch target, sets the room on both sides, less
 4px. The side groups are not equal: a remote crew puts the crew switcher before
 the drawer toggle, and the trail holds the search and panel openers. The cap
-never goes below the chip's 7rem floor. It is measured again when the bar or a
+never goes below the chip's 7rem floor. The lead gives way to that floor
+instead: the same measurement publishes a budget for the crew switcher's pinned
+chips, which keep only the whole chips that leave the drawer toggle's touch
+target 4px short of the floor, and list the rest in the switcher menu as
+*no room* ([instances](instances.md), Pinned crew chips). The cap is measured again when the bar or a
 control in it changes size, when a control comes or goes, and on a resize, and
 `max-w-[calc(100vw-12rem)]` holds only until the first measurement. A long name
 or activity line truncates instead of reaching the side controls, and the button
@@ -2823,7 +2910,9 @@ Workspace sit side by side, but Memory is a flat readout — a solid `border-bor
 hairline, transparent background, no hover and no pointer; never dashed, which is
 this card's empty language (Sessions empty) and would make a
 set binding read as not set up — while Workspace keeps the filled clickable-card
-treatment with its hover. Notes, Permissions, and Model follow.
+treatment with its hover. Under the tiles, in its own box, one **Credits used**
+row pushes the spend page (Credits used and Usage, described with the Goals
+record below). Notes, Permissions, and Model follow.
 The pencil, Permissions, and Model entries open `CrewEditorModal`;
 the card introduces no configuration writer. Memory is a non-interactive binding
 readout — it never opens the unrelated generated Dashboard. The Workspace tile's
@@ -2879,9 +2968,9 @@ prompt arms over the tasks it handed out, or the gateway's default patrol after
 a bind -- active, or retained after a stop that is not a finish (`patrolLoopOf`
 in `CrewOnItsOwn.tsx`: a loop that ended on `monitor_terminal` or
 `stop_sentinel` has nothing left to watch and cannot be revived, so it is no
-row), the tab's **On its own** header holds one more row after the Heartbeat row,
-**Watching its tasks** (the Heartbeat keeps the first row, decided 2026-10-22);
-with no such loop the Heartbeat row alone sits under that header. The row is in the
+row), the tab's **Proactive** header holds one more row after the Heartbeat and
+check-in rows, **Watching its tasks** (decided 2026-12-02, docs/decisions);
+with no such loop the Heartbeat and check-in rows alone sit under that header. The row is in the
 schedule row's grammar: the state pill reads **Running** or **Paused**; line two
 says what wakes it ("Wakes when a task reports back, or every 15 min", the
 loop's interval in short unit words, so a translation reads `15 分ごと`, never
@@ -2920,32 +3009,48 @@ the write settles. A pull-request watch or a plain timer on the slot marks the
 avatar but is no row here: that is the chat composer's popover's surface. The
 row renders no prompt, wake text, sentinel path or session key.
 
-Under the same **On its own** header, first, sits the **Heartbeat**
-row (`CrewHeartbeat.tsx`, `CrewHeartbeatRow`, mounted through the card's
-`heartbeatBody`); the header pair renders whenever either body is present, and
-the list stands alone with neither. Then, under **Your schedules**, the next
-enabled wake, then one `CrewScheduleList` row
-per schedule attributed to this mate. The Heartbeat sits here, not among the
-Goals tab's check-ins (decided 2026-10-22, docs/decisions): it is the one wake
-that is neither a schedule a person wrote nor a goal check-in, and "what wakes
-this Bot on its own" is this tab's question. The row is a full-width card: a
-tinted tile, its name, the line "Every 1 hr, finds work on its own" with its
-interval and, while it is on, "Each run uses credits. · up to 12 runs a day"
-(the daily bound, `wakesPerDay`), and its switch at the right (a switch state,
+Under the same **Proactive** header, first, sit the **Heartbeat** row and the
+three goal **check-ins** (`CrewHeartbeat.tsx`, `CrewHeartbeatRow`, mounted
+through the card's `heartbeatBody`); the header pair renders whenever either
+body is present, and the list stands alone with neither. Then, under **Your
+schedules**, the next enabled wake, then one `CrewScheduleList` row
+per schedule attributed to this mate. The Heartbeat and the check-ins sit here,
+and the Goals tab has no Check-ins card (decided 2026-12-02, docs/decisions,
+superseding 2026-10-22): each wakes the Bot without a schedule a person wrote,
+and "what wakes this Bot on its own" is this tab's question. The Heartbeat row is a full-width card: a
+tinted tile, its name, ONE short truncated line under it ("Every 1 hr, finds
+work on its own" while off; "Each run uses credits." while on, since the
+interval picker under it already names how often and the daily bound,
+`wakesPerDay`), and its switch at the right (a switch state,
 never "Running", which read as work in progress beside the Bot's Idle);
 while it is on the interval picker (`HEARTBEAT_INTERVALS`, each option naming
 its daily bound) shows under the line, and under it **Only between**: two
 whole-hour pickers, the start (00:00 to 23:00) and the end (the hours after the
-start, up to 24:00), 00:00 to 24:00 by default. A start at or past the end moves
+start, up to 24:00), 00:00 to 24:00 by default; the start, the dash and the end
+are one unbreakable group (`crew-heartbeat-hours-range`), so in a narrow card
+the group wraps under the label as a whole and the end never drops alone. A start at or past the end moves
 the end to the hour after it, so the window is never empty, and the daily bound
-on the line and on each interval option counts only the wakes inside the window
+on each interval option counts only the wakes inside the window
 (`wakesPerDay(interval, from, to)`: 08:00 to 20:00 hourly reads "up to 12 runs a
-day"). With no goal the switch is disabled and
-the row says "Set a goal to turn these on.", as the check-ins do. The row reads
-and writes the goal record's `schedules` (`useMemberGoals`,
+day"). Under it sits the **Check-ins** card (`CrewCheckIns.tsx`), moved here
+unchanged in look from the Goals tab: its header, then the three tiles in a
+row (**Daily Goal Reminder**, **Weekly report**, **Monthly review**) saying on
+or off and when they run ("09:00", "Mon · 09:00", "Day 3 · 09:00", or "Off"),
+inside ONE button that pushes the **Check-ins** page over the card, so the row
+carries one control and a screen reader hears every tile's state as its name;
+"Set a goal to turn these on." above the tiles while there is no goal. Under
+the tiles one accent link, "Reports appear on the Goals tab ›", switches the
+card to the Goals tab through the rail's own guards (`ProfileTabSwitchContext`),
+since the Weekly report and Monthly review write the reports listed there. The
+Check-ins page holds the three switches (label and toggle per row, disabled
+with no goal), the weekday and day-of-month pickers under their switch while
+it is on (disabled with no goal), and, while any check-in is on, the one
+**Time** all three share; a failed save is said on that page with the hand-off.
+The rows read and write the goal record's `schedules` (`useMemberGoals`, the one
+goals query the Goals tab shares, so there is no second fetch;
 `PUT /api/members/{slug}/goals/schedules`, one gateway-owned cron per switch,
-`dashboard/goal_reminder.py`), the same record the Goals tab's check-ins use,
-serializing its own writes. A failed read shows the goals load-failed notice
+`dashboard/goal_reminder.py`), through one mutation that serializes their
+writes. A failed read shows the goals load-failed notice
 where the row would be (this tab has no other surface for that record); a
 failed save shows the agent hand-off notice. A write in flight is published
 as busy into the card's leave guard through the Goals pane's publisher (the
@@ -2953,10 +3058,8 @@ two bodies are never mounted together), so close, navigation and the tab rail
 refuse to leave Schedules until it settles. While the Heartbeat is on, the
 schedule list's empty line reads "No schedules yet." (`schedule_none_self_waking`)
 instead of "Nothing wakes this Bot on its own yet.", which the row above
-would contradict. While a goal check-in (daily, weekly or monthly) is on, it
-reads "No schedules yet. This bot's goal check-ins (Goals tab) also wake it."
-(`schedule_none_check_ins`): the check-ins wake the Bot but are listed only on
-its Goals tab. The New schedule page's empty line follows the same rule. Each row states its name, active/paused/
+would contradict, and so it does while a goal check-in (daily, weekly or
+monthly) is on. The New schedule page's empty line follows the same rule. Each row states its name, active/paused/
 running state, cadence, previous run, result, and next run. A failed list read
 shows an actionable `ErrorNotice` above any retained rows instead of replacing
 them. A failed previous run remains an inline row status and also produces one
@@ -3058,7 +3161,9 @@ else a reported artifact that `urlsplit` parses as a GitHub pull-request page), 
 `last_report_at` (else the session's newest `turn/completed`), plus the pending
 requests of its `approvals` fold and the count of open `ask_question` calls in
 its `tools` fold. With none of the report lines it says "No report yet"; open
-approvals and questions still show.
+approvals and questions still show. The work item is looked up on the root's ledger
+first, then on each crew member's; a ledger with no store, the root's included, is
+passed on one stat (`crew_workers._store_present`), as the list's board reader does.
 
 The side panel's **Sessions** tab (`BotSessionsPanelTab`, `CREW_SESSIONS_TAB_ID`)
 is the second host-owned leading tab, after Dashboard and before Workspace.
@@ -3165,16 +3270,19 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   `set_key_results` descriptions, the goal-setup nudge and its own context say
   that a few goals and milestones are easier to track, and to suggest merging
   as the list grows), and the whole record stays inside its 64 KiB byte bound;
-- **Credits used**, a card right after **Goals**: the credits the sessions
-  bound to the Bot's work items reported, read by the GET route only
+- **Credits used**, the first card on the Profile tab's spend page (below):
+  the credits the sessions
+  bound to the Bot's work items reported, read by the goals GET route only
   (`handlers.member_goals.work_spend` over the `workstreams` fold of the Bot's
-  thread slot) and kept by the tab across a write, whose answer carries none.
+  thread slot) and kept across a write (a Goals-tab or Heartbeat save), whose
+  answer carries none: every goals writer merges the cached `spend` into its
+  answer under the one goals query key the spend page reads.
   Each worker session counts once however many tasks it served. No metered
   charge reads **Not reported**, never zero; a fold that dropped boards, tasks,
   units or spenders reads **At least**; a slot fold that is not warm reads
   **Still counting** and asks one background prime; an unreadable fold hides
   the card. The Bot's own chat turns are not in the number;
-- **Usage**, a card right after **Credits used**: what the Bot used over a
+- **Usage**, the spend page's card right after **Credits used**: what the Bot used over a
   period, **Today** (since local midnight, the day the usage shards are cut
   by), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
   a choice held in the section's own state and never stored. Read by
@@ -3238,10 +3346,45 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   used** it counts the Bot's own chat and its scheduled jobs too. Worker session
   keys never leave the server. Not counted: a removed job's runs, the workers
   its scheduled runs start, the Bot's channel threads and sub-agent turns; a
-  muted line under the figures says so.
-  The card reads again on each open of the tab and each period change;
-- the tab has **two pages**. The first only shows state, in four sections
-  (six with **Credits used** and **Usage**),
+  muted line under the figures says so. The answer's `last_used` is the time
+  of the newest row the period counts, chosen in the same row pass by the
+  epoch `usage_store._parse_row_ts` parses (a row's `ts` is local time with an
+  offset that changes at a DST change, and an older row may be naive, so the
+  strings are never compared) and sent as a UTC ISO string, `null` when no row
+  counts; no slot, job or session key leaves the server. The card shows it as a
+  **Last used** figure row (`fmtDateTime`), and shows no such row with `null`
+  or while the answer is `partial` (a dropped worker could be newer, and every
+  other figure then reads **At least**). To the owner only, while the Bot's
+  own pause stands, a **Paused since** row (`fmtDateTime`) shows the pause
+  record's `paused_at`: `useCrewWorkerSummary` returns it as `pausedAt` while
+  `rootPaused`, else `''`, from the one worker-list read `MembersPageProfile`
+  already makes under the owner and no-collision gate (`pauseOpen`), passed to
+  `CrewSpendSections` -> `UsageSection`; the card holds no thread key and makes no
+  worker-list read of its own. It is the Schedules tab's read, so while the
+  Bot's own pause is released (`root_released`) the head can still read
+  **Paused** while the card shows no Paused since. `paused_at` is when the
+  current pause record began: a Resume that could not hand back the Bot's own
+  turn, or a restart during a Resume, starts it again, and a Pause, Resume,
+  Pause starts it at the second press. A turn the pause stops still records
+  its usage as it stops (`paused_at` is written before the stops), so Last
+  used can fall just after Paused since, and what the card does not count can
+  run without moving Last used; the card shows the two times side by side and
+  claims neither that something ran after the pause nor that nothing did.
+  Paused since appears only inside the figures list (not while the card reads
+  **Still counting**, has failed, or is hidden) and follows the worker-list
+  poll and push; Last used follows the card's own reads.
+  The card reads again on each open of the spend page and each period change;
+- **where they show**: neither card is on the Goals tab. The Profile tab has
+  ONE **Credits used** row (`CrewProfilePanel`'s `spendBody` / `spendValue`,
+  test id `crew-profile-spend`), in its own box under the Memory and Workspace
+  tiles, reading the Credits used figure (`CrewGoals.spendSummary`: the card's
+  own words, empty while the goals read has no `spend`) before its chevron.
+  Tapping it pushes the spend page (`pushed === 'spend'`, titled **Credits
+  used**) holding `CrewSpendSections`: the Credits used card, then Usage. A
+  failed goals read shows an `ErrorNotice` with the ask-an-agent hand-off in
+  the Credits used card's place (no figure kept from an earlier read, and the
+  row's figure is empty), while Usage keeps its own read;
+- the Goals tab has **two pages**. The first only shows state, in three sections,
   each card opening with its header as the FIRST row, a hairline under it
   (`SectionHeader`: the icon on a tinted tile at the Profile tab's `Tile`
   size, 36px, then the title in sentence case; a count or an action rides at
@@ -3252,15 +3395,14 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   `+` circle in accent, always shown, which opens the New goal modal below,
   not an editor), **Milestones** (each row a door to its own page: the
   latest reading large, every earlier update, Edit milestone and Remove
-  milestone; the count at the header's right), **Check-ins** (the three tiles in
-  a row saying on or off and when they run, inside ONE button that is the door
-  to the Check-ins page, so the row carries one control and a screen reader
-  hears every tile's state as its name; "Set a goal to turn these on." above
-  the tiles while there is no goal), and
-  **Reports**.
-  The **Heartbeat** is NOT on this tab (see the Schedules tab above, decided
-  2026-10-22): it wakes the Bot to find its own work, which is what Schedules
-  lists, where the goal check-ins read on the work. The
+  milestone; the count at the header's right), and
+  **Reports** (with none yet, "No reports yet. Turn on Weekly report or Monthly
+  review in Schedules.", **Schedules** a link that switches the card to that
+  tab).
+  The **Heartbeat** and the goal **check-ins** are NOT on this tab: they are
+  the Schedules tab's Proactive section (see the Schedules tab above, decided
+  2026-12-02), because each wakes the Bot on its own, which is what Schedules
+  lists. The
   goal colours are five theme tile hues (`--tile-blue`, `--tile-purple`,
   `--tile-pink`, `--tile-teal`, `--tile-indigo`), never the ok/warn green and
   yellow, picked by list position and cycling past five; a goal's number always
@@ -3270,7 +3412,7 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   control as About and Notes); outside the card the page replaces the first
   page with its own back control. A removed milestone or goal returns to the
   first page, where its Undo row is. Error notices offer the existing agent
-  hand-off for draft-free check-in, Undo, milestone-removal and New-goal-send
+  hand-off for draft-free Undo, milestone-removal and New-goal-send
   failures, but keep it off while a goal or milestone form holds unsaved text.
   Goal and milestone drafts publish dirty/busy state into Profile's
   existing leave and automatic-placement guards. Close, Back, Cancel, leaving
@@ -3321,7 +3463,8 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   (`ACP_BACKENDS_MEMBER_PANEL`) the session array gains a
   `members.member_mate_session_server` element (`acp/member_goal_mount.py`),
   withheld like the panel when the server or one of its tools is switched
-  off, and when the spec excludes the server whole
+  off, when the spec declares `"tools": []` (then every member mount is
+  withheld, and the Bot cannot set goals by chat), and when the spec excludes the server whole
   (`default_crew_servers.withheld_whole`: `excludedTools` naming
   `@kirocrew-mate`, `managedToolPolicy.excludeServers`, a whole-server deny),
   where the Bot's wording names no goal tool either. Kiro Crew's own default agent, the conductor and a Bot's own file are
@@ -3330,7 +3473,7 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   (another harness, or a switched-off server) say the chat cannot save a goal
   and that picking KAS as Agent harness under Settings on the Profile tab gives
   it the tool, and never send the user to this tab to add one. The Bot's no-tools
-  prompts name the Schedules tab for the Heartbeat
+  prompts name the Schedules tab's Proactive section for the Heartbeat and the check-ins
   (`context_assembly/member._NO_MATE_TOOLS_IDENTITY`, `goal_setup`,
   `mcp_mate`'s `set_check_ins` description). The former **Add something {name} should track** row is
   gone from this tab (same decision): what the Bot tracks is an item in its
@@ -3338,7 +3481,8 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
 - three **check-ins**, each its own switch, off by default and disabled without
   a goal, sharing one time of day: **Daily Goal Reminder**, **Weekly
   report** (a weekday) and **Monthly review** (a day of the month, 1-28)
-  (`PUT .../goals/schedules`); each row is its label and its toggle, and the
+  (`PUT .../goals/schedules`), shown in the Schedules tab's Proactive section
+  (above); each row is its label and its toggle, and the
   weekday and day-of-month pickers show under their switch only while it is on
   (disabled with no goal). Each switch keeps exactly one gateway schedule of
   its own (`managed_by` `goal-<cadence>:<slug>`, `dashboard/goal_reminder.py`),
@@ -3377,7 +3521,8 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   minutes; a newer save, of that goal or another, replaces a waiting nudge).
   After a person's Stop in the thread it waits for the next turn that starts in
   the thread to end (`mate_thread_wakes.stop_held`), like the thread's other
-  wakes, and the ten minutes start again when that turn ends the hold.
+  wakes, and the ten minutes start again when that turn ends the hold. While
+  the Bot is paused it waits the same way until Resume (`wake_held`).
   It names the goal that changed by number and id, lists every goal, and asks
   the Bot to say back that goal in a sentence. A goal set on a `crewmate.goal`
   card already answered the Heartbeat on its checkbox (the record's
@@ -3569,9 +3714,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   `interval_minutes_text` built from `HEARTBEAT_INTERVALS`, in the
   `set_check_ins` and card-kind text, which tells the Bot to write it to
   the user that way and, since the card has no timing control, to point at the
-  Goals tab's Check-ins (where each check-in is switched off on its own and
-  its time changed) and the Schedules tab's Heartbeat row (its switch and
-  interval) rather than at the card; the Goals tab's `fmtInterval` gives the same English
+  Schedules tab's Proactive section (where each check-in is switched off on its
+  own and its time changed, and the Heartbeat row has its switch and interval)
+  rather than at the card; the Goals tab's `fmtInterval` gives the same English
   words through `Intl` short units,
   writing through the schedules route, which is a
   card-hooked route (`change_card_catalog.HOOKED_ROUTES`) like the goal and
@@ -3664,8 +3809,8 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   `goal_reminder.is_reminder_job`); the switches are their only control;
 - the **Heartbeat**, a fourth cadence of the same record (`member_goals.CADENCE_HEARTBEAT`; related:
   the RFC "Mate heartbeat", rfc-crewmate-heartbeat.md under
-  docs/request-for-change; its switch is the Schedules tab's row, not a Goals
-  tab check-in), off by default and
+  docs/request-for-change; its switch is the first row of the Schedules tab's
+  Proactive section, above the check-ins), off by default and
   disabled without a goal like the other three. A record written before it reads
   with `heartbeat` off and `interval` 60, and with no `heartbeat_offer` (the
   answer to a goal card's Heartbeat checkbox, `accepted` or `declined`; any
@@ -3724,7 +3869,7 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   an unreadable card store counts as no card), the prompt drops new milestones
   from its next steps and says the card already waits on the user, so a wake
   does not propose a second card.
-  Changing the interval or the active hours replaces that schedule. On the check-ins page the switch
+  Changing the interval or the active hours replaces that schedule. On the Schedules tab the switch
   carries the line that each run uses credits with that interval's daily bound,
   and the interval picker shows under it while it is on, each option naming its
   own bound ("Every 1 hr · up to 24 runs a day"). Only the owner's schedules route and an applied
@@ -3819,7 +3964,12 @@ change start with no goal and every check-in off.
 The record is held to `member_goals._RECORD_MAX_BYTES` (64 KiB) at write time,
 measured on the exact UTF-8 payload written, which is also the read cap: the
 oldest readings are dropped until it fits, and a write that still does not fit
-is refused `record_too_large`, so a record is never too large to read. Every
+is refused `record_too_large`, so a record is never too large to read. `goal_read`
+answers the record's view unindented, as the record is stored, so the same cap keeps
+that answer under the 100,000-character tool-result cut (`MAX_RESPONSE_LEN`), with
+about 34,000 characters to spare; the cap is measured before the scrubbers below, so
+only strings they lengthen (credential-shaped URLs), readings above all, eat into
+that margin. Every
 goal string leaves the record through the dashboard's exfiltration-URL and
 credential scrubbers (`member_goals.scrub_text`): the Goals tab and `goal_read`
 view (`public_view`) and the saved report's title and Markdown. The goal
@@ -4044,7 +4194,7 @@ entrypoint has no dashboard and does not run it) and settles that without any
 UI — removal only; nothing is created or rebound. Each removed row then gets
 the teardown a delete runs (`crew_removal._remove_member_leftovers`, from
 `_kick_crewmate_prune` before the gate opens): a staged avatar and the goal
-check-ins switched on from its Goals tab go with it, resolved from the
+check-ins switched on from its Schedules tab go with it, resolved from the
 sync-shaped record the row was judged as. The pass itself:
 
 - **Candidate** = a row that is exactly what the sync wrote: its name is its
@@ -4635,11 +4785,20 @@ the full text column, left-aligned; like the user's bubble it fits its content,
 so a short reply hugs its text and a long paragraph, a wide table or a long code
 block grows to that column and stops there. The transcript row clamps the column
 to `--mc-content-width`, so Settings → Chat → Content Width sets the bubble's
-maximum width as it sets the user's bubble's (#30200). A bubble holding a block
-marked `data-fills-bubble` (a widget frame or its placeholder, a mermaid or
-excalidraw diagram or its streaming placeholder, a `[GRILL:]` card) spans the
-column, and a Bot's change card or guide offer takes the same width (the
-reply-thread panel
+maximum width as it sets the user's bubble's (#30200). In the phone layout the
+column fills the pane whatever that setting says, and the page row adds no right
+inset of its own there, so the bubbles and the composer sit at the 16px page
+gutter on both sides (website/docs/page-layout.md). A view the reader
+switches (the raw markdown, a card's Raw view) or a card they open in place may
+change the width, as content that needs more room does. A bubble holding a
+block marked `data-fills-bubble` (a widget frame or its placeholder, a mermaid
+or excalidraw diagram or its streaming placeholder, a PlantUML block, a link
+preview card or the link paragraph it replaces while loading, an outermost
+raw `<svg>` with a percentage width, or with a viewBox, no width and no height
+or a percentage one, a `[GRILL:]` card, a warm brief's waiting cards; a nested
+`<svg>`, KaTeX's own and any `data-fills-bubble` the message's own HTML
+carries are never marked) spans the column, and a Bot's change card or guide
+offer takes the same width (the reply-thread panel
 has no Content Width clamp, so its Bot column holds a 72ch reading measure at
 the bubble's 13px, and a long thread reply stops there); the user's bubble
 opposite is filled with the theme
@@ -6311,9 +6470,11 @@ lists in the brief (the user's wording when the answer shows no name), passes
 on unchanged what the user said about how to use the skill, and writes none
 of the skill's content. When the skills could not be
 read it asks again once. Otherwise it tells the user what the answer says. It
-never writes a substitute. A Bot's chat carries the rule in `conductor.operating_mode`
-and both conductors read it in goal-conductor's `references/dispatch.md`
-(`test/test_crewmate_prompts.py`). Its description is deferred like every
+never writes a substitute. A Bot's chat carries the rule in
+`conductor.operating_mode`, and both conductors read the same rule, word for
+word, in goal-conductor's `references/dispatch.md`
+(`test/test_crewmate_prompts.py`). The reference adds that there the brief is
+the seed. Its description is deferred like every
 tool's. The gateway
 adds nothing to a reply that says something is unavailable; the hand-off note
 above already shows the catalog. Once the catalog

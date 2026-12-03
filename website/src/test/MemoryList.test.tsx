@@ -229,6 +229,8 @@ describe('the memory list', () => {
 
 describe('a confidence change while its answer loads', () => {
   // Answers the first list and counts reads; every later read stays in flight.
+  // The list shows a read's state in a deferred render after the one that starts it,
+  // so each case waits on that state, not only on the call.
   function answerOnceThenHold(first: object) {
     let calls = 0
     api.memoryRecords.mockImplementation(() => (calls++ < 2 ? Promise.resolve(first) : new Promise(() => {})))
@@ -244,8 +246,8 @@ describe('a confidence change while its answer loads', () => {
     fireEvent.keyDown(screen.getAllByRole('slider')[0], { key: 'ArrowLeft' })
     await waitFor(() => expect(api.memoryRecords.mock.calls.length).toBeGreaterThan(reads))
     // The wider range can hold rows the empty answer has not: it shows loading, not the empty state.
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Loading…' })).toBeInTheDocument())
     expect(screen.queryByText('No memories match your search')).toBeNull()
-    expect(screen.getByRole('status', { name: 'Loading…' })).toBeInTheDocument()
   })
 
   it('keeps the rows of a wider range while a narrower one loads', async () => {
@@ -256,7 +258,7 @@ describe('a confidence change while its answer loads', () => {
     const reads = api.memoryRecords.mock.calls.length
     fireEvent.keyDown(screen.getAllByRole('slider')[0], { key: 'ArrowRight' })
     await waitFor(() => expect(api.memoryRecords.mock.calls.length).toBeGreaterThan(reads))
+    await waitFor(() => expect(screen.getByRole('list', { name: 'Memories' })).toHaveAttribute('aria-busy', 'true'))
     expect(screen.getByText('Work in a worktree')).toBeInTheDocument()
-    expect(screen.getByRole('list', { name: 'Memories' })).toHaveAttribute('aria-busy', 'true')
   })
 })

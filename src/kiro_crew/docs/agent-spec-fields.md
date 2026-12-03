@@ -138,6 +138,13 @@ Four cases, and the difference between them is the whole answer:
   workspace, an agent whose own shell or file rules the workspace cannot enforce
   (`acp/kas_subagent_targets.py`). A Kiro Crew server both agents load, and a
   pooled server both set up alike, reach the sub-agent as the chat's own copy.
+  With no `availableAgents`, Kiro Crew registers no agent and KAS uses the agents
+  it loads itself. The notice then names only an agent your `tools` name as
+  `subagent/<name>`, kiro-cli's own way to list a sub-agent, when that agent's
+  file is one KAS does not load (`allowedTools` or `toolsSettings` and no
+  `permissions` block), or when it is one of KAS's two bundled agents that Kiro
+  Crew denies to an agent that leaves out built-in tools. An agent that names no
+  sub-agent either way gets no such notice.
   Kiro Crew's own agents (the ones it writes a file for, such as `kirocrew-worker`)
   can never be run as a KAS sub-agent, listed or not. An agent whose
   `excludedTools` name the sub-agent tool (`use_subagent`, `subagent`,
@@ -638,7 +645,9 @@ itself:
   `$VAR` and `${VAR}` first (`file://$HOME/p.md`), as kiro-cli's v2 engine
   does; on Windows a missing `HOME` is read as `USERPROFILE`, as for MCP args;
 - relative or absolute, the resolved path (symlinks followed) must not be a
-  credential or governance location, `~/.config/gh`, the data home's
+  credential or governance location, the GitHub CLI's config folder
+  (`~/.config/gh`, and `GH_CONFIG_DIR`, `$XDG_CONFIG_HOME/gh` or
+  `%APPDATA%\GitHub CLI` when the variable holds an absolute path), the data home's
   `app_receipt_secret` or `session_token_*.sig`, `/proc`, `/sys` or `/dev` —
   the content is shipped
   over the wire, so a spec pointing at `/proc/<pid>/environ` would exfiltrate
@@ -724,8 +733,10 @@ template copy inherits the stub verbatim, and the fork heal in
 pointer, or a superseded stub spelling, to the current stub. A
 capability-materialized owned member is the exception to both:
 `agent_capabilities._maintain_owned` snapshots and restores its `prompt` around
-that heal, so one still carrying the `file://` pointer keeps delivering the
-persona natively — the same double delivery kiro-cli has — and one still
+that heal, so one still carrying the `file://` pointer keeps it on disk. KAS is
+sent the stub in that file's place (`acp/kas_prompt.py`), so the injection is the
+contract's one copy there, while kiro-cli still reads the file natively — the same
+double delivery kiro-cli has for any persona. One still
 carrying a superseded stub keeps that older, weaker system-role framing. The two readers
 that must not deliver the managed contract twice (member essentials and the
 session-start load in `context_assembly/agent_spec.py`) recognise the stub and managed file URIs
@@ -739,14 +750,18 @@ stub text as a custom persona. A retired spelling therefore joins
 `_SUPERSEDED_NATIVE_PROMPT_STUBS`: the readers still treat it as the managed
 contract and the fork heal rewrites it to the current stub. An agent that sets its
 OWN persona (inline, or a `file://` naming its own file) receives it once at session
-start on KAS through kiro-cli 2.33.1 or later: the runtime records the prompt it put
-on the wire definition (`template://<agent>#prompt`), and the session-start block is
-left out when it is that text word for word. Any other text keeps the block: a
-persona with Crew's placeholders, a remote-workspace session (whose wire prompt
-carries an added notice), an older or unreadable kiro-cli, and Crew's bundled
-engine, where no capture shows the prompt applied. The default agent's managed
-stub is the one prompt Crew replaces on the wire: on that same KAS a dashboard chat
-sends its session head there instead (`[AGENT SYSTEM PROMPT]`, the dashboard
+start on KAS through kiro-cli 2.33.1 or later, and on Crew's bundled engine from KAS
+0.66.58 (the engine release that kiro-cli ships): the runtime records the prompt it
+put on the wire definition (`template://<agent>#prompt`), and the session-start block
+is left out when it is that text word for word. A Bot's essentials then keep only the
+header of the `#prompt` document that would repeat it. Any other text keeps the
+block: a persona with Crew's placeholders, a remote-workspace session (whose wire
+prompt carries an added notice), and an older or unreadable kiro-cli or engine. Crew
+replaces a prompt on the wire in two cases: a session's own agent on a managed
+`file://` pointer is sent the stub (above; a sub-agent target or the engine's helper
+keeps the file's text), and through kiro-cli 2.33.1 or later (not on Crew's bundled engine) a
+dashboard chat on the default agent sends its session head in place of the stub
+(`[AGENT SYSTEM PROMPT]`, the dashboard
 `[CRITICAL RULES]` and `[TOOL NAMES]`), so the engine's prompt cache serves them on
 later chats (`session_head.py`); a remote-workspace notice after the head does not
 stop it being recognised. The turn after a compaction re-sends the block on every
@@ -895,6 +910,11 @@ not run either, and the notice names it. With
 `agent.mcp_registry_mode` on, Crew withholds every server it did not author, and the
 notice names them; it also names Crew's own servers, which KAS drops when the Kiro
 profile is registry-governed, since KAS then runs only the admin's registry servers.
+A withheld server that `~/.kiro/settings/mcp.json` (or the one under `KIRO_HOME`)
+or the session folder's `.kiro/settings/mcp.json` declares as `"type": "registry"`
+(and does not switch off)
+is not called one that will not run: KAS reads those files itself, so the notice
+says KAS starts it from there when your profile's registry lists it.
 When the engine announces that it accepts registry pointers, Crew instead sends a
 `"type": "registry"` entry of yours as a pointer that keeps its `command` and `args` but
 not its `env` (Crew's own servers are sent as before), with nothing to set.
@@ -1139,7 +1159,7 @@ every other mirrored harness.
 | `tools` | honoured | wire field; absent means NO tools | roster only |
 | `allowedTools` | honoured | translated to `permissions` | not read |
 | `excludedTools` | honoured | wire field | read by Tool Search only |
-| `permissions` | ignored (kiro-cli field set); refused below 2.23.0, so not written there | Crew-derived, plus the author's own block intersected with the ceiling; a block refused whole (a malformed or oversized block) is named in the session-start notice; a `policies` bundle is left out with the `allow` rules beside it while its `deny` and `ask` rules travel, and the notice names it as `permissions.policies` with: "Allow rules beside a policies bundle aren't used, so those tools ask first. To skip the ask, write the rules out without the bundle, or list the tools in allowedTools."; and so is an `allow` left out for an `exclude` too long to send | not read |
+| `permissions` | ignored (kiro-cli field set); refused below 2.23.0, so not written there | Crew-derived, plus the author's own block intersected with the ceiling; a block refused whole (a malformed or oversized block) is named in the session-start notice; a `policies` bundle is left out with the `allow` rules beside it while its `deny` and `ask` rules travel, and the notice names it as `permissions.policies` with: "Allow rules beside a policies bundle aren't used, so those tools ask first. To skip the ask, write the rules out without the bundle, or list the tools in allowedTools."; and so is an `allow` left out for an `exclude` too long to send; a shell `deny` in the author's block that no command escapes (a `*` in `match`, or no `match`, and no `exclude`) travels as written, and the session-start notice says the agent refuses every shell command and names the agent's file, adding what to change when the file carries kiro-cli's `kiroUpgrade` stamp; the notice's `deniedCommands` sentences then say neither that a command runs without a refusal nor that it is not refused | not read |
 | `mcpServers` | honoured | projected, minus `env` / `headers` | session array instead |
 | `includeMcpJson` | honoured; absent: kiro-cli reads `false`, but Crew's rewriter still pools the global `mcp.json` servers the agent's `tools` names, and refuses with a stub each other one holding a `secret://` reference, unless the spec states `false` under either spelling (`useLegacyMcpJson` included) | wire field only when the spec states `false`; undeclared mcp.json servers excluded unless the spec states `true`, or the file predates the rule and states no key | not read |
 | `includePowers` | not read | wire field when the spec states a bool | not read |

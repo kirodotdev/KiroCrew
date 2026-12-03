@@ -1538,8 +1538,9 @@ is what keeps that budget spendable on the ones actually being switched between.
 | Storage | `localStorage` key `mc-crew-switcher-pinned`, a JSON array of instance ids. A stored `__local__` (the local dashboard, pinnable before Local became an always-shown chip) still parses and changes nothing. A module-level store broadcasts changes, because several bars in one realm are mounted at once and hidden with `display:none` rather than unmounted — a per-component hook would leave a hidden bar on a stale value until it remounted. A remote pane's embedded bar is a separate cross-origin realm and does not read that store: the parent relays its pin set into each pane (`pinnedCrews` in `mc-host-model`) and a pin toggled in a pane posts `mc-set-crew-pin` back up, so every bar shares one pin set. |
 | Migration | The predecessor was one expand-everything flag, `mc-crew-switcher-expanded`. On first read a `'1'` there still migrates to a pinned `__local__`, which is now a no-op because Local is always a chip. The legacy key is dropped in the same pass. |
 | Order | The crew on screen leads as its own chip, then Local (unless Local is the crew on screen) and the pinned chips, then the dropdown. Every chip, the leading one included, only switches crews; the leading chip is a plain tab and does not open the menu. The dropdown TRAILS the chips so it stays adjacent to the last one and reads as "and the rest"; it carries the aggregate unread for every crew not on screen, clipped ones included. The active crew is never also a pinned chip — two copies of one name would spend the budget twice. |
-| Width bound | None of its own. The switcher sits in the topbar's left grid track (`minmax(0,1fr)`) inside `.tb-left`, which carries `min-width:0` and `overflow:hidden`, so the track structurally prevents it from reaching the centered search column — see [the three-track topbar](#pinned-crew-chips). |
-| Overflow | The row is a single `nowrap` line with `overflow: hidden`, and the chip at the boundary is CUT rather than dropped. Wrapping into a hidden second row would keep every chip whole, but a wrapped row still holds its full ALLOCATED width with the wrapped chips' space empty — which pushes the trailing dropdown away from the last visible chip by a gap that changes with the viewport. Filling the row keeps the two adjacent (measured at the 4px flex gap, asserted by the capture harness). A trailing fade marks the cut edge, so a cut chip reads as "there is more, in the dropdown next to me" rather than as a rendering fault. Cut chips stay reachable in the dropdown, whose row marks them *no room* so a pin with no visible chip does not read as a pin that failed. |
+| Width bound | None of its own. The switcher sits in the topbar's left grid track (`minmax(0,1fr)`) inside `.tb-left`, which carries `min-width:0` and `overflow:hidden`, so the track structurally prevents it from reaching the centered search column — see [the three-track topbar](#pinned-crew-chips). The one exception is the phone Bots page, below. |
+| Phone Bots page | The phone bar is one row, and on the Bots page the Bot's identity stack is centred on the viewport with a 7rem floor ([crew-mode](crew-mode.md), the phone shell bar). The chip row sits before the drawer toggle, so each pinned chip moves the toggle toward that floor, and no grid track knows the floor. There the page caps the row: `useBarStackCap` measures how far the lead's innermost control, at its 44px touch target, stays short of the floor less 4px, and publishes the row's width plus that room as the row's budget (`setCrewChipRowBudget` in `components/crewChipRowFit.ts`). The sum does not depend on the row's width when measured, so the fit settles in one pass. The row keeps the whole chips that end within the budget (`wholeChipsWidth`) and is capped at the last one's edge, so no chip is cut through. The rest are clipped past that edge and their menu rows say *no room*, as for any cut chip. Only the icon-only chips of that bar (`compact`, below) are fitted. With stable order, the crew on screen is one of the row's chips; when the fit cuts it, it leads as its own chip, as in the default order, and its menu row is not marked *no room*, so the bar always names the crew on screen. On the local Bots page that crew is Local, the row's first chip, which the fit cuts below 330px. With a 34px chip, the caret and the drawer toggle after it, no pinned chip fits below 406px, one does from 406px and two from 482px. Other pages publish no budget, and the named chips are unchanged. |
+| Overflow | The row is a single `nowrap` line with `overflow: hidden`, and the chip at the boundary is CUT rather than dropped. Wrapping into a hidden second row would keep every chip whole, but a wrapped row still holds its full ALLOCATED width with the wrapped chips' space empty — which pushes the trailing dropdown away from the last visible chip by a gap that changes with the viewport. Filling the row keeps the two adjacent (measured at the 4px flex gap, asserted by the capture harness). A trailing fade marks the cut edge, so a cut chip reads as "there is more, in the dropdown next to me" rather than as a rendering fault. Cut chips stay reachable in the dropdown, whose row marks them *no room* so a pin with no visible chip does not read as a pin that failed. The pin's accessible name and hint carry the mark everywhere. In the Bots page's phone bar (`compact`), which has no hover, the row also shows it as a muted line under the crew's name (`pinned_no_room`, `aria-hidden` because the pin's name already says it). |
 | Phone form | On the Bots page's phone bar (`compact`, which `shellHeader.tsx` sets on the members route of the phone single bar) every chip, the crew on screen included, is icon-only: Local is its house, and a remote crew is a badge (`CrewLetterBadge` in `components/crewStateMark.tsx`) in place of its state dot. The badge holds the crew's icon (see [Crew icons](#crew-icons)), or, for a chip with no icon (a Relay Crew tab), the crew's letters. Neither the name nor the state word is drawn, because that bar shares one row with the page's own controls and the Bot's centred identity stack. Every other surface keeps the named chip, phones included: the chat page's phone bar, the crew strips and an embedded pane's switcher. The badge is the crew's first letter, or the shortest prefix of at most two characters that tells it apart from the other remote crews the switcher lists (`crewBadgeLetters`, case-insensitive). It counts every listed crew, not only the connected ones, so a badge does not change when another crew connects. It is filled with the state colour while the tunnel is live. Otherwise it is outlined in the state colour with a 1px border whose style names the state, so the state does not rest on colour alone: dashed for a tunnel error, dotted while connecting, and solid when stopped or disconnected. A tunnel error or a stopped tunnel also puts a small pip on the badge's outline at its lower right (`BadgeStateMark`), over the icon or the letters alike: Lucide `CircleAlert`, a disc with `!`, for an error, and a filled Lucide `Square` for stopped. That tells the two states a reader acts on apart without the outline and without colour. The pip is absolutely positioned, so the chip is no wider with it, and it is `aria-hidden` because the name already carries the state. While a tunnel connects, the chip shows its spinner in place of the badge. The name and the state stay in the chip's `aria-label` and hint, and the menu rows keep both in words. An icon-only chip is never shrinkable: it has no name to give up. The named chip is unchanged. |
 
 **Why the switcher needs no width cap.** The topbar is a three-track CSS grid:
@@ -1568,7 +1569,10 @@ edge passes the row's visible width is cut) is a pure function, `clippedChipIds`
 because jsdom performs no layout and a rendered test could never distinguish a
 fitted row from a clipped one. `offsetLeft` is only sound there because the row
 carries `position: relative`, making it the chips' offsetParent and putting both
-in the same coordinate space as its `clientWidth`.
+in the same coordinate space as its `clientWidth`. The phone Bots page's fit
+does size the row from its chips, and stays sound for the same reason: a
+`nowrap` line of chips that never shrink places each chip at an offset that does
+not depend on the row's own width.
 
 ### Add remote crew and Settings
 
@@ -1667,7 +1671,12 @@ the inherited `PATH` keeps first claim on every name and an `ssh` found only in
 those dirs is never exec'd. Before building that env, each spawn re-runs the
 provenance walk for `session-manager-plugin` and `aws`, so a dir holding a
 refused copy stays off the child's `PATH` whether or not an SSM check ran first,
-and a repaired copy is back at the next spawn without a restart. The SSM
+and a repaired copy is back at the next spawn without a restart. Each spawn starts
+with the env that call returned with its argv; the supervised ssh tunnel takes
+both from one worker-thread step (`_SshTunnel._spawn_argv_env`) and builds no
+second env on the event loop. That holds for one start of a tunnel object at a
+time; every connection attempt builds its own object. The SSM tunnel's env is
+built after its argv, in that same step. The SSM
 transport's `aws` child also drops the
 gateway's Python interpreter settings (`sandbox.without_python_env`), because
 aws-cli v1 is Python; the ssh children keep them, since a `ProxyCommand` can run
@@ -2174,8 +2183,8 @@ refuses when it is absent, because an entry that merely shares the port is a
 fail-open wearing a hit's clothing. What the credential buys is a dashboard token,
 and that token is a bearer, so the question is which listeners the name a client
 dials can reach. The answer is made safe at the SOURCE rather than by rewriting
-the destination: a gateway bound to a loopback literal also binds the other
-loopback family on the same port and the same `web.AppRunner`
+the destination: a gateway bound to a loopback literal, or to `0.0.0.0` (which
+already serves `127.0.0.1`), also binds the other loopback family on the same port and the same `web.AppRunner`
 (`_start_secondary_loopback_site`), publishing one address-keyed entry per bound
 address. A client about to dial an ambiguous name therefore requires an entry for
 EVERY family that name resolves to, and refuses when one is missing
@@ -2202,7 +2211,9 @@ expired". That gate does not depend on which families are bound. The redirect it
 host is an ambiguous loopback name, the 302 is withheld while this gateway does not
 hold every loopback family that name resolves to
 (`build_host_canonical_redirect(holds_every_family=...)`), because the browser
-would follow it carrying the host-only session cookie. The document is then served
+would follow it carrying the host-only session cookie. A `0.0.0.0` primary never
+counts as holding them: its `::1` is its own network namespace's, and a container
+that publishes only its IPv4 port leaves the browser's `[::1]` free. The document is then served
 in place, with a `not canonicalizing` warning, at the cost of split per-origin
 settings while a family is uncovered. A caller that names the loopback ADDRESS it dials reads the
 address-keyed entry and refuses when the family that address reaches is uncovered
@@ -2268,8 +2279,8 @@ Two rules keep the two halves paired:
   `mcp_cron`, `mcp_listing_relay`, `cron_script`, `cron_trigger`, `computer_use/screencast`,
   `cli_commands_gateway_api`, `doctor_checks/workload` and the Sage review driver -- and dials that same literal in its URL, NOT the
   ambiguous `localhost`. A literal reaches ONE family, so a gateway that bound only v4,
-  or a wildcard/container bind (`0.0.0.0`) that publishes a single v4-family entry,
-  still authenticates; the ambiguous name would demand BOTH families and refuse such
+  or a wildcard/container bind (`0.0.0.0`) whose `::1` bind failed and so publishes a
+  single v4-family entry, still authenticates; the ambiguous name would demand BOTH families and refuse such
   an ordinary single-family deployment even though the dial reaches that very gateway.
   `app_lifecycle_client` passes NO `dial_host`, as do `memory_forget_client`,
   `mcp_secrets` and `kas_connection_bridge`: each request
@@ -4349,7 +4360,13 @@ child is re-pointed after its parent reconnects on a new port.
 
 **Cycle guard.** A stable `gateway_id` (one random id per `KIROCREW_HOME`, minted on
 first read, exposed on `/api/health` behind the same direct-local gate as `version`)
-is what tells two dashboard ports apart. After a chained forward comes up, the hub
+is what tells two dashboard ports apart. People see it too, as its first 8
+characters: `kirocrew token` prints the prefix of the minting gateway's id on stderr
+beside its sign-in URL, and the sign-in banner names the serving gateway's prefix
+when it refuses a pasted URL whose signature it cannot verify (only when
+`/api/health` sees the browser as direct-local), so a person can tell which Kiro
+Crew a URL is for ([cli](cli.md), [dashboard-token-auth](dashboard-token-auth.md)).
+After a chained forward comes up, the hub
 reads the far end's id: equal to its own, or to any ancestor's, and the forward is
 torn down and the connect refused. Ids are compared, never `ssh_host` strings -- one
 machine answers to many spellings, so a string comparison would refuse unrelated

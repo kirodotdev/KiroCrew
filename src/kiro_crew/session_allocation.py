@@ -59,6 +59,10 @@ else:
 
 ProviderFactory = Callable[..., LLMProvider]
 
+#: An eager start's announcement: the event it sets when it returns, its start
+#: priority, whether it is a resume prefetch, its reservation token and its task.
+SpeculativeStart = tuple[asyncio.Event, StartPriority, bool, object, "asyncio.Task[Any] | None"]
+
 
 @dataclass(frozen=True, slots=True)
 class AllocationConstants:
@@ -240,14 +244,14 @@ class SessionRegistryState:
     spawning_reservations: set[object] = field(default_factory=set)
     #: Per key, the event a speculative (eager) allocation sets when it returns,
     #: registered or not, its start priority, whether it is a resume prefetch
-    #: (``speculative_resume``) and its reservation token. A real claim that
-    #: finds no live session but finds this waits for it and claims what it
-    #: registered, instead of cold-starting a second process for the key: when
-    #: of no higher priority, or when the start is a resume prefetch past its
-    #: spawn door (token in ``spawning_reservations``). Removed by its caller.
-    speculative_starts: dict[str, tuple[asyncio.Event, StartPriority, bool, object]] = field(
-        default_factory=dict
-    )
+    #: (``speculative_resume``), its reservation token and the task running it. A
+    #: real claim that finds no live session but finds this waits for it and
+    #: claims what it registered, instead of cold-starting a second process for
+    #: the key: when of no higher priority, or when the start is a resume prefetch
+    #: past its spawn door (token in ``spawning_reservations``). A FOREGROUND
+    #: claim's wait on a BACKGROUND prefetch is bounded, and ends by cancelling
+    #: that task (``joined_start``). Removed by its caller.
+    speculative_starts: dict[str, SpeculativeStart] = field(default_factory=dict)
     #: Per key, the reservation token and the agent of a cold start that has fixed
     #: its agent and not yet registered its session. Written only by that start
     #: (``_get_or_create_impl``), under the key the caller gave it, and removed when
@@ -407,6 +411,7 @@ from kiro_crew import _facade_mirror  # noqa: E402
 from kiro_crew.session_allocation_parts import companions as _sa_companions  # noqa: E402
 from kiro_crew.session_allocation_parts import eviction as _sa_eviction  # noqa: E402
 from kiro_crew.session_allocation_parts import get_or_create as _sa_get_or_create  # noqa: E402
+from kiro_crew.session_allocation_parts import joined_start as _sa_joined_start  # noqa: E402
 
 
 class SessionAllocationService:
@@ -870,6 +875,9 @@ class SessionAllocationService:
     get_or_create = _sa_get_or_create.get_or_create
     _remember_capability_failure = _sa_get_or_create._remember_capability_failure
     _get_or_create_impl = _sa_get_or_create._get_or_create_impl
+    # Waiting on an eager start a claim joined:
+    # ``kiro_crew.session_allocation_parts.joined_start``.
+    _wait_for_joined_start = _sa_joined_start._wait_for_joined_start
 
     async def open_task_session(
         self,
@@ -1735,6 +1743,7 @@ _ALLOCATION_OWNERS: tuple[str, ...] = (
     "kiro_crew.session_allocation_parts.eviction",
     "kiro_crew.session_allocation_parts.pool_claim",
     "kiro_crew.session_allocation_parts.scratch_cwd",
+    "kiro_crew.session_allocation_parts.joined_start",
     "kiro_crew.session_allocation_parts.get_or_create",
 )
 #: Project names this module bound before the owners existed that only the owners read.

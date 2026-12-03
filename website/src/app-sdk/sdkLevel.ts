@@ -145,5 +145,13 @@
  * page's `createChat` then opens: its declared folder, and the check of a pooled turn
  * the gateway recorded as the app's own. `createChat` gains `resume`, that checked
  * record's id, which the create alone applies to the new chat it makes.
+ *
+ * Level 41 adds the backend's `ctx.host_exports`: redacted copies of the person's data
+ * (the snapshot, the chat sessions, kiro-cli's conversations) the gateway makes into the
+ * app's own folder, granted by three more `permissions.hostData` entries the trust prompt
+ * lists; a page gains nothing at that level.
+ *
+ * Level 42 adds `ChatPanel`'s `hide` prop, which names the parts of the
+ * panel's chat an app can remove (the follow-up option chips).
  */
-export const APP_SDK_LEVEL = 40
+export const APP_SDK_LEVEL = 42

@@ -1677,7 +1677,7 @@ async def test_channel_trusted_pattern_audits_the_transport_result(monkeypatch, 
     from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
     from kiro_crew.providers.base import EVENT_COMPLETE
 
-    async def _allow_name_grant(command):
+    async def _allow_name_grant(command, **_):
         return None
 
     monkeypatch.setattr(name_grant, "refusal_for_command_off_loop", _allow_name_grant)
@@ -1723,7 +1723,7 @@ async def test_channel_human_approval_audits_the_transport_result(monkeypatch, a
             agent._approval_future.set_result("trust")
 
     channel.post = AsyncMock(side_effect=_post)
-    monkeypatch.setattr(name_grant, "pin_human_approval", lambda command: None)
+    monkeypatch.setattr(name_grant, "pin_human_approval", lambda command, **_: None)
     order = []
     _record_channel_audit(monkeypatch, order)
     client = _channel_client(

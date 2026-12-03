@@ -164,10 +164,15 @@ def run_marker(job: "CronJob") -> str:
     ts = getattr(job, "last_result_ts", 0.0)
     if not isinstance(ts, (int, float)) or not ts:
         return ""
+    return _marker_at(job.id, ts)
+
+
+def _marker_at(job_id: str, ts: float) -> str:
+    """:func:`run_marker`'s text for the run of *job_id* identified by *ts*."""
     # Fixed 6dp rather than repr(): it round-trips through the JSON store
     # unchanged, so the marker a reloaded job renders is byte-identical to the
     # one the executor wrote.
-    return f"\n\n{_MARKER_PREFIX}{job.id}:{ts:.6f} -->"
+    return f"\n\n{_MARKER_PREFIX}{job_id}:{ts:.6f} -->"
 
 
 #: Header prefix of a PROMPT row. Distinct from the result row's
@@ -835,6 +840,7 @@ def inject_cron_result_to_dashboard(
     turn_stats: dict[str, Any] | None = None,
     session_key: str = "",
     stored_line: Mapping[str, Any] | None = None,
+    run_ts: float | None = None,
 ) -> None:
     """Inject cron result into linked dashboard chat slot (shared by to-chat and auto-inject).
 
@@ -862,8 +868,10 @@ def inject_cron_result_to_dashboard(
     executor streams the prompt straight to the provider and never persists it,
     so without the user row a follow-up turn replays a stack of results with
     nothing saying what any of them was asked -- it cannot tell which run the
-    person in front of it is answering. The pair is written only when the run produced a
-    result, so neither row can appear without its counterpart.
+    person in front of it is answering. The pair is written only when there is a
+    result row to write (for a run that ended without one, the ending text
+    :func:`~kiro_crew.dashboard.cron_run_ending.inject_cron_run_ending_to_dashboard`
+    hands in), so neither row can appear without its counterpart.
 
     ``include_prompt`` is False for a caller that is RE-SURFACING an older
     result rather than delivering a fresh one (``/to-chat``). Only the run that
@@ -892,6 +900,12 @@ def inject_cron_result_to_dashboard(
 
     ``stored_line`` is :func:`_bind_cron_slot`'s: the line a tab minted again
     takes its folder, pin, tags and colour from.
+
+    ``run_ts`` is the epoch that identifies a run which recorded no result
+    (:mod:`kiro_crew.dashboard.cron_run_ending`). The job's
+    ``last_result_ts`` and stamp still belong to an earlier run then, so the
+    pair is stamped and marked from ``run_ts`` instead. ``None`` uses the
+    job's own.
     """
     slot = _bind_cron_slot(
         state, job, history, dismissed, session_key=session_key, stored_line=stored_line
@@ -961,9 +975,13 @@ def inject_cron_result_to_dashboard(
         )
 
     if result_text:
-        stamp = run_stamp(job)
-        # Identity, separate from the displayed stamp -- see run_marker.
-        marker = run_marker(job)
+        if run_ts is None:
+            stamp = run_stamp(job)
+            # Identity, separate from the displayed stamp -- see run_marker.
+            marker = run_marker(job)
+        else:
+            stamp = job._render_run_stamp(run_ts)
+            marker = _marker_at(job.id, run_ts)
         # Prompt first, so the transcript reads in the order it happened and a
         # replay pairs each result with the instruction that produced it. Gated
         # on the result: a lone prompt row would be a run boundary with nothing

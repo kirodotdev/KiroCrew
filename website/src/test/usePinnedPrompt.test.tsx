@@ -1056,3 +1056,52 @@ describe('pinCandidateKey (the identity the reset and the card\'s promptKey shar
     expect(pinCandidateKey(4, 'a')).toBe(pinCandidateKey(4, 'a'))
   })
 })
+
+describe('usePinnedPrompt publishes the transcript top inset for sticky code headers', () => {
+  it('writes the fold plus the pinned card, and only the fold once nothing is pinned', () => {
+    const h = renderPin()
+    const g = mountGeometry(5)
+    // A collapsed card measures what it reports as its collapsed height.
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    expect(h.result.current.pinned?.bannerH).toBe(60)
+    // Fold 100px below the scroller's top; the card's settled 60px sits between
+    // the band's 4px paddings, so the mask ends 168px down.
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('168px')
+    act(() => {
+      h.result.current.pinEnabledRef.current = false
+      h.result.current.updatePinnedPrompt()
+    })
+    expect(h.result.current.pinned).toBeNull()
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('100px')
+  })
+
+  it('follows an expanded card down, so its mask never covers a stuck header', () => {
+    // Expanding leaves the collapsed `bannerH` alone (push and hand-off read
+    // it), but the mask grows with the card, so the inset must too.
+    const h = renderPin()
+    const g = mountGeometry(5)
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    setRect(g.card, 104, 200)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(h.result.current.pinned?.bannerH).toBe(60)
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('308px')
+  })
+
+  it('writes it on a scroller that mounts while nothing is pinned', () => {
+    // The main chat swaps the welcome hero for a fresh scroller when a
+    // conversation starts, with pinning off, so nothing pinned changes.
+    const h = renderPin()
+    const g = mountGeometry(5)
+    act(() => {
+      h.result.current.pinEnabledRef.current = false
+      h.scrollerRef.current = g.scroller
+      h.result.current.pinFoldRef.current = g.fold
+      h.result.current.displayItemsRef.current = ITEMS
+      h.result.current.updatePinnedPrompt()
+    })
+    expect(h.result.current.pinned).toBeNull()
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('100px')
+  })
+})

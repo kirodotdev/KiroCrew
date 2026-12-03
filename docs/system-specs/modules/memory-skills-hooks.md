@@ -99,9 +99,11 @@ checks remain necessary before publishing a vector.
 
 `create_member_database(path, member_id=..., store_id=...)` exclusively provisions
 a new database. `open_member_database` uses SQLite `mode=rw`, validates the stored
-identity, format and required schema, and never creates or migrates a database.
-`read_member_database_identity` inspects an existing database read-only. Missing,
-corrupt, mismatched and unsupported files produce an error and retain their bytes.
+identity, format and required schema, and never creates or migrates a database;
+it only adds the search path index once to a store made before it (see *V1 keeps
+its existing lineage*). `read_member_database_identity` inspects an existing
+database read-only. Missing, corrupt, mismatched and unsupported files produce
+an error and retain their bytes.
 Its full check (`PRAGMA quick_check`, which reads every page) runs once per file
 state: a passed answer is kept per resolved path while the database and its
 non-empty `-wal` keep the same device, inode, size, mtime and ctime, so a
@@ -1192,7 +1194,7 @@ nothing reads either. New code for a member goes to the module that owns it. In
 | `bulk_ingest` | The writer loops of `migrate_from_markdown`, `import_memory` and `promote_episodic_patterns` |
 | `store_bookkeeping` | Record revisions and eligibility (`_record_mutation`, `with_record_metadata`, `_eligible_rows`), the `memory_events` audit trail (`_log_event`, `get_events`, `rotate_events`, `get_rejection_stats`) and the `memory_meta` helpers |
 | `derived_state` | Vector-space currency (the embedding token and the config guard a managed vector is published under) and the invalidation of both resident scoring sets (the semantic one is patched for a keyed write) |
-| `count_cache` | The row counts `memory_stats`, `count_lessons` (in every recall's payload) and `embedding_repair_state` report, kept per store under a change token and recounted only when it moves (see *Row counts* below) |
+| `count_cache` | The row counts `memory_stats`, `count_lessons` and `embedding_repair_state` report, kept per store under a change token and recounted only when it moves (see *Row counts* below) |
 
 Beside the facade, and bound the same way, live the owners a runtime module may not
 be: the code that opens the connection, and the code that names a relation only the
@@ -1223,7 +1225,11 @@ again, so the token also carries `_connection_generation`, which `close` and a
 repeated `init` both move when they replace the connection, and both empty the
 cache. No token from one connection can match another's, a reopened or restored file
 is counted afresh, and a count that ran across a swap is not stored. The `/api/memory/stores` picker counts open their
-own read-only connection per call and are not cached.
+own read-only connection per call and are not cached. A recall's `lessons_count` is not
+`count_lessons`: it is `lessons.count_session_lessons`, the lessons the session may
+be shown (eligible now, decoding to text, in scope for its project), the same
+total as the lesson block's `Showing N of M lessons` line. Eligibility is judged at
+recall time, so that count is not cached.
 
 A runtime function that works on a store takes it as its first argument. Every
 statement it runs, its commits and its `memory_meta` and `memory_events` writes
@@ -1736,6 +1742,13 @@ the crew row schema, record metadata/revisions, history/revisions, consolidation
 receipts and FTS. The `member_database` singleton records `format_version=1`,
 `member_id` and `store_id`. The expected stable identity comes from canonical
 admission. Ordinary opens validate it and the schema without repair or migration.
+The one exception is additive: `memory_fts` declares `path UNINDEXED`, so a write
+finds its old search row through the index `memory_fts_path` on FTS5's own content
+table (`memory_schema.MEMBER_FTS_PATH_INDEX_SQL`) instead of reading the whole table.
+A new store is created with it, and an admitted open adds it once to a store made
+before it (a busy store retries at the next open). The format stays 1: an older
+build opens, reads and writes a store that has it, and SQLite keeps the index
+current through that build's writes too.
 Legacy unowned crew-lineage files retain V1 behavior. Unsupported old private V2
 files are refused unchanged; no path reinterprets them as V1.
 
@@ -1996,6 +2009,47 @@ and the re-read on a tab shown again are `lib/pollWhileVisible.ts`'s. Neither
 the return nor the timer re-reads while a draft is open or a document editor
 has focus (a pending read disables the editor and drops its focus); closing the
 draft, or the next tick after the editor loses focus, catches up.
+On the Graph tab that re-read asks only for the overview: its memories are read
+again when the overview's `revision` or `layout` differs from the one they were
+read under, when the overview has no `revision` (an older gateway), after a
+rebuilt layout, on Refresh, and about every 10 minutes while the tab is running,
+checked at each poll (`REREAD_AFTER_MS`, on the tab's own clock, which does not
+run while the computer sleeps; a hidden tab does not poll, so a window that
+ended while it was hidden is caught at the first poll after it is shown again).
+Refresh and that periodic re-read ask the overview with `reconcile=1` first, and
+the server reconciles the layout whatever the store's stamps say, at most once
+every 5 s per store (`StoreGraph.refresh`'s `force`, `FORCED_RECONCILE_SECS`;
+any other value of the parameter is the plain poll); the memories are read again
+under that answer. A plain poll reconciles only when the store's file stamp or
+its revision counter moved, so it shows a change when one of those moved, and
+anything else shows at the next Refresh or periodic re-read. At the same
+revision a plain poll asks again only for a tile that never arrived (a failed
+read). A tile's read-error notice shows only while a tile in view is missing:
+it goes when the last missing tile arrives, when a pan leaves only cached tiles
+in view, and when the view zooms out to topics (`settleTileNotice`); a search
+or box-count notice stays.
+The revision (`memory_graph_layout_api._nodes_revision`) joins three parts. The
+first is the layout's build time and three counters in its meta
+(`LayoutSidecar.nodes_revision`): placements (a new row, or one whose vector
+appeared or changed, is placed and moves it), weights (bumped only when a
+stored weight changes; weights are computed for the start of the current UTC
+day, so on a store that fades they move at the UTC day change, seen by the first
+refresh after it, when the decay rates change, or when the row itself changes:
+its importance, its tags, or a new row) and
+content. Content is bumped when a row leaves the file, and when the store's
+`memory_revisions` AUTOINCREMENT counter moved since the last reconcile
+(`memory_graph_service._revision_seq`); every accepted add, edit or forget
+advances that counter in its own transaction. A reconcile runs when the store's
+files change, and also when that counter moved with the files' stamp
+unchanged; a failed counter read keeps the last value. The second part is a
+token of the gateway process, since label code can change with an upgrade; the
+third is a digest of the redaction chain's inputs besides the text
+(`memory_graph_redact.exemptions`: its code and the installed context's two
+exemption sets), since labels and the salted node ids depend on them. A write
+that changes no memory record (a recall's `last_accessed_at`, an audit event, a
+`memory_meta` row) leaves the revision as it was, and a vector write leaves the
+content counter alone. A change of confidence or source alone, a new conflict
+proposal or a gateway restart moves it with no label changed.
 
 The Memories list filters on the lesson fields, the write origin (Source), an
 experience's tags and, on a bot's store, the **Channel** (`surface`) and
@@ -2109,7 +2163,8 @@ missing revision with 400 and a changed revision with 409 `stale_memory_box`,
 before resolving any rows; the list shows the error and asks for a new box.
 The Graph tab's hand-off carries the box and layout revision. Each node carries its
 `record` and `ref`; a tap or click on one, or Enter on a focused one, opens that
-memory on the Graph tab itself, in the Memories tab's own detail view
+memory (the one pressed, even when the shown set changes before the click lands,
+because cosmos.gl's click index names the set it picked against) on the Graph tab itself, in the Memories tab's own detail view
 (`MemoryRecordDetail`, hosted by `memoryPage/MemoryGraphDetail.tsx`, which reads the
 record by `ref` and runs the same edit, forget, restore and history actions through
 `useMemoryRecordEdit`): a 360 px side panel over the graph's right edge on a wide
@@ -2190,7 +2245,13 @@ with 30% of its rows embedded, the no-topic disc held 7,739 rows and sat beside
 the topics (86% of them farther out than the topics' 98th-percentile radius) on
 layout version 14, and sits inside it on version 15. A row placed later that has
 neither a vector nor a token goes onto the no-topic disc, or into the topic
-nearest the middle when the file has none. The file holds positions, the
+nearest the middle when the file has none. A row placed later, or placed again
+(a row that gets its vector moves from where its tags put it), then takes the
+free slot of its topic's sunflower nearest that place (`LayoutSidecar.place`,
+the build's count per topic kept as `slots` in the file's meta), so the slot a
+moved row leaves is filled by its topic's next placement and a topic keeps one
+filled round between builds; once a topic's slots are all taken, a row keeps
+the place its map gave it. The file holds positions, the
 per-cluster maps and each node's redacted id and label (`redacted`, below), never
 unredacted memory text.
 Snapshot staging excludes the layout, unfinished builds and their SQLite sidecars
@@ -2207,15 +2268,16 @@ version or vector width changed, a full build runs in the background while the
 old file keeps serving. Drift waits while the store is still embedding (its count
 of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
 gets its vector moves into its topic, and one build once embedding stops settles
-the layout instead of one per fifth of the store. A build writes `.graph_layout.sqlite.<pid>.building`
-until it is adopted; starting a build first removes every such file left beside
+the layout instead of one per fifth of the store. A build writes `.graph_layout.sqlite.<pid>.<random>.building` (on Windows
+`.graph_layout.sqlite.<pid>.building`) until it is adopted; starting a build first tries to remove every such file left beside
 the store, so a build that a gateway restart cut short leaves nothing behind
 (`memory_graph_service._drop_unadopted_builds`). A memory write never touches the layout, so a graph
 failure cannot fail a write. Until the first build finishes every route answers
 `{"status": "building"}` and the tab says so. Each node carries
 `weight`, recall's weight for it (`episodic_search.recall_weight`, the same age
-decay recall ranks by), refreshed on a new day or when the tier's effective
-default or per-tag decay rates change, which sets an experience's fade (never below 45%
+decay recall ranks by, computed for the start of the current UTC day by
+`memory_graph_service._weight_day`, the same day that keys the refresh), refreshed at the UTC day change (seen by the first refresh after it), when the tier's effective
+default or per-tag decay rates change, or when the row itself changes (its importance, its tags, or a new row), which sets an experience's fade (never below 45%
 opacity); a V2 store does not decay (`memory_decay.applies`), so its
 experiences carry weight 1 and none fades. The look follows data-map tools
 (DataMapPlot, Embedding Atlas, deepscatter). A memory takes its topic cluster's
@@ -2283,7 +2345,13 @@ is named first. A name is skipped when its grid cell already has one (cells
 about 2 names wide by 3 tall, at least 3 columns, `labelGrid`, so names cover
 the left and right of the view, not a column down the middle), when it would
 come closer than 8 px to one already placed (`LABEL_GAP`) or cover the zoom
-controls' corner, up to 12, and the same text is never shown twice. Memory names
+controls' corner, up to 12, and the same text is never shown twice. A disc whose
+size on screen holds its name, the whole width and 0.8 of the height
+(`holdsName`), is named first and always, outside the grid and the count of 12,
+so zoomed in far enough every topic on screen is named; such a name may come
+within 2 px of another held one (`ROOMY_GAP`), since the discs keep them apart.
+A name wider than its disc wraps narrower to fit it when that keeps every word
+on 2 lines (`topicLinesFor`). Memory names
 on screen follow the overview's budget of 6 plus one per φ× zoom (half a level),
 up to 12 (`labelBudget`). Memory names replace topic
 names once few memories are on screen: a fact by its key's last part with `_`
@@ -2359,12 +2427,38 @@ back (at most 15 s, `HOLD_MAX_MS`), so the graph never shows a few tiles of the
 whole; then each mark moves from where it was drawn to its new place over 900 ms
 (`MORPH_MS`, `morphStart`; at once under reduced motion). Tiles that arrive within 250 ms join
 in one redraw, and not while the view moves: each redraw uploads every drawn
-mark. A zoom resizes the marks at most every 100 ms (into one reused buffer) and
-recolours them and their links once it settles. Placed names stay visible during
-the move until their replacements are ready. New names fade in and departing
+mark. A zoom resizes and re-inks the marks together at most every 100 ms, so
+their look never jumps when the zoom stops, and repaints once more when it
+settles. A settle keeps every name already shown first, a topic's while its
+disc stays on screen at least 24 px wide (`KEEP_TOPIC_PX`) even when another
+name now shares its grid cell, and adds others only where there is room. Placed names stay visible during
+the move until their replacements are ready, and each one rides the live camera
+every frame (`followOffset`, the offset from the camera it was placed under,
+taken at the name's own point, so a title keeps its screen gap from its mark), so
+it stays on its marks while a finger pans or pinches. A name the move carries
+past the canvas edge, or one the last placement dropped while its fade-out
+runs, is hidden (`filter: opacity(0)`), so no name shows cut. Each name binds
+its element after every render, so a kept name rides from its own placement.
+During a pan or zoom by
+hand nothing is picked again under the finger and the level of detail holds in
+both directions: clusters stay clusters and only scale, memories stay memories
+(picked again from the cache when the view leaves them), and names are picked
+again and the level is decided once, after the view settles. A finger never shows a hover name. New names fade in and departing
 names fade out over the camera's same 250 ms cubic ease-out, instantly under
 reduced motion. If no memory title fits a sparse view, topic names remain its
-fallback. When even those anchors are off screen, a camera settle keeps the
+fallback. In the memories view, the fallback's and a dense view's topic names
+each stand on a memory of their topic drawn on screen, not on the topic's centre:
+zoomed in, or for a small topic, its memories lie spread around that centre, and a
+name there stood in the space between them (`scanOnScreen`). The name takes the
+memory nearest the centre and stays on it while that memory is drawn on screen, is
+eligible (while a search is lit, only its hits are) and the name stays placed (a
+collision can drop it), so a small pan never moves a name being read. A topic with no memory on screen is not
+named. A name that moves to another memory (its memory left the screen, or the
+clusters view opened into memories) fades in on the new memory and, when its old
+place is still on screen, out there (one already past the edge is hidden there),
+instantly under reduced motion. One pass over the drawn memories counts
+those on screen, keeps the first 301 for titles and picks each topic's memory. When no
+name has an anchor on screen, a camera settle keeps the
 previous names until a nonempty replacement fits; a data or filter refresh may
 still clear obsolete names. The settle runs as separate small tasks (recolour, labels, links);
 labels are cut only for memories on screen,
@@ -2379,7 +2473,80 @@ A cursor names the recall weights it was paged under (a counter `set_weights` bu
 in the sidecar's meta); a cursor from older weights, after a decay-rate change or
 the daily refresh, reads the box again from its first page instead of skipping rows.
 A graph request never waits on a layout build: the build runs in its own child,
-one per store, and a request during it answers `building` at once. The node
+one per store, and a request during it answers `building` at once. The gateway's
+paced memory loop also builds layouts before the tab is opened, except on Windows
+(below; `memory_graph_service.start_due_build`, from `_repair_member_memory` once the boot's
+migration and re-embedding are over). Each pass takes the open stores, the Global
+one first, then the bot stores by name: the Global store is open from boot, a bot's
+store only once something has opened it since boot, such as that bot's first turn,
+and the loop never opens one itself, so a bot store not yet opened is built on its
+first graph open, as before. A store must pass the startup gate a cached handle
+passes (`require_memory_ready`, so a store whose recovery failed is refused) and the
+same `require_memory_store` check the repair pass makes, asked only when the pass is about to act on it (adopt
+a finished build, or probe a store not yet asked), or the pass skips it. The pass first finishes every
+build of those stores whose child has exited, under the store's lock as a graph read
+does: adopts and reconciles it with the open store, logs it, or logs the failure and
+leaves the retry to the next graph read (`BUILD_RETRY_SECS`). Then, unless any build
+child runs, it starts the build of the first store that has memories and no usable
+layout (a missing file, another `LAYOUT_VERSION`, anything `needs_rebuild` reports),
+never for a store whose upkeep a memory provider turned off or whose build failed
+(that retry stays on the graph read's clock), and at most once per store per process. A build that exits after the last pass and before a stop is
+not adopted, and the next start builds that store again. A store with no memories gets no build and no file. A graph read
+during such a build waits for it and starts no second child. The one-at-a-time limit
+covers only these background builds: a graph read of a store with no usable layout
+starts its build at once, even beside a background build of another store, because
+a person is waiting for it. A build child's stdin is a pipe only the gateway
+writes, as for the embedding child, and a watcher exits it with `OWNER_GONE_EXIT`
+once the last holder of the pipe's write end closes it, which the kernel does when
+the gateway stops, crashes or is killed, and on an in-place restart, whose exec
+closes the gateway's close-on-exec end (`memory_graph_build_child`). A second
+watcher, the embedding child's parent test, compares against the gateway pid the
+child is given on its command line, so a gateway that died before the child's
+first look is seen at the first check. The end-of-file watcher starts before any
+import, the parent watcher before numpy is imported and before the store is
+opened. The child ends within moments of the gateway going away (a child the OS
+has suspended, when it runs again). The worst case: one build child is left behind, finishing the one build it was started for: 10.9 s for 23,015 memories of short text, 19.1 s at 600 characters a memory and 47.7 s at 2,500 (three runs each on one core, synthetic stores; longer for a larger store), with a peak resident size of 287 MB to 394 MB on those stores. Nobody adopts its result, and the next build's start tries to remove its work file. It can happen only while a forked copy of the gateway that has not yet closed its descriptors holds the pipe's write end across an in-place restart, which keeps the pid the child was given, so neither watcher fires. Each build attempt
+writes its own work file, `.graph_layout.sqlite.<pid>.<random>.building` (64 random
+bits), and only a
+live gateway renames its own attempt's file over the served one, after exit 0
+(`_finish_build`, `LayoutSidecar.adopt`): its `version` row is committed before its
+labels, so the file alone never proves it is complete, and a work file another
+attempt left, even one of the same pid before an in-place restart, is never
+adopted; the next build's start tries to remove every such file, whatever its
+name (Windows can refuse while a handle is open). Every
+build child is spawned in one place, `StoreGraph._start_build`, under the store's
+lock, and no new child is admitted there after the process-wide stop signal
+(`shutdown_event`) is set, whether the background pass or a first graph open asks.
+Not every stop sets that signal (the `finally` of `run_gateway` stops memory
+without it), and a committed in-place restart does not set it; a child admitted
+then ends when the gateway exits or execs, or in the worst case above. On the normal stop, `_stop_memory_startup` also ends each
+child at once (`stop_builds`) and removes its output with the output's `-journal`
+file (the child's connections use SQLite's default `delete` journal); nothing
+depends on that stop. The
+child writes its own time into the built file's meta (`build_seconds`) and its output
+goes to `DEVNULL`; the gateway logs one INFO line when it adopts the file (`memory
+graph layout of store <name> built: <rows> rows in <seconds> s, <bytes> bytes`),
+written at the default `agent.log_level` too (`log_gate.info_past_default_gate`), and
+one WARNING when the child fails, both naming the
+store, never its path.
+
+On Windows the gateway keeps the plain build child and builds no layout before its
+first open (#46207); `memory_graph_files.child_tied_to_gateway` is the one place
+that decides, and the spawn, the memory loop and the stop ask it. The child there
+is the plain one, `python -m kiro_crew.memory_graph_layout build <db> <out>` with
+stdin, stdout and stderr `DEVNULL`, with no tie to the gateway. The memory loop
+starts no build, so a store's layout is built at its first graph open. If the
+gateway stops or dies during a build, the child finishes that one build and exits,
+nobody adopts its output, and the next build's start removes its work file. Its
+work file is named by the gateway's pid alone, a first graph open spawns it whatever
+the stop signal says, `_stop_memory_startup` leaves it running, and the plain child
+files no `build_seconds`, so the gateway adopts its file unopened and logs no INFO
+line. A failed build and
+`StoreGraph.stop` remove only the work file: its `-journal` is left
+for the next build's start, and a stop whose wait times out raises before the
+removal. The failure warning names the store, never its path, on every platform.
+
+The node
 route redacts each id and label on its own, a page at a time
 (`memory_graph_redact.redact_many`, keyed on a digest of the text, the cut, the
 chain's own source (`chain_identity`, so an upgraded redactor never reads an
@@ -2407,8 +2574,81 @@ drops old replies and refetches the visible tiles even when the layout revision
 has not changed. A successful overview refetch after a Memories-tab write also
 clears cached nodes and reads the visible tiles again, including when React Query
 reuses an identical overview. It keeps the camera; layout changes still invalidate
-box selections. Search runs on the server (up to 50,000 matches), the canvas dims what does not
-match and the camera fits the matches. The canvas is
+box selections. Search runs on the server (up to 50,000 matches): it uses the
+Memories list's default word search (`memory_edit.matching_scores`), with every
+match scored 1. It reads the list's cached light summaries and applies the list's
+kind and filters (box included) to them, so no full record is built per match
+under the store lock. The graph does not add matches from the list's separate meaning
+mode or apply a recall cutoff. The reply says `meaning: false`; an embedding
+model is not needed. The canvas lights the
+set (`memoryGraph/graphLight.ts`): each hit glows by its score relative to the
+set's own range (opacity 0.7 to 1, drawn 1.5 to 2.2 times its size), every other mark dims to
+0.1 opacity and turns 80% grey, links between two hits grow 3× stronger and the
+rest dim, only the topics holding hits keep their names, each with its hit count
+(`topic · 12`), a chip says how many are lit (`12 found`), and the
+camera fits the lit set. Lighting, changing and clearing (the search box is a
+search field: its clear button and Escape empty it) fade over the same 250 ms
+ease-out as a camera move, and jump straight to the end under reduced motion.
+The graph also shows memory reads as they happen. `GET /api/memory/recall` (the
+agent's `memory_recall`, the page's Test recall) and a session's first prompt send
+a `memory_activity` frame (`memory_graph_activity.announce`) to owner sockets only
+(`broadcast_ws_owners`, and only while one is open): the store, the kind
+(`recall` or `session_start`), at most 64 memory ids through the graph's own id
+redaction, and the time, never memory text. A recall names the stored ids of
+exactly the rows its bounded reply carries, by the positions
+`bound_recall_payload` reports in `kept`, never by matching redacted text, which
+two ids can share. A bounded lookup of those ids in the
+existing layout runs off the event loop and adds their cluster ids and the layout
+revision. It never builds a layout. The tab uses cluster identities only for its
+current revision, so reads light the cluster overview even before any node tiles
+are cached. If the lookup fails, node-level activity still works. The tab of that store
+(`memoryGraph/graphActivityRunner.ts`) lights at most 20 hits a second, coalesced.
+A session start lights its own marks without spreading. A recall lights its origin
+and up to four nearest marks within 14% of the cluster's radius immediately,
+then spreads radially through that cluster in 200 ms. Arrival is linear with
+distance; each arriving mark rises with an 80 ms smoothstep. Neighbouring clusters
+stay unchanged. Full coverage triggers a 60 ms ease-out-back strike
+(`1 + 2.70158*(t-1)^3 + 1.70158*(t-1)^2`), with a roughly 10% overshoot of strike
+strength. Point size reaches about 151.6% of its original size, then settles to
+148%. Brightness dips and re-strikes at 340 and 440 ms from recall, at 72% and
+50% strength; those piecewise-linear brightness flickers never start another
+spread or size pulse. At 520 ms the shared 3,000 ms afterglow begins:
+`(exp(-2.5*t)-exp(-2.5))/(1-exp(-2.5))`, clamped to the fade interval, a 1,200 ms
+time constant. Every mark shrinks and fades together, ending at 3,520 ms.
+Light themes preserve HSL hue and lightness while raising saturation to 98%; the
+strike boosts opacity toward 1 by at most `0.45*flash`. Dark themes retain hue
+with strike lightness 0.73. There are no rings, edge glows, link pulses, fills or
+activation overlay canvas. A repeated hit restarts its cluster's animation.
+The point shader (`scripts/cosmos-graph-activity.mjs`) receives arrival and packed
+hold/strength once per batch; a negative packed hold identifies the instant seed.
+Per-frame JavaScript changes only uniforms and requests one draw, never iterates
+points. An idle graph has no motion of its own and asks for no animation frame;
+activation requests every animation frame until its last light has faded. After
+each frame cosmos.gl draws, and after an empty graph clears its canvas, the
+`kcAfterDraw` hook moves the names with the marks in that same frame. The same
+script adds `setLinkColorsNow(rgba)` to cosmos.gl's Graph: it uploads colours for
+the links already drawn and asks for one draw, with no `render()`, so a motion
+that is running keeps running. The next draw uses exactly those as the links'
+own colours (hover, focus and greying still apply on top): a tween of link
+colours in flight uses them from then on, and colours a
+`setLinkColors` staged for a later `render()` are replaced. When it cannot
+upload (no device yet, links waiting for a `render()`, another link count) it
+keeps nothing and returns false. The tab does not call it yet. Lights stop under
+reduced motion, while the browser tab is hidden and while the canvas is off
+screen (scrolled away, or its tab hidden), and reads received while stopped are
+dropped. The canvas holds memories whose own position or whose cluster disc
+falls inside the view grown by its own size on each side (`drawnInBox`,
+`DRAW_MARGIN`): a view that leaves that box picks them again at once, and a
+settle after zooming in by more than 2x picks again. Every pick records its
+box and zoom, even when it keeps every memory. Camera picks with unchanged
+ordered ids keep the same array and GPU positions. Camera picks and later tile
+arrivals within the same layout and kind filter, the one that releases a held
+picture and moves the marks included, remap retained lights by memory id
+without restarting their clocks and keep queued hits. Layout replacements,
+kind-filter changes and switches between clusters and nodes reset activity.
+Links and lights index the drawn memories. cosmos.gl's
+point occlusion culling is off: it drew every mark twice and changed no pixel
+by more than 2 levels on the 23k store. The canvas is
 cosmos.gl (WebGL, loaded on first visit in its own bundle chunk); when the chunk
 fails to load or WebGL cannot start, an error inside the canvas says so and search
 and filters stay usable. Each kind pill carries a dot in the colour its nodes are
@@ -2454,8 +2694,31 @@ theme colors, the owning member's avatar, category
 icons, three-line card previews and
 reduced-motion-aware transitions. Full content and readable source/copy
 provenance open in a detail dialog rather than filling the browsing surface.
-The store list returns `owner_member` and `owner_avatar` from the same config
-snapshot. Header, store picker, copy source and provenance reuse `CrewAvatar`
+The store list returns `owner_member`, `owner_avatar` and `owner_display_name`
+from the same config snapshot; `owner_display_name` is the owning bot's
+`display_name` (empty when there is no such agent), read on every request and
+never stored with the store, so a rename shows on the next read. The UI names a
+store only two ways: the shared store is "Global memory", and a bot's store is
+the name the product shows for that bot everywhere (`crewDisplayName`: its
+display name, else "Bot" for the first bot, else its config key), with the key
+after the name in muted text only when another listed store shows the same name.
+A store with no owner keeps its declared name. The store picker, closed and
+open, shows the store's name only: the closed switcher, every row of the
+pointer list and of a touch device's native list alike. A bot's store keeps a
+second line saying who uses it ("Used only by <bot>", or "Used only by this
+bot" for the first bot with no name of its own) only when its row reads the
+same as another row, name and muted key together, with runs of spaces read as
+one: a bot whose name is its config key beside a store with no owner declared
+under that same name, or a bot named like another bot's name and key. That
+line shows on the row in the open list and, when that store is the selected
+one, in the switcher. Global memory and a store with no owner never carry one:
+a bot named "Global memory" gets its key, and a store with no owner has no
+users the listing can count. The switcher names the line as its description
+wherever the line is drawn, on touch and pointer alike, and names none when
+there is no line. On a phone the line leaves the switcher for its own row
+under the header, where it wraps. There the store name wraps instead of being
+cut, the muted key is left out of the pill, and New memory shows its icon only.
+Header, store picker, copy source and provenance reuse `CrewAvatar`
 with the exact member name and validated override used by the roster. Uploaded
 pictures keep their versioned member URL; generated avatars use the member name,
 never the store UUID. Global V1 retains a separate database icon.
@@ -2487,7 +2750,11 @@ confirms the result after completion. Forget keeps its recovery explanation
 visible before and after preview: there is no direct Undo in the editor, and a
 backup containing the records restores the whole store after a gateway restart.
 Provenance translates known bare source tags while preserving exact copied-item
-keys and concrete conversation references. Legacy members show Memory V1.
+keys and concrete conversation references. A bot on a store that no bot owns
+names that store, with no word about its kind: the profile tile and the bot
+editor show "Global memory" (the editor: "Uses Global memory") for the default
+store and the declared name for a hand-declared one. A bot bound to a store
+another bot owns shows the ownership diagnostic and names no store.
 Explicit new member creation provisions an empty SQLite database and preserves
 all existing member and Global V1 bytes. Existing native context does not switch
 member identity in place; a new selection requires a new session. Existing
@@ -3337,7 +3604,10 @@ the previous text or resurrect a forgotten row. Owner corrections use
 A single episode's content edit retains its id, creation time, tags, importance
 and provenance. Apply records the before/after event and revision atomically,
 sets the V2 source to `user_explicit`, and clears the stale vector when text
-changes. Invalid text and stale record revisions refuse without mutation. The
+changes. Invalid text and stale record revisions refuse without mutation. On
+the crew lineage a record's revision hash also covers its `scope`, `surface`,
+`crew` and `session_key` facets, which the record does not carry, so a
+facet-only stamp makes a revision held before it stale. The
 signed preview binds the store and selection; retrying an applied preview
 returns its persisted receipt without another edit.
 
@@ -4505,10 +4775,10 @@ before reading transcript bodies, opening learned memory or billing a model.
 | DELETE | `/api/memory/semantic/{key}` | Tombstone + log event (gated). Optional JSON body for `kirocrew memory forget`: `expect_value_json` (compare-and-delete, 409 `value_changed`) and `superseded_by` (must be live and differ from the key: 409 `superseded_by_absent` / 400 `superseded_by_self`); other fields 400 `invalid_forget_body`. The dashboard sends no body |
 | GET | `/api/memory/events` | The write log, filtered by `event`/`kind`/`source`, `q`, `since`/`until` and `order`, one page with `total`, `has_more` and exact per-value `facets` (`memory_audit.list_events`) |
 | GET | `/api/memory/graph` | Memory as nodes and edges for the legacy graph API: preferences, projects, recent history, at most 200 semantic rows (first by key, lessons excluded, read on the key index) and the 200 newest lessons; `partial` (`{"semantic": bool, "lessons": bool}`) says which capped population left rows out. No longer read by the dashboard |
-| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label) and the layout's bounds and counts, or `{"status": "building"}` |
+| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), or `{"status": "building"}` |
 | GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`) |
-| GET | `/api/memory/graph/search` | Laid-out points matching `q` by words, or by meaning with `mode=meaning`; optional `kind`; at most 50,000 matches plus the `total` |
-| GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected" |
+| GET | `/api/memory/graph/search` | Laid-out points matching the Memories list's default word search for `q` (`meaning: false`); optional `kind`; each match carries `x`, `y`, `cluster` and `score: 1`; at most 50,000 matches plus the `total` |
+| GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected"; with `q`, only the matches `/api/memory/graph/search` returns (its first 50,000) count |
 | GET/PUT | `/api/memory/settings` | Consolidation settings; see the memory settings card above |
 | GET | `/api/memory/carve` | Filter or count one crew store by carve facet. Query: the five facet names, `kind`, `count_by`, `limit`, `offset`, plus the shared `?store=`. Absent, it reads the global store; present, it is owner-gated like every other store-scoped route. 409 `facets_unsupported` on the v1 lineage, 400 `unknown_facet`, 400 `invalid_pagination`, 503 `store_unavailable`. Every answer echoes the `store` it read. See [Who reads a facet](#who-reads-a-facet) |
 | GET | `/api/memory/episodic` | Paginated episodic list |
@@ -5994,7 +6264,8 @@ already guard against on their own rewrites. A staging, copy or publish failure 
 leaves the name free puts the claimed tree back at its name, so the installed copy and
 its opt-out stay and the update is retried on the next sync. A diverged tree is set
 aside, and reported, once the packaged copy (or a concurrent sync's) holds the name,
-or when putting it back fails.
+or when putting it back fails. The report is a bell note in the dashboard's language
+(`skill_set_aside`, `app-notifications.md` § Localized copy (client)).
 
 **Retired generated skill cleanup.** `skills.remove_retired_conductor_skill()`
 removes `skills/conductor/SKILL.md` only when a descriptor-pinned, capped read has
@@ -6961,9 +7232,19 @@ would re-create the very mention-as-use conflation that keeps the searches tally
 out of `score()`, and would let a skill-maintenance session push an unread skill
 up the ranking. The shell path attributes a verb **per command segment**
 (`_shell_segments_reading_content`), so `cat a.txt && rm x/SKILL.md` does not
-read as a `cat` of the skill; the structured path allowlists content-returning
-tools (`_CONTENT_READ_TOOLS`), so an edit or grep tool carrying a `path` is not
-mistaken for a delivery. kiro-cli's own `read` batches its targets as
+read as a `cat` of the skill. The segments and their words come from the shared
+shell reader (`security.shell_commands.read_commands`), so a quoted or escaped
+path holding a space is one word (`cat '/srv/shared files/skills/x/SKILL.md'` is
+credited), a quote inside a `#` comment opens nothing, and a here-document body
+is data. The target of a stdin redirection (`< file`, `<file`, `<> file`) counts
+as a word, because it hands the program the file; the target of a write
+(`> file`) or a here-string (`<<< text`) does not. Nor does a path named only
+inside a quoted `$(…)`, because the command reads what the substitution prints.
+`_SHELL_SKILL_PATH_RE` still matches the raw text of those same words too,
+because a shell word drops an unquoted backslash and a Windows path is made of
+them. The structured path allowlists
+content-returning tools (`_CONTENT_READ_TOOLS`), so an edit or grep tool carrying
+a `path` is not mistaken for a delivery. kiro-cli's own `read` batches its targets as
 `{"operations": [{"mode": "Line", "path": ...}]}`, and only a `Line` operation
 counts: `Directory` lists names and `Image` reads images. The cheap pre-filter
 that runs before any filesystem work, `names_skill_file` (`skill_usage.py`, shared
@@ -8165,7 +8446,7 @@ Key v2 elements (all under `skills.*`):
 - **Staged approval:** new skills route to `auto/.pending/<slug>/`; approve promotes to `auto/<slug>/` (dashboard: Skills → Pending review; the Agent Capabilities rail's Skills row carries the waiting count from any tab, and each queue row is badged New or Update by whether it adds a skill or changes a live one). Auto-approve for NEW prose-only candidates is opt-in via `approval_required=false`; **a script-bearing candidate never auto-publishes**: with approval enabled it stages (only validator-passed scripts kept), and with approval disabled a candidate whose supplied scripts ALL fail validation is rejected outright (SEL audit, reason `all_scripts_rejected`) rather than staged into a queue the user opted out of or published as disguised prose. **An UPDATE candidate for a live skill always stages, whatever `approval_required` says**: the flag governs NEW candidates only. The separate refine pass (`auto_refine_on_deviation`, default off) rewrites a live auto-skill in place without staging.
 - **Scripts:** deterministic procedures may ship a validated **Python** helper (`generate_scripts`, default true); statically validated (regex denylist + AST policy: no dynamic exec/import, destructive fs, process exec, network egress, ≤4 KB) and re-validated at the approve choke point.
 - **Cited scripts that did not ship:** a NEW candidate's procedure is reconciled with the scripts that survived validation (`skills_script_refs.reconcile_script_references`). Each line that invokes a script the candidate does not ship — `scripts/<name>` outside a longer path, `python3`/`bash <name>`, `./<name>`, `run|execute|invoke <name>` — gets a `[script <name> not shipped with this skill]` marker (after the closing fence for a fenced line), on the staged and the auto-published path alike; a mere mention of a file name is left alone, since a body may name project files it never asks anyone to run. A staged candidate's `.meta.json` lists those names as `missing_scripts`, and every script the validator refused keeps its redacted findings as `rejected_scripts` (new and update candidates), bounded by `bound_rejected_scripts` (16 entries, 8 findings each, 200 characters per string, and half of `_PENDING_DOCUMENT_MAX_BYTES` serialized, any cut recorded under a `<truncated>` entry) so the report can never push `.meta.json` past the detail read's document cap. A validated script whose name staging refuses to write (nested, or containing `..`) counts as not shipped. An annotation that would push the body past `AUTO_SKILL_MAX_PROCEDURE_CHARS` is dropped and the metadata alone carries the names. An UPDATE candidate's body is not marked: approval keeps the live skill's own scripts, which this path does not see.
-- **Bounding:** archive-not-delete lifecycle `active→stale(`stale_after_days`,30)→archived(`archive_after_days`,90)`, `max_auto_skills` (100) backstop, pin + cron-referenced exemptions, never-used grace floor; pending TTL `pending_ttl_days` (30).
+- **Bounding:** archive-not-delete lifecycle `active→stale(`stale_after_days`,30)→archived(`archive_after_days`,90)`, `max_auto_skills` (100) backstop, pin + cron-referenced exemptions, never-used grace floor; pending TTL `pending_ttl_days` (30). Approve, archive and restore move the skill directory with `atomic_write.rename_with_retry`, never a copy-then-delete: on Windows a file held open in the tree refuses the rename, and a refused move leaves the skill where it was (approve answers `promotion_failed`, archive `False`, restore `None`; the lifecycle pass goes on).
 - **Dedupe:** embedding-free metadata comparison over all generated skills (`judge_model`). `parse_dedupe_verdict` reads the judge's reply in order: the first `NONE`/`DUP`/`UPDATE` word decides (`NEW` is not one, since the prompt itself says "NEW candidate"; a bare `NEW` reply still parses as new) (a capitalised one over lowercase prose), and its key is the first existing skill key named after it, else before it, so a later "nothing new to update" or a second key named in passing cannot change the verdict or the skill it targets.
 - **Queue-wide audit (read-only):** `SkillsLoader.audit()` (`skill_runtime/audit.py`) compares pending and live skills pairwise using description and positive-trigger word-set overlap and writes nothing. It caps each untrusted source field before tokenization, admits pending entries first up to the entry limit, retains matching relationships up to the relation limit, and reports both omission counts. Pending entries are admitted during the directory scan: `_pending_slugs_bounded` keeps at most the entry limit of slug names and counts the rest, and only admitted candidates have their `.meta.json` read, through `_read_pending_meta(max_bytes=_AUDIT_MAX_META_BYTES)`, which reads at most one byte past the cap and refuses a larger file. Live `SKILL.md` files are read through `_read_enumerated_skill_bytes(max_bytes=...)`, which on its unconfined branch also bounds the read itself rather than trusting an earlier stat, and parsed without touching the frontmatter cache; a larger one is omitted and counted. Pending members are named from their validated slug; a live name over 256 characters is omitted and counted. Connected clusters are tagged `duplicate`, `subsumed`, or `overlapping`; the default thresholds are 0.85 (`skills.auto_similarity_threshold`, for `duplicate`) and 0.5 (`_AUDIT_OVERLAP_THRESHOLD`, for `overlapping`). The dashboard endpoint is `GET /api/skills/-/audit` (`handlers/skills_audit.py`); `_bound_skill_audit_clusters` keeps pending members ahead of live ones and reports per-cluster `omitted_members` and `omitted_relations`. Live skills are enumerated through `_iter_visible()`, so a disabled app's skills are left out, matching the Skills page. A pending `kind: update` candidate is never paired with the live auto-skill named by its `target`, since it is meant to replace that skill. Approval, dismissal and update proposals are unchanged and stay human dashboard actions. The audit modal ships in the Skills tab chunk and renders inside an `ErrorBoundary`.
 - **On-demand:** the `crystallize` builtin skill stages a candidate from the current session.
@@ -8669,7 +8950,7 @@ supplies them, so a hook reads them with a default:
 | `subagent_id` | present **only** on an event fired by a spawned subagent; its id |
 | `parent_session_key` | present only on a subagent's event: the session that spawned it (it is that session's governance scope) |
 | `agent_role` | the agent template the firing session runs |
-| `session_id` | on an `extra_hooks` (agent spec) hook only: the firing session's ACP session id, under the stdin key kiro-cli's own hook payload uses, on every event Crew fires them on for a dashboard chat turn, a subagent run, the task runner's PreToolUse gate (`tool_permission.SpecHooks`), or the PreToolUse gate an agent-channel member, a native Slack turn, `kirocrew chat`, a sub-agent report turn in its parent's session, a plain Slack auto-nudge, a workflow agent step, a task run's planning, review or lesson turn, a webhook agent turn, an eval scenario turn, an app's agent turn or (where its governance lets script hooks run) a heartbeat task asks before any approval (`channel_spec_hooks.pre_tool_refusal`). A subagent's hooks get the child's own id, read from its client when they fire; a call a harness-native nested child makes carries the id of the session it ran under. Also set as `KIRO_SESSION_ID` in that hook's env, the env name kiro-cli uses. Absent (and the env var unset) before `session/new` and on stored hooks |
+| `session_id` | on an `extra_hooks` (agent spec) hook only: the firing session's ACP session id, under the stdin key kiro-cli's own hook payload uses, on every event Crew fires them on for a dashboard chat turn, a subagent run, the task runner's PreToolUse gate (`tool_permission.SpecHooks`), or the PreToolUse gate an agent-channel member, a native Slack turn, `kirocrew chat`, a sub-agent report turn in its parent's session, a plain Slack auto-nudge, a workflow agent step, a task run's planning, review or lesson turn, a webhook agent turn, an eval scenario turn, an app's agent turn, a read-only Side Chat or reply-thread turn or (where its governance lets script hooks run) a heartbeat task asks before any approval (`channel_spec_hooks.pre_tool_refusal`). A subagent's hooks get the child's own id, read from its client when they fire; a call a harness-native nested child makes carries the id of the session it ran under. Also set as `KIRO_SESSION_ID` in that hook's env, the env name kiro-cli uses. Absent (and the env var unset) before `session/new` and on stored hooks |
 | `acp_session_id` | the same value as `session_id`, present exactly when it is; the key the first KAS release of this field used, kept for hooks written against it |
 | `replay` | on a dashboard chat's `UserPromptSubmit` only: `true` when Kiro Crew sends the prompt again, unchanged, after the prompt hooks already ran for an earlier attempt of it; absent otherwise. When it is set and when not: [injected-messages](../common/injected-messages.md) |
 
@@ -8748,8 +9029,9 @@ the status write's `persist`) run on the hook path's own bounded pool
 (`hook_hop_executor`, threads `mc-hookhop`), never on the loop's default
 executor, so a burst of unrelated default-executor work is not paid once per hop
 per hook before a tool call is approved; every check still runs for each hook.
-`prepare` takes its pool from `sandboxed_spawn_argv_async` and stays on the
-default executor. `other` is the fire's time outside every phase, and `gc runs` counts the
+`prepare` runs in the caller's context on its own small pool
+(`hook_prepare_executor`, threads `mc-hookprep`), apart from the hop pool.
+`other` is the fire's time outside every phase, and `gc runs` counts the
 collector's runs per generation (`0/1/2`) during the fire. A matcher that does not
 match ends that hook's fire and logs the same way when it was slow. The `hooks.json`
 status write after the fire's hooks is timed the same way and logs its own line,
@@ -9225,7 +9507,7 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
 - User hooks are appended per event type after bundled hooks
 - Deduped by `(command, matcher)` tuple — same hook won't fire twice. `command` is the form written into the spec: the validated path, shell-quoted on POSIX because kiro-cli runs it through `$SHELL -c`, and as is on Windows
 - Malformed entries (missing `command`, non-dict, non-list) are skipped with warning
-- Commands are validated via allowlist regex (`[a-zA-Z0-9/_.-]`), must be absolute paths to existing files, not in sensitive locations (`is_sensitive_path`); symlinks and path traversal are resolved before the sensitive-path check
+- Commands are validated via allowlist regex (`[a-zA-Z0-9/_.+-]` on POSIX; `[\w/.+\-\\:]` on Windows, which adds Unicode letters and digits, `\` and the drive colon), must be absolute paths to existing files, not in sensitive locations (`is_sensitive_path`); symlinks and path traversal are resolved before the sensitive-path check
 - Matcher values must be strings; non-string matchers are skipped
 - Matcher content is validated via allowlist regex (`[a-zA-Z0-9_.*-]`) with a 200-char max length; kiro-cli's MCP forms `@server` and `@server/tool` (tool part may glob with `*`) are also accepted, because kiro-cli documents both and an MCP-scoped hook would otherwise never reach the spec
 - Only `command` and `matcher` fields are kept from user entries; arbitrary extra keys are stripped
@@ -9437,7 +9719,7 @@ importable from `kiro_crew.context`:
 | `output_contract.py` | the output contract a session starts with: the critical-rules block per runtime (`_critical_rules_for`) and the `[UI LANGUAGE]` steer (`ui_language_tag` stays on the facade) |
 | `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, none needed on a direct-listing harness, nothing for an unknown label); on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors; the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
-| `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, and the bounded per-session record of what it was last told |
+| `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
 | `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (what works for AWS there), the one line a sub-agent's first message carries, and the bounded per-session record that counts a session as told only when its turn landed |
 | `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
 | `turn_message.py` | `ContextBuilder.build_message`: what one turn sends and in which order, the trigger-matched skill-body delivery and its audit, the request boundary |

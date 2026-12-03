@@ -345,9 +345,11 @@ describe('SessionTabStrip interaction', () => {
     const tab = screen.getByTestId('session-tab-chat-2')
     const middle = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 })
     fireEvent(tab, middle)
+    fireEvent.mouseUp(tab, { button: 1 })
     expect(middle.defaultPrevented).toBe(true)
     const primary = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
     fireEvent(tab, primary)
+    fireEvent.mouseUp(tab, { button: 0 })
     expect(primary.defaultPrevented).toBe(false)
   })
 

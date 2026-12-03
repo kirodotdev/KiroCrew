@@ -1226,7 +1226,9 @@ is stdio.
       `probeMode: "declared"` into the cache and the API payload, and the
       dashboard renders it as a **warn `Declared` badge rather than a green
       `Online`** — colour carries the distinction, because a scan of a dozen
-      rows reads colour long before it reads small print. Third-party servers
+      rows reads colour long before it reads small print. `kirocrew doctor`'s
+      MCP Tools row says the same: `⚠️  N tools (declared list; the server was
+      not started to check it)`, advisory, never an issue. Third-party servers
       have no declaration to
       read and keep the honest `mcp_probe_sandbox_unavailable` error.
     - Modules are imported **lazily** (they pull in the validation/artifacts graph,
@@ -1978,6 +1980,11 @@ holds no approved launch for: the next gateway start refuses it as
 and a `secret://` reference in its env resolves only once the
 gateway runs it. A reserved `kirocrew-*` server, whose managed launch needs no
 approval, and a never-pooled one are not named.
+Under `agent.mcp_registry_mode` the gateway serves none of the user's own
+servers, so routing cannot resolve such a reference there: the rebuild still
+withholds the server, and its `Not starting MCP server` warning names no routing
+fix but says no `secret://` reference is resolved while the mode is on
+(`secret_uri.unresolved_reference_remedy`).
 
 On the page, the hero card (`id="mcp-sharing"`; `?view=sharing#mcp-sharing`
 opens the Sharing view and scrolls to it) holds the page-wide sharing switch,
@@ -2572,6 +2579,10 @@ rewriter's `_collect_target_env` splice the envelope back through
 `hashing.expand_stub_flags` before reading, so a plain-flag overlay written by an
 older rewriter parses through the same path and hashes identically. The
 per-session `--channel-id` appended by `session_servers` rides its own envelope.
+The parser itself is `stub._flag_parser`, which reads nothing but the argv it is
+handed. `stub.read_stub_flags` runs it over an `mcpServers` entry's `args` without
+starting the stub, and `acp/session_shared_stubs.py` reads `--poolable` and
+`--refuse` that way.
 A cached plain-flag overlay fails the rewriter fingerprint and is regenerated. The
 interpreter path in the entry's `command` is the one value the codec cannot
 cover: the CLI runs it, not the stub.
@@ -5383,7 +5394,13 @@ carries `base_build_digest` (the committed index's `build_digest`) and its own
 
 The marker: `npm run build` runs the generator first with
 `--auto-out node_modules/.cache/kc-ui-auto/ui-index.auto.json --sites-out
-node_modules/.cache/kc-ui-auto/sites.json`. `sites.json`
+node_modules/.cache/kc-ui-auto/sites.json`. Every other build that loads the
+plugin writes its own first too: `npm run analyze`, `npm run bench:render:build`,
+the bundle-size build in CI and the prepare-pr profile, and
+`scripts/capture-overview-builtin-suppression.mjs` run `npm run gen:ui:auto`,
+which writes the same two files and sends the index to a scratch file beside
+them, never the committed one, and the i18n render gate
+(`scripts/check-i18n-render.mjs`) writes one for each tree it builds. `sites.json`
 (`autoStampManifest`) lists, per source file, the sha256 of the exact text the
 generator scanned and, per guidable site, the offset right after its tag name,
 the end of its opening tag, its tag and its site id. The `kirocrew-ui-auto-stamp`

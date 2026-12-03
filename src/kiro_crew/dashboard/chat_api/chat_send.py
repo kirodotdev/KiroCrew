@@ -1666,9 +1666,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if crew_pause.holds_slot(slot):
             slot._has_reader = False
             await turn_admission.abandon()
+            from kiro_crew.bot_pause import paused_text
+
             return web.json_response(
-                {"error": "This crew is paused. Resume it from the Board.", "code": "crew_paused"},
-                status=409,
+                {"error": paused_text(slot, "send"), "code": "crew_paused"}, status=409
             )
 
         # A dashboard's busy snapshot can suppress its optimistic user bubble even

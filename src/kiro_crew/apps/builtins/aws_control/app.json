@@ -68,7 +68,10 @@
     "hostData": [
       "awsProfiles.read",
       "awsProfiles.edit",
-      "artifacts.read"
+      "artifacts.read",
+      "export.snapshot",
+      "export.sessions",
+      "export.conversations"
     ]
   },
   "tags": [

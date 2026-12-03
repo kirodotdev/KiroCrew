@@ -884,7 +884,7 @@ order, and pins that no owner imports the facade:
 |---|---|
 | `sessionSources.ts` | the rendered row set (local tabs plus live peer rows, deduplicated by row identity, local wins), the crew groups, the peer-list error, and the federated Older Sessions search |
 | `SessionRow.tsx` | one session row: its type scale, its ordered state resolver (the status line and the one marker leading it), the live per-slot state it subscribes to under `view.localKey`, its menus, and its click, keyboard and drag gestures |
-| `compactTitleMarks.tsx`, `CrewRootSummaryLine.tsx` | title-only session cards (`compactSessionCards`, Settings > Chat > Sessions, off by default, per browser in `mc-chat-config`; any stored non-boolean reads as off): a card keeps only its title line and hides the agent line (whatever `showAgentNameOnCards` says), the status line, the linked-items count and the chips. After the title, never inside `[data-session-title]` (rename and the scroll peek read only the title, and every title starts at the same x), with the title keeping at least half its line in every state (the marks get the rest and are clipped at the line's end, the last first, a Conductor mode root's bolt and Paused before its attention mark), it keeps one labelled mark for a state that needs the person (an owed approval or question, a waiting loop, an interrupted turn in the full card's words, a blocked monitor, a collapsed conductor's hidden ask, an unread result), the live dot for live work (a goal loop, workflow run or monitor action too), the mute mark, the runs-elsewhere chip, a code channel's badge, fold and want, and on a Conductor mode root its bolt, Paused, the crew's needs-you count from the same `useCrewRootAttention` counts as the full card's line, but no counts while its crew read has failed: then, and only then, the card adds the full card's crew line under the title (`CrewRootSummaryLine` `failedOnly`), so the `ErrorNotice` and its Ask the agent hand-off show at rest, after the full card's own state word (`own`), so a crew member's approval wait still says Needs you; the line sits 8px down (`mt-2`) because the hover and focus actions' box (its padding and border, not only its buttons) reaches 8px under the title line, so its Ask the agent never sits under it, and the line wraps the notice under that word where both do not fit. While the row's hover or focus actions show, where it draws them as an absolute strip (not a peer, opens-elsewhere or phone-width row, whose title line keeps its width on hover), the title line ends before them, so no mark is drawn under them; the row is a size container (`@container/sessionrow`), and where its content box is under 192px (px, like the buttons it guards, so it does not move with the text-size tier) a pointer card's actions are More options alone (its menu still lists Fork and Close), so the line keeps clear of one button instead of three. While a guide step points at the open row's actions they show at rest too and its line keeps clear of them then as well: all three, or under 192px More options plus the Fork or Close the step points at, if any. History cards are unchanged. Also the full card's Conductor mode crew line (`CrewRootSummaryLine`) |
+| `compactTitleMarks.tsx`, `CrewRootSummaryLine.tsx` | title-only session cards (`compactSessionCards`, Settings > Chat > Sessions, off by default, per browser in `mc-chat-config`; any stored non-boolean reads as off): a card keeps only its title line and hides the agent line (whatever `showAgentNameOnCards` says), the status line, the linked-items count and the chips. After the title, never inside `[data-session-title]` (rename and the scroll peek read only the title, and every title starts at the same x), with the title keeping at least half its line in every state (the marks get the rest and are clipped at the line's end, the last first, a Conductor mode root's bolt and Paused before its attention mark), it keeps one labelled mark for a state that needs the person (an owed approval or question, a waiting loop, an interrupted turn in the full card's words, a blocked monitor, a collapsed conductor's hidden ask, an unread result), the live dot for live work (a goal loop, workflow run or monitor action too), the mute mark, the runs-elsewhere chip, a code channel's badge, fold and want, the popped-out, incognito or temporary, process-released and pinned marks with the full card's glyphs and words (`CompactSessionStateMarks`, drawn after every other mark, so on a short line they are the first cut), and on a Conductor mode root its bolt, Paused, the crew's needs-you count from the same `useCrewRootAttention` counts as the full card's line, but no counts while its crew read has failed: then, and only then, the card adds the full card's crew line under the title (`CrewRootSummaryLine` `failedOnly`), so the `ErrorNotice` and its Ask the agent hand-off show at rest, after the full card's own state word (`own`), so a crew member's approval wait still says Needs you; the line sits 8px down (`mt-2`) because the hover and focus actions' box (its padding and border, not only its buttons) reaches 8px under the title line, so its Ask the agent never sits under it, and the line wraps the notice under that word where both do not fit. While the row's hover or focus actions show, where it draws them as an absolute strip (not a peer, opens-elsewhere or phone-width row, whose title line keeps its width on hover), the title line ends before them, so no mark is drawn under them; the row is a size container (`@container/sessionrow`), and where its content box is under 192px (px, like the buttons it guards, so it does not move with the text-size tier) a pointer card's actions are More options alone (its menu still lists Fork and Close), so the line keeps clear of one button instead of three. While a guide step points at the open row's actions they show at rest too and its line keeps clear of them then as well: all three, or under 192px More options plus the Fork or Close the step points at, if any. History cards are unchanged. Also the full card's Conductor mode crew line (`CrewRootSummaryLine`) |
 | `SessionSourceChips.tsx` | a row's pull-request and issue chips: the provider mark, the one status glyph a change chip shows (`chipStatusGlyph`), and the `+N` overflow that fetches the links the slots payload leaves out |
 | `scope.ts` | the shell's interface: `ChatSidebarProps`, and `SidebarScope`, the one object of props, shell state, owner-hook results and confirming callbacks the shell builds after its last hook call and hands every render owner below |
 | `laneRows.tsx` | how a lane draws its rows: `renderSessionRow` (each row behind its window stub, stamped in paint order and clamped at `SIDEBAR_DISPLACEMENT_WINDOW`), the dormant section and its hover hold, the Older Sessions hint that ends a lane, and the crew groups |
@@ -892,7 +892,7 @@ order, and pins that no owner imports the facade:
 | `listLanes.tsx`, `boardLane.tsx`, `columnDragFeedback.ts` | the conductor, flat and tree lanes, with the drag overlay and the chat-area drop targets the flat and tree lanes share (the open chat, or each Split View pane; the conductor lane has no drag and drop), and the tree lane's two orders for the ungrouped bucket (below the folders, filling the lane, or above them with a lane tail filling the space below; `dashboard.unfiled_sessions_above_folders`, see config.md "Unfiled sessions above folders"); the tag-column board with its column headers, filter popover, card drop, column folder blocks (and the same two orders for a column's unfiled cards) and unfile strip; and what a column reorder shows while a header grip is dragged: the whole column is the drag image, the dragged column dims, and the column under the pointer draws an accent bar on the side the dragged column takes on release (data attributes on the columns rather than shell state, because `dragover` repeats many times a second) |
 | `SidebarHeader.tsx`, `SearchDock.tsx` | the header (list menu and split New button); the dock over the lanes: its field (the search row's lane toggle and sort and filter menu, with the filter and sort label tables; the lane toggle's icon crossfades between lanes and takes no pointer events, so the hover target is the button that carries the `title` tooltip, as on the funnel) and its shelf (the active filter chips and the list-level notices) |
 | `HistoryPane.tsx`, `folderModal.tsx` | the Older Sessions splitter, footer and pane; the one folder create / settings modal |
-| `sessionCleanup.tsx`, `bulkModelSwitch.tsx`, `resumeAll.tsx` | the cleanup panel (`useSessionCleanup`: window, dry-run preview, archive write), the model switch panel (`useBulkModelSwitch`: pick, roster, skip-running, an effort level for the same switch (disabled until a model that uses effort is picked), the line naming the sessions already on the pick (on the model, or on the model and the effort while an effort is picked), switch write, a partial failure's notice, which names the failed sessions, with the Switch button reading as their retry while it would resend exactly that request, and, after a switch that skipped busy sessions or deferred an effort to the next start, one line per outcome naming its sessions, each session in one line only (a deferred session is not also listed as switched, and the already-on-the-pick line is hidden), plus one line under the busy one naming the busy sessions that are idle now, have no running or queued sub-agents, and that Switch would move without stopping a reply, with Cancel reading Close), and the Resume-all row the dock's shelf leads with (`useResumeAll`: the interrupted idle count read from the rows' own `interrupted` and `interrupted_stale` fields (a turn cut short over a week ago is left out), the one `POST /api/chat/slots/resume-all` write, which answers at once while the gateway runs the resumes, the confirmation above `RESUME_ALL_CONFIRM_ABOVE` sessions, the pending state until the run's `resume_all_done` frame, during which the sessions it counted read "Waiting to resume" on their own rows (`lib/resumeAllWaiting.ts`, read by `interruptedRowLabel.ts`), the outcome line it then shows for a few seconds; `renderResumeAllRow`) |
+| `sessionCleanup.tsx`, `bulkModelSwitch.tsx`, `resumeAll.tsx` | the cleanup panel (`useSessionCleanup`: window, dry-run preview, whose rows note the scheduled jobs that report to each session (`reportingJobNames`, blocking nothing), archive write), the model switch panel (`useBulkModelSwitch`: pick, roster, skip-running, an effort level for the same switch (disabled until a model that uses effort is picked), the line naming the sessions already on the pick (on the model, or on the model and the effort while an effort is picked), switch write, a partial failure's notice, which names the failed sessions, with the Switch button reading as their retry while it would resend exactly that request, and, after a switch that skipped busy sessions or deferred an effort to the next start, one line per outcome naming its sessions, each session in one line only (a deferred session is not also listed as switched, and the already-on-the-pick line is hidden), plus one line under the busy one naming the busy sessions that are idle now, have no running or queued sub-agents, and that Switch would move without stopping a reply, with Cancel reading Close), and the Resume-all row the dock's shelf leads with (`useResumeAll`: the interrupted idle count read from the rows' own `interrupted` and `interrupted_stale` fields (a turn cut short over a week ago is left out), the one `POST /api/chat/slots/resume-all` write, which answers at once while the gateway runs the resumes, the confirmation above `RESUME_ALL_CONFIRM_ABOVE` sessions, the pending state until the run's `resume_all_done` frame, during which the sessions it counted read "Waiting to resume" on their own rows (`lib/resumeAllWaiting.ts`, read by `interruptedRowLabel.ts`), the outcome line it then shows for a few seconds; `renderResumeAllRow`) |
 | `chrome.tsx` | the sidebar's shared drawing atoms, used by the row and the render owners: the open-in-tab click predicate, the open chat row's side-panel re-click (`reclickTogglesPanel` and `reclickDoubleClick`, re-exported from `lib/reclickPanelToggle.ts`) and its tooltip (`reclickPanelTitle`, naming the live side-panel shortcut), `DisclosureChevron` (the sidebar's one disclosure grammar), the folder and divider chrome (the pinned-section divider, the folder body geometry and the text-control classes), and `dateSegment`, the date-segment label the flat lane and the Older Sessions pane head their groups with |
 | `CrewGroups.tsx` | the per-machine group chrome: the `Local` header, each crew group's header, badge, offline note and tunnel-error notice, and the collapsed-crew set |
 | `rows.ts` | the row model: the one declaration of every filter dimension and what each consumer derives from it (`filteredSlots`, `listNarrowed`, the reveal registry), the status-chip predicates and badge counts, the one lane order, the drag freeze, the split of the filtered rows between the `Local` lanes and the crew groups (each crew group's rows, the folder hide applied), the flat lane, the tree's ungrouped rows and per-folder rows, the board's pool (local rows the folder filter does not conceal), the dormant split's gates, and each rendered row's `SessionRowView` and window |
@@ -910,7 +910,7 @@ order, and pins that no owner imports the facade:
 | `rowAnimSettle.ts` | when the lane may start animating its rows: until the slot, folder and tag-column reads settle and the rows have painted once, rows mount with their layout projection but snap instead of springing and skip their slide-in, so the first load does not collapse and re-expand; no time cap, so a slow read is never cut off (the slot read counts as settled once any slot list has landed, `slotsGeneration`, which a socket connect does not reset); mirrored on the sidebar root as `data-row-anim` |
 | `sessionSort.ts` | the session sort key: read from the gateway config (`dashboard.session_sort`, through `hooks/useSessionSortKey.ts`), written by the sort menu as an optimistic config save, and the one-time carry-over of the retired browser key `mc-session-sort` |
 | `reveal.ts` | reveal-in-sidebar for a session or a folder |
-| `FolderCleanupPanel.tsx` | the header menu's "Clean up empty folders" panel: a dry-run preview of every folder with no live session and no settings, then one Delete that sends the previewed ids back, which the server deletes only while still empty (re-checked inside the folder-store lock). Opened with a `root` from a folder's ⋮ menu (**Close sessions and delete…**) it covers that folder's tree: the preview also lists the sessions filed there, each with the live work its ✕ prompt would name (`closeBusyReasons`) and, on a conductor, how many open workers close with it (the server's `close-preview` count, `closeWorkerCount`, read again on confirm: when it changed, the panel shows the new count and closes nothing until confirmed again), and the confirm closes each through `deleteSlot` (the row ✕'s close), the open chat last, before sending the root-scoped delete; when the dry run's `root_kept` says the root stays, the panel says why under its title and its button reads **Close sessions**; Cancel is disabled while that runs |
+| `FolderCleanupPanel.tsx` | the header menu's "Clean up empty folders" panel: a dry-run preview of every folder with no live session and no settings, then one Delete that sends the previewed ids back, which the server deletes only while still empty (re-checked inside the folder-store lock). Opened with a `root` from a folder's ⋮ menu (**Close sessions and delete…**) it covers that folder's tree: the preview also lists the sessions filed there, each with the live work its ✕ prompt would name (`closeBusyReasons`) and the scheduled jobs that report to it (`reportingJobNames`, a note that blocks nothing) and, on a conductor, how many open workers close with it (the server's `close-preview` count, `closeWorkerCount`, read again on confirm: when it changed, the panel shows the new count and closes nothing until confirmed again), and the confirm closes each through `deleteSlot` (the row ✕'s close), the open chat last, before sending the root-scoped delete; when the dry run's `root_kept` says the root stays, the panel says why under its title and its button reads **Close sessions**; Cancel is disabled while that runs |
 | `rename.ts`, `history.ts`, `resize.ts`, `tags.ts`, `models.ts`, `shortcuts.ts`, `create.ts` | row and folder rename, the Older Sessions pane state, the sidebar width (including the width saved while the board is open), the tag vocabulary, the model vocabulary (the models the sessions use, grouped by canonical key, with the include-or-exclude predicate), the chat-jump order, and session creation |
 | `creators.ts`, `creatorFilterMenu.tsx`, `CreatorFilter.tsx` | the Shared Crew **Started by** filter: the vocabulary (You, People, Unattributed, with counts) and its predicate over each row's `attribution`; the filter menu section and the chip with its matching and hidden line; the remembered per-Crew selection, whether the section shows at all (`showsTeamAttribution`), and the capabilities, mode and People read notices at the top of the list (see shared-crew.md, Session list query) |
 | `scrollPeek.ts`, `ScrollPeekLayer.tsx` | the scroll peek: which clipped titles in view to show in full while the lane is scrolled, its on / follow-the-rows / off lifecycle, the floating click-through layer that draws them over the rows (rows keep `sidebarWidth`) and its 120ms fade in and out (instant under reduced motion), and the `fullTitlesOnScroll` setting read |
@@ -939,6 +939,12 @@ the pinned band stays on screen under them; the search and a folder hide still a
 to it, and a peer row is never exempt. A paused Pinned chip withdraws the status
 dimension's row-pin exemption, so the other status chips narrow pinned rows too and
 no longer bring up the band caption; the tag exemption and the folder-pin exemption stay.
+The Unread, In progress and Recent chips (`OPEN_CHAT_CHIPS`) also pass the open local
+chat (`LocalRowIndex.openKey`) until another chat is opened, because it can stop
+matching them while it is open: opening it marks it read, its turn ends, or its last
+turn leaves the Recent window. Pinned and Conductor mode do not; the search, a folder
+hide, the status hides and the tag, model and creator filters still drop it; and the
+chip counts still count only matches.
 The divider under the pinned band is one line; it is drawn doubled only in the root
 lanes while that caption shows, where it closes the band the caption labels.
 Three reads outside the model still take the raw key: the conductor lane's collapsed
@@ -973,7 +979,31 @@ order, and the inline state, queries and memos between them), the row actions an
 row shell the row memo compares, the crew-window open, the confirming callbacks
 the render owners call (each asks through the in-app `askAppConfirm()` dialog,
 never a browser-native `confirm()`), the scope it builds after its last hook call, and the
-root region with its resize handle. The render owners call no hooks: the factories
+root region with its resize handle.
+
+A session close (the row ✕, a session menu's Close, ⌘W / Ctrl+W, ⌥⇧W) asks through
+`closeConfirmPrompt` (`lib/closeConfirmPrompt.ts`) when the setting "Confirm Before
+Closing Session" is on, when the session has live work (`closeBusyReasons`), when
+another person started it, when a conductor's close takes open workers, and when
+scheduled jobs report to it; all but the first ask with the setting off (⌥⇧W skips
+only the live-work check). A job reports
+to a chat when the server puts its result there: only a script job's result goes
+into the chat that owns it (`cron_exec._deliver_script_result`). So a job counts
+when it is enabled, not `silent`, has a `script` and no `command` (a command runs
+instead when both are set), and its `session_key` names that chat (folded as
+the server folds it: the `dashboard:` prefix off and the persisted filename fold,
+so a channel-born chat's `slack:<ts>` matches its `slack_<ts>` tab); a channel
+or a pinned destination does not change that, since it is delivered as well. An
+agent job's result goes to its own tab and the bell, and a command job's to the
+bell, so neither asks.
+That rule is `reportingJobNames`, read from the cached `['cron-jobs']` list, so a
+close never waits on the network and, with no cached list, asks exactly as
+before. The prompt names the first three jobs and counts the rest, and says that
+while the chat is closed their results arrive as notifications, until it is
+reopened. The history row's delete asks every time; when the session owns such
+jobs its body adds a paragraph naming them and saying the delete releases them to
+the Schedule page, where they keep running with no owning chat (the server clears
+their owner, `sessions_parts/slot_teardown.py`). The render owners call no hooks: the factories
 (`createLaneRows`, `createFolderBlocks`, `createListLanes`, `createBoardLane`) run
 once per render after the scope is built, so the row stamps (`orderStamp`, a view
 field the row never reads, which the row memo depends on) belong to that render's
@@ -1125,7 +1155,27 @@ side is the irreversible false positive, which nothing undoes.
 - A REGISTERED source provider contributes its OWN id spellings through the same machinery, so an edition whose reviews are written `REV-987654321` is searchable without any provider vocabulary in core. The seam is one optional plugin hook, `search_ref(token) -> (canonical, alts) | None` on `SourceProviderPlugin`, discovered with `getattr` exactly like `path_markers()`; `source_search_ref()` fans out across the registered plugins (asking each registered plugin until one answers, then handing that answer through unjudged — shape is the normalizer's job, and skipping a malformed answer would only serve the same two-registrant case the merge below is declined for), and `register_source_provider()` publishes that collector DOWNWARD into `history_search.register_search_ref_resolver` at registration time — never from a route handler, because `parse_search_query` is also reached from paths that serve no HTTP (the Discord title-only resume gate, the `kirocrew memory search` CLI) and a process that never ran a route would otherwise answer the same query differently. One slot holds the resolver, not a list: the per-plugin fan-out already lives in the collector. The FIRST plugin to recognize a token WINS, for every token shape: a prefixed id names ONE item, so merging would conflate distinct items, and a cross-plugin merge for a bare number would exist only to serve two registrants holding a real item at the same number — which this repo, registering no provider at all, cannot produce. Cost stays bounded in ONE place: `_MAX_SEARCH_REF_SPELLINGS` (8, sized to the sibling per-plugin `_MAX_PLUGIN_PATH_MARKERS` because it bounds the same kind of thing — what ONE plugin hands core for one lookup) bounds the single answer that arrives, with no collector-side ceiling to drift from it. A bare number is NOT a provider token at all: a provider's ids are prefixed, so a run of digits names nothing it owns and the resolver is not consulted for one. `_provider_search_ref` is the single normalizer — it casefolds every spelling (the query is casefolded before parsing and `count_needle` requires already-folded needles, so a capitalized spelling produces a needle that matches NOTHING, silently), de-duplicates, drops empties, applies the fan-in ceiling, and DROPS an answer none of whose spellings carries the typed token, since such an answer describes some other item and would otherwise rank a query on text it never named. Every way a resolver can fail is contained and costs no more than a debug log — carrying a traceback where an exception was raised, and the offending value where a shape was merely wrong, so none of them is silent: raising when called, returning a malformed answer, and raising while its `alts` are READ — the hook promises a `Sequence`, which cannot do that, but a resolver ignoring the contract can, so the read sits inside the same boundary and the answer is dropped WHOLE rather than half-read, since an exception there would otherwise escape the parse as a 500 on every search. A provider is consulted only for a token no built-in shape recognized (built-ins always win), contributes SPELLINGS ONLY and never lead-in vocabulary (the words a provider would want — "review", "cr" — are common English, so admitting them would trade a real search term for every session mentioning that number), and can never gate a BARE all-digit token, which it is never even asked about — so no number of registered providers can spend the `_SEARCH_MAX_FORGE_REFS` budget on one numeric token. The purity contract — pure, allocation-cheap, no I/O — is documented and not enforced: a resolver is consulted for every term of every query and the parse runs at least twice per search, so a blocking resolver becomes per-keystroke latency in the search box.
 - `_read_messages` — identity-guarded message cache with the same double-checked, miss-only locking `_folded_content` uses for this identical race. A warm hit is served lock-free; only a MISS takes the session's in-process writer lock (`_file_lock`) and re-checks identity + cache under it. The identity `(st_mtime_ns, st_ctime_ns, st_size, st_ino)` changes on the normal atomic rewrite even when housekeeping restores the previous mtime, so a stale cache entry cannot remain current. ON the event loop the lock is acquired non-blockingly and a busy lock falls back to an unlocked fill, so an on-loop read never stalls behind a writer holding the RLock across its cross-process flock wait (`_FLOCK_ACQUIRE_TIMEOUT_S`). An unlocked fill publishes through two witnesses: a per-key invalidation **generation** covering local writers and a cross-process **flock-hold witness** covering external processes (`_flock_hold_witness`: publish only while this process provably held the sidecar flock for the whole fill window). A fill that cannot prove its window clean is discarded. Every transcript memo (`_msg_cache`, `_meta_cache`, `_title_scan_cache`, `_has_messages_cache`, `_recent_cache`, `_folded_cache`, and `_snippet_cache`) records identity and generation; a warm hit requires both, so a write through another `ConversationLog` instance also invalidates it through the process-wide generation table keyed by `(transcript dir, sanitized filename stem)`, with canonical and legacy Slack spellings closed over bidirectionally (`_cache_key_identities`).
 - `_msg_cache` is bounded by weight as well as entry count: each entry weighs its transcript's file size times `_PARSED_BYTES_PER_FILE_BYTE` (2, measured 1.58–2.34 on the five largest real transcripts), and the LRU evicts until the total fits `_TRANSCRIPT_CACHE_MAX_BYTES` (32 MiB). A count bound alone let a few multi-ten-MiB transcripts hold 210 MiB of parsed rows (tracemalloc, live data copy). A transcript heavier than the whole budget is never cached, so a full read of one re-parses it.
-- `delete_session(key)` — permanently removes a session JSONL file. Dashboard
+- `delete_session(key)` — permanently removes a session JSONL file together
+  with every `archive/` segment of its stem, of every reason (`rotate`,
+  `compact`, `foreign-dedup`, `file-changes`). The segments are the deleted
+  conversation's own text; left behind, a later session under the same key
+  (`dashboard:<name>`, a cron tab, a channel thread) read the rotated head as
+  its own older history until the retention sweep removed it. They are renamed
+  aside (`history_files.stage_archive_removal`) in the same step as the
+  transcript unlink, so a refusal of either puts both back, and purged after.
+  Every spelling of the key (`_cache_key_identities`) whose stem names no
+  other transcript is taken, because a legacy Slack file lives under the bare
+  `<ts>` while a rewrite archives under the canonical key's spelling; the
+  per-key lock covers all of them. The staged name is short and independent
+  of the segment's, so a stem near the filename limit still deletes. Segments
+  with no transcript are left to the retention sweep, as the derived-row drops
+  are gated on the transcript existing. An `archive/` that is a link or junction is not
+  followed: its segments are left in place and the delete logs it, so a
+  delete never removes files outside the session store. `keep_archive=True` leaves the
+  segments in place for a caller that moves a conversation instead of
+  deleting it: the channel migration, which merges only the live rows of the
+  copy it retires.
+  Dashboard
   deletion may tear down the exact live slot and idle SessionManager generation
   captured before unlink, but it preserves chat pins, work ledgers, and
   autocompact overrides. Those stores can be claimed by a transcript created or
@@ -2634,7 +2684,13 @@ no longer destroy older turns.
   empty-window merge, which cannot delete a key, writes the cleared values (`0`
   and `null`). Every restore path calls
   `_reconcile_local_turn_marker` once its window is loaded: a copy with no row of
-  its identity anywhere on disk is re-appended, and unless the newest turn already
+  its identity anywhere on disk is re-appended, keeping the row's `mid` and
+  `sendId`, its attachment lists, its `injectKind` and the marks that say whose
+  text it is (`textInjected`, `cardOrigin`, `slackText`, `turnActor`, `appLabel`,
+  `author`), each re-checked, and never the person-typed `human` mark or a
+  directive flag. A Shared Crew restart note finds that row by its `sendId` and
+  adds no second user row, nor a second note when the reconcile's row already
+  follows it. Unless the newest turn already
   ends in an error row or in the user's own Stop card, one `error` row
   (`meta.kind = "gateway_restart_interruption"`) lands past the window boundary
   so the next save writes it. An unanswered opener gets the row too: it proves
@@ -3681,6 +3737,14 @@ idle sweep's throttle, `maybe_consolidate`'s preference offset and the CLI's
 success flag must all stay where they are. Testing against a single instance is
 how a new refusal reason silently reads as a completed pass.
 
+When `consolidate_now` returns `False`, `kirocrew consolidate` checks the
+session's lease: while a live peer holds it, the command says another Kiro Crew
+process is consolidating the session and waits (`_lease_holder_is_live` bounds
+the wait). Then it counts the tail again. An empty tail means the peer did the
+work, so the key exits 0 with `consolidated by another Kiro Crew process`; a
+remainder after a peer gets another `consolidate_now`, and a refusal of that
+retry is handled the same way, until a refusal comes with no peer.
+
 **Loop safety:** the task body runs on the event loop thread, so any blocking
 work inside it must be offloaded. `_write_structured_memory` and `_save_lessons`
 both embed items via blocking in-process llama.cpp inference calls
@@ -3999,6 +4063,9 @@ derived `<agent>--readonly` spec; claude, goose and Strands: a `side_read_only`
 session, with the boundary `THREAD_BOUNDARY_PROMPT_NO_SHELL`,
 `THREAD_BOUNDARY_PROMPT_LISTING` and `THREAD_BOUNDARY_PROMPT_FILE_READS`
 respectively); elsewhere `REJECT_ALL` with `THREAD_BOUNDARY_PROMPT_NO_TOOLS`. Actions go through the main chat, and the boundary prompt says so.
+On a `READ_ONLY` thread turn where Kiro Crew fires the agent spec's own `hooks`, each
+permission request first asks the PreToolUse hooks of the spec the session runs, under the
+thread key, as a Side Chat turn does (`channel_spec_hooks.SessionSpecGate`; see [side](side.md)).
 A finished turn's stored reply loses each line that only quotes a directive tool's marker
 (`session_directive.strip_quoted_markers`; the interrupted partial answer keeps it): under
 `REJECT_ALL` the slot's own spec runs,
@@ -4176,7 +4243,8 @@ Contract:
   equality stays the rule for id-less callers.
 - **`role != "user"`**: an inline image
   is agent output, and a path the user typed names a file of their own.
-  **Ingested channel pictures are the one stored user-row case.** A channel passes
+  **Ingested channel pictures are the one stored user-row case**, apart from a
+  fork's copy of one (below). A channel passes
   the files the gateway itself downloaded for the message (`IngestResult.image_paths`)
   as `ConversationLog.append(ingested_images=...)`. Under the same lock and budgets,
   `store_image_file` copies each one, its bare path line becomes
@@ -4186,13 +4254,24 @@ Contract:
   Teams, Webex, WeCom, Weixin and WhatsApp pass their pictures. A Slack message routed to a linked dashboard slot is stored the same
   way before the hand-off, through `ConversationLog.store_ingested_images(key,
   content, images)` (the slot saves its own window, so this is the store without the
-  append); see [slack-gateway](slack-gateway.md). Telegram calls the same method
-  ahead of its append, because a resumed turn also shows the row in a live dashboard
+  append); see [slack-gateway](slack-gateway.md). A reply in a thread linked to a
+  dashboard chat whose tab is closed runs on Slack's plain route under that chat's key,
+  and its user row passes the message's pictures as `ingested_images` (the native
+  route's main write stores them first, as Telegram does, so a tab reopened
+  mid-turn is shown the same row). Telegram calls
+  the same method ahead of its append, because a resumed turn also shows the row in a live dashboard
   window, which re-serializes its rows on every flush: both of its writers get the
   stored text, and a failed store leaves them the text as it came in. Discord's
   `record` adapter (`DiscordDispatcher._record_turn`) does the same with the
   pictures its turn downloaded, after its restricted-session check. The other
   channels still persist the temp path.
+- **A fork owns its pictures.** `chat_fork.fork_slot` copies each picture a
+  copied user row names in the attachments directory of a transcript the fork
+  copies from (the source's chain) into the fork's own
+  (`persist_source_attachments`), under the fork's session lock and before the
+  birth save, which copies the other rows' pictures. Deleting the parent then
+  leaves each picture the copy stored, within the usual copy budgets. Any other
+  path a user row names, typed or stored by another session, is left as written.
 - **Bounded scan.** A row with more than `MAX_IMAGE_OPENERS_PER_MESSAGE` (256)
   `![` openers is left as written without scanning: the reference scanner is
   quadratic in the opener count and this runs under the session lock on

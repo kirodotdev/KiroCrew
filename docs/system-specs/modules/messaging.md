@@ -469,7 +469,8 @@ shell's lookup and returns per-command verdicts as it does on POSIX, except in
 two host states that still decline every name grant:
 `windows_lookup_not_modelled` when Windows cannot report where the user's
 Documents folder is, and `inherited_env_can_redefine_programs` when a per-user PowerShell profile sits
-at one of the paths derived from it. In those two states a channel turn without
+at one of the paths derived from it; neither applies to a session whose engine is one measured to
+start its shell without loading a profile. In those two states a channel turn without
 a decider falls to deny-by-default for shell tools its `auto_approve_tools`
 would otherwise grant. Non-shell verdicts and the two
 full-trust predicates above are not name-based grants and are unchanged. The
@@ -2549,7 +2550,7 @@ would address a reply to an empty conversation id.
 
 An entry carrying NO `queued_channel` is owned by nobody: every drain sets it aside,
 and no drain is woken for it, because the tag is also what names the wake target.
-Every enqueue path on all four channels writes the tag, so this shape is reachable
+Every enqueue path on every channel writes the tag, so this shape is reachable
 only from a queue persisted before this contract existed, and its entry is held
 rather than answered or discarded. The alternative would be to let whichever channel
 drained next claim it, which is the original defect.
@@ -3583,8 +3584,12 @@ default install no Slack session was ever LLM-titled.
   the model itself produced, so a tool call there is prompt-injection reach, and an
   unanswered request wedges the agent process. One turn,
   `TITLE_TURN_TIMEOUT_SECS` (30s), `TITLE_INPUT_CHARS` (200) per side, capped at
-  `TITLE_MAX_CHARS` (80) after credential/exfiltration redaction. `get_lock()`
-  serializes the shared background session and rebinds per event loop.
+  `TITLE_MAX_CHARS` (80) after credential/exfiltration redaction. A turn the timeout
+  cuts is closed by `background_turn` before it releases the session, so the caller
+  sees its `TimeoutError` up to `_CANCEL_GRACE_SECS` (10s) later and the cut turn's
+  credits still land under `bg:{source}_auto_title` (acp-client.md,
+  "Turn-boundary loss diagnostics"). `get_lock()` serializes the shared background
+  session and rebinds per event loop.
 - **Each side of the exchange is wrapped as data.** `build_title_prompt` puts the
   user and assistant text in `<conv-{token}-user>` / `<conv-{token}-assistant>`
   tags, with a fresh `secrets.token_hex(8)` per call, and the instruction says the
@@ -5298,6 +5303,19 @@ time, which is what retires a resolved card — Webex refuses to edit a message
 carrying an attachment, so its buttons stay clickable forever otherwise. A card
 is always accompanied by the text form, which works on its own.
 
+The approval prompt shows the request's own `tool_input` when it carries any, in
+both forms, since a client that renders the card may show it alone:
+`messaging.approval.approval_input_text` screens it, cuts it to 900 characters as
+written and hides one it cannot show exactly as the tool gets it (the WhatsApp
+rules), computed off the event loop. The text form puts it in a code block
+(`approval_input_block`: a zero-width space after every `<` and after each backtick
+that meets another, so no `<@all>` or fence forms); the card puts it in a monospace
+`TextRun` inside a `RichTextBlock`, which renders no markdown, with the title's word
+joiner after each `:` and `&` and before each `.` or `。` (`_card_tool_label`). The
+input skips the title's NFKC fold, which would change its text, so a compatibility dot
+(`．`, `｡`) in it gets no joiner. A hidden input reads as the `INPUT_HIDDEN` line in both; no input leaves both
+forms unchanged.
+
 **Geo routing.** A Hydra id names a CLUSTER, and synthesising `us` makes a
 non-US-resident org drop every inbound message silently: the REST fetch resolves
 nothing and the failure surfaces as no reply behind a green badge. The cluster is
@@ -6491,6 +6509,14 @@ session / Deny, mirroring Slack's three, and `[OPTIONS:]` choices ride the same
 mechanism as chips through the shared `apply_options_cap` (`max_buttons=5` — BELOW
 Slack's 10, because Adaptive Card actions render as full-width buttons on mobile —
 and overflow degrades to a numbered text list rather than vanishing).
+
+The approval card shows the request's own `tool_input` when it carries any, between
+the purpose and the auto-approve note: `messaging.approval.approval_input_text`
+screens it, cuts it to 900 characters as written and hides one it cannot show exactly
+as the tool gets it (the WhatsApp and Webex rules), computed off the event loop. It
+sits in a monospace `TextRun` inside a `RichTextBlock`, which renders no markdown, so
+`**x**` or `[a](b)` stays literal. A hidden input reads as the `INPUT_HIDDEN` line; no
+input leaves the card unchanged.
 
 **A chip is turn content, never a command.** The chip re-dispatch passes
 `interpret_commands=False`, exactly as the queue drain does, and that is a security

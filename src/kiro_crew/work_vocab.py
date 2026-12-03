@@ -555,6 +555,8 @@ class WorkBoardItem(TypedDict):
     decided_at: str | None
     #: When the item's current run of ``pending`` verdicts began, or unset.
     pending_since: str | None
+    #: When a ``pending`` verdict asked for its recheck; present only while set.
+    pending_wake_at: NotRequired[str]
     #: The conductor's ``ask`` record (:func:`coerce_ask`); present only while set.
     ask: NotRequired[dict[str, Any]]
     #: The worker's last ``discussion`` (:func:`coerce_discussion`); present only while set.

@@ -407,6 +407,12 @@ _HOST_DATA_WORDS: dict[str, str] = {
     host_data_grants.ARTIFACTS_READ: (
         "reads every artifact in your library, not just its own (read-only)"
     ),
+    host_data_grants.EXPORT_SNAPSHOT: "copies a redacted snapshot of your data into its folder",
+    host_data_grants.EXPORT_SESSIONS: (
+        "copies your chat sessions, and kiro-cli's session files on request, redacted,"
+        " into its folder"
+    ),
+    host_data_grants.EXPORT_CONVERSATIONS: "adds kiro-cli's conversations, redacted, to that copy",
 }
 
 _BROWSER_VERB_WORDS = {

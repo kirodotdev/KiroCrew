@@ -754,6 +754,13 @@ view is the machine owner's. A teammate's owner socket carries
 reads: the hub's fan-out, its awaited owner deliveries (`deliver_ws_owners`: question,
 change and guide cards), the connect snapshot, the browser-live snapshot and the
 subagent replay all send it every frame redacted in full while the switch is off.
+A chat reply's slices and a native sub-agent card's text slices reach such a socket
+through one stream redactor per slot or card instead, so a credential cut across two
+slices is read whole (`redaction_audience.for_socket`); a card's stream is seeded
+from the card's text so far on a socket that joins while it runs, ends at its
+done frame, or at its slot's `chat_done` when it holds nothing, and a snapshot of the
+card leaves it running. A card whose text the socket withheld at the per-socket bound
+of streams stays withheld there until its done frame, which carries its result.
 The same edges hand a teammate the plain copy of a chat the host could not start
 for want of an OS sandbox, whatever the switch reads: no backend
 (`SandboxUnavailableError`) or a launcher that failed as the agent started
@@ -2288,6 +2295,23 @@ The gateway's shared relay session keeps no cookie jar, so no upstream cookie
 reaches another Crew, app or account.
 Only a click connects one: nothing connects when the list loads, when the menu
 opens or when the dashboard reloads.
+
+In the desktop app a relay Crew's window or pane does not keep sending a token
+the relay refused. A main-frame 401 or 403 mints a new token once and reloads; a
+second one within 30 s stops renewal (`SIGN_IN_FAILED`,
+`electron/relay-crew-renewal.js`).
+The window reports that status from the network hook or, for a reload the page's
+service worker answers, from `did-navigate`, once per load either way
+(`electron/relay-crew-window.js`).
+A renewal stop with a notice (`NOTICE_FOR_CODE`, `electron/relay-crew-notice.js`)
+replaces the page with it: "currently unavailable" for `CREW_OFFLINE`, "no
+longer have access" for `CREW_ACCESS_NOT_GRANTED` and `ACCESS_DENIED`, "remote
+access ... is turned off for this account" with Check again for
+`REMOTE_ACCESS_DISABLED` (the organization does not allow remote access), and
+"refused access to this window" with Check again for `SIGN_IN_FAILED`. A page
+that lands on a 401 or 403 after its renewal stopped with no notice up mints
+again, as choosing its row does; a refused mint for a page still on the relay's
+error page shows the unavailable notice (`electron/relay-crew-open.js`).
 
 ### A relay Crew tab's top bar (desktop app)
 

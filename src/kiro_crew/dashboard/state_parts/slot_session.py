@@ -26,7 +26,8 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
 ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
 ``_title_low_signal``, ``_title_origin``, ``_title_refresh_mark``,
-``_title_retry_pending``, ``_title_task``, ``_titled``, ``_unconfirmed_creator``,
+``_title_retry_pending``, ``_title_task``, ``_titled``, ``_tool_row_sessions``,
+``_unconfirmed_creator``,
 ``_welcome_preview``, ``_welcomed_agent``, ``app_agent_owner``, ``backend``,
 ``channel_origin``, ``created_at``, ``cron_run_read_only``, ``executor``, ``forked_from``, ``instance_id``,
 ``remote_slot``, ``served_model``.
@@ -349,6 +350,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._mcp_report = None
     # The session the cached report describes — see set_mcp_report.
     self._mcp_report_session_id = ""
+    # A tag of the backend session of each tool row a dashboard turn appended, by
+    # row `meta.mid`, pruned to the rows the slot holds: see `_note_turn_tool_rows`
+    # (chat_turn/tool_rows.py). In memory only.
+    self._tool_row_sessions = {}
     # The rejected MCP sign-in banners this slot already showed, per server:
     # (digest of the ACP session id, sign-in round, digest of the text). In
     # memory only and bounded; see dashboard.mcp_banner_dedupe.

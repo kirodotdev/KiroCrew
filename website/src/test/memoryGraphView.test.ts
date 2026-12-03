@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, NODE_BUDGET, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, showsNodes, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx } from '../pages/overview/memoryGraph/graphView'
+import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, NODE_BUDGET, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, showsNodes, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor, scanOnScreen } from '../pages/overview/memoryGraph/graphView'
 import { KIND_SIZE, oklchToRgb, topicColors } from '../pages/overview/memoryGraph/graphColors'
 
 const size = { width: 800, height: 600 }
@@ -16,6 +16,31 @@ describe('when the memory graph opens a cluster into memories', () => {
 })
 
 describe('memory graph labels', () => {
+  it('stands a topic name on its memory nearest the centre, keeps the one it stood on while it is on screen, and skips a topic with none', () => {
+    const at = (x: number, y: number) => ({ x, y })
+    // An identity camera on an 800 x 600 canvas: layout (x, y) is screen (400 + x, 300 - y).
+    const view = { cx: 0, cy: 0, k: 1 }
+    const mem = (id: string, cluster: number, p: { x: number; y: number }) => ({ id, cluster, x: p.x - 400, y: 300 - p.y })
+    // Topic 2's memories lie just past each edge; topic 9 has a memory on screen but no centre.
+    const off = [at(-5, 300), at(805, 300), at(400, -5), at(400, 605)].map((p, i) => mem(`off${i}`, 2, p))
+    const items = [mem('a', 0, at(130, 100)), mem('b', 0, at(110, 100)), mem('c', 1, at(400, 300)), ...off, mem('lone', 9, at(500, 500))]
+    const centres = new Map([[0, at(100, 100)], [1, at(390, 300)], [2, at(600, 300)]])
+    const fresh = scanOnScreen(items, view, size, centres, new Map(), 10)
+    expect([...fresh.anchors.keys()].sort()).toEqual([0, 1])
+    expect(fresh.anchors.get(0)).toEqual({ id: 'b', at: at(110, 100) })
+    expect(fresh.count).toBe(4)
+    expect(fresh.seen.map(s => s.n.id)).toEqual(['a', 'b', 'c', 'lone'])
+    for (const p of [at(0, 0), at(800, 600)]) expect(scanOnScreen([mem('edge', 0, p)], view, size, centres, new Map(), 10).count).toBe(1)
+    expect(scanOnScreen(items, view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toEqual({ id: 'a', at: at(130, 100) })
+    expect(scanOnScreen(items.slice(1), view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toMatchObject({ id: 'b' })
+    // The nearest so far is what a later memory is compared with: 30, 10, then 20 px from the centre keeps the one at 10.
+    const three = [mem('far', 0, at(130, 100)), mem('nearest', 0, at(110, 100)), mem('mid', 0, at(120, 100))]
+    expect(scanOnScreen(three, view, size, centres, new Map(), 10).anchors.get(0)?.id).toBe('nearest')
+    // Only the first `keep` are listed; all are counted and anchored; a skipped one is neither.
+    const few = scanOnScreen(items, view, size, centres, new Map(), 1, n => n.id === 'b')
+    expect([few.count, few.seen.map(s => s.n.id), few.anchors.get(0)?.id, few.anchors.get(1)?.id]).toEqual([3, ['a'], 'a', 'c'])
+  })
+
   const width = () => 120
   it('never draws two labels that touch, nor the same text twice', () => {
     const cands = [
@@ -325,5 +350,86 @@ describe('topic names', () => {
     const size = { width: 400, height: 400 }
     const cands = [200, 210, 330].map((x, i) => ({ id: `c${i}`, at: { x, y: 200 }, text: `T${i}`, lines: [`T${i}`], rank: -i, centred: true }))
     expect(placeLabels(cands, size, 12, () => 60).map(l => l.id)).toEqual(['c0', 'c2'])
+  })
+})
+
+describe('the memories handed to the canvas', () => {
+  const clusters = [{ id: 0, x: -1000, y: 0, r: 10, count: 2, label: null }, { id: 1, x: 0, y: 0, r: 10, count: 2, label: null }, { id: 2, x: 1000, y: 0, r: 10, count: 1, label: null }]
+  const items = [{ id: 'a', x: -1000, y: 0, cluster: 0 }, { id: 'b', x: -995, y: 0, cluster: 0 }, { id: 'c', x: 0, y: 0, cluster: 1 }, { id: 'd', x: 8, y: 2, cluster: 1 }, { id: 'e', x: 1000, y: 0, cluster: 2 }, { id: 'loose', x: 3, y: 1, cluster: -1 }, { id: 'far', x: 5000, y: 0, cluster: -1 }]
+
+  it('keeps the very same array while every cluster touches the box, so indices stay put', () => {
+    const whole = items.slice(0, 5)
+    expect(drawnInBox(whole, clusters, [-2000, -10, 2000, 10])).toBe(whole)
+  })
+
+  it('keeps token-placed memories inside the box even outside their assigned cluster disc', () => {
+    const token = { id: 'token', x: -500, y: 0, cluster: 0 }
+    const box: [number, number, number, number] = [-501, -1, -499, 1]
+    expect(drawnInBox([...items, token], clusters, box)).toEqual([token])
+    const alone = [token]
+    expect(drawnInBox(alone, clusters, box)).toBe(alone)
+    expect(drawnInBox(alone, clusters, [-400, -1, -300, 1])).toEqual([])
+  })
+
+  it('keeps whole clusters around the view, and memories outside a cluster only inside the box', () => {
+    const box = visibleBox({ cx: 0, cy: 0, k: 1 }, { width: 400, height: 400 }, DRAW_MARGIN)
+    expect(box).toEqual([-600, -600, 600, 600])
+    expect(drawnInBox(items, clusters, box).map(n => n.id)).toEqual(['c', 'd', 'loose'])
+    // A cluster whose disc only reaches into the box is kept whole.
+    expect(drawnInBox(items, clusters, [-995, -1, -500, 1]).map(n => n.id)).toEqual(['a', 'b'])
+  })
+
+  describe('topic names by the room their disc has on screen', () => {
+    const size = { width: 400, height: 300 }
+    const w = (t: string) => t.length * 7 + 12
+    // A 4 by 3 grid of discs, each 90 px across, named one or two words.
+    const discs = (diameter: number) => Array.from({ length: 12 }, (_, i) => {
+      const text = i % 2 ? `Topic ${i}` : `T${i}`
+      return { id: `c${i}`, at: { x: 50 + (i % 4) * 100, y: 50 + Math.floor(i / 4) * 100 }, text, lines: [text], rank: -i, px: 13, centred: true, room: diameter }
+    })
+    const grid = labelGrid(size, 96, 38)
+
+    it('names every disc that holds its name, past the label count and the grid', () => {
+      const placed = placeLabels(discs(90), size, 2, w, [], grid)
+      expect(placed.map(l => l.id).sort()).toEqual(discs(90).map(c => c.id).sort())
+    })
+
+    it('leaves discs too small for their names to the count and the grid', () => {
+      const placed = placeLabels(discs(20), size, 2, w, [], grid)
+      expect(placed.length).toBe(2)
+    })
+
+    it('names the discs that hold their names first, then smaller ones where there is room', () => {
+      const mixed = discs(90).map((c, i) => (i < 4 ? c : { ...c, room: 20 }))
+      const placed = placeLabels(mixed, size, 1, w, [], grid).map(l => l.id)
+      expect(placed.slice(0, 4).sort()).toEqual(['c0', 'c1', 'c2', 'c3'])
+      expect(placed.length).toBe(5)
+    })
+
+    it('keeps the same names through a pan that keeps their discs on screen', () => {
+      const before = placeLabels(discs(90), size, 2, w, [], grid).map(l => l.id).sort()
+      const panned = discs(90).map(c => ({ ...c, at: { x: c.at.x - 30, y: c.at.y + 20 } }))
+      const after = placeLabels(panned, size, 2, w, [], grid)
+      // A disc whose centre the pan took off screen is no longer named; every other one stays.
+      const onScreen = panned.filter(c => c.at.x >= 0 && c.at.y <= size.height).map(c => c.id).sort()
+      expect(after.map(l => l.id).sort()).toEqual(onScreen)
+      expect(onScreen.every(id => before.includes(id))).toBe(true)
+    })
+
+    it('holds a name only inside its disc', () => {
+      expect(holdsName(90, 90, 40)).toBe(true)
+      expect(holdsName(90, 91, 40)).toBe(false)
+      expect(holdsName(90, 60, 80)).toBe(false)
+    })
+
+    it('wraps a name narrower to fit its disc, and never drops a word to do it', () => {
+      const width = (t: string) => t.length * 7 + 12
+      // One line of 18 letters is 138 px; a 90 px disc takes it over two lines.
+      expect(topicLinesFor('Keep Patrol Checks', width, 150, 90)).toEqual(['Keep Patrol', 'Checks'])
+      // Three lines would be needed: the name keeps its usual wrap instead.
+      expect(topicLinesFor('Keep Patrol Checks', width, 150, 50)).toEqual(['Keep Patrol Checks'])
+      // A disc wider than a line changes nothing.
+      expect(topicLinesFor('Keep Patrol Checks', width, 150, 400)).toEqual(['Keep Patrol Checks'])
+    })
   })
 })

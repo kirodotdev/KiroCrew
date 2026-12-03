@@ -443,7 +443,7 @@ const HIDE: ChatEmbedHideKey[] = ['header', 'stop', 'toolDetails']
 | `stop` | The Stop button and its hints. Send stays in its place: it is disabled while the draft is empty and queues a typed draft. The user then has no way to halt a running turn from the embed, so hide it only where the host offers its own stop or turns are short. |
 | `queue` | The queued-message cards above the composer. A message sent while the agent works is still queued; it shows once the turn reaches it. Until then nothing in the embed shows it was kept, so a user may send it again; hide it only where the host shows its own pending state or sends while idle. The sub-agent delivery progress line ("N sub-agent results ready") sits in the same strip, so it goes away too. |
 | `toolDetails` | The panel a tool row opens on click. Each tool row stays as a status pill. An open panel closes when the key is added and stays closed when the key is removed. |
-| `followUps` | The follow-up suggestion chips above the composer. |
+| `followUps` | The follow-up suggestion chips above the composer, the note chip included. |
 
 Any other string is a type error. Hiding only removes: it never shows a part
 the app has no grant for (`attach` still needs `/api/upload/file`, approvals
@@ -472,6 +472,10 @@ API-path check for each of these calls:
   the answer back to the message box.
 - `POST /api/chat/slots/{slot}/question/dismiss` — retire a native card's
   `needs_input` status without answering it (`{card_id}`).
+- `POST /api/chat/slots/{slot}/note` — a reply's note chip ("Add to chat as a
+  note"), with `optionAction: "note"`. It writes the label as the person's note
+  and starts no turn, so it never calls `onSend`. A refused post (a 409, a missing
+  grant, a network error) shows the chip's failure notice and keeps the offer.
 
 File attachments upload to `POST /api/upload/file`, which `/api/chat` does not
 cover: it is a separate, optional grant (see [Attachments](#attachments)).
@@ -862,11 +866,32 @@ its steps toggle. An older host ignores the prop and keeps its rows collapsed.
 <ChatPanel slotKey="coder-abc123" conversationOnly expandSteps />
 ```
 
+Set `hide` to remove parts of this panel's chat, for an app that draws them itself. It takes
+`ChatPanelHideKey` values, the keys of [`ChatEmbed`'s `hide`](#hiding-parts) the full chat
+honors; any other string is a type error. A hidden part is not mounted, and only this panel
+changes: the chat page and other panels keep theirs.
+
+| Key | What goes away |
+|---|---|
+| `followUps` | The follow-up option chips above the composer, and the grey suggestion of the first option that Tab writes into an empty box. The reply's options are unchanged, so the app can read them from the transcript and draw its own. |
+
+An older host ignores `hide` and keeps showing the chips, so an app that draws its own options
+checks the level before it does: a host at `APP_SDK_LEVEL` 42 or later honors `followUps`.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+
+const ownOptions = sdk.APP_SDK_LEVEL >= 42
+<sdk.ChatPanel slotKey="coder-abc123" conversationOnly hide={ownOptions ? ['followUps'] : undefined} />
+{ownOptions && <MyOptionBar slotKey="coder-abc123" />}
+```
+
 | Prop | Type | Required | Purpose |
 |---|---|---|---|
 | `slotKey` | `string` | yes | Select the Kiro Crew session rendered by the panel |
 | `conversationOnly` | `boolean` | no | Hide ChatPage's sessions rail and disable ChatPage URL synchronization |
 | `expandSteps` | `boolean` | no | Show the transcript's reasoning and tool steps expanded in this panel, without changing the user's settings |
+| `hide` | `readonly ChatPanelHideKey[]` | no | Parts of this panel's chat not to mount (level 42) |
 
 ## Pull Request Panel
 
@@ -2713,6 +2738,34 @@ Security Event Log row under your app, a read of a missing artifact included. Th
 is the person's own, handed over as the store holds it, so scan it yourself before it
 leaves the machine.
 
+### Host exports (`ctx.host_exports`)
+
+Level 41. Redacted copies of the person's data, made by the Gateway and written into your
+app's own `exports` folder under `ctx.data_dir`. Declare `"export.snapshot"`,
+`"export.sessions"` and, for kiro-cli's conversations, `"export.conversations"` in
+[`permissions.hostData`](manifest-reference.md); `ctx.host_exports` is `None` without one.
+You name no path: the Gateway builds each archive in its own masked staging folder, redacts
+it with the same credential pass every text your app is handed goes through (a credential
+policy the person runs is applied too), and creates the file in `exports/` itself. Every member is blocking and can take minutes:
+call it through `asyncio.to_thread`.
+
+| Member | Description |
+|---|---|
+| `snapshot()` | A redacted data-home snapshot (`kirocrew snapshot`, then the snapshot format's own egress redaction, always). Answers `{"name", "path", "size", "sha256", "redactions"}`. Needs `export.snapshot` |
+| `sessions(cli=False, conversations=False)` | A redacted sessions archive: `crew/` (the Gateway's chat transcripts), `cli/` with *cli* (kiro-cli's session files) and `conversations/` with *conversations* (kiro-cli's conversation tables, which needs `export.conversations`). Every file is redacted; a link, a hard link, a file that is not UTF-8 text or past 64 MiB (when looked at or when read), and a folder that cannot be opened or listed are left out and counted in `leftOut`. Answers `{"name", "path", "size", "sha256", "files", "leftOut", "conversationRows", "conversationsSkipped"}`. Needs `export.sessions` |
+
+A refusal raises `HostDataRefused` having written nothing: `not_declared`, `not_approved`,
+`not_enabled`, `snapshot_failed` (the snapshot build failed; on Windows it always does, since
+it will not stage without descriptor-relative opens), `redaction_failed` (a file in the
+snapshot cannot be shown free of credentials; its message names the files and nothing
+else), `unsupported_platform` (the sessions walk needs descriptor-relative opens, which
+Windows does not have), `build_failed` (the sessions archive could not be built),
+`nothing_to_export` or `write_failed`. `conversationsSkipped` is not a refusal: it names why the conversation tables
+were not carried (`store_absent`, `store_relocated_outside_fence`, `store_rejected_link`,
+`store_unreadable`, `no_conversation_table`, `credential_audit_unavailable` and the like) so
+you can record it. Every call writes one Security Event Log row under your app. Delete an
+export once you have used it; the Gateway does not.
+
 ### Data home (`ctx.data_home`)
 
 Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
@@ -3325,8 +3378,8 @@ workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) inst
 
 #### Live-target routes
 
-Level 34. The Gateway runs from one checkout of its repository, and can be pointed at
-another of that repository's worktrees and restarted into it: the cutover. Three routes
+Level 34. The Gateway runs from one checkout, and can be pointed at a worktree of any
+operator-owned Kiro Crew repository and restarted into it: the cutover. Three routes
 expose it, and only through exact entries (an entry that starts with `=`): a broader
 entry that matches the path admits your token past the scope check and is refused by the
 route all the same.
@@ -3342,16 +3395,30 @@ route all the same.
   worktree: `POST {path}` answers `{ok, granted, token}`, `PUT {token}` renews it
   (`{ok, renewed}`; renew every 10 seconds, it lapses 30 seconds after the last), and
   `DELETE {token}` releases it. `granted: false` is a normal answer: a cutover is in
-  flight or has committed, or a start from that checkout runs. A lease only delays a
-  cutover; keep the token to yourself, since it is what renews and releases the lease.
+  flight or has committed, a restart of the Gateway is under way, or a start from that
+  checkout runs. A lease delays a cutover and a restart of the Gateway (`POST
+  /api/restart` answers `409 removal_in_progress` while one is live), and a `kirocrew
+  stop` or `kirocrew restart` that ends the Gateway itself (not a service manager's stop,
+  the desktop app's quit or its pinned `--expect-pid` stop); keep the token to yourself,
+  since it is what renews and releases the lease.
 - `POST /api/gateway/live-target/cutover` is the cutover itself, with
   `{path, dry_run?, expected_staged?, undo?}`. It is the machine owner's alone: your
   page calls it with the person's session through a declared
   `=/api/gateway/live-target/cutover`, and your app's token, a Shared Crew teammate and
   every other caller are refused `403 owner_only`. The Gateway checks the target itself:
-  a worktree its own `git worktree list` names for the repository it runs from, a real
-  directory the operator owns, holding the package. Refusals come back as `ok: false`
+  a worktree root its own `git worktree list` names for the repository the path belongs
+  to, a real directory the operator owns, holding the package. Show the person the full
+  path before they confirm: any operator-owned checkout's worktree can be a target. Refusals come back as `ok: false`
   with a `code`; `dry_run` answers the `plan` without changing anything.
+
+A page that restarts the Gateway on its own (to apply a build, say) calls the restart
+Settings → About uses: declare `=/api/restart` and `POST /api/restart` with the person's
+session. It answers `{ok: true, status: "restarting"}` before it restarts, refuses your
+app's token whatever you declare, and admits the owner and a Shared Crew teammate, as it
+always has. It names no start identity; the dashboard reloads the tab once the Gateway is
+back. While a worktree removal holds a lease it answers `409` with `code:
+"removal_in_progress"` and restarts nothing; show your own words for that code and let
+the person try again once the removal finishes.
 
 ### Verified download (`ctx.verified_download`)
 
@@ -3627,7 +3694,9 @@ loops (`update` on the [chat slots'](#chat-slots-ctxchat_slots) `nudges()` view)
 [profile registry](#profile-registry-ctxaws_profiles) and the
 [artifact library](#artifact-library-ctxartifact_library) behind `permissions.hostData`, and level 40 adds
 [`ctx.chat_launch`](#chat-launch-ctxchat_launch), the pool's `keep_transcript` and
-`createChat`'s `resume`; each level
+`createChat`'s `resume`, and level 41 the [host exports](#host-exports-ctxhost_exports),
+and level 42 adds `ChatPanel`'s [`hide`](#native-chat-panel);
+each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21, 22, 24, 26 and 27 by the backend SDK names of their batches, so an app that needs one
@@ -4125,7 +4194,7 @@ The request body of `POST /api/chat/slots/{slot}/context` is
 
 `POST /api/chat/slots/{slot}/note` drops a short declarative line into a chat that is both visible in the transcript immediately and known to the agent on the user's next message — without firing an LLM turn. Context injection alone is silent; a transcript append alone is invisible to the model, because a live provider forwards only the new user message. The note endpoint does both writes against one slot.
 
-Body: `{ content, source?, maxAge?, ephemeral? }`. A note always asks for both writes -- there is no visible-only or context-only mode; the visible line is written alone only in the `contextSkipped` cases below. The visible line is appended as `role: "inject"` with `cls: "reconcile-note"`, and its content is redacted (credentials, inside URLs too) before it reaches the transcript. A credential-shaped `content` seats no context half, because the context half is model-visible pending context (see the boundary under Context Injection): the redacted visible line is still written and `contextSkipped` is true. The bubble's author pill comes from the authenticated app identity, never from the body's `source`. A dashboard user's note has no pill, and neither does a note from an app whose name is over 64 characters or contains a control character. The body's `source` is only the label of the context frame. `maxAge` defaults to 24h for the context half when the key is omitted, so a note nobody follows up on expires instead of attaching to an unrelated message later. An explicit null means no expiry, the same as it does on `/context` — the two endpoints share the field and do not give it opposite meanings. The same `source`/`maxAge`/`content` constraints above apply.
+Body: `{ content, source?, maxAge?, ephemeral?, optionAction? }`. `optionAction` is `"note"` or absent; any other value is a 400 `invalid_option_action`. With it, the row carries `meta.optionAction: "note"`, and a note posted while a turn runs is a 409 `option_action_turn_running` rather than held, because a held row would land below that turn's newer reply. The dashboard's follow-up note chip sends it, and the dashboard reads such a row as the person's answer to the chips above it, so it stops offering them. A note always asks for both writes -- there is no visible-only or context-only mode; the visible line is written alone only in the `contextSkipped` cases below. The visible line is appended as `role: "inject"` with `cls: "reconcile-note"`, and its content is redacted (credentials, inside URLs too) before it reaches the transcript. A credential-shaped `content` seats no context half, because the context half is model-visible pending context (see the boundary under Context Injection): the redacted visible line is still written and `contextSkipped` is true. The bubble's author pill comes from the authenticated app identity, never from the body's `source`. A dashboard user's note has no pill, and neither does a note from an app whose name is over 64 characters or contains a control character. The body's `source` is only the label of the context frame. `maxAge` defaults to 24h for the context half when the key is omitted, so a note nobody follows up on expires instead of attaching to an unrelated message later. An explicit null means no expiry, the same as it does on `/context` — the two endpoints share the field and do not give it opposite meanings. The same `source`/`maxAge`/`content` constraints above apply.
 
 Returns `{ ok, appended, visibleDeferred, deliveryConditional, contextSkipped, pending }`. `contextSkipped` is true whenever the context half is refused but the visible line is still written: the source's per-source context cap is full, the whole 50-entry pending-context queue has no seat, the content is credential-shaped, **or** the session is linked or mirrored to a channel (a linked thread, an outbound mirror, the channel a conversation started in), even while that link is paused. That channel never shows the note's line, so the note is not queued for the agent's next turn, whose reply the channel would read. A later session reset that replays the transcript still carries the line, as it does for any note. The request is **not** rejected in any of these cases, because each of them guards the context half rather than the transcript. The full-queue refusal is checked at admission on both arms — an immediate note (`append_pending_context` returns false) and a note held during a running turn (`has_pending_context_seat()` is false) — so a held note never acknowledges a context half the turn-end flush would then drop. Merge-card contexts being read by a running turn count toward both the per-source cap and the 50-entry ceiling until that turn ends. If a turn is already running the note is held until that turn ends -- `appended` is false and `visibleDeferred` is true -- so that it lands on the next turn rather than the one it was written during. Ordering is preserved, and `deliveryConditional` is true whenever a note is held -- because a hold is delivered only if the slot still routes to the SAME session when the turn ends. An unbound slot can acquire a foreign binding while the note waits (a cron result or workflow injection claims an empty `linked_session_key` with no running gate), and both the transcript path and the next turn's session resolve that binding at flush time rather than at the POST. When that happens BOTH halves of the note are dropped rather than retargeted, because writing them would surface content authorized for one conversation inside another; the drop is recorded in the security-event log. So a 200 with `visibleDeferred: true` promises ordering against the running turn, not that the note will certainly be written. `pending` counts held entries as well as queued ones.
 

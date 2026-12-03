@@ -558,19 +558,57 @@ async def drain_log_queue_before_hard_exit(timeout: float = 2.0) -> None:
         pass  # includes TimeoutError: reaching the exit is what matters
 
 
-def _chat_console_filter(record: logging.LogRecord) -> bool:
-    """Keep an internal ``kiro_crew`` record below ERROR off the ``kirocrew chat`` terminal.
+def _kept_on_console(record: logging.LogRecord, own: str) -> bool:
+    """False for an internal ``kiro_crew`` record below ERROR, which is already in ``gateway.log``.
 
-    That record is already in ``gateway.log``. Still echoed: chat's own warnings,
-    which explain a refusal its on-screen notice tells the user to fix; a
-    ``SECURITY:`` warning, which must stay loud (SEC-009); and a third-party record,
-    which reaches no file.
+    Still echoed: the command's own logger *own*; a ``SECURITY:`` warning, which
+    must stay loud (SEC-009); and a third-party record, which reaches no file.
     """
     name = record.name
-    if record.levelno >= logging.ERROR or name == "kiro_crew.cli_chat":
+    if record.levelno >= logging.ERROR or name == own:
         return True
     internal = name == "kiro_crew" or name.startswith("kiro_crew.")
     return not internal or str(record.msg).startswith("SECURITY")
+
+
+def _chat_console_filter(record: logging.LogRecord) -> bool:
+    """The ``kirocrew chat`` terminal without ``-v``: chat's own warnings explain a
+    refusal its on-screen notice tells the user to fix."""
+    return _kept_on_console(record, "kiro_crew.cli_chat")
+
+
+class _DoctorConsoleFilter(logging.Filter):
+    """The ``kirocrew doctor`` terminal without ``-v``; counts what it keeps off it."""
+
+    held_back = 0
+    lowest_held = logging.CRITICAL
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if _kept_on_console(record, "kiro_crew.cli_doctor"):
+            return True
+        self.held_back += 1
+        self.lowest_held = min(self.lowest_held, record.levelno)
+        return False
+
+
+def print_doctor_held_back_line() -> None:
+    """Doctor's last line, when its console filter kept any record off the terminal."""
+    held = next(
+        (
+            f
+            for handler in logging.getLogger().handlers
+            for f in handler.filters
+            if isinstance(f, _DoctorConsoleFilter)
+        ),
+        None,
+    )
+    if held is not None and held.held_back:
+        # -v sets INFO whatever agent.log_level says, so a DEBUG record needs -vv.
+        flag = "-vv" if held.lowest_held < logging.INFO else "-v"
+        print(
+            f"{held.held_back} log record(s) went only to gateway.log; "
+            f"`kirocrew {flag} doctor` shows them"
+        )
 
 
 def _setup_cli_logging(command: str | None, verbose: int) -> None:
@@ -757,12 +795,15 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
     else:
         target_logger.addHandler(fh)
 
-    # The chat terminal is the conversation: without -v it shows our errors only.
-    # After the file handler, so a log file that cannot open keeps the full echo.
-    if command == "chat" and verbose == 0:
+    # The chat terminal is the conversation and doctor's is its report: without -v
+    # each shows our errors only. After the file handler, so a log file that cannot
+    # open keeps the full echo.
+    if command in ("chat", "doctor") and verbose == 0:
         for handler in logging.getLogger().handlers:
             if type(handler) is logging.StreamHandler:
-                handler.addFilter(_chat_console_filter)
+                handler.addFilter(
+                    _chat_console_filter if command == "chat" else _DoctorConsoleFilter()
+                )
 
     # Install secret redaction filter — scrubs Bearer tokens from all kiro_crew
     # log output before it reaches any handler. The filter also accepts literal

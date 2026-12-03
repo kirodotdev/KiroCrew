@@ -483,6 +483,15 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         kind = "command"
     else:
         kind = "agent"
+    # A member may run on its own harness, whose list is not the one /api/models returns.
+    if model and kind == "agent" and not member_id:
+        # Read here, not at module level: the facade mirrors every module-level
+        # import of its owners, and its import inventory is frozen.
+        from kiro_crew.cli_models import unoffered_model_error
+
+        model_err = unoffered_model_error(model)
+        if model_err:
+            _cron_add_fail(model_err)
 
     # ── Governance: the capabilities.cron on/off gate, at authoring time ──
     # The gateway re-vets every job at fire time, so a job authored under a
@@ -758,7 +767,7 @@ def _ownerless_hint(job: object) -> str:
     if cadence == member_goals.CADENCE_HEARTBEAT:
         return "turned on and off by the Heartbeat row on the bot's Schedules tab"
     if cadence is not None:
-        return "turned on and off on the bot's Goals tab"
+        return "turned on and off by its switch on the bot's Schedules tab"
     if is_stale_wake_job(job):
         return (
             "turned on and off by 'Wake bots to update out-of-date fields' "
@@ -1042,6 +1051,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             except ValueError as e:
                 print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)
+            current = svc.get_job(args.job_id) if kwargs["model"] else None
+            if current is not None and not (current.script or current.command or current.member_id):
+                from kiro_crew.cli_models import unoffered_model_error
+
+                err = unoffered_model_error(kwargs["model"])
+                if err:
+                    print(f"Error: {err}", file=sys.stderr)
+                    sys.exit(1)
         # The store validates the zone; "" resets it to the default, as on cron_update.
         if getattr(args, "timezone", None) is not None:
             kwargs["timezone"] = args.timezone.strip()

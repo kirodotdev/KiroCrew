@@ -186,8 +186,10 @@ class InvalidStartUrlError(Exception):
 def _canonical_start_url(raw: str) -> str:
     """The start URL in the canonical form the cloud login target also stores.
 
-    Adds a missing ``https://`` and a missing ``/start`` (SSO-OIDC refuses
-    ``https://<org>.awsapps.com`` with "Invalid start url provided"), and drops
+    Adds a missing ``https://``, and a missing ``/start`` on an
+    ``<org>.awsapps.com`` or ``<org>.awsapps.cn`` host only (SSO-OIDC refuses
+    ``https://<org>.awsapps.com`` with "Invalid start url provided", and refuses
+    a ``ssoins-<id>`` portal host the same way once ``/start`` is added). Drops
     the ``#/...`` fragment the portal's own address bar shows: a fragment never
     leaves the browser, so it names the same portal. ``""`` for blank input.
     """
@@ -455,15 +457,15 @@ class KasLoginService:
         to the user, so its account says nothing about where they set Kiro up.
         """
 
-        def _read() -> tuple[KasToken | None, datetime | None]:
+        def _read() -> tuple[KasToken | None, datetime | None, Transport]:
             token = self._store.resolve()
             rejected = self._store.refresh_rejected(token.identity) if token else None
-            return token, rejected
+            return token, rejected, select_transport()
 
         # File reads happen off-loop: the store is tiny but sits on whatever disk the
-        # data home lives on, and status is polled by the dashboard.
-        token, rejected = await asyncio.to_thread(_read)
-        transport = select_transport()
+        # data home lives on, and status is polled by the dashboard. The transport
+        # too: its Session Manager check reads the process ancestry from /proc.
+        token, rejected, transport = await asyncio.to_thread(_read)
         return {
             "authenticated": token is not None,
             "provider": token.provider if token else "",
@@ -1056,7 +1058,7 @@ class KasLoginService:
         signout_gen = await asyncio.to_thread(self._store.signout_generation)
         replaces = _validate_replaces(replaces)
         provider = _parse_provider(provider_str)
-        if select_transport() is not Transport.LOOPBACK:
+        if await asyncio.to_thread(select_transport) is not Transport.LOOPBACK:
             raise LoopbackUnavailableError("loopback transport not available on this install")
         # A signed-in listener still answering late tabs is retired like an older
         # sign-in, so this one can take its port (a container maps only a few).

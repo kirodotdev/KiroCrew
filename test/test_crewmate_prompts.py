@@ -801,8 +801,8 @@ def test_a_bots_chat_checks_a_named_skill_with_a_tool_it_may_call(
 
 def test_the_goal_conductor_skill_gives_the_named_skill_rule_the_prompt_gives() -> None:
     """Both conductors read the skill, and only a Bot's chat has the prompt line,
-    so the skill states the rule whole: same lookup, same parts, and the root
-    conductor may call that lookup too.
+    so the skill carries the prompt line word for word, and the root
+    conductor may call the lookup it names too.
 
     Both also tell the conductor to ask with the agent and backend it will
     dispatch with, and the tool takes both. The lookup answers for what it is
@@ -817,7 +817,7 @@ def test_the_goal_conductor_skill_gives_the_named_skill_rule_the_prompt_gives() 
     prompt_rule = _named_skill_rule(crewmate_prompts.text("conductor.operating_mode"))
     skill_rule = _named_skill_rule(_dispatch_reference(), markdown=True)
     assert _missing_parts(prompt_rule) == [], prompt_rule
-    assert _missing_parts(skill_rule) == [], skill_rule
+    assert prompt_rule in skill_rule, skill_rule
     arguments = worker_capabilities_tool().schema["properties"]
     for argument in ("agent", "backend"):
         assert argument in arguments, argument
@@ -837,3 +837,15 @@ def test_the_goal_conductor_core_sends_a_named_skill_seed_to_the_rule() -> None:
     assert len(paragraphs) == 1, paragraphs
     assert "references/dispatch.md" in paragraphs[0]
     assert re.search(r"a skill (they|the person) named", paragraphs[0]), paragraphs[0]
+
+
+def test_the_goal_conductor_core_sends_a_conductor_to_the_rule_before_it_answers() -> None:
+    """The rule says to ask `worker_capabilities` before answering a person who
+    names a skill, and a conductor that answers without writing a seed never
+    reaches the seed-time pointer, so the core's Seed details paragraph also
+    sends it to the reference before that answer, and the one-item short path
+    sends that answer there too."""
+    core = (SRC / "builtin_skills" / "goal-conductor" / "SKILL.md").read_text(encoding="utf-8")
+    paragraph = next(p for p in re.split(r"\n[ \t]*\n", core) if p.startswith("**Seed details.**"))
+    assert "before you answer a person who names a skill" in " ".join(paragraph.split())
+    assert "or an answer or seed that Seed details names" in " ".join(core.split())

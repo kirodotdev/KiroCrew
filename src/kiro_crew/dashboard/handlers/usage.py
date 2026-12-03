@@ -834,6 +834,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.usage_sessions import (  # noqa: F401
         _BACKGROUND_CALL_SURFACE_PREFIX,
+        _KAS_MESSAGES,
         _SESSIONS_CACHE,
         _SESSIONS_CACHE_LOCK,
         _SESSIONS_CACHE_TS,
@@ -845,6 +846,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _count_row,
         _count_transcript,
         _empty_session_summary,
+        _kas_record,
         _kas_transcripts,
         _parse_sessions,
         _pin_listing_dir,

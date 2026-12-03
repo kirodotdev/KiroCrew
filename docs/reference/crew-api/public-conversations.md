@@ -19,7 +19,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-OpenAI has no such endpoint; Crew adds it. A delegated credential lists only conversations opened under its grant. Proposed amendments, 2026-11-26, waiting for a maintainer's sign-off: (1) The list holds every conversation of the caller that is still kept, the ones a turn started for itself included (a POST /v1/responses that named no conversation). (2) The order is by `created_at`, then by id; `desc`, the default, is newest first. A conversation keeps its place while turns run in it. (3) `after` is a conversation id of the caller's own list; any other value is 400 invalid_request, whether or not a conversation of that id exists. A `limit` or `order` outside what the parameters allow is 400 invalid_request too; the 400 response is part of this amendment.
+OpenAI has no such endpoint; Crew adds it. A delegated credential lists only conversations opened under its grant. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) The list holds every conversation of the caller that is still kept, the ones a turn started for itself included (a POST /v1/responses that named no conversation). (2) The order is by `created_at`, then by id; `desc`, the default, is newest first. A conversation keeps its place while turns run in it. (3) `after` is a conversation id of the caller's own list; any other value is 400 invalid_request, whether or not a conversation of that id exists. A `limit` or `order` outside what the parameters allow is 400 invalid_request too; the 400 response is part of this amendment.
 
 Query parameters:
 
@@ -85,7 +85,7 @@ Not served yet:
 - Request headers: `Idempotency-Key`.
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Proposed amendments, 2026-11-26, waiting for a maintainer's sign-off: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id.
+The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id.
 
 Request headers:
 
@@ -150,7 +150,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Proposed amendments, 2026-11-26, waiting for a maintainer's sign-off: (1) `crew.title` is null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise; needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq` is absent. (2) A conversation whose retention is over, and an id that names none, are the same 404 not_found.
+Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `crew.title` is null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise; needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq` is absent. (2) A conversation whose retention is over, and an id that names none, are the same 404 not_found.
 
 Path parameters:
 
@@ -214,7 +214,7 @@ Not served yet:
 - Request headers: `Idempotency-Key`.
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Proposed amendments, 2026-11-26, waiting for a maintainer's sign-off: (1) `metadata` replaces the conversation's metadata whole: a pair the request does not send is removed, and `{}` removes them all. (2) An update is not a turn: it does not renew the conversation's retention, which still counts from its latest turn. (3) A conversation can be updated while a turn runs in it.
+Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `metadata` replaces the conversation's metadata whole: a pair the request does not send is removed, and `{}` removes them all. (2) An update is not a turn: it does not renew the conversation's retention, which still counts from its latest turn. (3) A conversation can be updated while a turn runs in it.
 
 Path parameters:
 
@@ -285,7 +285,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-A delegated credential can delete only conversations opened under its grant; others get 404. 409 response_in_progress while a turn is running. Proposed amendments, 2026-11-26, waiting for a maintainer's sign-off: (1) Deleting a conversation deletes the stored responses of the turns that ran in it. Afterwards the conversation, each of those responses and their input items read 404 not_found, and a turn that names the conversation or one of those responses is 404 not_found. (2) A turn asked for in the conversation while the delete is in progress is 409 response_in_progress.
+A delegated credential can delete only conversations opened under its grant; others get 404. 409 response_in_progress while a turn is running. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) Deleting a conversation deletes the stored responses of the turns that ran in it. Afterwards the conversation, each of those responses and their input items read 404 not_found, and a turn that names the conversation or one of those responses is 404 not_found. (2) A turn asked for in the conversation while the delete is in progress is 409 response_in_progress.
 
 Path parameters:
 
@@ -347,7 +347,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Proposed amendments, 2026-11-26, waiting for a maintainer's sign-off: (1) The history is the conversation's stored turns in the order they ran: for each turn its input items, then its reply. `asc` is that order and `desc`, the default, is its reverse. The texts are the stored ones, which are redacted. (2) A turn that failed, was cancelled or was cut short is listed too, and each of its items has `status: incomplete`. (3) A turn still running is not listed until it ends. (4) Every item is a `message`: tool call and approval items are not served yet. (5) `after` is an item id of this history; any other value is 400 invalid_request, as is a `limit` or `order` outside what the parameters allow; the 400 response is part of this amendment.
+Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) The history is the conversation's stored turns in the order they ran: for each turn its input items, then its reply. `asc` is that order and `desc`, the default, is its reverse. The texts are the stored ones, which are redacted. (2) A turn that failed, was cancelled or was cut short is listed too, and each of its items has `status: incomplete`. (3) A turn still running is not listed until it ends. (4) Every item is a `message`: tool call and approval items are not served yet. (5) `after` is an item id of this history; any other value is 400 invalid_request, as is a `limit` or `order` outside what the parameters allow; the 400 response is part of this amendment.
 
 Path parameters:
 

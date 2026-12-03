@@ -236,6 +236,18 @@ Level 40 adds ``ctx.chat_launch`` for an app that declares ``permissions.chatLau
 gateway recorded as the app's own pooled turn (``pool.run(..., keep_transcript=True)``,
 whose ``PooledTurn.resume`` names that record), and the page's create carries the
 checked id as ``resume``, which the create alone applies, only to a new chat it makes.
+
+Level 41 adds ``ctx.host_exports``, behind three more ``permissions.hostData`` entries:
+redacted copies of the person's data the gateway makes itself and writes into the app's
+own ``exports`` folder through a pinned, exclusive, no-follow create. ``export.snapshot``
+is the data-home snapshot, always redacted by the snapshot format's own egress pass;
+``export.sessions`` the chat sessions (and kiro-cli's session files on request), each file
+redacted; ``export.conversations`` adds kiro-cli's conversation tables, table-scoped and
+redacted, under core's own credential-read audit.
+
+Level 42 adds the dashboard SDK's ``ChatPanel`` ``hide`` prop,
+the parts of the panel's chat an app can remove (the follow-up option chips); the backend
+gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 40
+APP_SDK_LEVEL = 42

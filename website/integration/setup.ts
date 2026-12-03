@@ -4,10 +4,10 @@ import { format } from 'node:util'
 import { createListenerTracker, describeLeft, isTestFrame } from './windowListenerGuard'
 import { afterEach, beforeEach, vi } from 'vitest'
 import '@testing-library/jest-dom'
+import React from 'react'
 import { server } from './mocks/server'
 import { installOpenPressTracking, openPressFailure, releaseOpenPress } from './openPress'
 import actWarningBaseline from './act-warning-baseline.json'
-import openPressBaseline from './open-press-baseline.json'
 import { initI18n, i18next } from '../src/i18n'
 import { __resetStagingForTests } from '../src/components/pierreStaging'
 import { clearSideChatDrafts } from '../src/chat-core/composer/sideChatDrafts'
@@ -713,8 +713,10 @@ beforeEach(() => {
   }
 })
 
+let fakeTimersAtTestStart = false
 beforeEach(({ onTestFinished }) => {
   const fakeAtStart = vi.isFakeTimers()
+  fakeTimersAtTestStart = fakeAtStart
   const stores: [PolyfilledStorage, Map<string, string>][] = STORAGE_CARRYOVER_FILES.has(testFile)
     ? []
     : [localStorage, sessionStorage]
@@ -850,15 +852,11 @@ beforeEach(({ onTestFinished }) => {
 // The press is released before the next test, and the test that left it fails, so
 // the release never hides the leak. Checked from onTestFinished, after the test's
 // own afterEach, like the act() count above.
-// The files in open-press-baseline.json still leave a press open: there it is
-// released without failing the test. SHRINK-ONLY: remove a file once its presses
-// end; integration/openPress.test.tsx fails if the list grows.
-export const OPEN_PRESS_FILES: ReadonlySet<string> = new Set(openPressBaseline)
 installOpenPressTracking(window)
 beforeEach(({ onTestFinished }) => {
   onTestFinished(() => {
     const press = releaseOpenPress()
-    if (press && !OPEN_PRESS_FILES.has(testFile)) throw openPressFailure(press)
+    if (press) throw openPressFailure(press)
   })
 })
 
@@ -875,6 +873,67 @@ afterEach(() => server.resetHandlers())
 afterEach(() => {
   document.getElementById('mc-session-expired')?.remove()
 })
+
+// A test that runs out of time is failed, not stopped: vitest stops waiting for its
+// body, and the body keeps running. One suspended on a module that is still loading
+// resumes after Testing Library's cleanup and renders into the next test, which then
+// fails on a tree it never mounted. So after a timeout, wait until no module is still
+// loading (the body's render runs on that import's continuation, before the wait
+// returns) and unmount what it rendered. The hook gets its own ceiling because one
+// cold import of the whole dashboard graph can outlast the default hook timeout on a
+// loaded host. The ceiling is fixed, not the test's own timeout, because vitest keeps
+// that timeout out of the test's context, so an import that never settles holds a
+// timed-out test for up to this long before the next test starts.
+// A body that timed out inside act() still holds React's act scope, and a next test
+// that opens its own act() before that scope closes interleaves the two: React then
+// never flushes again in this file, and every later render reads null. So the hook
+// also waits for the open act scope to close, and unmounts only once it has.
+// shortcut: a body suspended on a timer or a network answer is not waited for; give
+// that case its own wait if a test ever leaks through one.
+const TIMED_OUT_BODY_SETTLE_CEILING_MS = 120_000
+// The hook's own deadline, inside its ceiling, so a wait the ceiling cut off never
+// resumes and unmounts during a later test.
+const TIMED_OUT_BODY_SETTLE_BUDGET_MS = 110_000
+// The deadline reads the clock fake timers cannot replace (vitest fakes `performance`
+// by default), and the wait's timer is the Node one captured before any test ran.
+const realNow = performance.now.bind(performance)
+type ReactActQueue = { current: unknown[] | null }
+const reactActQueue = (React as unknown as {
+  __SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED?: { ReactCurrentActQueue?: ReactActQueue }
+}).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED?.ReactCurrentActQueue
+/** Whether an act() scope is open: React keeps an act queue only while one is. */
+export function actScopeOpen(): boolean {
+  if (!reactActQueue) throw new Error("integration/setup.ts cannot read React's act queue: update actScopeOpen for this React version")
+  return reactActQueue.current !== null
+}
+// vitest aborts the test's signal with its timeout error when the test or one of its
+// hooks runs out of time, and with a TestRunAbortError when the run is cancelled. A
+// cancelled run must stop at once, so only a timeout waits.
+const TIMEOUT_ABORT_MESSAGE = /timed out (in|after) \d+ms/
+export function abortedByTimeout(signal: AbortSignal): boolean {
+  return signal.aborted && signal.reason instanceof Error && TIMEOUT_ABORT_MESSAGE.test(signal.reason.message)
+}
+export async function unmountWhatATimedOutTestRenders(signal: AbortSignal): Promise<void> {
+  if (!abortedByTimeout(signal)) return
+  // Fake timers the test turned on would freeze this wait's clock and every timer the
+  // body still needs, so they go off first, as they would when the test finishes.
+  // Fake timers the test started with stay on.
+  if (!fakeTimersAtTestStart && vi.isFakeTimers()) vi.useRealTimers()
+  // Loaded here, not at the top of this file: Testing Library loads react-dom, which
+  // reads the DevTools hook once, and renderProbe.test.ts installs its hook before its
+  // own import of react-dom. `pure` is the same module instance the test files render
+  // through, without the automatic afterEach the main entry registers on first import.
+  const { cleanup } = await import('@testing-library/react/pure')
+  const deadline = realNow() + TIMED_OUT_BODY_SETTLE_BUDGET_MS
+  await vi.dynamicImportSettled()
+  // Yield one task at a time: the scope closes on React's own task queue.
+  while (actScopeOpen() && realNow() < deadline) await new Promise((resolve) => realSetTimeout(resolve, 0))
+  // Unmounting inside a scope that is still open would interleave the two, so past the
+  // deadline the tree is left in place.
+  if (actScopeOpen() || realNow() >= deadline) return
+  cleanup()
+}
+afterEach(({ signal }) => unmountWhatATimedOutTestRenders(signal), TIMED_OUT_BODY_SETTLE_CEILING_MS)
 
 // Clean up after all tests are done
 afterAll(() => server.close())

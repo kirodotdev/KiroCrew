@@ -215,6 +215,11 @@ class CronJob:
     # script's Skip(), so its history row is marked idle and the Logs tab can
     # hide it. Reset at the start of every run.
     idle_run: bool = False
+    # Runtime-only (never serialized): set by the gateway when THIS run was
+    # skipped before anything ran (its Bot is paused), so the run leaves the
+    # previous run's outcome and the failure count as they were. Reset at the
+    # start of every run.
+    run_skipped: bool = False
     # Runtime-only (never serialized): the end of what THIS script run printed,
     # already redacted, so its history row's trace shows it whatever the run's
     # outcome. Reset at the start of every run.
@@ -244,6 +249,12 @@ class CronJob:
     # repeated result from none. Command and script jobs clear ``last_result``
     # on every result-less exit. Reset at each run start by _run_job_isolated.
     result_produced: bool = False
+    # Runtime-only (never serialized): True once THIS run's "ended without a
+    # result" rows were written into its tab
+    # (dashboard.cron_run_ending.inject_cron_run_ending_to_dashboard), so the
+    # failure handler and the timeout alert write one pair between them.
+    # Reset at each run start by _run_job_isolated.
+    run_ending_written: bool = False
     # Runtime-only, reset by _execute_with_timeout at the start of every run:
     # True once THIS run's failure has been counted via record_failure(). The
     # timeout handler consults it so a run that already recorded its failure

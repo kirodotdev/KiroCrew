@@ -69,6 +69,26 @@ describe('TrustAppModal host data disclosure', () => {
     }
   })
 
+  it('lists the backup copies in their own box, apart from the records', () => {
+    const dialog = renderModal({
+      ...BASE, ...trustGrants({ hostData: ['export.sessions', 'artifacts.read', 'export.snapshot', 'export.conversations'] }),
+    })
+    const records = within(dialog.getByTestId('trust-host-data'))
+    expect(records.getAllByRole('listitem').map(li => li.textContent)).toEqual([`${K}.host_data_artifacts_read`])
+    const copies = within(dialog.getByTestId('trust-host-exports'))
+    expect(copies.getByText(`${K}.host_data_exports_heading`)).toBeTruthy()
+    expect(copies.getByText(`${K}.host_data_exports_desc`)).toBeTruthy()
+    expect(copies.getAllByRole('listitem').map(li => li.textContent)).toEqual([
+      `${K}.host_data_export_snapshot`,
+      `${K}.host_data_export_sessions`,
+      `${K}.host_data_export_conversations`,
+    ])
+    cleanup()
+    const onlyCopies = renderModal({ ...BASE, ...trustGrants({ hostData: ['export.snapshot'] }) })
+    expect(onlyCopies.queryByTestId('trust-host-data')).toBeNull()
+    expect(onlyCopies.getByTestId('trust-host-exports')).toBeTruthy()
+  })
+
   it('keeps the known entries in one fixed order', () => {
     expect(knownHostData(['artifacts.read', 'x', 'awsProfiles.read'])).toEqual(['awsProfiles.read', 'artifacts.read'])
     expect(knownHostData('artifacts.read')).toEqual([])
@@ -118,6 +138,16 @@ describe('host data entries on the app page', () => {
     expect(hostDataLabels(staged.stagedHostData)).toEqual([`${K}.host_data_artifacts_read`])
     render(<HostDataStaged staged={staged.stagedHostData} />)
     expect(within(screen.getByTestId('staged-host-data')).getByText(`${K}.host_data_artifacts_read`)).toBeTruthy()
+  })
+
+  it('offers a held-back copy in its own group', () => {
+    const app = { name: 'drive', hostDataGrant: { approved: ['artifacts.read'], staged: ['export.snapshot', 'awsProfiles.read'] } } as unknown as AppInfo
+    const staged = stagedGrantsOf(app)
+    expect(staged.stagedHostData).toEqual(['export.snapshot', 'awsProfiles.read'])
+    render(<HostDataStaged staged={staged.stagedHostData} />)
+    expect(within(screen.getByTestId('staged-host-data')).getByText(`${K}.host_data_aws_profiles_read`)).toBeTruthy()
+    expect(within(screen.getByTestId('staged-host-exports')).getByText(`${K}.host_data_export_snapshot`)).toBeTruthy()
+    expect(screen.getByText('pages.appDetailPage.grants_reconsent_host_exports')).toBeTruthy()
   })
 
   it('holds nothing back once every entry is approved', () => {

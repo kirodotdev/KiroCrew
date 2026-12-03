@@ -1945,7 +1945,7 @@ webhook-driven run, whose ephemeral session is destroyed when its turn ends),
 instead, titled `Workflow: <name or run_id>` and unfiled. `workflow_run` takes
 two optional arguments that apply ONLY to that fallback slot: `title` sets its
 title (so many runs of one workflow are told apart) and `folder` files it under
-an EXISTING sidebar folder (id or `/`-path, like session_create's `folder`). The
+an EXISTING sidebar folder (an id or a `/`-path). The
 folder is resolved to an id server-side in the `/api/workflows/run` handler,
 AFTER the run body validates and BEFORE the run starts, through the one
 read-only resolver (`_resolve_chat_folder_id`) — NOTHING is created, and a

@@ -37,9 +37,10 @@ const DIALOG_TIER = 65
 const DIALOGS: Record<string, { file: string; overlay: RegExp }> = {
   UpdateModal: {
     file: 'components/UpdateModal.tsx',
-    // The dialog overlay (role="button" dismiss scrim), not the sibling
-    // full-app install surface which is already a z-[100] takeover.
-    overlay: /className="fixed inset-0 z-(?:\[(\d+)\]|(\d+)) bg-bg\/80 backdrop-blur-xs flex items-center justify-center animate-rise p-safe"\n\s*role="button"/,
+    // The dialog overlay (the dismiss scrim, a button unless the dialog is
+    // locked), not the sibling full-app install surface which is already a
+    // z-[100] takeover.
+    overlay: /className="fixed inset-0 z-(?:\[(\d+)\]|(\d+)) bg-bg\/80 backdrop-blur-xs flex items-center justify-center animate-rise p-safe"\n\s*role=\{locked \? 'presentation' : 'button'\}/,
   },
   UpdateFoundModal: {
     file: 'components/UpdateFoundModal.tsx',

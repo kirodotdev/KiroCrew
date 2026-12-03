@@ -44,6 +44,7 @@ import { useLabelTip } from './InstantTip'
 import { errMessage } from '../utils/thunkError'
 import { safeSetItem } from '../utils/safeStorage'
 import { CrewGlyph, CrewIconInBadge, crewIconOf, ensureCrewIcons, useCrewIcons, type CrewIconKey } from './crewIcons'
+import { useCrewChipRowFit } from './crewChipRowFit'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -505,6 +506,7 @@ function SwitcherRow({
   onSelect,
   pinned,
   noRoom,
+  compact,
   onTogglePin,
 }: {
   entry: SwitcherEntry
@@ -513,6 +515,8 @@ function SwitcherRow({
   pinned: boolean
   /** Pinned, but the header cut its chip off — see `useClippedChipIds`. */
   noRoom: boolean
+  /** The Bots page phone bar's switcher: its cut is said on the row too. */
+  compact: boolean
   onTogglePin: () => void
 }) {
   const isLocal = entry.id === null
@@ -580,6 +584,14 @@ function SwitcherRow({
             </span>
           ) : entry.detail && entry.detail !== entry.name ? (
             <span className="truncate text-[12px] text-muted">{entry.detail}</span>
+          ) : null}
+          {/* The Bots page phone bar (`compact`) has no hover, so its cut is said
+              on the row too. Hidden from assistive tech, which already hears it
+              in the pin's name. */}
+          {compact && pinned && noRoom ? (
+            <span className="truncate text-[12px] text-muted" data-testid="crew-row-no-room" aria-hidden>
+              {i18nT('components.instanceTabBar.pinned_no_room')}
+            </span>
           ) : null}
         </span>
         {entry.unread > 0 ? (
@@ -673,6 +685,7 @@ function SwitcherMenu({
   onAction,
   open,
   onOpenChange,
+  compact = false,
 }: {
   entries: SwitcherEntry[]
   activeId: string | null
@@ -680,6 +693,8 @@ function SwitcherMenu({
   pinned: Set<string>
   onTogglePin: (id: string) => void
   clippedPinned: Set<string>
+  /** The Bots page phone bar's switcher (see `SwitcherChip`). */
+  compact?: boolean
   stableOrder: boolean
   onToggleStableOrder: () => void
   showStableOrderToggle: boolean
@@ -765,6 +780,7 @@ function SwitcherMenu({
                 onSelect={() => onSelect(entry.id)}
                 pinned={pinned.has(entry.id ?? LOCAL_VALUE)}
                 noRoom={clippedPinned.has(entry.id ?? LOCAL_VALUE)}
+                compact={compact}
                 onTogglePin={() => onTogglePin(entry.id ?? LOCAL_VALUE)}
               />
             </Fragment>
@@ -1094,7 +1110,9 @@ function useClippedChipIds(
  * width, so there the row contributes no width of its own (`width:0`) and grows
  * into the group's spare room up to its natural width (index.css,
  * `.topbar.tb-measured`): the pinned crews still give way before anything else
- * in the group collapses.
+ * in the group collapses. The phone Bots page is the exception: its centred
+ * identity stack has a floor no track knows of, so the page publishes a budget
+ * and the row keeps only the whole chips that fit it (`crewChipRowFit.ts`).
  */
 function CrewChipRow({
   chips,
@@ -1114,6 +1132,8 @@ function CrewChipRow({
   const rowRef = useRef<HTMLDivElement>(null)
   const ids = useMemo(() => chips.map(c => c.id ?? LOCAL_VALUE), [chips])
   const clipped = useClippedChipIds(rowRef, ids)
+  // On the phone Bots page the row stops short of the Bot's identity stack.
+  const fitWidth = useCrewChipRowFit(rowRef, ids.join('\u0000'), compact)
   useEffect(() => {
     onClippedChange(clipped)
   }, [clipped, onClippedChange])
@@ -1129,6 +1149,7 @@ function CrewChipRow({
       // offsetParent so useClippedChipIds can compare their offsetLeft against
       // this row's own clientWidth.
       className="crew-chip-row relative flex flex-nowrap items-center gap-1 min-w-0 overflow-hidden"
+      style={fitWidth === undefined ? undefined : { maxWidth: fitWidth }}
     >
       {chips.map(entry => (
         <SwitcherChip
@@ -1252,7 +1273,16 @@ function Switcher({
     [entries, pinned, activeId, stableOrder],
   )
   const activeIsChip = chips.some(e => (e.id ?? null) === activeId)
-  const showLeadingActive = !stableOrder || !activeIsChip
+  // On the Bots page phone bar the fit can cut the crew on screen out of a
+  // stable-order row. It then leads, as in the default order, so the bar always
+  // says where you are, and its menu row is not marked as cut.
+  const activeKey = activeId ?? LOCAL_VALUE
+  const activeCut = compact && stableOrder && activeIsChip && clippedPinned.has(activeKey)
+  const showLeadingActive = !stableOrder || !activeIsChip || activeCut
+  const menuClipped = useMemo(
+    () => (activeCut ? new Set([...clippedPinned].filter(id => id !== activeKey)) : clippedPinned),
+    [activeCut, clippedPinned, activeKey],
+  )
   // Every remote crew the switcher lists, so a badge holds still when another connects.
   const badges = useMemo(() => {
     const remote = entries.filter(e => e.id !== null)
@@ -1290,13 +1320,14 @@ function Switcher({
         onSelect={onSelect}
         pinned={pinned}
         onTogglePin={togglePin}
-        clippedPinned={clippedPinned}
+        clippedPinned={menuClipped}
         stableOrder={stableOrder}
         onToggleStableOrder={toggleStableOrder}
         showStableOrderToggle={!relayUnsupported}
         extraGroups={extraGroups}
         extraNew={extraNew}
         onAction={onAction}
+        compact={compact}
         open={menuOpen}
         onOpenChange={open => {
           setMenuOpen(open)

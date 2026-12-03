@@ -3,8 +3,8 @@
  * when it opens, keeps Tab inside, and gives focus back on close.
  *
  * Focus left on the composer behind the overlay, or a Tab that walks out of
- * it, reaches controls the overlay hides. Escape stays on the overlay's own
- * bubble-phase window listener.
+ * it, reaches controls the overlay hides. Escape is the overlay's layer on
+ * the Escape stack.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
@@ -60,7 +60,7 @@ describe('SnipOverlay focus', () => {
 
   it('still cancels once per Escape', () => {
     const { onCancel } = openOverlay()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
 })

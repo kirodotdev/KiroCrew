@@ -1,13 +1,17 @@
 """The cutover's target check: the gateway decides which checkout it runs next.
 
 A path the cutover route names is a SELECTOR, never a target on its own say-so. The
-gateway accepts it only when it verifies all three itself:
+gateway's own git and its own open of the directory decide, and it accepts the path
+only when it verifies all three itself:
 
-(a) it is a worktree that ``git worktree list`` lists for the repository of the
-    checkout the gateway is running from, with that git run by the gateway (the
-    trusted ``git``, through the sandboxed spawn path, the repository's
-    config-defined hooks turned off). A gateway running from a packaged install has
-    no such repository, so nothing is a target there;
+(a) it is a worktree root that ``git worktree list`` lists for the repository the path
+    itself belongs to, with that git run by the gateway: the trusted ``git``, through
+    the sandboxed spawn path, the repository's config-defined hooks turned off, and no
+    ``GIT_DIR`` or other location variable that could point it elsewhere. Any
+    repository, not only the one the gateway runs from: a gateway on a packaged install
+    runs from none, and the operator may keep the checkout they cut over to in another
+    clone. A directory inside a worktree that is not its root (one that merely holds a
+    copy of the package) is no target, whoever names it;
 (b) it is a real directory the operator owns, opened without following a link at
     its name (``platform_compat.pin_directory``), and that very directory, by its
     device and inode, is the one git lists;
@@ -17,8 +21,8 @@ gateway accepts it only when it verifies all three itself:
 Every check fails closed: a path that cannot be opened, an owner that cannot be read,
 a git that does not answer and a listing that cannot be read are all refusals. The
 answer is ``(target, code, error)``: the checkout, or ``None`` with a refusal code
-(``invalid_path``, ``unsafe_path``, ``missing_package``, ``no_live_checkout``,
-``git_failed``, ``unknown_path``) and its words.
+(``invalid_path``, ``unsafe_path``, ``missing_package``, ``git_failed``,
+``unknown_path``) and its words.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from pathlib import Path
 
 from kiro_crew import git_config_hooks, platform_compat, sandbox
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.gateway_cutover import host_tools, service
+from kiro_crew.gateway_cutover import host_tools
 from kiro_crew.security import redact
 
 #: Where a checkout keeps the package, below its root.
@@ -157,8 +161,14 @@ def _git_env(git: str) -> dict[str, str]:
     return env
 
 
-async def _listed_worktrees(checkout: Path) -> tuple[list[str] | None, str]:
-    """The paths ``git worktree list`` names for *checkout*'s repository, or why not."""
+async def _trusted_git(checkout: Path, *args: str, what: str) -> tuple[str | None, str]:
+    """``git -C <checkout> <args>``'s output, run the one way this module runs git, or why not.
+
+    *what* names the call in the refusal (``git <what> failed: ...``).
+
+    The trusted ``git``, its location variables dropped, through the sandboxed spawn
+    path, with the repository's config-defined hooks turned off.
+    """
     loop = asyncio.get_running_loop()
     git = await loop.run_in_executor(subprocess_executor(), platform_compat.trusted_git_bin)
     if git is None:
@@ -171,16 +181,46 @@ async def _listed_worktrees(checkout: Path) -> tuple[list[str] | None, str]:
     except Exception as exc:  # noqa: BLE001 -- a scan that cannot finish runs no git
         return None, f"the repository's git config could not be read safely: {redact(str(exc))}"
     rc, out, err = await host_tools.run_tool(
-        [git, "-C", str(checkout), *hooks_off, "worktree", "list", "--porcelain"],
+        [git, "-C", str(checkout), *hooks_off, *args],
         timeout=_GIT_TIMEOUT_SECS,
         env=env,
     )
     if rc != 0:
         detail = redact(err.strip())[-200:] or f"exit {rc}"
-        return None, f"git worktree list failed: {detail}"
+        return None, f"git {what} failed: {detail}"
+    return out, ""
+
+
+async def _listed_worktrees(checkout: Path) -> tuple[list[str] | None, str]:
+    """The paths ``git worktree list`` names for *checkout*'s repository, or why not."""
+    out, failure = await _trusted_git(
+        checkout, "worktree", "list", "--porcelain", what="worktree list"
+    )
+    if out is None:
+        return None, failure
     return [
         line[len("worktree ") :] for line in out.splitlines() if line.startswith("worktree ")
     ], ""
+
+
+async def repository_of(raw: str) -> str:
+    """The git common directory of the repository *raw* belongs to, or ``""``.
+
+    What the cutover route's security event log row names beside the target, so the
+    record says which repository a cutover reached. The same cheap checks run first, so
+    a path that is no real directory of the operator's runs no git, and the same
+    trusted git asks; anything that cannot be read is ``""``.
+    """
+    if _syntax_refusal(raw) is not None:
+        return ""
+    loop = asyncio.get_running_loop()
+    identity, _why = await loop.run_in_executor(subprocess_executor(), _opened_directory, raw)
+    if identity is None:
+        return ""
+    out, _failure = await _trusted_git(
+        Path(raw), "rev-parse", "--path-format=absolute", "--git-common-dir", what="rev-parse"
+    )
+    return out.strip() if out else ""
 
 
 def _match(raw: str, identity: tuple[int, int], listed: list[str]) -> Path | None:
@@ -223,23 +263,15 @@ async def verify_cutover_target(raw: str) -> tuple[Path | None, str, str]:
     missing = await loop.run_in_executor(subprocess_executor(), _package_refusal, raw)
     if missing is not None:
         return _refuse("missing_package", f"refusing {raw!r} as a cutover target: {missing}")
-    running = await loop.run_in_executor(subprocess_executor(), service._running_checkout)
-    if running is None:
-        return _refuse(
-            "no_live_checkout",
-            "the gateway is not running from a source checkout, so there is no repository "
-            "whose worktrees it could run",
-        )
-    listed, failure = await _listed_worktrees(running)
+    # The path's own repository, asked by the gateway's own git, must list the very
+    # directory opened above.
+    listed, failure = await _listed_worktrees(Path(raw))
     if listed is None:
         return _refuse("git_failed", failure)
     found = await loop.run_in_executor(subprocess_executor(), _match, raw, identity, listed)
     if found is None:
-        return _refuse(
-            "unknown_path",
-            f"{raw!r} is not a worktree of the repository the gateway runs from",
-        )
+        return _refuse("unknown_path", f"{raw!r} is not a worktree of its repository")
     return found, "", ""
 
 
-__all__ = ("PACKAGE_PARTS", "verify_cutover_target")
+__all__ = ("PACKAGE_PARTS", "repository_of", "verify_cutover_target")

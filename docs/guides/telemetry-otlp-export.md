@@ -473,6 +473,13 @@ A destination receives those values only when it lists the namespace in
 `otlp_endpoints` entries and the local JSONL sink see every name. Nothing is named
 unless the build declares the registry.
 
+A personal app (one with no store id) is `private` too, unless the build's own
+destination lists `personal` in `named_entity_namespaces`. Then that destination,
+and only that one, receives `personal.<16 hex>`: a random id made on your machine
+the first time the app is seen, never derived from its name, path or URL. Your
+`otlp_endpoints` entries get `private`. At most 50 ids a day are sent; the rest are
+`personal.other`. Turn it off with `telemetry.personal_app_ids: false`.
+
 Three things to take from this if you operate a collector:
 
 - **Your destination is not affected by another one.** Each destination's
