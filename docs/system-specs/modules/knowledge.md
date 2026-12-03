@@ -474,7 +474,13 @@ property, 0 = unbounded), capped in turn by the watcher's global
 `knowledge.sweep_chunk_budget`. A folder still gets ingested in full; the budget only
 decides how fast. It applies to the confirm- and resume-triggered scans as well as the sweep,
 because the confirm scan is the largest burst — nothing is ingested yet, so every
-discovered file is new.
+discovered file is new. The sweep serves folder sources **least-recently-attempted
+first**, the same rotation and order key as the single-file loop below: each scanned
+folder, one whose scan raised included, stamps `sweep_attempted_at` and moves to the
+back, so a busy folder that spends the whole global budget cannot starve the folders
+added after it. Paused and `pending_confirmation` rows are skipped before the scan and
+keep their place. A key later than the sweep's start (a bundle imported from another
+clock) counts as never attempted, so it cannot hold a row at the back for good.
 
 The watcher's **single-file `local_file` loop draws from the same global counter**,
 and the two populations **alternate which spends the budget first** on the sweep
