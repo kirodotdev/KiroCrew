@@ -1706,6 +1706,10 @@ has no OS sandbox and is not checked. The blocking peer read runs on
 `sandboxed_internal_caller`, never on the owner-token mint's
 `local_auth_executor`: over loopback TCP the read walks every process's
 descriptors, and one call per internal request must not queue the mint.
+The Unix-socket peer checks in `token_auth_callers` (the tenancy walk and the
+per-session token check) run on the same module's `peer_identity_executor`
+(`mc-peerid`), never on `subprocess_executor`, whose spawns and teardowns can hold
+every worker for minutes on a busy host.
 
 `dashboard.sessionless_internal_calls` decides the outcome. `"log"`, the default,
 admits the call and runs the host check on every such call, including repeated
