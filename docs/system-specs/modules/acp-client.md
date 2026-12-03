@@ -3220,6 +3220,41 @@ report records nothing. A row does not spell a server out when it leaves it out
 or prints it changed: a name screened as an instruction, one that held a context
 marker, one past the row's cap.
 
+**The block is read again when the prompt is written
+(`acp/mcp_block_refresh.py`).** A turn's context is built first and its prompt
+is written later: the turn's gates, its hooks and its picture encoding run in
+between (150 to 210 ms measured on an empty test home, more on a real one). A
+server that connects in that time was still named as starting, so the model told
+the person its tool was still starting and waited for a server it could already
+use. So each block also hands the session its own text and the call that builds
+it again (`TurnMcpStatesReader.block_built`, kept as `McpSessionReport.turn_block`).
+Both transports call `mcp_block_refresh.refresh` as the last awaited step of
+building the request (`AcpSessionHandle.prompt`, `AcpClient._send_prompt`), so
+the servers are read as close to the write as the build allows: when a text
+block carries the block the report holds, the call reads the session's states
+again and the block built from them takes the old one's place, or nothing does
+when every server it named has connected. Each call is one whole build and
+keeps nothing of an earlier one, so however often a message is written (a
+retry after a transient error), its block, the record of what the window was
+told and the mark the turn is told under come from the same read. The block is built against what the window was told before the turn,
+never against what the turn's first build recorded, so a server the window was
+never told of is dropped without a word and one an earlier turn named is called
+connected. Every block is handed over, the one that only says a server has
+connected too, and the session keeps the text the message carries, not the text
+it last sent, so a message written a second time is brought up to date again. A
+prompt that does not carry the block goes out as built, and so does one whose
+block cannot be built again; the refresh never fails a turn. When the states
+cannot be read at the write, the block is built from the states the message's
+own text was built from, so the text, the record and the mark still agree. It runs after the told-or-hold decision above and changes neither
+that decision nor the hold. Pinned by `test_mcp_block_refresh.py` (the swap and
+both transports) and
+`test_mcp_servers_block.py::TestTheBlockIsBuiltAgainWhenThePromptIsWritten`.
+
+Not covered: a server that connects after the prompt is written, while the
+model is producing its reply. It is named as starting, which was true when the
+prompt left; the model then waits and the wait answers at once. Changing what
+the model says before it waits is a change to the block's instruction.
+
 One bound holds here too. The still-starting row spells out as many names as the
 report keeps a status for (`STATUS_CAP`, 256; a settled row spells out twelve and
 counts the rest), and `left_to_turn` holds as many, so a person with 100 servers
