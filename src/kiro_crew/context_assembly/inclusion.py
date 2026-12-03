@@ -372,8 +372,8 @@ def steering_resources_part(
     ``--agent`` (see acp/client_start.py ``_spawn``) and keeps them across its own
     compaction, so only a harness that does NOT read agent ``resources`` needs the
     explicit load: *provider_type*, the session's provider label, names one in
-    ``ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`` (Claude Code, Codex, OpenCode and Pi,
-    a positive membership). A custom agent loads its own prompt, a member chat (*essentials*
+    ``ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`` (Claude Code, Codex, OpenCode, Pi and
+    Antigravity, a positive membership). A custom agent loads its own prompt, a member chat (*essentials*
     non-empty) carries its steering inside the essentials envelope, and the
     ``project`` context group decides whether steering is in scope at all.
     *project* is the session's project: relative entries anchor there, as
@@ -381,7 +381,7 @@ def steering_resources_part(
     steering and ``AGENTS.md`` that kiro-cli inherits. A harness that reads that
     ``AGENTS.md`` itself does not get it from this load
     (:func:`~kiro_crew.context_assembly.agent_spec.harness_reads_agents_md`): Codex,
-    OpenCode and Pi from their working directory, and Claude Code when
+    OpenCode, Pi and Antigravity from their working directory, and Claude Code when
     *loads_project_memory* (the live provider's record that this session loads the
     project's memory files) holds and the project's ``CLAUDE.md`` imports or links to
     it. *steering_off* holds the resolved paths this chat switched off; only a harness

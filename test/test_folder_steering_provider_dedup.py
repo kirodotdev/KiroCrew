@@ -22,6 +22,7 @@ import pytest
 from kiro_crew import agent_sdk, folder_steering
 from kiro_crew.acp import skill_projection as projection
 from kiro_crew.acp.types import (
+    ACP_BACKEND_ANTIGRAVITY,
     PROVIDER_LABEL_BY_BACKEND,
     PROVIDER_LABEL_CODEX,
     PROVIDER_LABEL_DEEPSEEK,
@@ -102,6 +103,7 @@ def _opt_out(project: Path) -> None:
         (PROVIDER_LABEL_CODEX, False, True),
         (PROVIDER_LABEL_OPENCODE, False, True),
         (PROVIDER_LABEL_PI, False, True),
+        (PROVIDER_LABEL_BY_BACKEND[ACP_BACKEND_ANTIGRAVITY], False, True),
         (PROVIDER_LABEL_DEEPSEEK, False, False),
         ("acme-config-authored-harness", False, False),
         (None, False, False),
@@ -843,19 +845,46 @@ def test_the_claude_client_records_whether_its_envelope_left_the_project_tier_in
 
 
 def test_crew_loads_spec_steering_names_exactly_the_harnesses_handed_no_spec():
-    """kiro-cli and KAS load the trees themselves; the others have no path yet."""
+    """kiro-cli and KAS load the trees themselves; the others read no kiro agent spec."""
     labels = set(PROVIDER_LABEL_BY_BACKEND.values())
+    antigravity_label = PROVIDER_LABEL_BY_BACKEND[ACP_BACKEND_ANTIGRAVITY]
     assert {label for label in labels if acp_driver.crew_loads_spec_steering(label)} == {
         PROVIDER_CLAUDE_CODE,
         PROVIDER_LABEL_CODEX,
         PROVIDER_LABEL_OPENCODE,
         PROVIDER_LABEL_PI,
+        antigravity_label,
     }
     assert {label for label in labels if acp_driver.reads_project_agents_md(label)} == {
         PROVIDER_LABEL_CODEX,
         PROVIDER_LABEL_OPENCODE,
         PROVIDER_LABEL_PI,
+        antigravity_label,
     }
+
+
+@_needs_pinned_walk
+def test_antigravity_loads_spec_steering_once_and_skips_project_agents_md(tmp_path, trees):
+    """Antigravity loads ``AGENTS.md`` natively from the workspace, so Crew injects
+    the spec's ``.kiro/steering`` trees once (deduped from folder steering) and omits
+    project ``AGENTS.md``."""
+    _declare([SHIPPED_STEERING_RESOURCE])
+    _write(trees["project"] / "AGENTS.md", "AGENTS-GUIDE-antigravity")
+    msg, _ = _builder(tmp_path).build_message(
+        "hello",
+        True,
+        "dashboard:antigravity",
+        provider_type=PROVIDER_LABEL_BY_BACKEND[ACP_BACKEND_ANTIGRAVITY],
+        project=str(trees["project"]),
+        steering_dirs=trees["dirs"],
+    )
+    section = msg[msg.index(FOLDER_STEERING_HEADER) :]
+    for rule in (PROJECT_RULE, GLOBAL_RULE, OWN_RULE):
+        assert msg.count(rule) == 1, rule
+    assert section.count(OWN_RULE) == 1
+    assert PROJECT_RULE not in section
+    assert GLOBAL_RULE not in section
+    assert "AGENTS-GUIDE-antigravity" not in msg
 
 
 def test_one_unglobbable_entry_does_not_empty_the_others(tmp_path, trees):
