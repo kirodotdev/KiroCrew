@@ -90,14 +90,17 @@ def _publish(
     asyncio.run(publishing.publish_pr_status(svc, record, binding, board, unread=unread))
 
 
-def _board(*prs: tuple[str, str]) -> Any:
-    """A PR-filled board: one helper agent per ``(state, ci)``, numbered from 100 up."""
+def _board(*prs: tuple[str, str], ci_settled: bool = True) -> Any:
+    """A PR-filled board: one helper agent per ``(state, ci)``, numbered from 100 up.
+
+    *ci_settled* False: no read settled any row's checks.
+    """
     from kiro_crew.slack.code_channels.board.model import BoardSnapshot, WorkerRow
 
     return BoardSnapshot(
         rows=tuple(
             WorkerRow(f"it_{n}", "Worker", "working").with_pr(
-                100 + n, _URL[:-2] + str(100 + n), state, ci
+                100 + n, _URL[:-2] + str(100 + n), state, ci, ci_settled=ci_settled
             )
             for n, (state, ci) in enumerate(prs)
         )
@@ -228,37 +231,41 @@ def test_a_pass_with_no_board_read_keeps_a_status_a_workers_pr_made() -> None:
     assert alone.sent == ["open", "merged"]
 
 
-def test_a_workers_checks_read_that_did_not_answer_keeps_the_checks_last_read() -> None:
-    """The board's row, and so the status, never loses a worker's failing checks
-    to a checks read that was rate limited."""
-    url = _URL[:-2] + "7"
-    answers = [
-        PrLookup("found", PullRequest(7, url, "open", "failed", (1, 3, 0))),
-        PrLookup("found", PullRequest(7, url, "open", "", ci_settled=False)),
-        PrLookup("found", PullRequest(7, url, "open", "passed", (3, 3, 0))),
-        PrLookup("found", PullRequest(7, url, "merged", "", ci_settled=False)),
-    ]
+def test_a_workers_open_pr_whose_checks_no_read_settled_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker's failing checks made the status ``blocked``; after a restart the
+    checks read does not answer: nothing is sent, so ``blocked`` never turns ``open``."""
+    from kiro_crew.slack.code_channels.board.model import BoardSnapshot, WorkerRow
+    from kiro_crew.slack.code_channels.workspace import checkout_reads
 
+    client = _Client()
+    svc = WorkspaceService(lambda: client, store=None)
+    record = _record(pr_number=0, pr_url="", pr_state="")
+    _publish(svc, record, board=_board(("open", "failed")))
+    stored = record.pr_status_hash
+    _publish(svc, record, board=_board(("open", ""), ci_settled=False))
+    assert client.sent == ["blocked"] and record.pr_status_hash == stored
+    _publish(svc, record, board=_board(("open", "passed")))
+    assert client.sent == ["blocked", "open"]
+
+    # The fill carries the read's ``ci_settled`` onto the worker's row.
     async def by_number(repo_ref: RepoRef, number: int) -> PrLookup:
-        return answers.pop(0)
+        return PrLookup("found", PullRequest(7, _URL[:-2] + "7", "open", "", ci_settled=False))
 
-    now = {"t": 0.0}
-    svc = WorkspaceService(
-        lambda: None, store=None, find_pr_number=by_number, clock=lambda: now["t"]
-    )
-    repo_ref = RepoRef("github.com", "acme", "widgets")
-    seen = []
-    for _ in range(4):
-        got = asyncio.run(svc._worker_pr(repo_ref, "", 7))
-        assert got is not None and got.pr is not None
-        seen.append((got.pr.state, got.pr.ci, got.pr.checks))
-        now["t"] += 3600.0  # past every cache lifetime: each pass reads again
-    assert seen == [
-        ("open", "failed", (1, 3, 0)),
-        ("open", "failed", (1, 3, 0)),  # the read did not answer: still failing
-        ("open", "passed", (3, 3, 0)),
-        ("merged", "passed", (3, 3, 0)),  # its state is the new read's own
-    ]
+    async def remote_url(cwd: str) -> str:
+        return "https://github.com/acme/widgets.git"
+
+    async def no_foreign(repo_ref: RepoRef, rows: Any) -> set[str]:
+        return set()
+
+    svc = WorkspaceService(lambda: None, store=None, find_pr_number=by_number)
+    monkeypatch.setattr(checkout_reads, "remote_url", remote_url)
+    monkeypatch.setattr(svc, "_checkout_dir", lambda record: "/checkout")
+    monkeypatch.setattr(svc, "_foreign_workers", no_foreign)
+    board = BoardSnapshot(rows=(WorkerRow("it_1", "Worker", "working", pr_number=7),))
+    (row,) = asyncio.run(svc._fill_worker_prs(_record(), board)).rows
+    assert (row.pr_state, row.pr_ci, row.pr_ci_settled) == ("open", "", False)
 
 
 def test_a_pr_read_by_number_says_when_its_checks_read_did_not_answer(

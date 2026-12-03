@@ -416,9 +416,10 @@ async def publish_pr_status(
     so a failed read never drops a worker's ``blocked``. Nothing
     is read for it. Each PR counts as :func:`~.context_bar.pr_status_for` reads
     its real state: the own PR with its last-read CI, review and merge state, a
-    worker's with the checks its row carries. An open own PR whose checks no
-    read has settled sends nothing, so a failed read never turns ``blocked``
-    into ``open``; a worker's PR the forge did not answer for counts for
+    worker's with the checks its row carries. An open PR, the own one or a
+    worker's (its row's ``pr_ci_settled`` False), whose checks no read has
+    settled sends nothing, so a failed read never turns ``blocked`` into
+    ``open``; a worker's PR the forge did not answer for counts for
     nothing. When a status was sent and the channel has no PR any more, ``""``
     clears it, once. The write asks the channel's activation right before it is
     sent, and the board's scope too when a worker's PR is part of the value.
@@ -441,6 +442,10 @@ async def publish_pr_status(
         for row in (board.rows if board is not None else ())
         if row.pr_number
     ]
+    if board is not None and any(
+        row.pr_number and row.pr_state == "open" and not row.pr_ci_settled for row in board.rows
+    ):
+        return  # a worker's open PR whose checks no read has settled: the stored value stays
     # No board this pass, or one whose PRs the forge did not answer for: the
     # workers' PRs are unknown, so what they made the status stays.
     unknown = unread or (bool(workers) and not any(workers))

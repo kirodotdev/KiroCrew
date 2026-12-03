@@ -2844,7 +2844,7 @@ one coalescing worker. No store is added: the board's pointers (`board_ts`,
   skipped checks not counted; stripped before the dashboard's chip cache). The
   summary line ends `· N PR(s) open` when any are. A failing forge read leaves the
   rows without PR and CI; the board still goes out. A read whose checks part did not
-  answer (`ci_settled` false) keeps the checks last read for that PR.
+  answer (`ci_settled` false) leaves the row's `pr_ci` empty and its `pr_ci_settled` false.
 - **Combined Code tab (`workspace/worker_diff.py`, `workspace/code_tab.py`).** With a board, the tab is the
   channel's own diff under `Channel branch <branch> (conductor)`, then one group per
   worker with commits of its own under `Helper agent <n> of <total>: <title> · branch
@@ -3413,9 +3413,9 @@ the hooks never fire, and `kirocrew-core` lists none of the tools.
   while the scope still admits it, or refuses it only in passing, leaves a status a
   worker's PR was part of as it is (`pr_status_hash` ends `+workers:<session key>`
   for such a value, so a channel bound to another session since holds nothing for
-  the old session's workers). A worker PR whose checks read did not answer keeps the checks last read for
-  it (`worker_prs._worker_pr`; `pull_request_by_number` reports `ci_settled`), on the
-  board's row and in the rollup alike. The work board message is recorded as
+  the old session's workers). A worker's row carries `pr_ci_settled` (the read's
+  `ci_settled`, which `pull_request_by_number` reports), and an open worker PR whose
+  checks no read settled sends no status that pass, so the stored value stays. The work board message is recorded as
   `code_channel.summary_message` when it is posted (once per message), unless a current
   wrap-up is the summary.
 - **Refusal notices (`notices.py`).** `not_agent_channel` / `not_authorized`, which

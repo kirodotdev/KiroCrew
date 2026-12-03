@@ -626,8 +626,8 @@ crewmates' private copies.
     for the channel's own PR, while a review asks for changes or it conflicts
     with its base), else `open`. A read that could not settle the own PR's
     checks leaves the last-read result in place, and an open own PR whose
-    checks no read has settled sends nothing that pass; a helper agent's PR
-    keeps the checks last read for it when a checks read does not answer; and a
+    checks no read has settled sends nothing that pass; an open helper agent's
+    PR whose checks no read has settled sends nothing that pass either; and a
     pass that could not read the board (its scope refused it for a moment, or
     the ledger could not be read) leaves a status a helper agent's PR was part
     of as it is. Once the channel has no PR any
