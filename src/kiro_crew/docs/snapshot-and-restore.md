@@ -28,8 +28,10 @@ would write over what was just restored. The port it checks is the one every
 client command talks to: `KIROCREW_PORT` if set, else `KIROCREW_BOUND_PORT`, else
 the port written in `dashboard.url`, else, on Linux and macOS, the running
 gateway's verified run marker, else 5476; so a gateway on the port your config
-names is seen without exporting `KIROCREW_PORT`. Pass `--force` only if you know
-the gateway on that port is not this instance.
+names is seen without exporting `KIROCREW_PORT`. When that port is not the
+default, the guard also checks the default (5476, or `KIROCREW_PORT` as read when
+the command started), so a gateway still on the default port is seen too. Pass
+`--force` only if you know the gateway on those ports is not this instance.
 
 Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
 

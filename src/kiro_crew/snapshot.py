@@ -249,8 +249,9 @@ if TYPE_CHECKING:
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.staging import staging_dir
 
-# The port the restore guard probes when the client port chain cannot be consulted
-# (see ``_gateway_probe_port``); the guard itself resolves the port at call time.
+# The import-time port the restore guard probes as a floor beside the port the client
+# port chain resolves at call time, and alone when that chain cannot be consulted (see
+# ``_gateway_probe_ports``).
 try:
     from kiro_crew.config.loader import DASHBOARD_PORT as _DASHBOARD_PORT
 except Exception:  # pragma: no cover - optional during early/standalone import
@@ -939,9 +940,14 @@ def snapshot_main(
 #: answer and the guard probes the import-time port instead.
 _PROBE_PORT_FALLBACK_SOURCE = "import-time default"
 
+#: The ``source`` the guard's debug line names for its second probe: the import-time
+#: port, probed as a floor whenever the chain resolved a different one (see
+#: :func:`_gateway_probe_ports`).
+_PROBE_PORT_FLOOR_SOURCE = "import-time default floor"
+
 
 def _gateway_probe_port() -> tuple[int, str]:
-    """The loopback port the restore guard probes, and the chain step that named it.
+    """The loopback port the client chain names for the restore guard, and the step that named it.
 
     Resolved at call time through the chain every client command uses
     (``kiro_crew.port_resolution``: ``KIROCREW_PORT``, ``KIROCREW_BOUND_PORT``, the
@@ -966,20 +972,45 @@ def _gateway_probe_port() -> tuple[int, str]:
         return _DASHBOARD_PORT, _PROBE_PORT_FALLBACK_SOURCE
 
 
+def _gateway_probe_ports() -> list[tuple[int, str]]:
+    """Every loopback port the restore guard probes, each with the step that named it.
+
+    The port the client chain resolves comes first (:func:`_gateway_probe_port`). Then,
+    when that port differs from :data:`_DASHBOARD_PORT`, the import-time port follows as
+    a floor: before the guard resolved anything it probed that port and nothing else, so
+    keeping it in the list means the guard refuses in every case it refused before.
+    Without the floor, a ``dashboard.url`` that names one port while this home's gateway
+    still listens on the default one (started with ``--port``, or the config changed and
+    the gateway never restarted) would let a restore run under a live gateway. When the
+    two ports are the same, as they are whenever the chain fell through to its default or
+    the chain itself failed, the port is probed once.
+    """
+    port, source = _gateway_probe_port()
+    ports = [(port, source)]
+    if port != _DASHBOARD_PORT:
+        ports.append((_DASHBOARD_PORT, _PROBE_PORT_FLOOR_SOURCE))
+    return ports
+
+
 def _is_gateway_running() -> bool:
-    """Check if the KiroCrew gateway is listening on its dashboard port."""
+    """Check if the Kiro Crew gateway is listening on its dashboard port.
+
+    Probes every port :func:`_gateway_probe_ports` names and answers True as soon as one
+    accepts the connection; a refused connect on each of them reads as not running.
+    """
     # Deterministic override (used by tests / scripted restores) — avoids a real
     # socket probe whose result is environment-dependent.
     override = os.environ.get("KIROCREW_ASSUME_GATEWAY_RUNNING")
     if override is not None:
         return override.strip().lower() not in ("", "0", "false", "no")
-    port, source = _gateway_probe_port()
-    logging.getLogger(__name__).debug("restore guard probes 127.0.0.1:%d (%s)", port, source)
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
-        return False
+    for port, source in _gateway_probe_ports():
+        logging.getLogger(__name__).debug("restore guard probes 127.0.0.1:%d (%s)", port, source)
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _hold_back_executables(
