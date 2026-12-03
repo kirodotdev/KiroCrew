@@ -9,8 +9,10 @@ from __future__ import annotations
 import io
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ import pytest
 from kiro_crew import platform_compat, session_map
 from kiro_crew.testing import fake_acp_backend as fake
 from kiro_crew.testing.harness import fake_acp_backend_launcher
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture
@@ -137,53 +140,80 @@ def _req(msg_id: int, method: str, params: dict[str, Any]) -> str:
     return json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}) + "\n"
 
 
-def _spawn(script: Path, home: Path) -> subprocess.Popen[str]:
-    return subprocess.Popen(
-        [sys.executable, str(script), "acp"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-        env={"KIRO_HOME": str(home), "PATH": "", **_WINDOWS_ENV},
-    )
+class _Child:
+    """A backend child whose every read is bounded, and which never outlives its test."""
 
+    def __init__(self, script: Path, home: Path) -> None:
+        self.proc = subprocess.Popen(
+            [sys.executable, str(script), "acp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env={"KIRO_HOME": str(home), "PATH": "", **_WINDOWS_ENV},
+        )
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        threading.Thread(target=self._pump, daemon=True).start()
 
-def _finish(proc: subprocess.Popen[str]) -> list[dict[str, Any]]:
-    """Close stdin (the backend exits on EOF) and return every frame left."""
-    out = proc.stdout.read()
-    proc.wait(timeout=60)
-    return [json.loads(line) for line in out.splitlines() if line.strip()]
+    def _pump(self) -> None:
+        assert self.proc.stdout is not None
+        for line in self.proc.stdout:
+            self._lines.put(line)
+        self._lines.put(None)
+
+    def send(self, request: str) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(request)
+        self.proc.stdin.flush()
+
+    def frame(self) -> dict[str, Any]:
+        line = self._lines.get(timeout=FALLBACK_TIMEOUT_SECS)
+        assert line is not None, "the backend exited before answering"
+        return json.loads(line)
+
+    def finish(self) -> list[dict[str, Any]]:
+        """Close stdin (the backend exits on EOF) and return every frame left."""
+        assert self.proc.stdin is not None
+        self.proc.stdin.close()
+        frames = []
+        while (line := self._lines.get(timeout=FALLBACK_TIMEOUT_SECS)) is not None:
+            frames.append(json.loads(line))
+        self.proc.wait(timeout=FALLBACK_TIMEOUT_SECS)
+        return frames
+
+    def kill(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait(timeout=FALLBACK_TIMEOUT_SECS)
 
 
 def test_resume_launcher_carries_a_session_across_two_processes(tmp_path):
-    launcher = _RESUME_BACKEND
     home = tmp_path / "kiro"
+    children: list[_Child] = []
+    try:
+        one = _Child(_RESUME_BACKEND, home)
+        children.append(one)
+        one.send(_req(1, "initialize", {}) + _req(2, "session/new", {"cwd": "/w"}))
+        assert one.frame()["result"]["agentCapabilities"]["loadSession"] is True
+        sid = one.frame()["result"]["sessionId"]
+        text = [{"type": "text", "text": "remember me"}]
+        one.send(_req(3, "session/prompt", {"sessionId": sid, "prompt": text}))
+        assert one.finish()[-1]["result"]["stopReason"] == "end_turn"
 
-    one = _spawn(launcher, home)
-    one.stdin.write(_req(1, "initialize", {}) + _req(2, "session/new", {"cwd": "/w"}))
-    one.stdin.flush()
-    assert json.loads(one.stdout.readline())["result"]["agentCapabilities"]["loadSession"] is True
-    sid = json.loads(one.stdout.readline())["result"]["sessionId"]
-    one.stdin.write(
-        _req(
-            3,
-            "session/prompt",
-            {"sessionId": sid, "prompt": [{"type": "text", "text": "remember me"}]},
-        )
-    )
-    one.stdin.close()
-    assert _finish(one)[-1]["result"]["stopReason"] == "end_turn"
+        two = _Child(_RESUME_BACKEND, home)  # the replaced process: it never saw `sid`
+        children.append(two)
+        two.send(_req(1, "session/load", {"sessionId": sid, "cwd": "/w"}))
+        frames = two.finish()
+        assert frames[-1]["result"] == {"modes": {}}
+        assert [f["params"]["update"]["content"]["text"] for f in frames[:-1]] == [
+            "remember me",
+            fake.REPLY_TEXT,
+        ]
 
-    two = _spawn(launcher, home)  # the replaced process: it never saw `sid`
-    two.stdin.write(_req(1, "session/load", {"sessionId": sid, "cwd": "/w"}))
-    two.stdin.close()
-    frames = _finish(two)
-    assert frames[-1]["result"] == {"modes": {}}
-    assert [f["params"]["update"]["content"]["text"] for f in frames[:-1]] == [
-        "remember me",
-        fake.REPLY_TEXT,
-    ]
-
-    three = _spawn(_BACKEND, home)  # the default backend
-    three.stdin.write(_req(1, "initialize", {}))
-    three.stdin.close()
-    assert _finish(three)[0]["result"]["agentCapabilities"]["loadSession"] is False
+        three = _Child(_BACKEND, home)  # the default backend
+        children.append(three)
+        three.send(_req(1, "initialize", {}))
+        assert three.finish()[0]["result"]["agentCapabilities"]["loadSession"] is False
+    finally:
+        for child in children:
+            child.kill()
