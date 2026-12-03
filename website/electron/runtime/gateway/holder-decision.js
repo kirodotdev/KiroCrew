@@ -196,6 +196,10 @@ function createHolderDecision({
    * parent, not PID 1, so the port owner reads it as a plain local one; its
    * cgroup names the unit, and such a holder (or one whose cgroup cannot be
    * read) is not this proof's, because the unit would restart it.
+   * shortcut: any cgroup ending in `.service` fails this proof, so a gateway
+   * started from a shell that itself runs as a user service (tmux, a terminal
+   * server) is not offered the stop through it; match the gateway's own unit
+   * when that is reported.
    */
   async function homeLockHolderPid() {
     if (!app.isPackaged || IS_WIN) return 0;
