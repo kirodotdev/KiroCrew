@@ -26,6 +26,9 @@ describe('lit marks in cosmos.gl point shader', () => {
     expect(out.split('this._kcPickOnClick || this.findHoveredItem(!0)')).toHaveLength(2)
     expect(out.split('!this._isDestroyed && ((this.config.onContextMenu || this.config.onPointContextMenu')).toHaveLength(2)
     expect(out.split('this._kcPickOnClick && (this._kcPickOnClick = !1, this.findHoveredItem(!0));')).toHaveLength(2)
+    // A finger entering or moving on the canvas is no hover pointer: no hover pick holds a pan's frames.
+    expect(out.split('this._isPointerOnCanvas = i.pointerType !== "touch"')).toHaveLength(3)
+    expect(out).not.toContain('this._isPointerOnCanvas = !0')
     expect(ACTIVITY_GLSL).toContain('flash * 0.45')
     expect(out).toContain('  vec4 kcLight;\n} drawVertex;')
     expect(out).toContain('uniform vec4 kcClock;')
