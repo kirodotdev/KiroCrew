@@ -2457,19 +2457,41 @@ paced memory loop also builds layouts before the tab is opened, except on Window
 migration and re-embedding are over). Each pass takes the open stores (Global, and a
 bot store once something has opened it since boot) and every other store
 `active_store_names` lists, by its database path: the loop never opens a store
-itself, and the build child reads only the database, read-only. It asks them
-newest last write first (the later modification time of `memory.db` and its WAL,
-which the probe stats anyway; ties keep Global, then the open stores, then the rest,
-each by name), because nothing records which store a person opened last. It starts
-at most `BACKGROUND_BUILD_CAP` (8) builds per process and none for a store whose
-database is over `BACKGROUND_BUILD_MAX_BYTES` (1 GiB; the child peaked at about 660
-MB for 92,000 memories of 600 characters, a 534 MB database); such a store, and
-every store past the cap, is built on its first graph open, as before. For a store
-not open in this process the probe skips the vector-width check (a scan of the
-store), so a layout of another width is rebuilt at the first open, and a finished
-build is adopted with no reconcile (the weights need the open store's decay
-settings): the store keeps no file stamp, so its first graph read reconciles it, as
-the first read after a restart does. A store must pass the startup gate a cached handle
+itself, and the build child reads only the database, read-only. It asks the stores
+it has not asked yet newest last write first (the later modification time of
+`memory.db` and its WAL; ties keep Global, then the open stores, then the rest, each
+by name), because nothing records which store a person opened last. Global's
+database is written at every start, so Global always takes the first slot, and an
+open in the first minute after a start gains nothing for a large bot store (at 60 s
+its build has just begun). It starts at most `BACKGROUND_BUILD_CAP` (8) builds per
+process and none for a store whose `memory.db` and WAL together are over
+`BACKGROUND_BUILD_MAX_BYTES` (1 GiB); such a store, and every store past the cap, is
+built on its first graph open, as before. Measured on one synthetic store of 92,060
+memories of 600 characters (a 457 MB generated database, 534 MB once seeded into a
+bot store): one core for 67-83 s, a child peak of about 660 MB, a 43 MB layout file.
+Extrapolated from that one store, not measured: a store near the limit needs about
+1.3 GB and 130-170 s of one core, and eight such stores one after another keep one
+core busy for about 20 minutes after a start that finds no usable layout, which
+happens after an update that changes `LAYOUT_VERSION`, not at every start. Up to 8
+layout files appear after such a start. For a store not open in this process the
+probe skips the vector-width check (a scan of the store), so a layout of another
+width is rebuilt at the first open. The pass admits a store before it makes its
+`StoreGraph`, so a store it refuses gets no entry; for the database file itself it
+keeps the rule a store's own open makes (the resolver refuses a redirected store
+directory and opens `memory.db` as it is). A finished build of a store not open is
+adopted with no reconcile (the weights need the open store's decay settings) only
+while no graph read has reconciled that store in this process; the store then keeps
+no file stamp, so its first graph read reconciles it, as the first read after a
+restart does. Once a read has reconciled it, the pass leaves the finished build to
+the next read, which adopts and reconciles it with its open store, so an answer in
+flight is never built from a file nobody reconciled. A store reaches the pass once
+per process at most: on a start with every layout present, each store costs two
+stats (the database and its WAL), its admission (the config, and for a bot store one
+read of its database's identity) and two reads of its layout file's metadata; once
+every store is asked, a pass reads no file. A store removed or renamed while its
+child runs keeps that child to its exit, which ends as a logged failure. The first
+chat prompt after a start was not timed during these builds; a plain dashboard
+request was not slower (median 17-27 ms with or without a build). A store must pass the startup gate a cached handle
 passes (`require_memory_ready`, so a store whose recovery failed is refused) and the
 same `require_memory_store` check the repair pass makes, asked only when the pass is about to act on it (adopt
 a finished build, or probe a store not yet asked), or the pass skips it. The pass first finishes every

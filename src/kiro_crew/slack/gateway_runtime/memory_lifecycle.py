@@ -607,6 +607,8 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
         ]
         # Every other store too, by its database path: the pass builds it without
         # opening it, and its first graph read reconciles it (start_due_build).
+        # No stat here: the pass stats only a store it has still to ask, and a
+        # missing database is never built.
         for name in active_store_names():
             if name == DEFAULT_MEMORY_STORE or name in named:
                 continue
@@ -615,8 +617,7 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
             except Exception:  # noqa: BLE001 -- skipped this pass, as an unusable store
                 logger.debug("Memory graph build skips store %s", name, exc_info=True)
                 continue
-            if db_path.is_file():
-                stores.append((name, db_path))
+            stores.append((name, db_path))
         start_due_build(
             stores,
             lambda name: builtin_background_allowed(None if name == DEFAULT_MEMORY_STORE else name),

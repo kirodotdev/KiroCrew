@@ -1437,6 +1437,31 @@ async def test_the_memory_loop_builds_a_bot_store_nothing_opened_without_opening
 
 
 @pytest.mark.asyncio
+async def test_the_memory_loop_skips_a_listed_store_it_cannot_resolve(env, monkeypatch):
+    from kiro_crew import memory_stores
+
+    tier = env.tiers["member-alice"]
+    assert tier.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
+    real = memory_stores.resolve_store_path
+
+    def resolve(name):
+        if name == "member-gone":
+            raise memory_stores.UnknownMemoryStore("Memory store 'member-gone' is unavailable")
+        return real(name)
+
+    monkeypatch.setattr(
+        memory_stores, "active_store_names", lambda: ["default", "member-gone", "member-alice"]
+    )
+    monkeypatch.setattr(memory_stores, "resolve_store_path", resolve)
+    gateway, one_pass, started, _asked, _re = _graph_loop(env, monkeypatch, ())
+    try:
+        await one_pass()
+        assert started == [_db_of(tier)]
+    finally:
+        await asyncio.to_thread(gateway._stop_memory_startup)
+
+
+@pytest.mark.asyncio
 async def test_the_memory_loop_starts_no_graph_build_on_a_blank_install(env, monkeypatch):
     tiers = env.tiers
     cached = (("member-alice", tiers["member-alice"]), ("member-bob", tiers["member-bob"]))
