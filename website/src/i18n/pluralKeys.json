@@ -488,6 +488,7 @@
   "components.chatHistorySearch.file_count",
   "pages.chat.subagentProgressBar.older_runs_not_shown",
   "memoryPage.strength_rate_outrank",
+  "memoryPage.topic_memories",
   "hooks.useSessionActions.close_confirm.jobs_more",
   "hooks.useSessionActions.close_confirm.reason_jobs",
   "pages.chatSidebar.delete_history_session_jobs",

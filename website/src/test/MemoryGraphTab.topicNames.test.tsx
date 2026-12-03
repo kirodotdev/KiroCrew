@@ -132,7 +132,7 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
-import MemoryGraphTab from '../pages/overview/MemoryGraphTab'
+import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
@@ -185,6 +185,7 @@ function cameraClock() {
   }
 }
 beforeEach(() => {
+  dropKeptTiles()
   vi.clearAllMocks()
   cosmos.instances.length = 0
   motion.reduced = false
@@ -406,34 +407,23 @@ describe('topic names in the memories view', () => {
     expect(under(g, moved, nodes)).toEqual(['dd'])
   })
 
-  it.each([false, true])('names a topic on a new element when the clusters view opens into its memories (reduced %s)', async reduced => {
-    motion.reduced = reduced
+  it('names no topic before its first memory lands, then names it on one of its memories', async () => {
     const nodes = [mem('aa', 0, -50, 0), mem('bb', 0, 50, 0), mem('cc', 0, 0, 40)]
     serve(nodes, [topic(0, 0, 0, 'topic', 3, 60)])
-    // The memories arrive only once the clusters view and its name are on screen.
     let release = () => {}
     vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(r => { release = () => r({ status: 'ready', layout: 'L1', nodes, cursor: null }) })) as never)
     renderTab()
-    await waitFor(() => expect(names()).toHaveLength(1), LAZY_INIT)
-    const [atCentre] = names()
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalled(), LAZY_INIT)
     const g = graph()
-    expect(g.positions.length).toBe(2)
-    // The test's clock is in control before the memories arrive, so no fade has begun.
+    // No disc and no name stand in for memories not read yet.
+    expect(g.positions.length).toBe(0)
+    expect(names()).toHaveLength(0)
     const clock = cameraClock()
     await act(async () => { release() })
-    for (let i = 0; i < 20 && g.positions.length !== 6; i++) await clock.frame(16)
+    for (let i = 0; i < 30 && names().length === 0; i++) await clock.frame(16)
     expect(g.positions.length).toBe(6)
-    // With motion the old name is still whole when the memories are drawn; under reduced
-    // motion that same frame already shows the end state.
-    if (reduced) {
-      expect(atCentre.isConnected ? opacityOf(atCentre) : 0).toBe(0)
-      expect(names()).toHaveLength(1)
-    } else expect([atCentre.isConnected, opacityOf(atCentre)]).toEqual([true, 1])
-    await crossFade(clock, atCentre, reduced)
     expect(names()).toHaveLength(1)
-    const [onMemory] = names()
-    expect(onMemory).not.toBe(atCentre)
-    expect(under(g, onMemory, nodes)).toEqual(['cc'])
+    expect(under(g, names()[0], nodes)).toEqual(['cc'])
   })
 
   it('stands each topic name on a drawn memory of that topic when no title fits, and carries it with that memory on a small pan', async () => {
