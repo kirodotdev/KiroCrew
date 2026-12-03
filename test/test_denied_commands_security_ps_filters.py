@@ -32,6 +32,15 @@ _ALLOWED = (
     r"Remove-Item -Recurse -Force C:\ -Filter *.tmp ",
     r"Remove-Item -Recurse -Force C:/ -Include 'a*', 'b*'",
     r"Remove-Item -Path $HOME\*, $HOME -Recurse -Include *.tmp",
+    # only ``?`` and dots, with no ``*``: names of a bounded length, not everything
+    r'Remove-Item -Path "C:\*" -Recurse -Force -Include "???"',
+    r'Remove-Item -Recurse -Force C:/ -Filter "???.???"',
+    r"Remove-Item -Path ~\* -Recurse -Force -Include ?",
+    # GNU rm refuses a word it cannot read as its own options, so the f in ``-filter`` or
+    # ``-fo`` is no force for a drive root; PowerShell's reading sees the narrowing filter
+    r"rm -Recurse -Force C:/ -filter *.tmp",
+    r"rm -recurse -force C:/ -WhatIf",
+    r"rm -r -fo D:/ -wi",
     # after a parameter that takes an array, a comma goes on with that parameter
     r"Remove-Item -Recurse -Force ./build -Exclude *.tmp, ~",
     r"Remove-Item -Recurse -Force ./build -Exclude *.tmp ,~",
@@ -61,6 +70,14 @@ _REFUSED = (
     r"Remove-Item -Recurse -Force $HOME -Include *",
     r"Remove-Item -Recurse -Force ~ -Filter *.*",
     r"Remove-Item -Recurse -Force C:\ -Filter * ",
+    r"Remove-Item -Path C:\* -Recurse -Force -Include ?.*",
+    r"Remove-Item -Path C:\* -Recurse -Force -Include ???, *",
+    # a real GNU force word still counts for a drive root, a filter word beside it or not
+    r"rm -rf C:/ -filter *.tmp",
+    r"rm -r -f C:/ -fo",
+    r"rm -Rfv C:/",
+    r"rm -r --force C:/ -WhatIf",
+    r"rm -Recurse -Force C:/",
     # a value PowerShell resolves at run time may hold ``*``: it narrows nothing
     r"Remove-Item -Path $HOME\* -Recurse -Force -Include $pattern",
     r"Remove-Item -Path $HOME\* -Recurse -Force -Filter $env:PAT",

@@ -122,7 +122,9 @@ _PS_ALIASES = dict(
 )
 #: Windows only. cmd deletes whose ``/s`` recurses: rd/rmdir the tree, del/erase its files.
 _CMD_REMOVE_WORDS = frozenset({"rd", "rmdir", "del", "erase"})
-_PS_MATCH_ALL_RE = re.compile(r"[*?]+(?:\.[*?]+)*")
+#: A filter pattern that matches every name: only ``*``, ``?`` and dots, with a ``*``. One
+#: made only of ``?`` and dots (``???``, ``?.?``) matches names of a bounded length only.
+_PS_MATCH_ALL_RE = re.compile(r"(?=[?.]*\*)[*?]+(?:\.[*?]+)*")
 #: ``$x``, a backtick escape, ``(...)``, ``{...}``, and ``@(...)`` / ``@{...}``, which the
 #: shared reader cuts at the paren or brace and leaves as a word ending in ``@``.
 _PS_UNRESOLVED_RE = re.compile(r"[$`({]|@\Z")
@@ -139,6 +141,9 @@ _DRIVE_ROOT_RE = re.compile(r"[A-Za-z]:[\\/]+\*?")
 #: shortcut: a PowerShell line ending in ``~\`` with more lines after it is not read as
 #: home, because bash would fold it; reading it needs to know which shell runs the text.
 _ROOT_BACKSLASH_RE = re.compile(r"(?<![\w\\])([A-Za-z]:|~|(?i:\$HOME|\$\{HOME\}))\\(?!\n)")
+#: A word GNU rm reads as short options only: every letter one of its own (``-rf``,
+#: ``-Rfv``). Any other letter makes it refuse the whole command (``-filter``, ``-fo``).
+_GNU_RM_SHORT_RE = re.compile(r"-[dfiIrRv]+")
 #: The glued values that turn a PowerShell switch on: ``-WhatIf:$true``, ``-WhatIf:1``.
 _PS_TRUE_VALUES = frozenset({"$true", "1"})
 
@@ -305,7 +310,7 @@ def _rm_wipe_targets(command: str) -> "set[str]":
         if name not in _RM_WORDS and name.lower() not in _RM_WORDS - {"rm"}:  # Windows: any case
             continue
         recursive = force = done = False
-        sure_force = False  # force from a word that is not a PowerShell ``-WhatIf`` preview
+        sure_force = False  # force from a word GNU rm itself reads as options
         operands = []
         for arg in words[1:]:
             if done or not arg.startswith("-") or arg == "-":
@@ -320,12 +325,15 @@ def _rm_wipe_targets(command: str) -> "set[str]":
                 recursive = recursive or "r" in arg or "R" in arg
                 if "f" in arg:
                     force = True
-                    sure_force = sure_force or not _ps_preview_word(arg)
+                    sure_force = sure_force or _GNU_RM_SHORT_RE.fullmatch(arg) is not None
         if recursive and force:
-            # The f of a ``-WhatIf`` preview is no GNU force: GNU rm rejects its ``-W``,
+            # The f of a word GNU rm cannot take as options (``-WhatIf``, ``-filter``,
+            # ``-fo``) is no GNU force: GNU rm rejects the word before deleting anything,
             # or reads it as a file name after the first operand. So a drive root, which
-            # only the Windows reading counts, needs another force word; every other
-            # target keeps the plain reading, where that f is force.
+            # only the Windows reading counts, needs a real force word (``-f``, ``-rf``,
+            # ``--force``); PowerShell's own reading of the same words is
+            # ``_windows_wipe_targets``. Every other target keeps the plain reading, where
+            # that f is force.
             kinds |= {
                 kind
                 for arg in operands
@@ -343,9 +351,10 @@ def _ps_target_kind(word: str) -> "str | None":
 def _ps_narrows(value: str) -> bool:
     """A PowerShell ``-Include`` / ``-Filter`` value word (one array of comma-separated
     patterns) names something narrower than everything. Empty, and a pattern made only of
-    ``*`` and ``?`` (``*``, ``*.*``, ``**``, ``?*``), match all and narrow nothing, and so
-    does a value PowerShell resolves at run time (a variable, a backtick, a paren, a
-    brace): it may hold ``*``, so it is not read as a narrowing."""
+    ``*`` and ``?`` with at least one ``*`` (``*``, ``*.*``, ``**``, ``?*``), match all and
+    narrow nothing, and neither does a value PowerShell resolves at run time (a variable, a
+    backtick, a paren, a brace): it may hold ``*``. ``???`` matches only names of up to
+    three characters, so it narrows."""
     if _PS_UNRESOLVED_RE.search(value):
         return False
     names = [p for piece in value.split(",") if (p := piece.strip("'\" "))]
@@ -422,12 +431,6 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
                 if arg not in switches and _target_kind(arg, git_bash=False) == "root"
             }
     return kinds
-
-
-def _ps_preview_word(arg: str) -> bool:
-    """The option word *arg* binds ``-WhatIf`` on (:func:`_ps_preview_on`)."""
-    param, glued, value = arg[1:].partition(":")
-    return _ps_param(param.lower()) == "whatif" and _ps_preview_on(glued, value)
 
 
 def _ps_preview_on(glued: str, value: str) -> bool:
