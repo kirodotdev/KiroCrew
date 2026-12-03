@@ -259,3 +259,40 @@ def test_a_background_process_of_a_script_run_keeps_the_tree_on_windows(
             script.wait(timeout=default_timeout())
         for handle in agent_scratch_job._JOBS.values():
             agent_scratch_job._close(handle)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Job objects are Windows only")
+def test_a_script_run_can_still_break_a_helper_away_from_its_job_on_windows(
+    scratch_root: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """The job allows breakaway, so ``CREATE_BREAKAWAY_FROM_JOB`` works as before."""
+    monkeypatch.setattr(agent_scratch_job, "_JOBS", {})
+    tree = sc.allocate_scratch("cron-job")
+    record = tmp_path / "breakaway.txt"
+    source = (
+        "import subprocess, sys\n"
+        "from pathlib import Path\n"
+        "try:\n"
+        "    c = subprocess.Popen([sys.executable, '-c', 'pass'],\n"
+        "        creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB)\n"
+        "except OSError:\n"
+        "    Path(sys.argv[1]).write_text('blocked')\n"
+        "else:\n"
+        "    c.wait()\n"
+        "    Path(sys.argv[1]).write_text('escaped')\n"
+    )
+    script = subprocess.Popen(
+        [sys.executable, "-I", "-c", source, str(record)],
+        creationflags=platform_compat.CREATE_SUSPENDED,
+    )
+    try:
+        assert agent_scratch_job.join(tree.name, script)
+        assert platform_compat.resume_process_main_thread(script.pid)
+        script.wait(timeout=default_timeout())
+        assert record.read_text() == "escaped"
+    finally:
+        if script.poll() is None:
+            script.kill()
+            script.wait(timeout=default_timeout())
+        for handle in agent_scratch_job._JOBS.values():
+            agent_scratch_job._close(handle)

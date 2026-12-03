@@ -22,7 +22,10 @@ long as the job has a live member, and closes it the first time it reads the job
 empty. It has to: a job object outlives its last handle while members remain,
 but nothing can open it again, by name or otherwise (``pod/_windows_job.py``
 records the same rule for a named job), so a handle closed early would leave a
-job no sweep can read. The job carries no limits and no ``KILL_ON_JOB_CLOSE``,
+job no sweep can read. The job carries only ``BREAKAWAY_OK`` (a helper started with
+``CREATE_BREAKAWAY_FROM_JOB`` still leaves it, as it could before the job
+existed, and the sweep then no longer sees that helper) and no
+``KILL_ON_JOB_CLOSE``,
 matching the agent Job (:func:`kiro_crew.platform_compat.apply_job_limits`): it
 only lists the run's processes, so background work a script started on purpose
 keeps running, and closing the handle ends nothing.
@@ -46,10 +49,15 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
 
 logger = logging.getLogger(__name__)
 
 _JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+#: ``JOB_OBJECT_LIMIT_BREAKAWAY_OK``: a process may leave the job with
+#: ``CREATE_BREAKAWAY_FROM_JOB``, as it could before the job existed.
+_JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800
 _ERROR_MORE_DATA = 234
 
 #: Process ids read per query. One is enough to name a user; the rest only makes
@@ -91,6 +99,21 @@ def join(tree_name: str, proc: subprocess.Popen[Any]) -> bool:
                 tree_name,
                 platform_compat._windows_last_error(),
             )
+            return False
+        limits = _JobObjectExtendedLimitInformation()
+        limits.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        if not kernel32.SetInformationJobObject(
+            job,
+            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            ctypes.byref(limits),
+            ctypes.sizeof(limits),
+        ):
+            logger.warning(
+                "agent-scratch: could not allow breakaway for the job of %r (err=%s)",
+                tree_name,
+                platform_compat._windows_last_error(),
+            )
+            kernel32.CloseHandle(job)
             return False
         # Popen's own handle carries every right the assignment needs, and is
         # the exact process this spawn made, never a reused pid.
@@ -173,6 +196,13 @@ def _kernel32() -> Any:  # pragma: no cover - Windows only
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
     kernel32.QueryInformationJobObject.argtypes = [
         wintypes.HANDLE,
         ctypes.c_int,
