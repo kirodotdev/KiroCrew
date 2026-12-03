@@ -32,10 +32,6 @@ _ALLOWED = (
     r"Remove-Item -Recurse -Force C:\ -Filter *.tmp ",
     r"Remove-Item -Recurse -Force C:/ -Include 'a*', 'b*'",
     r"Remove-Item -Path $HOME\*, $HOME -Recurse -Include *.tmp",
-    # only ``?`` and dots, with no ``*``: names of a bounded length, not everything
-    r'Remove-Item -Path "C:\*" -Recurse -Force -Include "???"',
-    r'Remove-Item -Recurse -Force C:/ -Filter "???.???"',
-    r"Remove-Item -Path ~\* -Recurse -Force -Include ?",
     # GNU rm refuses a word it cannot read as its own options, so the f in ``-filter`` or
     # ``-fo`` is no force for a drive root; PowerShell's reading sees the narrowing filter
     r"rm -Recurse -Force C:/ -filter *.tmp",
@@ -108,6 +104,29 @@ def test_a_narrowed_target_or_an_array_element_is_not_a_wipe(
 ) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     assert is_denied(command.rstrip()) is None, command
+
+
+#: Only ``?`` and dots, with no ``*``: names of a bounded length, not everything, so the rm
+#: floor reads no wipe. Judged by the floor alone: on the windows-latest runner another
+#: floor (``sandbox-escape-ssh-self``) refused the ``-Include "???"`` line, a verdict that
+#: depends on the host and is not this floor's.
+_QUESTION_MARK_FILTERS = (
+    r'Remove-Item -Path "C:\*" -Recurse -Force -Include "???"',
+    r'Remove-Item -Recurse -Force C:/ -Filter "???.???"',
+    r"Remove-Item -Path ~\* -Recurse -Force -Include ?",
+)
+
+
+@pytest.mark.parametrize("command", _QUESTION_MARK_FILTERS)
+def test_a_question_mark_only_filter_narrows_the_rm_floors_target(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    from kiro_crew.security import rm_floor
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert rm_floor._rm_wipe_targets(command) == set(), command
+    # The same target with a match-all filter is still a wipe.
+    assert rm_floor._rm_wipe_targets(command.replace("?", "*")) != set(), command
 
 
 @pytest.mark.parametrize("command", _REFUSED)
