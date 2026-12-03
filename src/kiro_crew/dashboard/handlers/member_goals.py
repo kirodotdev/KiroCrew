@@ -707,7 +707,10 @@ async def api_member_self_key_result(request: web.Request) -> web.Response:
     except member_goals.GoalsUnreadable:
         return _unreadable()
     _audit(sk, OP_GOAL_WRITE, "ok", "key_result")
-    return web.json_response({"ok": True, "item": result["item"]})
+    # The key result as saved, without its reading history: a Bot records a reading on
+    # every check, so the history would grow each reply. goal_read carries it.
+    item = {k: v for k, v in result["item"].items() if k != "readings"}
+    return web.json_response({"ok": True, "item": item})
 
 
 async def _notify_report(request: web.Request, member: str, label: str, saved: dict) -> None:
