@@ -382,6 +382,9 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
             param = _ps_param(param.lower())
             if not param and "," in arg:  # an array its quotes made a word: ``"-x",C:\``
                 operands.extend(arg.split(","))
+            # Any word that ends in a comma goes on into the next word, a dash word too
+            # (``"-old",C:/, -WhatIf`` reaches here as ``-old,C:/,``).
+            after_comma = arg.endswith(",")
             role = _PS_PARAMS.get(param, "switch")
             if param == "whatif":
                 flags[param] = _ps_preview_on(glued, value)
@@ -390,7 +393,6 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
             elif role != "switch" and glued:
                 if role == "path":
                     operands.extend(value.split(","))
-                after_comma = value.endswith(",")
             elif role != "switch":
                 waiting = role
         if flags["recurse"] and not flags["whatif"] and (flags["force"] or not ps_rm):

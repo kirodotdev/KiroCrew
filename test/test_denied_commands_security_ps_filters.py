@@ -78,6 +78,10 @@ _REFUSED = (
     r"erase -Recurse -Force ~, -wi",
     r"rd -Recurse -Force C:/*, -WhatIf",
     r"rmdir -Recurse -Force ~, -WhatIf",
+    # a dash word that ends in a comma goes on into the next word too
+    r'Remove-Item -Recurse -Force "-old",C:/, -WhatIf',
+    r'Remove-Item -Recurse -Force "-old",~, -wi',
+    r"Remove-Item -Recurse -Force -Force, ~, -WhatIf",
     # a word after an -Exclude array's trailing comma is read as a target, fail closed
     r"Remove-Item -Recurse -Force ./build -Exclude *.tmp, ~",
     r"Remove-Item -Recurse -Force ./build -Exclude:*.tmp, ~",
