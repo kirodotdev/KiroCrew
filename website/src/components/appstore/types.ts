@@ -89,6 +89,12 @@ export type RegistryApp = {
    * (``_apply_trust_fields``) and built-ins never carry it.
    */
   stargazersCount?: number
+  /**
+   * When the app's repository was last updated: ISO 8601 UTC (`2026-10-27T21:33:03Z`),
+   * baked into git-type catalog rows by the publisher. Absent means unknown (built-ins
+   * and release entries); the Discover "Recently updated" sort lists those last.
+   */
+  updatedAt?: string
   _registry?: string
   /**
    * Server-computed trust fields — the API trust boundary of

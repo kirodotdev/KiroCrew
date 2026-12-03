@@ -39,6 +39,7 @@ import { useConnected } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
+import { compareRecentlyUpdated } from '../../components/appstore/updatedOrder'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import ErrorBoundary from '../../components/ErrorBoundary'
@@ -144,7 +145,7 @@ function DiscoverPageBody() {
   const [category, setCategory] = useState<Category | 'all'>('all')
   const [source, setSource] = useState<string | null>(null)
   const [installedOnly, setInstalledOnly] = useState(false)
-  const [sort, setSort] = useState<'name' | 'category'>('name')
+  const [sort, setSort] = useState<'name' | 'category' | 'updated'>('name')
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [successMsg, setSuccessMsg] = useState('')
   /* Whether the success notice carries the Library link. Only the
@@ -396,7 +397,9 @@ function DiscoverPageBody() {
     const list = [...(installedOnly ? installedBrowse : categoryBrowse)]
     return list.sort((a, b) => sort === 'category'
       ? compareText(categoryFor(a.tags), categoryFor(b.tags)) || compareText(a.displayName, b.displayName)
-      : compareText(a.displayName, b.displayName))
+      : sort === 'updated'
+        ? compareRecentlyUpdated(a, b)
+        : compareText(a.displayName, b.displayName))
   }, [categoryBrowse, installedBrowse, installedOnly, sort])
 
   /* Editorial placements survive category picks, but not a search or source
@@ -772,10 +775,10 @@ function DiscoverPageBody() {
                   <span className="flex items-center gap-1.5">
                     <span>{i18nT('pages.appsPage.sort')}</span>
                     <SimpleSelect
-                      options={['name', 'category']}
-                      optionLabels={[i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category')]}
+                      options={['name', 'category', 'updated']}
+                      optionLabels={[i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category'), i18nT('pages.appsPage.recently_updated')]}
                       value={sort}
-                      onChange={v => setSort(v as 'name' | 'category')}
+                      onChange={v => setSort(v as 'name' | 'category' | 'updated')}
                       aria-label={i18nT('pages.appsPage.sort_apps')}
                       style={{ flexShrink: 0 }}
                     />

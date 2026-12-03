@@ -176,6 +176,22 @@ class TestApplyTrustFields:
         (out,) = registry._apply_trust_fields([entry])
         assert "stargazersCount" not in out
 
+    def test_updated_at_survives_on_catalog_rows_and_is_stripped_from_external_ones(self):
+        """``updatedAt`` orders the "Recently updated" sort. An external index
+        could pin its apps to the top with a future date, so only non-external
+        rows keep it."""
+        (cat,) = registry._apply_trust_fields([{"name": "cat-app", "updatedAt": "2026-10-27T21:33:03Z"}])
+        assert cat["updatedAt"] == "2026-10-27T21:33:03Z"
+        (ext,) = registry._apply_trust_fields(
+            [{"name": "ext-app", "_registry": "labs", "updatedAt": "2026-10-27T21:33:03Z"}]
+        )
+        assert "updatedAt" not in ext
+
+    @pytest.mark.parametrize("bad", [None, "", "soon", 5, True, "2026-10-27"])
+    def test_malformed_updated_at_is_dropped_at_the_boundary(self, bad):
+        (out,) = registry._apply_trust_fields([{"name": "seed-app", "updatedAt": bad}])
+        assert "updatedAt" not in out
+
     def test_builtin_row_without_stargazers_count_is_unaffected(self):
         entry = {"name": "demo", "origin": "builtin"}
         (out,) = registry._apply_trust_fields([entry])
@@ -1292,6 +1308,7 @@ class TestMergeManifestProjectsRegistryKeys:
             ("managed", True),
             ("featured", 2),
             ("stargazersCount", 42),
+            ("updatedAt", "2026-10-27T21:33:03Z"),
             ("_registry", "labs"),
         ],
     )

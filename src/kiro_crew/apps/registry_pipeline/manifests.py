@@ -640,6 +640,9 @@ _REGISTRY_ROW_KEYS: frozenset[str] = frozenset(
         # non-negative int on EVERY row (the allowlist is not the only exit:
         # a failed manifest fetch passes the row through unchanged).
         "stargazersCount",
+        # Publisher-baked last-update time (git-type catalog rows), display
+        # ordering only. ``_apply_trust_fields`` shape-checks it on every row.
+        "updatedAt",
         "_registry",
         "_index_author",
     }
