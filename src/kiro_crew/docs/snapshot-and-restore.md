@@ -64,6 +64,7 @@ declares more than the free space where it extracts.
 | workspace | `workspace/`, `plan_memory/` directories |
 | notifications | `notifications.jsonl` |
 | security | `telemetry_salt` |
+| tag-grants | the custom tags' agent write permissions (`tag-grants/`), carried without their signatures. A restore records them as **pending**: each one stays off, and the tag human-only, until the dashboard owner confirms it in the tag manager (**Review restored permissions**). The grant is then signed on the restored host. |
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
 | uploads | `uploads/` directory — `--mode replace` only |
 | members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |
@@ -77,7 +78,7 @@ rather than risk the 4 GiB limit. Name the component to carry them, together wit
 rest of a complete snapshot:
 
 ```bash
-kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,security,artifacts,uploads,members,named-workspaces
+kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,security,tag-grants,artifacts,uploads,members,named-workspaces
 ```
 
 It carries each workspace in `config.json` whose folder is `workspace-<name>/` directly

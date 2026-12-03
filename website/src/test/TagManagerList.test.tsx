@@ -512,6 +512,31 @@ describe('TagManagerList — agent policy A1', () => {
     expect(api.updateChatTag).not.toHaveBeenCalledWith('t2', expect.objectContaining({ agent: expect.anything() }))
   })
 
+  it('shows a restored permission and applies it only after the owner confirms it', async () => {
+    const carried = [
+      { id: 't3', name: 'Gamma', color: '#0000ff', order: 0, status: false, agent: 'none' as const, agent_provenanced: false, agent_store_degraded: false, agent_carried: 'add-only' as const },
+    ]
+    const listed = vi.mocked(api.chatTags).getMockImplementation()
+    vi.mocked(api.chatTags).mockResolvedValue(carried)
+    try {
+    renderList({ mode: 'manage' })
+    expect(await screen.findByText('A restore carried agent permissions for this tag. They stay off until you confirm them.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review restored permissions' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('“Gamma” had this agent permission: Agents can add this tag to sessions but cannot remove it.')
+    expect(api.adoptChatTag).not.toHaveBeenCalled()
+    await confirmAction('Allow on this computer')
+    await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false, 'add-only'))
+
+    vi.mocked(api.adoptChatTag).mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep human only' }))
+    await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false))
+    } finally {
+      if (listed) vi.mocked(api.chatTags).mockImplementation(listed)
+    }
+  })
+
   it('shows a status toggle at rest on touch only when a tap can act on it', async () => {
     // t1 is adopted, so its bolt gets the touch colour. t2 is a legacy tag whose
     // toggle is disabled; its reason lives in `title`, which touch never shows,

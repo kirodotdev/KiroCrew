@@ -131,6 +131,7 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _BOM_TOLERANT_JSON_OBJECTS,
+    _CARRIED_DOCUMENT_COMPONENTS,
     _CONFIG_SETTINGS_DOCUMENTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
@@ -248,6 +249,13 @@ if TYPE_CHECKING:
 
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.snapshot_scratch import scratch_tree
+from kiro_crew.snapshot_tag_grants import (  # noqa: F401 - facade re-exports
+    _MAX_CARRIED_BYTES,
+    CARRIED_TAG_GRANTS,
+    read_carried_grants,
+    restore_pending_grants,
+    stage_carried_grants,
+)
 
 # The import-time port the restore guard probes as a floor beside the port the client
 # port chain resolves at call time, and alone when that chain cannot be consulted (see
@@ -1720,6 +1728,9 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 f"reason=io_failure from={snap_path.name}: {e}",
             )
             return 1
+        if _want(components, "tag-grants"):
+            # Recorded as pending, never signed: see `snapshot_tag_grants`.
+            restore_pending_grants(snap)
 
     # Integrity check
     if _want(components, "memory") and (mc / "memory.db").is_file():

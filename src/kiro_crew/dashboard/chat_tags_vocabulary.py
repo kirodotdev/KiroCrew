@@ -20,9 +20,11 @@ from aiohttp import web
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 from kiro_crew.dashboard.chat_tag_grants import (
+    drop_pending_grant,
     has_grant_row,
     is_grantable_tag_id,
     mint_grant,
+    read_pending_grants,
     refresh_cache,
     resolve_grant,
     resolve_grant_record,
@@ -68,8 +70,17 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_tags")
 # ── Tag vocabulary ─────────────────────────────────────────────────────────
 
 
-def _project_agent_tag(tag: dict[str, Any], degraded: str | None) -> dict[str, Any]:
-    """Copy one vocabulary row and attach protected-store policy metadata."""
+def _project_agent_tag(
+    tag: dict[str, Any],
+    degraded: str | None,
+    pending: dict[str, tuple[str, bool]] | None = None,
+) -> dict[str, Any]:
+    """Copy one vocabulary row and attach protected-store policy metadata.
+
+    ``agent_carried`` names the policy a restore carried for a tag that has no
+    row yet, for the owner to confirm; it grants nothing (``agent`` stays the
+    resolved policy).
+    """
     row = dict(tag)
     raw_id = tag.get("id")
     tag_id = raw_id if isinstance(raw_id, str) else ""
@@ -77,6 +88,8 @@ def _project_agent_tag(tag: dict[str, Any], degraded: str | None) -> dict[str, A
     row["agent"] = policy
     row["agent_provenanced"] = provenanced
     row["agent_store_degraded"] = degraded is not None
+    carried = None if provenanced or not pending else pending.get(tag_id)
+    row["agent_carried"] = carried[0] if carried else None
     return row
 
 
@@ -91,7 +104,10 @@ async def api_chat_tags(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     await asyncio.to_thread(refresh_cache)
     degraded = store_write_blocked()
-    rows = [_project_agent_tag(tag, degraded) for tag in sorted(state._tags, key=_order_key)]
+    pending = await asyncio.to_thread(read_pending_grants)
+    rows = [
+        _project_agent_tag(tag, degraded, pending) for tag in sorted(state._tags, key=_order_key)
+    ]
     return web.json_response(rows)
 
 
@@ -252,7 +268,17 @@ async def api_chat_tag_create(request: web.Request) -> web.Response:
 
 
 async def api_chat_tag_adopt(request: web.Request) -> web.Response:
-    """POST /api/chat/tags/{id}/adopt — record protected identity only."""
+    """POST /api/chat/tags/{id}/adopt — record protected identity, or confirm a carried grant.
+
+    ``{"status": <bool>}`` records a ``none`` row, as it always has. When a
+    restore carried a grant for the tag, that plain adoption is the owner
+    DECLINING it: the pending entry is dropped. ``{"status": <bool>,
+    "confirm_carried": <policy>}`` is the owner confirming the carried policy
+    the tag manager showed them, named in the request: it must still be the
+    pending policy, or the confirm is refused. The row is then minted with that
+    policy and the tag's current status, signed with this host's store key like
+    any authenticated write, and only then does it authorize anything.
+    """
     state: DashboardState = request.app["state"]
     tid = request.match_info["id"]
     source, caller = request_origin(request, what="tag adoption", log=logger)
@@ -296,7 +322,9 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
         _audit_refused("unreadable request body")
         return body_err
     assert body is not None
-    if set(body) != {"status"}:
+    if set(body) - {"confirm_carried"} != {"status"} or body.get(
+        "confirm_carried", "add-only"
+    ) not in ("add-only", "add-remove"):
         _audit_refused("request carries fields other than status")
         return web.json_response(
             {
@@ -377,17 +405,35 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
                     status=500,
                 )
 
+        pending = (await asyncio.to_thread(read_pending_grants)).get(tid)
+        confirm_carried = "confirm_carried" in body
         _policy, _recorded_status, row_exists = resolve_grant_record(tid)
+        mint_policy = "none"
+        if confirm_carried:
+            # Only the policy the owner was shown, and only into a tag with no
+            # row: a carried grant never overwrites a policy this host holds. A
+            # later restore that replaced the entry makes the two differ. The
+            # status is the tag's own, checked above against what was shown.
+            if pending is None or row_exists or pending[0] != body["confirm_carried"]:
+                _audit_refused("carried grant gone or changed since it was shown")
+                return web.json_response(
+                    {
+                        "error": "The restored permission changed. Review the tag again.",
+                        "code": "carried_grant_changed",
+                    },
+                    status=409,
+                )
+            mint_policy = pending[0]
         if not row_exists:
             try:
-                await asyncio.to_thread(mint_grant, tid, policy="none", status=status)
+                await asyncio.to_thread(mint_grant, tid, policy=mint_policy, status=status)
             except Exception:
                 await asyncio.to_thread(refresh_cache)
                 policy, recorded_status, row_exists = resolve_grant_record(tid)
                 committed = (
                     store_write_blocked() is None
                     and row_exists
-                    and (policy, recorded_status) == ("none", status)
+                    and (policy, recorded_status) == (mint_policy, status)
                 )
                 if not committed:
                     logger.warning("tag adoption: identity mint failed for %s", tid, exc_info=True)
@@ -400,6 +446,13 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
                         status=500,
                     )
 
+        if pending is not None:
+            # Confirmed or declined, the owner has decided; a failure to drop it
+            # leaves an entry no tag with a row ever shows again.
+            try:
+                await asyncio.to_thread(drop_pending_grant, tid)
+            except Exception:
+                logger.warning("tag adoption: pending grant not dropped for %s", tid)
         response_row = _project_agent_tag(tag, None)
 
     # Another tab learns of the vocabulary write from the slots frame's
@@ -411,7 +464,7 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
         operation="chat.tag_adopt",
         outcome="allowed",
         source="dashboard",
-        resources=tid,
+        resources=f"{tid} carried={mint_policy}" if confirm_carried else tid,
     )
     return web.json_response(response_row)
 

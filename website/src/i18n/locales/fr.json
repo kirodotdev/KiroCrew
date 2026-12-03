@@ -7732,7 +7732,13 @@
       "remove_status_flag_from": "Retirer l’indicateur de statut de {{name}}",
       "rename_tag": "Renommer l’étiquette {{name}}",
       "set_color_to_name": "Définir la couleur sur {{name}}",
-      "status_tag_mutually_exclusive_on_cards_click_to": "Étiquette d’état (exclusive sur les cartes) — clique pour la rendre normale"
+      "status_tag_mutually_exclusive_on_cards_click_to": "Étiquette d’état (exclusive sur les cartes) — clique pour la rendre normale",
+      "carried_grant_body": "Dans la sauvegarde à partir de laquelle cet ordinateur a été restauré, « {{name}} » avait cette autorisation d’agent : {{policy}}. L’autoriser sur cet ordinateur ? D’ici là, seules des personnes peuvent ajouter ou retirer ce tag.",
+      "carried_grant_confirm": "Autorise sur cet ordinateur",
+      "carried_grant_pending": "Une restauration a rapporté des autorisations d’agent pour ce tag. Elles restent désactivées tant que tu ne les confirmes pas.",
+      "carried_grant_title": "Utiliser les autorisations d’agent restaurées ?",
+      "keep_human_only": "Garder pour les humains uniquement",
+      "review_carried_grant": "Vérifie les autorisations restaurées"
     },
     "terminalCompletion": {
       "command_completions": "Complétions de commande",

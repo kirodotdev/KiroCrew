@@ -1,0 +1,101 @@
+"""The ``tag-grants`` snapshot component: agent tag write grants, carried as pending.
+
+Each row of the protected grant store (``tag-grants/agent-tag-policy.json``) is
+signed with a key certified by the source install's own secret, so the file
+cannot be copied to another host and no restore may sign it there: that would
+mint agent authority from a bundle's bytes. Instead a snapshot carries each
+custom grant's CONTENT, unsigned, in :data:`CARRIED_TAG_GRANTS` at the bundle
+root, and a restore writes it to the pending list inside the same protected
+leaf (:func:`kiro_crew.dashboard.chat_tag_grants.add_pending_grants`). Every
+restored custom tag stays human-only until the dashboard owner confirms its
+carried policy in the tag manager, and only that confirmation signs a grant,
+with the restoring host's key.
+
+Both directions are skipped inside a Kiro Crew sandbox, where the ``tag-grants``
+leaf is masked: a sandboxed process sees an empty stand-in, not the store.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+from kiro_crew import sandbox_launch_mark
+from kiro_crew.snapshot_components import _CARRIED_DOCUMENT_COMPONENTS
+
+#: The bundle-root file the component carries. Never a data-home path: a restore
+#: never installs it, it reads it.
+CARRIED_TAG_GRANTS = _CARRIED_DOCUMENT_COMPONENTS["tag-grants"]
+
+#: Bounds the read of a bundle's copy, like the grant store's own reader.
+_MAX_CARRIED_BYTES = 2 * 1024 * 1024
+
+
+def stage_carried_grants(mc: Path, stage: Path, record_skip: Callable[[str, str], None]) -> None:
+    """Write *mc*'s verified custom grants, unsigned, into the staging tree *stage*."""
+    from kiro_crew import pinned_fs
+    from kiro_crew.dashboard import chat_tag_grants
+
+    if sandbox_launch_mark.launched_in_sandbox():
+        record_skip(pinned_fs.SKIP_MASKED_BY_SANDBOX, str(mc / "tag-grants"))
+        return
+    try:
+        carried = chat_tag_grants.carried_grants_from_store(mc)
+    except OSError:
+        record_skip(pinned_fs.SKIP_UNREADABLE_ENTRY, str(mc / "tag-grants"))
+        return
+    # Written even when empty, so the bundle carries the component it declares.
+    document = {"version": 1, "grants": carried}
+    (stage / CARRIED_TAG_GRANTS).write_text(
+        json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+def read_carried_grants(snap: Path) -> dict[str, tuple[str, bool]]:
+    """The bundle's carried grants, validated; ``{}`` when it carries none.
+
+    Raises ``ValueError`` for a copy that is not a document this component writes,
+    which the restore reports instead of recording any of it.
+    """
+    from kiro_crew.dashboard import chat_tag_grants
+
+    src = snap / CARRIED_TAG_GRANTS
+    if not src.exists():
+        return {}
+    if src.is_symlink() or not src.is_file() or src.stat().st_size > _MAX_CARRIED_BYTES:
+        raise ValueError(f"{CARRIED_TAG_GRANTS} is not a regular file under the size bound")
+    try:
+        return chat_tag_grants.parse_carried_grants(json.loads(src.read_text(encoding="utf-8")))
+    except (ValueError, RecursionError, chat_tag_grants.GrantStoreUnreadable) as exc:
+        raise ValueError(f"{CARRIED_TAG_GRANTS} is not a carried-grants document: {exc}") from exc
+
+
+def restore_pending_grants(snap: Path) -> None:
+    """Add the bundle's carried grants to this host's pending list, and say so.
+
+    Called after a restore succeeded. A failure here leaves every carried tag
+    human-only, which is the state without this component, so it is reported and
+    never turns a finished restore into a failed one.
+    """
+    from kiro_crew.dashboard import chat_tag_grants
+
+    try:
+        carried = read_carried_grants(snap)
+    except (OSError, ValueError) as exc:
+        print(f"  ↩️  tag-grants: not restored ({exc})")
+        return
+    if not carried:
+        return
+    if sandbox_launch_mark.launched_in_sandbox():
+        print("  ↩️  tag-grants: not restored inside a sandbox; run the restore outside it")
+        return
+    try:
+        chat_tag_grants.add_pending_grants(carried)
+    except (OSError, chat_tag_grants.GrantStoreUnreadable) as exc:
+        print(f"  ↩️  tag-grants: could not record the carried grants ({exc})")
+        return
+    print(
+        f"  ✅ tag-grants: {len(carried)} agent permission(s) carried as pending. "
+        "Confirm each one in the tag manager; until then those tags are human-only."
+    )
