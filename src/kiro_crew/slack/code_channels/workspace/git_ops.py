@@ -437,16 +437,16 @@ def worktree_heads(root: str) -> dict[str, str]:
     """``canonical tree path -> HEAD sha`` of every tree registered in *root*'s repository.
 
     Read by ``worktree list --porcelain`` in *root* (the common git directory's
-    own records), so no file in another tree is opened. ``{}`` when git fails.
+    own records), so no file in another tree is opened. ``{}`` when git fails or
+    an old git's line listing cannot be read safely (``_wt._worktree_records``).
     """
-    listing = run_git(["worktree", "list", "--porcelain", "-z"], root)
+    records = _wt._worktree_records(root)
     heads: dict[str, str] = {}
-    current = ""
-    for field in listing.stdout.split("\0") if listing.returncode == 0 else ():
-        if field.startswith("worktree "):
-            current = _canonical(field[len("worktree ") :])
-        elif field.startswith("HEAD ") and current:
-            heads[current] = field[len("HEAD ") :]
+    for record in records if not isinstance(records, str) else ():
+        current = _canonical(record[0][len("worktree ") :])
+        for field in record[1:]:
+            if field.startswith("HEAD "):
+                heads[current] = field[len("HEAD ") :]
     return heads
 
 
