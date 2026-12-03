@@ -1318,15 +1318,29 @@ def test_a_ledger_that_fits_once_unescaped_reads_back_whole_with_no_note(monkeyp
     assert json.loads(sent) == answer
 
 
-def test_a_trimmed_read_keeps_artifact_keys_the_reply_normalization_would_merge(monkeypatch):
-    """A Kelvin sign and a ``K`` are two keys, though the reply's NFC pass folds one into the other."""
+@pytest.mark.parametrize(
+    "artifacts",
+    [
+        {"\u212a": "kelvin sign", "pr": "1", "pr ": "2", " ": "3", "K": "letter"},
+        {"file": "/tmp/cafe\u0301.txt"},
+        {"del": "a\x7fb"},
+    ],
+    ids=["merged-keys", "decomposed-name", "del"],
+)
+def test_a_trimmed_read_keeps_artifacts_the_reply_normalization_would_rewrite(
+    monkeypatch, artifacts
+):
+    """Pointers arrive as stored, though the reply's sanitize pass would rewrite them.
+
+    NFC folds a Kelvin sign into ``K`` and composes a decomposed file name, which on
+    Linux names another file, and the pass drops a DEL character.
+    """
     from kiro_crew.validation import MAX_RESPONSE_LEN
 
     overflow = MAX_RESPONSE_LEN // sl._MAX_TEXT + 1
     events = [
         {"kind": "progress", "text": f"event {i} " + "e" * sl._MAX_TEXT} for i in range(overflow)
     ]
-    artifacts = {"\u212a": "kelvin sign", "pr": "1", "pr ": "2", " ": "3", "K": "letter"}
     answer = {"state": {"goal": "g", "artifacts": artifacts}, "events": events}
     assert len(json.dumps(answer, indent=2)) > MAX_RESPONSE_LEN
 
@@ -1378,8 +1392,9 @@ def test_a_trimmed_read_of_mixed_characters_arrives_whole(monkeypatch, seed):
     assert left_out["omitted_oldest_events"] + len(doc["events"]) == len(events)
     assert left_out["omitted_oldest_tried"] + len(kept["tried"]) == len(tried)
     assert left_out["omitted_oldest_artifacts"] + len(kept["artifacts"]) == len(artifacts)
-    assert doc["events"][-1]["text"].startswith(f"{len(events) - 1:02d}|")
-    assert kept["tried"][-1]["approach"].startswith(f"{len(tried) - 1:02d}|")
+    assert doc["events"][-1] == events[-1]
+    assert kept["tried"][-1] == tried[-1]
+    assert all(artifacts[key] == value for key, value in kept["artifacts"].items())
 
 
 def test_a_ledger_whose_newest_entries_overflow_keeps_the_newest_event(monkeypatch):

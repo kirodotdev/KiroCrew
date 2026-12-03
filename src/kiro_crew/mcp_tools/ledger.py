@@ -131,7 +131,7 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
     while True:
         for ensure_ascii in (False, True):
             text = render(ensure_ascii)
-            if _arrives_whole(text, (len(events), len(tried), len(artifacts))):
+            if _arrives_whole(text):
                 return text
         if len(tried) > 1 or len(events) > 1:
             (tried if len(tried) >= len(events) else events).pop(0)
@@ -149,15 +149,15 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
             return text
 
 
-def _arrives_whole(text: str, sizes: tuple[int, int, int]) -> bool:
-    """Whether *text* survives the reply sanitizer as the trimmed read it encodes.
+def _arrives_whole(text: str) -> bool:
+    """Whether *text* reaches the reader as the trimmed read it encodes.
 
     ``build_tool_response`` runs every reply through ``sanitize_string`` before the
-    cut, and on unescaped JSON that pass can change the syntax, not only the text: NFC
-    composes a combining mark into the ``n`` of a ``\\n`` escape, and two artifact
-    keys can normalize to one. So the candidate is measured, parsed and counted
-    (events, tried, artifacts) as it will be sent. The raw length is checked first,
-    because the sanitizer costs a pass over the whole text.
+    cut, and on unescaped JSON that pass changes more than whitespace: NFC composes a
+    combining mark into the ``n`` of a ``\\n`` escape, merges two artifact keys, and
+    rewrites a decomposed file name in an artifact pointer. So the candidate must
+    fit and decode, as it will be sent, to exactly the document it encodes. The raw
+    length is checked first, because the sanitizer costs a pass over the whole text.
     """
     # shortcut: text the sanitizer would shrink (zero-width characters in an
     # artifact) is trimmed by its raw length; sanitize first if one ever matters.
@@ -167,16 +167,9 @@ def _arrives_whole(text: str, sizes: tuple[int, int, int]) -> bool:
     if len(sent) > _READ_BUDGET_CHARS:
         return False
     try:
-        doc = json.loads(sent)
+        return bool(json.loads(sent) == json.loads(text))
     except ValueError:
         return False
-    read = doc.get("state") or {}
-    got = (
-        len(doc.get("events") or []),
-        len(read.get("tried") or []),
-        len(read.get("artifacts") or {}),
-    )
-    return got == sizes
 
 
 def session_ledger_record(name: str, args: dict[str, Any]) -> str:
