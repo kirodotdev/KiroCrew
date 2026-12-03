@@ -523,7 +523,12 @@ Positions are held to the scroll range, so Safari's elastic overscroll settling 
 is not an upward move. A downward return into the slack re-arms it. The reasoning trace also releases on an
 upward wheel over a box that can scroll, before its scroll event lands, so a chunk
 committing in between cannot cancel the wheel's scroll. Collapsing and reopening the
-trace re-arms it.
+trace re-arms it. Its position and latch outlive the row: an open trace that remounts
+(its turn regrouping it under `TurnBlock` when the first tool call lands, or the
+virtualiser recycling it) goes back to where it was, still following or still
+released, from the row disclosure store (`useRowScroll`). The saved state is scoped
+to the slot and cleared on collapse, so a reopened trace and another session's rows
+start fresh.
 
 **Re-entering a Bot's chat lands on the last message the reader saw.** The
 persisted reading position above answers a reader who left mid-transcript and is
