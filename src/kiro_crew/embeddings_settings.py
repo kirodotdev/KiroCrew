@@ -41,6 +41,10 @@ class EmbeddingWork:
     cancelled: threading.Event = field(default_factory=threading.Event)
     priority: int = 2
     phases: list[tuple[str, float]] = field(default_factory=list)
+    #: Whether a row scan under this work stops once it expired (:func:`stop_if_abandoned`).
+    #: Only an owner whose caller discards a late answer sets it: a thread cannot be
+    #: cancelled, so without the stop an abandoned scan keeps its worker to the end.
+    stop_scans: bool = False
 
     def expired(self) -> bool:
         return self.cancelled.is_set() or time.monotonic() >= self.deadline
@@ -61,6 +65,32 @@ def enter_work_phase(phase: str) -> None:
     work = embedding_work.get()
     if work is not None and work.phases:
         work.phases.append((phase, time.monotonic()))
+
+
+class ScanAbandoned(Exception):
+    """A row scan stopped because the work it served expired and nobody waits for it.
+
+    Not a ``TimeoutError``: on 3.11+ that is an ``OSError``, which store-read handlers
+    catch as an unreadable store. ``executors.run_with_recall_deadline``, the one owner
+    that sets ``stop_scans``, turns it into its own timeout.
+    """
+
+
+#: A scan looks at its deadline once per this many rows: often enough to free its worker
+#: within milliseconds of the deadline, rarely enough to cost nothing measurable.
+SCAN_CHECK_ROWS = 256
+
+
+def stop_if_abandoned(scanned: int) -> None:
+    """Raise :class:`ScanAbandoned` when the caller's work stops scans and has expired.
+
+    *scanned* is the row a scan is on; only every :data:`SCAN_CHECK_ROWS`-th row checks.
+    """
+    if scanned % SCAN_CHECK_ROWS:
+        return
+    work = embedding_work.get()
+    if work is not None and work.stop_scans and work.expired():
+        raise ScanAbandoned("the caller's deadline passed during the scan")
 
 
 @contextmanager

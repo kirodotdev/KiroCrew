@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_v2
-from kiro_crew.embeddings import PRIORITY_INTERACTIVE
+from kiro_crew.embeddings import PRIORITY_INTERACTIVE, stop_if_abandoned
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
@@ -175,6 +175,25 @@ def search_episodic(
     """
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
+    if recall_query is not None and store.algorithm_version == "v2":
+        # The V2 scan takes the store lock only to read its rows and scores them
+        # outside it: holding it for the whole scan made every parallel recall
+        # and every write to this store wait. A space that changes after this
+        # check is caught by the check recall makes again before it answers,
+        # which retries keyword-only.
+        with store._db_lock:
+            store._check_recall_query(recall_query)
+        return store._search_episodic_v2(
+            recall_query.vector,
+            query_text,
+            limit,
+            mmr,
+            tag_filter,
+            relevance_filter,
+            conversation_id=conversation_id,
+            session_affinity=session_affinity,
+            recency_boost=recency_boost,
+        )
     if recall_query is not None:
         # Inference has already finished. Keep the identity check and the
         # local vector/index reads together, never the model wait.
@@ -394,12 +413,17 @@ def search_episodic_v2(
         skip=False,
         instructed=instructed,
     )
-    rows = _index_rows.episode_rows(store, found)
+    stop_if_abandoned(0)
+    # The rows and their eligibility are read under the store lock, so one write
+    # (a bulk forget) lands wholly before or after them; the scoring is not.
+    with store._db_lock:
+        eligible = store._eligible_rows(_index_rows.episode_rows(store, found), "episode")
     query_terms = memory_v2.terms(query_text)
     similarity = store._stored_similarity_scorer(query_embedding)
     now = vm.datetime.now(tz=timezone.utc)
     candidates = []
-    for raw in store._eligible_rows(rows, "episode"):
+    for scanned, raw in enumerate(eligible):
+        stop_if_abandoned(scanned)
         row = dict(raw)
         if tag_filter and not store._matches_tags(row, tag_filter):
             continue
