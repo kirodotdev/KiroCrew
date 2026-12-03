@@ -1,0 +1,798 @@
+"""Pinned memory: memories a chat pins so they are sent again after every compaction.
+
+A pin names one EXISTING memory of the chat's own store (a fact, a lesson or an
+episode) by the id the Memory page shows. The chat keeps only which memories it
+pinned; the text is read from the store each time it is sent, so an edited memory
+is sent as it reads now and a deleted one stops being sent:
+
+- on the first prompt after a compaction or window rebuild (:func:`compaction_block`);
+- inside a running turn, right after the backend compacted it (:func:`midturn_text`,
+  steered by the dashboard turn loop).
+
+**The list lives in the transcript's metadata line**, field :data:`FIELD`:
+``{"store": <the store's legacy name, "" for Global>, "pins": [...]}``, at most
+:data:`MAX_PINS`. It follows the transcript through delete, restore, rotation and
+rewind, is read each time and never cached, and an unreadable line is
+:class:`ReadError`, never an empty list. Only the gateway route
+(``dashboard/handlers/pinned_memory.py``) adds or removes pins; a send writes the line
+only to drop a pin whose memory is gone, to follow a replaced lesson, or to record
+that a notice was given.
+
+Each pin carries the incarnation token its memory had when it was pinned
+(:func:`kiro_crew.memory_record_metadata.incarnation_of`). A fact deleted and later
+saved again under the same key keeps its id but gets a new token, so the pin reads
+it as deleted rather than as the new, unrelated value.
+
+**One binding.** :func:`chat_binding` is the only way pin code learns a chat's store
+and whether it may pin at all. It serves ordinary dashboard chats, bot chats and a
+bot's work chats; a cron chat, a chat connected to Slack or another channel, and a
+transcript whose first line is not a metadata line are refused with a reason, as is a
+chat whose store cannot be told (never Global by default). The chat's mode is checked
+again right before every write and every send: a temporary chat gets nothing, an
+incognito one may list, pin and unpin existing memories but saves none.
+
+Sizes: one entry is sent up to :data:`ENTRY_MAX_CHARS`; a longer one is not sent and
+gets one line saying so. Past :data:`SOFT_CHARS` the block carries one line asking
+the agent to unpin some, and nothing past :data:`HARD_CHARS` is sent.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, Final
+
+logger = logging.getLogger(__name__)
+
+#: The metadata-line field holding a chat's pins.
+FIELD: Final = "pinned_memories"
+#: Pins one chat may hold.
+MAX_PINS: Final = 20
+#: The kinds of memory a pin can name, as the Memory page names them.
+KINDS: Final = ("fact", "directive", "episode")
+#: Kinds sent under the lessons context group, and under the memory group.
+LESSON_KINDS: Final = frozenset({"directive"})
+MEMORY_KINDS: Final = frozenset({"fact", "episode"})
+#: ``meta.kind`` of a notice row a send gives in the chat.
+NOTICE_KIND: Final = "pinned_memory_notice"
+#: Why a notice was given; each is also kept in a pin's ``said`` so it is given once.
+SAID_DELETED: Final = "deleted"
+SAID_REPLACED: Final = "replaced"
+SAID_EXPIRED: Final = "expired"
+SAID_TOO_LONG: Final = "too_long"
+_SAID: Final = frozenset({SAID_DELETED, SAID_REPLACED, SAID_EXPIRED, SAID_TOO_LONG})
+#: The header every block opens with, so the model never reads it as the user.
+PINNED_MEMORY_PREFIX: Final = "[Kiro Crew pinned memory]"
+PINNED_MEMORY_END: Final = "[End of pinned memory]"
+#: Sent text past which the block and the route's answers ask the agent to unpin some.
+#: About 10 person-taught rules at their p90 length (688 chars, 456 rules in one
+#: real store), and 16% of the 37,000-char rule budget.
+SOFT_CHARS: Final = 6_000
+#: Sent text the block never passes: 5x the soft line, still under the rule budget.
+HARD_CHARS: Final = 30_000
+#: One entry's text: about twice the longest person-taught rule seen (1,015 chars).
+ENTRY_MAX_CHARS: Final = 2_000
+#: Sessions whose render gate this process keeps.
+# shortcut: an LRU bound, so a session idle past 512 others reads as "no build yet"
+# and gets no mid-turn send until its next prompt build; make it per-slot state if
+# that shows.
+_SESSIONS_KEPT: Final = 512
+
+MODE_OFF: Final = "off"
+MODE_ENFORCE: Final = "enforce"
+
+_BLOCK_INTRO: Final = (
+    "Memories this chat pinned, as they read now. Each applies until it is unpinned.\n"
+)
+
+#: The notice each reason gives, in the language the transcript's other notices use.
+_NOTICES: Final = {
+    SAID_DELETED: "A pinned memory was deleted, so it is no longer pinned.",
+    SAID_REPLACED: "A pinned lesson was replaced by a newer one; the newer one is pinned now.",
+    SAID_EXPIRED: "A pinned memory has expired. It is still sent because it is pinned.",
+    SAID_TOO_LONG: (
+        f"A pinned memory is longer than {ENTRY_MAX_CHARS:,} characters, so it is not sent."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Pin:
+    """One pinned memory: which record, the life of it that was pinned, and what was said."""
+
+    kind: str
+    id: str
+    incarnation: str
+    pinned_at: float
+    said: tuple[str, ...] = ()
+
+    @property
+    def ref(self) -> tuple[str, str]:
+        return (self.kind, self.id)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "id": self.id,
+            "incarnation": self.incarnation,
+            "pinned_at": self.pinned_at,
+            "said": list(self.said),
+        }
+
+
+@dataclass(frozen=True)
+class Pins:
+    """A chat's pins, oldest first, and the store their ids belong to."""
+
+    store: str = ""
+    pins: tuple[Pin, ...] = ()
+
+    def to_json(self) -> dict[str, Any]:
+        return {"store": self.store, "pins": [p.to_json() for p in self.pins]}
+
+    def find(self, kind: str, record_id: str) -> Pin | None:
+        return next((p for p in self.pins if p.ref == (kind, record_id)), None)
+
+    def without(self, kind: str, record_id: str) -> Pins:
+        return replace(self, pins=tuple(p for p in self.pins if p.ref != (kind, record_id)))
+
+    def with_pin(self, pin: Pin) -> Pins:
+        return replace(self, pins=(*self.pins, pin))
+
+
+def configured_mode() -> str:
+    """``memory.pinned_memory`` from the live config; the default when unreadable."""
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.memory_sections import pinned_memory_mode_from
+
+        return pinned_memory_mode_from(getattr(KiroCrewConfig.load().memory, "pinned_memory", None))
+    except Exception:
+        logger.debug("Could not read memory.pinned_memory; using the default", exc_info=True)
+        return MODE_OFF
+
+
+def kind_of_key(key: str) -> str:
+    """The kind a semantic row's key makes it: a lesson key is a directive."""
+    return "directive" if key.startswith("lesson.") else "fact"
+
+
+def _pin_from_json(raw: object) -> Pin | None:
+    if not isinstance(raw, dict):
+        return None
+    kind, record_id, token = raw.get("kind"), raw.get("id"), raw.get("incarnation", "")
+    if kind not in KINDS or not isinstance(record_id, str) or not record_id:
+        return None
+    if not isinstance(token, str):
+        return None
+    pinned_at = raw.get("pinned_at")
+    said = raw.get("said")
+    return Pin(
+        kind,
+        record_id,
+        token,
+        float(pinned_at) if isinstance(pinned_at, (int, float)) else 0.0,
+        tuple(s for s in said if s in _SAID) if isinstance(said, list) else (),
+    )
+
+
+def pins_from_json(raw: object) -> Pins | None:
+    """A stored :data:`FIELD` value, or ``None`` when it is not one this module wrote."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("pins"), list):
+        return None
+    store = raw.get("store", "")
+    if not isinstance(store, str):
+        return None
+    pins = []
+    for item in raw["pins"]:
+        pin = _pin_from_json(item)
+        if pin is None:
+            return None
+        pins.append(pin)
+    return Pins(store, tuple(pins))
+
+
+class ReadError(Exception):
+    """The chat's pins could not be read; nothing may be sent or changed from a guess."""
+
+
+def _log(log: Any) -> Any:
+    if log is not None:
+        return log
+    from kiro_crew.history import ConversationLog
+
+    return ConversationLog()
+
+
+def _stored(metadata: Mapping[str, Any]) -> Pins | None:
+    """The pins *metadata* holds: empty when it holds none, ``None`` when it is malformed."""
+    raw = metadata.get(FIELD)
+    return Pins() if raw is None else pins_from_json(raw)
+
+
+def load(session_key: str, log: Any = None) -> Pins:
+    """The chat's pins, read from its transcript's metadata line each time.
+
+    Raises :class:`ReadError` when the line cannot be read or the field is malformed,
+    so an unreadable list is never taken for an empty one.
+    """
+    try:
+        metadata, readable = _log(log).get_metadata_status(session_key)
+    except Exception as exc:
+        logger.warning("pinned memory: metadata unreadable for %s", session_key)
+        raise ReadError(session_key) from exc
+    pins = _stored(metadata) if readable and isinstance(metadata, dict) else None
+    if pins is None:
+        raise ReadError(session_key)
+    return pins
+
+
+def can_hold_pins(session_key: str, log: Any = None) -> bool:
+    """Whether the chat has a transcript whose metadata line the pin writer can write.
+
+    Asks the writer's own rule (the projection's line replacement), so a legacy
+    transcript whose first line is a message, which the writer leaves as it is,
+    answers ``False``.
+    """
+    from kiro_crew.history import TRANSCRIPT_HEADER_MAX_BYTES
+
+    log = _log(log)
+    try:
+        with open(log._path(session_key), encoding="utf-8", errors="replace") as handle:
+            head = handle.readline(TRANSCRIPT_HEADER_MAX_BYTES)
+    except FileNotFoundError:
+        return False
+    return log._metadata_projection._metadata_replacement(session_key, head, {}) is not None
+
+
+def save(
+    session_key: str,
+    before: Pins,
+    after: Pins,
+    log: Any = None,
+    *,
+    binding: Binding | None = None,
+    extra: Mapping[str, Any] | None = None,
+    guard: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> bool:
+    """Write *after* when the line still holds *before*; ``True`` once it is on disk.
+
+    A transcript that does not exist (deleted meanwhile) is never recreated, and a
+    write another writer beat is refused rather than overwritten. With *binding*,
+    the chat's mode is checked again against the line the write holds. *extra* are
+    more fields for the same line, written only when *guard* also accepts it.
+    """
+    try:
+        return bool(
+            _log(log).update_metadata_if(
+                session_key,
+                {FIELD: after.to_json(), **(extra or {})},
+                lambda metadata: _stored(metadata) == before
+                and (guard is None or guard(metadata))
+                and (binding is None or still_bound(binding, metadata)),
+                require_existing=True,
+                require_write=True,
+            )
+        )
+    except Exception:
+        logger.warning("pinned memory: could not write the pins of %s", session_key, exc_info=True)
+        return False
+
+
+# ── Records ──
+
+
+@dataclass(frozen=True)
+class Record:
+    """What a pinned id names in its store right now."""
+
+    live: bool
+    #: The token of the record's current life (``""`` before tokens were kept).
+    incarnation: str = ""
+    #: The text a block sends: redacted and with look-alike frames neutralized.
+    text: str = ""
+    expired: bool = False
+    #: The lesson key that replaced a superseded lesson, else ``""``.
+    successor: str = ""
+
+
+def _vectors_for(store: str) -> Any:
+    """The vector tier of *store* (``""`` for Global) when it is open, else ``None``."""
+    from kiro_crew.context import ContextBuilder
+
+    return ContextBuilder.get_memory_for(memory_store=store or None).vector_store
+
+
+def _successor(vectors: Any, key: str) -> str:
+    """The key that superseded the lesson *key*, from its supersede event, else ``""``."""
+    row = vectors._fetch_one_locked(
+        "SELECT new_value FROM memory_events WHERE memory_key = ? AND event_type = 'delete' "
+        "ORDER BY id DESC LIMIT 1",
+        (key,),
+    )
+    try:
+        value = json.loads(row[0]) if row is not None and row[0] else None
+    except (TypeError, ValueError):
+        return ""
+    winner = value.get("superseded_by") if isinstance(value, dict) else None
+    return winner if isinstance(winner, str) and winner.startswith("lesson.") else ""
+
+
+def _value_text(kind: str, key: str, value_json: object) -> str:
+    """A semantic row as prose: a lesson's rule with its NOT clause and scope, a fact's key and value."""
+    from kiro_crew.vector_memory_runtime.lessons import _lesson_display_text, _lesson_scope
+
+    try:
+        decoded = json.loads(value_json) if isinstance(value_json, str) else value_json
+    except (TypeError, ValueError, RecursionError):
+        decoded = value_json
+    if kind == "directive":
+        text = _lesson_display_text(decoded)
+        scope = _lesson_scope(decoded)
+        return f"{text} (scope: {scope})" if text and scope else text
+    shown = decoded if isinstance(decoded, str) else json.dumps(decoded, ensure_ascii=False)
+    return f"{key}: {shown}"
+
+
+def _scrubbed(text: str) -> str:
+    """*text* redacted and neutralized as recalled memory is, on one line."""
+    from kiro_crew.context import _neutralize_structural_markers
+    from kiro_crew.context_assembly.markers import (
+        neutralize_memory_frame,
+        neutralize_pinned_memory_frame,
+    )
+    from kiro_crew.dashboard.handlers._shared import _redact_memory_field
+
+    redacted = _redact_memory_field(text)
+    cleaned = neutralize_pinned_memory_frame(
+        neutralize_memory_frame(_neutralize_structural_markers(redacted))
+    )
+    return " ".join(cleaned.split())
+
+
+def read_record(vectors: Any, kind: str, record_id: str) -> Record:
+    """The record *kind*/*record_id* names in *vectors*, read by id; raises on a failed read."""
+    from kiro_crew.memory_record_metadata import (
+        eligible,
+        get_record_metadata,
+        incarnation_of,
+        record_id_for,
+    )
+
+    if kind == "episode":
+        sql = "SELECT id, text, is_deleted FROM episodic_memories WHERE id = ?"
+    elif kind_of_key(record_id) == kind:
+        sql = "SELECT key, value_json, is_deleted FROM semantic_memory WHERE key = ?"
+    else:
+        return Record(live=False)
+    row = vectors._fetch_one_locked(sql, (record_id,))
+    meta_id = record_id_for(kind, record_id)
+    with vectors._db_lock:
+        meta = get_record_metadata(vectors.db, meta_id)
+        token = incarnation_of(vectors.db, meta_id)
+    status = meta.get("status") or "active"
+    if row is not None and row[2] and status != "expired":
+        # Tombstoned. A record retired as expired keeps its row and is still sent.
+        row = None
+    if row is None:
+        successor = ""
+        if kind == "directive" and status == "superseded":
+            successor = _successor(vectors, record_id)
+        return Record(live=False, incarnation=token, successor=successor)
+    if status not in ("active", "expired"):
+        return Record(live=False, incarnation=token)
+    # Expired: the status says so, or the validity window has closed.
+    expired = status == "expired" or not eligible({**meta, "status": "active", "valid_from": ""})
+    return Record(
+        live=True, incarnation=token, text=entry_text(kind, record_id, row[1]), expired=expired
+    )
+
+
+def life_for_pin(vectors: Any, kind: str, record_id: str) -> str:
+    """The life id a pin of this record takes, minting one for a record that has none.
+
+    ``""`` when the store keeps no life ids at all: such a store cannot pin.
+    """
+    from kiro_crew.memory_record_metadata import assign_life, has_incarnation_table, record_id_for
+
+    with vectors._db_lock:
+        if not has_incarnation_table(vectors.db):
+            return ""
+        token = assign_life(vectors.db, record_id_for(kind, record_id))
+        vectors.db.commit()
+    return token
+
+
+def entry_text(kind: str, record_id: str, stored: object) -> str:
+    """The text a block sends for a record of *kind* whose stored value is *stored*.
+
+    *stored* is an episode's text or a semantic row's ``value_json``. The pin route
+    renders a memory it is about to save the same way, to check its size first.
+    """
+    raw = stored if kind == "episode" else _value_text(kind, record_id, stored)
+    return _scrubbed(str(raw or ""))
+
+
+# ── Notices ──
+
+#: Gives one notice row in a chat: ``(session_key, text, meta) -> given``. The
+#: dashboard registers one that appends through the chat's live window; without one,
+#: or when it gives nothing, the row is appended to the transcript.
+NoticeSink = Callable[[str, str, dict[str, Any]], bool]
+_notice_sink: NoticeSink | None = None
+
+
+def set_notice_sink(sink: NoticeSink | None) -> None:
+    """Register the dashboard's notice writer; ``None`` unregisters."""
+    global _notice_sink
+    _notice_sink = sink
+
+
+def notice_meta(reason: str, pin: Pin) -> dict[str, Any]:
+    return {"kind": NOTICE_KIND, "reason": reason, "memory": {"kind": pin.kind, "id": pin.id}}
+
+
+def _say(session_key: str, reason: str, pin: Pin, log: Any) -> None:
+    """Give the notice for *reason* in the chat. Never raises."""
+    text, meta = _NOTICES[reason], notice_meta(reason, pin)
+    try:
+        sink = _notice_sink
+        if sink is not None and sink(session_key, text, meta):
+            return
+        _log(log).append(session_key, "notice", text, cls="msg msg-info", extra_meta=meta)
+    except Exception:
+        logger.warning("pinned memory: notice for %s not given", session_key, exc_info=True)
+
+
+# ── Sends ──
+
+
+@dataclass
+class _Settled:
+    """A send's outcome: the list to write back, what to say, and what to send."""
+
+    after: Pins
+    said: list[tuple[str, Pin]] = field(default_factory=list)
+    entries: list[tuple[Pin, Record]] = field(default_factory=list)
+
+
+def _with_said(pin: Pin, reason: str, on: bool) -> Pin:
+    said = [s for s in pin.said if s != reason] + ([reason] if on else [])
+    return replace(pin, said=tuple(said))
+
+
+def _settle(pins: Pins, vectors: Any, *, now: float, kinds: frozenset[str]) -> _Settled:
+    """Resolve each pin of *kinds* against *vectors* and decide what changes.
+
+    A pin of a kind this send withholds is kept as it is, unread. Raises on a failed
+    read.
+    """
+    out = _Settled(after=replace(pins, pins=()))
+    taken = {p.ref for p in pins.pins}
+    for pin in pins.pins:
+        if pin.kind not in kinds:
+            out.after = out.after.with_pin(pin)
+            continue
+        record = read_record(vectors, pin.kind, pin.id)
+        # An empty id never matches: it cannot tell two lives of one key apart.
+        same_life = bool(pin.incarnation) and record.incarnation == pin.incarnation
+        if record.live and same_life:
+            kept = _with_said(pin, SAID_EXPIRED, record.expired)
+            kept = _with_said(kept, SAID_TOO_LONG, len(record.text) > ENTRY_MAX_CHARS)
+            for reason in (SAID_EXPIRED, SAID_TOO_LONG):
+                if reason in kept.said and reason not in pin.said:
+                    out.said.append((reason, kept))
+            out.after = out.after.with_pin(kept)
+            out.entries.append((kept, record))
+            continue
+        live = (
+            _live_successor(vectors, record.successor, pin.id)
+            if record.successor and same_life and "directive" in kinds
+            else None
+        )
+        if live is not None and ("directive", live[0]) not in taken:
+            # A lesson rewritten as a new one, perhaps more than once: followed to the
+            # live lesson that replaced it, and said once.
+            key, successor = live
+            moved = Pin("directive", key, successor.incarnation, now)
+            taken.add(moved.ref)
+            out.after = out.after.with_pin(moved)
+            out.said.append((SAID_REPLACED, moved))
+            out.entries.append((moved, successor))
+            continue
+        out.said.append((SAID_DELETED, pin))
+    return out
+
+
+def _live_successor(vectors: Any, key: str, start: str) -> tuple[str, Record] | None:
+    """The live lesson the recorded replacements from *start* end on, through *key*.
+
+    ``None`` when a lesson on the way has no recorded successor or the chain loops.
+    """
+    seen = {start}
+    while key and key not in seen:
+        seen.add(key)
+        record = read_record(vectors, "directive", key)
+        if record.live:
+            return key, record
+        key = record.successor
+    return None
+
+
+def size_line(count: int, chars: int) -> str:
+    """The one line asking the agent to unpin some, ``""`` at or under the soft line."""
+    if chars <= SOFT_CHARS:
+        return ""
+    return (
+        f"Pinned memory sends {count} memories, {chars:,} characters, over the suggested "
+        f"{SOFT_CHARS:,}. Unpin the ones that no longer apply (pinned_memory op=unpin)."
+    )
+
+
+def render(entries: list[tuple[Pin, Record]]) -> str:
+    """The pinned memories as one block, ``""`` when there are none."""
+    if not entries:
+        return ""
+    lines: list[str] = []
+    chars = sent = skipped = 0
+    for pin, record in entries:
+        label = f"- [{pin.kind} {pin.id}] "
+        if len(record.text) > ENTRY_MAX_CHARS:
+            lines.append(label + f"(not sent: longer than {ENTRY_MAX_CHARS:,} characters)\n")
+            continue
+        if chars + len(record.text) > HARD_CHARS:
+            skipped += 1
+            continue
+        chars += len(record.text)
+        sent += 1
+        lines.append(label + record.text + "\n")
+    if skipped:
+        lines.append(
+            f"{skipped} more pinned memories were not sent: together they pass "
+            f"{HARD_CHARS:,} characters.\n"
+        )
+    nudge = size_line(sent, chars)
+    return (
+        PINNED_MEMORY_PREFIX
+        + "\n"
+        + _BLOCK_INTRO
+        + "".join(lines)
+        + (nudge + "\n" if nudge else "")
+        + PINNED_MEMORY_END
+        + "\n"
+    )
+
+
+class Refused(Exception):
+    """Pin code may not act for this chat; ``reason`` names why, for the tool to say."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Binding:
+    """A chat pin code may act for: its store (``""`` for Global) and its mode."""
+
+    session_key: str
+    store: str
+    mode: str
+    log: Any = field(compare=False, repr=False, default=None)
+
+
+#: Facts only the dashboard knows about a chat it holds: ``(mode or None, connected
+#: to a channel)``. Registered by the dashboard; without one, the transcript says.
+LiveSource = Callable[[str], "tuple[str | None, bool]"]
+_live_source: LiveSource | None = None
+
+
+def set_live_source(source: LiveSource | None) -> None:
+    """Register the dashboard's reader of a live chat's mode and channel link."""
+    global _live_source
+    _live_source = source
+
+
+def _supported_key(session_key: str) -> bool:
+    """Whether *session_key* names a dashboard chat: ordinary, a bot's, or a bot's work chat."""
+    from kiro_crew.members import is_member_app_turn_key
+
+    return (
+        session_key.startswith("dashboard:")
+        and session_key != "dashboard:ui"
+        and not is_member_app_turn_key(session_key)
+    )
+
+
+def _channel_key(session_key: str) -> bool:
+    """Whether *session_key* is a messaging channel's own session (a Slack thread and the like)."""
+    from kiro_crew.messaging.link import is_channel_session_key
+    from kiro_crew.validation import SLACK_THREAD_TS_RE
+
+    return is_channel_session_key(session_key) or bool(SLACK_THREAD_TS_RE.fullmatch(session_key))
+
+
+def _mode_and_link(session_key: str, metadata: Mapping[str, Any], execution: Any) -> str:
+    """The chat's strictest mode now; raises :class:`Refused` for a channel chat or a
+    mode that cannot be told."""
+    if metadata.get("linked_session_key") or metadata.get("channel_origin"):
+        raise Refused("channel_chat")
+    modes = [str(metadata.get("memory_mode") or "persistent")]
+    if execution is not None:
+        modes.append(str(execution.memory_mode))
+    source = _live_source
+    if source is not None:
+        live_mode, linked = source(session_key)
+        if linked:
+            raise Refused("channel_chat")
+        if live_mode is not None:
+            modes.append(str(live_mode))
+    from kiro_crew.execution_context import stricter_memory_mode
+
+    try:
+        mode = stricter_memory_mode(*modes)
+    except ValueError as exc:
+        raise Refused("restricted_session") from exc
+    if mode == "temporary":
+        raise Refused("restricted_session")
+    return mode
+
+
+def chat_binding(session_key: str, log: Any = None) -> Binding:
+    """The store and mode of *session_key*, or :class:`Refused` with the reason.
+
+    The only way pin code learns a chat's store. The store is the one the chat's
+    execution record names; with no record, a chat whose transcript names no store is
+    an ordinary Global chat, and one whose transcript names a store is refused, since
+    that store cannot be verified. An unreadable record is refused, never Global.
+    """
+    from kiro_crew import execution_context
+    from kiro_crew.memory_provider.chokepoints import session_route
+
+    if not _supported_key(session_key):
+        raise Refused("channel_chat" if _channel_key(session_key) else "unsupported_chat")
+    log = _log(log)
+    if not can_hold_pins(session_key, log):
+        raise Refused("no_transcript")
+    try:
+        metadata, readable = log.get_metadata_status(session_key)
+        execution = execution_context.read_session_execution(session_key)
+    except Exception as exc:
+        raise Refused("binding_unknown") from exc
+    if not readable or not isinstance(metadata, dict):
+        raise Refused("binding_unknown")
+    recorded = metadata.get("memory_store", "")
+    if not isinstance(recorded, str):
+        raise Refused("binding_unknown")
+    recorded = "" if recorded == "default" else recorded
+    store = execution.store.legacy_name if execution is not None else ""
+    if recorded and recorded != store:
+        raise Refused("binding_unknown")
+    mode = _mode_and_link(session_key, metadata, execution)
+    if session_route(store, session_key).replaces:
+        raise Refused("provider_memory")
+    return Binding(session_key, store, mode, log)
+
+
+def still_bound(binding: Binding, metadata: Mapping[str, Any] | None = None) -> bool:
+    """Whether *binding* still holds right now: same store, and no stricter mode.
+
+    Called right before each write and each send. *metadata* is the line a
+    compare-and-set already holds, so it is not read again under that lock.
+    """
+    from kiro_crew import execution_context
+
+    try:
+        if metadata is None:
+            line, readable = _log(binding.log).get_metadata_status(binding.session_key)
+            if not readable or not isinstance(line, dict):
+                return False
+            metadata = line
+        execution = execution_context.read_session_execution(binding.session_key)
+        store = execution.store.legacy_name if execution is not None else ""
+        mode = _mode_and_link(binding.session_key, metadata, execution)
+    except Exception:
+        return False
+    return store == binding.store and (mode == binding.mode or mode == "persistent")
+
+
+def send_block(session_key: str, log: Any = None, kinds: frozenset[str] = frozenset(KINDS)) -> str:
+    """The chat's pinned memories of *kinds* as they read now, settling any that changed.
+
+    Pins whose memory is gone are dropped and a replaced lesson is followed, each
+    said once in the chat. A failed read of the list or the store sends nothing and
+    changes nothing, and so does a chat whose memory another provider serves.
+    """
+    log = _log(log)
+    try:
+        binding = chat_binding(session_key, log)
+        pins = load(session_key, log)
+        if not pins.pins or not kinds:
+            return ""
+        if pins.store != binding.store:
+            # Pins taken while the chat read another store name none of this one's.
+            return ""
+        vectors = _vectors_for(binding.store)
+        if vectors is None:
+            return ""
+        settled = _settle(pins, vectors, now=time.time(), kinds=kinds)
+    except Refused:
+        return ""
+    except Exception:
+        logger.warning("pinned memory: not sent for %s", session_key, exc_info=True)
+        return ""
+    if settled.after != pins and save(session_key, pins, settled.after, log, binding=binding):
+        for reason, pin in settled.said:
+            if still_bound(binding):
+                _say(session_key, reason, pin, log)
+    # The mode is checked once more right before the block leaves.
+    return render(settled.entries) if still_bound(binding) else ""
+
+
+# ── Per-process memory ──
+
+
+@dataclass
+class _Session:
+    #: The pin kinds the newest prompt build of this session could carry, for the
+    #: mid-turn send.
+    kinds: frozenset[str] = frozenset()
+
+
+_lock = threading.Lock()
+_sessions: OrderedDict[str, _Session] = OrderedDict()
+
+
+def _session(session_key: str) -> _Session:
+    """The process's record for *session_key*; the caller holds ``_lock``."""
+    record = _sessions.get(session_key)
+    if record is None:
+        record = _sessions[session_key] = _Session()
+        while len(_sessions) > _SESSIONS_KEPT:
+            _sessions.popitem(last=False)
+    else:
+        _sessions.move_to_end(session_key)
+    return record
+
+
+def reset_for_tests() -> None:
+    global _notice_sink, _live_source
+    with _lock:
+        _sessions.clear()
+    _notice_sink = None
+    _live_source = None
+
+
+def remember_render(session_key: str, kinds: frozenset[str]) -> None:
+    """Keep which pin kinds this session's prompt build could carry, for the mid-turn send."""
+    with _lock:
+        _session(session_key).kinds = frozenset(kinds)
+
+
+def compaction_block(session_key: str, kinds: frozenset[str] = frozenset(KINDS)) -> str:
+    """The pinned memories of *kinds*, for the first prompt after a compaction or rebuild.
+
+    *kinds* are the kinds the prompt build's context groups admit.
+    """
+    remember_render(session_key, kinds)
+    if configured_mode() == MODE_OFF:
+        return ""
+    return send_block(session_key, kinds=kinds)
+
+
+def midturn_text(session_key: str) -> str:
+    """The block for a steer right after a mid-turn compaction, ``""`` when none.
+
+    Carries only the kinds the turn's own prompt build could carry, so a session the
+    build gave no lessons or memory to gets none of that kind here.
+    """
+    with _lock:
+        kinds = _session(session_key).kinds
+    if not kinds or configured_mode() == MODE_OFF:
+        return ""
+    return send_block(session_key, kinds=kinds)

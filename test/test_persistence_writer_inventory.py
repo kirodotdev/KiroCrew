@@ -109,6 +109,9 @@ EXEMPT = {
     "vector_memory_member.py::seed_item_if_absent": "storage primitive",
     "vector_memory_runtime/bulk_ingest.py::import_memory": "explicit user-initiated import",
     "vector_memory_runtime/bulk_ingest.py::migrate_from_markdown": "explicit one-shot migration",
+    # A chat's old text pins saved as facts, only the entries the owner chose from
+    # the printed plan, never an existing memory overwritten.
+    "pinned_memory_migration.py::_act": "explicit one-shot migration, chosen entry by entry",
     "vector_memory_runtime/bulk_ingest.py::promote_episodic_patterns": "explicit dashboard action",
     # A one-shot, user-initiated import (merge-only, never tombstones).
     "onboarding_import.py::_write_instruction": "user-initiated one-shot import",
