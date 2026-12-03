@@ -9,11 +9,9 @@ table below and unpacks the verified bytes into its own sealed prefix
 (:func:`kiro_crew.sandbox_site_prefix.gateway_site_prefix`), which is read-only to
 every sandboxed child.
 
-The trust anchor is the sha256 values **committed here**, not pip's ``RECORD`` or
-any other file written into the staging directory: a child that tampers with a
-staged wheel can also rewrite any manifest beside it, so only a hash the sandbox
-cannot write can be trusted. Verification reads each wheel's bytes once and unpacks
-those same in-memory bytes, so a swap between the check and the unpack cannot land.
+Only the sha256 values **committed here** are trusted; pip's ``RECORD`` and every
+other file in the staging directory are not. Verification reads each wheel's bytes
+once and unpacks those same in-memory bytes.
 Unpacking is a plain ``zipfile`` extract and runs no package code.
 
 Refreshing the table: fetch the digests from the PyPI JSON API
@@ -135,9 +133,9 @@ def _verified_wheel_bytes(wheel: Path) -> bytes:
 def _unpack_wheel_bytes(data: bytes, filename: str, dest_prefix: Path) -> None:
     """Unpack verified wheel bytes into the prefix with a plain zip extract.
 
-    Every entry is checked to stay within the prefix before anything is written, so a
-    crafted entry name cannot escape it. ``zipfile`` writes a link's target as a file
-    rather than creating a symlink, so there is no symlink escape either.
+    Every entry is checked to stay within the prefix before anything is written.
+    ``zipfile`` writes a link's target as a regular file rather than a symlink, so every
+    unpacked file stays inside the prefix.
     """
     dest_root = dest_prefix.resolve()
     with zipfile.ZipFile(io.BytesIO(data)) as zf:

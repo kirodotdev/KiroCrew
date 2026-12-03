@@ -7,9 +7,9 @@ FAISS accelerators are provisioned in a download, verify and promote split: a sa
 child downloads the pinned wheel into ``<data home>/provisioning-staging`` (a child-writable
 directory that is NEVER on the gateway's ``sys.path``), then the gateway verifies the
 wheel's sha256 against the committed table (:mod:`kiro_crew.provisioning_wheels`) and
-unpacks the verified bytes into ``gateway-site``, which it imports from. The trust anchor
-is the committed hash, not any file the sandbox wrote, so a tampered wheel -- even one with
-a self-consistent ``RECORD`` -- is refused.
+unpacks the verified bytes into ``gateway-site``, which it imports from. Only the
+committed hash is trusted, so a wheel whose hash differs -- even one with a
+self-consistent ``RECORD`` -- is refused.
 """
 
 from __future__ import annotations
@@ -164,9 +164,9 @@ def test_ensure_gateway_site_appends_to_path_without_running_pth(
         # Idempotent: a second call adds no duplicate.
         sandbox_site_prefix.ensure_gateway_site_on_path()
         assert sys.path.count(entry) == 1
-        # A .pth in the prefix is NOT processed: a plain append runs no import line
-        # (site.addsitedir would; sys.path.append does not).
-        (prefix / "evil.pth").write_text(
+        # A path configuration file in the prefix is not processed by a plain append
+        # (site.addsitedir would process it; sys.path.append does not).
+        (prefix / "extra.pth").write_text(
             "import kiro_crew.sandbox_site_prefix as m; m._PTH_RAN = True\n",
             encoding="utf-8",
         )
@@ -240,7 +240,9 @@ def test_happy_path_promote_unpacks_and_import_resolves_from_the_prefix(
     assert Path(spec.origin) == dest / "fakepkg" / "__init__.py"
 
 
-def test_a_tampered_wheel_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_wheel_with_a_different_hash_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from kiro_crew import provisioning_wheels as pw
 
     staging = tmp_path / "staging"
@@ -250,7 +252,7 @@ def test_a_tampered_wheel_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyP
     data = _make_wheel(staging / fn)
     _pin(monkeypatch, fn, hashlib.sha256(data).hexdigest())
     # A child rewrites the staged wheel after the pin was computed.
-    (staging / fn).write_bytes(data + b"tampered")
+    (staging / fn).write_bytes(data + b"extra")
 
     with pytest.raises(pw.PromoteError, match="sha256 mismatch"):
         pw.promote_staged_wheels(staging, dest, expected_dist="fakepkg")

@@ -3092,13 +3092,11 @@ Tightening only: no read+write row, mask or core disposition reads a declaration
 `test_sandbox_governance_mask.py`'s pin is unchanged.
 
 The gateway's own start-up files are read-only to every sandboxed child, in every tier,
-on both launchers. These are the files the gateway's interpreter reads or runs at the
-start of its next run: the whole `site-packages` directory (carried on
-`PlanHost.sealed_site_dir_targets` from `sandbox_tiers._resolved_site_package_dir_targets`,
-which covers the `*.pth` files, `sitecustomize`/`usercustomize`, and a BRAND-NEW `.pth` or
-`sitecustomize` a child would otherwise create there), plus the venv `pyvenv.cfg`, the
-`bin` entry script, and the `~/.local/bin` launcher (and the launcher's target when it is
-a symlink; carried on `PlanHost.startup_surface_targets` from
+on both launchers. These are the files the gateway's interpreter loads at start-up: the
+whole `site-packages` directory (carried on `PlanHost.sealed_site_dir_targets` from
+`sandbox_tiers._resolved_site_package_dir_targets`, so every file in it, present or new,
+is covered), plus the venv `pyvenv.cfg`, the `bin` entry script, and the
+`~/.local/bin/kirocrew` command (and its target when it is a symlink; carried on `PlanHost.startup_surface_targets` from
 `_resolved_startup_surface_targets`). Each target is resolved per process and listed only
 where it exists now, in both spellings. The legitimate writer of all of them is the
 installer or the gateway's own updater, which runs in the gateway process and is never
@@ -3117,12 +3115,11 @@ sha256 against a table committed in the source (`provisioning_wheels.PINNED_WHEE
 refreshed by hand from the PyPI JSON API) and unpacks the verified bytes with `zipfile`
 into `<data home>/gateway-site` (`gateway_site_prefix`), which the gateway adds to its own
 `sys.path` at start, AFTER the main `site-packages` (so a shipped distribution always wins)
-and with a PLAIN append rather than `site.addsitedir`, so no `.pth` file there is processed.
-The trust anchor is the committed hash, not pip's `RECORD` or any file in the staging area,
-because a child that tampers with a wheel can rewrite a manifest beside it; the wheel's
-bytes are read once and unpacked from the same bytes, so a swap between the check and the
-unpack cannot land, and a wheel with no pinned hash, a hash mismatch, or any extra file is
-refused and nothing is promoted. `gateway-site` is sealed read-only to every sandboxed
+and with a PLAIN append rather than `site.addsitedir`, so the prefix only adds an import
+location. Only the committed hash is trusted; pip's `RECORD` and every other file in the
+staging area are not. Each wheel's bytes are read once and unpacked from those same
+bytes, and a wheel with no pinned hash, a different hash, or any extra file is refused
+and nothing is promoted. `gateway-site` is sealed read-only to every sandboxed
 child exactly as the `site-packages` directories are (carried on
 `PlanHost.sealed_site_dir_targets` from `_resolved_gateway_site_targets` beside
 `_resolved_site_package_dir_targets`), so the only writer of a directory the gateway imports

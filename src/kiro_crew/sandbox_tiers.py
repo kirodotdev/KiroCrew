@@ -233,28 +233,20 @@ def startup_surface_targets_for(
 ) -> list[str]:
     """The gateway's start-up files to seal read-only for every sandboxed child.
 
-    These are the files the gateway's own interpreter reads or runs at the start of its
-    next run, so the process that owns them is the gateway and its updater, never a
-    sandboxed child:
+    These are the files the gateway's own interpreter loads at start-up. The installer
+    and the gateway's updater own them:
 
-    * ``<prefix>/pyvenv.cfg`` -- read at interpreter start to locate the base
-      interpreter and prefix;
-    * every ``*.pth`` already present in a ``site-packages`` on the path -- the ``site``
-      module runs any ``import`` line in them at start;
-    * ``sitecustomize.py`` / ``usercustomize.py`` already present there -- auto-imported
-      by ``site`` at start;
-    * the venv ``bin`` entry script ``<bin>/kirocrew`` -- the launcher the user and the
-      service run;
-    * ``~/.local/bin/kirocrew`` and, when it is a symlink, its target -- the launcher on
+    * ``<prefix>/pyvenv.cfg`` -- locates the base interpreter and prefix;
+    * the path configuration files and the customization modules already present in a
+      ``site-packages`` on the path, which the ``site`` module loads at start;
+    * the venv ``bin`` entry script ``<bin>/kirocrew`` that the user and the service run;
+    * ``~/.local/bin/kirocrew`` and, when it is a symlink, its target -- the command on
       ``PATH``.
 
-    This function lists the start-up files that sit OUTSIDE ``site-packages`` --
-    ``pyvenv.cfg`` at the prefix root, the ``bin`` entry script, and the ``~/.local/bin``
-    launcher. The ``*.pth`` and ``sitecustomize``/``usercustomize`` entries it also names
-    sit inside ``site-packages``, which :func:`_resolved_site_package_dir_targets` seals
-    whole; listing them here too is a redundant file-level floor. Sandboxed provisioning
-    installs into the separate writable prefix (:mod:`kiro_crew.sandbox_site_prefix`), so
-    nothing a sandboxed child legitimately writes lands in a sealed directory.
+    The ``site-packages`` entries are also covered by
+    :func:`_resolved_site_package_dir_targets`, which makes the whole directory
+    read-only; listing them here too is a file-level floor. Provisioning writes only to
+    directories outside these (:mod:`kiro_crew.sandbox_site_prefix`).
 
     Only paths that EXIST now: an absent file cannot be bind-mounted read-only, and the
     seal is a file-by-file floor. Lexical only, so it never stats here; the resolver
@@ -344,16 +336,13 @@ def _resolved_startup_surface_targets() -> tuple[str, ...]:
 def site_package_dir_targets_for(site_dirs: tuple[str, ...]) -> list[str]:
     """The ``site-packages`` directories to seal read-only for every sandboxed child.
 
-    The gateway's interpreter reads or runs several files from these directories at the
-    start of its next run (the ``*.pth`` import lines and ``sitecustomize``/
-    ``usercustomize``), and the installer and the gateway's own updater own them. Sealing
-    the directory -- not only the files in it now -- also stops a sandboxed child
-    CREATING a new ``.pth`` or ``sitecustomize`` there, which a per-file seal cannot.
+    The gateway imports from these directories and loads its start-up configuration from
+    them; the installer and the gateway's own updater own them. The whole directory is
+    read-only to sandboxed children, so every file in it, present or new, is covered.
 
-    Sandboxed provisioning that needs to add a distribution installs into the separate
-    writable prefix instead (:mod:`kiro_crew.sandbox_site_prefix`), which the gateway puts
-    on its own ``sys.path`` after these directories, so nothing a sandboxed child
-    legitimately writes lands here any more. The gateway process itself is never wrapped,
+    Provisioned accelerators are promoted by the gateway into its own prefix
+    (:mod:`kiro_crew.sandbox_site_prefix`), which it puts on ``sys.path`` after these
+    directories, so no sandboxed step needs to write here. The gateway process itself is never wrapped,
     so the installer and the updater keep writing these directories.
 
     Lexical only (never stats here); the resolver adds the canonical spelling and the

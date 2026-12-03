@@ -1,16 +1,15 @@
 """The gateway's start-up files are sealed read-only for every sandboxed child.
 
-The gateway's own interpreter reads or runs a fixed set of files at the start of its
-next run: ``pyvenv.cfg``, the ``*.pth`` files and ``sitecustomize``/``usercustomize`` in
-its ``site-packages``, the venv ``bin`` entry script, and the ``~/.local/bin`` launcher.
-Each is a file the gateway and its installer own; a sandboxed child never does. The seal
+The gateway's own interpreter loads a fixed set of files at start-up: ``pyvenv.cfg``, the
+path configuration and customization files in its ``site-packages``, the venv ``bin``
+entry script, and ``~/.local/bin/kirocrew``. The gateway and its installer own each
+one. The seal
 rides the same read-only floor as the install-root seal and the crew-home ceilings, so it
 holds for every write primitive a sandboxed child has, at ``standard``, ``cc`` and
 ``strict`` alike, on both the Linux namespace plan and the macOS Seatbelt profile.
 
-The directories that hold these files stay writable, so provisioning that installs a new
-distribution into ``site-packages`` keeps working; the seal lists the start-up files
-themselves, never the directory around them.
+The seal lists the start-up files themselves; the ``site-packages`` directory around
+them is covered as a whole by ``test_sandbox_site_prefix_seal.py``.
 """
 
 from __future__ import annotations

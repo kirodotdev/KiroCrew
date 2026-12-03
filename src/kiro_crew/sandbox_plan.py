@@ -226,16 +226,15 @@ class PlanHost:
     #: The running gateway's packaged install tree (both spellings), sealed read-only.
     #: Empty for an editable or from-source checkout.
     install_root_targets: tuple[str, ...] = ()
-    #: The running gateway's start-up files (both spellings): ``pyvenv.cfg``, the
-    #: ``*.pth`` files, ``sitecustomize``/``usercustomize``, the venv ``bin`` entry script
-    #: and the ``~/.local/bin`` launcher -- each a FILE the interpreter reads or runs at
-    #: the start of its next run, sealed read-only while the directories around them stay
-    #: writable for provisioning. Only paths that exist now.
+    #: The running gateway's start-up files (both spellings): ``pyvenv.cfg``, the path
+    #: configuration and customization files in ``site-packages``, the venv ``bin`` entry
+    #: script and ``~/.local/bin/kirocrew`` -- each a FILE the interpreter loads at
+    #: start-up and the installer owns, read-only to sandboxed children. Only paths that
+    #: exist now.
     startup_surface_targets: tuple[str, ...] = ()
-    #: The running gateway's ``site-packages`` directories (both spellings), sealed
-    #: read-only so a sandboxed child cannot write, or CREATE a new ``.pth`` /
-    #: ``sitecustomize`` in, a directory the interpreter reads at the start of its next
-    #: run. Sandboxed provisioning installs into the separate writable prefix instead
+    #: The directories the gateway imports from (both spellings): its ``site-packages``
+    #: and the promoted ``gateway-site`` prefix, read-only to sandboxed children so the
+    #: gateway and its installer are their only writers
     #: (:mod:`kiro_crew.sandbox_site_prefix`). Only directories that exist now.
     sealed_site_dir_targets: tuple[str, ...] = ()
     #: Every entry resolving a read-only seal (``run``, the kiro agents tree, the Bot-move
@@ -1284,13 +1283,11 @@ def _namespace_plan(
     # liftable by ``extra_visible_dirs`` (that list lifts masks, never seals), and the
     # updater that legitimately writes it runs in the gateway process, unwrapped.
     readonly.extend(path for path in host.install_root_targets if path not in kept)
-    # The gateway's own start-up files: the files the interpreter reads or runs at the
-    # start of its next run. Sealed file-by-file so the directories around them stay
-    # writable; the legitimate writer is the installer/updater, which runs unwrapped.
+    # The gateway's own start-up files, listed file by file. Their writer is the
+    # installer/updater, which runs unwrapped.
     readonly.extend(path for path in host.startup_surface_targets if path not in kept)
-    # The gateway's own site-packages directories: read-only so a sandboxed child cannot
-    # write, or create a new .pth / sitecustomize in, a directory the interpreter reads at
-    # the start of its next run. Provisioning installs into the separate writable prefix.
+    # The directories the gateway imports from (site-packages and gateway-site). Their
+    # writers are the installer and the gateway's own promote step, both unwrapped.
     readonly.extend(path for path in host.sealed_site_dir_targets if path not in kept)
     # The seals an operator's write exception is refused for holding: every one above,
     # and not the git control files below (:attr:`PlanHost.git_control_readonly`).

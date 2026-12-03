@@ -66,8 +66,8 @@ def ensure_gateway_site_on_path() -> Path:
 
     Called once from the start-of-process hook (:func:`config.paths.ensure_data_home`).
     Idempotent: a second call neither re-creates the directory nor adds a second
-    ``sys.path`` entry. Appends plainly -- never :func:`site.addsitedir` -- so no ``.pth``
-    file is processed; the gateway imports packages the promote step unpacked here, and
+    ``sys.path`` entry. Appends plainly -- never :func:`site.addsitedir` -- so the prefix
+    only adds an import location; the gateway imports packages the promote step unpacked here, and
     only on demand. The main ``site-packages`` is earlier on the path, so a package the
     gateway ships always wins over one provisioned here. Best-effort on the ``mkdir``:
     a prefix that cannot be created means a later promote fails with a readable error,

@@ -942,10 +942,8 @@ def ensure_data_home() -> Path:
     # filesystem that refuses both still boots.
     _ensure_crew_log_root(home, restrict_dir_to_owner)
     # Put the gateway-owned provisioning prefix on sys.path, after the main
-    # site-packages and with a plain append so no .pth file in it is processed. The
-    # gateway unpacks hash-verified wheels there and imports from there; it is sealed
-    # read-only to sandboxed children, so a child cannot write anything the gateway
-    # imports.
+    # site-packages with a plain append. The gateway unpacks hash-verified wheels there
+    # and imports from there; the prefix is read-only to sandboxed children.
     from kiro_crew.sandbox_site_prefix import ensure_gateway_site_on_path
 
     try:
