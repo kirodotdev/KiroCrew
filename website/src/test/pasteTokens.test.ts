@@ -245,28 +245,27 @@ describe('pasteTokens', () => {
   describe('fenceCodePasteInDraft', () => {
     it('keeps code plain after a chip whose content leaves a fence open', () => {
       const open = block({ id: 'open', content: '```python\na = 1\nb = 2' })
-      expect(fenceCodePasteInDraft(PYTHON_PASTE, `${formatToken(open)}\n`, [open], '')).toBeNull()
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, `${formatToken(open)}\n`, [open], '', true)).toBeNull()
     })
 
     it('fences code after a chip whose fence is closed', () => {
       const closed = block({ id: 'closed', lines: 14, content: FENCED_PYTHON })
-      expect(fenceCodePasteInDraft(PYTHON_PASTE, `why?${formatToken(closed)} thanks\n`, [closed], ''))
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, `why?${formatToken(closed)} thanks\n`, [closed], '', true))
         .toBe(FENCED_PYTHON)
     })
 
     it('fences code when a plain chip closes a typed fence', () => {
       const closing = block({ id: 'closing', content: 'a = 1\n```' })
       const before = `\`\`\`python\n${formatToken(closing)}\n`
-      expect(fenceCodePasteInDraft(PYTHON_PASTE, before, [closing], '')).toBe(FENCED_PYTHON)
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, before, [closing], '', true)).toBe(FENCED_PYTHON)
     })
 
     it('returns null for a code paste when Paste Code as a Code Block is off', () => {
-      localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: false }))
-      expect(fenceCodePasteInDraft(PYTHON_PASTE, '', [], '')).toBeNull()
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, '', [], '', false)).toBeNull()
     })
 
-    it('fences a code paste with nothing stored (the default)', () => {
-      expect(fenceCodePasteInDraft(PYTHON_PASTE, '', [], '')).toBe(FENCED_PYTHON)
+    it('fences a code paste when Paste Code as a Code Block is on', () => {
+      expect(fenceCodePasteInDraft(PYTHON_PASTE, '', [], '', true)).toBe(FENCED_PYTHON)
     })
   })
 

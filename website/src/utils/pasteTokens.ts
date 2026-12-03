@@ -2,7 +2,6 @@ import { safeGetItem, safeSetItem } from './safeStorage'
 import { mergeRecoveredDraft } from './chatDrafts'
 import { knowledgeEnvelopeEndInRow } from './knowledgeEnvelope'
 import { fenceCodePaste, onOwnLines, startsWithFence } from '../components/composerCodePaste'
-import { loadChatConfig } from '../pages/chat/ChatSettings'
 /**
  * Paste-token utilities.
  *
@@ -335,15 +334,16 @@ export function expandAll(text: string, blocks: PasteBlock[]): string {
 
 /** The fenced form of `text` pasted after `before`, or null to paste it as it is.
  *  The decision reads `before` with its chips expanded, as the draft is sent.
- *  Returns null while Settings > Chat > Paste Code as a Code Block is off. */
+ *  Returns null while `fencePastedCode` (Settings > Chat > Paste Code as a
+ *  Code Block) is off. */
 export function fenceCodePasteInDraft(
   text: string,
   before: string,
   blocks: PasteBlock[],
   editorData: string,
+  fencePastedCode: boolean,
 ): string | null {
-  // Read when the paste happens, so a change applies to the next paste.
-  if (!loadChatConfig().fencePastedCode) return null
+  if (!fencePastedCode) return null
   return fenceCodePaste(text, { editorData, draftBeforeCaret: expandAll(before, blocks) })
 }
 
