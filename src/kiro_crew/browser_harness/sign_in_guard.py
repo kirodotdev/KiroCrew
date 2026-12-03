@@ -33,21 +33,29 @@ host already signed in this browser context (a renewal). Any other host is one t
 tab's page moved to by itself (a script, a meta refresh, a link): with the
 provider's ``page_request_origin`` (below) it is signed for itself,
 ``via=page_move``; without it, it is ``origin_not_requested``. With that method, a
-sign-in URL the page built (a script that went to the sign-in host itself) never
-reaches the provider: it gets ``""`` and ``target.reason == "page_request"`` and
-starts its own sign-in at the origin. A URL a host's own HTTP 3xx answer named is
-handed on as it is only for a host in both domain lists; a host off them wrote that
-URL itself, so it is treated as page-built too, and a provider without the method
-signs no such host.
+sign-in URL the page built (a script that went to the sign-in host itself) reaches
+the provider marked ``target.reason == "page_request"``: the provider runs it only
+when its redirect names that same origin, and otherwise starts its own sign-in at
+the origin. A URL a host's own HTTP 3xx answer named is handed on unmarked only for
+a host in both domain lists; a host off them wrote that URL itself, so it is marked
+page-built too, and a provider without the method signs no such host.
 
 **A page's own request.** A main-frame ``fetch`` or XHR to a sign-in host is failed,
 and signs nothing unless the provider has the OPTIONAL third method
 ``page_request_origin(sign_in_url) -> str | None``, which reads the origin that URL
 signs in (the API host a console calls). That origin is then signed for itself when
 it passes every check above plus the caller's URL gate, whichever page names it
-(:meth:`SignInGuard._sign_page_request`). The provider gets no sign-in URL for it
-(``""``, ``target.reason == "page_request"``): the page built that URL, so the
-provider starts its own sign-in at the origin.
+(:meth:`SignInGuard._sign_page_request`). The provider gets the request's URL marked
+``target.reason == "page_request"``: the page built it, so the provider runs it only
+when its redirect names that origin, and otherwise starts at the origin.
+
+**A landing.** An ``ok`` answer may also name ``landing``, a URL to open for a
+sign-in whose result is a one-time value in the URL (an ``id_token``, an OAuth
+``code``); it may come with no cookie. Only an agent ``navigate`` that the sign ran
+during opens it, at its re-open (:mod:`kiro_crew.browser_harness.sign_in`), and only
+on the origin's host or the host that op asked for, through the caller's URL gate;
+its ``id_token``, ``code`` and ``state`` values are masked in what the op returns.
+A renewal, another tab sharing the sign and a page request between ops never open it.
 
 **Which cookies.** Each one the provider returns must name ``origin``'s host
 exactly (or no domain): it is written host-only (``url=origin``), ``secure``, as a
@@ -323,6 +331,30 @@ def fence(raw: Any, origin: str) -> list[dict[str, Any]]:
         cookie.pop("domain")
         out.append({**cookie, "url": origin})
     return out
+
+
+def _landing_url(url: Any) -> bool:
+    """Whether *url* may be a provider's ``landing``: ``https``, no user name, and a
+    well-formed host name that is not an IP literal (a separator a browser reads
+    otherwise must never name one host and open another)."""
+    host = host_of(url)
+    return (
+        bool(origin_of(url))
+        and bool(_HOST.fullmatch(host))
+        and not host.replace(".", "").isdigit()
+        and not any(ch in str(url) for ch in "\\\t\n\r")
+    )
+
+
+def _keep_landing(outcome: dict[str, Any], keep: bool) -> None:
+    """Drop *outcome*'s landing unless *keep*: only the op whose ``navigate`` the sign
+    ran during opens it. A sign that set no cookie and loses its landing set nothing
+    the page can use, so the agent is told to open the page itself (``nav_failed``)."""
+    outcome.pop("landing_tab", None)
+    if keep or outcome.pop("landing", None) is None:
+        return
+    if outcome.get("outcome") == OUTCOME_SIGNED_IN and not outcome.get("count"):
+        outcome["reason"] = "nav_failed"
 
 
 async def _never_denied(_keys: list[str]) -> bool:
@@ -754,6 +786,9 @@ class SignInGuard:
                 del self._waiters[key]
                 if self._inflight.get(key) is shared:
                     del self._inflight[key]
+        # A landing is opened once, by the op whose navigate the sign ran during, on the
+        # tab that started it; a tab that shared it, or a renewal, never opens it.
+        _keep_landing(outcome, during and outcome.pop("landing_tab", None) == target_id)
         # The shared sign is no tab's: each tab is held, or not, on its own.
         if outcome["outcome"] == OUTCOME_HELD and not self._held(target_id):
             outcome = {**outcome, "outcome": OUTCOME_NOT_SIGNED, "reason": "other"}
@@ -773,6 +808,8 @@ class SignInGuard:
             # A form post that bounced: a GET would drop what it sent. The cookies stand;
             # the agent sends it again.
             outcome["reason"] = "resubmit"
+        elif reopen and outcome.get("reason"):
+            pass  # a landing only an op opens (``_keep_landing``): the agent opens the page
         elif reopen and self.active:
             try:
                 # The page itself when the caller's gate allows it; else the same-origin
@@ -860,7 +897,7 @@ class SignInGuard:
         if waiting():
             return
         shared = asyncio.ensure_future(
-            self._audited(self._sign_named(target_id, key, origin, page_url))
+            self._audited(self._sign_named(target_id, key, origin, page_url, sign_in_url))
         )
         self._page_inflight[key] = shared
         try:
@@ -868,15 +905,23 @@ class SignInGuard:
         finally:
             if self._page_inflight.get(key) is shared:
                 del self._page_inflight[key]
+        outcome = dict(outcome)
+        _keep_landing(outcome, during)
         if during and outcome["outcome"] == OUTCOME_SIGNED_IN:
-            outcome = {**outcome, "during_navigate": True}  # the op's navigate re-runs
+            outcome["during_navigate"] = True  # the op's navigate re-runs
         self._record(target_id, outcome)
 
     async def _sign_named(
-        self, target_id: str, key: tuple[str, str], origin: str, page_url: str
+        self,
+        target_id: str,
+        key: tuple[str, str],
+        origin: str,
+        page_url: str,
+        sign_in_url: str,
     ) -> dict[str, Any]:
         """The provider's work for a page request's *key*: the checks again after the
-        provider's wait, then the same fenced write as any sign."""
+        provider's wait, then the same fenced write as any sign. The provider gets the
+        page's *sign_in_url*, marked ``page_request``."""
         context, host = key
         self._page_asked[key] = time.monotonic()
         told = {
@@ -886,8 +931,8 @@ class SignInGuard:
             "via": REASON_PAGE_REQUEST,
         }
         generation = self.generation
-        cookies, reason, message = await self._ask(
-            target_id, context, origin, "", {}, why=REASON_PAGE_REQUEST
+        cookies, reason, message, landing = await self._ask(
+            target_id, context, origin, sign_in_url, {}, why=REASON_PAGE_REQUEST
         )
         if reason is not None:
             return {**told, "reason": reason, **({"message": message} if message else {})}
@@ -903,13 +948,28 @@ class SignInGuard:
             or not self._gate_allows(target_id, origin + "/")
         ):
             return {**told, "reason": "origin_not_requested"}
-        if not cookies:
+        return await self._signed_with(told, key, cookies, landing)
+
+    async def _signed_with(
+        self,
+        told: dict[str, Any],
+        key: tuple[str, str],
+        cookies: list[dict[str, Any]],
+        landing: str | None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        """The fenced write of a sign the provider answered ``ok``: its cookies (none
+        when it named only a *landing*), read back, then the sweep. *extra* rides on
+        the outcome with the landing (never on a SEL row: ``_audit`` names fields)."""
+        context, host = key
+        if not cookies and not landing:
             return {**told, "reason": "other"}
-        if not await self._write(context, cookies, host):
+        if cookies and not await self._write(context, cookies, host):
             return {**told, "reason": "readback_missing"}
         self._signed[key] = time.monotonic()
         await self.sweep()
-        return {**told, "outcome": OUTCOME_SIGNED_IN, "reason": None, "count": len(cookies)}
+        out = {**told, "outcome": OUTCOME_SIGNED_IN, "reason": None, "count": len(cookies)}
+        return {**out, "landing": landing, **extra} if landing else out
 
     @staticmethod
     async def _audited(sign: Awaitable[dict[str, Any]]) -> dict[str, Any]:
@@ -957,10 +1017,9 @@ class SignInGuard:
         if who is None or not self.active:
             return {**told, "reason": "origin_not_requested"}
         # A host the tab's page moved to by itself (a script, a meta refresh, a link):
-        # signed for itself, when the provider can start a sign-in at an origin. The
-        # provider gets the sign-in URL only when that host's own HTTP response named
-        # it (a 3xx ``Location``); a page that went to the sign-in host itself built
-        # that URL, so the sign-in starts at the origin instead.
+        # signed for itself, when the provider can start a sign-in at an origin. A
+        # page that went to the sign-in host itself built that URL, so the provider
+        # gets it marked ``page_request`` (below).
         moved = not (
             host in self._requested.get(target_id, ())
             or host in self._requested.get(who, ())
@@ -970,9 +1029,9 @@ class SignInGuard:
         if moved and not can_start:
             return {**told, "reason": "origin_not_requested", "message": _OPEN_IT_NOTE}
         # The domain lists do not pick which host is signed; they pick only whose
-        # own 3xx ``Location`` the provider may run: a host off them built that
-        # URL itself, as a page would, so the sign-in starts at its origin instead, and
-        # a provider that cannot start at an origin signs no such host.
+        # own 3xx ``Location`` goes to the provider unmarked: a host off them built that
+        # URL itself, as a page would, so it is marked ``page_request``, and a provider
+        # that cannot start at an origin signs no such host.
         listed = credentials.domain_allowed(host, self.declared) and credentials.domain_allowed(
             host, await self._domains_now()
         )
@@ -985,14 +1044,15 @@ class SignInGuard:
             return {**told, "reason": "still_redirected"}
         generation = self.generation
         # A script that went to the sign-in host itself built that URL, and so did a host
-        # off the lists: a provider that can start at the origin is never handed it. A
-        # listed host's own 3xx ``Location`` is.
+        # off the lists: a provider that can start at the origin gets it marked
+        # ``page_request``, and runs it only when its redirect names that origin. A
+        # listed host's own 3xx ``Location`` goes unmarked.
         built = can_start and (event.get("responseStatusCode") is None or not listed)
-        cookies, reason, message = await self._ask(
+        cookies, reason, message, landing = await self._ask(
             target_id,
             context,
             origin,
-            "" if built else sign_in_url,
+            sign_in_url,
             event,
             why=REASON_PAGE_REQUEST if built else "",
         )
@@ -1006,13 +1066,8 @@ class SignInGuard:
             return {**told, "outcome": OUTCOME_HELD, "reason": None}
         if who is None or not self.active or generation != self.generation:
             return {**told, "reason": "origin_not_requested"}
-        if not cookies:
-            return {**told, "reason": "other"}
-        if not await self._write(context, cookies, host):
-            return {**told, "reason": "readback_missing"}
-        self._signed[(context, host)] = time.monotonic()
-        await self.sweep()
-        return {**told, "outcome": OUTCOME_SIGNED_IN, "reason": None, "count": len(cookies)}
+        # The landing is the starting tab's only (``_sign``).
+        return await self._signed_with(told, key, cookies, landing, landing_tab=target_id)
 
     def _gate_allows(self, target_id: str, url: str) -> bool:
         """The tab caller's URL gate on *url*; no gate recorded is the op route's own."""
@@ -1103,8 +1158,12 @@ class SignInGuard:
         sign_in_url: str,
         event: Mapping[str, Any],
         why: str = "",
-    ) -> tuple[list[dict[str, Any]], str | None, str | None]:
-        """The provider's answer, fenced: ``(cookies, reason, message)``."""
+    ) -> tuple[list[dict[str, Any]], str | None, str | None, str | None]:
+        """The provider's answer, fenced: ``(cookies, reason, message, landing)``.
+
+        *landing* is an ``ok`` answer's ``landing`` when it is an ``https`` URL off the
+        sign-in hosts; which host it may open on is judged where it is opened
+        (``sign_in._reopen``)."""
         site_cookies = tuple(
             await self._jar_pairs(context, host_of(origin)) + _set_cookie_pairs(event)
         )
@@ -1117,12 +1176,12 @@ class SignInGuard:
                 SIGN_IN_PROVIDER_S,
             )
         except asyncio.TimeoutError:
-            return [], "provider_timeout", None
+            return [], "provider_timeout", None, None
         except Exception as exc:  # noqa: BLE001 - its text could carry a secret; reduced to a code
             logger.warning("browser sign-in: provider failed (%s)", type(exc).__name__)
-            return [], "provider_failed", None
+            return [], "provider_failed", None, None
         if not isinstance(answer, Mapping) or not isinstance(answer.get("ok"), bool):
-            return [], "provider_bad_shape", None
+            return [], "provider_bad_shape", None, None
         if not answer["ok"]:
             code = answer.get("reason")
             message = answer.get("message")
@@ -1133,7 +1192,7 @@ class SignInGuard:
                 text = (
                     "".join(ch for ch in clean if ch.isprintable()).strip()[:_MESSAGE_CAP] or None
                 )
-            return [], (code if code in PROVIDER_REASONS else "other"), text
+            return [], (code if code in PROVIDER_REASONS else "other"), text, None
         raw = answer.get("cookies")
         kept = fence(raw, origin)
         if raw and not kept:
@@ -1144,8 +1203,11 @@ class SignInGuard:
                 and str(c.get("domain")).strip().lower() != host_of(origin)
                 for c in raw
             )
-            return [], ("cross_host" if elsewhere else "provider_bad_shape"), None
-        return kept, None, None
+            return [], ("cross_host" if elsewhere else "provider_bad_shape"), None, None
+        landing = answer.get("landing")
+        if not _landing_url(landing) or host_of(landing) in self.hosts:
+            landing = None
+        return kept, None, None, landing
 
     async def _jar_pairs(self, context: str, host: str) -> list[dict[str, str]]:
         scope = {"browserContextId": context} if context else {}
@@ -1386,8 +1448,8 @@ def told(outcomes: list[dict[str, Any]]) -> dict[str, Any] | None:
         return None
     signs = [o for o in outcomes if o.get("reason") != PAGE_REQUEST_BLOCKED]
     last = dict((signs or outcomes)[-1])
-    last.pop("count", None)
-    last.pop("during_navigate", None)
+    for internal in ("count", "during_navigate", "landing", "landing_tab"):
+        last.pop(internal, None)  # a landing's one-time value never reaches the agent
     reason = last.get("reason")
     if reason:
         last["note"] = last.pop("message", None) or REASON_TEXT.get(reason, REASON_TEXT["other"])

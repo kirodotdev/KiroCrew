@@ -570,11 +570,19 @@ class BrowserCredentialProvider(Protocol):
     ``sign_in_for_origin`` MUST refuse (``refused``) an origin its own sign-in
     service does not serve; the gateway keeps only the sign-in-host fence, ``https``,
     the caller's URL gate, the governance ceiling and the switch. *sign_in_url* is
-    the intercepted URL, to hand to the signer as is, or EMPTY with ``target.reason
-    == "page_request"`` when the page built it (below); *site_cookies* the site's own
-    ``{"name", "value"}`` pairs for that host. Answer ``{"ok": True, "cookies":
-    [...]}`` with the cookies the SITE sets for that one origin (``domain`` absent
-    or exactly its host; any other is dropped), or ``{"ok": False, "reason": code,
+    the intercepted URL, to hand to the signer as is, or, with ``target.reason ==
+    "page_request"``, a URL the page built (below): run that one only when its
+    redirect names *origin* itself (a page may pick its own origin's scope, nonce,
+    state and response mode), and otherwise start the sign-in at *origin*;
+    *site_cookies* the site's own ``{"name", "value"}`` pairs for that host. Answer
+    ``{"ok": True, "cookies": [...]}`` with the cookies the SITE sets for that one
+    origin (``domain`` absent or exactly its host; any other is dropped). For a
+    sign-in whose result is a one-time value in the URL (an ``id_token`` or an OAuth
+    ``code``), the ``ok`` answer may also, or instead, name ``"landing": url``, the
+    ``https`` URL to open: the agent's ``navigate`` re-open opens it only on
+    *origin*'s host or the host that op asked for, through the caller's URL gate, and
+    masks its ``id_token``, ``code`` and ``state`` values in what the op returns; a
+    renewal never opens it. Or answer ``{"ok": False, "reason": code,
     "message": text}`` with ``code`` one of ``not_signed_in``,
     ``device_check_failed``, ``signer_missing``, ``signer_timeout``, ``refused`` or
     ``other``. Refuse a sign-in whose last hop is not *origin*'s host. A raise or a
@@ -587,15 +595,16 @@ class BrowserCredentialProvider(Protocol):
     sign in (the API host a console calls), or ``None``. Parse it from memory; never
     fetch it. The gateway then signs that origin only when it passes every check
     above plus the caller's URL gate, whichever page named it. It then calls
-    ``sign_in_for_origin`` with ``target.reason == "page_request"`` and an EMPTY
-    *sign_in_url*: the page built that URL, so start the sign-in at *origin*
-    itself and never use the page's URL. With this method present, the gateway
-    also signs a host the tab's main frame moved to by itself, and calls
-    ``sign_in_for_origin`` the same way (``page_request``, empty URL) whenever a
-    script sent the tab to the sign-in host itself, or a host in neither
-    :meth:`domains` nor ``browser.credentials.domains`` answered with its own 3xx
-    (that host wrote the URL). Only a listed host's own 3xx URL is handed on as it
-    is; without this method, a host off the lists is never signed.
+    ``sign_in_for_origin`` with ``target.reason == "page_request"`` and that
+    request's URL as *sign_in_url*: the page built it, so run it only when its
+    redirect names *origin*, and otherwise start the sign-in at *origin* itself.
+    With this method present, the gateway also signs a host the tab's main frame
+    moved to by itself, and calls ``sign_in_for_origin`` the same way
+    (``page_request``, the page-built URL) whenever a script sent the tab to the
+    sign-in host itself, or a host in neither :meth:`domains` nor
+    ``browser.credentials.domains`` answered with its own 3xx (that host wrote the
+    URL). Only a listed host's own 3xx URL is handed on unmarked; without this
+    method, a host off the lists is never signed.
 
     The agent must not be able to read whatever this provider reads from. The
     provider runs in the gateway, so its own files need no sandbox access; the

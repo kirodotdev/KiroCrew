@@ -16,6 +16,11 @@ adds to it:
   any cookie a sign-in host managed to set (:meth:`SignInGuard.sweep`), and puts the
   last outcome on the result as ``sign_in: {outcome, reason, provider, host, note}``.
   A renewal the page did by itself between ops shows on the tab's next op.
+- A sign during the navigate whose provider named a ``landing`` (a one-time
+  ``id_token`` or OAuth ``code`` in the URL) has its re-open open that URL instead,
+  once, only on the signed origin's host or the host the navigate asked for and
+  through the caller's URL gate; the values of its ``id_token``, ``code`` and
+  ``state`` parameters are masked in every string of the op's result.
 
 The URL never leaves: the agent sees the host, a fixed reason code and a fixed note
 (or the provider's own short message).
@@ -27,6 +32,7 @@ import asyncio
 import logging
 from collections.abc import Collection
 from typing import Any
+from urllib.parse import unquote_plus, urlsplit
 
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.browser_harness import sign_in_guard
@@ -148,19 +154,28 @@ async def _reopen(
     }
     outcomes = list(outcomes)
     result: dict[str, Any] = {}
+    landing = _take_landing(outcomes)
+    secrets: set[str] = set()
     for count in range(1, REOPENS_MAX + 1):
         guard.restart_chain(target)
+        to = url
+        if landing is not None and await _may_land(ctx, guard, url, *landing):
+            to = landing[1]
+            secrets |= _one_time_values(to)
+        landing = None  # opened once, or never
         try:
             result = await asyncio.wait_for(
-                harness_ops.navigate_to(ctx, url, label=f"Open {host} signed in"),
+                harness_ops.navigate_to(ctx, to, label=f"Open {host} signed in"),
                 SIGN_IN_NAV_S,
             )
         except asyncio.TimeoutError:
             result = harness_ops.refusal("nav_timeout", f"{host} did not open again in time")
+        result = _masked(result, secrets)
         loaded, started = loop.time(), guard.signs_started(target)
         await guard.settle(target, max(0.0, deadline - loop.time()))
         await _late_signs(guard, target, loaded, started, deadline)
         got = guard.take(target)
+        landing = _take_landing(got)
         fresh = _reruns(got) - seen
         again = (
             bool(fresh)
@@ -181,6 +196,71 @@ async def _reopen(
             break
         seen |= fresh
     return result, outcomes
+
+
+#: The URL parameters of a sign-in's one-time result, masked in what the op returns.
+ONE_TIME_PARAMS = frozenset({"id_token", "code", "state"})
+_MASK = "[masked]"
+
+
+def _take_landing(outcomes: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """``(host, landing)`` of the last sign in *outcomes* that ran during the navigate
+    and named a landing; every landing is removed from *outcomes*, so none is kept."""
+    found = None
+    for outcome in outcomes:
+        landing = outcome.pop("landing", None)
+        if (
+            isinstance(landing, str)
+            and outcome.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN
+            and outcome.get("during_navigate")
+        ):
+            found = (str(outcome.get("host")), landing)
+    return found
+
+
+async def _may_land(
+    ctx: harness_ops.OpContext, guard: Any, url: str, host: str, landing: str
+) -> bool:
+    """Whether the re-open may open *landing*: on the signed origin's *host* or the
+    host the agent's *url* asked for, never a sign-in host, through the caller's URL
+    gate."""
+    to = sign_in_guard.host_of(landing)
+    return (
+        to in {host, sign_in_guard.host_of(url)}
+        and to not in getattr(guard, "hosts", ())
+        and await harness_ops.url_passes(ctx, landing)
+    )
+
+
+def _one_time_values(url: str) -> set[str]:
+    """The values of *url*'s ``id_token``, ``code`` and ``state`` parameters, in its
+    query and its fragment, both as written and decoded."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return set()
+    out: set[str] = set()
+    for section in (parts.query, parts.fragment):
+        for pair in section.split("&"):
+            name, eq, value = pair.partition("=")
+            if eq and value and unquote_plus(name) in ONE_TIME_PARAMS:
+                out |= {value, unquote_plus(value)}
+    return out
+
+
+def _masked(value: Any, secrets: Collection[str]) -> Any:
+    """*value* with every one of *secrets* in any string it holds replaced by a mask."""
+    if not secrets:
+        return value
+    if isinstance(value, str):
+        for secret in sorted(secrets, key=len, reverse=True):
+            value = value.replace(secret, _MASK)
+        return value
+    if isinstance(value, dict):
+        return {k: _masked(v, secrets) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_masked(v, secrets) for v in value)
+    return value
 
 
 def _not_reopened(outcome: dict[str, Any], capped: Collection[str] = ()) -> dict[str, Any]:
