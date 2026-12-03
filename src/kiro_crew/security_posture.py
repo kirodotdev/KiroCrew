@@ -1570,6 +1570,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew import sel as _sel_mod  # noqa: F401
     from kiro_crew.executors import governance_executor  # noqa: F401
     from kiro_crew.security_posture_controls import (  # noqa: F401
+        _AUDIT_CHAIN_CLAIM,
         _AUDIT_SURFACE_DETAIL,
         _CONTROLS,
         _CREDENTIAL_FAMILIES,
@@ -1583,6 +1584,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _credential_family_items,
         _denied_command_items,
         _exfil_heuristic_items,
+        _live_summary,
         _own_namespace_prefixes,
         _redaction_sink_items,
         _sandbox_payload,
