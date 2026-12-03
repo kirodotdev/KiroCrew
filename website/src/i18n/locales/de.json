@@ -200,6 +200,7 @@
       "stale_owner_session_sign_in_again": "Diese Sitzung stammt aus der Zeit vor dem konfigurierten Besitzer (die Anmeldung erfolgte, bevor KIROCREW_OWNER_ID gesetzt wurde). Führe kirocrew token in einem Terminal aus und füge die Anmelde-URL in das Banner oben auf dieser Seite ein, um dich erneut anzumelden.",
       "stream_ended_without_completion": "Stream endete ohne Abschluss",
       "token_not_accepted": "Diese Anmelde-URL wurde nicht akzeptiert. Führe kirocrew token erneut aus und füge die neue Anmelde-URL unten ein.",
+      "not_a_sign_in_url": "Diese URL ist kein Anmeldelink, denn sie enthält kein Anmeldetoken. Füge stattdessen die Anmelde-URL ein, die kirocrew token ausgibt.",
       "sign_in_url_not_verified_here": "Dieses {{productName}} konnte diese Anmelde-URL nicht prüfen. Diese Adresse führt vielleicht zu einem anderen {{productName}} als dem gemeinten, zum Beispiel über einen weitergeleiteten Port, oder die URL wurde nicht vollständig kopiert. Stelle sicher, dass diese Adresse zu dem gemeinten {{productName}} führt, führe dort kirocrew token aus und füge die neue Anmelde-URL unten ein.",
       "sign_in_page_gateway_id": "Diese Seite kommt von dem {{productName}} mit der ID {{id}}. Wenn kirocrew token zu deiner URL eine andere ID ausgegeben hat, gehört diese URL zu einem anderen {{productName}}.",
       "token_exchange_unreachable": "Das Gateway war nicht erreichbar, daher wurde die Anmelde-URL nicht geprüft. Stelle sicher, dass es läuft, und drücke erneut die Eingabetaste.",

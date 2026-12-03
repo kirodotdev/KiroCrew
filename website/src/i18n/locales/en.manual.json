@@ -200,6 +200,7 @@
       "stale_owner_session_sign_in_again": "This session predates the configured owner (it was signed in before KIROCREW_OWNER_ID was set). Run kirocrew token in a terminal, then paste the sign-in URL into the banner at the top of this page to sign back in.",
       "stream_ended_without_completion": "Stream ended without completion",
       "token_not_accepted": "That sign-in URL was not accepted. Run kirocrew token again and paste the new sign-in URL below.",
+      "not_a_sign_in_url": "That URL is not a sign-in link, because it has no sign-in token. Paste the sign-in URL that kirocrew token prints instead.",
       "sign_in_url_not_verified_here": "This {{productName}} could not verify that sign-in URL. This address may reach a different {{productName}} than the one you meant, for example through a forwarded port, or the URL may not have been copied in full. Make sure this address reaches the {{productName}} you meant, run kirocrew token there, and paste the new sign-in URL below.",
       "sign_in_page_gateway_id": "This page is served by the {{productName}} with id {{id}}. If kirocrew token printed a different id with your URL, that URL is for another {{productName}}.",
       "token_exchange_unreachable": "Could not reach the gateway, so the sign-in URL was not checked. Make sure it is running, then press Enter again.",

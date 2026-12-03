@@ -190,6 +190,7 @@
       "stale_owner_session_sign_in_again": "此会话早于已配置的所有者（登录发生在设置 KIROCREW_OWNER_ID 之前）。请在终端运行 kirocrew token，然后将登录 URL 粘贴到本页顶部的横幅中重新登录。",
       "stream_ended_without_completion": "流在完成前结束",
       "token_not_accepted": "该登录 URL 未被接受。请重新运行 kirocrew token，然后将新的登录 URL 粘贴到下方。",
+      "not_a_sign_in_url": "该 URL 不是登录链接，因为其中没有登录令牌。请改为粘贴 kirocrew token 输出的登录 URL。",
       "sign_in_url_not_verified_here": "此 {{productName}} 无法验证该登录 URL。此地址可能连到了另一个 {{productName}}，而非你想要的那个（例如经由转发端口），也可能该 URL 未完整复制。请确认此地址连到你想要的那个 {{productName}}，在那里运行 kirocrew token，然后将新的登录 URL 粘贴到下方。",
       "sign_in_page_gateway_id": "此页面由 ID 为 {{id}} 的 {{productName}} 提供。如果 kirocrew token 随你的 URL 打印了不同的 ID，则该 URL 属于另一个 {{productName}}。",
       "token_exchange_unreachable": "无法连接到网关，因此没有校验登录 URL。请确认它正在运行，然后再按一次 Enter。",

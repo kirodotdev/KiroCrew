@@ -210,6 +210,7 @@
       "stale_owner_session_sign_in_again": "Cette session est antérieure au propriétaire configuré (elle a été ouverte avant la définition de KIROCREW_OWNER_ID). Exécutez kirocrew token dans un terminal, puis collez l'URL de connexion dans la bannière en haut de cette page pour vous reconnecter.",
       "stream_ended_without_completion": "Flux interrompu avant la fin",
       "token_not_accepted": "Cette URL de connexion a été refusée. Relance kirocrew token et colle la nouvelle URL de connexion ci-dessous.",
+      "not_a_sign_in_url": "Cette URL n’est pas un lien de connexion, car elle ne contient aucun jeton de connexion. Colle plutôt l’URL de connexion qu’affiche kirocrew token.",
       "sign_in_url_not_verified_here": "Ce {{productName}} n’a pas pu vérifier cette URL de connexion. Cette adresse mène peut-être à un autre {{productName}} que celui que tu voulais, par exemple via un port redirigé, ou l’URL n’a peut-être pas été copiée en entier. Assure-toi que cette adresse mène au {{productName}} que tu voulais, lance kirocrew token sur celui-ci et colle la nouvelle URL de connexion ci-dessous.",
       "sign_in_page_gateway_id": "Cette page est servie par le {{productName}} d’identifiant {{id}}. Si kirocrew token a affiché un autre identifiant avec ton URL, cette URL est destinée à un autre {{productName}}.",
       "token_exchange_unreachable": "La passerelle est injoignable, l'URL de connexion n'a donc pas été vérifiée. Vérifiez qu'elle fonctionne, puis appuyez de nouveau sur Entrée.",

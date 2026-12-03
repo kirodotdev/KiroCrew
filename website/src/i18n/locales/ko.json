@@ -190,6 +190,7 @@
       "stale_owner_session_sign_in_again": "이 세션은 소유자 설정 이전에 만들어졌습니다(KIROCREW_OWNER_ID 설정 전에 로그인됨). 터미널에서 kirocrew token 을 실행한 뒤 이 페이지 상단 배너에 로그인 URL을 붙여넣어 다시 로그인하세요.",
       "stream_ended_without_completion": "스트림이 완료되지 않은 채 종료되었습니다",
       "token_not_accepted": "이 로그인 URL은 거부되었습니다. kirocrew token 을 다시 실행하고 새 로그인 URL을 아래에 붙여넣으세요.",
+      "not_a_sign_in_url": "이 URL에는 로그인 토큰이 없으므로 로그인 링크가 아닙니다. 대신 kirocrew token 이 출력하는 로그인 URL을 붙여넣으세요.",
       "sign_in_url_not_verified_here": "이 {{productName}}이(가) 해당 로그인 URL을 확인할 수 없습니다. 이 주소가 포워딩된 포트 등을 통해 의도한 것과 다른 {{productName}}에 연결될 수 있거나, URL이 전부 복사되지 않았을 수 있습니다. 이 주소가 의도한 {{productName}}에 연결되는지 확인하고, 그곳에서 kirocrew token 을 실행한 뒤 새 로그인 URL을 아래에 붙여넣으세요.",
       "sign_in_page_gateway_id": "이 페이지는 ID가 {{id}}인 {{productName}}에서 제공됩니다. kirocrew token 이 URL과 함께 다른 ID를 출력했다면 그 URL은 다른 {{productName}}용입니다.",
       "token_exchange_unreachable": "게이트웨이에 연결할 수 없어 로그인 URL을 확인하지 못했습니다. 실행 중인지 확인한 뒤 Enter를 다시 누르세요.",
