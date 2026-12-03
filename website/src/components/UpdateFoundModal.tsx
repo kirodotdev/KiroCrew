@@ -24,6 +24,7 @@ import { foldStableStamp } from '../utils/displayVersion'
 import { belowFloor, containerImagePromptDue, stagedConsumesOffer } from '../utils/releaseVersion'
 import { editionOwnsUpdatePrompts, type UpdateState } from '../hooks/useUpdateSubscription'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { reportForError } from '../utils/errorReport'
 
 /**
@@ -455,8 +456,8 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // closing optimistically would silently discard a failed write and produce
   // exactly that re-nag, with the user believing they answered.
   // Synchronous in-flight latch. `persist.isPending` only updates on the
-  // NEXT render, so a handler whose closure predates the click (the window
-  // Escape listener) still reads false while a PATCH is in flight — letting
+  // NEXT render, so a handler run before that render (an Escape pressed right
+  // after the click) still reads false while a PATCH is in flight — letting
   // Escape overwrite a pending skip with a snooze. A ref is immune to stale
   // closures: it is set before mutate() returns and read at call time.
   const persistInFlight = useRef(false)
@@ -480,15 +481,12 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   const dismiss = () => { if (candidate && !required) verdict(snoozeRecord(candidate.version, Date.now() / 1000)) }
   const skip = () => { if (candidate && !required) verdict(skipRecord(candidate.version)) }
 
-  // A layout effect, so Escape is armed in the commit that shows the modal: a
-  // passive effect can run a task later and miss a press made in between.
-  useLayoutEffect(() => {
-    if (!open || required) return
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') dismiss() }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, required, candidate?.version, restarting])
+  // Escape snoozes through the page-wide Escape stack (#25202): the modal
+  // opens over whatever was open, so one Escape closes only it. The layer is
+  // armed in the commit that shows the modal (useEscapeLayer registers in a
+  // layout effect), so a press made the moment it appears is not missed. A
+  // required update has no layer, as it had no listener.
+  useEscapeLayer(open && !required, () => { dismiss(); return 'take' }, ESCAPE_PRIORITY.menu)
 
   // Surface a background apply failure in the same slot a synchronous
   // rejection uses, and drop the restarting latch so the buttons come back:
@@ -818,14 +816,14 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   )
 }
 
-// Escape stays on this modal's own window listener, which a required update
+// Escape is this modal's layer on the Escape stack, which a required update
 // never arms, so the trap is wired with Escape off and a stable no-op in its place.
 const NO_ESCAPE = () => {}
 
 /**
  * Keep keystrokes inside the dialog away from the page's global shortcuts, as
  * `Modal` does: one of those would open a second overlay whose own trap then
- * fights this one for focus. Escape is left to travel to the window listener.
+ * fights this one for focus. Escape is left alone; the Escape stack answers it.
  */
 function isolateKeys(e: ReactKeyboardEvent) {
   if (e.key !== 'Escape') e.stopPropagation()

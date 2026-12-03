@@ -34,6 +34,7 @@ import { feedbackTracker } from '../../feedbackTracker'
 import type { UpdateState } from '../../hooks/useUpdateSubscription'
 import { gatewayStopCommand } from '../../hooks/useUpdateSubscription'
 import { useInstallDispatch } from '../../hooks/useInstallDispatch'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { agentInstallDispatchQuery, agentInstallLatchQuery, armAgentInstall, releaseAgentInstall } from '../../hooks/useAgentInstallLatch'
 import { editionBuildVersion, foldStableStamp, sameBuildVersion } from '../../utils/displayVersion'
 import { bytesAreTheStableRelease as followedLanePublishesRunningBytes } from '../../utils/laneMembership'
@@ -808,15 +809,15 @@ export function AboutPanel() {
   // the card's notice must say it instead.
   const showInfoError = infoError || (infoRefreshFailed && !updateSwitches.app)
 
-  // Escape closes the confirm dialog (unless an apply/restart is in flight).
-  useEffect(() => {
-    if (!showConfirm) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !gwApply.isPending && !restarting) setShowConfirm(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [showConfirm, gwApply.isPending, restarting, setShowConfirm])
+  // Escape closes the confirm dialog (unless an apply/restart is in flight),
+  // through the page-wide Escape stack (#25202): the dialog opens over the
+  // page, so one press closes only it. While an apply or restart is in flight
+  // the press is not the dialog's, so it passes on, as it used to travel on.
+  useEscapeLayer(showConfirm, () => {
+    if (gwApply.isPending || restarting) return 'pass'
+    setShowConfirm(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
 
   // Gateway-stamped build chips. Hoisted because they render in one of two
   // places: beside the license chip when the lanes agree, or on the gateway's

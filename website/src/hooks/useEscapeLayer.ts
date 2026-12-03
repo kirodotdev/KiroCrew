@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { useLocalCrewHidden } from '../components/overlayRoot'
 
 /* One owner for page-wide Escape (issue #25202).
@@ -61,12 +61,14 @@ function push(layer: Layer): () => void {
 
 /** Answer page-wide Escape while `active`. `onEscape` is read through a ref, so
  *  a new callback identity never re-registers (and never reorders) the layer;
- *  returning nothing means 'take'. */
+ *  returning nothing means 'take'. A layout effect, so the layer is armed in
+ *  the commit that shows its surface: a passive effect can run a task later,
+ *  and a press made in that gap was missed (UpdateFoundModal). */
 export function useEscapeLayer(active: boolean, onEscape: (e: KeyboardEvent) => EscapeVerdict | void, priority = 0): void {
   const hidden = useLocalCrewHidden()
   const handler = useRef(onEscape)
   handler.current = onEscape
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active || hidden) return
     return push({ seq: ++nextSeq, priority, handle: e => handler.current(e) ?? 'take' })
   }, [active, hidden, priority])
