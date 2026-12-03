@@ -2440,9 +2440,9 @@ fallback. In the memories view, the fallback's and a dense view's topic names
 each stand on a memory of their topic drawn on screen, not on the topic's centre:
 zoomed in, or for a small topic, its memories lie spread around that centre, and a
 name there stood in the space between them (`scanOnScreen`). The name takes the
-memory nearest the centre and stays on it while that memory is drawn on screen and
-the name stays placed (a lit search or a collision can drop it), so a small pan
-never moves a name being read. A topic with no memory on screen is not
+memory nearest the centre and stays on it while that memory is drawn on screen, is
+eligible (while a search is lit, only its hits are) and the name stays placed (a
+collision can drop it), so a small pan never moves a name being read. A topic with no memory on screen is not
 named. A name that moves to another memory (its memory left the screen, or the
 clusters view opened into memories) fades in on the new memory and, when its old
 place is still on screen, out there (one already past the edge is hidden there),

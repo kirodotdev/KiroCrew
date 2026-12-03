@@ -33,6 +33,9 @@ describe('memory graph labels', () => {
     for (const p of [at(0, 0), at(800, 600)]) expect(scanOnScreen([mem('edge', 0, p)], view, size, centres, new Map(), 10).count).toBe(1)
     expect(scanOnScreen(items, view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toEqual({ id: 'a', at: at(130, 100) })
     expect(scanOnScreen(items.slice(1), view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toMatchObject({ id: 'b' })
+    // The nearest so far is what a later memory is compared with: 30, 10, then 20 px from the centre keeps the one at 10.
+    const three = [mem('far', 0, at(130, 100)), mem('nearest', 0, at(110, 100)), mem('mid', 0, at(120, 100))]
+    expect(scanOnScreen(three, view, size, centres, new Map(), 10).anchors.get(0)?.id).toBe('nearest')
     // Only the first `keep` are listed; all are counted and anchored; a skipped one is neither.
     const few = scanOnScreen(items, view, size, centres, new Map(), 1, n => n.id === 'b')
     expect([few.count, few.seen.map(s => s.n.id), few.anchors.get(0)?.id, few.anchors.get(1)?.id]).toEqual([3, ['a'], 'a', 'c'])

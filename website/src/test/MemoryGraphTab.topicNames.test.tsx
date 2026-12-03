@@ -265,6 +265,8 @@ async function crossFade(clock: ReturnType<typeof cameraClock>, old: HTMLElement
     const now = new Map<Element, number>([...layer.children].map(el => [el, opacityOf(el)]))
     if (reduced) {
       expect(now.get(old) ?? 0).toBe(0)
+      // The replacement is there from the first frame: an empty layer is not the end state.
+      expect([...now.keys()].some(el => el !== old)).toBe(true)
       expect([...now].every(([el, o]) => el === old || o === 1)).toBe(true)
     }
     const rising = [...now].some(([el, o]) => el !== old && o < 1 && o > (last.get(el) ?? 0))
@@ -310,6 +312,18 @@ describe('topic names in the memories view', () => {
     const clock = cameraClock()
     for (let i = 0; i < 30; i++) await clock.frame(16)
     expect(names().map(el => under(g, el, nodes))).toEqual([['cc']])
+  })
+
+  it.each([[300, 'Short'], [301, 'alpha']])('names memories by their titles with %i on screen and topics from one more', async (count, shown) => {
+    // One topic's memories in a block, all on screen; only the first has a title that fits.
+    const block = Array.from({ length: count }, (_, i) => mem(`a${i}`, 0, -60 + (i % 20), -8 + Math.floor(i / 20)))
+    const nodes = [{ ...block[0], label: 'Short' }, ...block.slice(1)]
+    serve(nodes, [topic(0, 0, 0, 'alpha', count)])
+    renderTab()
+    await drawn(nodes.length)
+    const clock = cameraClock()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    expect(names().map(el => el.textContent)).toEqual([shown])
   })
 
   it('keeps a name on the memory it stands on when a nearer memory of its topic comes on screen', async () => {
