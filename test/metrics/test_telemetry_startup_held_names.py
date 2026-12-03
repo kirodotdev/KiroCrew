@@ -61,14 +61,14 @@ class _FrozenTime:
 
 
 @pytest.fixture(autouse=True)
-def _fresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    enable_teammates(monkeypatch)
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+def _fresh(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch):
+    enable_teammates(_floor_monkeypatch)
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     people.reset_for_tests()
     owner.set_owner_subject(OWNER)
     for mod in (h, usage_mod):
-        monkeypatch.setattr(mod, "time", _FrozenTime())
-        monkeypatch.setattr(mod, "datetime", _FrozenDateTime)
+        _floor_monkeypatch.setattr(mod, "time", _FrozenTime())
+        _floor_monkeypatch.setattr(mod, "datetime", _FrozenDateTime)
     yield
     people.reset_for_tests()
 

@@ -41,6 +41,7 @@ from kiro_crew.metrics import provider as pm
 from kiro_crew.metrics import turn_completed, voice
 from kiro_crew.metrics.recorder import MetricsRecorder
 from kiro_crew.platform.defaults import DefaultTelemetryProvider
+from kiro_crew.testing.links import make_dir_link
 
 _ENV_VARS = (
     "KIROCREW_TELEMETRY",
@@ -295,10 +296,11 @@ def _milestones_lock_only(home: Path) -> None:
 
 
 def _dangling_install_id(home: Path) -> None:
-    try:
-        (home / beacon.INSTALL_ID_FILE).symlink_to(home / "gone")
-    except (OSError, NotImplementedError):
-        pytest.skip("this host cannot create a symlink")
+    # A junction on Windows, so no symlink privilege is needed; then the target goes.
+    target = home / "gone"
+    target.mkdir()
+    make_dir_link(home / beacon.INSTALL_ID_FILE, target)
+    target.rmdir()
 
 
 @pytest.mark.parametrize(
