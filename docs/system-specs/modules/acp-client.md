@@ -3637,10 +3637,22 @@ spec the same way kiro-cli v2 does where the wire allows it:
   read as the engine's tool filter reads it: `tools` is `"*"` or holds an entry
   equal to the tool's id or one of its tags (`@builtin`, `@subagent`), or a `*` or
   `?` pattern matching one, and no `excludedTools` entry does the same. An
-  omitted list leaves the engine's own roster, and the session-start notice names
-  each agent file that roster skips for the kiro-cli shape above
-  (`_skipped_by_engine`), with the fix: name it in
-  `toolsSettings.subagent.availableAgents`. A literal name is resolved like the
+  omitted list registers nothing and leaves the engine's own roster. The
+  session-start notice then names only an agent the spec's `tools` name as
+  `subagent/<name>` (`_agents_named_in_tools`: the tag the engine gives that
+  agent's own `subagent_<id>` tool, so the entry is kiro-cli's own way to list a
+  sub-agent). It reads the spec's own list, whether or not that list also mounts
+  `invoke_sub_agent` or holds `*`. A `*` or `?` pattern names no agent, and
+  neither does an entry the projected `excludedTools` take away, by that tool's
+  id or by one of its tags (`subagent`, `@subagent`, `subagent/<name>`). Of the
+  named agents the notice names one whose file that roster skips for the
+  kiro-cli shape above (`_skipped_by_engine`). When the entry mounts
+  `invoke_sub_agent` the line gives the fix, to name the agent in
+  `toolsSettings.subagent.availableAgents`; an entry that mounts only per-agent
+  tools, or that carries the unconditional `subagent` deny (`_SPAWNS_NOTHING`),
+  registers no target, so its line stops at the reason. A name with no such file is not
+  reported, since the engine's registry also holds agents Kiro Crew cannot see,
+  and a spec that names no agent gets no notice. A literal name is resolved like the
   session's agent (fork governance, nearest-first with a checkout's spec trusted
   for nothing) and projected by the same
   `build_kas_custom_agents`, with its own switched-off tools, its own `mcp.json`
@@ -3762,9 +3774,10 @@ spec the same way kiro-cli v2 does where the wire allows it:
   (`_narrows_tools`: its `tools` is neither `"*"` nor a list holding `@builtin`,
   or an `excludedTools` entry names a built-in), the engine's bundled agents
   whose own tool list reaches further (`ENGINE_WIDE_AGENTS`:
-  `general-task-execution`, `custom-agent-creator`) are denied the same way and
-  named in the notice: KAS runs a sub-agent inside its parent's permission rules
-  but with its own tool list. A parent that sets `availableAgents`, or mounts
+  `general-task-execution`, `custom-agent-creator`) are denied the same way.
+  The notice names one of them only when the spec's `tools` name it as
+  `subagent/<name>`: KAS runs a sub-agent inside
+  its parent's permission rules but with its own tool list. A parent that sets `availableAgents`, or mounts
   every built-in, keeps them.
   A native KAS sub-agent's request carries the session's own agent's gate limits
   (`_build_permission_event`: the shell and write allowlists, the deny record with
