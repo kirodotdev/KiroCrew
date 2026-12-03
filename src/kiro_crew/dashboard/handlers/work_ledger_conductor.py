@@ -1425,8 +1425,15 @@ async def release_deleted_worker(state: DashboardState, history_key: str) -> web
             return None
         board, item_id = binding
         item = await asyncio.to_thread(work_ledger.read_work_item, board, item_id, strict=True)
+        # ``None`` reads the same for a gone item and for a file that is there but
+        # corrupt. Only the first routes nobody; a rebuild restores the second.
+        unreadable = item is None and await asyncio.to_thread(
+            work_ledger.item_path(board, item_id).exists
+        )
     except (OSError, WorkLedgerError):
         return _refuse_release(worker, "its binding or item could not be read")
+    if unreadable:
+        return _refuse_release(worker, "its item file is present but unreadable")
     if (
         item is None
         or item.is_terminal

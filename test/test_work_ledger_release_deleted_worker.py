@@ -117,6 +117,23 @@ async def test_a_release_that_is_not_recorded_refuses_and_leaves_the_binding(mon
 
 
 @pytest.mark.asyncio
+async def test_a_corrupt_item_file_refuses_the_delete_and_a_gone_item_does_not(monkeypatch):
+    _real_units(monkeypatch)
+    item_id = await _board()
+    path = wl.item_path(CONDUCTOR, item_id)
+    path.write_text("{not json", encoding="utf-8")
+
+    resp = await release_deleted_worker(_state(), HISTORY_KEY)
+
+    assert resp is not None and resp.status == 409
+    assert json.loads(resp.text)["code"] == CODE_WORKER_RELEASE_UNRECORDED
+    assert wl.read_binding(WORKER) == (CONDUCTOR, item_id)
+    # An item file that is gone routes nobody, so that delete still goes ahead.
+    path.unlink()
+    assert await release_deleted_worker(_state(), HISTORY_KEY) is None
+
+
+@pytest.mark.asyncio
 async def test_a_release_with_the_crew_log_off_refuses(monkeypatch):
     _real_units(monkeypatch)
     item_id = await _board()
