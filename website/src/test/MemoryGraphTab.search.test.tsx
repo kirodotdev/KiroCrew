@@ -287,7 +287,12 @@ describe('a search lit on the memory graph', () => {
     // A switch to light mode recolours the lit set too, though nothing ticks.
     const light = (g.config.kcActivity as { light: number[] }).light
     expect(light[3]).toBe(1)
-    const white = { fillStyle: '', fillRect: () => {}, getImageData: () => ({ data: [255, 255, 255, 255] }) }
+    // One fake 2D context for every canvas: the colour probe reads a pixel from it, and
+    // the topic rounds' canvas draws on it at the repaint the theme switch makes.
+    const white = {
+      fillStyle: '', globalAlpha: 1, fillRect: () => {}, getImageData: () => ({ data: [255, 255, 255, 255] }),
+      setTransform: () => {}, clearRect: () => {}, beginPath: () => {}, arc: () => {}, fill: () => {},
+    }
     const paint = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => white as never)
     onTestFinished(() => { paint.mockRestore(); document.documentElement.removeAttribute('data-theme') })
     document.documentElement.style.setProperty('--bg-elevated', '#ffffff')
