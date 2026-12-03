@@ -144,22 +144,23 @@ def scratch_users(root: Path) -> dict[str, int]:
     closed and the tree is forgotten. A job that cannot be read is kept for the
     next sweep and reads as no user: this is a lower bound, like the ``/proc``
     read it stands beside.
+
+    The whole scan holds the lock: two sweeps can run at once, and a handle one
+    of them closed can be handed to a new run's job, so no handle is read or
+    closed after another scan may have retired it.
     """
-    with _JOBS_LOCK:
-        held = list(_JOBS.items())
     users: dict[str, int] = {}
-    for name, job in held:
-        pids = job_pids(job)
-        if pids is None:
-            continue
-        if not pids:
-            with _JOBS_LOCK:
-                if _JOBS.get(name) == job:
-                    del _JOBS[name]
-            _close(job)
-            continue
-        if (root / name).is_dir():
-            users[name] = pids[0]
+    with _JOBS_LOCK:
+        for name, job in list(_JOBS.items()):
+            pids = job_pids(job)
+            if pids is None:
+                continue
+            if not pids:
+                del _JOBS[name]
+                _close(job)
+                continue
+            if (root / name).is_dir():
+                users[name] = pids[0]
     return users
 
 

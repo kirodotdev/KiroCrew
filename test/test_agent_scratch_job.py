@@ -296,3 +296,23 @@ def test_a_script_run_can_still_break_a_helper_away_from_its_job_on_windows(
             script.wait(timeout=default_timeout())
         for handle in agent_scratch_job._JOBS.values():
             agent_scratch_job._close(handle)
+
+
+def test_a_scan_reads_and_closes_each_job_under_the_lock(
+    scratch_root: Path, jobs: _FakeJobs, monkeypatch
+) -> None:
+    """A concurrent scan cannot read or close a handle another scan retired."""
+    held: list[bool] = []
+    monkeypatch.setattr(agent_scratch_job, "_JOBS", {"gone": 11, "live": 12})
+    jobs.members.update({11: [], 12: [_MEMBER]})
+    real_pids = agent_scratch_job.job_pids
+
+    def locked_pids(job: int) -> list[int] | None:
+        held.append(agent_scratch_job._JOBS_LOCK.locked())
+        return real_pids(job)
+
+    monkeypatch.setattr(agent_scratch_job, "job_pids", locked_pids)
+    agent_scratch_job.scratch_users(scratch_root)
+    assert held == [True, True]
+    assert agent_scratch_job._JOBS == {"live": 12}
+    assert jobs.closed == [11]
