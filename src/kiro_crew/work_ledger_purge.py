@@ -148,7 +148,7 @@ def census_items(directory: Path) -> ItemCensus:
                     newest_write = written
         if not name.endswith(".json"):
             continue
-        if not _ITEM_ID_RE.match(name[: -len(".json")]):
+        if not _ITEM_ID_RE.fullmatch(name[: -len(".json")]):
             # Item-shaped, but its stem is not an id the store ever minted: a
             # renamed or hand-moved record. Skipping it would let a plain purge
             # delete it with the rest of the contents; for a delete decision it
@@ -257,7 +257,7 @@ def _hold_every_item_lock(directory: Path) -> Iterator[None]:
                 for entry in scan
                 if entry.is_file()
                 and entry.name.endswith(".json")
-                and _ITEM_ID_RE.match(entry.name[: -len(".json")])
+                and _ITEM_ID_RE.fullmatch(entry.name[: -len(".json")])
             )
     except OSError:
         # Absent: a conductor with no items has no locks to take. Unreadable:

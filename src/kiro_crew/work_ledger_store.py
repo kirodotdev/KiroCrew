@@ -102,7 +102,7 @@ def _require_item_id(item_id: str) -> str:
     each caller, because a caller-level check protects only the callers someone
     remembered.
     """
-    if not _ITEM_ID_RE.match(item_id or ""):
+    if not _ITEM_ID_RE.fullmatch(item_id or ""):
         raise WorkLedgerError(f"invalid item id {item_id!r}", code=CODE_INVALID_VALUE)
     return item_id
 
@@ -789,7 +789,7 @@ def _walk_items(directory: Path) -> list[WorkItem]:
         # The glob is a prefix match; only a full ``it_<8 hex>`` stem is an item.
         # A stray ``it_bad.json`` is corruption in the directory, and corruption
         # reads as absent here too rather than crashing every listing.
-        if not _ITEM_ID_RE.match(stem):
+        if not _ITEM_ID_RE.fullmatch(stem):
             continue
         path = os.path.join(key, name)
         try:
