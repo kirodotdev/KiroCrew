@@ -9,12 +9,13 @@ The same switch appends every request and notification the transports WRITE
 (``session/new``, ``session/prompt``, ``session/cancel``, ...) to
 ``<dir>/<backend>.out.jsonl`` (:func:`record_sent_frame`), so a developer can
 read the exact prompt a turn sent. It is a separate file because the inbound one
-is corpus material and must hold only what the backend's stdout carried. Two
+is corpus material and must hold only what the backend's stdout carried. Three
 things carry credentials by construction and are never recorded: our answers to
 the agent's own requests (one can hold a stored MCP sign-in grant, the value the
-inbound side never records), and every ``mcpServers`` value in a written frame
+inbound side never records), every ``mcpServers`` value in a written frame
 (its ``env``, ``headers`` and ``args`` hold the operator's secrets under names no
-key rule can know), which is replaced by its entry count.
+key rule can know), which is replaced by its entry count, and the user's
+model-gateway key in a written ``_kiro/gateway/setKey``.
 
 Why it exists: the replay corpus under ``test/fixtures/acp_frames/`` is the
 behavioural gate that stops a refactor of the dispatch layer silently changing
@@ -924,6 +925,7 @@ def _frame_line(frame: dict | bytes) -> bytes:
         raise ValueError(f"frame nested deeper than {_scrub_depth_limit()} levels")
     if isinstance(frame, bytes):
         _omit_mcp_servers(parsed)
+        _omit_gateway_key(parsed)
     return (scrub_frame(parsed) + "\n").encode("utf-8", "backslashreplace")
 
 
@@ -937,6 +939,22 @@ def _omit_mcp_servers(frame: dict) -> None:
                 node[key] = f"[{len(child)} MCP server(s) not recorded]"
             elif isinstance(child, (dict, list)):
                 stack.append(child)
+
+
+#: The request that hands KAS the user's model-gateway key (``acp/kas_gateway_key.py``).
+_GATEWAY_SET_KEY_METHOD = "_kiro/gateway/setKey"
+
+
+def _omit_gateway_key(frame: dict) -> None:
+    """Replace the key in a parsed outbound ``_kiro/gateway/setKey`` *frame*.
+
+    Its field is a plain ``key``, which no credential-name rule can tell from an
+    ordinary key, so the method is matched instead.
+    """
+    params = frame.get("params")
+    if frame.get("method") == _GATEWAY_SET_KEY_METHOD and isinstance(params, dict):
+        if "key" in params:
+            params["key"] = "[gateway key not recorded]"
 
 
 def _scrub_depth_limit() -> int:

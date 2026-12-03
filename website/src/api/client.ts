@@ -75,6 +75,7 @@ import { createTaskRunnerEndpoints } from './client/taskRunner'
 import { createWorkflowsEndpoints } from './client/workflows'
 import { createUpdatesEndpoints } from './client/updates'
 import { createAgentChannelsEndpoints } from './client/agentChannels'
+import { createGatewayKeyEndpoints } from './client/gatewayKey'
 import { createAppsEndpoints } from './client/apps'
 import { createArtifactsEndpoints } from './client/artifacts'
 import { createBrowserAndComputerUseEndpoints } from './client/browserAndComputerUse'
@@ -1798,6 +1799,7 @@ const taskRunner = createTaskRunnerEndpoints(transport)
 const workflows = createWorkflowsEndpoints(transport)
 const updates = createUpdatesEndpoints(transport)
 const agentChannels = createAgentChannelsEndpoints(transport)
+const gatewayKey = createGatewayKeyEndpoints(transport)
 const apps = createAppsEndpoints(transport)
 const artifacts = createArtifactsEndpoints(transport)
 const browserAndComputerUse = createBrowserAndComputerUseEndpoints(transport)
@@ -1929,6 +1931,7 @@ export const api = {
   ...security.consents,
   ...voice.synthesis,
   ...agentChannels.channels,
+  ...gatewayKey.gatewayKey,
   ...apps.platform,
   ...artifacts.library,
   // Defined here rather than in ./client/artifacts: the i18n gate reads the

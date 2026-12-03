@@ -11773,7 +11773,9 @@
         "copy_details": "复制详情",
         "copy_details_hint": "只复制错误代码和时间",
         "host_sandbox_teammate_named": "这个 Crew 的电脑现在无法开始聊天。请让 {{owner}}（Crew 所有者）检查一下。",
-        "repeated_in_a_row_other": "连续发生 {{count}} 次，最近一次在 {{time}}"
+        "repeated_in_a_row_other": "连续发生 {{count}} 次，最近一次在 {{time}}",
+        "gateway_key": "输入网关密钥",
+        "gateway_key_hint": "打开“设置 → Kiro 账户 → 模型网关”，保存组织网关所需的密钥。"
       },
       "folderPanel": {
         "back": "后退",
@@ -14937,6 +14939,28 @@
       },
       "kiroAccountCredits": {
         "title": "额度"
+      },
+      "modelGateway": {
+        "title": "模型网关",
+        "intro_enforced": "你的组织通过其网关发送 Kiro 的模型请求，网关需要密钥。请输入组织提供给你的密钥。",
+        "intro_grace": "保存密钥后，你的组织会通过其网关发送 Kiro 的模型请求。自 {{date}} 起必须提供密钥。",
+        "intro_grace_no_date": "保存密钥后，你的组织会通过其网关发送 Kiro 的模型请求。",
+        "url_line": "网关地址：{{url}}",
+        "key_label": "网关密钥",
+        "key_not_saved": "尚未保存密钥。",
+        "key_saved_by_you": "由你保存。",
+        "key_saved_by_you_at": "由你于 {{time}} 保存。",
+        "key_saved_by_admin": "由你的组织保存。",
+        "key_saved_by_admin_at": "由你的组织于 {{time}} 保存。",
+        "remove_confirm": "要移除网关密钥吗？在重新保存密钥之前，Kiro 无法使用网关。",
+        "save_failed": "无法保存网关密钥，请重试。",
+        "remove_failed": "无法移除网关密钥，请重试。",
+        "error_url_changed": "组织网关已更改。请核对此处显示的网关，然后重试。",
+        "error_insecure_url": "{{productName}} 只会把密钥发送到以 https:// 开头的网关地址。请让管理员检查网关设置。",
+        "error_no_agent": "请先开始一个聊天，然后在此处输入密钥。密钥会交给 Kiro 的代理，而代理尚未运行。",
+        "error_key_file_unreadable": "Kiro 无法读取其网关密钥文件。请检查文件权限，然后重试。",
+        "error_key_file_unwritable": "Kiro 无法写入其网关密钥文件。请检查文件夹权限，然后重试。",
+        "error_relayed": "请在运行 {{productName}} 的电脑上输入网关密钥。"
       }
     },
     "developerPage": {

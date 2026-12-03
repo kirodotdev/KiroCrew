@@ -12333,7 +12333,9 @@
         "host_sandbox_teammate_named": "El equipo de esta Crew no puede iniciar chats ahora mismo. Pide a {{owner}} (propietario de la Crew) que lo revise.",
         "repeated_in_a_row_many": "Ocurrió {{count}} veces seguidas, la última el {{time}}",
         "repeated_in_a_row_one": "Ocurrió {{count}} vez seguida, la última el {{time}}",
-        "repeated_in_a_row_other": "Ocurrió {{count}} veces seguidas, la última el {{time}}"
+        "repeated_in_a_row_other": "Ocurrió {{count}} veces seguidas, la última el {{time}}",
+        "gateway_key": "Introducir clave del gateway",
+        "gateway_key_hint": "Abre Configuración → Cuenta de Kiro → Gateway de modelos para guardar la clave que necesita el gateway de tu organización."
       },
       "folderPanel": {
         "back": "Atrás",
@@ -15773,6 +15775,28 @@
       },
       "kiroAccountCredits": {
         "title": "Créditos"
+      },
+      "modelGateway": {
+        "title": "Gateway de modelos",
+        "intro_enforced": "Tu organización envía las solicitudes de modelo de Kiro a través de su gateway, que necesita una clave. Introduce la clave que te dio tu organización.",
+        "intro_grace": "Tu organización envía las solicitudes de modelo de Kiro a través de su gateway cuando hay una clave guardada. A partir del {{date}}, la clave es obligatoria.",
+        "intro_grace_no_date": "Tu organización envía las solicitudes de modelo de Kiro a través de su gateway cuando hay una clave guardada.",
+        "url_line": "Dirección del gateway: {{url}}",
+        "key_label": "Clave del gateway",
+        "key_not_saved": "No hay ninguna clave guardada.",
+        "key_saved_by_you": "Guardada por ti.",
+        "key_saved_by_you_at": "Guardada por ti el {{time}}.",
+        "key_saved_by_admin": "Guardada por tu organización.",
+        "key_saved_by_admin_at": "Guardada por tu organización el {{time}}.",
+        "remove_confirm": "¿Quitar la clave del gateway? Kiro no podrá usar el gateway hasta que se vuelva a guardar una clave.",
+        "save_failed": "No se pudo guardar la clave del gateway. Inténtalo de nuevo.",
+        "remove_failed": "No se pudo quitar la clave del gateway. Inténtalo de nuevo.",
+        "error_url_changed": "El gateway de tu organización cambió. Revisa el gateway que se muestra aquí e inténtalo de nuevo.",
+        "error_insecure_url": "{{productName}} solo envía una clave a una dirección de gateway que empieza por https://. Pide a tu administrador que revise la configuración del gateway.",
+        "error_no_agent": "Inicia un chat y luego introduce la clave aquí. La clave va al agente de Kiro, que todavía no se está ejecutando.",
+        "error_key_file_unreadable": "Kiro no puede leer su archivo de claves del gateway. Revisa los permisos del archivo e inténtalo de nuevo.",
+        "error_key_file_unwritable": "Kiro no puede escribir su archivo de claves del gateway. Revisa los permisos de la carpeta e inténtalo de nuevo.",
+        "error_relayed": "Introduce la clave del gateway en el equipo donde se ejecuta {{productName}}."
       }
     },
     "developerPage": {

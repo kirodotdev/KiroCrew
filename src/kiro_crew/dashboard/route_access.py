@@ -311,6 +311,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # The owner or a teammate, as the Discord config read
     # (messaging_api/discord_settings.py); one read-only call to Discord, writes nothing.
     ("GET", "/api/discord/intents"): RouteAccess("discord.intents.read", UNSTABLE),
+    # Owner dashboard only (handlers/gateway_key.py): the gateway KAS reported and
+    # whether a key is stored, never the key.
+    ("GET", "/api/gateway-key"): RouteAccess("gateway_key.read", UNSTABLE),
+    # Owner dashboard only, refused through the relay (handlers/gateway_key.py):
+    # hands KAS the key for the gateway URL it reported last.
+    ("PUT", "/api/gateway-key"): RouteAccess("gateway_key.set", UNSTABLE),
+    # Owner dashboard only, refused through the relay (handlers/gateway_key.py):
+    # asks every local KAS to remove the key for that URL.
+    ("DELETE", "/api/gateway-key"): RouteAccess("gateway_key.remove", UNSTABLE),
     # The machine owner alone (handlers/gateway_cutover.py): the shared owner gate, with
     # this path among teammate_access's owner-only routes, so a teammate, an app token
     # and an internal caller are refused. Writes the live-target pointer and restarts

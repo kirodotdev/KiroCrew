@@ -2,7 +2,7 @@ import { memo, useState, type ReactNode } from 'react'
 import { KiroSignInStrip, requestIdOf } from '../../components/KiroSignInDialog'
 import KiroCliSignInRow from './KiroCliSignInRow'
 import { useMutation } from '@tanstack/react-query'
-import { ChevronRight, ExternalLink, Loader2, MessageSquarePlus, RotateCw, Settings, ShieldCheck, SlidersHorizontal, Wand2 } from 'lucide-react'
+import { ChevronRight, ExternalLink, KeyRound, Loader2, MessageSquarePlus, RotateCw, Settings, ShieldCheck, SlidersHorizontal, Wand2 } from 'lucide-react'
 
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -135,6 +135,16 @@ function LimitResetLine({ meta }: { meta: ChatMessage['meta'] }) {
     </div>
   )
 }
+
+/** Row kind the backend stamps on the terminal error a KAS model-gateway refusal
+ *  whose fix is a gateway key produces (`chat_utils_injected_rows.GATEWAY_KEY_KIND`):
+ *  no key is stored for the organization's gateway, or the gateway rejected it.
+ *  Decided from the frame's error type on the backend, never from the prose. Same
+ *  two carriers as above. */
+const GATEWAY_KEY_KIND = 'gateway_key'
+
+export const isGatewayKey = (m: Pick<ChatMessage, 'kind' | 'meta'>): boolean =>
+  m.kind === GATEWAY_KEY_KIND || (m.meta as { kind?: string } | undefined)?.kind === GATEWAY_KEY_KIND
 
 /** Row kind the backend stamps on the terminal error a SESSION START that never
  *  answered produces (`chat_utils.SESSION_START_FAILED_KIND`): `session/new`
@@ -420,6 +430,13 @@ export interface ErrorCardProps {
    * one avoids the cut. Omitted on a surface with no settings route.
    */
   onOpenTurnLimit?: () => void
+  /**
+   * The fix affordance for a `gateway_key` row: open the Model gateway card on
+   * Settings, Kiro account, where the key is entered. Offered BESIDE Resume: once
+   * the key is saved, resuming finishes this turn. Omitted on a surface with no
+   * settings route.
+   */
+  onOpenGatewayKey?: () => void
   /**
    * The other fix for a `turn_timeout` row: the session whose turn stopped.
    * With it, the card's limit control becomes a menu offering that session's
@@ -727,6 +744,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
     onRestartGateway,
     onOpenCapabilities,
     onOpenTurnLimit,
+    onOpenGatewayKey,
     turnLimitSlot,
     onFreshSession,
     freshSession = 'idle',
@@ -1121,6 +1139,33 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
               {i18nT('pages.chat.errorCard.default_model')}
             </button>
           )}
+        </div>
+      </div>
+    )
+  }
+  if (onOpenGatewayKey) {
+    return (
+      <div
+        className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
+        data-testid="error-card"
+        data-gateway-key="true"
+        data-continuable={onContinue ? 'true' : undefined}
+      >
+        <div className="text-danger text-[13px] leading-5 min-w-0" style={{ overflowWrap: 'anywhere' }}>
+          {withOriginLink(displayText)}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {resumeButton}
+          <button
+            type="button"
+            onClick={onOpenGatewayKey}
+            className={`${ACTION_BTN} bg-transparent text-text ring-1 ring-inset ring-border hover:bg-bg-elevated`}
+            title={i18nT('pages.chat.errorCard.gateway_key_hint')}
+            data-testid="error-card-gateway-key"
+          >
+            <KeyRound size={12} className="lucide-inline shrink-0" aria-hidden="true" />
+            {i18nT('pages.chat.errorCard.gateway_key')}
+          </button>
         </div>
       </div>
     )

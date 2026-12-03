@@ -249,6 +249,9 @@ class AcpError(Exception):
         # The ``data.errorType`` of a KAS model-gateway error, whose text is KAS's and
         # the gateway's, so no text rule may read it (``acp/kas_gateway_errors.py``).
         self.kas_gateway_error: str = ""
+        # Whether that error's fix is a gateway key (none stored, or the gateway
+        # rejected it): the dashboard's error row then offers key entry.
+        self.gateway_key_needed: bool = False
 
 
 class AcpTimeoutError(AcpError):

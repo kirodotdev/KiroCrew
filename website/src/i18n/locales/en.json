@@ -6243,6 +6243,8 @@
         "retry_kas_signed_in": "Signed in to Kiro — resume to send your message again.",
         "default_model": "Change default model",
         "default_model_hint": "Open Settings → Chat → Default Model. New sessions start on this value.",
+        "gateway_key": "Enter gateway key",
+        "gateway_key_hint": "Open Settings → Kiro account → Model gateway to save the key your organization's gateway needs.",
         "turn_limit": "Change turn time limit",
         "turn_limit_hint": "Open Settings → Chat → Advanced → Turn Time Limit. Later turns may run up to this long.",
         "pick_model": "Choose a model for this session",
@@ -7604,6 +7606,28 @@
       },
       "kiroAccountCredits": {
         "title": "Credits"
+      },
+      "modelGateway": {
+        "title": "Model gateway",
+        "intro_enforced": "Your organization sends Kiro's model requests through its gateway, which needs a key. Enter the key your organization gave you.",
+        "intro_grace": "Your organization sends Kiro's model requests through its gateway once a key is saved. From {{date}}, a key is required.",
+        "intro_grace_no_date": "Your organization sends Kiro's model requests through its gateway once a key is saved.",
+        "url_line": "Gateway address: {{url}}",
+        "key_label": "Gateway key",
+        "key_not_saved": "No key saved.",
+        "key_saved_by_you": "Saved by you.",
+        "key_saved_by_you_at": "Saved by you on {{time}}.",
+        "key_saved_by_admin": "Saved by your organization.",
+        "key_saved_by_admin_at": "Saved by your organization on {{time}}.",
+        "remove_confirm": "Remove the gateway key? Kiro can't use the gateway until a key is saved again.",
+        "save_failed": "Could not save the gateway key. Try again.",
+        "remove_failed": "Could not remove the gateway key. Try again.",
+        "error_url_changed": "Your organization's gateway changed. Check the gateway shown here and try again.",
+        "error_insecure_url": "{{productName}} only sends a key to a gateway address that starts with https://. Ask your administrator to check the gateway setting.",
+        "error_no_agent": "Start a chat, then enter the key here. The key goes to Kiro's agent, which isn't running yet.",
+        "error_key_file_unreadable": "Kiro can't read its gateway key file. Check the file's permissions and try again.",
+        "error_key_file_unwritable": "Kiro can't write its gateway key file. Check the folder's permissions and try again.",
+        "error_relayed": "Enter the gateway key on the computer that runs {{productName}}."
       }
     },
     "embedSettingsPage": {

@@ -12333,7 +12333,9 @@
         "host_sandbox_teammate_named": "L’ordinateur de cette Crew ne peut pas lancer de chats pour l’instant. Demande à {{owner}} (propriétaire de la Crew) de vérifier.",
         "repeated_in_a_row_many": "S'est produit {{count}} fois de suite, la dernière le {{time}}",
         "repeated_in_a_row_one": "S'est produit {{count}} fois de suite, la dernière le {{time}}",
-        "repeated_in_a_row_other": "S'est produit {{count}} fois de suite, la dernière le {{time}}"
+        "repeated_in_a_row_other": "S'est produit {{count}} fois de suite, la dernière le {{time}}",
+        "gateway_key": "Saisir la clé de la passerelle",
+        "gateway_key_hint": "Ouvre Paramètres → Compte Kiro → Passerelle de modèles pour enregistrer la clé que demande la passerelle de ton organisation."
       },
       "folderPanel": {
         "back": "Retour",
@@ -15773,6 +15775,28 @@
       },
       "kiroAccountCredits": {
         "title": "Crédits"
+      },
+      "modelGateway": {
+        "title": "Passerelle de modèles",
+        "intro_enforced": "Ton organisation fait passer les requêtes de modèle de Kiro par sa passerelle, qui demande une clé. Saisis la clé que ton organisation t’a fournie.",
+        "intro_grace": "Ton organisation fait passer les requêtes de modèle de Kiro par sa passerelle dès qu’une clé est enregistrée. À partir du {{date}}, une clé est obligatoire.",
+        "intro_grace_no_date": "Ton organisation fait passer les requêtes de modèle de Kiro par sa passerelle dès qu’une clé est enregistrée.",
+        "url_line": "Adresse de la passerelle : {{url}}",
+        "key_label": "Clé de la passerelle",
+        "key_not_saved": "Aucune clé enregistrée.",
+        "key_saved_by_you": "Enregistrée par toi.",
+        "key_saved_by_you_at": "Enregistrée par toi le {{time}}.",
+        "key_saved_by_admin": "Enregistrée par ton organisation.",
+        "key_saved_by_admin_at": "Enregistrée par ton organisation le {{time}}.",
+        "remove_confirm": "Supprimer la clé de la passerelle ? Kiro ne pourra plus utiliser la passerelle tant qu’aucune clé n’est enregistrée.",
+        "save_failed": "Impossible d’enregistrer la clé de la passerelle. Réessaie.",
+        "remove_failed": "Impossible de supprimer la clé de la passerelle. Réessaie.",
+        "error_url_changed": "La passerelle de ton organisation a changé. Vérifie la passerelle affichée ici et réessaie.",
+        "error_insecure_url": "{{productName}} n’envoie une clé qu’à une adresse de passerelle qui commence par https://. Demande à ton administrateur de vérifier le réglage de la passerelle.",
+        "error_no_agent": "Lance une discussion, puis saisis la clé ici. La clé est transmise à l’agent de Kiro, qui ne tourne pas encore.",
+        "error_key_file_unreadable": "Kiro ne peut pas lire son fichier de clés de passerelle. Vérifie les autorisations du fichier et réessaie.",
+        "error_key_file_unwritable": "Kiro ne peut pas écrire son fichier de clés de passerelle. Vérifie les autorisations du dossier et réessaie.",
+        "error_relayed": "Saisis la clé de la passerelle sur l’ordinateur qui exécute {{productName}}."
       }
     },
     "developerPage": {
