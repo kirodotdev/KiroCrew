@@ -288,6 +288,7 @@ function ChatInput({
   connected = true,
   onOptimizeResult,
   onOptimizingChange,
+  onCloseSidePanel,
 }: ChatInputProps) {
   // Under a `<Composer draft>` root the text arrives through the root's store,
   // subscribed HERE, so a keystroke re-renders this composer and not its host.
@@ -753,15 +754,16 @@ function ChatInput({
   // running turn; the Stop button does.
   const composerEscape = useComposerOptimizeEscape({
     anyPickerOpenRef, voiceRecording, voiceDrainCancellable, hasApproval, approvalNudgeActive,
-    optimizingRef, onCancelOptimize: cancelOptimize,
+    optimizingRef, onCancelOptimize: cancelOptimize, onCloseSidePanel,
   })
-  // While an optimize runs the rich-text editor is not editable, so Lexical
-  // drops key events and its Escape command never fires (issue #22470). This
-  // composer then answers Escape through the shared Escape stack, on the same
-  // gate, where it can only cancel the optimize. It owns a press aimed inside
-  // it, or at the page body (where focus lands once the locked editor drops
-  // it) while it was the last composer to hold focus. The textarea keeps its
-  // own keydown path, so a press aimed at it is passed on.
+  // While an optimize runs or a typing lock holds it, the rich-text editor is
+  // not editable, so Lexical drops key events and its Escape command never
+  // fires (issue #22470). This composer then answers Escape through the shared
+  // Escape stack, on the same gate; a typing lock arms it only while there is a
+  // side panel to close. It owns a press aimed inside it (under the lock alone,
+  // inside its editor, not Take over or Stop), or at the page body (where focus
+  // lands once the locked editor drops it) while it last held focus. The
+  // textarea keeps its own keydown path, so a press aimed at it is passed on.
   const ownsFocusRef = useRef(false)
   useEffect(() => {
     ownsFocusRef.current = !!wrapperRef.current?.contains(document.activeElement)
@@ -769,17 +771,19 @@ function ChatInput({
     document.addEventListener('focusin', onFocusIn)
     return () => document.removeEventListener('focusin', onFocusIn)
   }, [])
-  useEscapeLayer(optimizing, e => {
-    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !optimizingRef.current) return 'pass'
+  const lockedRich = lexicalComposer && !lexicalLoadFailed && typingLocked
+  const lockedRichClosesPanel = lockedRich && !!onCloseSidePanel
+  useEscapeLayer(optimizing || lockedRichClosesPanel, e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(optimizingRef.current || lockedRichClosesPanel)) return 'pass'
     const target = e.target as Element | null
-    const inside = !!target && !!wrapperRef.current?.contains(target)
+    const own = optimizingRef.current ? target : target?.closest?.('[data-lexical-composer]') ?? null
+    const inside = !!own && !!wrapperRef.current?.contains(own)
     if (!inside && !(target === document.body && ownsFocusRef.current)) return 'pass'
     if (target?.tagName === 'TEXTAREA') return 'pass'
     return composerEscape(e, { native: e, composing: e.isComposing || e.keyCode === 229 }) ? 'take' : 'yield'
   }, ESCAPE_PRIORITY.composer)
   const lockedKeyDown = useTypingLockKeys({
-    lockedRich: lexicalComposer && !lexicalLoadFailed && typingLocked,
-    isRunning,
+    lockedRich, isRunning,
     sendOnEnter, connected, fireComposer: sendOrOptimize, wrapperRef, ownsFocusRef, optimizingRef, escapeKey: composerEscape, ime,
   })
   const handleKeyDown = useComposerKeyDown({
@@ -1598,8 +1602,8 @@ function ChatInput({
           onChange={handleTextareaChange}
           // Locked, no key reaches the composer's own handlers (send, history
           // recall, list continuation): the box only reads, selects and copies.
-          // A running turn keeps its two keys, Escape to stop and the send key
-          // to steer, as the busy buttons do.
+          // A bare Escape still reaches the composer's Escape gate (it never
+          // stops a turn), and a running turn keeps the send key to steer.
           onKeyDown={e => { if (typingLocked) { lockedKeyDown(e); return } noteKeyDown(e); listContinuation.onKeyDown(e); handleKeyDown(e) }}
           {...ime.bindComposition<HTMLTextAreaElement>({
             // The paste-hover preview dismisses on blur; the guard's latch reset rides

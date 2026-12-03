@@ -588,6 +588,12 @@ export interface ChatInputProps {
    */
   promptOptimizer?: boolean
   /**
+   * Closes the chat side panel. Passed by the main chat only while the panel
+   * is open: a bare Escape no other owner takes then closes it
+   * (optimizeEscape.ts).
+   */
+  onCloseSidePanel?: () => void
+  /**
    * One row while the draft fits on one line. The attach button, the text and
    * the mic / send cluster share a single line until the text wraps (or holds
    * a newline), or a file, quote or session ref is staged; then the toolbar
