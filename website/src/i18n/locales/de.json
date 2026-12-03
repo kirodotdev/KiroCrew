@@ -13682,7 +13682,11 @@
       "could_not_repair_images": "Die Bilder konnten nicht repariert werden",
       "could_not_edit_and_resend": "Bearbeiten & erneut senden fehlgeschlagen",
       "session_closed_elsewhere": "Dieser Chat wurde außerhalb dieses Fensters geschlossen.",
-      "conductor_link_not_started": "Ein normaler Chat wurde geöffnet: Conductor mode konnte nicht starten. Schalte ihn vor deiner ersten Nachricht im Eingabefeld ein."
+      "conductor_link_not_started": "Ein normaler Chat wurde geöffnet: Conductor mode konnte nicht starten. Schalte ihn vor deiner ersten Nachricht im Eingabefeld ein.",
+      "fork_point_forked_into": "Verzweigt nach",
+      "fork_point_continued_in": "Spätere Nachrichten verzweigt nach",
+      "fork_point_show_all": "Alle anzeigen",
+      "fork_point_open": "{{name}} öffnen"
     },
     "chatSidebar": {
       "sign_in_then_resume": "Anmelden, dann „Wieder aufnehmen“",

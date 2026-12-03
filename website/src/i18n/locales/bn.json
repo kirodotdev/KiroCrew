@@ -13682,7 +13682,11 @@
       "could_not_repair_images": "ছবিগুলো মেরামত করা যায়নি",
       "could_not_edit_and_resend": "সম্পাদনা করে আবার পাঠানো যায়নি",
       "session_closed_elsewhere": "এই চ্যাটটি এই উইন্ডোর বাইরে বন্ধ করা হয়েছে।",
-      "conductor_link_not_started": "একটি সাধারণ চ্যাট খোলা হয়েছে: Conductor mode চালু হতে পারেনি। প্রথম বার্তা পাঠানোর আগে লেখার বাক্সে এটি চালু করো।"
+      "conductor_link_not_started": "একটি সাধারণ চ্যাট খোলা হয়েছে: Conductor mode চালু হতে পারেনি। প্রথম বার্তা পাঠানোর আগে লেখার বাক্সে এটি চালু করো।",
+      "fork_point_forked_into": "এখানে ফর্ক করা হয়েছে",
+      "fork_point_continued_in": "পরের বার্তাগুলো এখানে ফর্ক করা হয়েছে",
+      "fork_point_show_all": "সব দেখাও",
+      "fork_point_open": "{{name}} খোলো"
     },
     "chatSidebar": {
       "sign_in_then_resume": "সাইন ইন করো, তারপর ‘পুনরায় শুরু করো’",

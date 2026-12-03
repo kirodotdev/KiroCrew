@@ -14025,7 +14025,11 @@
       "could_not_repair_images": "Impossible de réparer les images",
       "could_not_edit_and_resend": "Impossible de modifier et renvoyer",
       "session_closed_elsewhere": "Cette conversation a été fermée en dehors de cette fenêtre.",
-      "conductor_link_not_started": "Une discussion normale a été ouverte : Conductor mode n’a pas pu démarrer. Active-le dans la zone de saisie avant ton premier message."
+      "conductor_link_not_started": "Une discussion normale a été ouverte : Conductor mode n’a pas pu démarrer. Active-le dans la zone de saisie avant ton premier message.",
+      "fork_point_forked_into": "Dérivé vers",
+      "fork_point_continued_in": "Messages suivants dérivés vers",
+      "fork_point_show_all": "Tout afficher",
+      "fork_point_open": "Ouvrir {{name}}"
     },
     "chatSidebar": {
       "sign_in_then_resume": "Connecte-toi, puis Reprendre",
