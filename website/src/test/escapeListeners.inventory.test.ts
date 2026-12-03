@@ -62,8 +62,6 @@ const PREDATES_STACK = [
   'components/InlineStyledConfirm.tsx',
   'components/InstantTip.tsx',
   'components/MarkdownPanel.tsx',
-  'components/MemoryModeChip.tsx',
-  'components/MicSourceMenu.tsx',
   'components/OnboardingFlow.tsx',
   'components/PasteHoverLayer.tsx',
   'components/PastedChip.tsx',
@@ -74,9 +72,6 @@ const PREDATES_STACK = [
   'components/SnipOverlay.tsx',
   'components/UpdateFoundModal.tsx',
   'components/UpdateModal.tsx',
-  'components/canvas/ShapeToolbar.tsx',
-  'components/canvas/SwatchPicker.tsx',
-  'components/canvas/TextSizeMenu.tsx',
   'components/chat-input/composerActions.tsx',
   'components/chat-input/keyboard.ts',
   'components/chat-input/typingLockKeys.ts',
@@ -96,7 +91,6 @@ const PREDATES_STACK = [
   'pages/ChatSidebar.tsx',
   'pages/chat-sidebar/NeedsMeHoverCard.tsx',
   'pages/chat-sidebar/rename.ts',
-  'pages/chat/McpInfoButton.tsx',
   'pages/chat/page/welcomeState.ts',
   'pages/connections/ConnectionsPageCard.tsx',
   'pages/knowledge/index.tsx',
@@ -106,7 +100,6 @@ const PREDATES_STACK = [
   'pages/useArtifactDetailPageEditor.ts',
   'shell/appShell.tsx',
   'shell/notifications/notificationSheet.tsx',
-  'shell/topbar/metricsReadout.tsx',
 ]
 
 function escapeListeners(): { file: string; onStack: boolean }[] {
