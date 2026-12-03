@@ -16,8 +16,8 @@ Unpacking is a plain ``zipfile`` extract and runs no package code.
 
 Refreshing the table: fetch the digests from the PyPI JSON API
 (``https://pypi.org/pypi/<name>/<version>/json``) for the pinned version and copy
-the ``sha256`` of each wheel. The values below were fetched on 2026-12-02 for the
-versions in :data:`USEARCH_VERSION` and :data:`FAISS_VERSION`. A platform whose
+the ``sha256`` of each wheel. The values below are for the versions in
+:data:`USEARCH_VERSION` and :data:`FAISS_VERSION`. A platform whose
 wheel is not in the table is refused by :func:`promote_staged_wheels` with a
 message that names the file, so a new Python or platform is a visible table update
 rather than a silent trust gap.
@@ -41,7 +41,7 @@ FAISS_VERSION = "1.16.0"
 #: (glibc manylinux and musl), and Windows amd64 and arm64. faiss-cpu ships one
 #: ``abi3`` wheel per non-Windows platform (covers every Python); usearch and the
 #: faiss Windows wheels are per-Python, so cp312 and cp313 are listed. Source: the
-#: PyPI JSON API (see the module docstring), fetched 2026-12-02.
+#: PyPI JSON API (see the module docstring).
 PINNED_WHEEL_SHA256: dict[str, str] = {
     # usearch 2.26.6
     "usearch-2.26.6-cp312-cp312-macosx_11_0_arm64.whl": "641eb30cd60a22cd09930087061768cb3a8a55828596791b67c96fcb5416ac17",
