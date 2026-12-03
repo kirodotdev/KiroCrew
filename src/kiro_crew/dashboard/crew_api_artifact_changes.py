@@ -126,18 +126,20 @@ def _changes(raw: bytes) -> dict[str, Any]:
 def _apply(grant_id: str | None, artifact_id: str, changes: dict[str, Any]) -> Artifact:
     """Judge the record, then update it. File IO."""
     meta = _judged(grant_id, artifact_id)
-    extra: dict[str, Any] = {}
-    if grant_id is not None:
-        # An explicit kind also stops the store re-detecting one from new content.
-        extra["kind"] = meta.kind
-    art = _store().update(
-        artifact_id,
-        snapshot="content" in changes,
-        actor="agent",
-        **changes,
-        **extra,
-    )
-    return art
+    try:
+        # The judged kind is passed for every caller: it also stops the store re-detecting
+        # a kind from new content. The judged generation is checked under the store's lock.
+        return _store().update(
+            artifact_id,
+            snapshot="content" in changes,
+            actor="agent",
+            kind=meta.kind,
+            expect_created_at=meta.created_at,
+            **changes,
+        )
+    except ArtifactReplacedError as exc:
+        # Made again under the same id since the record was judged.
+        raise _NoSuchArtifact from exc
 
 
 async def _update(request: web.Request) -> web.Response:
@@ -178,8 +180,6 @@ async def _update(request: web.Request) -> web.Response:
 def _remove(grant_id: str | None, artifact_id: str) -> None:
     """Judge the record, then delete exactly the generation judged. File IO."""
     meta = _judged(grant_id, artifact_id)
-    if meta.publication is not None:
-        raise _Published
     try:
         _store().delete(artifact_id, refuse_if_published=True, expect_created_at=meta.created_at)
     except ArtifactStillPublishedError as exc:

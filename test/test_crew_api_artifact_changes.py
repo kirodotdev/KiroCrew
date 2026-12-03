@@ -139,6 +139,34 @@ async def test_a_kind_outside_the_contract_is_not_changed_even_for_the_owner(lib
 
 
 @pytest.mark.asyncio
+async def test_a_change_never_re_detects_the_kind_of_the_owners_blank_artifact(library) -> None:
+    art = library.store.create(name="Blank", content="")
+    assert library.store.get_meta(art.slug).kind_auto is True
+    status, body = await _patch(art.slug, {"content": '{"a": 1}'})
+    assert (status, body["kind"]) == (200, art.kind)
+    assert library.store.get_meta(art.slug).kind == art.kind
+
+
+@pytest.mark.asyncio
+async def test_a_slug_made_again_since_it_was_judged_is_not_changed(library, monkeypatch) -> None:
+    art = library.store.create(name="Notes", content="first", kind="markdown")
+    real = library.store.get_meta
+
+    def judged_then_replaced(slug: str):
+        meta = real(slug)
+        library.store.delete(slug)
+        library.store.create(name="Notes", content="newcomer", kind="markdown")
+        return meta
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(library.store, "get_meta", judged_then_replaced)
+        status, body = await _patch(art.slug, {"content": "overwritten"})
+    assert (status, body["error"]["code"]) == (404, "not_found")
+    assert library.store.get(art.slug).content == "newcomer"
+    assert library.store.get_meta(art.slug).version == 1
+
+
+@pytest.mark.asyncio
 async def test_an_app_cannot_change_what_its_grant_did_not_create(library, store, clock) -> None:
     tokens = kit._grant(store, clock, scope=BOTH)
     other = kit._grant(store, clock, scope=BOTH)
