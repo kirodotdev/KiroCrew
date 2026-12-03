@@ -3082,7 +3082,10 @@ spec approves calls itself (`allowedTools`, a server's `autoApprove`, an allow r
 `permissions`, a `toolsSettings` grant such as `allowedPaths` or `web_fetch.trusted`, any
 `toolsSettings` key other than the ones that only narrow, or `includeMcpJson: true`)
 raises `AgentTurnRefused`, since those calls never reach the gate that applies the
-allowlist; leave them out of an agent you run this way. A malformed `tools`, `max_turns` or `max_credits` raises
+allowlist; leave them out of an agent you run this way. So does an allowlist that leaves
+out a tool your agent has that runs without asking (`fs_read`, `grep`, `glob`, `code` and
+the like read inside the session's folder unasked): name it in `tools`, or take it out of
+the agent. Your app's own MCP server is `@<app>:<server>`. A malformed `tools`, `max_turns` or `max_credits` raises
 `ValueError`. Each refusal leaves a Security Event Log row.
 
 ### Chat launch (`ctx.chat_launch`)

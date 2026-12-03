@@ -9121,7 +9121,12 @@ calls, one per call id, from the turn's stream and its permission requests) and 
   `useLegacyMcpJson` or `includePowers` that is not `false` (servers from outside the spec,
   whose `autoApprove` nothing here reads), a malformed value of any of them included
   (`preapproves`). The reads and searches kiro-cli runs itself inside the session's folder
-  raise no request either.
+  raise no request either, so a task is refused, too, when its allowlist leaves out a
+  built-in the agent declares that is not one kiro-cli asks about on every call
+  (`unasked_left_out`: only `execute_bash`, `fs_write`, `knowledge`, `use_aws`,
+  `web_fetch`, `web_search` and `use_subagent` ask in the live captures; `fs_read`,
+  `grep`, `glob`, `code`, `introspect`, `todo_list` and `goal` do not, and a spec that
+  declares every built-in counts). An app's own server is named `@<app>:<server>`.
 * **The budget.** `max_turns` (a positive int) caps the steps and `max_credits` (a
   positive number) the billed credits. The step past the cap, or any event once the
   credits on the session's live stats reach their cap, stops the task: the provider is

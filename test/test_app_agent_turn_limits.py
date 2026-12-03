@@ -91,6 +91,11 @@ def _publish(provider: Any, credits: float) -> None:
 def test_an_allowlist_names_its_tools_one_by_one_under_crews_names() -> None:
     parsed = limits.parse_allowlist(["read", "fs_read", "@builtin/write", "@gh/post", "@gh/*"])
     assert parsed == ("fs_read", "fs_write", "@gh/post", "@gh")
+    # An app's own server is registered as ``<app>:<server>``.
+    assert limits.parse_allowlist(["@sample:api/lookup", "@sample:api"]) == (
+        "@sample:api/lookup",
+        "@sample:api",
+    )
     for bad in (["*"], ["@builtin"], ["fs_*"], [""], [3], "fs_read", ["@a b/x"], ["@srv/to*"]):
         with pytest.raises(ValueError):
             limits.parse_allowlist(bad)
@@ -106,6 +111,20 @@ def test_the_allowlist_only_narrows_the_tools_the_spec_declares() -> None:
     assert limits.narrow(entries, ["@builtin"]) == ("fs_read", "execute_bash")
     for nothing in (None, "fs_read", [], [7]):
         assert limits.narrow(entries, nothing) == ()
+
+
+def test_a_built_in_the_harness_runs_unasked_cannot_be_left_out() -> None:
+    """kiro-cli reads and searches inside the session's folder with no request."""
+    declared = ["fs_read", "grep", "glob", "write", "shell", "@gh", "@gh/post"]
+    assert limits.unasked_left_out(declared, ("fs_write",)) == ("fs_read", "grep", "glob")
+    assert limits.unasked_left_out(declared, ("fs_read", "grep", "glob")) == ()
+    assert limits.unasked_left_out(["code", "introspect", "a tool"], ()) == (
+        "code",
+        "introspect",
+        "a tool",
+    )
+    for everything in ("*", ["*"], ["@builtin"], ["@builtin/*"]):
+        assert limits.unasked_left_out(everything, ("fs_read",)) == ("every built-in",)
 
 
 def test_a_call_is_on_the_allowlist_only_by_the_identity_the_host_read() -> None:
@@ -246,7 +265,7 @@ def test_a_call_off_the_allowlist_is_refused_and_one_on_it_goes_to_the_owner(
     assert denials == []
 
 
-@pytest.mark.parametrize("setup", ["empty", "approving", "unreadable"])
+@pytest.mark.parametrize("setup", ["empty", "approving", "unasked", "unreadable"])
 def test_an_allowlist_its_agent_cannot_hold_is_refused_before_a_session_opens(
     monkeypatch, work: Path, spec, denials, setup: str
 ) -> None:
@@ -254,6 +273,9 @@ def test_an_allowlist_its_agent_cannot_hold_is_refused_before_a_session_opens(
     tools = ["read"]
     if setup == "empty":
         tools = ["@other/tool"]
+    elif setup == "unasked":
+        # The agent's ``fs_read`` would read the work dir with no request to refuse.
+        tools = ["write"]
     elif setup == "approving":
         spec["allowedTools"] = ["@gh"]
     else:

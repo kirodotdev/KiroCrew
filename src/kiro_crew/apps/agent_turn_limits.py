@@ -19,7 +19,9 @@ carries the cost and the turn count and the call stops when its budget runs out.
   only narrow, ``web_fetch.trusted`` among them, or a server the spec takes from the
   user's ``mcp.json`` or KAS powers) never reaches a permission request, so no allowlist
   could be asked of it: a task with an allowlist whose agent's spec approves any call
-  itself is refused.
+  itself is refused. So is one that leaves out a built-in the agent has and the harness
+  runs unasked (kiro-cli's reads and searches inside the session's folder,
+  :func:`unasked_left_out`).
 * **The budget.** ``max_turns`` caps the agent's steps (its tool calls, counted from the
   turn's stream, the count ``stream_and_collect``'s own ``max_turns`` caps) and
   ``max_credits`` the credits the backend bills for the call, which is the cost on the
@@ -65,8 +67,18 @@ MECHANISM_BUDGET = "turn_budget"
 _CANCEL_ACK_SECS = 5.0
 
 _BUILTIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
-_SERVER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+#: A server name, an app's own ``<app>:<server>`` (``bridges_mcp``) included.
+_SERVER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _MCP_TOOL_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+#: Built-ins kiro-cli raises a permission request for on every call, as captured live
+#: (``test/fixtures/acp_frames/kiro/*-live.jsonl``), so an allowlist that leaves one out
+#: refuses it at the floor. Every other built-in runs without one at least inside the
+#: session's folder (``fs_read``, ``grep``, ``glob``, ``code``, ``introspect``,
+#: ``todo_list``, ``goal`` in those captures) or is not known to ask, so an allowlist
+#: cannot leave it out (:func:`unasked_left_out`).
+_ASKING_BUILTINS = frozenset(
+    {"execute_bash", "fs_write", "knowledge", "use_aws", "web_fetch", "web_search", "use_subagent"}
+)
 #: kiro-cli's forms for "every built-in" and "everything", refused in an allowlist.
 _ALL_BUILTINS = frozenset({"@builtin", "@builtin/", "@builtin/*"})
 _ALL = "*"
@@ -179,6 +191,31 @@ def narrow(entries: Sequence[str], declared: object) -> tuple[str, ...]:
         else:
             kept = [tool for tool in server_tools if tool.startswith(f"@{ref[0]}/")]
         out.extend(name for name in kept if name not in out)
+    return tuple(out)
+
+
+def unasked_left_out(declared: object, narrowed: Sequence[str]) -> tuple[str, ...]:
+    """The built-ins the spec declares (*declared*) that run unasked and *narrowed* omits.
+
+    Such a call never raises a permission request, so the floor never sees it and the
+    allowlist cannot refuse it. A spec that declares every built-in (``*``,
+    ``@builtin``) declares ones nothing here knows, and a name that is no built-in's
+    cannot be told; both count. An MCP tool asks (a spec that pre-approves one is
+    refused by :func:`preapproves`).
+    """
+    if declared == _ALL:
+        return ("every built-in",)
+    out: list[str] = []
+    for raw in declared if isinstance(declared, list) else ():
+        if not isinstance(raw, str):
+            continue
+        if raw == _ALL or raw in _ALL_BUILTINS:
+            return ("every built-in",)
+        if _server_ref(raw) is not None:
+            continue
+        name = _builtin(raw) or raw[:64]
+        if name not in narrowed and name not in _ASKING_BUILTINS and name not in out:
+            out.append(name)
     return tuple(out)
 
 
@@ -386,6 +423,13 @@ class TaskControls:
             self._narrowed = narrow(self._entries, spec.get("tools"))
             if not self._narrowed:
                 return "none of the tools in this task's allowlist is one the agent has"
+            unasked = unasked_left_out(spec.get("tools"), self._narrowed)
+            if unasked:
+                return (
+                    f"the agent's {', '.join(unasked)} run without a permission request, so "
+                    "this task's allowlist cannot leave them out: name them in tools, or take "
+                    "them out of the agent"
+                )
         return ""
 
     def bind(self, provider: Any) -> None:
@@ -520,4 +564,5 @@ __all__ = [
     "on_allowlist",
     "parse_allowlist",
     "preapproves",
+    "unasked_left_out",
 ]
