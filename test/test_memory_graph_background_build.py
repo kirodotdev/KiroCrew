@@ -13,6 +13,7 @@ import os
 import shutil
 import sqlite3
 import struct
+import types
 from pathlib import Path
 
 import pytest
@@ -38,19 +39,20 @@ env = _member_env
 
 
 class _GatedBuild:
-    """A build child that runs until the test lets it exit 0."""
+    """A build child that runs until the test lets it exit with *rc*."""
 
-    def __init__(self):
+    def __init__(self, rc: int = 0):
+        self.rc = rc
         self.done = False
 
     def poll(self):
-        return 0 if self.done else None
+        return self.rc if self.done else None
 
     def kill(self):
         self.done = True
 
     def wait(self, timeout=None):
-        return 0
+        return self.rc
 
 
 def _set_times(path: Path, seconds: int) -> None:
@@ -183,7 +185,9 @@ async def test_the_size_cap_counts_the_wal_and_a_store_at_the_cap_is_built(env, 
 
 
 @pytest.mark.asyncio
-async def test_a_pass_stats_each_store_once_and_nothing_once_every_store_is_asked(env, monkeypatch):
+async def test_a_store_already_asked_costs_no_stat_and_a_refused_one_is_stated_each_pass(
+    env, monkeypatch
+):
     for name in ("member-alice", "member-bob"):
         _seed(_tier(env, name), 30)
     _build_here(env, "member-alice")
@@ -199,17 +203,26 @@ async def test_a_pass_stats_each_store_once_and_nothing_once_every_store_is_aske
         return real(db_path)
 
     monkeypatch.setattr(memory_graph_service, "_files_stamp", counted)
-    stores = _closed(env, "member-alice", "member-bob")
+    checks: list[str] = []
 
-    assert memory_graph_service.start_due_build(stores) is True
+    def admitted(name):
+        checks.append(name)
+        return name != "default"
+
+    stores = _closed(env, "member-alice", "member-bob", "default")
+
+    assert memory_graph_service.start_due_build(stores, admitted=admitted) is True
     assert started == [_db(env, "member-bob")]
-    assert sorted(stats) == sorted([_db(env, "member-alice"), _db(env, "member-bob")])
-    # Bob's build fails; the pass ends it and has no store left to ask.
+    assert sorted(stats) == sorted(_db(env, n) for n in ("member-alice", "member-bob", "default"))
+    # Bob's build fails; the pass ends it. Alice and Bob are asked: no stat of
+    # theirs again. The refused store stays to ask: one stamp and one check a pass.
     memory_graph_service.graph_for(_db(env, "member-bob"))._build.proc.kill()
-    stats.clear()
     for _ in range(2):
-        assert memory_graph_service.start_due_build(stores) is False
-    assert stats == []
+        stats.clear()
+        checks.clear()
+        assert memory_graph_service.start_due_build(stores, admitted=admitted) is False
+        assert stats == [_db(env, "default")]
+        assert checks.count("default") == 1 and "member-alice" not in checks
 
 
 @pytest.mark.asyncio
@@ -249,3 +262,124 @@ async def test_a_layout_of_another_width_is_rebuilt_by_the_pass_only_for_an_open
     # A store not open defers the width check (a scan of the store) to its first read.
     assert memory_graph_service.start_due_build(stores) is opened
     assert started == ([_db(env, name)] if opened else [])
+
+
+def _due_layout(env, name) -> None:
+    """A usable layout of *name* that is due a rebuild: one from before a forget
+    cleared its topics' names."""
+    db = sqlite3.connect(_build_here(env, name))
+    db.execute("DELETE FROM meta WHERE key = ?", (memory_graph_service.gl.FORGET_CLEARS_NAMES,))
+    db.commit()
+    db.close()
+
+
+async def _build_running_after_a_read(env, monkeypatch, name, stores, rc):
+    """The pass starts *name*'s build (a gated child that exits *rc*), then a
+    graph read reconciles the store while it runs. Returns the child, the list of
+    started builds and the graph."""
+    _seed(_tier(env, name), 30)
+    _due_layout(env, name)
+    built = await _built_copy(env, name, 1.0)
+    children: list[_GatedBuild] = []
+
+    def spawn(_db_path, out):
+        if rc == 0:
+            shutil.copy(built, out)
+        else:
+            Path(out).write_bytes(b"half a build")
+        children.append(_GatedBuild(rc))
+        return children[-1]
+
+    started = _spawned(monkeypatch, spawn)
+    assert memory_graph_service.start_due_build(stores) is True
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["status"] == memory_graph_service.STATUS_READY
+    graph = memory_graph_service.graph_for(_db(env, name))
+    assert graph._stamp is not None and graph._build is not None
+    return children, started, graph
+
+
+@pytest.mark.asyncio
+async def test_a_failed_build_left_after_a_read_is_finished_by_the_pass_at_once(
+    env, monkeypatch, caplog
+):
+    name = "member-alice"
+    caplog.set_level("INFO", logger=memory_graph_service.logger.name)
+    children, started, graph = await _build_running_after_a_read(
+        env, monkeypatch, name, _closed(env, name), rc=1
+    )
+    out = graph._build.out
+    children[0].done = True
+
+    assert memory_graph_service.start_due_build(_closed(env, name)) is False
+    assert graph._build is None and graph._failed_at > 0
+    assert not out.exists()
+    assert any("exited 1" in r.getMessage() for r in caplog.records)
+    # The retry delay runs from the failure: a read 61 s later starts a build.
+    failed_at = graph._failed_at
+    clock = types.SimpleNamespace(monotonic=lambda: failed_at + 61)
+    monkeypatch.setattr(memory_graph_service, "time", clock)
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["status"] == memory_graph_service.STATUS_READY
+    assert len(started) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_build_left_for_the_next_read_costs_no_admission_call_per_pass(env, monkeypatch):
+    name = "member-alice"
+    children, _started, graph = await _build_running_after_a_read(
+        env, monkeypatch, name, _closed(env, name), rc=0
+    )
+    children[0].done = True
+    checks: list[str] = []
+
+    def admitted(store):
+        checks.append(store)
+        return True
+
+    for _ in range(2):
+        assert memory_graph_service.start_due_build(_closed(env, name), admitted=admitted) is False
+    assert checks == [] and graph._build is not None
+    # The next read adopts it.
+    await _get(env, api.api_memory_graph_overview, name)
+    assert graph._build is None
+    assert memory_graph_service.gl.FORGET_CLEARS_NAMES in graph.sidecar.meta()
+
+
+@pytest.mark.asyncio
+async def test_the_pass_adopts_an_open_stores_build_after_a_read_reconciled_it(env, monkeypatch):
+    name = "member-alice"
+    children, _started, graph = await _build_running_after_a_read(
+        env, monkeypatch, name, _stores(env, name), rc=0
+    )
+    children[0].done = True
+
+    assert memory_graph_service.start_due_build(_stores(env, name)) is False
+    assert graph._build is None
+    assert memory_graph_service.gl.FORGET_CLEARS_NAMES in graph.sidecar.meta()
+
+
+@pytest.mark.asyncio
+async def test_a_store_whose_database_appears_later_is_built_by_a_later_pass(env, monkeypatch):
+    alice = _db(env, "member-alice")
+    _seed(_tier(env, "member-alice"), 30)
+    late = alice.parent.parent / "member-late" / "memory.db"
+    late.parent.mkdir()
+    started = _spawned(monkeypatch)
+    checks: list[str] = []
+
+    def admitted(store):
+        checks.append(store)
+        return True
+
+    entry = [("member-late", late)]
+    assert memory_graph_service.start_due_build(entry, admitted=admitted) is False
+    assert checks == [] and os.path.realpath(late) not in memory_graph_service._GRAPHS
+
+    src = sqlite3.connect(alice)
+    dst = sqlite3.connect(late)
+    src.backup(dst)
+    src.close()
+    dst.close()
+    assert memory_graph_service.start_due_build(entry, admitted=admitted) is True
+    assert started == [late]

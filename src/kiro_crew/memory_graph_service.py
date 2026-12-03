@@ -310,7 +310,8 @@ class StoreGraph:
         is not read (that query scans the store), so a layout of another width
         is rebuilt at its first open. *stamp*: the store files' stamp
         (:func:`_files_stamp`) the caller has just read, so a pass stats each
-        file once. A missing database is never built: it has no rows.
+        file once. The caller skips a store whose database is missing, so it
+        is asked again once the database exists.
 
         A store with a failed build on record is left alone: the retry stays on
         the graph read's clock (:data:`BUILD_RETRY_SECS`). A store whose
@@ -341,14 +342,30 @@ class StoreGraph:
         object a graph read passes, for the reconcile after adoption; None for a
         store not open in this process, whose first graph read reconciles it.
 
-        With no *tier*, a build is left to the next graph read once a read has
-        reconciled this store in this process: that read's answer may still be
-        in flight, outside this lock, and must not be handed a file nobody
-        reconciled. The next read adopts and reconciles it, with its tier."""
+        With no *tier*, a build that would be adopted is left to the next graph
+        read once a read has reconciled this store in this process
+        (:meth:`left_for_read`): that read's answer may still be in flight,
+        outside this lock, and must not be handed a file nobody reconciled. The
+        next read adopts and reconciles it, with its tier. A failed exit is
+        finished here at once, so its retry delay runs from the failure."""
         with self._lock:
-            if tier is None and self._stamp is not None:
+            if self.left_for_read(opened=tier is not None):
                 return False
             return self._build is not None and self._finish_build(tier, now)
+
+    def left_for_read(self, opened: bool) -> bool:
+        """Whether a pass holding this store only by path (*opened* False) leaves
+        its exited build to the next graph read: the build exited 0 with its
+        file, so it would be adopted, and a read has already reconciled this
+        store in this process."""
+        build = self._build
+        return (
+            not opened
+            and self._stamp is not None
+            and build is not None
+            and build.proc.poll() == 0
+            and build.out.exists()
+        )
 
     def building(self) -> bool:
         """Whether a build child of this store is still running."""
@@ -670,7 +687,12 @@ _background_starts = 0
 
 def graph_for(db_path: Path) -> StoreGraph:
     """The one :class:`StoreGraph` for the store database at *db_path*."""
-    key = os.path.realpath(db_path)
+    return _graph_at(os.path.realpath(db_path), db_path)
+
+
+def _graph_at(key: str, db_path: Path) -> StoreGraph:
+    """The one :class:`StoreGraph` registered under *key*, the real path of
+    *db_path*, made from *db_path* when there is none."""
     with _GRAPHS_LOCK:
         graph = _GRAPHS.get(key)
         if graph is None:
@@ -689,7 +711,7 @@ def start_due_build(
     a worker thread.
 
     The pass asks the stores newest last write first (the later modification time
-    of the database and its WAL, which the probe stats anyway), as the nearest fact
+    of the database and its WAL, read when the pass looks), as the nearest fact
     this process has about which store was used last; ties keep the given order.
     It starts at most :data:`BACKGROUND_BUILD_CAP` builds per process.
 
@@ -711,23 +733,27 @@ def start_due_build(
     The one-at-a-time limit covers only the builds this pass starts. A graph read
     of a store whose layout is missing starts its build at once, beside a
     background build of another store: a person is waiting for it, and queueing
-    it would put another store's whole build (about 75-80 s at 92,000 memories of
-    600 characters) in front of them. The overlap costs one more core and up to
+    it would put another store's whole build (67-83 s of one core, measured on a
+    synthetic 92,060-memory store of 600 characters) in front of them. The overlap costs one more core and up to
     about 660 MB (that store's peak) for the length of one build.
     """
     global _background_starts
     now = datetime.now(tz=timezone.utc)
-    entries = [
-        (
-            (name, None, Path(store))
-            if isinstance(store, Path)
-            else (name, store, Path(store._db_path))
-        )
-        for name, store in stores
-    ]
-    for name, tier, db_path in entries:
-        graph = _registered(db_path)
-        if graph is not None and graph.exited() and admitted(name):
+    # Each entry's registry key is resolved once per pass.
+    entries = []
+    for name, store in stores:
+        tier = None if isinstance(store, Path) else store
+        db_path = Path(store) if tier is None else Path(store._db_path)
+        entries.append((name, tier, db_path, os.path.realpath(db_path)))
+    for name, tier, db_path, key in entries:
+        graph = _registered(key)
+        # A build left for the next read costs no admission call per pass.
+        if (
+            graph is not None
+            and graph.exited()
+            and not graph.left_for_read(opened=tier is not None)
+            and admitted(name)
+        ):
             graph.finish_if_exited(tier, now)
     with _GRAPHS_LOCK:
         graphs = list(_GRAPHS.values())
@@ -735,32 +761,36 @@ def start_due_build(
             return False
     if any(graph.building() for graph in graphs):
         return False
-    # Only the stores still to ask are stat'ed and sorted: with every store
-    # asked, a pass reads no file.
-    due = [entry for entry in entries if _due(entry[2])]
-    stamps = {entry[2]: _files_stamp(entry[2]) for entry in due}
-    due.sort(key=lambda entry: _last_write(stamps[entry[2]]), reverse=True)
-    for name, tier, db_path in due:
-        if not admitted(name):
+    # Only the stores still to ask are stat'ed and sorted: a store already asked
+    # costs no stat. A store refused below, and one with no database yet, stay
+    # to ask, so they are stat'ed again on the next pass.
+    due = [entry for entry in entries if _due(entry[3])]
+    stamps = {entry[3]: _files_stamp(entry[2]) for entry in due}
+    due.sort(key=lambda entry: _last_write(stamps[entry[3]]), reverse=True)
+    for name, tier, db_path, key in due:
+        stamp = stamps[key]
+        # No database yet: not asked, so a database made later is built.
+        if stamp[0] is None or not admitted(name):
             continue
-        graph = graph_for(db_path)
-        if graph.start_if_due(name, allowed, opened=tier is not None, stamp=stamps[db_path]):
+        graph = _graph_at(key, db_path)
+        if graph.start_if_due(name, allowed, opened=tier is not None, stamp=stamp):
             with _GRAPHS_LOCK:
                 _background_starts += 1
             return True
     return False
 
 
-def _registered(db_path: Path) -> StoreGraph | None:
-    """The :class:`StoreGraph` of *db_path* if one exists; never makes one."""
+def _registered(key: str) -> StoreGraph | None:
+    """The :class:`StoreGraph` registered under *key* (a database's real path),
+    if one exists; never makes one."""
     with _GRAPHS_LOCK:
-        return _GRAPHS.get(os.path.realpath(db_path))
+        return _GRAPHS.get(key)
 
 
-def _due(db_path: Path) -> bool:
-    """Whether the pass would still ask the store at *db_path* (not registered
-    yet, or registered and not yet asked)."""
-    graph = _registered(db_path)
+def _due(key: str) -> bool:
+    """Whether the pass would still ask the store registered under *key* (not
+    registered yet, or registered and not yet asked)."""
+    graph = _registered(key)
     return graph is None or graph.due_to_ask()
 
 

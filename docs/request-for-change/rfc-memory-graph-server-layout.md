@@ -272,18 +272,21 @@ experiences in the Memories list and on the graph.
 There is no data migration. After a gateway start, once boot migration and
 re-embedding are over, the gateway's memory loop builds the layout of each store
 that has memories and no usable layout file, open in the gateway or not, one store
-at a time, the store written last first, and adopts each build itself once it
-exits, so the next start builds nothing for that store
+at a time, the store written last first, and each finished build is adopted (as
+below), so the next start builds nothing for that store
 (`memory_graph_service.start_due_build`). A layout file is unusable when it is
 missing, of another `LAYOUT_VERSION`, built for another vector width, from before a
 forget cleared its topics' names, or past the drift limit of rows placed one by
 one; for a store not open in the gateway the width check waits for its first graph
 read. A bot store that nothing has opened since boot is built from its database
-path without being opened, and its first graph read reconciles the adopted file;
-once a read has reconciled a store, a finished build of it is left to the next read.
+path without being opened, and its first graph read reconciles the adopted file.
+The loop adopts a finished build itself for an open store, and for a store not open
+only while no graph read has reconciled it in this process; otherwise the next read
+adopts it. A failed build is finished by the loop at once.
 That costs one core for one build at a time at such a boot: 9-11 s for a
 23,015-memory store of short texts, 16-19 s at 600 characters a memory, 37-40 s at
-2,500, and 67-83 s for 92,060 memories at 600 characters (a 534 MB bot store), with
+2,500, and 67-83 s for 92,060 memories at 600 characters (a synthetic 534 MB bot
+store, measured in a pod), with
 a child peak of 290-390 MB at 23,015 memories and about 660 MB at 92,060. At most 8
 builds start this way per gateway process, and none for a store whose database and
 WAL together are over 1 GiB; those stores are built on their first open, as before.
