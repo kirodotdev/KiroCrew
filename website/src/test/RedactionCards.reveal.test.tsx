@@ -325,6 +325,21 @@ describe('card Escape (#25202)', () => {
     }
   })
 
+  it('leaves a press from inside an open menu to the menu, unconsumed', () => {
+    const { getByTestId } = openCard(cred())
+    const menu = document.createElement('div')
+    menu.setAttribute('role', 'menu')
+    const item = document.createElement('button')
+    menu.appendChild(item)
+    document.body.appendChild(menu)
+    try {
+      expect(fireEvent.keyDown(item, { key: 'Escape' })).toBe(true)
+      expect(getByTestId('credential-tag').getAttribute('aria-expanded')).toBe('true')
+    } finally {
+      menu.remove()
+    }
+  })
+
   it('closes on a press inside a dialog that holds the transcript', () => {
     const dialog = document.createElement('div')
     dialog.setAttribute('role', 'dialog')

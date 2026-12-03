@@ -55,10 +55,23 @@
  *  a stack layer yields such a press (issue #25202). The nearest dialog
  *  around the target counts, so a dialog nested inside `own` also wins. */
 export function escapeFromAnotherDialog(e: KeyboardEvent, own: Element | null): boolean {
-  const dialog = e.target instanceof Element
-    ? e.target.closest('[role="dialog"]:not([data-escape-passthrough])')
-    : null
+  const dialog = dialogAround(e.target)
   return dialog != null && dialog !== own
+}
+
+/** The nearest dialog holding `node`, or null. */
+export function dialogAround(node: EventTarget | null): Element | null {
+  return node instanceof Element ? node.closest('[role="dialog"]:not([data-escape-passthrough])') : null
+}
+
+/** True when the press comes from inside an open menu or listbox, or a surface
+ *  marked `[data-escape-owner]`, that answers Escape off the stack (a Radix
+ *  menu listens on document capture and skips a defaultPrevented press). A
+ *  long-lived layer under such a surface yields the press to it, as its old
+ *  bubble listener let the menu answer first (issue #25202). */
+export function escapeFromOpenMenu(e: KeyboardEvent): boolean {
+  return e.target instanceof Element
+    && e.target.closest('[role="menu"], [role="listbox"], [data-escape-owner]') != null
 }
 
 /** True when a surface other than the composer currently owns Escape. The

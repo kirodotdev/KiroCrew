@@ -17,6 +17,7 @@ import React, { createContext, useCallback, useContext, useEffect, useLayoutEffe
 import { flushSync } from 'react-dom'
 import { OverlayPortal, useCloseWhenCrewHidden } from './overlayRoot'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { dialogAround, escapeFromAnotherDialog, escapeFromOpenMenu } from './chat-input/escapeOwners'
 import { noteInPlaceResize } from '../hooks/virtualizer/inPlaceResize'
 import { TOUCH_REPLAY_WINDOW_MS } from './InstantTip'
 import { Check, ChevronRight, Copy, Link2Off, Lock, Shield, X } from 'lucide-react'
@@ -246,8 +247,9 @@ export function RedactionProvider({ credentials, blockedLinks, slotKey, replyKey
     // A press from inside a dialog in front (a Modal over the transcript) is
     // that dialog's. A dialog that holds the transcript, and so the card's
     // trigger, is not in front of the card.
-    const dialog = e.target instanceof Element ? e.target.closest('[role="dialog"]:not([data-escape-passthrough])') : null
-    if (dialog && !(triggerRef.current && dialog.contains(triggerRef.current))) return 'yield'
+    if (escapeFromAnotherDialog(e, dialogAround(triggerRef.current))) return 'yield'
+    // An open menu or listbox answers its own Escape off the stack.
+    if (escapeFromOpenMenu(e)) return 'yield'
     close()
     return 'take'
   }, ESCAPE_PRIORITY.flyout)

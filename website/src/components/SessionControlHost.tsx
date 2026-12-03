@@ -27,7 +27,7 @@ import { RefreshCw } from 'lucide-react'
 import ErrorNotice from './ErrorNotice'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
-import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
+import { escapeFromAnotherDialog, escapeFromOpenMenu } from './chat-input/escapeOwners'
 import { AppApiProvider } from '../app-sdk'
 import { importAppBundle } from './appBundleImport'
 import { i18nT } from '../i18n/t'
@@ -181,6 +181,8 @@ export default function SessionControlHost({
     // A press from inside another dialog in front (a Modal the control
     // opened) is that dialog's.
     if (escapeFromAnotherDialog(e, popRef.current)) return 'yield'
+    // An open menu or listbox (the control's own) answers its Escape off the stack.
+    if (escapeFromOpenMenu(e)) return 'yield'
     // An IME user presses Escape to cancel a composition candidate, not to
     // dismiss the dialog — and closing here unmounts the control, discarding
     // an unsaved draft with nothing to restore it. The latch owns that

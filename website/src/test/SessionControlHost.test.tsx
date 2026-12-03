@@ -224,6 +224,17 @@ describe('SessionControlHost', () => {
     }
   })
 
+  it('leaves a press from inside an open menu in the control to the menu, unconsumed', () => {
+    const { onClose } = renderHost()
+    const menu = document.createElement('div')
+    menu.setAttribute('role', 'menu')
+    const item = document.createElement('button')
+    menu.appendChild(item)
+    screen.getByRole('dialog').appendChild(menu)
+    expect(fireEvent.keyDown(item, { key: 'Escape' })).toBe(true)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('closes before a layer under it, and the next Escape reaches that layer (#25202)', () => {
     // Off the stack the popover closed from document bubble, after the stack:
     // a flyout open under it took the press and the popover stayed open.

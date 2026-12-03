@@ -27,7 +27,7 @@ import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { isEditableTarget } from '../utils/editableTarget'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
-import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
+import { escapeFromAnotherDialog, escapeFromOpenMenu } from './chat-input/escapeOwners'
 import { overlayCaptionClearancePx } from '../lib/electron'
 interface Props {
   slug: string
@@ -289,6 +289,9 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
     // A press from inside a dialog in front of the panel (a Modal opened over
     // it) is that dialog's. The full-screen overlay is the panel's own.
     if (escapeFromAnotherDialog(e, fullscreen ? fsRootRef.current : null)) return 'yield'
+    // An open menu or listbox answers its own Escape off the stack (a Radix
+    // menu skips a defaultPrevented press), so the panel leaves it the press.
+    if (escapeFromOpenMenu(e)) return 'yield'
     // Don't hijack Esc while the user is in an editable field (e.g. the
     // add-instruction textarea) — let the field handle it instead of
     // closing/exiting the panel out from under them.
@@ -300,7 +303,9 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
     if (active.isComposerOpen()) return 'yield'
     if (fullscreen) exitFullscreen(); else requestClose()
     return 'take'
-  }, ESCAPE_PRIORITY.panel)
+  // Full screen, the panel is a modal dialog over everything, so it ranks as
+  // one: a card or popover left open under it must not answer (or yield) first.
+  }, fullscreen ? ESCAPE_PRIORITY.dialog : ESCAPE_PRIORITY.panel)
   // Lock body scroll while the fullscreen overlay is open — mirrors MarkdownPanel.
   useEffect(() => {
     if (!fullscreen) return
