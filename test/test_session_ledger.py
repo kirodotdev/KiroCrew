@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import random
 import re
 import textwrap
 from types import SimpleNamespace
@@ -1258,8 +1259,8 @@ def _read_through_the_tool(monkeypatch, answer: dict[str, Any]) -> tuple[str, st
 
 @pytest.mark.parametrize(
     "text",
-    ["a", '"', "\U0001f600", "\n\u0301"],
-    ids=["ascii", "escaped", "emoji", "escape-then-combining-mark"],
+    ["a", '"', "\U0001f600", "\n\u0301", "\U000f0001"],
+    ids=["ascii", "escaped", "emoji", "escape-then-combining-mark", "private-use"],
 )
 def test_a_full_ledger_reads_back_whole_under_the_reply_cut(monkeypatch, text):
     """A ledger the store accepts reads back as JSON that parses, newest entries kept.
@@ -1317,8 +1318,8 @@ def test_a_ledger_that_fits_once_unescaped_reads_back_whole_with_no_note(monkeyp
     assert json.loads(sent) == answer
 
 
-def test_a_trimmed_read_counts_artifact_keys_its_normalization_merges(monkeypatch):
-    """Two keys the reply's NFC pass would fold into one are not lost silently."""
+def test_a_trimmed_read_keeps_artifact_keys_the_reply_normalization_would_merge(monkeypatch):
+    """A Kelvin sign and a ``K`` are two keys, though the reply's NFC pass folds one into the other."""
     from kiro_crew.validation import MAX_RESPONSE_LEN
 
     overflow = MAX_RESPONSE_LEN // sl._MAX_TEXT + 1
@@ -1332,10 +1333,81 @@ def test_a_trimmed_read_counts_artifact_keys_its_normalization_merges(monkeypatc
     _text, sent = _read_through_the_tool(monkeypatch, answer)
 
     doc = json.loads(sent)
-    kept = [("pr", "1"), ("pr ", "2"), (" ", "3"), ("K", "letter")]
-    assert list(doc["state"]["artifacts"].items()) == kept, "the merged key stays newest"
-    assert doc["truncated"]["omitted_oldest_artifacts"] == 1
+    assert doc["state"]["artifacts"] == artifacts
+    assert doc["truncated"]["omitted_oldest_artifacts"] == 0
     assert doc["events"][-1] == events[-1]
+
+
+#: Characters the reply sanitizer drops, composes, normalizes or leaves alone, and
+#: the ASCII ones JSON escapes or that a combining mark composes with.
+_FUZZ_ALPHABET = (
+    "\u0301\u0308\u093c\U0001d165"  # combining marks, one astral
+    "\ue000\U000f0001"  # private use
+    "\u4e2d\u0958\uac00\u1100\u1161"  # CJK, NFC-expanding, Hangul and its jamo
+    "\U0001f600\u200d"  # emoji and the joiner that welds them
+    "\x01\x7f\u200b\u2060\ufeff\u202e"  # control and format characters
+    "\u212a\u212b"  # NFC singletons
+    '\n\t\\"enub '  # JSON escapes and the letters a mark composes with
+)
+
+
+# Each seed was checked to need trimming and to pass on this code; any seed would do.
+@pytest.mark.parametrize("seed", range(5))
+def test_a_trimmed_read_of_mixed_characters_arrives_whole(monkeypatch, seed):
+    """Whatever the characters, the reply as sent parses, fits and counts what it dropped."""
+    from kiro_crew.mcp_tools import ledger as tools
+
+    rng = random.Random(seed)
+
+    def text(prefix: str) -> str:
+        return prefix + "".join(rng.choices(_FUZZ_ALPHABET, k=sl._MAX_TEXT - len(prefix)))
+
+    tried = [
+        {"approach": text(f"{i:02d}|"), "rejected_because": text("|")} for i in range(sl._MAX_TRIED)
+    ]
+    artifacts = {text("")[: sl._MAX_ARTIFACT_KEY]: text("") for _ in range(sl._MAX_ARTIFACTS)}
+    events = [{"kind": "progress", "text": text(f"{i:02d}|")} for i in range(sl._MAX_EVENT_TAIL)]
+    state = {"goal": text("goal|"), "phase": text("")[: sl._MAX_PHASE], "next": text("next|")}
+    answer = {"state": {**state, "tried": tried, "artifacts": artifacts}, "events": events}
+
+    _text, sent = _read_through_the_tool(monkeypatch, answer)
+
+    assert len(sent) <= tools._READ_BUDGET_CHARS
+    doc = json.loads(sent)
+    left_out, kept = doc["truncated"], doc["state"]
+    assert left_out["omitted_oldest_events"] + len(doc["events"]) == len(events)
+    assert left_out["omitted_oldest_tried"] + len(kept["tried"]) == len(tried)
+    assert left_out["omitted_oldest_artifacts"] + len(kept["artifacts"]) == len(artifacts)
+    assert doc["events"][-1]["text"].startswith(f"{len(events) - 1:02d}|")
+    assert kept["tried"][-1]["approach"].startswith(f"{len(tried) - 1:02d}|")
+
+
+def test_a_ledger_whose_newest_entries_overflow_keeps_the_newest_event(monkeypatch):
+    """When one entry of each list is still too big, tried and artifacts go before events."""
+    from kiro_crew.mcp_tools import ledger as tools
+
+    big = "\U0001f600" * sl._MAX_TEXT
+    # One mark after a newline escape makes only the escaped render parse.
+    answer = {
+        "state": {
+            "goal": big,
+            "next": big,
+            "phase": "work",
+            "tried": [{"approach": big, "rejected_because": big}],
+            "artifacts": {"k": big},
+        },
+        "events": [{"kind": "progress", "text": "\n\u0301" + big[2:]}],
+    }
+
+    _text, sent = _read_through_the_tool(monkeypatch, answer)
+
+    assert len(sent) <= tools._READ_BUDGET_CHARS
+    doc = json.loads(sent)
+    assert doc["events"] == answer["events"]
+    assert doc["state"]["goal"] == big and doc["state"]["next"] == big
+    assert doc["truncated"]["omitted_oldest_tried"] == 1
+    assert doc["truncated"]["omitted_oldest_artifacts"] == 1
+    assert doc["truncated"]["omitted_oldest_events"] == 0
 
 
 def test_a_ledger_that_fits_the_reply_cut_reads_back_byte_identical(monkeypatch):

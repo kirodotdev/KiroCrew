@@ -13,8 +13,6 @@ ledger. Raw HTTP without a recognized session identity is refused (403).
 from __future__ import annotations
 
 import json
-import re
-import unicodedata
 from collections.abc import Callable
 from typing import Any
 
@@ -96,34 +94,26 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
     """The read as indented JSON the tool-reply cut leaves whole.
 
     A reply that fits under ``MAX_RESPONSE_LEN`` is rendered exactly as before. One
-    that does not is trimmed to :data:`_READ_BUDGET_CHARS`, measured on the text the
-    server sends: the longer of ``tried`` and ``events`` loses its oldest entry, one
-    at a time, until each holds only its newest; then the oldest artifacts go the
-    same way. A leading ``truncated`` key counts what each list left out, and is
-    absent when nothing was.
+    that does not is trimmed until :func:`_arrives_whole` accepts it: the longer of
+    ``tried`` and ``events`` loses its oldest entry, one at a time, until each holds
+    only its newest; then the oldest artifacts go the same way. A leading
+    ``truncated`` key counts what each list left out, and is absent when nothing was.
 
-    The trimmed reply keeps most non-ASCII characters unescaped, because an escaped
-    emoji costs twelve characters of the budget; :func:`_settled` escapes the few
-    the reply's own sanitize pass would drop or compose into the JSON syntax. The
-    artifacts pass through that same pass first, so two keys it would merge (a
-    Kelvin sign and a ``K``) are merged here, in the later one's place, and counted
-    as left out. Goal, phase, next and one entry of each list fit unless their
-    fields are mostly characters that escape to twelve.
+    Each candidate is tried with non-ASCII characters unescaped first, because an
+    escaped emoji costs twelve characters of the budget, and escaped when the reply
+    sanitizer would change that text's JSON. If even the newest entries overflow,
+    they go too, the newest event last: goal, phase and next fit on their own,
+    under 60,000 characters escaped.
     """
     text = json.dumps({"state": state, "events": events}, indent=2)
     if len(text) <= MAX_RESPONSE_LEN:
         return text
     events = list(events)
     tried = list(state.get("tried") or [])
-    held = state.get("artifacts") or {}
-    counts = {"events": len(events), "tried": len(tried), "artifacts": len(held)}
-    artifacts: dict[str, Any] = {}
-    pairs = json.dumps(list(held.items()), ensure_ascii=False)
-    for key, value in json.loads(sanitize_string(_settled(pairs))):
-        artifacts.pop(key, None)  # a merged key takes its newest pointer's place
-        artifacts[key] = value
+    artifacts = dict(state.get("artifacts") or {})
+    counts = {"events": len(events), "tried": len(tried), "artifacts": len(artifacts)}
 
-    def render() -> str:
+    def render(ensure_ascii: bool) -> str:
         doc: dict[str, Any] = {
             "state": {**state, "tried": tried, "artifacts": artifacts},
             "events": events,
@@ -136,53 +126,57 @@ def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
         if any(omitted.values()):
             note = {**omitted, "reason": "the full record is larger than one tool reply"}
             doc = {"truncated": note, **doc}
-        return json.dumps(doc, indent=2, ensure_ascii=False)
+        return json.dumps(doc, indent=2, ensure_ascii=ensure_ascii)
 
     while True:
-        text = render()
-        # Escaping only lengthens the text, so the cheap length rules out most
-        # candidates before the two full passes over it.
-        if len(text) <= _READ_BUDGET_CHARS:
-            text = _settled(text)
-            if len(sanitize_string(text)) <= _READ_BUDGET_CHARS:
+        for ensure_ascii in (False, True):
+            text = render(ensure_ascii)
+            if _arrives_whole(text, (len(events), len(tried), len(artifacts))):
                 return text
         if len(tried) > 1 or len(events) > 1:
             (tried if len(tried) >= len(events) else events).pop(0)
         elif len(artifacts) > 1:
             del artifacts[next(iter(artifacts))]
+        elif tried:
+            tried.clear()
+        elif artifacts:
+            artifacts.clear()
+        elif events:
+            events.clear()
         else:
-            # shortcut: fields made mostly of astral combining marks or control
-            # characters still overflow here; clip fields if a real one ever does.
-            return _settled(text)
+            # shortcut: unreachable within the write caps (goal, phase and next are
+            # under 60,000 characters escaped); clip fields if the caps ever grow.
+            return text
 
 
-_NON_ASCII_RUN = re.compile(r"[^\x00-\x7f]+")
+def _arrives_whole(text: str, sizes: tuple[int, int, int]) -> bool:
+    """Whether *text* survives the reply sanitizer as the trimmed read it encodes.
 
-
-def _settled(text: str) -> str:
-    """*text* (JSON) with what ``sanitize_string`` would change in its syntax escaped.
-
-    That pass drops control and format characters and NFC-composes a combining mark
-    with the character before it, which in JSON text can be the ``n`` of a ``\\n``
-    escape or a hex digit, leaving an invalid escape behind. A
-    ``\\uXXXX`` escape decodes to the same character, so escaping every ``C*``
-    character, and every combining mark that follows an ASCII one, loses nothing.
+    ``build_tool_response`` runs every reply through ``sanitize_string`` before the
+    cut, and on unescaped JSON that pass can change the syntax, not only the text: NFC
+    composes a combining mark into the ``n`` of a ``\\n`` escape, and two artifact
+    keys can normalize to one. So the candidate is measured, parsed and counted
+    (events, tried, artifacts) as it will be sent. The raw length is checked first,
+    because the sanitizer costs a pass over the whole text.
     """
-
-    def escape(run: re.Match[str]) -> str:
-        out: list[str] = []
-        after_ascii = True  # a run starts the text or follows an ASCII character
-        for ch in run.group():
-            kind = unicodedata.category(ch)[0]
-            if kind == "C" or (kind == "M" and after_ascii):
-                out.append(json.dumps(ch)[1:-1])
-                after_ascii = True
-            else:
-                out.append(ch)
-                after_ascii = False
-        return "".join(out)
-
-    return _NON_ASCII_RUN.sub(escape, text)
+    # shortcut: text the sanitizer would shrink (zero-width characters in an
+    # artifact) is trimmed by its raw length; sanitize first if one ever matters.
+    if len(text) > _READ_BUDGET_CHARS:
+        return False
+    sent = sanitize_string(text)
+    if len(sent) > _READ_BUDGET_CHARS:
+        return False
+    try:
+        doc = json.loads(sent)
+    except ValueError:
+        return False
+    read = doc.get("state") or {}
+    got = (
+        len(doc.get("events") or []),
+        len(read.get("tried") or []),
+        len(read.get("artifacts") or {}),
+    )
+    return got == sizes
 
 
 def session_ledger_record(name: str, args: dict[str, Any]) -> str:
