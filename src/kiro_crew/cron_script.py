@@ -85,6 +85,18 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.security import redact
 
+#: The most of a script's timeout a local MCP call leaves unused, and the share of
+#: the timeout that most may not pass. After a call is given up on, its server is
+#: stopped with no grace and the script's own ``except`` runs; both, and the child's
+#: start-up before its clock is read, must fit before the parent kills the run.
+_LOCAL_CALL_RESERVE_SECS = 10.0
+_LOCAL_CALL_RESERVE_SHARE = 0.25
+
+
+def _local_call_window(timeout: float) -> float:
+    """Seconds from the child's start in which a local MCP server must answer a call."""
+    return timeout - min(_LOCAL_CALL_RESERVE_SECS, timeout * _LOCAL_CALL_RESERVE_SHARE)
+
 
 def _new_envelope_tag() -> str:
     """A fresh per-run marker for the launcher's status line (see ``_envelope_line``)."""
@@ -277,6 +289,10 @@ def run_script_sandboxed(
             "import base64, json, os, types\n"
         )
     launcher = prelude + (
+        # The child's own clock, read before anything slow: a local MCP call must be
+        # answered within ``_local_call_window`` of here, inside the parent's kill.
+        "import time\n"
+        "_kc_started = time.monotonic()\n"
         # A granted run receives {body_b64, secrets} over STDIN, before any
         # other work: the verified bytes are executed directly (no pathname to
         # swap between verification and exec), and the secrets enter
@@ -329,7 +345,9 @@ def run_script_sandboxed(
         "    _kc_emit({'status': 'error', 'error': 'Function not found'})\n"
         "    sys.exit(0)\n"
         f"job = types.SimpleNamespace(id={job_id!r}, message={job_message!r})\n"
-        "ctx = ScriptContext(job=job)\n"
+        "ctx = ScriptContext(\n"
+        f"    job=job, _mcp_answer_by=_kc_started + {_local_call_window(timeout)!r}\n"
+        ")\n"
         "try:\n"
         "    fn(ctx)\n"
         "    _envelope = {'status': 'ok'}\n"
