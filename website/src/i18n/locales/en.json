@@ -9769,6 +9769,7 @@
         "session_preview_lines": "Preview Lines on Session Cards",
         "session_preview_lines_desc": "How many lines the latest-message preview can use before it is cut off",
         "content_width": "Content Width",
+        "content_width_phone_desc": "Applies in the desktop layout.",
         "context": "Context",
         "turns": "Turns",
         "context_usage_at_which_auto_compaction_triggers": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to KAS sessions, which compact on their own.",

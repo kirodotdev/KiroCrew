@@ -18067,6 +18067,7 @@
         "session_preview_lines": "セッションカードのプレビュー行数",
         "session_preview_lines_desc": "最新メッセージのプレビューが切り詰められるまでに使える行数",
         "content_width": "コンテンツ幅",
+        "content_width_phone_desc": "デスクトップレイアウトで適用されます。",
         "context": "コンテキスト",
         "turns": "ターン",
         "context_usage_at_which_auto_compaction_triggers": "自動圧縮がトリガーされるコンテキスト使用率 %。低いほど圧縮頻度が高く、セッションが長くなります。KAS セッションには適用されません。KAS は自分で圧縮します。",

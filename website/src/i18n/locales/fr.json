@@ -19109,6 +19109,7 @@
         "session_preview_lines": "Lignes d'aperçu sur les cartes de session",
         "session_preview_lines_desc": "Nombre de lignes que l'aperçu du dernier message peut occuper avant d'être coupé",
         "content_width": "Largeur du contenu",
+        "content_width_phone_desc": "S’applique en disposition ordinateur.",
         "context": "Contexte",
         "turns": "Tours",
         "context_usage_at_which_auto_compaction_triggers": "% d'utilisation du contexte à partir duquel le compactage automatique se déclenche. Plus bas = compactage plus fréquent, sessions plus longues. Ne s'applique pas aux sessions KAS, qui compactent d'elles-mêmes.",
