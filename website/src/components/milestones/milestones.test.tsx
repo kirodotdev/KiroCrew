@@ -73,6 +73,7 @@ import { __resetMilestonesRouteMissing, __resetPendingArrival, ARRIVAL_WAIT_MS, 
 import { __resetExploreVideoPick, pickExploreVideo } from './ExploreIntroVideo'
 import type { FeatureVideo } from '../../api/client/featureDiscovery'
 import { BANNER_AUTO_HIDE_MS } from '../../hooks/notificationBanner'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 
@@ -1237,5 +1238,31 @@ describe('copy', () => {
     // owner's own word for the wall, so it is allowed; trophies and the rest are not.
     const values = text.replace(/"[a-z_]+":/g, '')
     expect(values).not.toMatch(/\b(milestones?|achievements?|quests?|unlock(ed)?|levels?|trophy|trophies|rewards?|XP)\b/i)
+  })
+})
+
+describe('Escape stack (#25202)', () => {
+  /** A layer open before the sheet, as the sidebar flyout or a list menu is. */
+  function Below({ log, priority }: { log: string[]; priority: number }) {
+    useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+    return null
+  }
+
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+    { name: 'list menu', priority: ESCAPE_PRIORITY.menu },
+  ])('one Escape closes only the sheet, and the next reaches the $name below', async ({ priority }) => {
+    vi.spyOn(api, 'milestones').mockResolvedValue(payload())
+    const log: string[] = []
+    renderWith(<><Below log={log} priority={priority} /><MilestonesSheet /></>)
+    act(() => openMilestonesPanel())
+    await screen.findByTestId('milestones-sheet')
+
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    await waitFor(() => expect(screen.queryByTestId('milestones-sheet')).toBeNull())
+    expect(log).toEqual([])
+
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(log).toEqual(['below'])
   })
 })

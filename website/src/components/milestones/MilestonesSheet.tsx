@@ -9,6 +9,7 @@ import { Btn, IconButton } from '../ui'
 import { Progress } from '../ui/progress'
 import ErrorNotice from '../ErrorNotice'
 import { useIsMobile } from '../../hooks/useIsMobile'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { i18nT } from '../../i18n/t'
 import { fmtDate, fmtNumber } from '../../i18n/format'
 import { errMessage } from '../../utils/thunkError'
@@ -181,11 +182,16 @@ export default function MilestonesSheet() {
       if (!t || sheetRef.current?.contains(t) || t.closest('[data-milestones-trigger]')) return
       closeMilestonesPanel()
     }
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeMilestonesPanel() }
     document.addEventListener('pointerdown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey) }
+    return () => document.removeEventListener('pointerdown', onDown)
   }, [open])
+  // Escape closes the sheet through the page-wide Escape stack (#25202), so one
+  // press closes only the sheet when a flyout or menu is open underneath.
+  useEscapeLayer(open, e => {
+    if (e.isComposing) return 'yield'
+    closeMilestonesPanel()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
 
   const loadFailed = milestonesLoadFailed(isError, loadError)
   if (!open || (!data?.enabled && !loadFailed)) return null

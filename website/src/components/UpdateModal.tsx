@@ -11,17 +11,18 @@ import type { UpdateState } from '../hooks/useUpdateSubscription'
 import { editionOwnsUpdatePrompts, gatewayStopCommand } from '../hooks/useUpdateSubscription'
 import { useInstallDispatch } from '../hooks/useInstallDispatch'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { CopyCommand } from './agentHarness/CopyCommand'
 import ErrorNotice from './ErrorNotice'
 
-// Escape stays on this modal's own window listener (below), so the trap is
+// Escape stays on this modal's own Escape-stack layer (below), so the trap is
 // wired with Escape off and a stable no-op in its place.
 const NO_ESCAPE = () => {}
 
 /**
  * Keep keystrokes inside the dialog away from the page's global shortcuts, as
  * `Modal` does: one of those would open a second overlay whose own trap then
- * fights this one for focus. Escape is left to travel to the window listener.
+ * fights this one for focus. Escape is left to the Escape stack.
  */
 function isolateKeys(e: ReactKeyboardEvent) {
   if (e.key !== 'Escape') e.stopPropagation()
@@ -151,15 +152,16 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
     && (locked || ((lockOpened || !update.replayed) && dismissed === null))
 
   // Escape dismisses the modal (unless an install is in flight), matching the
-  // backdrop-click affordance and keeping the overlay keyboard-accessible.
-  useEffect(() => {
-    if (!open || locked) return
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !installing) setDismissed('ready')
-    }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [open, locked, installing])
+  // backdrop-click affordance and keeping the overlay keyboard-accessible. It
+  // answers through the page-wide Escape stack (#25202), so one press closes
+  // the dialog and leaves a flyout or menu open underneath. During an install
+  // the press passes to the layer below, as it reached the page before.
+  useEscapeLayer(open && !locked, e => {
+    if (e.isComposing) return 'yield'
+    if (installing) return 'pass'
+    setDismissed('ready')
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
 
   // A live 'installing' push takes over the whole screen: the gateway is
   // being stopped ON PURPOSE, so every surface underneath is about to look
