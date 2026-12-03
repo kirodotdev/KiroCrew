@@ -3970,7 +3970,12 @@ answers `tools/list` from):
   `meaning`, `exact`, `latest` and `browse`, which the same route answers through
   `memory_recall_tools.py` behind the same gates and return as one bounded text
   (filters are refused beside them),
-  never a store selector. The gateway resolves the caller's bound V1 or private V2 memory
+  never a store selector. Every reply that reached the gateway says how many seconds
+  the tool waited for it: the last line of a mode's text, and the `took_seconds`
+  field of the default document, where the reply budget counts it. `words` lists the
+  rows holding the most of the query's words when no row holds them all, and names
+  the words no row holds; a word that redacting the query changed is not quoted, and
+  the reply says one was left out. The gateway resolves the caller's bound V1 or private V2 memory
   and returns bounded context with evidence; unavailable identity or memory
   refuses the call. The MCP response keeps each selected body once in a trusted
   reference context, with body-free evidence carrying stable references, scores,

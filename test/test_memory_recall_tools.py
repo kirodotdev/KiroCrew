@@ -164,6 +164,75 @@ def test_meaning_says_how_many_rows_it_could_not_compare(store):  # noqa: F811
     assert tools.NOTE_NO_MEANING not in other_width["context"]
 
 
+# ---- `words` when no row holds every word --------------------------------------------
+
+
+def test_words_lists_the_rows_holding_the_most_words_when_none_holds_all(either_way, monkeypatch):
+    store = either_way  # noqa: F811
+    _fact(store, "project.one", "alpha only")
+    _fact(store, "project.three", "alpha beta gamma together")
+    _fact(store, "project.two", "beta and alpha")
+    _fact(store, "project.zero", "nothing asked for")
+    closest = tools.run(store, "words", "alpha beta gamma delta epsilon alpha", None, _keep)
+    assert closest["ids"] == ["key:project.three", "key:project.two", "key:project.one"]
+    context = closest["context"]
+    # A repeated word counts once: three of the five distinct words.
+    assert tools.NOTE_NO_WORDS in context and tools.NOTE_CLOSEST.format(3, 5) in context
+    assert tools.NOTE_ABSENT_WORDS.format("delta epsilon") in context
+
+    # Such a list offers more only when a row it left out holds as many words as its last row.
+    monkeypatch.setattr(tools, "ROW_LIMIT", 2)
+    cut = tools.run(store, "words", "alpha beta gamma delta", None, _keep)
+    assert cut["ids"] == ["key:project.three", "key:project.two"]
+    assert tools.NOTE_MORE not in cut["context"]
+    tied = tools.run(store, "words", "alpha delta", None, _keep)
+    assert len(tied["ids"]) == 2 and tools.NOTE_MORE in tied["context"]
+
+    nothing = tools.run(store, "words", "delta epsilon", None, _keep)
+    assert nothing["ids"] == [] and tools.NOTE_NO_WORDS in nothing["context"]
+    assert tools.NOTE_ABSENT_WORDS.format("delta epsilon") in nothing["context"]
+
+
+def test_the_words_no_row_holds_are_redacted_and_bounded(either_way):
+    from kiro_crew.dashboard.handlers._shared_scrub import _redact_memory_field
+    from kiro_crew.testing import synthetic_credentials
+
+    store = either_way  # noqa: F811
+    _fact(store, "project.one", "alpha only")
+    token = synthetic_credentials.synth(40, "abcdefghijklmnopqrstuvwxyz0123456789")
+    typed = tools.run(
+        store, "words", f"alpha Authorization: Bearer {token}", None, _redact_memory_field
+    )
+    assert typed["ids"] == ["key:project.one"] and token not in typed["context"]
+    # The word the redactor hid is not quoted; the reply says one is left out.
+    assert tools.NOTE_ABSENT_WORDS_HIDDEN in typed["context"]
+
+    _fact(store, "project.two", "alpha bearer")
+    partial = tools.run(
+        store, "words", f"alpha Authorization: Bearer {token}", None, _redact_memory_field
+    )
+    assert token not in partial["context"]
+    assert tools.NOTE_ABSENT_WORDS_HIDDEN in partial["context"]
+    ordinary = tools.run(store, "words", "alpha delta", None, _redact_memory_field)
+    assert tools.NOTE_ABSENT_WORDS.format("delta") in ordinary["context"]
+    assert tools.NOTE_ABSENT_WORDS_HIDDEN not in ordinary["context"]
+
+    # One character that folds to six: the word alone is longer than a whole reply.
+    long = tools.run(store, "words", "\u3316" * 2000, None, _keep)
+    assert len(long["context"].encode("utf-8")) <= tools.REPLY_BYTES
+
+
+def test_words_lists_only_the_rows_holding_every_word_when_one_does(either_way):
+    store = either_way  # noqa: F811
+    _fact(store, "project.one", "alpha only")
+    _fact(store, "project.both", "beta and alpha")
+    every = tools.run(store, "words", "alpha beta", None, _keep)
+    assert every["ids"] == ["key:project.both"]
+    assert tools.NOTE_NO_WORDS not in every["context"]
+    # `latest` still lists nothing when no row holds every word.
+    assert tools.run(store, "latest", "alpha beta gamma", None, _keep)["ids"] == []
+
+
 # ---- "none" only after every visible row was looked at -------------------------------
 
 
@@ -686,6 +755,10 @@ def test_the_echo_shows_a_piece_only_when_redaction_left_it_unchanged():
     assert not echo.keeps("") and not echo.keeps("PR #79")
     assert echo.line("about {}", "PR #78", "about something") == "about PR #78"
     assert echo.line("about {}", "abc123", "about something") == "about something"
+    assert echo.words("no: {}", ["pr", "#78"], "some hidden") == ["no: pr #78"]
+    assert echo.words("no: {}", ["#78", "abc123"], "some hidden") == ["no: #78", "some hidden"]
+    assert echo.words("no: {}", ["abc123"], "some hidden") == ["some hidden"]
+    assert echo.words("no: {}", [], "some hidden") == []
 
 
 def test_no_line_formats_query_text_outside_the_echo():
@@ -778,10 +851,29 @@ def sent(monkeypatch):
 
 
 def test_the_tool_forwards_a_mode_and_returns_its_text(sent):
-    assert learn.memory_recall("memory_recall", {"query": "a b", "mode": "words"}) == "[Memory]"
+    reply = learn.memory_recall("memory_recall", {"query": "a b", "mode": "words"})
+    assert reply.splitlines()[0] == "[Memory]"
     assert sent == ["/api/memory/recall?q=a+b&mode=words"]
     refused = learn.memory_recall("memory_recall", {"query": "a", "mode": "exact", "kind": "fact"})
     assert refused.startswith("Error:") and len(sent) == 1
+
+
+def test_every_reply_from_the_gateway_says_how_long_the_call_took(sent, monkeypatch):
+    # Two readings per call: one before the request, one after it.
+    readings = iter([10.0, 12.5, 20.0, 20.25, 30.0, 37.0, 40.0, 41.0])
+    monkeypatch.setattr(learn, "_monotonic", lambda: next(readings))
+    answered = learn.memory_recall("memory_recall", {"query": "a", "mode": "words"})
+    assert answered.splitlines()[-1] == learn.TOOK.format(2.5)
+
+    monkeypatch.setattr(learn.mcp_core, "_get", lambda path, **_kw: {"error": "too slow"})
+    failed = learn.memory_recall("memory_recall", {"query": "a", "mode": "latest"})
+    assert failed.startswith("Error:") and failed.splitlines()[-1] == learn.TOOK.format(0.25)
+    # The default search answers with one JSON document, so the time is a field of it.
+    assert json.loads(learn.memory_recall("memory_recall", {"query": "a"}))["took_seconds"] == 7.0
+
+    found = {"retrieval": {"facts": [], "episodes": []}, "lessons_context": ""}
+    monkeypatch.setattr(learn.mcp_core, "_get", lambda path, **_kw: dict(found))
+    assert json.loads(learn.memory_recall("memory_recall", {"query": "a"}))["took_seconds"] == 1.0
 
 
 @pytest.mark.asyncio
