@@ -332,17 +332,17 @@ def main() -> int:
     print(json.dumps({"allowed_roots": roots, "python": sys.executable, "kirocrew": launcher}))
     check_command([sys.executable, launcher])
 
-    work = Path(tempfile.mkdtemp(prefix="tool-bench-", dir=scratch))
-    try:
-        return _run(args, work, spawn_feature_gateway)
-    finally:
-        # The MCP servers' stderr logs go beside --out when anything failed.
-        if any("harness_error" in row or row.get("failures") for row in _REPORT_ROWS):
-            logs = args.out.with_suffix(".server-logs")
-            logs.mkdir(exist_ok=True)
-            for log in work.glob("server-*.log"):
-                shutil.copyfile(log, logs / log.name)
-        shutil.rmtree(work, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix="tool-bench-", dir=scratch) as work_dir:
+        work = Path(work_dir)
+        try:
+            return _run(args, work, spawn_feature_gateway)
+        finally:
+            # The MCP servers' stderr logs go beside --out when anything failed.
+            if any("harness_error" in row or row.get("failures") for row in _REPORT_ROWS):
+                logs = args.out.with_suffix(".server-logs")
+                logs.mkdir(exist_ok=True)
+                for log in work.glob("server-*.log"):
+                    shutil.copyfile(log, logs / log.name)
 
 
 _REPORT_ROWS: list[dict[str, Any]] = []
