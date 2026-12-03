@@ -18,7 +18,7 @@ import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { api } from '../api/client'
 import type { RootState } from '../store'
 import { sseChatMessage } from '../store/chatSlice'
-import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
+import { DOCK_CARD_ATTR, DOCK_CARD_CAP_H, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
 
 // A security-rule override card: the server refused the command by
 // a deny rule and asks the owner whether to let that one rule step aside.
@@ -288,18 +288,153 @@ describe('ChatInput security-rule override card', () => {
     expect(payload).toHaveClass('focus-visible:outline-offset-[-2px]')
   })
 
+  it('gives the mirror up first in a capped card, so the warning that holds the refused command keeps its room', async () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(longCard()) })
+    await findPayload()
+    expect(screen.getByTestId('approval-ghost-scroll').parentElement).toHaveClass('shrink-[999]')
+    const card = screen.getByTestId('approval-card')
+    for (let el: HTMLElement | null = screen.getByTestId('deny-override-warning'); el && el !== card; el = el.parentElement) {
+      expect(el).not.toHaveClass('shrink-[999]')
+    }
+  })
+
+  // An observer that delivers only when the test says so; heights come from stubbed offsetHeight.
+  function installManualResizeObserver() {
+    const watched: { target: Element; cb: ResizeObserverCallback; ro: ResizeObserver }[] = []
+    class ManualResizeObserver {
+      constructor(private cb: ResizeObserverCallback) {}
+      observe(target: Element) { watched.push({ target, cb: this.cb, ro: this as unknown as ResizeObserver }) }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', ManualResizeObserver)
+    return (target: Element) => act(() => {
+      for (const w of watched) if (w.target === target) w.cb([{ target } as unknown as ResizeObserverEntry], w.ro)
+    })
+  }
+
+  // The probe, the mirror's wrapper and the card, each given an offsetHeight and fired.
+  async function mountMirror() {
+    const fire = installManualResizeObserver()
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(longCard()) })
+    await findPayload()
+    const mirror = screen.getByTestId('approval-ghost-scroll')
+    const probe = screen.getByTestId('approval-ghost-probe')
+    const wrapper = probe.parentElement!
+    const card = screen.getByTestId('approval-card')
+    const layout = (cap: number, cardH: number, wrapperH: number) => {
+      Object.defineProperty(probe, 'offsetHeight', { configurable: true, value: cap })
+      Object.defineProperty(card, 'offsetHeight', { configurable: true, value: cardH })
+      Object.defineProperty(wrapper, 'offsetHeight', { configurable: true, value: wrapperH })
+      fire(probe)
+    }
+    return { mirror, probe, wrapper, card, layout }
+  }
+
+  it('does not draw a mirror with no room for its title line and a row of details, and draws it again once it has', async () => {
+    try {
+      const { mirror, probe, wrapper, card, layout } = await mountMirror()
+      expect(wrapper).toBe(mirror.parentElement)
+      expect(probe).toHaveAttribute('aria-hidden', 'true')
+      // The probe is as tall as the card's cap, or the room it reads is not the card's.
+      expect(probe).toHaveClass(DOCK_CARD_CAP_H)
+      expect(mirror).not.toHaveAttribute('data-cut')
+      // Room = cap 300 - (card 300 - wrapper 71) = 71.
+      layout(300, 300, 71)
+      expect(mirror).toHaveAttribute('data-cut')
+      expect(mirror).toHaveClass('hidden', 'peer')
+      // The rule under the mirror goes with it, or it would underline an empty band.
+      expect(mirror.nextElementSibling).toHaveClass('peer-[.hidden]:hidden')
+      // A cut mirror comes back with 4 px to spare, not at the line it was cut at.
+      layout(300, 300, 75)
+      expect(mirror).toHaveAttribute('data-cut')
+      layout(300, 300, 76)
+      expect(mirror).not.toHaveAttribute('data-cut')
+      expect(mirror).not.toHaveClass('hidden')
+      // A drawn mirror stays down to the line.
+      layout(300, 300, 72)
+      expect(mirror).not.toHaveAttribute('data-cut')
+      // Watched together, so a change of any of them is measured.
+      layout(300, 300, 10)
+      expect(mirror).toHaveAttribute('data-cut')
+      expect(card).toHaveClass('group/card')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('decides nothing while the probe has no height, as in a DOM that lays nothing out', async () => {
+    try {
+      const { mirror, layout } = await mountMirror()
+      layout(0, 300, 0)
+      expect(mirror).not.toHaveAttribute('data-cut')
+      layout(300, 300, 10)
+      layout(0, 300, 0)
+      expect(mirror).toHaveAttribute('data-cut')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('reads the same room whether the mirror is drawn or not, so the two states cannot chase each other', async () => {
+    try {
+      const { mirror, layout } = await mountMirror()
+      // Drawn at 100 px in a capped card of 300; hidden, the wrapper is 0 and the card 100 shorter.
+      layout(300, 300, 100)
+      expect(mirror).not.toHaveAttribute('data-cut')
+      layout(300, 200, 0)
+      expect(mirror).not.toHaveAttribute('data-cut')
+      layout(300, 300, 60)
+      expect(mirror).toHaveAttribute('data-cut')
+      layout(300, 240, 0)
+      expect(mirror).toHaveAttribute('data-cut')
+      // Heights are whole pixels, each rounded on its own: a room read as 71 drawn can read 72, 73 or 74 cut.
+      for (const cutRoom of [72, 73, 74]) {
+        layout(301, 301, 71)
+        expect(mirror).toHaveAttribute('data-cut')
+        layout(301, 301 - cutRoom, 0)
+        expect(mirror).toHaveAttribute('data-cut')
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('moves the title to the buttons row only while the mirror is cut, and drops the spacer then', async () => {
+    try {
+      await mountMirror()
+      const row = screen.getByTestId('approval-actions-row')
+      const title = row.querySelector('.hidden')!
+      expect(title).not.toBeNull()
+      expect(title).toHaveClass('group-has-[[data-cut]]/card:contents')
+      expect(title.querySelector('svg')).not.toBeNull()
+      const spacer = Array.from(row.children).find(el => el.classList.contains('flex-1'))
+      expect(spacer).toHaveClass('group-has-[[data-cut]]/card:hidden')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('leaves an ordinary approval card as it was: no cap, no scrolling mirror, no added tab stop', async () => {
     const state = longCard()
     const meta = (state.chat!.messages as unknown as { meta: Record<string, unknown> }[])[1].meta
     for (const key of Object.keys(meta)) if (key.startsWith('deny_override_')) delete meta[key]
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
-    const payload = await findPayload()
-    expect(payload).not.toHaveAttribute('tabindex')
-    const mirror = screen.getByTestId('approval-ghost-scroll')
-    expect(mirror).not.toHaveClass('overflow-y-auto')
-    measureScroll(mirror, 200)
-    expect(mirror).not.toHaveClass(MORE_BELOW_MASK)
-    expect(screen.getByTestId('approval-card')).not.toHaveClass(DOCK_CARD_MAX_H)
-    expect(screen.getByTestId('approval-card')).not.toHaveClass('flex-col')
+    installManualResizeObserver()
+    try {
+      renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+      const payload = await findPayload()
+      expect(payload).not.toHaveAttribute('tabindex')
+      const mirror = screen.getByTestId('approval-ghost-scroll')
+      expect(mirror).not.toHaveClass('overflow-y-auto')
+      measureScroll(mirror, 200)
+      expect(mirror).not.toHaveClass(MORE_BELOW_MASK)
+      expect(screen.queryByTestId('approval-ghost-probe')).toBeNull()
+      expect(document.querySelector('[data-cut]')).toBeNull()
+      expect(screen.getByTestId('approval-actions-row').querySelector('.hidden')).toBeNull()
+      expect(screen.getByTestId('approval-card')).not.toHaveClass(DOCK_CARD_MAX_H)
+      expect(screen.getByTestId('approval-card')).not.toHaveClass('flex-col')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
