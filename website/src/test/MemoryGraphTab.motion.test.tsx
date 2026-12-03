@@ -67,7 +67,9 @@ const cosmos = vi.hoisted(() => {
     setLinkColors() { this.staged.add('links') }
     setPointActivity(at: Float32Array) { this.activity = at }
     renderOneFrame() {}
-    setConfigPartial(c: Record<string, unknown>) { Object.assign(this.config, c) }
+    /** When the zoom's dot size (pointSizeScale) was last handed over. */
+    scaledAt = 0
+    setConfigPartial(c: Record<string, unknown>) { Object.assign(this.config, c); if ('pointSizeScale' in c) this.scaledAt = performance.now() }
     setViewTransform(t: { k: number; x: number; y: number }) { if (t.k !== this.view.k || t.x !== this.view.x || t.y !== this.view.y) this.viewedAt = performance.now(); this.view = t }
     destroy() { this.destroyed = true; this.motion = null }
     private signal(name: string, ...args: unknown[]) { (this.config[name] as ((...a: unknown[]) => void) | undefined)?.(...args) }
@@ -114,7 +116,7 @@ import { api } from '../api/client'
 import MemoryGraphTab, { MORPH_MS, MOTION_GRACE_MS, MOTION_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MEMORY_ACTIVITY_EVENT } from '../pages/overview/memoryGraph/graphActivityRunner'
 import { KIND_SIZE } from '../pages/overview/memoryGraph/graphColors'
-import { dotPxAt, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
+import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
 
 const node = (id: string, x: number, y: number, kind = 'fact') =>
   ({ id, kind, x, y, cluster: 0, weight: 1, label: `${id} text`, ref: `${id}-ref`, record: { kind: kind === 'lesson' ? 'directive' : kind, id } })
@@ -203,11 +205,15 @@ async function finish(g: FakeGraph, frame: (ms?: number) => Promise<void>, ms = 
   for (let i = 0; i < Math.ceil((ms + LATE_MS) / 16) + 1 && performance.now() < end; i++) await frame()
   expect(performance.now()).toBeGreaterThanOrEqual(end)
 }
-/** The sizes a paint hands over for these memories at the canvas's zoom now, on the tab's 800 x 420 canvas (jsdom lays nothing out). */
-const zoomSizes = (g: FakeGraph, nodes: typeof NODES) => {
+/** The zoom's dot size and ink at the canvas's zoom now, on the tab's 800 x 420 canvas (jsdom lays nothing out), for
+ *  a store whose one topic holds `count` memories. The tab hands them over as pointSizeScale and, in this stand-in
+ *  with no shader patch, pointOpacity; each memory's own size is its kind's factor. */
+const zoomScale = (g: FakeGraph, count: number) => {
   const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, OVERVIEW.bounds as [number, number, number, number]))
-  return [...Float32Array.from(nodes, n => px * KIND_SIZE[n.kind as 'fact' | 'lesson'])]
+  return [px, viewInk([{ r: OVERVIEW.clusters[0].r, count }], px, g.view.k)]
 }
+const scaleOf = (g: FakeGraph) => [g.config.pointSizeScale, g.config.pointOpacity]
+const kindSizes = (nodes: typeof NODES) => [...Float32Array.from(nodes, n => KIND_SIZE[n.kind as 'fact' | 'lesson'])]
 const at = (g: FakeGraph, id: string) => {
   const n = NODES.find(x => x.id === id)!
   for (let i = 0; i < g.drawn.length / 2; i++) if (g.drawn[i * 2] === n.x && g.drawn[i * 2 + 1] === n.y) return i
@@ -401,17 +407,45 @@ describe('a position motion while the view still moves', () => {
     // for, so every frame of the zoom out that follows asks for a new pick that waits.
     const canvas = screen.getByTestId('memory-graph-canvas')
     for (let i = 0; i < 4; i++) { act(() => { canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 400, clientX: 400, clientY: 210 })) }); await frame() }
-    const before = [...g.sizes]
+    const before = scaleOf(g)
     fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
     for (let i = 0; i < 30; i++) await frame()
+    // The pick still waits for the morph, and the dot size and ink already follow the camera:
+    // a pick that waits drew nothing, so its zoom frames are sized and inked like any other.
     expect(g.motion?.ms).toBe(MORPH_MS)
+    expect(scaleOf(g)).toEqual(zoomScale(g, 3))
+    expect(g.scaledAt).toBeGreaterThanOrEqual(g.viewedAt)
     await finish(g, frame, MORPH_MS)
     for (let i = 0; i < 10; i++) await frame()
-    // The sizes handed over last are the settled zoom's, and came after the camera's last move.
+    // The morph ran whole, and the memories end sized and inked for the settled zoom.
+    expect(g.cuts).toBe(0)
     expect([...g.drawn]).toEqual(moved.flatMap(n => [n.x, n.y]))
-    expect([...g.sizes]).toEqual(zoomSizes(g, moved))
-    expect(g.sizedAt).toBeGreaterThan(g.viewedAt)
-    expect(before).not.toEqual(zoomSizes(g, moved))
+    expect([...g.sizes]).toEqual(kindSizes(moved))
+    expect(scaleOf(g)).toEqual(zoomScale(g, 3))
+    expect(before).not.toEqual(zoomScale(g, 3))
+  })
+
+  it('sizes and inks every frame of a zoom whose camera pick keeps the same memories', async () => {
+    const { g, frame, press } = await open(true)
+    for (let n = 0; n < 4; n++) await press('Zoom in')
+    for (let i = 0; i < 20; i++) await frame(50)
+    expect(g.motion).toBeNull()
+    // Each zoom out grows the view past the box the memories were picked for, so its frames
+    // ask for a new pick. No motion runs; the pick finds the same three memories and draws
+    // nothing (no new places are handed over), so the frame itself is sized and inked.
+    const before = scaleOf(g), uploads = g.uploads.length
+    let zoomFrames = 0
+    for (let n = 0; n < 4; n++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+      for (let i = 0; i < 30; i++) {
+        const k = g.view.k
+        await frame()
+        if (g.view.k !== k) { zoomFrames++; expect(scaleOf(g)).toEqual(zoomScale(g, 3)) }
+      }
+    }
+    expect(zoomFrames).toBeGreaterThan(4)
+    expect(g.uploads.length).toBe(uploads)
+    expect(scaleOf(g)).not.toEqual(before)
   })
 
   it('keeps a waiting tile swap over a later camera pick of the same memories, and uploads their places at the release', async () => {
@@ -457,18 +491,22 @@ describe('a position motion while the view still moves', () => {
     await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
     await started(g, frame, MORPH_MS)
     // Two steps in, well past the drawn set, settled while the morph still runs.
-    const before = [...g.sizes]
+    const before = scaleOf(g)
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
     for (let i = 0; i < 30; i++) await frame()
+    // The zoom settled while the morph runs: the dot size and ink are the settled zoom's already.
     expect(g.motion?.ms).toBe(MORPH_MS)
+    expect(scaleOf(g)).toEqual(zoomScale(g, OVERVIEW.clusters[0].count))
+    expect(g.scaledAt).toBeGreaterThanOrEqual(g.viewedAt)
     await finish(g, frame, MORPH_MS)
     for (let i = 0; i < 10; i++) await frame()
-    // The sizes handed over last are the settled zoom's, and came after the camera's last move.
+    // The morph ran whole, and the memories end sized and inked for the settled zoom.
+    expect(g.cuts).toBe(0)
     expect([...g.drawn]).toEqual(moved.flatMap(n => [n.x, n.y]))
-    expect([...g.sizes]).toEqual(zoomSizes(g, moved))
-    expect(g.sizedAt).toBeGreaterThan(g.viewedAt)
-    expect(before).not.toEqual(zoomSizes(g, moved))
+    expect([...g.sizes]).toEqual(kindSizes(moved))
+    expect(scaleOf(g)).toEqual(zoomScale(g, OVERVIEW.clusters[0].count))
+    expect(before).not.toEqual(zoomScale(g, OVERVIEW.clusters[0].count))
   })
 })
 

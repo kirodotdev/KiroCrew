@@ -295,6 +295,8 @@ describe('a search lit on the memory graph', () => {
     onTestFinished(() => { document.documentElement.style.removeProperty('--bg-elevated') })
     act(() => { document.documentElement.setAttribute('data-theme', 'light') })
     await waitFor(() => expect(light[3]).toBe(0))
+    // The canvas clears to the new theme's surface: nothing sits under it to show through.
+    expect(g.config.backgroundColor).toBe('#ffffff')
   })
 
   it('lights a search that answered while the canvas device was still starting', async () => {
