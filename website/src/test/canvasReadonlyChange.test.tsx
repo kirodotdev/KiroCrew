@@ -71,7 +71,7 @@ describe('a masked conflict', () => {
     const onChange = vi.mocked(CanvasEditor).mock.calls[0][0].onChange
     act(() => { onChange({ ...two, shapes: two.shapes.map(s => (s.id === 'a' ? { ...s, text: 'Edited' } : s)) }) })
     await act(async () => { await flushCanvas('board') })
-    await act(async () => { fireEvent.click(screen.getByText('Copy my text')) })
+    await act(async () => { fireEvent.click(screen.getByText('Copy my edited notes')) })
     expect(copyToClipboard).toHaveBeenCalledWith('Edited')
     expect(screen.getByText('Copied')).toBeTruthy()
   })
@@ -82,8 +82,10 @@ describe('a masked conflict', () => {
     act(() => { onChange({ ...initial, shapes: initial.shapes.map(s => ({ ...s, text: 'Edited' })) }) })
     await act(async () => { await flushCanvas('board') })
     vi.mocked(copyToClipboard).mockResolvedValueOnce(false)
-    await act(async () => { fireEvent.click(screen.getByText('Copy my text')) })
+    await act(async () => { fireEvent.click(screen.getByText('Copy my edited notes')) })
     expect(screen.getByText("Couldn't copy. Try again")).toBeTruthy()
+    // A failure does not wear the green primary style of a copy that worked.
+    expect(screen.getByText("Couldn't copy. Try again").className).not.toContain('bg-accent')
     await act(async () => { fireEvent.click(screen.getByText("Couldn't copy. Try again")) })
     expect(screen.getByText('Copied')).toBeTruthy()
   })
