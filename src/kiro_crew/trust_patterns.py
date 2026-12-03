@@ -44,6 +44,7 @@ _REDIRECT_RE = re.compile(r"[0-9]*>&[0-9]*|&>>?")
 _COMMAND_SPLIT_RE = re.compile(r"[ \t]*(?:\|\||&&|;|&|\n|\|)[ \t]*")
 _GRANT_SPLIT_RE = re.compile(r"\s*(?:\|\||&&|;|\|)\s*")
 _COMMAND_SUBSTITUTION_RE = re.compile(r"\$\(|`|<\(|>\(")
+_UNSPLIT_QUOTING = ("<<", "$'")
 
 
 def extract_bash_command(tool_input: str) -> str:
@@ -389,8 +390,12 @@ def matches_trusted_pattern(command: str, patterns: set[str]) -> str | None:
 
     The input is the canonical command from ``tool_input``.  Presentation
     prefixes are never stripped here: they are ordinary executable text at this
-    boundary, not UI decoration.
+    boundary, not UI decoration. A heredoc or ``$'...'`` quotes differently from
+    what :func:`split_command_segments` models, so a command holding one matches
+    nothing.
     """
+    if any(token in command for token in _UNSPLIT_QUOTING):
+        return None
     split = split_command_segments(command)
     if split is None:
         return None
