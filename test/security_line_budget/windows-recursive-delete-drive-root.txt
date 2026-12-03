@@ -1,4 +1,4 @@
-+276
++178
 On Windows the rm floor reads PowerShell Remove-Item and its aliases (rm only when
 -Recurse and -Force both bind) with
 -Recurse, binding its parameters the way PowerShell does (-WhatIf and -Recurse:$false
@@ -12,6 +12,6 @@ The PowerShell reading matches $HOME / ${HOME} in any case, as PowerShell does. 
 by a parameter stay its own word. Linux and macOS verdicts are unchanged; the views only
 add refusals. A PowerShell backtick-newline (LF or CRLF) continuation is also read joined,
 so a delete whose target is on the next line is one command. A -WhatIf exempts only when bare or glued to $true / 1, and the view keeps
-a backslash-newline continuation. A target that an -Include or -Filter that is not
-match-all (only * and ? with a *; ??? narrows) narrows (a value PowerShell resolves at run time does not) is not a wipe, and a comma goes on with the array of the parameter
-before it.
+a backslash-newline continuation. No -Include, -Exclude or -Filter exempts a root or
+home target, and a word after a trailing comma is read as another path, never a switch,
+so a -WhatIf there is no preview.

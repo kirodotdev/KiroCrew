@@ -122,12 +122,6 @@ _PS_ALIASES = dict(
 )
 #: Windows only. cmd deletes whose ``/s`` recurses: rd/rmdir the tree, del/erase its files.
 _CMD_REMOVE_WORDS = frozenset({"rd", "rmdir", "del", "erase"})
-#: A filter pattern that matches every name: only ``*``, ``?`` and dots, with a ``*``. One
-#: made only of ``?`` and dots (``???``, ``?.?``) matches names of a bounded length only.
-_PS_MATCH_ALL_RE = re.compile(r"(?=[?.]*\*)[*?]+(?:\.[*?]+)*")
-#: ``$x``, a backtick escape, ``(...)``, ``{...}``, and ``@(...)`` / ``@{...}``, which the
-#: shared reader cuts at the paren or brace and leaves as a word ending in ``@``.
-_PS_UNRESOLVED_RE = re.compile(r"[$`({]|@\Z")
 _WINDOWS_CAN_FIRE_RE = re.compile(r"(?i)remove-item|\b(?:ri|rd|del|erase)\b")
 #: A cmd switch word: ``/s``, ``/Q``, ``/s/q``, ``/a:h``. A bare ``/`` is an operand.
 _CMD_SWITCH_RE = re.compile(r"(?:/[A-Za-z?][-:A-Za-z]*)+")
@@ -144,9 +138,6 @@ _ROOT_BACKSLASH_RE = re.compile(r"(?<![\w\\])([A-Za-z]:|~|(?i:\$HOME|\$\{HOME\})
 #: Windows only. PowerShell's line continuation: a backtick right before a newline (LF or
 #: CRLF), which joins the two lines into one command.
 _PS_CONTINUATION_RE = re.compile(r"`\r?\n")
-#: Windows only. What a comma inside quotes becomes before the words are read: data, which
-#: neither splits nor continues a PowerShell array.
-_QUOTED_COMMA = "\ue000"  # a private-use character, apart from the \0-\2 markers above
 #: A word GNU rm reads as short options only: every letter one of its own (``-rf``,
 #: ``-Rfv``). Any other letter makes it refuse the whole command (``-filter``, ``-fo``).
 _GNU_RM_SHORT_RE = re.compile(r"-[dfiIrRv]+")
@@ -317,14 +308,7 @@ def _rm_wipe_targets(command: str) -> "set[str]":
             break
         name = _shell._program_basename(words[0]) if words else ""
         if platform_compat.IS_WINDOWS:
-            # The same words with each quoted comma kept as data, so only an unquoted
-            # comma splits or continues an array; a line whose quoting PowerShell and
-            # the reader might split apart is read with no array at all.
-            ps_args = _ps_args_with_quoted_commas(segment, len(words))
-            quoted_comma = ps_args is None
-            kinds |= _windows_wipe_targets(
-                name.lower(), words[1:] if ps_args is None else ps_args, quoted_comma=quoted_comma
-            )
+            kinds |= _windows_wipe_targets(name.lower(), words[1:])
         if not rm_reads:
             continue
         if name not in _RM_WORDS and name.lower() not in _RM_WORDS - {"rm"}:  # Windows: any case
@@ -368,69 +352,9 @@ def _ps_target_kind(word: str) -> "str | None":
     return _target_kind(word.upper() if word[:1] == "$" else word, git_bash=False)
 
 
-def _ps_narrows(value: str) -> bool:
-    """A PowerShell ``-Include`` / ``-Filter`` value word (one array of comma-separated
-    patterns) names something narrower than everything. Empty, and a pattern made only of
-    ``*`` and ``?`` with at least one ``*`` (``*``, ``*.*``, ``**``, ``?*``), match all and
-    narrow nothing, and neither does a value PowerShell resolves at run time (a variable, a
-    backtick, a paren, a brace): it may hold ``*``. ``???`` matches only names of up to
-    three characters, so it narrows."""
-    # ``$(...)`` reaches here as the reader's substitution marker, not its text
-    if _PS_UNRESOLVED_RE.search(value) or _SUBST in value:
-        return False
-    names = [p for piece in value.split(",") if (p := piece.strip("'\" "))]
-    return bool(names) and not any(_PS_MATCH_ALL_RE.fullmatch(p) for p in names)
-
-
-def _mark_quoted_commas(segment: str) -> "str | None":
-    """*segment* with every comma inside quotes replaced by :data:`_QUOTED_COMMA`, or
-    ``None`` when bash and PowerShell could disagree on where its quotes end: a
-    backslash or backtick inside double quotes (an escape in one shell, a character in
-    the other), two quotes side by side (``''`` is an escaped quote in PowerShell), or
-    a quote left open."""
-    if "," not in segment:
-        return segment
-    out: list[str] = []
-    quote = ""
-    for i, char in enumerate(segment):
-        if quote:
-            if char == quote:
-                quote = ""
-            elif quote == '"' and char in "\\`":
-                return None
-            out.append(_QUOTED_COMMA if char == "," else char)
-            continue
-        if char in "'\"":
-            if segment[i + 1 : i + 2] in ("'", '"'):
-                return None
-            quote = char
-        out.append(char)
-    return None if quote else "".join(out)
-
-
-def _ps_args_with_quoted_commas(segment: str, kept: int) -> "list[str] | None":
-    """The last *kept* words of *segment* bar the program word, read with
-    :func:`_mark_quoted_commas`; ``None`` when that reading is unsure or splits the
-    segment into other words than the plain one."""
-    marked = _mark_quoted_commas(segment)
-    if marked is None:
-        return None
-    plain, quoted = _shell._shell_tokens(segment), _shell._shell_tokens(marked)
-    if len(plain) != len(quoted) or kept < 1 or kept > len(quoted):
-        return None
-    return quoted[len(quoted) - kept + 1 :]
-
-
-def _windows_wipe_targets(
-    name: str, args: "list[str]", *, quoted_comma: bool = False
-) -> "set[str]":
+def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
     """The targets a PowerShell ``Remove-Item -Recurse`` (or an alias) or a cmd
-    ``rd``/``rmdir``/``del``/``erase /s`` wipes. Both readings are tried; each only adds.
-
-    *args* keep a quoted comma as :data:`_QUOTED_COMMA`, so a comma here is an unquoted
-    one. *quoted_comma*: the line's quoting could not be read that way
-    (:func:`_mark_quoted_commas`), so no word goes on with the array before it and no
-    filter narrows."""
+    ``rd``/``rmdir``/``del``/``erase /s`` wipes. Both readings are tried; each only adds."""
     kinds: set[str] = set()
     # PowerShell's ``rm`` alias shares its name with GNU rm: it is read here only when
     # both ``-Recurse`` and ``-Force`` bind, so a partial ``rm -r ~`` stays allowed
@@ -439,37 +363,21 @@ def _windows_wipe_targets(
         flags = {"recurse": False, "whatif": False, "force": False}
         operands: list[str] = []
         waiting = ""  # the role of a parameter whose value is the next word
-        waiting_param = ""  # the parameter that value belongs to
-        last: "str | None" = None  # the role of the word just read, while a comma may go on
-        last_comma = False  # that word ended in ``,``: the next word is the same array
-        last_param = ""  # the parameter the word just read was a value of
-        narrows: dict[str, bool] = {}  # ``-Include`` / ``-Filter``: every value word narrows
+        # The word before ended in a comma, so this one is the next element of an array.
+        # Whether that comma was quoted is not known here, so the word is read as a path
+        # whatever it looks like: ``C:/*, -WhatIf`` binds ``-WhatIf`` as a second path,
+        # and ``-Exclude *.tmp, ~`` is read with ``~`` as a target (over-refused).
+        after_comma = False
         done = False  # after ``--`` every word is a path, ``-WhatIf`` and ``-Exclude`` too
         for arg in args:
-            if arg == "--" and not waiting and not done:
-                done, last = True, None
+            if arg == "--" and not waiting and not done and not after_comma:
+                done = True
                 continue
-            if done or waiting or arg[:1] != "-" or arg == "-":
-                # ``-Exclude *.tmp, ~`` binds both words to -Exclude: a comma goes on with
-                # the array it ends or begins
-                joined = (
-                    not quoted_comma
-                    and last is not None
-                    and not waiting
-                    and (last_comma or arg[:1] == ",")
-                )
-                role = last if joined and last is not None else waiting
-                if role in ("", "path"):
+            if done or waiting or after_comma or arg[:1] != "-" or arg == "-":
+                if waiting in ("", "path"):
                     operands.extend(arg.split(","))  # ``C:\,D:\`` is a list of two paths
-                holder = last_param if joined else waiting_param
-                if holder in ("include", "filter"):
-                    narrows[holder] = narrows.get(holder, True) and _ps_narrows(arg)
-                last, last_comma, waiting = role, arg.endswith(","), ""
-                last_param, waiting_param = holder, ""
-                if done:
-                    last = None
+                after_comma, waiting = arg.endswith(","), ""
                 continue
-            last = None
             param, glued, value = arg[1:].partition(":")  # ``-Path:C:\``
             param = _ps_param(param.lower())
             if not param and "," in arg:  # an array its quotes made a word: ``"-x",C:\``
@@ -482,19 +390,13 @@ def _windows_wipe_targets(
             elif role != "switch" and glued:
                 if role == "path":
                     operands.extend(value.split(","))
-                if param in ("include", "filter"):
-                    narrows[param] = narrows.get(param, True) and _ps_narrows(value)
-                last, last_comma, last_param = role, value.endswith(","), param
+                after_comma = value.endswith(",")
             elif role != "switch":
-                waiting, waiting_param = role, param
+                waiting = role
         if flags["recurse"] and not flags["whatif"] and (flags["force"] or not ps_rm):
-            # a target that an ``-Include`` / ``-Filter`` narrows (``$HOME\*``, ``~``, ``C:\``)
-            # loses only the matches; ``-Exclude`` alone, or a filter that matches
-            # everything, narrows nothing
-            # Unsure quoting leaves the array a filter holds unknown (``-Include 'it''s',
-            # '*'`` holds ``*``), so a filter on that line narrows nothing.
-            if quoted_comma or not any(narrows.values()):
-                kinds |= {kind for arg in operands if (kind := _ps_target_kind(arg))}
+            # An ``-Include`` / ``-Filter`` exempts nothing: a recursive delete of a root
+            # or home is refused whatever filter it carries.
+            kinds |= {kind for arg in operands if (kind := _ps_target_kind(arg))}
     if name in _CMD_REMOVE_WORDS:
         switches = [arg for arg in args if _CMD_SWITCH_RE.fullmatch(arg)]
         if any(re.search(r"(?i)/s(?![a-z])", arg) for arg in switches):

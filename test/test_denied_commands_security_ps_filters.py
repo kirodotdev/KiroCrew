@@ -1,9 +1,10 @@
 """The Windows rm floor's PowerShell reading: filters and comma arrays.
 
-A bound ``-Include`` / ``-Filter`` that is not match-all narrows its target to the
-matches, a comma after a parameter's value goes on with that parameter's array. Each
-test forces ``IS_WINDOWS`` on, so it gives the same result on a Linux, macOS or Windows
-runner.
+A filter exempts nothing: a recursive delete of a root or home is refused whatever
+``-Include`` / ``-Exclude`` / ``-Filter`` it carries. A word after a trailing comma is the
+next element of an array, read as a path whatever it looks like, so ``C:/*, -WhatIf`` is
+no preview. Each test forces ``IS_WINDOWS`` on, so it gives the same result on a Linux,
+macOS or Windows runner.
 """
 
 from __future__ import annotations
@@ -20,110 +21,68 @@ pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
 #: Main allows every one of these (it has no PowerShell reading), and so does the floor.
 _ALLOWED = (
-    # a filter that names something narrows a home or root target, wildcard or not
+    # a filter value is not a target: the delete is judged on its own targets
+    r"Remove-Item -Recurse -Force ./build -Include *.tmp",
+    r"Remove-Item -Recurse -Force ./build -Exclude ~",
+    r"Remove-Item -Recurse -Force ./build -Filter C:/",
+    # a folder named by a quoted comma is an ordinary folder, not home
+    r'Remove-Item -Recurse -Force ","',
+    r"Remove-Item -Recurse -Force ./build/','",
+    # a real PowerShell preview deletes nothing
+    r"rm -recurse -force C:/ -WhatIf",
+    r"rm -r -fo D:/ -wi",
+    r"Remove-Item -Recurse -Force C:/* -WhatIf",
+)
+#: Each of these deletes home or a drive root, or most of it.
+_REFUSED = (
+    # a filter on a root or home target exempts nothing, refused by design
     r"Remove-Item -Path $HOME\* -Recurse -Include *.tmp",
     r"Remove-Item -Path C:\* -Recurse -Force -Filter *.tmp",
     r"Remove-Item -Recurse -Force ~\* -Include *.tmp, *.log",
     r"Remove-Item -Include *.tmp -Recurse -Force ~\*",
     r"Remove-Item -Path $HOME\* -Recurse -Include:*.TMP",
-    r"Remove-Item -Path $HOME\* -Recurse -Include *.tmp -Exclude *.log",
     r"Remove-Item -Recurse -Force $HOME -Include *.tmp",
     r"Remove-Item -Recurse -Force ~ -Filter *.tmp",
     r"Remove-Item -Recurse -Force C:\ -Filter *.tmp ",
-    r"Remove-Item -Path $HOME\*, $HOME -Recurse -Include *.tmp",
     r"Remove-Item -Recurse -Force C:/ -Include 'a*', 'b*'",
-    # a comma inside quotes is part of one pattern, not an array separator
     r"Remove-Item -Recurse -Force ~/* -Include '*.tmp','*.log'",
     r'Remove-Item -Recurse -Force ~/* -Include "*.tmp,*.log"',
-    r'Remove-Item -Recurse -Force ~/* -Include "*.tmp","*.log"',
-    # an escaped quote with no comma on the line: one pattern in either shell
-    r"Remove-Item -Path ~ -Recurse -Force -Include 'it''s.tmp'",
-    # a doubled single quote: both shells agree on where the quoted text runs
-    r"Remove-Item -Path ~ -Recurse -Force -Include 'it''s.tmp', 'b*'",
-    # a folder named by a quoted comma is an ordinary folder, not home
-    r'Remove-Item -Recurse -Force ","',
-    r"Remove-Item -Recurse -Force ./build/','",
-    r"""Remove-Item -Recurse -Force ~/* -Include "*.tmp",'*.log'""",
-    r"""Remove-Item -Recurse -Force C:/ -Filter 'a,b*' """,
-    r"""Remove-Item -Recurse -Force ~/* -Exclude "*.tmp" -Include 'x*', "y*" """,
-    # GNU rm refuses a word it cannot read as its own options, so the f in ``-filter`` or
-    # ``-fo`` is no force for a drive root; PowerShell's reading sees the narrowing filter
-    r"rm -Recurse -Force C:/ -filter *.tmp",
-    r"rm -recurse -force C:/ -WhatIf",
-    r"rm -r -fo D:/ -wi",
-    # after a parameter that takes an array, a comma goes on with that parameter
-    r"Remove-Item -Recurse -Force ./build -Exclude *.tmp, ~",
-    r"Remove-Item -Recurse -Force ./build -Exclude *.tmp ,~",
-    r"Remove-Item -Recurse -Force ./build -Exclude:*.tmp, ~",
-    r"Remove-Item -Recurse -Force ./build -Include *.tmp, ~",
-    r"Remove-Item -Recurse -Force ./build -Filter *.tmp, C:/",
-)
-#: Each of these deletes home or a drive root, or all of it bar an exclusion.
-_REFUSED = (
-    # no filter, a filter that matches everything, or only -Exclude: nothing is narrowed
-    r"Remove-Item -Path $HOME\* -Recurse",
+    r'Remove-Item -Path "C:\*" -Recurse -Force -Include "???"',
+    r"Remove-Item -Path ~/* -Recurse -Include:*.*",
+    r"Remove-Item -Path C:\* -Recurse -Force -Include *.?",
     r"Remove-Item -Path $HOME\* -Recurse -Exclude *.log",
     r"Remove-Item -Recurse -Force $HOME -Exclude *.log",
     r"Remove-Item -Path ~\* -Recurse -Force -Include *",
-    r"Remove-Item -Path C:\* -Recurse -Force -Filter *",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include *.*",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include **",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include ?*",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Filter *?",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include:*",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include:",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include '*'",
-    r'Remove-Item -Path $HOME\* -Recurse -Force -Include "*.*"',
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include *.tmp, *",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include *.tmp,*",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include *.tmp -Include *",
-    r"Remove-Item -Recurse -Force $HOME -Include *",
-    r"Remove-Item -Recurse -Force ~ -Filter *.*",
-    r"Remove-Item -Recurse -Force C:\ -Filter * ",
-    r"Remove-Item -Path C:\* -Recurse -Force -Include ?.*",
-    r"Remove-Item -Path C:\* -Recurse -Force -Include ???, *",
+    r"Remove-Item -Path $HOME\* -Recurse -Force -Include $pattern",
+    r"""Remove-Item -Recurse -Force C:/ -Filter "$('*')" """,
+    r"rm -Recurse -Force C:/ -filter *.tmp",
     # a real GNU force word still counts for a drive root, a filter word beside it or not
     r"rm -rf C:/ -filter *.tmp",
     r"rm -r -f C:/ -fo",
     r"rm -Rfv C:/",
     r"rm -r --force C:/ -WhatIf",
     r"rm -Recurse -Force C:/",
-    # a value PowerShell resolves at run time may hold ``*``: it narrows nothing
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include $pattern",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Filter $env:PAT",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include:$pattern",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include *.tmp, $pattern",
-    r"Remove-Item -Recurse -Force $HOME -Include ${pattern}",
-    r"Remove-Item -Recurse -Force ~ -Filter (Get-Content f.txt)",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include @('*.tmp')",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include {x}",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include @{a=1}",
-    r"Remove-Item -Path $HOME\* -Recurse -Force -Include `*",
-    # a subexpression reaches the floor as the reader's substitution marker
-    r"""Remove-Item -Recurse -Force C:/ -Filter "$('*')" """,
-    r"""Remove-Item -Recurse -Force ~ -Include:"$('*')" """,
-    # a comma inside quotes ends no array: the next word is the target
-    r'Remove-Item -Recurse -Force -Exclude "*.tmp," C:/',
-    r'Remove-Item -Recurse -Force -Exclude:"*.tmp," C:/',
+    # after a trailing comma the next word is another path, never a preview switch
+    r"Remove-Item -Recurse -Force C:/*, -WhatIf",
+    r"Remove-Item -Recurse -Force C:/* , -WhatIf",
+    r"Remove-Item -Recurse -Force C:/* ,-WhatIf",
+    r"Remove-Item -Recurse -Force ~, -wi",
+    r"Remove-Item -Recurse -Force ~, -WhatI",
+    r"Remove-Item -Recurse -Force -Path C:/*, -WhatIf",
+    r"Remove-Item -Recurse -Force -LiteralPath ~, -WhatIf",
+    r"Remove-Item -Recurse -Force -Path:C:/*, -WhatIf",
+    r'Remove-Item -Recurse -Force "C:/*," -WhatIf',  # a quoted comma too: fail closed
+    r"ri -Recurse -Force C:/*, -WhatIf",
+    r"rm -Recurse -Force ~, -WhatIf",
+    r"del -Recurse -Force C:/*, -WhatIf",
+    r"erase -Recurse -Force ~, -wi",
+    r"rd -Recurse -Force C:/*, -WhatIf",
+    r"rmdir -Recurse -Force ~, -WhatIf",
+    # a word after an -Exclude array's trailing comma is read as a target, fail closed
+    r"Remove-Item -Recurse -Force ./build -Exclude *.tmp, ~",
+    r"Remove-Item -Recurse -Force ./build -Exclude:*.tmp, ~",
     r"Remove-Item -Recurse -Force -Exclude '*.tmp,' ~",
-    # an unquoted comma between quoted elements goes on with the filter's array
-    r'Remove-Item -Recurse -Force ~ -Include "*.tmp", "*"',
-    r"Remove-Item -Path ~ -Recurse -Force -Include '*.tmp', '*'",
-    r'Remove-Item -Path C:\ -Recurse -Force -Filter "*.tmp", "*"',
-    r"Remove-Item -Path ~ -Recurse -Force -Include '*.tmp','*'",
-    # quoting PowerShell and the reader may split apart: no array is read, no filter narrows
-    r"Remove-Item -Path ~ -Recurse -Force -Include 'it''s', '*'",
-    r'Remove-Item -Path ~ -Recurse -Force -Include "a\", "*"',
-    r'Remove-Item -Path ~ -Recurse -Force -Include "a`", "*"',
-    r"Remove-Item -Path ~ -Recurse -Force -Include 'a*, '*'",
-    # an escaped quote is read differently by bash and PowerShell: refused, even when the
-    # array PowerShell would bind narrows
-    r'Remove-Item -Path ~ -Recurse -Force -Include "a`"b.tmp", "c*"',
-    r'Remove-Item -Path ~ -Recurse -Force -Include "a\"b.tmp", "c*"',
-    r"""Remove-Item -Path C:/ -Recurse -Force -Include "*.tmp", 'it''s', "*" """,
-    # mixed quoting with a bare comma still binds the match-all element
-    r"""Remove-Item -Path ~ -Recurse -Force -Include "*.tmp", '*'""",
-    r"""Remove-Item -Path ~ -Recurse -Force -Include '*.tmp',"*" """,
+    r'Remove-Item -Recurse -Force -Exclude "*.tmp," C:/',
     # a comma list on the positional or -Path value is all targets
     r"Remove-Item -Recurse -Force ./build, ~",
     r"Remove-Item -Recurse -Force ./build,~",
@@ -138,38 +97,15 @@ _REFUSED = (
 
 
 @pytest.mark.parametrize("command", _ALLOWED)
-def test_a_narrowed_target_or_an_array_element_is_not_a_wipe(
+def test_a_delete_with_no_root_or_home_target_is_not_a_wipe(
     monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     assert is_denied(command.rstrip()) is None, command
 
 
-#: Only ``?`` and dots, with no ``*``: names of a bounded length, not everything, so the rm
-#: floor reads no wipe. Judged by the floor alone: on the windows-latest runner another
-#: floor (``sandbox-escape-ssh-self``) refused the ``-Include "???"`` line, a verdict that
-#: depends on the host and is not this floor's.
-_QUESTION_MARK_FILTERS = (
-    r'Remove-Item -Path "C:\*" -Recurse -Force -Include "???"',
-    r'Remove-Item -Recurse -Force C:/ -Filter "???.???"',
-    r"Remove-Item -Path ~\* -Recurse -Force -Include ?",
-)
-
-
-@pytest.mark.parametrize("command", _QUESTION_MARK_FILTERS)
-def test_a_question_mark_only_filter_narrows_the_rm_floors_target(
-    monkeypatch: pytest.MonkeyPatch, command: str
-) -> None:
-    from kiro_crew.security import rm_floor
-
-    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-    assert rm_floor._rm_wipe_targets(command) == set(), command
-    # The same target with a match-all filter is still a wipe.
-    assert rm_floor._rm_wipe_targets(command.replace("?", "*")) != set(), command
-
-
 @pytest.mark.parametrize("command", _REFUSED)
-def test_an_unnarrowed_target_and_a_positional_list_stay_refused(
+def test_a_filtered_or_comma_listed_root_or_home_delete_is_refused(
     monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
