@@ -1785,7 +1785,14 @@ it), and `user-restart.js` (Settings → About's Restart gateway).
   been reused, and a read that times out on a busy machine must not shrink the
   tree kill to the parent alone. Every other Windows kill (a port holder, an
   adopted gateway, the graceful stop's bounded tree kill) still goes through
-  `windowsTaskkill`, which refuses unless the command line is trusted.
+  `windowsTaskkill`, which refuses unless the command line is trusted. When the
+  graceful stop's tree kill rejects, the launch log gets `gateway tree kill
+  failed for pid=<pid>: <code>; falling back to a single-pid kill` before that
+  kill, which can leave the gateway's children running. `<code>` is taskkill's
+  exit code, its spawn error code, the signal its own 5 second bound sent, or
+  `refused` when `windowsTaskkill` refused before running taskkill; never the
+  error's message, which carries taskkill's path and output. Pinned by
+  `website/electron/test/gateway-stop.test.js`.
 - When the other release family's app (Kiro Crew vs Kiro Crew Nightly) holds the
   port, macOS
   offers **Quit <other> & Continue**. When the holder is that family's macOS
