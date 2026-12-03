@@ -1,0 +1,208 @@
+"""A sub-agent run a restart cut off continues at the next start, by the chats' rules.
+
+The record and the reconciler run for real on a tmp_path home. The continuation
+itself is a recorder (``continue_conversation_async``), the conversation files are
+reported present (``session_files_resumable``) and ``_is_pid_alive`` says dead, so
+no runtime starts and nothing is signalled or sent.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from kiro_crew import subagent_persistence as sp
+from kiro_crew import subagent_restart_resume as rr
+from kiro_crew.subagent import SubagentManager
+
+PARENT = "dashboard:chat-7"
+BUILD = "1.0.0"
+
+
+@pytest.fixture(autouse=True)
+def _pinned_paths(tmp_path, _floor_monkeypatch):
+    for var, sub in (("KIROCREW_HOME", "home"), ("KIROCREW_WORKSPACE", "workspace")):
+        path = tmp_path / sub
+        path.mkdir()
+        _floor_monkeypatch.setenv(var, str(path))
+
+
+@pytest.fixture(autouse=True)
+def _managers(close_subagent_managers):
+    """Managers built here are closed at teardown (``conftest``)."""
+
+
+@pytest.fixture(autouse=True)
+def _conversations_on_disk(monkeypatch):
+    monkeypatch.setattr("kiro_crew.session_map.session_files_resumable", lambda sid, p="": True)
+    monkeypatch.setattr("kiro_crew.dashboard.restart_resume.running_build", lambda: BUILD)
+
+
+def _cut_run(agent_id: str, *, parent: str = PARENT, whole: bool = False) -> None:
+    sp.create_agent_folder(agent_id, task="fix the flaky test", parent_session=parent)
+    assert sp.update_state(agent_id, session_id=f"sid-{agent_id}", turns=3)
+    if whole:
+        assert sp.write_finished_result(agent_id, "the whole answer", sp.update_state)
+
+
+def _boot(monkeypatch):
+    manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock(), on_done=AsyncMock())
+    sent: list[tuple[str, str]] = []
+
+    async def _inject(parent_session, msg, meta=None, delivery=None):  # type: ignore[no-untyped-def]
+        sent.append((parent_session, msg))
+        return True
+
+    continued = AsyncMock(
+        side_effect=lambda conv, task, **kw: SimpleNamespace(id=f"new-{conv}", done=False, error="")
+    )
+    monkeypatch.setattr(manager, "_try_inject_orphan_notification", _inject)
+    monkeypatch.setattr(manager, "_send_orphan_slack_dm", AsyncMock())
+    monkeypatch.setattr(manager, "_is_pid_alive", lambda _pid: False)
+    monkeypatch.setattr(manager, "continue_conversation_async", continued)
+    monkeypatch.setattr(manager, "recorded_cwd", lambda conv: "/work")
+    return manager, sent, continued
+
+
+def test_the_record_holds_started_unfinished_runs_with_a_parent():
+    def info(**kw):  # type: ignore[no-untyped-def]
+        base = dict(
+            done=False,
+            user_stopped=False,
+            _exec_started=1.0,
+            parent_session_key=PARENT,
+            memory_mode="persistent",
+        )
+        return SimpleNamespace(**{**base, **kw})
+
+    subagents = SimpleNamespace(
+        _agents={
+            "run": info(),
+            "done": info(done=True),
+            "stopped": info(user_stopped=True),
+            "queued": info(_exec_started=None),
+            "orphan": info(parent_session_key=""),
+            "temp": info(memory_mode="temporary"),
+        }
+    )
+    assert rr.running_ids(subagents) == ["run"]
+
+
+@pytest.mark.parametrize(
+    ("kind_stop", "build", "age", "expected"),
+    [
+        (False, BUILD, 0, {"a"}),
+        (True, "0.9.0", 0, {"a"}),
+        (True, BUILD, 0, set()),
+        (False, BUILD, rr.RECORD_MAX_AGE_SECS + 60, set()),
+    ],
+)
+def test_take_record_follows_the_chats_rules(kind_stop, build, age, expected):
+    rr.write_record(["a"], stop=kind_stop, build=build)
+    then = time.time() - age
+    os.utime(rr.record_path(), (then, then))
+    assert rr.take_record(BUILD) == frozenset(expected)
+    assert rr.take_record(BUILD) == frozenset(), "a start takes the record once"
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_run_continues_and_its_chat_gets_one_line(monkeypatch):
+    _cut_run("run1")
+    rr.write_record(["run1"], stop=False, build=BUILD)
+    manager, sent, continued = _boot(monkeypatch)
+    await manager._reconcile_orphans()
+    continued.assert_awaited_once()
+    args, kwargs = continued.call_args
+    assert args == ("run1", rr.RESUME_TASK)
+    assert kwargs["parent_session_key"] == PARENT
+    assert sent == [(PARENT, rr.resumed_line("run1", "new-run1"))]
+    tomb = sp.read_tombstone("run1")
+    assert (tomb["recovery_action"], tomb["resumed_as"]) == ("resumed", "new-run1")
+    # The folder is settled: a later start neither resumes nor announces it again.
+    manager2, sent2, continued2 = _boot(monkeypatch)
+    await manager2._reconcile_orphans()
+    continued2.assert_not_awaited()
+    assert sent2 == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    ["not_recorded", "finished", "no_chat", "conversation_gone"],
+)
+async def test_a_run_that_must_not_resume_gets_the_notice(monkeypatch, case):
+    _cut_run(
+        "run2", parent="subagent:abc" if case == "no_chat" else PARENT, whole=case == "finished"
+    )
+    if case != "not_recorded":
+        rr.write_record(["run2"], stop=False, build=BUILD)
+    if case == "conversation_gone":
+        monkeypatch.setattr(
+            "kiro_crew.session_map.session_files_resumable", lambda sid, p="": False
+        )
+    manager, sent, continued = _boot(monkeypatch)
+    await manager._reconcile_orphans()
+    continued.assert_not_awaited()
+    assert sp.read_tombstone("run2")["recovery_action"] != "resumed"
+    assert not any(msg.startswith("Resumed sub-agent") for _p, msg in sent)
+
+
+@pytest.mark.asyncio
+async def test_a_restart_loop_stops_resuming_after_the_cap(monkeypatch):
+    for attempt in range(rr.MAX_AUTOMATIC_RESUMES + 1):
+        agent_id = f"loop{attempt}"
+        _cut_run(agent_id)
+        # Each continued run shares the first run's conversation.
+        assert sp.update_state(agent_id, conversation_key="subagent:loop0")
+        rr.write_record([agent_id], stop=False, build=BUILD)
+        manager, _sent, continued = _boot(monkeypatch)
+        await manager._reconcile_orphans()
+        if attempt < rr.MAX_AUTOMATIC_RESUMES:
+            continued.assert_awaited_once()
+            assert continued.call_args.args[0] == "loop0"
+        else:
+            continued.assert_not_awaited()
+    counts = json.loads(rr.counts_path().read_text())
+    assert counts["loop0"]["count"] == rr.MAX_AUTOMATIC_RESUMES
+
+
+@pytest.mark.asyncio
+async def test_a_failed_continuation_falls_back_to_the_notice(monkeypatch):
+    _cut_run("run3")
+    rr.write_record(["run3"], stop=False, build=BUILD)
+    manager, sent, continued = _boot(monkeypatch)
+    continued.side_effect = lambda conv, task, **kw: SimpleNamespace(
+        id="x", done=True, error="conversation_gone: no files"
+    )
+    await manager._reconcile_orphans()
+    assert sp.read_tombstone("run3")["recovery_action"] != "resumed"
+    assert sent and not sent[0][1].startswith("Resumed sub-agent")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [False, True])
+async def test_the_restart_record_writes_the_runs_it_cuts(stop):
+    from kiro_crew.dashboard.restart_resume import record_running_slots
+
+    running = SimpleNamespace(
+        done=False,
+        user_stopped=False,
+        _exec_started=1.0,
+        parent_session_key=PARENT,
+        memory_mode="persistent",
+    )
+    state = SimpleNamespace(_slots={}, subagents=SimpleNamespace(_agents={"cut1": running}))
+    await record_running_slots(state, stop=stop)  # type: ignore[arg-type]
+    record = json.loads(rr.record_path().read_text())
+    assert record == {"ids": ["cut1"], "kind": "stop" if stop else "restart", "build": BUILD}
+
+
+def test_a_stop_with_no_runs_keeps_the_restarts_record():
+    rr.write_record(["a"], stop=False, build=BUILD)
+    rr.write_record([], stop=True, build=BUILD)
+    assert rr.take_record(BUILD) == frozenset({"a"})

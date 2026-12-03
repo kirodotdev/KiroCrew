@@ -21,6 +21,9 @@ build resumes nothing; ``kirocrew resume`` (``kiro_crew.cli_resume``) still acts
 on the record either way, and a boot that resumes none of the stop's chats logs
 how many it names and that ``kirocrew resume`` resumes them
 (:func:`log_last_stop`).
+
+:func:`record_running_slots` also records the sub-agent runs it cuts, by the
+same kind and build, for :mod:`kiro_crew.subagent_restart_resume`.
 """
 
 from __future__ import annotations
@@ -155,6 +158,20 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
         await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
     except Exception:
         logger.warning("Resume record (%s) failed", "stop" if stop else "restart", exc_info=True)
+    try:
+        # The sub-agent runs it cuts, by the same kind and build, for the next
+        # start's orphan reconciliation (``kiro_crew.subagent_restart_resume``).
+        from kiro_crew import subagent_restart_resume
+
+        run_ids = subagent_restart_resume.running_ids(getattr(state, "subagents", None))
+        await asyncio.wait_for(
+            asyncio.to_thread(
+                subagent_restart_resume.write_record, run_ids, stop=stop, build=running_build()
+            ),
+            5.0,
+        )
+    except Exception:
+        logger.warning("Sub-agent resume record failed", exc_info=True)
     if stop:
         return
     # The other record a planned restart must not cut short: an approval answered

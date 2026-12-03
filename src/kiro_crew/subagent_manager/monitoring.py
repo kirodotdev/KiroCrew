@@ -500,6 +500,12 @@ class OrphanStallMonitor(ManagerComponent):
             await self._manager._end_leaked_processes()
         except Exception:
             logger.warning("Ending leaked subagent processes failed", exc_info=True)
+        # The runs the last planned restart (or a stop before an update) cut, taken
+        # once whether or not any is still an orphan. Imported here: an ``_impl``
+        # runs on the subagent module's globals.
+        from kiro_crew import subagent_restart_resume
+
+        resume_ids = await subagent_restart_resume.take_for_boot()
         try:
 
             orphans = list_orphans()
@@ -591,6 +597,12 @@ class OrphanStallMonitor(ManagerComponent):
                     write_tombstone(agent_id, **fields)
 
             for agent_id, state, has_result, tombstone in reconciled:
+                # A recorded run whose conversation survived continues instead of
+                # being announced lost; its parent chat gets one line saying so.
+                if agent_id in resume_ids and await subagent_restart_resume.resume_and_settle(
+                    self._manager, agent_id, state, tombstone
+                ):
+                    continue
                 # Notify user about the orphaned agent. Injection happens
                 # per-orphan (it rides the parent slot's batched pending-
                 # failures queue); DM fallback is deferred to the digest.
