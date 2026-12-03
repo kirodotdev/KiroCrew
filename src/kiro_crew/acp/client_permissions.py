@@ -1613,6 +1613,9 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
         event.spec_shell_allowlist = getattr(self, "_spec_shell_allowlist", None)
         event.spec_write_allowlist = getattr(self, "_spec_write_allowlist", None)
         event.spec_write_cwd = str(getattr(self, "_spec_write_cwd", "") or "")
+    # The ``KIROCREW_SCRATCH`` this process was launched with (``launch.py`` exports
+    # exactly ``work_scratch_dir``), for the self-kill floor; ``""`` when it has none.
+    event.scratch_binding = str(getattr(self, "work_scratch_dir", None) or "")
     # Whether the mark above can be trusted for this backend. ``None`` when the
     # attribute is unset, never ``""``: that is Kiro CLI's id.
     event.child_calls_marked = child_calls_marked(
