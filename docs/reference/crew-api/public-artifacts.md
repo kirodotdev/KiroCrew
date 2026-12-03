@@ -235,7 +235,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Amendments, proposed: (1) The body takes name, content, description and tags only, and at least one of them; any other field, the kind included, is 400 invalid_request, and nothing is changed. The kind of an artifact does not change, so an app cannot turn its text or json artifact into a kind the dashboard runs in a frame. content is at most 25 MiB in UTF-8, and 413 payload_too_large above it. A body without a Content-Length is 400 invalid_request. (2) Only a change of content is a new version; a change of name, description or tags alone is not. (3) For an app credential, an artifact another grant created, one the owner or an agent created, and an id no artifact has are the same 404 not_found, as on GET. The answer carries no content.
+Amendments, proposed: (1) The body takes name, content, description and tags only, and at least one of them; any other field, the kind included, is 400 invalid_request, and nothing is changed. The kind of an artifact an app made does not change, so an app cannot turn its text or json artifact into a kind the dashboard runs in a frame. content is at most 25 MiB in UTF-8, and 413 payload_too_large above it. A body without a Content-Length is 400 invalid_request. (2) Only a change of content is a new version; a change of name, description or tags alone is not. (3) For an app credential, an artifact another grant created, one the owner or an agent created, and an id no artifact has are the same 404 not_found, as on GET. The answer carries no content.
 
 Path parameters:
 

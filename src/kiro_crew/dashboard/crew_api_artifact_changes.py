@@ -14,8 +14,8 @@ deleted and made again in between is not removed. A published artifact is not de
 (409 ``artifact_published``) and nothing is withdrawn; the owner unpublishes it first.
 A delete removes the artifact with its versions and comments.
 
-A PATCH never changes the kind, so an app cannot turn its ``text`` or ``json`` artifact
-into a kind the dashboard runs in a frame. A change of content is a new version.
+A PATCH has no kind field, and an app's artifact keeps its kind, so an app cannot turn its
+``text`` or ``json`` artifact into a kind the dashboard runs in a frame. A change of content is a new version.
 """
 
 from __future__ import annotations
@@ -134,14 +134,16 @@ def _apply(grant_id: str | None, artifact_id: str, changes: dict[str, Any]) -> A
     """Judge the record, then update it. File IO."""
     meta = _judged(grant_id, artifact_id)
     try:
-        # The judged kind is passed for every caller: it also stops the store re-detecting
-        # a kind from new content. The judged generation is checked under the store's lock.
+        # An app's artifact keeps its kind: passing it also stops the store re-detecting a
+        # kind from new content. The owner's change behaves as the dashboard's does. The
+        # judged generation is checked under the store's lock.
+        pinned = {"kind": meta.kind} if grant_id is not None else {}
         return _store().update(
             artifact_id,
             snapshot="content" in changes,
             actor="agent",
-            kind=meta.kind,
             expect_created_at=meta.created_at,
+            **pinned,
             **changes,
         )
     except ArtifactReplacedError as exc:

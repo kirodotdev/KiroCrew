@@ -151,15 +151,6 @@ async def test_a_kind_outside_the_contract_is_not_changed_even_for_the_owner(lib
 
 
 @pytest.mark.asyncio
-async def test_a_change_never_re_detects_the_kind_of_the_owners_blank_artifact(library) -> None:
-    art = library.store.create(name="Blank", content="")
-    assert library.store.get_meta(art.slug).kind_auto is True
-    status, body = await _patch(art.slug, {"content": '{"a": 1}'})
-    assert (status, body["kind"]) == (200, art.kind)
-    assert library.store.get_meta(art.slug).kind == art.kind
-
-
-@pytest.mark.asyncio
 async def test_a_slug_made_again_since_it_was_judged_is_not_changed(library, monkeypatch) -> None:
     _tick(monkeypatch)
     art = library.store.create(name="Notes", content="first", kind="markdown")
