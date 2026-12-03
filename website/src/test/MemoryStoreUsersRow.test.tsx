@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderHookWithProviders, renderWithProviders } from './helpers'
-import { MemoryStoreSwitcher, MemoryStoreUsersRow, storeUsersLine, useStoreNameKey } from '../pages/overview/MemoryStoreCard'
+import { MemoryStoreSwitcher, MemoryStoreUsersRow, storeDisplayName, storeUsersLine, useStoreNameKey } from '../pages/overview/MemoryStoreCard'
 import type { MemoryStoreSummary } from '../types'
 import { i18nT } from '../i18n/t'
 
@@ -149,6 +149,8 @@ describe('the open store list', () => {
     ['a bot named like another bot\'s name and key', [west, east, third], [storeUsersLine(west), undefined, storeUsersLine(third)]],
     // Same name, but one row carries a key: the two already read differently.
     ['a keyed row beside a keyless row of its name', [ops('other', 'notes'), declared], [undefined, undefined]],
+    // The list draws a run of spaces as one, so these two bots read the same.
+    ['two bots whose names differ only in spacing', [ops('one', 'Night  Shift'), ops('two', 'Night Shift')], [storeUsersLine(ops('one', 'Night  Shift')), storeUsersLine(ops('two', 'Night Shift'))]],
   ])('keeps the users line only on rows that read like another row: %s', async (_case, stores, lines) => {
     api.memoryStores.mockResolvedValue({ stores: [STORES[0], ...stores], active: 'default' })
     mount('')
@@ -168,5 +170,12 @@ describe('the open store list', () => {
     await waitFor(() => expect(screen.getByRole('combobox')).not.toBeDisabled())
     const texts = within(screen.getByRole('combobox')).getAllByRole('option').map(o => o.textContent)
     expect(new Set(texts).size).toBe(texts.length)
+    // Each row that reads like another carries its own line, and no other row does.
+    const names = [storeDisplayName(STORES[0]), ...stores.map(s => [storeDisplayName(s), s === west || s === east ? s.owner_member : undefined].filter(Boolean).join(' '))]
+    const clash = (i: number) => names.some((n, j) => j !== i && n === names[i])
+    texts.forEach((text, i) => {
+      const line = i > 0 && clash(i) ? storeUsersLine(stores[i - 1]) : undefined
+      expect(text).toBe(line ? `${names[i]} — ${line}` : names[i])
+    })
   })
 })

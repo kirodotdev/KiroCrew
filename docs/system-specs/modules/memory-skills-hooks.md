@@ -2603,12 +2603,12 @@ A store with no owner keeps its declared name. The switcher carries a second
 line saying who uses the store ("Used in your normal chats" for Global memory,
 "Used only by <bot>" for a bot's store) and none for a store with no owner,
 whose users the listing cannot count. The rows of the open store list, the
-pointer list and the phone's native list alike, show the store's name only. A
+pointer list and a touch device's native list alike, show the store's name only. A
 row keeps the users line only when another row reads the same, name and muted
 key together: a bot whose name is its config key beside a store with no owner
 declared under that same name, or a bot named like another bot's name and key.
 The switcher names the line as its description wherever the line is drawn, on
-touch and pointer alike, since no row of the list reads it. On a phone the line
+touch and pointer alike. On a phone the line
 leaves the switcher for its own row under the header, where it wraps. There the
 store name wraps instead of being cut, the muted key is left out of the pill,
 and New memory shows its icon only. The first bot with no name of its own reads

@@ -257,9 +257,10 @@ export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; o
   const users = pending ? undefined : storeUsersLine(selected)
   // The open list names each store and nothing else. A row keeps its users line
   // only when another row reads the same, name and key together as the list
-  // draws them: a bot whose name is its config key beside a store with no owner
-  // declared under that name, or a bot named like another bot's name and key.
-  const rowText = (s: MemoryStoreSummary) => [storeDisplayName(s), nameKey(s)].filter(Boolean).join(' ')
+  // draws them (runs of spaces show as one): a bot whose name is its config key
+  // beside a store with no owner declared under that name, or a bot named like
+  // another bot's name and key.
+  const rowText = (s: MemoryStoreSummary) => [storeDisplayName(s), nameKey(s)].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
   const readsLikeAnother = (s: MemoryStoreSummary) => rows.some(r => r.name !== s.name && rowText(r) === rowText(s))
   // On a phone the line leaves the pill for a row of its own (MemoryStoreUsersRow),
   // so the header row keeps its width for the name and the actions.

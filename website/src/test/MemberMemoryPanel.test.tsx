@@ -302,6 +302,12 @@ describe('private member memory lifecycle', () => {
     expect(api.memberMemoryPage).not.toHaveBeenCalled()
   })
 
+  it('draws the switcher\'s line with the switcher when the identity is unavailable', () => {
+    const summary = { ...stores[2], memory_version: 3, owner_member: 'Review & QA' }
+    renderWithProviders(<MemberMemoryPanel store={MEMBER_STORE} summary={summary} switcher={<div data-testid="the-switcher" />} switcherLine={<p data-testid="the-switcher-line" />} />)
+    expect(screen.getByTestId('the-switcher').nextElementSibling).toBe(screen.getByTestId('the-switcher-line'))
+  })
+
   it('keeps the standalone invalid-identity fallback navigable without exposing records', () => {
     const summary = { ...stores[2], memory_version: 3, owner_member: 'Review & QA' }
     renderWithProviders(<><MemberMemoryPanel store={MEMBER_STORE} summary={summary} /><RouteLocation /></>)
