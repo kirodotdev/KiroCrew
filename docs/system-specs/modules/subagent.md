@@ -354,6 +354,8 @@ figure and the unreadable-host fallback), dispatched per operating system (see
 `check_memory_available`:
 
 - **Linux** — `/proc/meminfo` `MemAvailable`, then clamped by cgroup headroom.
+  `check_memory_available` does both reads, and `_available_memory_gb()` returns
+  its figure, so one reading walks the cgroup tree once.
   `/proc/self/cgroup` and `/proc/self/mountinfo` locate the process's v1/v2
   memory controller, including bind mounts. The tightest readable headroom
   across its cgroup and visible ancestors binds; each limit uses usage from
