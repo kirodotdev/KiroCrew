@@ -2818,6 +2818,26 @@ Without `--expect-pid` the command is unchanged:
    code taskkill returned for each denied pid, in `pids` order, `None` when it
    gave none.
 
+A worktree removal or a cutover's writes in progress hold the stop off, as they hold
+off every restart inside the gateway (see [app-kit-platform](app-kit-platform.md)
+§ 52). Right before step 4's SIGTERM on POSIX, and before every authenticated
+shutdown request (`_report_authenticated_shutdown`: the empty-lookup arm, the
+argv-declined retry and Windows' graceful request), `_refuse_if_held_off` sends the
+plain `POST /api/restart/when-idle` read with the local secret over the
+owner-verified transport, bounded by `_HELD_OFF_ASK_TIMEOUT_SECS` (5 s). When the
+answer carries `held_off` (`removal_in_progress`, or `cutover_in_progress` while
+`_MAKE_LIVE_LOCK` is held; a committed cutover has finished its writes and is not
+reported) it prints `❌ Not stopping the gateway on port N: a worktree removal is in
+progress. Try again once it has finished.` (`a cutover` for the other code), then,
+when the gateway's fresh run record names its pid, `To stop it anyway, run: kill
+-TERM <pid>` (`taskkill /PID <pid> /T` on Windows), audits `reason=<code>`, signals
+nothing and exits 75 (`EXIT_HELD_OFF`). Every other outcome stops the gateway as
+before: no local secret, no answer within the bound, a refused peer, an unreadable
+answer, or an older gateway whose answer has no `held_off`, so a gateway that no
+longer answers is still stopped. The desktop app's "Stop and restart" of an orphaned
+gateway runs `kirocrew stop --port N --keeps-grants` and is held off the same way;
+`--expect-pid` and the service-manager stop of step 1 do not ask.
+
 ## Restart Command
 
 `kirocrew restart --when-idle [--max-wait SECONDS]` restarts only once nothing
@@ -3077,7 +3097,15 @@ Without `--when-idle`, `restart` behaves as below.
      up with a running gateway either way. The `_stop` call is wrapped in a
      `try / except SystemExit` so a TOCTOU race (gateway exits between the
      listener check and `_stop`'s own lookup → `_stop` calls `sys.exit(1)`)
-     does not abort the restart before the spawn.
+     does not abort the restart before the spawn. The one exit it passes on is
+     `EXIT_HELD_OFF` (75): the stop asks the gateway first, as `kirocrew stop`
+     does (see Stop Command), and a worktree removal or a cutover in progress
+     ends the restart there with nothing stopped or spawned. The authenticated
+     shutdown request of the no-pid branch above asks the same way. This is what
+     holds off the restart of a gateway that does not restart in place, such as
+     a Windows or an unsupervised POSIX gateway. With `--when-idle` that exit
+     releases the committed hold and leaves without the busy marker, as the
+     in-place refusal does, so a Remote Crew hub reads it as refused.
    - When a listener IS present but none of the pids classify as a Kiro Crew
      gateway, `_stop` declines it (see step 3 above) and the incumbent list is
      empty, so restart resolves the incumbent through `gateway.lock` instead

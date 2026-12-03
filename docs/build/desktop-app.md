@@ -910,7 +910,10 @@ restart first proves again that the same pid is still the orphan on the port
 through this decision), then runs `kirocrew stop --port <port>`, the command
 the other warning names. It has no `--expect-pid`, which needs a pidfd macOS
 does not have; the CLI still signals only a Kiro Crew listener on that port
-and refuses a gateway the desktop app runs. The shell then waits for the port
+and refuses a gateway the desktop app runs. While that gateway reports a worktree
+removal or a cutover's writes in progress, the CLI stops nothing and exits 75
+([cli](../system-specs/modules/cli.md) → Stop Command), which the shell treats as a
+stop that left the orphan on the port. The shell then waits for the port
 to clear and for the old process to exit, and starts the bundled backend. A
 stop that leaves the orphan on the port surfaces the start-failure dialog,
 naming its pid. Unknown owners, remote tunnels, separate CLI installs, same or
