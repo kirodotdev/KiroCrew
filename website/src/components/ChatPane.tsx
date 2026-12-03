@@ -81,7 +81,8 @@ import { deriveFollowUpOptions } from '../app-sdk/protocol'
 import { useShownFollowUps } from '../app-sdk/chatPanelHideContext'
 import { appendFollowUpOption, removeFollowUpOption, selectSingleFollowUpOption, type OwnedSuffix } from '../lib/followUpToggle'
 import { CONTENT_WIDTH, loadChatConfig, type ChatConfig } from '../pages/chat/ChatSettings'
-import { scaleContentWidth } from '../pages/chat/contentWidth'
+import { chatColumnWidth } from '../pages/chat/contentWidth'
+import { useIsMobile } from '../hooks/useIsMobile'
 import { tryQuickSend } from '../lib/quickSend'
 import { mergeReplyIntoDraft } from '../utils/chatDrafts'
 import { COMPOSE_SEND_EVENT, type ComposeSendDetail } from './chat/GrillCard'
@@ -569,6 +570,8 @@ export default function ChatPane({
   // one-shot read would leave it on the old layout after the user changes the
   // setting while split view is open.
   const [chatConfig, setChatConfig] = useState<ChatConfig>(loadChatConfig)
+  const phoneLayout = useIsMobile()
+  const column = chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, phoneLayout)
   useEffect(() => {
     const reload = () => { const next = loadChatConfig(); setChatConfig(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next) }
     window.addEventListener('focus', reload)
@@ -960,10 +963,10 @@ export default function ChatPane({
             : `rounded-lg border transition-colors ${focused ? 'border-accent' : 'border-border'}`
         }`}
         style={{
-          '--mc-content-width': followContentWidth ? scaleContentWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize).messages : '100%',
+          '--mc-content-width': followContentWidth ? column.messages : '100%',
           // Split-view panes leave --mc-input-width UNSET so ChatInput keeps
           // its own fallback — byte-for-byte the pre-prop behavior.
-          ...(followContentWidth ? { '--mc-input-width': scaleContentWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize).input } : {}),
+          ...(followContentWidth ? { '--mc-input-width': column.input } : {}),
           // Unlike content width, message font size is not a follow/independent
           // choice per pane — it is one reading preference, so every pane gets it.
           '--mc-message-font-size': `${chatConfig.messageFontSize}px`,

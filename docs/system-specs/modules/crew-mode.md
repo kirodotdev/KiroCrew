@@ -4738,7 +4738,10 @@ the full text column, left-aligned; like the user's bubble it fits its content,
 so a short reply hugs its text and a long paragraph, a wide table or a long code
 block grows to that column and stops there. The transcript row clamps the column
 to `--mc-content-width`, so Settings → Chat → Content Width sets the bubble's
-maximum width as it sets the user's bubble's (#30200). A view the reader
+maximum width as it sets the user's bubble's (#30200). In the phone layout the
+column fills the pane whatever that setting says, and the page row adds no right
+inset of its own there, so the bubbles and the composer sit at the 16px page
+gutter on both sides (website/docs/page-layout.md). A view the reader
 switches (the raw markdown, a card's Raw view) or a card they open in place may
 change the width, as content that needs more room does. A bubble holding a
 block marked `data-fills-bubble` (a widget frame or its placeholder, a mermaid
