@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -177,6 +178,61 @@ async def test_a_symlink_whose_target_directory_became_a_file_is_removed(store, 
     stats = await fw.scan_source(source)
 
     assert stats["deleted"] == 1
+
+
+def _item_ids(store, source_id):
+    return {
+        item_id
+        for r in store.db.execute(
+            "SELECT item_ids FROM folder_file_state WHERE source_id = ?", (source_id,)
+        )
+        for item_id in json.loads(r["item_ids"] or "[]")
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_resolver_stall_over_the_folder_keeps_its_items(store, vault):
+    # A stall cooldown is not a sensitive match: the walk asks the canonical gate
+    # about the path it resolved itself, which answers inline off the loop.
+    from kiro_crew.security import paths
+
+    fw, source = await _indexed(store, vault)
+    before = _item_ids(store, source["id"])
+    paths._mark_stalled(paths._stall_prefix(str(vault)), 2.0)
+
+    stats = await fw.scan_source(source)
+
+    assert stats["deleted"] == 0
+    assert _item_ids(store, source["id"]) == before
+    assert before
+    for item_id in before:
+        assert store.db.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone()
+
+
+@pytest.mark.asyncio
+async def test_a_file_on_the_sensitive_fence_is_not_indexed_during_a_stall(store):
+    # The crew home is a per-test tmp dir here; ``diag`` is on its fence.
+    from kiro_crew.security import paths
+
+    fenced = Path(os.environ["KIROCREW_HOME"]) / "diag"
+    fenced.mkdir(parents=True, exist_ok=True)
+    (fenced / "report.md").write_text("# Report\nfenced")
+    paths._mark_stalled(paths._stall_prefix(str(fenced)), 2.0)
+    pipeline = MagicMock()
+    pipeline.ingest_file = AsyncMock(return_value="job1")
+    fw = FolderWatcher(store, pipeline)
+    source_id = store.add_source("fenced", "local_folder", str(fenced))
+    source = {
+        "id": source_id,
+        "uri": str(fenced),
+        "source_type": "local_folder",
+        "properties": "{}",
+    }
+
+    stats = await fw.scan_source(source)
+
+    assert stats["new"] == 0
+    pipeline.ingest_file.assert_not_awaited()
 
 
 @pytest.mark.asyncio
