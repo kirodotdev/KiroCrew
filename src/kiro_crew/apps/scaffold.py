@@ -14,6 +14,7 @@ from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.manifest import app_name_error
+from kiro_crew.apps.manifest_sections import MANIFEST_REFERENCE_URL
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.snapshot import _caller_name
 
@@ -322,6 +323,14 @@ kirocrew app enable {name}
 
 Edit agents, skills, and backend code. Changes to agents and skills
 take effect on next agent invocation. Backend changes require restart.
+
+## Permissions
+
+`app.json`'s `permissions`, the consent each one asks for, and the
+`contributes.*` surfaces are described in the manifest reference:
+{reference}. Install and enable name any `permissions` key Kiro Crew does
+not know; such a key grants nothing (for example, chat control is
+`permissions.sessionApproval`).
 
 ## Structure
 
@@ -667,7 +676,10 @@ def scaffold_app(
     # README
     _resolve_for_write(app_dir, "README.md").write_text(
         _README_TEMPLATE.format(
-            name=name, display_name=display_name, description=description
+            name=name,
+            display_name=display_name,
+            description=description,
+            reference=MANIFEST_REFERENCE_URL,
         ),
         encoding="utf-8",
     )
