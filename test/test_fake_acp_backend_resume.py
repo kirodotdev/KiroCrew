@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import session_map
+from kiro_crew import platform_compat, session_map
 from kiro_crew.testing import fake_acp_backend as fake
 from kiro_crew.testing.harness import fake_acp_backend_launcher
 
@@ -120,6 +121,18 @@ def test_a_failed_or_naming_turn_is_not_kept(kiro_home, monkeypatch):
     assert not session_map.session_files_resumable(sid)
 
 
+# A Windows child needs SYSTEMROOT to start at all.
+_WINDOWS_ENV = {k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ}
+_BACKEND = Path(fake.__file__)
+_RESUME_BACKEND = _BACKEND.with_name("fake_acp_backend_resume.py")
+
+
+@pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="Windows hands out a .cmd shim")
+def test_launcher_names_the_resume_module_only_when_asked(tmp_path):
+    assert fake_acp_backend_launcher(tmp_path, resume=True) == _RESUME_BACKEND
+    assert fake_acp_backend_launcher(tmp_path) == _BACKEND
+
+
 def _req(msg_id: int, method: str, params: dict[str, Any]) -> str:
     return json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}) + "\n"
 
@@ -130,7 +143,7 @@ def _spawn(script: Path, home: Path) -> subprocess.Popen[str]:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
-        env={"KIRO_HOME": str(home), "PATH": ""},
+        env={"KIRO_HOME": str(home), "PATH": "", **_WINDOWS_ENV},
     )
 
 
@@ -142,9 +155,7 @@ def _finish(proc: subprocess.Popen[str]) -> list[dict[str, Any]]:
 
 
 def test_resume_launcher_carries_a_session_across_two_processes(tmp_path):
-    launcher = fake_acp_backend_launcher(tmp_path, resume=True)
-    assert launcher.name == "fake_acp_backend_resume.py"
-    assert fake_acp_backend_launcher(tmp_path).name == "fake_acp_backend.py"
+    launcher = _RESUME_BACKEND
     home = tmp_path / "kiro"
 
     one = _spawn(launcher, home)
@@ -172,7 +183,7 @@ def test_resume_launcher_carries_a_session_across_two_processes(tmp_path):
         fake.REPLY_TEXT,
     ]
 
-    three = _spawn(fake_acp_backend_launcher(tmp_path), home)  # the default backend
+    three = _spawn(_BACKEND, home)  # the default backend
     three.stdin.write(_req(1, "initialize", {}))
     three.stdin.close()
     assert _finish(three)[0]["result"]["agentCapabilities"]["loadSession"] is False

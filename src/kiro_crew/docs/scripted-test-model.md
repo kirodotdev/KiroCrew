@@ -136,7 +136,8 @@ same launcher recipe, with that module name; in pytest,
 `fake_acp_backend_launcher(tmp_path, resume=True)`), or set
 `KIROCREW_FAKE_ACP_RESUME=1` for the stand-in itself. The stand-in then tells
 the host it can load a session, keeps each session as `<sid>.json` and
-`<sid>.jsonl` under `$KIRO_HOME/sessions/cli`, and answers `session/load` by
+`<sid>.jsonl` under `$KIRO_HOME/sessions/cli` (set `KIRO_HOME` to a throwaway directory,
+or they land in `~/.kiro`), and answers `session/load` by
 replaying the earlier turns. That works after the stand-in's own process was
 replaced, so a gateway restart followed by a follow-up to an earlier
 conversation or sub-agent can be tried with no sign-in. A launcher is the way to
