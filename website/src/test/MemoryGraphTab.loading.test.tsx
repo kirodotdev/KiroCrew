@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -22,8 +22,10 @@ const READY = {
 }
 const never = () => new Promise<never>(() => {})
 
-function renderTab() {
+/** The tab, with `cached` as the overview answer it already holds, if one is given. */
+function renderTab(cached?: unknown) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  if (cached) client.setQueryData(['memory-graph', 'overview', 'member-a'], cached)
   render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
 }
 
@@ -43,14 +45,11 @@ describe('MemoryGraphTab loading bar', () => {
     expect(screen.getByRole('progressbar')).toBeTruthy()
   })
 
-  it('shows the bar while the server answers building', async () => {
-    let answer!: (v: unknown) => void
-    vi.mocked(api.memoryGraphOverview)
-      .mockReturnValueOnce(new Promise(r => { answer = r }) as never)
-      .mockReturnValue(never() as never)
-    renderTab()
-    await waitFor(() => expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1))
-    await act(async () => { answer({ status: 'building' }) })
+  it('shows the bar while the server answers building', () => {
+    // The answer is in the tab from its first render, so this is the building
+    // wait itself and never the read in flight before it.
+    vi.mocked(api.memoryGraphOverview).mockReturnValue(never() as never)
+    renderTab({ status: 'building' })
     expect(screen.getByRole('progressbar')).toBeTruthy()
   })
 
