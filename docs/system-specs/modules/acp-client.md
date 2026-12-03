@@ -5732,6 +5732,26 @@ that began after this session opened or evicted this session's entry since, or m
 stubs are checked: an element the harness execs directly never reaches the
 broker. `test_acp_mcp_mount_check.py` pins it.
 
+**Which elements of an array are shared.** A caller that composes an array of its
+own beside the client's, such as an edition's override of
+`_claude_session_mcp_servers`, has to tell the elements that attach the session to a
+shared backend from the rest. `acp/session_shared_stubs.py` answers from what the
+client did, never from how an element looks: a reader that judges a shape accepts or
+refuses one spelling more than the gateway's writers produce. When
+`_resolve_session_mcp_servers` takes the session's broker stubs to build the array
+with, `record_placed_stubs` keeps them, and none in a session marked per chat. It
+sorts nothing, so a session that never asks pays nothing.
+`session_shared_stubs(client)` then lists the elements of the client's cached array
+that still launch one of those stubs, by `name`, `command` and `args`, and whose
+stub's own parser (`stub.read_stub_flags`) reads `--poolable` and no `--refuse`. A
+stub with a backend of its own, a refusing stub, a translated spec entry, a member
+mount and any element the client did not place are not listed. The read never
+resolves the array, so it is empty before the client has built one and for an array
+a shared runtime composed. It is also empty on a backend with no mirror (kiro-cli,
+pi), whose broker stubs are appended beside the cached array
+(`_pooled_mcp_servers`) and are not elements of it. It says what the session is
+handed, not what a started stub ends up doing. `test_shared_stub_read.py` pins it.
+
 **What the progress suffix counts, and says it counts.** The roster
 `_mcp_init_progress` (and the dedicated client's `_mcp_timeout_progress`) reports
 against is the `mcpServers` array the session put ON THE WIRE — on kiro-cli the
