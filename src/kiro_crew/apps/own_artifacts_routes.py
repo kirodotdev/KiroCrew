@@ -52,13 +52,16 @@ def _caller_label(request: web.Request, app: str) -> str:
 
 
 def _audit(caller: str, outcome: str, slug: str, error: str = "") -> None:
-    """One SEL row for a decision; the slug only when it is one, never caller text."""
+    """One SEL row for a decision; the slug only when it is one, never caller text.
+
+    ``log_api_access`` redacts and clips ``resources`` itself, so a slug that happens to
+    read like a credential is masked there.
+    """
     try:
         from kiro_crew.artifacts import slug_is_well_formed  # noqa: PLC0415
-        from kiro_crew.platform.context import redact_via_context  # noqa: PLC0415
         from kiro_crew.sel import sel  # noqa: PLC0415
 
-        shown = redact_via_context(slug) if slug_is_well_formed(slug) else "<invalid>"
+        shown = slug if slug_is_well_formed(slug) else "<invalid>"
         sel().log_api_access(
             caller=caller,
             operation=OPERATION,
