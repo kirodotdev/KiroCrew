@@ -217,7 +217,10 @@ app-sdk default rows an embedded app draws are unchanged.
 backend errors into actionable user text (`_format_acp_error`) and decides
 retry-eligibility (`_is_transient_raw_error`).
 Both key off the SAME module-level `_RE_*` patterns so wording and retry verdict
-never drift.
+never drift. A KAS model-gateway error (a `data.errorType` in
+`acp/kas_gateway_errors.KAS_GATEWAY_ERROR_TYPES`) skips both and is raised in KAS's
+own words, terminal and untagged
+([acp-client](../modules/acp-client.md), "KAS model-gateway errors").
 
 When a curated branch words the message (`user_worded=True`), that wording
 replaces the provider's text: a named 5xx, an HTTP 50x and a "please try again"
