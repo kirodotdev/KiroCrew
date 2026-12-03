@@ -165,6 +165,12 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return sink
 
 
+@pytest.fixture(autouse=True)
+def _no_load_grace(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """A re-open never waits for a late sign here: no test feeds one after the load."""
+    _floor_monkeypatch.setattr(sign_in, "LOAD_GRACE_S", 0.0)
+
+
 # --- the declaration ---------------------------------------------------------------
 
 
