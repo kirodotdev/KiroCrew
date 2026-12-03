@@ -46,8 +46,23 @@ describe('toApiError', () => {
     expect(e.body).toBe(page)
   })
 
-  it.each([500, 504])('keeps HTTP <status> for an HTML %i page', async (status) => {
-    expect((await toApiError(res(status, '<!DOCTYPE html><html><body>oops</body></html>'))).message).toBe(`HTTP ${status}`)
+  it('keeps HTTP <status> for an HTML 500 page', async () => {
+    expect((await toApiError(res(500, '<!DOCTYPE html><html><body>oops</body></html>'))).message).toBe('HTTP 500')
+  })
+
+  it.each([
+    [524, 'Local target unix:/workspace/run/tunnel-sidecar-7777.sock did not respond within 50s.'],
+    [504, '<!DOCTYPE html><html><body>Gateway Timeout</body></html>'],
+    [504, ''],
+  ])('says a proxy\'s %i timeout took too long, keeping its own text on the body', async (status, body) => {
+    // The proxy's text names its upstream socket, not the failure.
+    const e = await toApiError(res(status, body))
+    expect(e.message).toBe(`The gateway took too long to answer (HTTP ${status})`)
+    expect(e.body).toBe(body)
+  })
+
+  it('keeps the gateway\'s own message on a 504 JSON body', async () => {
+    expect((await toApiError(res(504, '{"error":"upstream model timed out"}'))).message).toBe('upstream model timed out')
   })
 
   it('flags an auth-expiry refusal so callers can drop futile retries', async () => {

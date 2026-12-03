@@ -42,6 +42,7 @@ import { useOutageFailure } from '../hooks/useOutageFailure'
 import ErrorNotice from './ErrorNotice'
 import { useLabelTip } from './InstantTip'
 import { errMessage } from '../utils/thunkError'
+import { reportForError } from '../utils/errorReport'
 import { safeSetItem } from '../utils/safeStorage'
 import { CrewGlyph, CrewIconInBadge, crewIconOf, ensureCrewIcons, useCrewIcons, type CrewIconKey } from './crewIcons'
 import { useCrewChipRowFit } from './crewChipRowFit'
@@ -1647,6 +1648,9 @@ export default function InstanceTabBar({
             messageClassName="line-clamp-1 tb-crew-notice-msg"
             message={listFailure}
             messageTooltip={listFailure}
+            // This read's own report: a proxy sends one body for every request it
+            // gives up on, so a message match names whichever timed out last.
+            report={reportForError(instancesQuery.error)}
             askAgent
             testId="instance-tab-bar-list-error"
           />

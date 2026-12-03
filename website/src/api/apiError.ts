@@ -284,6 +284,10 @@ export const friendlyErrText = (status: number, body: string): string => {
   // keeps the slot attached, so every surface showing it says what to stop.
   const msg = jsonMessage(trimmed, ['error', 'detail', 'message'])
   if (msg) return [msg, slotAttachedDetail(trimmed)].filter(Boolean).join('\n')
+  // A proxy that gave up waiting (504, Cloudflare-style 524) answers with its own
+  // text, which names its upstream socket rather than the failure. Say what
+  // happened; the raw body stays on `ApiError.body` and in the error report.
+  if (status === 504 || status === 524) return i18nT('api.client.gateway_took_too_long_http_status', { status })
   // An error PAGE has no message field to unwrap, so returning it verbatim put
   // `<!DOCTYPE html><html><head><meta charset="utf…` in the dashboard's topbar.
   if (looksLikeHtmlDocument(trimmed)) return ''
@@ -294,7 +298,8 @@ export const friendlyErrText = (status: number, body: string): string => {
  * The message for a failure whose body carried no human message
  * ({@link friendlyErrText} returned `''`). A proxy's own 502/503 page, sent
  * while the gateway restarts or is unreachable, says the outage is temporary;
- * anything else, a 504 included (the request may have run), reads `HTTP <status>`.
+ * anything else reads `HTTP <status>` (a proxy timeout never reaches here:
+ * {@link friendlyErrText} names it).
  */
 export const statusErrText = (status: number, body: string): string =>
   (status === 502 || status === 503) && looksLikeHtmlDocument(body)
