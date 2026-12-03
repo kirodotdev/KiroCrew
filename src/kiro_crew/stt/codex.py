@@ -432,7 +432,7 @@ class StreamingSession:
 
 async def transcribe_file(audio_path: str) -> str | None:
     """Use the same voice session for a bounded recording, with no local-model load."""
-    from kiro_crew.transcribe_local import _pcm_from_wav, _pcm_via_ffmpeg
+    from kiro_crew.transcribe import _pcm_from_wav, _pcm_via_ffmpeg
 
     session = StreamingSession()
     collector: asyncio.Task[None] | None = None
