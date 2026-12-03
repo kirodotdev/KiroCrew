@@ -1224,6 +1224,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     if (a === 'unlockAll') { if (b.shapes.some(s => s.locked)) commit(unlockAll(b)); return }
     if (!set.size) return
     if (a === 'delete') { commit(removeShapes(b, set)); setSelected(new Set()); return }
+    if (a === 'bold' || a === 'italic' || a === 'underline' || a === 'strike') { toggleEmphasis(set, a); return }
     if (a === 'lock') {
       // Mixed: lock them all, as FigJam does; all locked already: unlock them.
       const lock = !b.shapes.filter(s => set.has(s.id)).every(s => s.locked)
