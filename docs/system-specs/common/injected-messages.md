@@ -98,9 +98,11 @@ Budget: 8 of 10 agent turns used, 212000 of 250000 tokens used, 2400s of 14400s 
 
 The turns part appears only when the watch bounds its turns; the tokens and the
 runtime parts always do, and the tokens read `at least` when a turn's usage went
-unreported, because the stop rule compares that same count. The line states facts
-and asks for nothing. It passes through the same redaction and 4,096-character cap
-as the rest of the envelope. With the setting at 0 the envelope is unchanged.
+unreported, because the stop rule compares that same count. When no turn has
+reported tokens (a backend that bills in credits), the tokens part reads `tokens
+not reported` instead of a count of 0. The line states facts and asks for
+nothing. It passes through the same redaction and 4,096-character cap as the
+rest of the envelope. With the setting at 0 the envelope is unchanged.
 
 `MONITOR_WAKE_PREFIX = '[Monitor wake]'` is defined in `dashboard/state_parts/injected_turns.py`.
 The complete envelope is redacted before its 4,096-character cap and contains
