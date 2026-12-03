@@ -3161,7 +3161,9 @@ else a reported artifact that `urlsplit` parses as a GitHub pull-request page), 
 `last_report_at` (else the session's newest `turn/completed`), plus the pending
 requests of its `approvals` fold and the count of open `ask_question` calls in
 its `tools` fold. With none of the report lines it says "No report yet"; open
-approvals and questions still show.
+approvals and questions still show. The work item is looked up on the root's ledger
+first, then on each crew member's; a ledger with no store, the root's included, is
+passed on one stat (`crew_workers._store_present`), as the list's board reader does.
 
 The side panel's **Sessions** tab (`BotSessionsPanelTab`, `CREW_SESSIONS_TAB_ID`)
 is the second host-owned leading tab, after Dashboard and before Workspace.
