@@ -10,8 +10,9 @@ const STUCK_GATEWAY_STOP_TIMEOUT_MS = 30_000;
 /**
  * This data folder's `gateway.lock`, the fact that ties a running gateway to
  * this app's own home: whether a given pid holds it, which single port holder
- * does, the CLI's pid-pinned stop of that holder, the CLI's port stop of an
- * orphaned gateway, and the CLI's socket-independent probe of who holds the
+ * does, the CLI's pid-pinned stop of that holder, the CLI's port stop of a
+ * gateway nothing restarts (a macOS orphan, or this home's lock holder with no
+ * service behind it), and the CLI's socket-independent probe of who holds the
  * lock at all.
  *
  * Every CLI call runs the backend binary the launch would spawn, under the same
@@ -99,14 +100,15 @@ function createHomeLock({
     return runCliStop(["--expect-pid", String(pid)], "stuck gateway");
   }
 
-  // Run the very command the stale and orphan dialogs name for PORT, for a
-  // gateway nothing restarts: a macOS orphan, or this home's lock holder with
-  // no service behind it. No --expect-pid, for two reasons: it pins its signal
+  // Run the command the stale and orphan dialogs name for PORT, with
+  // `--keeps-grants` added, for a gateway nothing restarts: a macOS orphan,
+  // or this home's lock holder with no service behind it. No --expect-pid,
+  // for two reasons: it pins its signal
   // with a pidfd, which macOS lacks, and the CLI treats it as the owning app's
   // stop, so it would skip the refusal of a gateway that another running
   // desktop app supervises. The CLI still signals only a Kiro Crew listener on
-  // PORT and refuses one the desktop app runs. The caller re-proves the holder
-  // right before it calls this.
+  // PORT and refuses one that a running desktop app supervises. The caller
+  // re-proves the holder right before it calls this.
   // It is a "Stop and restart", so the gateway's kept YOLO and chat trust are
   // kept (`--keeps-grants`): only a Quit or Stop the user chose ends them.
   function runPortStop() {

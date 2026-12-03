@@ -16,17 +16,13 @@ The app will:
 1. Reuse an existing gateway if one is already reachable and actually serving
    (`/api/ready` 200) — a gateway draining after `/api/shutdown` still answers
    `/api/live`, so it is never adopted; the app waits for the port to clear
-   and spawns fresh instead. Before reusing a same-family gateway on a fixed-path
-   POSIX install, the app detects whether its sole listener is an older gateway
-   from the current bundled backend path. If so, it warns that updated features
-   may be unavailable and offers Continue or Quit, with instructions to stop the
-   old gateway before reopening the app. When that gateway is a macOS orphan
-   (launchd is its parent but runs no job for it, so nothing restarts it), it
-   also offers Stop and restart, which runs `kirocrew stop --port <port>` and
-   starts the bundled backend. It does not restart or force-stop the gateway
-   without the user's choice. Remote tunnels, separate CLI installs, unknown
-   owners, same or newer versions, Windows, and moved AppImages retain existing
-   behavior
+   and spawns fresh instead. Before reusing a same-family gateway, a packaged
+   app on macOS or Linux may warn that the gateway is older than the app, and
+   for some of those gateways the warning offers to stop it and start the
+   bundled backend. The app does not restart or force-stop an older gateway
+   without the user's choice. Which gateways get the warning, which get the stop
+   offer, and what the stop runs are defined in one place: "How the app finds
+   and launches the backend" in `docs/build/desktop-app.md`
 2. When nothing answers the first health check but the port is held by this
    app's own data-folder gateway (`gateway.lock` names its pid and that pid holds
    the lock) and it keeps failing for 15 seconds, offer Stop and restart or Quit

@@ -3,7 +3,8 @@
 // An older gateway for this data folder that runs from neither this app's
 // bundle nor its sibling version folder (another install tree, a runtime
 // copy). Off Windows it is proven this home's by its gateway.lock, then warned
-// about and offered a stop when no service restarts it.
+// about and offered a stop when no service restarts it. One case runs from the
+// bundle instead: a service-managed gateway is never offered the stop.
 
 const path = require("node:path");
 const { test } = require("node:test");
@@ -13,6 +14,9 @@ const { createHolderDecision } = require("../runtime/gateway/holder-decision");
 const { createHomeLock } = require("../runtime/gateway/home-lock");
 
 const OTHER_TREE_COMMAND = "/opt/kirocrew-runtime/0.13.1/bin/python3.12 -m kiro_crew gateway --no-open --port 5476";
+// The same gateway, started from this app's own bundle.
+const BUNDLE_COMMAND =
+  "/Applications/KiroCrew.app/Contents/Resources/backend-dist/bin/python3.12 -m kiro_crew gateway --no-open --port 5476";
 const STOP_BUTTONS = ["Stop and restart", "Continue with existing gateway", "Quit"];
 const TERMINAL_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/vte-spawn-1.scope\n";
 const USER_UNIT_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kirocrew.service\n";
@@ -26,6 +30,7 @@ function homeHolder({
   health = { app: "kirocrew", version: "0.13.1" },
   platform = "darwin",
   cgroup = TERMINAL_CGROUP,
+  command = OTHER_TREE_COMMAND,
 } = {}) {
   const dialogs = [];
   const stops = [];
@@ -68,11 +73,11 @@ function homeHolder({
     probeGatewayPortOwner: async () => localOwner,
     probeGatewayPortBinding: async () => (port.held ? "bound" : "free"),
     snapshotGatewayPortPids: async () => (port.held ? [4242] : []),
-    psCommand: async () => OTHER_TREE_COMMAND,
+    psCommand: async () => command,
     psPpid: async () => "99",
     sameHomeGatewayPid: async () => (dialogShown && lockPidAfterDialog !== null ? lockPidAfterDialog : lockPid),
     async runPortStop() { stops.push("port"); port.held = false; return true; },
-    async runGatewayStop() { throw new Error("the stale stop runs the command the dialog names"); },
+    async runGatewayStop() { throw new Error("the stale stop is the port stop, never the pid-pinned one"); },
     fetchHealthInfo: async () => health,
     fetchGatewayReadiness: async () => "ready",
     waitForPortFree: async () => !port.held,
@@ -141,9 +146,18 @@ test("an unproven, service-owned, same-version or unpackaged holder keeps today'
   }
 });
 
+// A service manager would start the old gateway again, so a stop is not offered.
+test("a service-managed older gateway from this app's bundle is warned about with no stop offered", async () => {
+  const { decision, dialogs, stops } = homeHolder({ localOwner: "service", command: BUNDLE_COMMAND });
+  assert.strictEqual(await decision.resolveGatewayConflict(), "reuse");
+  assert.strictEqual(dialogs.length, 1);
+  assert.deepStrictEqual(dialogs[0].buttons, ["Continue with existing gateway", "Quit"]);
+  assert.deepStrictEqual(stops, []);
+});
+
 // --expect-pid is the owning app's stop: with it the CLI would not refuse a
 // gateway that another running desktop app supervises.
-test("the port stop is the command the dialog names, with no pid pin", async () => {
+test("the port stop is `kirocrew stop --port` with the grants kept and no pid pin", async () => {
   const calls = [];
   const lock = createHomeLock({
     fs: {},
