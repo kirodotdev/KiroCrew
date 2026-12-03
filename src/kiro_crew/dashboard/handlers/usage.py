@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import _facade_mirror
+from kiro_crew import wrapper_chain as _wrapper_chain
 from kiro_crew.acp.types import TurnUsage
 from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
 from kiro_crew.dashboard.handlers.usage_history import _parse_token_history
@@ -97,13 +98,9 @@ def read_effective_agent(source: object) -> str:
     same "what actually ran" precedence used for the model. Never raises.
     """
     try:
-        for node in wrapper_chain(source):
-            candidate = getattr(node, "_agent", "")
-            if isinstance(candidate, str) and candidate:
-                return candidate
+        return _wrapper_chain.effective_agent(source)
     except Exception:
-        pass
-    return ""
+        return ""
 
 
 def read_effective_model(source: object) -> str:
