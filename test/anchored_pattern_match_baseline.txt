@@ -130,7 +130,6 @@
  1 frontmatter.py
 15 guide_catalog.py
  1 history_consolidation_skills.py
- 3 history_search_query.py
  2 imessage/plaintext.py
  1 knowledge/readers.py
  1 lts_gate.py
@@ -151,14 +150,12 @@
  1 metrics/schema.py
  2 model_registry.py
  1 onboarding_sources/__init__.py
- 1 onboarding_sources/amazon_quick.py
  2 platform/governance_parts/matching.py
  2 platform/governance_parts/parsing.py
  5 platform/update_fetch.py
  7 platform/update_governance.py
  2 platform/update_layout.py
  2 platform/wheel_engine.py
- 1 pod/cli.py
  3 pod/limits.py
  3 portability_templates.py
  1 project_scan.py
@@ -188,7 +185,6 @@
  3 task_reporter.py
  1 telegram/commands.py
  1 tips.py
- 1 tips_exploratory.py
  1 tool_call_title.py
  2 tool_call_title_shell_classify.py
  5 tool_call_title_shell_parse.py
