@@ -817,7 +817,7 @@ export function AboutPanel() {
     if (gwApply.isPending || restarting) return 'pass'
     setShowConfirm(false)
     return 'take'
-  }, ESCAPE_PRIORITY.menu)
+  }, ESCAPE_PRIORITY.dialog)
 
   // Gateway-stamped build chips. Hoisted because they render in one of two
   // places: beside the license chip when the lanes agree, or on the gateway's

@@ -47,7 +47,7 @@ export default function SnipOverlay({ frame, onComplete, onCancel, onError }: Pr
   // Escape cancels through the page-wide Escape stack (#25202). The overlay
   // opens over whatever was open, so it is the newest layer and one Escape
   // cancels only it, not a sidebar flyout or menu left open under it.
-  useEscapeLayer(true, () => { onCancel(); return 'take' }, ESCAPE_PRIORITY.menu)
+  useEscapeLayer(true, () => { onCancel(); return 'take' }, ESCAPE_PRIORITY.dialog)
 
   const rel = (e: React.MouseEvent) => {
     const r = surfaceRef.current?.getBoundingClientRect()

@@ -429,7 +429,7 @@ export default function AgentImportFlow({
   // through it (see shell/boot/firstRun.tsx). It answers through the page-wide
   // Escape stack (#25202), so one press skips and does not also close a flyout
   // or menu left open under the chapter.
-  useEscapeLayer(open, () => { skipAll(); return 'take' }, ESCAPE_PRIORITY.menu)
+  useEscapeLayer(open, () => { skipAll(); return 'take' }, ESCAPE_PRIORITY.dialog)
   useEffect(() => {
     if (!open || crewHidden) return
     const onKeyDown = (event: KeyboardEvent) => {

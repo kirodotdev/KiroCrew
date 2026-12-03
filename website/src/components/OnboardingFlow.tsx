@@ -522,9 +522,9 @@ export default function OnboardingFlow({
   // keystroke abandons the rest of first run from any point. It answers through
   // the page-wide Escape stack (#25202), so one press skips the tour and does
   // not also close a flyout or menu open beside it. The centered Customize
-  // modals (steps 1-2) rank with menus, so the newer of the two answers; the
-  // anchored popovers (steps 3-5) are non-modal and rank with flyouts, as the
-  // Explore sheet does. A press is frozen while a save is in flight (same
+  // modals (steps 1-2) rank as dialogs, so the newer of a modal and a menu
+  // answers; the anchored popovers (steps 3-5) are non-modal and rank with
+  // flyouts, as the Explore sheet does. A press is frozen while a save is in flight (same
   // reason the Skip button is disabled): `finish` awaits a profile PATCH, so a
   // second Escape would re-enter it and report the skip twice. Neither key
   // binding applies while its Crew is hidden behind a remote one
@@ -536,7 +536,7 @@ export default function OnboardingFlow({
     if (step > 2 && document.querySelector('[aria-modal="true"]')) return 'yield'
     if (!savingProfile) skipAll()
     return 'take'
-  }, step <= 2 ? ESCAPE_PRIORITY.menu : ESCAPE_PRIORITY.flyout)
+  }, step <= 2 ? ESCAPE_PRIORITY.dialog : ESCAPE_PRIORITY.flyout)
 
   // Modal-step a11y (website/AGENTS.md): move focus into the dialog and trap
   // Tab (Escape is the layer above). Applies to the centered Customize modals

@@ -486,7 +486,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // armed in the commit that shows the modal (useEscapeLayer registers in a
   // layout effect), so a press made the moment it appears is not missed. A
   // required update has no layer, as it had no listener.
-  useEscapeLayer(open && !required, () => { dismiss(); return 'take' }, ESCAPE_PRIORITY.menu)
+  useEscapeLayer(open && !required, () => { dismiss(); return 'take' }, ESCAPE_PRIORITY.dialog)
 
   // Surface a background apply failure in the same slot a synchronous
   // rejection uses, and drop the restarting latch so the buttons come back:
