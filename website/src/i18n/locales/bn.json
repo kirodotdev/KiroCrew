@@ -201,6 +201,7 @@
       "stream_ended_without_completion": "স্ট্রিম সম্পূর্ণ হওয়ার আগেই শেষ হয়ে গেছে",
       "token_not_accepted": "এই সাইন-ইন URL গৃহীত হয়নি। kirocrew token আবার চালাও এবং নতুন সাইন-ইন URL নিচে পেস্ট করো।",
       "sign_in_url_not_verified_here": "এই {{productName}} ওই সাইন-ইন URL যাচাই করতে পারেনি। এই ঠিকানা হয়তো তুমি যেটি চেয়েছিলে তার বদলে অন্য একটি {{productName}}-এ পৌঁছায়, যেমন ফরোয়ার্ড করা পোর্টের মাধ্যমে, অথবা URL হয়তো পুরোটা কপি হয়নি। নিশ্চিত করো যে এই ঠিকানা তোমার চাওয়া {{productName}}-এ পৌঁছায়, সেখানে kirocrew token চালাও এবং নতুন সাইন-ইন URL নিচে পেস্ট করো।",
+      "sign_in_page_gateway_id": "এই পেজটি {{id}} আইডির {{productName}} থেকে আসছে। kirocrew token যদি তোমার URL-এর সঙ্গে অন্য আইডি দেখিয়ে থাকে, তাহলে সেই URL অন্য একটি {{productName}}-এর জন্য।",
       "token_exchange_unreachable": "গেটওয়েতে পৌঁছানো যায়নি, তাই সাইন-ইন URL যাচাই করা হয়নি। এটি চলছে কিনা নিশ্চিত করে আবার Enter চাপো।",
       "unexpected_server_response": "সার্ভার থেকে অপ্রত্যাশিত সাড়া"
     }

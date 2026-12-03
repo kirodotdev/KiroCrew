@@ -919,6 +919,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _embed_query,
         _emit_session_urls,
         _logout,
+        _print_gateway_id_line,
         _probe_dashboard_health,
         _token,
         _token_refusal_message,

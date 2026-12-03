@@ -211,6 +211,7 @@
       "stream_ended_without_completion": "Stream encerrado sem conclusão",
       "token_not_accepted": "Essa URL de início de sessão não foi aceita. Execute kirocrew token de novo e cole abaixo a nova URL de início de sessão.",
       "sign_in_url_not_verified_here": "Este {{productName}} não conseguiu verificar essa URL de início de sessão. Talvez este endereço chegue a um {{productName}} diferente daquele que você queria, por exemplo por uma porta encaminhada, ou a URL pode não ter sido copiada por inteiro. Confirme que este endereço chega ao {{productName}} que você queria, execute kirocrew token lá e cole abaixo a nova URL de início de sessão.",
+      "sign_in_page_gateway_id": "Esta página é servida pelo {{productName}} com id {{id}}. Se o kirocrew token mostrou um id diferente com a sua URL, essa URL é de outro {{productName}}.",
       "token_exchange_unreachable": "Não foi possível contactar o gateway, por isso a URL de início de sessão não foi verificada. Confirme que está em execução e pressione Enter novamente.",
       "unexpected_server_response": "Resposta inesperada do servidor"
     }

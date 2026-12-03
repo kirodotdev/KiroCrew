@@ -221,6 +221,7 @@
       "stream_ended_without_completion": "Поток прервался до завершения",
       "token_not_accepted": "Этот URL для входа не принят. Запустите kirocrew token снова и вставьте новый URL для входа ниже.",
       "sign_in_url_not_verified_here": "Этот {{productName}} не смог проверить этот URL для входа. Возможно, этот адрес ведёт не к тому {{productName}}, который тебе нужен, например через перенаправленный порт, или URL скопирован не полностью. Убедись, что этот адрес ведёт к тому {{productName}}, который тебе нужен, запусти там kirocrew token и вставь новый URL для входа ниже.",
+      "sign_in_page_gateway_id": "Эту страницу отдаёт {{productName}} с id {{id}}. Если kirocrew token показал вместе с твоим URL другой id, этот URL предназначен для другого {{productName}}.",
       "token_exchange_unreachable": "Не удалось связаться со шлюзом, поэтому URL для входа не был проверен. Убедитесь, что он запущен, и нажмите Enter снова.",
       "unexpected_server_response": "Неожиданный ответ сервера"
     }
