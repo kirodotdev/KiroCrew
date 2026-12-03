@@ -420,3 +420,52 @@ async def test_a_delete_holds_the_publication_guard_of_its_artifact(library, mon
         scoped.setattr(changes.publish_sync, "publication_guard", watching)
         status, _ = await _send(_call("DELETE", art.slug), "DELETE")
     assert (status, held) == (200, [art.slug])
+
+
+def _watched(request: web.Request) -> list[tuple]:
+    sent: list[tuple] = []
+    request.app["state"].push_artifact_update = lambda *a, **kw: sent.append((a, kw))
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_open_views_are_told_of_a_content_change_and_of_a_delete(library) -> None:
+    art = library.store.create(name="Mine", content="a", kind="markdown")
+    request = _call("PATCH", art.slug, {"name": "Renamed"})
+    sent = _watched(request)
+    assert (await _send(request, "PATCH"))[0] == 200
+    assert sent == []  # a rename moves no content
+    request = _call("PATCH", art.slug, {"content": "b"})
+    sent = _watched(request)
+    assert (await _send(request, "PATCH"))[0] == 200
+    assert sent == [((art.slug, 2), {"deleted": False})]
+    request = _call("DELETE", art.slug)
+    sent = _watched(request)
+    assert (await _send(request, "DELETE"))[0] == 200
+    assert sent == [((art.slug, 2), {"deleted": True})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denied", [None, "governance"])
+async def test_a_published_copy_that_syncs_gets_the_new_version_unless_governance_denies(
+    library, monkeypatch, denied
+) -> None:
+    art = library.store.create(name="Mine", content="a", kind="markdown")
+    library.store.set_publication(
+        art.slug,
+        ArtifactPublication(
+            artifact_id="EXT1", view_url="https://x/1", provider="p", auto_sync=True
+        ),
+    )
+    pushed: list[str] = []
+
+    async def push(slug: str) -> None:
+        pushed.append(slug)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(changes.publish_sync, "push_version_by_slug", push)
+        scoped.setattr(changes, "publish_denied_reason", lambda request, provider: denied)
+        assert (await _patch(art.slug, {"name": "Renamed"}))[0] == 200
+        assert pushed == []
+        assert (await _patch(art.slug, {"content": "b"}))[0] == 200
+    assert pushed == ([art.slug] if denied is None else [])

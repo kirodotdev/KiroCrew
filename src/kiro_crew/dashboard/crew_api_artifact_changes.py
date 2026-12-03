@@ -55,6 +55,7 @@ from kiro_crew.dashboard.crew_api_artifacts import (
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.publish_governance import publish_denied_reason
 
 logger = logging.getLogger(__name__)
 
@@ -179,11 +180,43 @@ async def _update(request: web.Request) -> web.Response:
             request, op, 503, "instance_unavailable", "the artifacts are unavailable"
         )
     await _audit(request, op, f"artifact={art.slug}")
+    if "content" in changes:
+        await _after_content_change(request, art)
     return web.json_response(served(art, False))
 
 
-def _remove(grant_id: str | None, artifact_id: str) -> None:
-    """Judge the record, then delete exactly the generation judged. File IO."""
+def _notify_artifact_update(state: Any, slug: str, version: int, *, deleted: bool = False) -> None:
+    """Best-effort ``artifact_update`` broadcast, as the dashboard's own routes send it."""
+    try:
+        if state is not None:
+            state.push_artifact_update(slug, version, deleted=deleted)
+    except Exception:  # fire-and-forget: a missed broadcast is picked up on the next fetch
+        logger.debug("artifact_update broadcast failed", exc_info=True)
+
+
+async def _after_content_change(request: web.Request, art: Artifact) -> None:
+    """Tell the open views, and push the new version to a published copy that syncs.
+
+    As the dashboard's own update does: the push goes through the same publish
+    governance ceiling and is best-effort, since the version is already saved.
+    """
+    _notify_artifact_update(request.app.get("state"), art.slug, art.version)
+    if art.publication is None or not art.publication.auto_sync:
+        return
+    provider = art.publication.provider
+    if await asyncio.to_thread(publish_denied_reason, request, provider) is not None:
+        return
+    try:
+        await publish_sync.push_version_by_slug(art.slug)
+    except Exception as exc:  # noqa: BLE001 - best-effort egress
+        logger.info("auto-sync push after a Crew API change failed: %s", type(exc).__name__)
+
+
+def _remove(grant_id: str | None, artifact_id: str) -> int:
+    """Judge the record, then delete exactly the generation judged. File IO.
+
+    Returns the version the artifact had, for the live-refresh notice.
+    """
     meta = _judged(grant_id, artifact_id)
     try:
         _store().delete(artifact_id, refuse_if_published=True, expect_created_at=meta.created_at)
@@ -192,6 +225,7 @@ def _remove(grant_id: str | None, artifact_id: str) -> None:
     except (ArtifactNotFoundError, ArtifactReplacedError) as exc:
         # Gone, or made again under the same id since the record was judged.
         raise _NoSuchArtifact from exc
+    return meta.version
 
 
 async def _delete(request: web.Request) -> web.Response:
@@ -206,7 +240,7 @@ async def _delete(request: web.Request) -> web.Response:
         async with AsyncExitStack() as guard:
             if slug_is_well_formed(artifact_id):
                 await guard.enter_async_context(publish_sync.publication_guard(artifact_id))
-            await asyncio.to_thread(_remove, grant_id, artifact_id)
+            version = await asyncio.to_thread(_remove, grant_id, artifact_id)
     except _NoSuchArtifact:
         return await _refused(request, op, 404, "not_found", "no such artifact")
     except _Published:
@@ -223,6 +257,7 @@ async def _delete(request: web.Request) -> web.Response:
             request, op, 503, "instance_unavailable", "the artifacts are unavailable"
         )
     await _audit(request, op, f"artifact={artifact_id}")
+    _notify_artifact_update(request.app.get("state"), artifact_id, version, deleted=True)
     return web.json_response({"id": artifact_id, "object": "artifact.deleted", "deleted": True})
 
 
