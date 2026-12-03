@@ -33,7 +33,11 @@ owner's (:func:`is_owner_only_for_teammates`):
   Control off (``PUT /api/remote-control``, :data:`REMOTE_ACCESS_WRITES`), which
   only the host machine can turn back on; and the config keys that open a listener,
   open tunnels from this machine or name who is let in
-  (:func:`is_admission_config_key`), which the config PATCH refuses a teammate.
+  (:func:`is_admission_config_key`), which the config PATCH refuses a teammate;
+* the host's privacy and usage-data choices, the ``telemetry`` config subtree
+  (:func:`is_owner_privacy_config_key`): the heartbeat and metric recording are
+  what this machine sends about its owner, so the config PATCH refuses a teammate
+  those keys too.
 
 A teammate is not the owner for redaction either: what they read stays redacted
 while the owner's switch is off (the recorded credential-redaction decision: the
@@ -65,6 +69,7 @@ __all__ = [
     "TERMINAL_PATH_PREFIXES",
     "is_admission_config_key",
     "is_owner_only_for_teammates",
+    "is_owner_privacy_config_key",
     "is_shared_crew_teammate",
     "is_ssm_guest_request",
     "is_terminal_request",
@@ -132,6 +137,17 @@ def is_admission_config_key(path: str) -> bool:
     if any(path == root or path.startswith(root + ".") for root in _ADMISSION_CONFIG_ROOTS):
         return True
     return any(seg.startswith("allow") or seg == "dm_policy" for seg in path.split("."))
+
+
+#: The config subtree that holds the host's privacy and usage-data choices.
+_PRIVACY_CONFIG_ROOT = "telemetry"
+
+
+def is_owner_privacy_config_key(path: str) -> bool:
+    """Whether config key *path* is one of the host owner's privacy choices."""
+    if not isinstance(path, str):
+        return False
+    return path == _PRIVACY_CONFIG_ROOT or path.startswith(_PRIVACY_CONFIG_ROOT + ".")
 
 
 def is_owner_only_for_teammates(request: Any) -> bool:

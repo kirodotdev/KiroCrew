@@ -16,6 +16,7 @@ vi.mock('../api/client', async importOriginal => {
       // The metric-recording card now reports a failed status read through its
       // own alert; a resolved stub keeps these beacon-toggle cases to one alert.
       collectionStatus: vi.fn(async () => ({ enabled: false })),
+      viewerOwnerOk: vi.fn(async () => true),
     },
   }
 })
@@ -96,6 +97,35 @@ describe('PrivacyPanel', () => {
     patchConfig.mockReset()
     patchConfig.mockResolvedValue({})
     vi.mocked(api.collectionStatus).mockResolvedValue({ enabled: false } as never)
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(true as never)
+  })
+
+  it('shows a teammate the host owner\'s switches read-only, with a note', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false as never)
+    renderWithProviders(<PrivacyPanel />)
+
+    const note = await screen.findByText(
+      "These are the Crew owner's choices for the Crew's computer. Only the Crew's owner can change them.",
+    )
+    const heartbeat = await screen.findByRole('switch', { name: TOGGLE_LABEL })
+    const metrics = screen.getByRole('switch', { name: 'Record metrics' })
+    await waitFor(() => expect(metrics).toHaveAttribute('aria-disabled', 'true'))
+    expect(heartbeat).toHaveAttribute('aria-disabled', 'true')
+    expect(heartbeat.getAttribute('aria-describedby')).toContain(note.id)
+    expect(metrics.getAttribute('aria-describedby')).toContain(note.id)
+
+    await userEvent.click(heartbeat)
+    await userEvent.click(metrics)
+    expect(patchConfig).not.toHaveBeenCalled()
+  })
+
+  it('keeps the switches live for the owner, with no owner-only note', async () => {
+    renderWithProviders(<PrivacyPanel />)
+
+    const heartbeat = await screen.findByRole('switch', { name: TOGGLE_LABEL })
+    await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled())
+    await waitFor(() => expect(heartbeat).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(screen.queryByText(/Only the Crew's owner can change them/)).not.toBeInTheDocument()
   })
 
   it('puts the switches first and the disclosure under a collapsed Details section', async () => {
