@@ -116,7 +116,7 @@ describe('SettingsPage legacy query URL → path translation', () => {
     // regardless of which pane is active.
     const { container } = renderAt(['/settings?tab=chat'])
     expect(container.textContent).toContain('Message behavior, history, timestamps, and context')
-    expect(container.textContent).not.toContain('System health, activity, and usage & memory at a glance')
+    expect(container.textContent).not.toContain('System health, activity, and usage at a glance')
   })
 
   it('resolves the tab from a legacy ALIAS link on the first frame too (?tab=channels&channel=slack)', () => {
@@ -125,7 +125,7 @@ describe('SettingsPage legacy query URL → path translation', () => {
     // suite; this pins the shell-level first frame.)
     const { container } = renderAt(['/settings?tab=channels&channel=slack'])
     expect(container.textContent).toContain('Chat platforms the agent can send and receive on')
-    expect(container.textContent).not.toContain('System health, activity, and usage & memory at a glance')
+    expect(container.textContent).not.toContain('System health, activity, and usage at a glance')
   })
 
   it('replace-navigates ?tab=channels&channel=slack&highlight=x to /settings/channels/slack?highlight=x', async () => {

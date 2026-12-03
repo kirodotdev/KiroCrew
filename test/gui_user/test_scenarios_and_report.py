@@ -539,7 +539,12 @@ class TestShippedScenarios:
         memory_tab = pages["overview"]["memoryTab"]
         assert f'"{memory_tab["consolidation_idle_hours"]}"' in memory
         assert f'"{memory_tab["memory_settings"]}"' in memory
-        assert f'"{pages["overview"]["memoryStoreCard"]["memory_store"]}"' in memory
+        assert f'"{manual["settings"]["tabs"]["memory"]["label"]}"' in memory
+        assert f'"{manual["memoryPage"]["tab_settings"]}"' in memory
+        # Memory left the Overview grid for its own Settings page; the retired
+        # Overview-card reading must not come back.
+        assert "View details" not in memory
+        assert "Memory store" not in memory
         assert "Consolidation idle" not in memory
 
     def test_shortcuts_scenario_judges_everything_on_the_frame_it_lands_on(self) -> None:
