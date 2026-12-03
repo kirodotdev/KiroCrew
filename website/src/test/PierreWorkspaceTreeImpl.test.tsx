@@ -51,6 +51,9 @@ import {
   waitForTree,
 } from './PierreWorkspaceTreeImplTestUtils'
 import type { TreePayload } from './PierreWorkspaceTreeImplTestUtils'
+// At module scope: the first load of every catalog takes seconds, and more under
+// host load, which is too long to spend inside one test's timeout.
+import { i18next } from '../i18n/all'
 
 beforeEach(() => {
   treeMock.reset()
@@ -1371,7 +1374,6 @@ describe('PierreWorkspaceTreeImpl — state row under a childless folder', () =>
     await waitForTree()
     expect(treeMock.last().calls.resetPaths.at(-1)).toContain(`empty/Empty folder${M}`)
 
-    const { i18next } = await import('../i18n/all')
     try {
       await act(async () => { await i18next.changeLanguage('fr') })
       // The provider's repaint, which this harness has no provider to deliver.

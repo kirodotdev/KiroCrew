@@ -61,6 +61,9 @@ oauth_config:
       # agents.conversations.* (create, context bar, views, commands, archive);  #@code_channels
       # the invite scopes let the agent add people to the channel it opens.  #@code_channels
       - canvases:write  #@code_channels
+      # Optional: uncomment to keep the work in progress of a channel's Conductor  #@!code_channels
+      # threads (slack.thread_conductor) in one canvas, shown as a tab there.  #@!code_channels
+      # - canvases:write  #@!code_channels
       - channels:history
       - channels:read
       - channels:write.invites  #@code_channels
@@ -80,6 +83,8 @@ oauth_config:
       - pins:write  #@code_channels
       - reactions:write
       - users:read
+      # users.lookupByEmail: Share Slack access adds a person by their email.
+      - users:read.email
       # Optional: uncomment for custom workspace emojis in Secretary emoji picker
       # - emoji:read
     # Slack MCP: with it on, the user scopes are exactly the read-only set the  #@slack_mcp

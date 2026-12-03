@@ -210,7 +210,7 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
         _tier_app_own_server _tier_operator_grants _tier_read_only shell_rules
         gate_tier_problems
         """.split()),
-    "safe_reads": ("screen_windows_linked_ancestors",),
+    "safe_reads": ("screen_windows_linked_ancestors", "_note_validated_read_refusal"),
     "script_hooks": ("_script_hook_enabled_from",),
     "tool_identity": ("ToolCall",),
     "hook_dispatch": ("hook_tool_input",),
@@ -249,7 +249,16 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: upload's read of a cloud-files placeholder on Windows) and a keyword-only
 #: ``refuse=None`` (as ``safe_read_prefix``: the upload's own fence on the opened
 #: descriptor's real path), so its callers fit too.
-_BASE_SHAPE_DIGEST = "793a01abfa9634d8e6b9aac14536d41b4a511b11e878cee3f2effd34d14a3cee"
+#: ``safe_file_identity`` takes a keyword-only ``hold=None`` (an ``ExitStack`` that
+#: keeps the sampled descriptor open, so a replaced inode's number cannot be
+#: reused before the next sample), so its callers fit too.
+#: ``permission_pre_tool_block`` takes a trailing ``on_policy_refused=None`` keyword
+#: (a cron turn learns that a policy refused to run the hook that blocks), so every
+#: existing caller still fits.
+#: ``_governance_denial`` takes a keyword ``mcp_identity_trusted=False`` (whether
+#: ``mcp_ref`` came from a provenance-verified source, so a title restating it is
+#: judged deny-only), so every existing caller still fits.
+_BASE_SHAPE_DIGEST = "1071bafebdf255626fa7b33704b6a4e4b63c80f0b83b6c6232c3df4e248acf56"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in
@@ -271,6 +280,9 @@ _FACADE_DEFS = (
     # The ``app-own-tools`` gate row, kept here for the same two reasons: its body is
     # imported at call time from ``apps.own_agent_tools``.
     "_tier_app_own_tools",
+    # The ``spec-parent-limits`` gate row, kept here for the same two reasons: its body
+    # is imported at call time from ``platform.spec_parent_gate``.
+    "_tier_spec_parent_limits",
 )
 
 #: Collaborators the facade re-offers that belong to another module. Their identity is

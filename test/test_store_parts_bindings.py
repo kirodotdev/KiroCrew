@@ -114,6 +114,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "aggregate_stats": ("function", "7b52df734575", "content_stats"),
     "close": ("function", "f4ca892d9e9f", "store"),
     "db": ("property", "55cc4a2df3bc", "store"),
+    "delete_group_unless_edited": ("function", "81882f50245c", "item_rows"),
     "delete_item": ("function", "c968aad76a4e", "item_rows"),
     "delete_items_batch": ("function", "403c1f3a03c9", "item_rows"),
     "delete_items_batch_in_txn": ("function", "403c1f3a03c9", "item_rows"),
@@ -138,6 +139,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "has_pending_one_time_work": ("function", "a6632a57e602", "schema_migrations"),
     "import_bundle": ("function", "a799faeee9da", "bundle_transfer"),
     "ingestion_in_flight": ("function", "3ef35315efe6", "store"),
+    "items_updated_at": ("function", "ec2c354a2aa3", "item_rows"),
     "maintenance_window": ("function", "0c950929ae8f", "store"),
     "mark_graph_stale": ("function", "b60c5fea256e", "entity_graph"),
     "merge_entities": ("function", "66dda62cb15a", "entity_graph"),
@@ -441,7 +443,7 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
 _FIELDS = frozenset("""
     _connections _connections_lock _db_path _fts_index_current _fts_lock _fts_segmented
     _generation _graph _graph_loaded _graph_lock _ingestion_gate _read_only _thread_local
-    warnings
+    kept_as warnings
     """.split())
 
 

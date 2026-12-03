@@ -34,6 +34,11 @@ export interface CrewModeResponse {
   /** The owner's one name (the backend's `owner.owner_name`: their signed-in
    *  e-mail, Tailscale name, or this machine's name), for "Only <owner> …" copy. */
   owner_label?: string
+  /** True when `owner_label` is only this machine's name (`owner.owner_named_by_machine`):
+   *  the owner then reads "Crew owner" (`principalName`). Absent from an older gateway. */
+  owner_label_is_machine?: boolean
+  /** Every principal id the owner writes under, sent only with `owner_label_is_machine`. */
+  owner_ids?: string[]
   /** Every connection source at once (`crew_mode.sources_view`). Absent from an
    *  older gateway, which `connectionSources` reads from the setup paths. */
   sources?: ConnectionSource[]

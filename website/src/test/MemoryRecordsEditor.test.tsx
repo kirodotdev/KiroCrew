@@ -82,8 +82,15 @@ describe('memory record editing in both lineages', () => {
       expect(screen.queryByText(records[0].key!)).toBeNull()
       expect(screen.queryByTitle(records[0].key!)).toBeNull()
     } else {
-      expect(screen.getByText(records[0].key!)).toBeVisible()
-      expect(screen.getByTitle(records[0].key!)).toBeVisible()
+      // The key is cut to one line; its whole text shows in the tip on
+      // keyboard focus, never in a native title.
+      const key = screen.getByText(records[0].key!)
+      expect(key).toBeVisible()
+      expect(key).toHaveAttribute('title', '')
+      expect(key).toHaveAttribute('tabindex', '0')
+      fireEvent.focus(key)
+      expect(screen.getByRole('tooltip')).toHaveTextContent(records[0].key!)
+      fireEvent.blur(key)
     }
     fireEvent.click(checkbox(0))
     expect(checkbox(0)).toBeChecked()
@@ -414,6 +421,22 @@ it.each([
   await waitFor(() => expect(within(detail).getByText(`Original reference: ${reference}`)).toBeVisible())
 })
 
+it('gives a selected card’s buttons a resting fill and a strong edge on its tint', async () => {
+  records = [record(0, { metadata: { pending_conflicts: 1 } }), record(1)]
+  mount()
+  await screen.findByText('Contact 0: old@example.com')
+  fireEvent.click(checkbox(0))
+  const [view, otherView] = screen.getAllByRole('button', { name: 'View details' })
+  const [edit, otherEdit] = screen.getAllByRole('button', { name: 'Edit', exact: true })
+  for (const button of [screen.getByRole('button', { name: 'Review proposals (1)' }), view, edit]) {
+    expect(button).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(button).not.toHaveClass('bg-transparent')
+    expect(button).not.toHaveClass('border-border')
+  }
+  // An unselected card has no tint, so its buttons stay stock.
+  for (const button of [otherView, otherEdit]) expect(button).toHaveClass('bg-transparent', 'border-border')
+})
+
 
 it.each([
   { source: 'consolidation', metadata: JSON.stringify({ source_ref: 'conversation:proposed-contact' }), label: 'Conversation', reference: 'conversation:proposed-contact' },
@@ -462,8 +485,8 @@ it.each(['default', 'member-review'])('reviews a %s deletion proposal as a scope
   const proposal = (await within(detail).findByText('Proposed change')).closest('details')!
   await waitFor(() => expect(within(proposal).getByText('This memory will be forgotten.')).toBeVisible())
   expect(within(proposal).getAllByText(current.text)).toHaveLength(1)
-  const accepted = within(detail).getByText('Recorded change').closest('details')!
-  fireEvent.click(within(accepted).getByText('Recorded change').closest('summary')!)
+  const accepted = within(detail).getByText('Edited').closest('details')!
+  fireEvent.click(within(accepted).getByText('Edited').closest('summary')!)
   expect(within(accepted).getByText('This memory will be forgotten.')).toBeVisible()
   expect(within(accepted).queryByRole('button', { name: 'Use proposed value' })).not.toBeInTheDocument()
   fireEvent.click(within(proposal).getByRole('button', { name: 'Use proposed value' }))
@@ -777,11 +800,11 @@ it.each(['default', 'member-review'])('restores an earlier %s version through a 
   const detail = screen.getByRole('dialog', { name: 'Memory details' })
   const newest = (await within(detail).findByText('Restored version')).closest('details')!
   // The current version, and any older one holding the same value, has nothing to restore.
-  expect(within(newest).getByText('Current version')).toBeVisible()
+  expect(within(newest).getByText('Current')).toBeVisible()
   expect(within(newest).queryByRole('button', { name: /^Restore/ })).toBeNull()
   expect(within(detail).getAllByRole('button', { name: /^Restore “/, hidden: true }).map(button => button.textContent)).toEqual(['Restore “Boston”', 'Restore “Portland”'])
-  const older = within(detail).getAllByText('Recorded change')[1].closest('details')!
-  fireEvent.click(within(older).getByText('Recorded change').closest('summary')!)
+  const older = within(detail).getAllByText('Edited')[1].closest('details')!
+  fireEvent.click(within(older).getByText('Edited').closest('summary')!)
   fireEvent.click(within(older).getByRole('button', { name: 'Restore “Portland”' }))
   const dialog = screen.getByRole('dialog', { name: 'Restore an earlier version' })
   await waitFor(() => expect(api.memoryEditPreview).toHaveBeenCalledWith(store, { items: [{ kind: 'fact', id: current.id, revision: current.revision }] }, { type: 'restore', revision_id: 2 }))

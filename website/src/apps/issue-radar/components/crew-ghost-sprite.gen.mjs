@@ -12,10 +12,9 @@
  *   node src/apps/issue-radar/components/crew-ghost-sprite.gen.mjs
  *
  * Fidelity: the rects below are a VERBATIM transcription of the component's
- * canvas drawing program (itself a port of `drawGhost` in
- * `pages/scenes/GhostScene.tsx`), and the body bitmap is PARSED out of
- * `src/hooks/sceneText.ts` rather than re-typed, so the shared 24×28 art cannot
- * drift from the scene's. Rasterisation is done by real Chromium — the same
+ * canvas drawing program, and the body bitmap below is the one source of that
+ * art, so the committed sheet can always be rebuilt from this file alone.
+ * Rasterisation is done by real Chromium — the same
  * engine the component's canvas used — so the accessories' fractional rects
  * get the browser's own antialiasing rather than a reimplementation of it.
  *
@@ -28,13 +27,12 @@
  * is an integer divisor of 4, which keeps the body bitmap pixel-exact.
  */
 import { chromium } from 'playwright'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const OUT = resolve(HERE, 'crew-ghost-sprite.png')
-const SCENE_TEXT = resolve(HERE, '../../../hooks/sceneText.ts')
 
 /* ── Geometry — must stay in step with CREW_GHOST_FRAME / CREW_GHOST_SHEET ── */
 const BITMAP_W = 24
@@ -66,12 +64,41 @@ const OUTFITS = [
   { hat: 'crown', glasses: 'none', cape: true, capeColor: '#5b2c6f' },
 ]
 
-/** Pull the shared body bitmap out of `sceneText.ts` instead of re-typing it. */
+/** The 24x28 Kiro-ghost body: `#` is a filled pixel, `.` a transparent one. */
+const KIRO_GHOST_PIXELS = [
+  '..........#######.......',
+  '.......#############....',
+  '......##############....',
+  '......###############...',
+  '.....#################..',
+  '....##################..',
+  '....###################.',
+  '....###################.',
+  '....####################',
+  '...#####################',
+  '...#####################',
+  '...#####################',
+  '...#####################',
+  '...#####################',
+  '..######################',
+  '..######################',
+  '.#######################',
+  '.######################.',
+  '#######################.',
+  '######################..',
+  '.#####################..',
+  '.###.#################..',
+  '....#################...',
+  '....#################...',
+  '....########.#######....',
+  '....#######..######.....',
+  '....#######...####......',
+  '......###...............',
+]
+
+/** The body bitmap, checked against the frame geometry before anything is drawn. */
 function readGhostPixels() {
-  const src = readFileSync(SCENE_TEXT, 'utf8')
-  const block = /export const KIRO_GHOST_PIXELS = \[([\s\S]*?)\]/.exec(src)
-  if (!block) throw new Error(`KIRO_GHOST_PIXELS not found in ${SCENE_TEXT}`)
-  const rows = [...block[1].matchAll(/'([.#]+)'/g)].map(m => m[1])
+  const rows = [...KIRO_GHOST_PIXELS]
   if (rows.length !== BITMAP_H) throw new Error(`expected ${BITMAP_H} bitmap rows, got ${rows.length}`)
   for (const r of rows) if (r.length !== BITMAP_W) throw new Error(`bitmap row is ${r.length} wide, expected ${BITMAP_W}`)
   return rows

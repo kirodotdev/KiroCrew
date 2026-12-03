@@ -11,9 +11,9 @@ import { type MessageQuote, stripQuoteBlock } from '../../../chat-core/composer/
 import { markDictated } from '../../../chat-core/composer/dictationProvenance'
 import { api } from '../../../api/client'
 import { resolveAskAfterSend } from '../../../lib/resolveAskAfterSend'
-import { isSystemNoticeRow } from '../CompactionCard'
+import { isSystemNoticeRow } from '../../../lib/systemNotice'
 import { injectOpensTurn } from '../RecoveryCard'
-import { mergeRecoveredDraft, setDraft } from '../../../utils/chatDrafts'
+import { markDraftApplied, mergeRecoveredDraft, setDraft } from '../../../utils/chatDrafts'
 import { revealComposer } from '../composerFocus'
 import type { ChatMessage } from '../../../types'
 import type { ErrorReport } from '../../../utils/errorReport'
@@ -39,6 +39,7 @@ export const REFUSED_PRESS_TITLE_KEYS = {
   fork: 'pages.chatPage.could_not_fork_session',
   fresh_session: 'pages.chatPage.could_not_start_fresh_session',
   repair_images: 'pages.chatPage.could_not_repair_images',
+  edit_resend: 'pages.chatPage.could_not_edit_and_resend',
 } as const
 
 export type RefusedPressAction = keyof typeof REFUSED_PRESS_TITLE_KEYS
@@ -83,6 +84,8 @@ export interface SteerVars {
   typedText?: string
   /** The composer provenance the steer took; a hand-back puts it back. */
   dictated?: boolean
+  /** Recovered sends the steered draft held; a hand-back marks them on the draft again. */
+  recovered?: readonly string[]
 }
 
 interface SteerDeliveryOptions {
@@ -148,7 +151,7 @@ export function useSteerDelivery({
         ...(sendId ? { meta: { sendId, ...(files?.length ? { files } : {}), ...(quote ? { quote } : {}) } } : {}),
         race: { baseRevision: await baseRevisionForPress(slot, baseAtPress), ...(sendId ? { idempotencyKey: sendIdempotencyKey(sendId) } : {}) },
       }),
-    onSuccess: (receipt, { text, sendId, slot, quote, askId, typedText, dictated }) => {
+    onSuccess: (receipt, { text, sendId, slot, quote, askId, typedText, dictated, recovered }) => {
       // Receipt policy for a steer, owned once in chat-core (issue #9457):
       // applySteerReceipt decides WHICH ruling applies; the adapter below is
       // ChatPage's HOW. The composer was cleared at submit and the optimistic
@@ -183,6 +186,7 @@ export function useSteerDelivery({
         const typed = onScreenNow && quote ? messageQuote.recoverInto(stripQuoteBlock(bare, quote), quote, composerMountedRef.current) : bare
         const back = mergeRecoveredDraft(kept, typed)
         setDraft(drafts.current, slot, back)
+        markDraftApplied(slot, recovered ?? [], back)
         saveDrafts()
         if (onScreenNow) setInput(back)
       }
@@ -318,6 +322,15 @@ export function useRegenerate({
     }
     return -1
   }, [messages])
+  // A press re-runs the newest turn (handleRegenerate's boundary below), so only
+  // a reply inside it carries Regenerate: when that turn's only reply is hidden, no row does.
+  const regenerateIdx = useMemo(() => {
+    for (let i = messages.length - 1; i > lastTextIdx; i--) {
+      const m = messages[i]
+      if (!isRetractedSteerRow(m) && (m.role === 'user' || injectOpensTurn(m))) return -1
+    }
+    return lastTextIdx
+  }, [messages, lastTextIdx])
   const [regenerating, setRegenerating] = useState(false)
   useEffect(() => { setRegenerating(false) }, [activeSlot])
   // Clear typing dots as soon as streaming starts
@@ -411,6 +424,6 @@ export function useRegenerate({
     })
   }, [activeSlot, regenerating, slotRunning, activeSlotRemoteBound, messagesRef, showRefusedPress])
   return {
-    lastTextIdx, regenerating, setRegenerating, handleRegenerate, replacingMids,
+    lastTextIdx, regenerateIdx, regenerating, setRegenerating, handleRegenerate, replacingMids,
   }
 }

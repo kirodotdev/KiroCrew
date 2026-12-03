@@ -345,11 +345,11 @@ class TestProbeIdentityWiring:
         _clear_cache()
 
     @staticmethod
-    def _configure(tmp_path, monkeypatch, spec: dict) -> None:
+    def _configure(tmp_path, monkeypatch, spec: dict, name: str = "srv") -> None:
         """Point ``list_servers`` at a single-server config built from *spec*."""
         agent_dir = tmp_path / "agents"
         agent_dir.mkdir(exist_ok=True)
-        (agent_dir / "defaults.json").write_text(json.dumps({"mcpServers": {"srv": spec}}))
+        (agent_dir / "defaults.json").write_text(json.dumps({"mcpServers": {name: spec}}))
         monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
         monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_JSON_PATHS", (tmp_path / "absent",))
         monkeypatch.setattr("kiro_crew.mcp_discovery.Path.home", lambda: tmp_path)
@@ -397,9 +397,14 @@ class TestProbeIdentityWiring:
         self, tmp_path, monkeypatch, still_crew
     ) -> None:
         """Flag off or backend off KAS: Crew's grant must not keep reading as signed in."""
+        import kiro_crew.config.loader as loader
         from kiro_crew.connections import crew_oauth
+        from kiro_crew.connections.owner_servers import CONFIG_ROOT_KEY, CONFIG_SERVERS_KEY
 
         self._configure(tmp_path, monkeypatch, {"url": "https://a.example/mcp"})
+        record = {CONFIG_ROOT_KEY: {CONFIG_SERVERS_KEY: {"srv": {"url": "https://a.example/mcp"}}}}
+        monkeypatch.setattr(loader, "read_config_for_update", lambda: record)
+        monkeypatch.setattr(crew_oauth, "holds_grant", lambda slug: True)
         _cache_probe(
             McpServerInfo(
                 name="srv",
@@ -415,6 +420,92 @@ class TestProbeIdentityWiring:
         assert row.auth_challenge is True
         assert row.auth_crew_held is still_crew
         assert row.auth_grant_present is (True if still_crew else None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["srv", "slack"], ids=["own-name", "yielding-card-slug"])
+    @pytest.mark.parametrize(
+        "custody_end",
+        ["", "preview-off", "chats-on-kiro", "grant-deleted", "card-takes-over"],
+        ids=["custody-kept", "preview-off", "chats-on-kiro", "grant-deleted", "card-takes-over"],
+    )
+    async def test_an_owner_server_signed_in_through_crew_reads_crew_held(
+        self, tmp_path, monkeypatch, custody_end, name
+    ) -> None:
+        """An owner-added server's Crew grant sits under its custom key, not its name.
+
+        The probe and the cached row both read it while the bridge serves the
+        server, and fall back to the runtimes' answer once custody ends or the
+        grant is deleted. Named ``slack`` while that card yields (no Slack app,
+        nothing under the slug), ``owns`` holds for the name too, and the grant
+        is still the custom key's; once a saved Slack app takes it over, the
+        card's custody does not carry the row.
+        """
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        import kiro_crew.config.loader as loader
+        from kiro_crew import mcp_discovery_remote
+        from kiro_crew.connections import crew_oauth
+        from kiro_crew.connections.owner_servers import (
+            CONFIG_ROOT_KEY,
+            CONFIG_SERVERS_KEY,
+            taken_by_card,
+        )
+        from kiro_crew.mcp_discovery import _probe_remote
+
+        url = "https://mcp.acme.example/mcp"
+        self._configure(tmp_path, monkeypatch, {"url": url}, name)
+        config = {CONFIG_ROOT_KEY: {CONFIG_SERVERS_KEY: {name: {"url": url}}}}
+        monkeypatch.setattr(loader, "read_config_for_update", lambda: config)
+        held = {crew_oauth.custom_key(name, url)}
+        monkeypatch.setattr(crew_oauth, "holds_grant", lambda slug: slug in held)
+        monkeypatch.setattr(crew_oauth, "enabled", lambda: True)
+        monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "kas")
+        monkeypatch.delenv("KIROCREW_CONNECTIONS_SLACK_CLIENT_ID", raising=False)
+        monkeypatch.delenv("KIROCREW_CONNECTIONS_SLACK_CLIENT_SECRET", raising=False)
+        assert crew_oauth.owns(name) is (name == "slack")
+        runtime = AsyncMock(return_value=False)
+        monkeypatch.setattr(mcp_discovery_remote, "_runtime_grant_present", runtime)
+
+        resp = MagicMock()
+        resp.status = 401
+        resp.headers = {"WWW-Authenticate": 'Bearer scope="mcp:tools"'}
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        session = MagicMock()
+        session.post = MagicMock(return_value=resp)
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+
+        async def probe() -> McpServerInfo:
+            with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=session):
+                return await _probe_remote(list_servers()[0])
+
+        probed = (await probe()).to_dict()
+        assert probed["authGrantPresent"] is True and probed["authCrewHeld"] is True
+        runtime.assert_not_awaited()
+        row = list_servers()[0].to_dict()
+        assert row["authGrantPresent"] is True and row["authCrewHeld"] is True
+
+        if not custody_end:
+            return
+        if custody_end == "preview-off":
+            monkeypatch.setattr(crew_oauth, "enabled", lambda: False)
+        elif custody_end == "chats-on-kiro":
+            monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "kiro")
+        else:
+            if custody_end == "card-takes-over":
+                # A saved Slack app ends the card's yield and the save deletes the grant
+                # of each server it takes over; ``srv`` is not one, so it is grant-deleted.
+                monkeypatch.setenv("KIROCREW_CONNECTIONS_SLACK_CLIENT_ID", "slack-app")
+                monkeypatch.setenv("KIROCREW_CONNECTIONS_SLACK_CLIENT_SECRET", "slack-secret")
+                assert taken_by_card("slack") == ({name: url} if name == "slack" else {})
+            held.clear()
+        row = list_servers()[0].to_dict()
+        assert row["authChallenge"] is True
+        assert "authCrewHeld" not in row and "authGrantPresent" not in row
+        probed = (await probe()).to_dict()
+        runtime.assert_awaited_once()
+        assert probed["authGrantPresent"] is False and "authCrewHeld" not in probed
 
     @pytest.mark.parametrize(
         "spec",
@@ -553,19 +644,33 @@ class TestQuarantinedServersAreNotSpawned:
 
         return fake_probe
 
+    @staticmethod
+    def _answers(spawned: list[str]):
+        """A ``probe_server`` stand-in for a server that answers its handshake."""
+
+        async def fake_probe(server):
+            spawned.append(server.name)
+            server.status = "ok"
+            server.error = ""
+            _cache_probe(server)
+            return server
+
+        return fake_probe
+
     async def _pass(self, monkeypatch, spawned: list[str]) -> list:
         """One discovery pass, folded back into the store like the dashboard's.
 
         ``dashboard/handlers/mcp_probe.py`` calls ``probe_all`` and then hands
         ``_record_probe_verdicts`` EVERY row it returned -- it does not know which
-        ones were spawned. This helper must do the same, or it tests a caller that
-        does not exist and hides what the real one does with an unprobed row.
+        ones were spawned. This helper calls that same function, or it would test a
+        caller that does not exist and hide what the real one does with an
+        unprobed row.
         """
-        from kiro_crew import mcp_quarantine
+        from kiro_crew.dashboard.handlers.mcp_probe import _record_probe_verdicts
         from kiro_crew.mcp_discovery import probe_all
 
         probed = await probe_all()
-        mcp_quarantine.record_verdicts([(s.name, s.status, s.error) for s in probed])
+        _record_probe_verdicts([s.to_dict() for s in probed], probed)
         return probed
 
     @pytest.mark.asyncio
@@ -679,6 +784,53 @@ class TestQuarantinedServersAreNotSpawned:
         # that clears it and the switch that turns the whole thing off.
         assert "/api/mcp/quarantine/clear" in message
         assert "agent.mcp_quarantine_after_failures" in message
+
+    @pytest.mark.asyncio
+    async def test_a_changed_launch_is_probed_again(self, tmp_path, monkeypatch) -> None:
+        """A fixed command is a launch that has never failed, so no reset is needed.
+
+        Held by name alone, a server whose dead versioned path is replaced by a
+        working one would never be probed, so the good handshake that clears its
+        record could never happen.
+        """
+        from kiro_crew import mcp_quarantine
+
+        self._wedged_config(tmp_path, monkeypatch)
+        spawned: list[str] = []
+        monkeypatch.setattr("kiro_crew.mcp_discovery.probe_server", self._always_times_out(spawned))
+        for _ in range(self.LIMIT + 1):
+            await self._pass(monkeypatch, spawned)
+        assert spawned == ["wedged"] * self.LIMIT
+
+        (tmp_path / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"wedged": {"command": "now-works"}}})
+        )
+        spawned.clear()
+        monkeypatch.setattr("kiro_crew.mcp_discovery.probe_server", self._answers(spawned))
+        probed = await self._pass(monkeypatch, spawned)
+
+        assert spawned == ["wedged"]
+        assert probed[0].status == "ok"
+        assert mcp_quarantine.state_for("wedged") is None
+
+    @pytest.mark.asyncio
+    async def test_a_record_that_names_no_launch_is_probed_again(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A crossing on file with no launch cannot say the current one failed."""
+        from kiro_crew import mcp_quarantine
+
+        self._wedged_config(tmp_path, monkeypatch)
+        for _ in range(self.LIMIT):
+            mcp_quarantine.record_verdicts([("wedged", "error", "boom")])
+        assert mcp_quarantine.state_for("wedged")["failing"] is True
+
+        spawned: list[str] = []
+        monkeypatch.setattr("kiro_crew.mcp_discovery.probe_server", self._always_times_out(spawned))
+        await self._pass(monkeypatch, spawned)
+
+        assert spawned == ["wedged"]
+        assert mcp_quarantine.state_for("wedged")["fails"] == 1
 
     @pytest.mark.asyncio
     async def test_clearing_the_quarantine_restores_spawning(self, tmp_path, monkeypatch) -> None:

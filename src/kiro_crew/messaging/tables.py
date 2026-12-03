@@ -661,25 +661,11 @@ def _is_separator_row(line: str) -> bool:
 
 def _is_markdown_block_starter(content: str) -> bool:
     """Whether unindented *content* starts a block that cannot be a table row."""
-    if content.startswith(">"):
-        return True
-    if len(content) >= 2 and content[0] in "-+*" and content[1] in " \t":
+    if content.startswith(">") or _list_marker_end(content):
         return True
 
     hashes = len(content) - len(content.lstrip("#"))
-    if 1 <= hashes <= 6 and (hashes == len(content) or content[hashes] in " \t"):
-        return True
-
-    digits = 0
-    while digits < min(9, len(content)) and content[digits].isdigit():
-        digits += 1
-    return (
-        digits > 0
-        and digits < len(content)
-        and content[digits] in ".)"
-        and digits + 1 < len(content)
-        and content[digits + 1] in " \t"
-    )
+    return 1 <= hashes <= 6 and (hashes == len(content) or content[hashes] in " \t")
 
 
 def _is_row_candidate(line: str) -> bool:

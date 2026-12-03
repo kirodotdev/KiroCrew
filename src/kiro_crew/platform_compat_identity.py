@@ -299,14 +299,10 @@ def get_process_start_id(pid: int) -> str | None:
     return None
 
 
-def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
-    """Compare live Linux user AND mount namespaces; unknown is never a match.
-
-    These kernel identities survive reparenting and cannot be replaced by a
-    descendant with identities from its parent's user namespace. Comparing both
-    prevents a new mount view in the same user namespace from borrowing host
-    authority. Process incarnation checks bracket the reads to reject PID reuse.
-    """
+def _bracketed_namespace_identities(
+    pid: int, reference_pid: int, namespaces: tuple[str, ...]
+) -> bool | None:
+    """Compare *namespaces* of two live Linux processes inside a start-id bracket."""
     if sys.platform != "linux" or any(
         isinstance(value, bool) or not isinstance(value, int) or value <= 1
         for value in (pid, reference_pid)
@@ -319,7 +315,7 @@ def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
         identities = []
         for value in (pid, reference_pid):
             identity = []
-            for namespace in ("user", "mnt"):
+            for namespace in namespaces:
                 info = Path(f"/proc/{value}/ns/{namespace}").stat()
                 identity.append((info.st_dev, info.st_ino))
             identities.append(identity)
@@ -328,6 +324,37 @@ def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
         return identities[0] == identities[1]
     except (OSError, ValueError):
         return None
+
+
+def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
+    """Compare live Linux user AND mount namespaces; unknown is never a match.
+
+    These kernel identities survive reparenting and cannot be replaced by a
+    descendant with identities from its parent's user namespace. Comparing both
+    prevents a new mount view in the same user namespace from borrowing host
+    authority. Process incarnation checks bracket the reads to reject PID reuse.
+    """
+    return _bracketed_namespace_identities(pid, reference_pid, ("user", "mnt"))
+
+
+def process_mount_namespaces_match_without_user_namespaces(
+    pid: int, reference_pid: int
+) -> bool | None:
+    """Compare mount namespaces, only on a Linux kernel built without user namespaces.
+
+    ``/proc/self/ns/user`` is absent exactly when the kernel lacks
+    ``CONFIG_USER_NS``, a kernel-wide fact, so no process can hold a private user
+    namespace there. Anywhere else, and on any doubt, the answer is ``None``.
+    """
+    if sys.platform != "linux":
+        return None
+    try:
+        Path("/proc/self/ns/user").stat()
+    except FileNotFoundError:
+        return _bracketed_namespace_identities(pid, reference_pid, ("mnt",))
+    except (OSError, ValueError):
+        return None
+    return None
 
 
 def process_is_sandboxed(pid: int) -> bool | None:
@@ -854,6 +881,40 @@ def process_command_line(pid: int) -> str:
     except (OSError, subprocess.SubprocessError, ValueError):
         return ""
     return ""
+
+
+def process_argv(pid: int) -> list[str] | None:
+    """Return *pid*'s arguments as a list, or ``None`` when they cannot be read.
+
+    :func:`process_command_line` answers ``""`` both when the read failed and when
+    there is nothing to read; this keeps the two apart. Linux: the NUL-separated
+    ``/proc/<pid>/cmdline``, exact. macOS: ``KERN_PROCARGS2`` through
+    :func:`darwin_process_argv`, exact, for the same user or root. Windows: a
+    process has only one command-line string, so it is :func:`process_command_line`
+    split the way ``cli_server_stop`` splits it (``shlex``, non-POSIX): a quoted
+    argument keeps its quotes, so a caller that must know where a value with a
+    space ends treats a token with a quote as unreadable. An empty argv (a zombie)
+    is ``None`` too.
+    """
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        if sys.platform == "linux":
+            parts = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            if parts and parts[-1] == b"":
+                parts.pop()  # trailing NUL terminator
+            argv = [p.decode(errors="surrogateescape") for p in parts]
+        elif sys.platform == "darwin":
+            argv = darwin_process_argv(pid) or []
+        elif IS_WINDOWS:
+            import shlex
+
+            argv = shlex.split(process_command_line(pid), posix=False)
+        else:
+            return None
+    except (OSError, ValueError):
+        return None
+    return argv or None
 
 
 def process_owner_uid(pid: int) -> int | None:

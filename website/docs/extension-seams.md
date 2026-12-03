@@ -21,6 +21,10 @@ seam (`src/pages/chat/DocumentPanelTabs.test.tsx`), which have their own suites.
 File/tree/folder menu rows are **not** a composition-root seam: an installed app
 declares them in its manifest under `contributes.fileMenuItems[]` and core
 POSTs the file context to the app's endpoint — see the App Kit publishing guide.
+Rows in the Sessions **New** menu work the same way: an app declares them under
+`contributes.sessionCreateItems[]` (`src/apps/sessionCreateContributions.tsx`),
+core POSTs `{ item_id }` to the app's endpoint and creates the session on the
+`project_dir` it answers.
 
 | Seam | Module | Registrar to reader |
 |------|--------|---------------------|
@@ -291,9 +295,13 @@ seed `dashboard.theme_color` (and `theme_mode`) in the deployment's
 `config.json`. The dashboard applies the server value from
 `GET /api/theme/boot` over any stored client choice and writes it back, so a
 fresh install lands on the edition's theme and the user keeps free choice from
-then on. One caveat: the very first paint, before that response arrives, uses
-the compiled-in default (`DEFAULT_COLOR_THEME`); a returning visitor is
-unaffected because the applied value persists in `localStorage`.
+then on. A browser that has never opened the dashboard asks for that response
+from `index.html`'s head while the entry module loads, and seeds the theme keys
+it finds absent, so the first render already uses the edition's theme when the
+answer lands before that render starts. One caveat: when it lands later, the
+very first paint uses the compiled-in default (`DEFAULT_COLOR_THEME`) until the
+app applies the answer; a returning visitor is unaffected because the applied
+value persists in `localStorage`.
 
 ## Collision policy
 
@@ -407,8 +415,14 @@ and tab-smuggled forms the URL parser treats identically — which opens with a 
 but addresses another origin, where this build has no empty page to explain.
 
 **Panel shortcuts.** `registerPanelShortcut({ code, path, label })` identifies the
-chord solely by `KeyboardEvent.code`, and the displayed key is derived from that
-code, so the advertised chord can never diverge from the handled one. Beyond core
+chord solely by its `KeyboardEvent.code`, which the handler reads for a letter key
+as the letter the layout types (`KeyX` fires from the key that types `x`; a key
+typing no Latin letter, or a macOS Option chord, fires by position), and the
+displayed key is derived from that code, so the advertised chord can never diverge
+from the handled one. A chord matched by position is labelled with what the user's
+keyboard layout prints on that physical key (`navigator.keyboard.getLayoutMap()`,
+read once per page load in Chromium and Electron; elsewhere the label is the US
+glyph). Beyond core
 panel chords and prior registrations, it rejects any code in
 `RESERVED_PANEL_CODES`: the Alt chords the handler consumes before panel routing
 (shortcuts modal, settings, focus-input, MRU toggle, chat-jump digits, prev/next
@@ -589,7 +603,7 @@ mutation are served by a backend plugin the edition registers with
 `dashboard/handlers/source_providers.py`), under the same id. The
 two registries validate the same id grammar (`/^[a-z][a-z0-9_-]{0,31}$/`) and
 both refuse the built-in ids (`github`, `gitlab`, `jira`, `bitbucket_server`,
-`gerrit`; the backend also refuses `linear`), so a descriptor can
+`gerrit`; the backend also refuses `linear` and `servicenow`), so a descriptor can
 never restyle a core provider and a payload provider id round-trips through both
 layers. A descriptor missing `parse`/`chipLabel`/`refLabel`/`capabilities`
 routes through `reportSeamCollision`.
@@ -830,14 +844,20 @@ the shared `X-Session-Key` header, the session-expiry hooks a
 method that reads its own response calls, and `withJournaledDeadline` (a
 deadline that also records a timed-out read in the error journal). The
 route-specific parsers (`jInstancesDisabled`, `jCrewBoard`, `jSlotEnvironment`,
-`jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer` and `jConfigPending`)
+`jRemoteBrowse`, `jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer`, `jConfigPending`,
+`jKasLoginRead` and `jCrewPeerFolders`)
 are core-only and deliberately absent from `ApiTransport` above: each opts one
 specific benign denial on one core route out of the error journal (a disabled
-instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, and
-the slot-environment, Shared Crew preview, members roster and config-pending reads' 403 `owner_only`
+instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, a
+remote-artifact provider's 400 `scope_unsupported` for a browse scope it does not list, and
+the slot-environment, Shared Crew preview, members roster, config-pending and Kiro sign-in reads' 403 `owner_only`
 for a caller that is not the dashboard owner, the app list's 403
-`relay_apps_teammate` for a teammate reaching the Crew through the relay, and the
-relay viewer's routine refusals of `GET /api/relay-viewer/crews`), which is not an edition's decision to make. None of them imports a
+`relay_apps_teammate` for a teammate reaching the Crew through the relay, the
+relay viewer's routine refusals of `GET /api/relay-viewer/crews`, and the 503
+`proxy_peer_not_connected` the sidebar's folder poll of a remote crew
+(`crewPeerFolders`) gets while the hub still calls an offline crew connected),
+which is not an edition's decision to make. The reads a person starts on a remote
+crew (`crewPeerGet`) keep `j`. None of them imports a
 runtime value
 from `client.ts` (the telemetry module takes the Kiro usage types defined there
 as types only), so the transport and its recovery keep one definition.

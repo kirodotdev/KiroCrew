@@ -182,13 +182,13 @@ describe('revealOrOpen failure wording', () => {
   // instead" regardless would have the user paste whatever the clipboard held
   // before, believing it was the path, so the plain failure is reported.
   it('reports the plain failure when the degrade copy returns false', async () => {
-    ;(copyToClipboard as ReturnType<typeof vi.fn>).mockResolvedValueOnce(false)
     fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(JSON.stringify({ ok: true, copy: '/remote/path/file.txt' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       }),
     )
+    ;(copyToClipboard as ReturnType<typeof vi.fn>).mockResolvedValueOnce(false)
 
     await revealOrOpen('/remote/path/file.txt', 'reveal', { onError })
 

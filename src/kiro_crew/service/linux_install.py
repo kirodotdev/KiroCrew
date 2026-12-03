@@ -1,8 +1,10 @@
 """``kirocrew service install`` on Linux, and the AppArmor profiles it attaches.
 
 Writes the unit and the operator-editable overrides file as root, refuses a host
-that systemd did not boot and one where SELinux proves the system unit cannot
-start (:func:`selinux_refusal`, whose remedy embeds a rendered user unit), enables
+that systemd did not boot, one where SELinux proves the system unit cannot start
+(:func:`selinux_refusal`, whose remedy embeds a rendered user unit) and one whose
+account already has our unit enabled or running in its own manager
+(:func:`user_unit_refusal`, which prints the cleanup and disables nothing), enables
 and starts the service (:func:`install`), turns linger on for the unit's account
 (:func:`enable_service_account_linger`), and installs or removes the userns
 AppArmor profiles for the service and for a directly launched app. Imports
@@ -26,13 +28,16 @@ from pathlib import Path
 
 from kiro_crew.platform_compat import trusted_system_bin
 from kiro_crew.service import apparmor, selinux
-from kiro_crew.service.common import SERVICE_NAME, kirocrew_bin
+from kiro_crew.service.common import SERVICE_NAME, kirocrew_bin, service_attach_path
 from kiro_crew.service.linux_systemctl import (
     ServiceInstallError,
     _privilege_prefix,
     _require_privilege,
     _sudo_run,
     _systemctl,
+    _unit_state,
+    _UnitState,
+    user_unit_cleanup,
 )
 from kiro_crew.service.linux_unit import (
     _ENV_FILE_TEMPLATE,
@@ -186,7 +191,7 @@ def _env_file_is_untouched_seed() -> bool:
         return False
 
 
-def _user_scope_remedy() -> str:
+def _user_scope_remedy(*, headless: bool = False) -> str:
     """The commands that stand up a working per-user unit on this host.
 
     Shared by :func:`selinux_refusal` and :func:`selinux_start_failure_hint` so
@@ -202,7 +207,7 @@ def _user_scope_remedy() -> str:
     verbatim: a home with a space would word-split and put the unit somewhere
     systemd never reads.
     """
-    unit_body = render_unit(user_scope=True)
+    unit_body = render_unit(user_scope=True, headless=headless)
     user = _current_user()
     home = _home_for_user(user) if user else str(Path.home())
     account = user or "<the service account>"
@@ -238,7 +243,7 @@ def _user_scope_remedy() -> str:
     )
 
 
-def selinux_refusal(reason: str) -> str:
+def selinux_refusal(reason: str, *, headless: bool = False) -> str:
     """Operator-facing refusal for a system unit SELinux proves cannot start.
 
     A refusal rather than a warning because everything after this point is
@@ -267,12 +272,52 @@ def selinux_refusal(reason: str) -> str:
         f"   does not run in PID 1's domain, so it is allowed to execute a binary\n"
         f"   under $HOME.\n"
         f"\n"
-        f"{_user_scope_remedy()}\n"
+        f"{_user_scope_remedy(headless=headless)}\n"
         f"\n"
         f"   Installing kirocrew outside $HOME (onto a system-labelled path such\n"
         f"   as /usr/local/bin) also resolves it. Relocating only the LAUNCHER\n"
         f"   does not: whatever systemd execs still runs in PID 1's domain, so\n"
         f"   the next execve of the binary under $HOME is denied identically."
+    )
+
+
+def user_unit_refusal(state: _UnitState) -> str:
+    """Operator-facing refusal when the account's own manager has our unit enabled
+    or running (:attr:`_UnitState.starts_gateway`), with the cleanup that takes it
+    out (:func:`user_unit_cleanup`).
+
+    A refusal rather than a warning for the same reason :func:`selinux_refusal`
+    is one: writing the system unit would leave two units of ours enabled for one
+    data home, and `service install` reporting success while the user unit still
+    runs is what hides the contention until the next boot. Nothing is disabled
+    here: the user unit may be the gateway the operator chose on a host where the
+    system unit cannot start. The text never offers `kirocrew service uninstall`
+    as the way to keep the user unit: that verb removes our unit in both scopes.
+    """
+    state_words = f"{state.active} ({state.sub})" if state.sub else state.active
+    enabled = "enabled" if state.enabled else "not enabled"
+    where = f" from {state.fragment}" if state.fragment else ""
+    cleanup = "".join(f"     {line}\n" for line in user_unit_cleanup(state).splitlines())
+    return (
+        f"Refusing to install the system service while this account's own systemd\n"
+        f"   manager holds {SERVICE_NAME}.service{where}: {state_words}, {enabled}.\n"
+        f"\n"
+        f"   Both units would start a gateway for the same data home, and only one\n"
+        f"   can hold the gateway lock: the unit that starts second exits with the\n"
+        f"   live-holder refusal, and a user unit written by an older build or by\n"
+        f"   hand restarts into it every RestartSec for as long as the other gateway\n"
+        f"   runs. Nothing was written, and the user unit was not touched.\n"
+        f"\n"
+        f"   To run the gateway as the system service instead, take the user unit\n"
+        f"   out first, as this account (not under sudo), then re-run\n"
+        f"   `kirocrew service install`:\n"
+        f"\n"
+        f"{cleanup}"
+        f"\n"
+        f"   To keep the user unit instead, leave the system unit alone: `kirocrew\n"
+        f"   service status|restart` already reach the user unit as the user scope.\n"
+        f"   (`kirocrew service uninstall` removes our unit in BOTH scopes, so it is\n"
+        f"   not the way to keep one of them.)"
     )
 
 
@@ -309,8 +354,11 @@ def selinux_start_failure_hint() -> str:
     )
 
 
-def install() -> apparmor.ProfileOutcome:
+def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
     """Write the unit file and enable+start the service. Idempotent.
+
+    ``headless`` renders the unit that starts the gateway with ``--headless``
+    (:func:`render_unit`), and the unit the SELinux refusal prints.
 
     Calls ``sudo`` to write the unit and run ``systemctl``; its password prompt
     appears on the user's terminal. No kirocrew / LLM / agent code runs under
@@ -375,10 +423,24 @@ def install() -> apparmor.ProfileOutcome:
     # host without SELinux, or in permissive mode, is unaffected.
     blocked, selinux_reason = selinux.blocks_system_unit(kirocrew_bin())
     if blocked:
-        raise ServiceInstallError(selinux_refusal(selinux_reason))
+        raise ServiceInstallError(selinux_refusal(selinux_reason, headless=headless))
+
+    # The account's own manager may already run our unit (the SELinux remedy
+    # above, an older build, a hand install). Enabled or running, it would start
+    # a second gateway for the same data home beside the system unit written
+    # below, and the two would contend for the gateway lock whenever both run: the
+    # loser exits with the live-holder refusal, and a user unit without this
+    # build's `RestartPreventExitStatus=` relaunches into it every `RestartSec`.
+    # Asked with an unprivileged `show` (no sudo, nothing written), reported and
+    # never disabled from here: it may be the gateway the operator means to run.
+    # An unreachable user scope (a root shell, no session bus) or a user unit
+    # that is disabled and stopped changes nothing.
+    user_state = _unit_state(user=True)
+    if user_state.starts_gateway:
+        raise ServiceInstallError(user_unit_refusal(user_state))
 
     needs_profile, profile_reason = apparmor.should_install()
-    write_res = _write_unit_via_sudo(render_unit())
+    write_res = _write_unit_via_sudo(render_unit(headless=headless))
     if write_res.returncode != 0:
         raise ServiceInstallError(
             "Failed to write the unit file. The sudo step is required because "
@@ -414,6 +476,11 @@ def install() -> apparmor.ProfileOutcome:
             f"`sudo systemctl enable` failed: "
             f"{(enable_res.stderr or enable_res.stdout).strip()}"
         )
+
+    # Clear the unit's failed state and start counter first (best-effort): an
+    # install that repairs a unit which just crash-looped would otherwise hit
+    # `StartLimitBurst` and fail with "Start request repeated too quickly".
+    _systemctl("reset-failed", f"{SERVICE_NAME}.service")
 
     # Use restart (not start) so re-running install picks up a unit-file
     # change without manual intervention.
@@ -477,8 +544,10 @@ def install_apparmor_profile(expected_uid: int | None) -> apparmor.ProfileOutcom
     NOT fatal: running without the profile is the status quo, while aborting
     an install over a hardening step is a regression.
 
-    Attaches the profile to ``kirocrew_bin()``, the path ``render_unit()`` uses
-    for ``ExecStart``, instead of ``AppArmorProfile=`` (see ``apparmor.py``).
+    Attaches the profile to ``service_attach_path(kirocrew_bin())``: the script
+    ``ExecStart`` runs, or, when ``ExecStart`` starts the Toolbox launcher, the
+    version script that launcher execs. Not ``AppArmorProfile=`` (see
+    ``apparmor.py``).
 
     ``expected_uid`` is the uid of the account the SERVICE runs as, not the
     installer's (which may be root under ``sudo``). When it is ``None`` the
@@ -509,7 +578,7 @@ def install_apparmor_profile(expected_uid: int | None) -> apparmor.ProfileOutcom
         _sudo_capture,
         os.getuid(),
         os.getgid(),
-        exec_path=kirocrew_bin(),
+        exec_path=service_attach_path(kirocrew_bin()),
         expected_uid=expected_uid,
     )
 

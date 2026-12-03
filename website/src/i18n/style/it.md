@@ -108,7 +108,17 @@ GitHub`, `Configura lo YAML`.
 
 ---
 
-## 9. What is mechanically enforced
+## 9. Terminology
+
+One setting, one word: a label and the text beside it use the same term.
+
+| English | use | never |
+|---|---|---|
+| colour theme | `tema colori` | `tema colore` |
+
+---
+
+## 10. What is mechanically enforced
 
 | rule | gate |
 |---|---|
@@ -116,6 +126,7 @@ GitHub`, `Configura lo YAML`.
 | correct CLDR plural categories (3) | `catalogParity.test.ts` |
 | no formal `Lei` address | `itStyle.test.ts` |
 | selected final-vowel accent errors absent | `itStyle.test.ts` |
+| `colour theme` is `tema colori`, never `tema colore` | `itStyle.test.ts` |
 | do-not-translate terms present | `glossary.test.ts` |
 | balanced delimiters | `qa.test.ts` |
 | no leading/trailing whitespace | `qa.test.ts` |

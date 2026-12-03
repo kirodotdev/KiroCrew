@@ -421,8 +421,18 @@ class WorkflowScope:
         provider,
         resumed=False,
         skill_trigger_text: str | None = None,
+        include_memory: bool = False,
     ):
+        """The turn text for *key*: *text* inside the session context ``build_message`` gives.
+
+        *include_memory* is a call that asked for memory (``ctx.agent(memory=True)``,
+        the author turn): every group. Otherwise ``agent.subagent_memory`` decides
+        whether the memory group (preferences, facts, history, episodes, memory
+        index) is loaded, withheld or loaded and measured; lessons and project are
+        kept either way.
+        """
         await self.prepare(context, key)
+        from kiro_crew.context_assembly import inclusion
         from kiro_crew.context_assembly.budget import window_for_provider_client
         from kiro_crew.executors import run_in_embed_pool
 
@@ -441,6 +451,8 @@ class WorkflowScope:
                 # never substitutes Global memory. V2 preparation only opens
                 # existing SQLite; empty-query lessons perform no embedding.
                 pass
+        groups, shadow = inclusion.child_groups(include_memory)
+        span: list[int] = []
         full, _ = await run_in_embed_pool(
             context.build_message,
             text,
@@ -458,7 +470,11 @@ class WorkflowScope:
             context_provider=provider,
             resumed=resumed,
             skill_trigger_text=skill_trigger_text,
+            context_groups=groups,
+            **inclusion.shadow_span_kwargs(text, span, shadow),
         )
+        if shadow and is_new:
+            inclusion.log_memory_shadow("workflow node", key, full, span)
         return full
 
 

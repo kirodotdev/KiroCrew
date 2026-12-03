@@ -28,6 +28,7 @@ from kiro_crew.acp.harness_tool_names import (  # noqa: F401
     CLAUDE_READ_ONLY_BUILTINS,
     CODEX_TOOL_IDS_BY_KIRO_TOOL,
     GOOSE_READ_ONLY_BUILTINS,
+    GOOSE_TOOL_IDS_BY_KIRO_TOOL,
     MAX_HARNESS_TOOL_NAME_LEN,
     qualified_harness_tool_id,
     start_event_tool_id,
@@ -196,7 +197,8 @@ def attach_kas_custom_agents(
     so a crewmate whose id the engine keeps for itself still registers. The
     caller's list is not mutated: everything else reads it by the crewmate's id.
 
-    Keys in ``kas_permissions.CREW_ONLY_ENTRY_KEYS`` are dropped here: they are
+    Keys in ``kas_permissions.CREW_ONLY_ENTRY_KEYS`` are dropped here, and a
+    sub-agent run's ``kas_parent_limits.CREW_PARENT_LIMITS_KEY`` with them: they are
     Crew's record of what it answers itself at the permission request, not a
     field the engine defines. The one that carries the mcp.json reads is applied
     first, against the ``mcpServers`` array already in *params*
@@ -209,12 +211,15 @@ def attach_kas_custom_agents(
     """
     if not agents:
         return
+    from kiro_crew.acp.kas_parent_limits import CREW_PARENT_LIMITS_KEY
     from kiro_crew.acp.kas_settings_mcp import finish_settings_mcp
+
+    crew_only = CREW_ONLY_ENTRY_KEYS | {CREW_PARENT_LIMITS_KEY}
 
     def wire_entry(entry: Any) -> Any:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             return entry
-        out = {k: v for k, v in finish_settings_mcp(entry).items() if k not in CREW_ONLY_ENTRY_KEYS}
+        out = {k: v for k, v in finish_settings_mcp(entry).items() if k not in crew_only}
         out["id"] = kas_wire_agent_id(entry["id"])
         if "tools" in out:
             out["tools"] = kas_memory.mount_memory_tool(memory_mode, out["tools"])
@@ -665,20 +670,26 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KAS_REMOTE_WRAPPER_SERVER,
         _LEGACY_OPTION_KIND,
         _PI_MCP_NAME_UNSAFE,
+        _POWERSHELL_WRAPPER_FLAGS,
         _SPEC_OPTION_KINDS,
         _WORKSPACE_PATH_ARGUMENTS,
         CLAUDE_CREW_PLACED_MCP_SOURCE,
         GATE_ENVELOPE_MARKER,
         REFUSAL_FOREIGN_SERVER,
+        REFUSAL_REUSED_CALL_ID,
         REFUSAL_UNCLASSIFIED_CALL,
         STRANDS_BUILTIN_TOOL_KINDS,
         STRANDS_SIDE_READ_ONLY_REFUSAL,
         StrandsCallIdentity,
         _anchored_in_workspace,
+        _args_name_another_call,
         _envelope_mcp_owner,
+        _is_cached_command,
         _is_kas_remote_builtin,
         _pi_connection_identity,
+        _shell_words,
         _workspace_call_arguments,
+        asks_allow_always,
         bridged_title_identity,
         build_permission_event,
         claude_mcp_identity,
@@ -689,6 +700,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         is_strands_side_read,
         kas_consent_tool,
         kas_managed_ask,
+        log_reused_call_id,
+        offered_allow_id,
         pi_mcp_title,
         reject_option_id,
         strands_envelope_identity,
@@ -745,11 +758,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _antigravity_named_paths,
         _antigravity_other_commands,
         _antigravity_stated_commands,
+        _bounded_harness_tool_name,
         _harness_identifier,
         _kiro_mcp_server_name,
         _kiro_tool_name,
         _meta_identity,
         _meta_identity_full,
+        _meta_identity_parts,
         _MetaIdentityChannel,
         _permission_tool_id,
         _str_field,
@@ -808,6 +823,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import os  # noqa: F401
     import posixpath  # noqa: F401
     import re  # noqa: F401
+    import shlex  # noqa: F401
     import unicodedata  # noqa: F401
     from collections.abc import (  # noqa: F401
         Iterable,
@@ -827,6 +843,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from urllib.request import url2pathname  # noqa: F401
 
+    from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP  # noqa: F401
     from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_NODES  # noqa: F401
 
 

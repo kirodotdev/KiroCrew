@@ -218,6 +218,8 @@ def test_a_refused_stop_or_start_exits_one_without_success_lines(
 class TestDestroyFailures:
     def test_declining_the_prompt_deletes_nothing(self, monkeypatch, capsys):
         confirm, destroy = mock.Mock(return_value=False), mock.Mock()
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        monkeypatch.setattr(cli_cloud.ui, "_ASCII_ONLY", False, raising=False)
         monkeypatch.setattr(cli_cloud.ui, "confirm", confirm)
         monkeypatch.setattr(ec2, "destroy", destroy)
         assert cli_cloud._cloud_destroy(_args(yes=False)) == 0
@@ -238,6 +240,30 @@ class TestDestroyFailures:
         out = capsys.readouterr().out
         assert "DELETE_FAILED: the role is in use" in out
         assert "all AWS resources deleted" not in out
+
+
+def test_destroy_says_how_long_and_what_closing_the_terminal_does_before_it_waits(
+    monkeypatch, capsys
+):
+    before_the_wait: list[str] = []
+
+    def _destroy(*_a: Any, **_k: Any) -> dict[str, Any]:
+        before_the_wait.append(capsys.readouterr().out)
+        return {"destroyed": True}
+
+    monkeypatch.setattr(ec2, "destroy", _destroy)
+    monkeypatch.setattr(connect_mod, "unregister_instance", mock.Mock())
+    monkeypatch.setattr(source, "delete_source", mock.Mock(return_value={"removed": True}))
+    monkeypatch.setattr(LaunchState, "clear_tag", mock.Mock())
+    assert cli_cloud._cloud_destroy(_args(yes=True)) == 0
+    assert (
+        "Deleting usually takes a few minutes. AWS keeps going even if you close this terminal."
+        in before_the_wait[0]
+    )
+    assert (
+        "Wait here anyway: this command's own cleanup runs only after AWS confirms the delete."
+        in before_the_wait[0]
+    )
 
 
 class TestBoundaryUpgradeFailures:

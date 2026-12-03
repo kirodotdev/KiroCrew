@@ -36,6 +36,7 @@ import pytest
 from real_dashboard_state import _settle_real_dashboard_states  # noqa: F401
 from real_dashboard_state import drain, open_feed, real_dashboard_state
 from title_refresh_helpers import _fake_state, _patch_generator, _titled_slot
+from user_rate_limit_helpers import _start_rate_limit_minute
 
 from kiro_crew.dashboard import chat_persistence, chat_title, title_audit
 from kiro_crew.dashboard.chat_title import (
@@ -105,6 +106,25 @@ class TestRefreshGating:
         await maybe_refresh_title(state, slot)
         assert len(calls) == 1, "a failed attempt is never retried"
         assert slot._title_in_flight is False
+
+    @pytest.mark.asyncio
+    async def test_a_paused_refresh_keeps_the_milestone_due(self, monkeypatch):
+        """For the minute after Kiro's per-user rate limit the refresh sends nothing
+        and spends nothing, so the next chat_done after the pause still asks."""
+        now = _start_rate_limit_minute(monkeypatch)
+        calls = _patch_generator(monkeypatch, "New Title")
+        slot = _titled_slot(_TITLE_REFRESH_MILESTONES[0])
+        state = _fake_state(slot)
+        state.sessions._configured_bg_backend_raw = lambda: ""
+        await maybe_refresh_title(state, slot)
+        assert calls == []
+        assert slot._title_refresh_mark == 0
+        assert slot._title_in_flight is False
+
+        now[0] += 60.0  # the minute is over
+        await maybe_refresh_title(state, slot)
+        assert calls == ["Initial auto title"]
+        assert slot.title == "New Title"
 
     @pytest.mark.asyncio
     async def test_user_origin_is_never_refreshed(self, monkeypatch):
@@ -786,7 +806,8 @@ class TestRehydratedMarkRebase:
         slot = await _rehydrate(state, driver)
         restored = sum(1 for m in slot.messages if m.get("role") == "user")
         assert restored == 248
-        assert slot.messages[-1]["content"] == "turn 300"
+        # The restored opener, then the restart row that follows it.
+        assert slot.messages[-2]["content"] == "turn 300"
         assert slot._title_refresh_mark == 248
 
         calls = _patch_generator(monkeypatch, "KEEP-unused")

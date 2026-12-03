@@ -167,11 +167,10 @@ describe('both mobile chat panels — one element, two gestures', () => {
 
   it('the right gesture stays out of surfaces that would undo it', () => {
     const right = bindings.find(b => b.includes('x: sideOverlayX')) as string
-    // The actbar column owns the panel on desktop, and the find pane holds the
-    // dock exclusively — in both the store's mount predicate refuses to keep
-    // the panel open, so a committed drag would be reverted on the next render.
+    // The actbar column owns the panel on desktop, where the store's mount
+    // predicate refuses to keep the inline panel open, so a committed drag
+    // would be reverted on the next render.
     expect(right).toMatch(/enabled:.*!activitySlot/)
-    expect(right).toMatch(/enabled:.*!search\.isOpen/)
   })
 })
 
@@ -310,8 +309,8 @@ describe('a panel with a gesture is bound LIVE to its offset', () => {  // The d
   })
 
   it('withholds the claim exactly where the page binds nothing', () => {
-    // An embedded ChatPage renders INSIDE the shell (artifact companion, Papyrus
-    // co-author, app SDK panel) at full width on mobile, and both of its own
+    // An embedded ChatPage renders INSIDE the shell (artifact companion, app SDK
+    // panel) at full width on mobile, and both of its own
     // instances are gated on `!embedded`. A claim there suppressed the nav swipe
     // while owning nothing — a dead gesture on the whole screen, and a direct
     // defeat of the fail-open default, since the one page that declares was

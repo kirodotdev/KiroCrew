@@ -31,6 +31,7 @@ from dashboard_approval_helpers import (
 from named_cases_helpers import named_cases
 from redaction_structured_cases import PEM_BEGIN, PEM_BODY, github_classic
 
+from kiro_crew.constants import DENY_CAUSE_APPROVAL_UNDELIVERABLE
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.state import (
@@ -490,7 +491,9 @@ class TestPendingProjectReset:
         with _patch_stats():
             await _run_chat(state, slot, "hello")
 
-        state.sessions.reset.assert_any_await("dashboard:chat-1-test", skip_if_busy=True)
+        state.sessions.reset.assert_any_await(
+            "dashboard:chat-1-test", skip_if_busy=True, forget_unused_start=True
+        )
         # reset() must appear before get_or_create() on the parent sessions mock.
         sess_calls = state.sessions.mock_calls
         reset_pos = next(i for i, c in enumerate(sess_calls) if c[0] == "reset")
@@ -541,7 +544,9 @@ class TestPendingProjectReset:
         with _patch_stats():
             await _run_chat(state, slot, "hello")
 
-        state.sessions.reset.assert_any_await("dashboard:chat-1-test", skip_if_busy=True)
+        state.sessions.reset.assert_any_await(
+            "dashboard:chat-1-test", skip_if_busy=True, forget_unused_start=True
+        )
         assert slot._pending_reset_history_key is None
 
 
@@ -1532,10 +1537,18 @@ class TestHostPreDeclinedRowIsBornResolved:
         if failure == "delivery-returns-none":
             # Nobody had answered, so this decline is the runner's own and the
             # user is told so.
-            assert any(
-                m.get("role") == "assistant" and "auto-declined" in str(m.get("content"))
+            notices = [
+                m
                 for m in slot.messages
-            ), "the undelivered prompt was declined without telling the user"
+                if m.get("role") == "assistant" and "auto-declined" in str(m.get("content"))
+            ]
+            assert notices, "the undelivered prompt was declined without telling the user"
+            # The row names the host's cause, so the dashboard does not credit the
+            # reply's "Steered" chip to the person.
+            # ``chat_utils.HOST_DECLINE_CAUSE_META_KEY``, pinned in test_dashboard_approval_window.
+            assert [(n.get("meta") or {}).get("host_decline_cause") for n in notices] == [
+                DENY_CAUSE_APPROVAL_UNDELIVERABLE
+            ]
         # Nothing was posted, so nothing is cleaned up on the Slack side.
         state.slack_client.delete_message.assert_not_awaited()
 

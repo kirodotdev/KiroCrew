@@ -26,6 +26,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_CLASS_RECOVERING,
     STOP_CLASS_STALLED,
     STOP_RECOVERY_MAX_RETRIES,
+    RefusalHopText,
     classify_stop_reason,
     continue_timed_out_calls,
 )
@@ -43,8 +44,10 @@ from kiro_crew.agent_sdk.spec_hooks import (
     spec_keys_notice,
     turn_spec_hooks,
 )
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.context_assembly import inclusion
 from kiro_crew.context_assembly.budget import window_for_provider_client
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.hooks import (
@@ -58,6 +61,7 @@ from kiro_crew.llm_helpers import (
     record_interaction_event,
     stream_and_collect_json,
 )
+from kiro_crew.messaging.alternation_echo import drop_echo
 from kiro_crew.messaging.commands import compact_unsupported_backend
 from kiro_crew.messaging.dispatch import (
     consume_reinjection,
@@ -66,6 +70,7 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.messaging.link import telemetry_channel_of
+from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.parent_turns import note_turn_landed
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
@@ -85,6 +90,7 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_models import (
     MAX_RECOVERIES,
     MAX_RETRIES,
@@ -98,6 +104,11 @@ from kiro_crew.task_models import (
 )
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_status_file import fail_on_declared_failure
+from kiro_crew.task_unattended import (
+    HEADLESS_DENY_REASON,
+    HEADLESS_RUNG,
+    fail_on_unattended_refusals,
+)
 from kiro_crew.tracing import surfaces as trace_surfaces
 
 if TYPE_CHECKING:
@@ -105,16 +116,6 @@ if TYPE_CHECKING:
     from kiro_crew.taskq.adapters.runner import Admitted
 
 _MID_STREAM_COMPACT_PCT = 90.0
-
-#: What the model is told when an unattended task run refuses a tool call it has
-#: no positive authorization for. Says what the surface permits (the
-#: surface-policy notice tells the model to read exactly that) and nothing
-#: about the call itself, which was never judged.
-_HEADLESS_DENY_REASON = (
-    "this task run is unattended: no approval handler is attached and no hook "
-    "auto-approve trusts this tool, so only tools listed in hooks.auto_approve_tools "
-    "can run here"
-)
 
 
 class _ContextOverflow(Exception):
@@ -340,6 +341,36 @@ async def _check_error_loop(
     return False
 
 
+_ANSWER_HINT = "Edit this step with your answer, then Resume."
+
+
+async def _pause_on_options(run: Project, task: Task, on_notify: Callable) -> bool:
+    """Pause *run* when *task*'s reply ends with an ``[OPTIONS: ...]`` ask.
+
+    No one reads a step's turn live, so a step that ends by asking the user to
+    choose has not finished. Like a denied approval, it goes back to PENDING and
+    the run pauses, so the steps after it never start; the question is the
+    step's error, which the Task Runner page shows on the step. Read before
+    verification, so a test command never runs for a step that only asked.
+    """
+    body, choices = split_options_trailer(task.result or "")
+    if not choices:
+        return False
+    tail = body.rsplit("\n\n", 1)[-1].strip()[:240]
+    question = f"{tail} [{' | '.join(choices)}]".strip()
+    task.status = TaskStatus.PENDING
+    task.error = f"Waiting on input: {question}\n{_ANSWER_HINT}"
+    if run.status == "running":
+        run.status = "paused"
+        run.error = f"Task {task.index} is waiting on input — paused: {question}"
+    await on_notify(
+        f"Task {task.index} needs input",
+        f"{task.title}\n{question}\n{_ANSWER_HINT}",
+        run=run,
+    )
+    return True
+
+
 async def execute_single_task(
     run: Project,
     task: Task,
@@ -543,7 +574,8 @@ async def execute_single_task(
                 f"{task.title}\n\n{result_preview}" if result_preview else task.title,
                 run=run,
             )
-    else:
+    elif task.status != TaskStatus.PENDING:
+        # PENDING: an [OPTIONS:] ask paused the run (_pause_on_options); nothing failed.
         await on_notify(
             f"Error: Task {task.index}/{len(run.tasks)} failed",
             f"{task.title}\n{task.error}",
@@ -551,7 +583,8 @@ async def execute_single_task(
         )
         await extract_lesson_fn(task, run)
 
-    task.finished_at = _time.time()
+    if task.status != TaskStatus.PENDING:
+        task.finished_at = _time.time()
     return success
 
 
@@ -613,7 +646,7 @@ class _StepPrompt:
     def opened(self, ask: tool_permission.Ask) -> None:
         self._run.last_task_time = _time.time()
 
-    def closed(self, token: object, decision: str, by: str) -> None:
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None:
         return None
 
 
@@ -692,7 +725,7 @@ def _step_permission_policy(
             log=logger,
         ),
         otherwise=tool_permission.Refusal.host(
-            "headless", _HEADLESS_DENY_REASON, DENY_CAUSE_SURFACE_POLICY
+            HEADLESS_RUNG, HEADLESS_DENY_REASON, DENY_CAUSE_SURFACE_POLICY
         ),
         floors=(
             tool_permission.SpecHooks(
@@ -807,6 +840,8 @@ async def execute_task(
     # spending an attempt on work that never finished being attempted once.
     # ``stop_recoveries`` is itself bounded (``STOP_RECOVERY_MAX_RETRIES``), so
     # the ceiling is too.
+    # Counted across attempts: a retry after an abandoned turn may skip the refused call.
+    unattended_refusals = 0
     while attempt < MAX_RETRIES + stop_recoveries:
         attempt += 1
 
@@ -883,14 +918,20 @@ async def execute_task(
                 # re-injects that context exactly once; the finally re-arms it
                 # if the turn never lands.
                 _needs_reinjection = consume_reinjection(sessions, session_key)
+                # A run the model's task_run started without asking for memory
+                # follows agent.subagent_memory; any other run keeps it.
+                _groups, _shadow = inclusion.run_scope(run.include_memory, run.memory_default)
+                _span: list[int] = []
                 # Off-loop: build_message embeds the episodic query (blocking urllib).
                 full_prompt, _ = await run_in_embed_pool(
                     ctx.build_message,
                     task_prompt,
                     is_new,
                     session_key,
-                    # No user reads this turn live, so the [OPTIONS:] and
-                    # reply-format guidance a chat turn gets does not apply.
+                    # No user reads this turn live, so the per-turn [OPTIONS:]
+                    # reminder and dashboard-tool nudges a chat turn gets are left
+                    # out; a reply that still ends with an [OPTIONS:] ask pauses
+                    # the run (_pause_on_options).
                     interactive=False,
                     agent=agent or None,
                     project=str(work_dir) if work_dir else None,
@@ -906,7 +947,11 @@ async def execute_task(
                     # text, the plan's other steps, the spec or the instructions
                     # build_task_prompt wraps it in.
                     skill_trigger_text=task_trigger_text(task),
+                    context_groups=_groups,
+                    **inclusion.shadow_span_kwargs(task_prompt, _span, _shadow),
                 )
+                if _shadow and is_new:
+                    inclusion.log_memory_shadow("task step", session_key, full_prompt, _span)
             else:
                 full_prompt = task_prompt
 
@@ -947,6 +992,7 @@ async def execute_task(
             _policy = _policy_for(spec=_spec)
 
             result_text = ""
+            refusal = RefusalHopText()
             _chunk_count = 0
             _complete_event: LLMEvent | None = None
             # Wall clock for THIS turn only. The acp provider never assigns
@@ -958,8 +1004,12 @@ async def execute_task(
             # A call whose own silence timer ends the prompt is handed back to the
             # model on this session (``acp.timed_out_continuation``), so the step
             # goes on with what it already did instead of re-running from the top.
-            async for event in continue_timed_out_calls(client.stream, full_prompt):
+            # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
+            async for event in continue_timed_out_calls(
+                lambda prompt: drop_echo(client.stream(prompt)), full_prompt
+            ):
                 await _refuse_person_only(event)
+                result_text = refusal.fold(event, result_text)
                 if event.kind == EVENT_TEXT_CHUNK:
                     _attempt_emitted = True
                     result_text += event.text
@@ -981,6 +1031,8 @@ async def execute_task(
                         # Not a verdict on the call: the turn is abandoned and
                         # re-run after compaction.
                         raise _ContextOverflow(settled.meta["pct"])
+                    if settled.rung == HEADLESS_RUNG:
+                        unattended_refusals += 1
                 elif event.kind == EVENT_AGENT_SWITCHED:
                     # A mid-run mode switch runs a different agent, so ITS spec hooks gate
                     # the permission requests that follow, not the previous agent's. An
@@ -1023,8 +1075,9 @@ async def execute_task(
                     _complete_event = event
                     break
 
-            # kiro-cli's [STEERING steer-…] ack is protocol, not the step's result.
-            result_text = strip_steering_markers(result_text)
+            # kiro-cli's [STEERING steer-…] ack and a quoted directive marker line are
+            # protocol, not the step's result.
+            result_text = strip_quoted_markers(strip_steering_markers(result_text))
             final_result = "\n\n".join([*refusals, result_prefix + result_text])
             task.result = redact_credentials(redact_exfiltration_urls(final_result)[0])[0]
             # A stream that ended without any EVENT_COMPLETE proves nothing: the
@@ -1478,6 +1531,10 @@ async def execute_task(
         # The step's own report decides first: a failure it declared ends the run.
         if task.status_file and await fail_on_declared_failure(run, task, work_dir):
             return False
+        if await _pause_on_options(run, task, on_notify):
+            return False
+        if fail_on_unattended_refusals(run, task, unattended_refusals):
+            return False
 
         # Only an exit-0 run of the configured command is PASSED (verified).
         if not auto_test:
@@ -1741,8 +1798,12 @@ async def self_review(
         # the JSON text is left as it is, so the refusal lives in its SEL row.
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
+        # The agent spec's own PreToolUse hooks first, as on the step's own turn.
         result = await stream_and_collect_json(
-            client, prompt, on_event=person_only_directive_refuser(review_key, [])
+            client,
+            prompt,
+            on_event=person_only_directive_refuser(review_key, []),
+            spec_hooks=SessionSpecGate(client, review_key),
         )
 
         # ── Per-turn usage row: self-review is a separate model turn. ──

@@ -20,6 +20,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -359,6 +360,58 @@ def test_a_failed_create_leaves_nothing_behind_so_a_retry_can_succeed(loader, mo
     assert (loader._dir / "halfmade" / "SKILL.md").read_text(encoding="utf-8") == "second try"
 
 
+def test_a_failed_by_name_create_leaves_nothing_behind_so_a_retry_can_succeed(loader, monkeypatch):
+    """The by-name floor rolls back the leaf and the directory it made, as the pinned
+    branch does.
+
+    A lone surrogate fails the encode after the exclusive open has created
+    ``SKILL.md``, which is the window ``write_text`` left an empty body in. The
+    ``os.write`` injection of the pinned test does not reach a text-mode write.
+    """
+    import kiro_crew.skills as skills_mod
+
+    monkeypatch.setattr(skills_mod, "_DIR_FD_SUPPORTED", False)
+
+    with pytest.raises(UnicodeEncodeError):
+        loader.create_skill("halfmade", "BODY \ud800")
+
+    assert not (loader._dir / "halfmade").exists(), "the directory the create made survived"
+    assert [p.name for p in loader._dir.iterdir()] == []
+    assert loader.create_skill("halfmade", "second try") is True
+    assert (loader._dir / "halfmade" / "SKILL.md").read_text(encoding="utf-8") == "second try"
+
+
+def test_the_by_name_rollback_does_not_delete_a_rivals_replacement_leaf(loader, monkeypatch):
+    """The by-name rollback removes the inode it created, not whatever holds the name.
+
+    The rival replaces our leaf after the failed write closed it, just before the
+    verified unlink runs: Windows refuses to replace a file that is still open. The
+    rival is created first and renamed over the name, so it can never reuse our inode.
+    """
+    import kiro_crew.skills as skills_mod
+
+    monkeypatch.setattr(skills_mod, "_DIR_FD_SUPPORTED", False)
+    real_unlink_verified = pinned_fs.unlink_verified_by_name
+    skill_dir = loader._dir / "rivalled"
+    swapped = []
+
+    def swap_the_leaf_then_unlink(parent, name, expect, **kwargs):
+        rival = parent / "rival.tmp"
+        rival.write_text("RIVAL", encoding="utf-8")
+        os.replace(rival, parent / name)
+        swapped.append(True)
+        return real_unlink_verified(parent, name, expect, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pinned_fs, "unlink_verified_by_name", swap_the_leaf_then_unlink)
+        with pytest.raises(UnicodeEncodeError):
+            loader.create_skill("rivalled", "MINE \ud800")
+
+    assert swapped, "the rollback never reached the verified unlink"
+    # The directory removal is refused too: it is not empty.
+    assert (skill_dir / "SKILL.md").read_text(encoding="utf-8") == "RIVAL"
+
+
 def test_update_replaces_content_and_returns_true(loader):
     assert loader.create_skill("edit", "before") is True
     assert loader.update_skill("edit", "after") is True
@@ -486,6 +539,136 @@ def test_delete_refuses_a_folder_that_is_not_a_skill(loader, monkeypatch, pinned
 @pytest.mark.parametrize(
     "pinned", [pytest.param(True, marks=needs_pinned_walk), pytest.param(False)]
 )
+def test_delete_refuses_a_skill_with_nested_skills_and_names_them(loader, monkeypatch, pinned):
+    """A delete removes exactly the skill it names, never the skills nested under it."""
+    from kiro_crew import skills as skills_mod
+
+    monkeypatch.setattr(skills_mod, "_DIR_FD_SUPPORTED", pinned)
+    assert loader.create_skill("utils", "parent") is True
+    assert loader.create_skill("utils/tree", "tree") is True
+    assert loader.create_skill("utils/tree/leaf", "leaf") is True
+    # A dot-named folder is the skill's own data, not a nested skill.
+    (loader._dir / "utils" / ".archive" / "old").mkdir(parents=True)
+    (loader._dir / "utils" / ".archive" / "old" / "SKILL.md").write_text("old", encoding="utf-8")
+
+    with pytest.raises(skills_mod.SkillHasNestedSkills) as refused:
+        loader.delete_skill("utils")
+    assert refused.value.nested == ["utils/tree", "utils/tree/leaf"]
+    for rel, body in (("", "parent"), ("tree", "tree"), ("tree/leaf", "leaf")):
+        assert (loader._dir / "utils" / rel / "SKILL.md").read_text(encoding="utf-8") == body
+
+    for name in ("utils/tree/leaf", "utils/tree", "utils"):
+        assert loader.delete_skill(name) is True, name
+    assert not (loader._dir / "utils").exists()
+
+
+@pytest.mark.parametrize(
+    "pinned", [pytest.param(True, marks=needs_pinned_walk), pytest.param(False)]
+)
+def test_delete_removes_nothing_when_a_nested_folder_cannot_be_read(loader, monkeypatch, pinned):
+    """An unread folder may hold a nested skill, so the scan stops the delete."""
+    from kiro_crew import skills as skills_mod
+
+    monkeypatch.setattr(skills_mod, "_DIR_FD_SUPPORTED", pinned)
+    assert loader.create_skill("utils", "parent") is True
+    assert loader.create_skill("utils/sealed/tree", "tree") is True
+    sealed = loader._dir / "utils" / "sealed"
+    real_scandir = os.scandir
+
+    def refuse_sealed(path="."):
+        if os.fspath(path) == os.fspath(sealed):
+            raise PermissionError(errno.EACCES, "Permission denied", os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", refuse_sealed)
+    with pytest.raises(PermissionError):
+        loader.delete_skill("utils")
+    monkeypatch.setattr(os, "scandir", real_scandir)
+
+    assert (loader._dir / "utils" / "SKILL.md").read_text(encoding="utf-8") == "parent"
+    assert (sealed / "tree" / "SKILL.md").read_text(encoding="utf-8") == "tree"
+
+
+@pytest.mark.parametrize(
+    "pinned", [pytest.param(True, marks=needs_pinned_walk), pytest.param(False)]
+)
+def test_a_linked_child_skill_does_not_block_the_parent_delete(
+    loader, tmp_path, monkeypatch, pinned
+):
+    """rmtree only unlinks a link, and delete_skill refuses one by name, so it is not counted."""
+    from kiro_crew import skills as skills_mod
+    from kiro_crew.platform_compat import symlink_or_junction
+
+    monkeypatch.setattr(skills_mod, "_DIR_FD_SUPPORTED", pinned)
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "SKILL.md").write_text("linked", encoding="utf-8")
+    assert loader.create_skill("utils", "parent") is True
+    symlink_or_junction(str(target), str(loader._dir / "utils" / "linked"))
+    assert loader.delete_skill("utils/linked") is False
+
+    assert loader.delete_skill("utils") is True
+    assert not (loader._dir / "utils").exists()
+    assert (target / "SKILL.md").read_text(encoding="utf-8") == "linked"
+
+
+def test_a_nested_skill_whose_name_the_page_cannot_delete_still_blocks_the_parent(loader):
+    """Skipping a ``..`` key would let the parent's rmtree destroy that skill."""
+    from kiro_crew import skills as skills_mod
+
+    assert loader.create_skill("utils", "parent") is True
+    (loader._dir / "utils" / "v1..v2").mkdir()
+    (loader._dir / "utils" / "v1..v2" / "SKILL.md").write_text("range", encoding="utf-8")
+    assert loader.delete_skill("utils/v1..v2") is False
+
+    with pytest.raises(skills_mod.SkillHasNestedSkills) as refused:
+        loader.delete_skill("utils")
+    assert refused.value.nested == ["utils/v1..v2"]
+    assert "remove them on disk" in str(refused.value)
+    assert (loader._dir / "utils" / "v1..v2" / "SKILL.md").read_text(encoding="utf-8") == "range"
+
+
+def test_a_skill_under_a_linked_folder_survives_the_parent_delete(loader):
+    """The scan does not descend a link, and the rmtree leaves its target in place."""
+    from kiro_crew.platform_compat import symlink_or_junction
+
+    assert loader.create_skill("utils", "parent") is True
+    assert loader.create_skill("zpool/tree", "tree") is True
+    symlink_or_junction(str(loader._dir / "zpool"), str(loader._dir / "utils" / "link"))
+    # The walk keeps the first spelling it reaches, so the link's key is listed.
+    listed = {row["name"] for row in loader.list_skills()}
+    assert "utils/link/tree" in listed and "zpool/tree" not in listed
+
+    assert loader.delete_skill("utils") is True
+    assert not (loader._dir / "utils").exists()
+    assert (loader._dir / "zpool" / "tree" / "SKILL.md").read_text(encoding="utf-8") == "tree"
+    assert "zpool/tree" in {row["name"] for row in loader.list_skills()}
+
+
+@pytest.mark.parametrize(
+    "pinned", [pytest.param(True, marks=needs_pinned_walk), pytest.param(False)]
+)
+def test_a_self_link_or_a_folder_named_skill_md_does_not_block_the_delete(
+    loader, monkeypatch, pinned
+):
+    """Neither is a skill delete_skill accepts by name, so neither is a nested skill."""
+    from kiro_crew import skills as skills_mod
+    from kiro_crew.platform_compat import symlink_or_junction
+
+    monkeypatch.setattr(skills_mod, "_DIR_FD_SUPPORTED", pinned)
+    assert loader.create_skill("utils", "parent") is True
+    symlink_or_junction(str(loader._dir / "utils"), str(loader._dir / "utils" / "loop"))
+    (loader._dir / "utils" / "data" / "SKILL.md").mkdir(parents=True)
+    assert loader.delete_skill("utils/loop") is False
+    assert loader.delete_skill("utils/data") is False
+
+    assert loader.delete_skill("utils") is True
+    assert not (loader._dir / "utils").exists()
+
+
+@pytest.mark.parametrize(
+    "pinned", [pytest.param(True, marks=needs_pinned_walk), pytest.param(False)]
+)
 def test_delete_still_removes_a_skill_whose_skill_md_is_a_link(
     loader, monkeypatch, tmp_path, pinned
 ):
@@ -505,6 +688,95 @@ def test_delete_still_removes_a_skill_whose_skill_md_is_a_link(
     assert loader.delete_skill("linked-md") is True
     assert not skill_dir.exists()
     assert target.read_text(encoding="utf-8") == "shared"
+
+
+_root_ignores_modes = pytest.mark.skipif(
+    sys.platform != "win32" and os.geteuid() == 0, reason="root ignores read-only modes"
+)
+
+
+@_root_ignores_modes
+@pytest.mark.parametrize(
+    "pinned", [pytest.param(True, marks=needs_pinned_walk), pytest.param(False)]
+)
+def test_delete_removes_a_skill_holding_read_only_entries(loader, monkeypatch, pinned):
+    """A read-only file (Windows) or directory (POSIX) inside the skill does not keep it."""
+    from kiro_crew import skills as skills_mod
+
+    monkeypatch.setattr(skills_mod, "_DIR_FD_SUPPORTED", pinned)
+    assert loader.create_skill("ro", "x") is True
+    scripts = loader._dir / "ro" / "scripts"
+    scripts.mkdir()
+    (scripts / "tool.py").write_text("print(1)\n", encoding="utf-8")
+    os.chmod(scripts / "tool.py", stat.S_IREAD)
+    os.chmod(scripts, stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        assert loader.delete_skill("ro") is True
+        assert not (loader._dir / "ro").exists()
+    finally:
+        if scripts.exists():
+            os.chmod(scripts, stat.S_IRWXU)
+
+
+def test_a_by_name_delete_that_cannot_finish_keeps_the_skill_for_a_retry(loader, monkeypatch):
+    """On the by-name floor a subfolder entry that stays fails the delete before SKILL.md.
+
+    Windows keeps such an entry when another process holds a file open; a refused
+    unlink stands in for it. The folder stays listable, so the nested-skill scan
+    reads it and the removal itself is what fails.
+    """
+    from kiro_crew import skills as skills_mod
+
+    monkeypatch.setattr(skills_mod, "_DIR_FD_SUPPORTED", False)
+    assert loader.create_skill("held", "x") is True
+    locked = loader._dir / "held" / "scripts" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "tool.py").write_text("print(1)\n", encoding="utf-8")
+    real_unlink = os.unlink
+
+    def held_unlink(path, *args, **kwargs):
+        if os.path.basename(os.fspath(path)) == "tool.py":
+            raise PermissionError(errno.EACCES, "held open by another process", os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", held_unlink)
+    for _attempt in range(2):
+        with pytest.raises(OSError, match="Cannot remove skill 'held'"):
+            loader.delete_skill("held")
+        assert (loader._dir / "held" / "SKILL.md").read_text(encoding="utf-8") == "x"
+    monkeypatch.setattr(os, "unlink", real_unlink)
+    # Once the entry can go, the same delete finishes.
+    assert loader.delete_skill("held") is True
+    assert not (loader._dir / "held").exists()
+
+
+def test_a_held_top_level_file_keeps_the_skill_for_a_retry(loader, monkeypatch):
+    """On the by-name floor (Windows) a top-level file held open fails the delete before SKILL.md.
+
+    A refused unlink stands in for the held file: Windows refuses it until the
+    holder lets go, whatever its read-only attribute.
+    """
+    from kiro_crew import skills as skills_mod
+
+    monkeypatch.setattr(skills_mod, "_DIR_FD_SUPPORTED", False)
+    assert loader.create_skill("held", "x") is True
+    (loader._dir / "held" / "data.log").write_text("open\n", encoding="utf-8")
+    real_unlink = os.unlink
+
+    def held_unlink(path, *args, **kwargs):
+        if os.path.basename(os.fspath(path)) == "data.log":
+            raise PermissionError(errno.EACCES, "held open by another process", os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", held_unlink)
+    with pytest.raises(OSError, match="Cannot remove skill 'held'"):
+        loader.delete_skill("held")
+    assert (loader._dir / "held" / "SKILL.md").read_text(encoding="utf-8") == "x"
+    assert "held" in [s["name"] for s in loader.list_skills()]
+    # Once the holder lets go, the same delete finishes.
+    monkeypatch.setattr(os, "unlink", real_unlink)
+    assert loader.delete_skill("held") is True
+    assert not (loader._dir / "held").exists()
 
 
 def test_delete_refuses_a_symlinked_skill_dir(loader, tmp_path):

@@ -68,6 +68,9 @@ EXECUTION_LOGS_DIR_NAME = ".execution-logs"
 #: A NAMED V1 store's rolling backups sit inside its own directory (``memory_backup``
 #: aliases this); a V2 member's sit under :data:`MEMBER_BACKUPS_DIR_NAME` instead.
 STORE_BACKUP_DIR_NAME = "backups"
+#: The memory index beside a named store's ``memory.db`` (``memory_index/``):
+#: derived, rebuilt from the store, so it never rides in a bundle.
+STORE_INDEX_DIR_NAME = "memory.db.index"
 _HOST_LOCAL_ROOT_ENTRIES: frozenset[str] = frozenset(
     {
         MEMBER_API_KEY_FILE,
@@ -431,6 +434,14 @@ def named_store_of_db(path: Path) -> str:
         return ""
     try:
         root = memory_stores_root().resolve()
+        if os.name == "nt" and parent != root / name:
+            # Resolving a UNC path opens SMB to its host, so an untrusted share is
+            # answered lexically, as the memory read gate does. Imported here as a
+            # circular import: hooks imports security, which imports this module.
+            from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
+
+            if is_unc_shape(str(parent)) and not unc_probe_allowed(str(parent)):
+                return ""
         if parent.resolve() != root / name:
             return ""
     except OSError:
@@ -445,7 +456,8 @@ def is_host_local_store_state(rel_parts: Sequence[str]) -> bool:
     by the snapshot's staging walk, its extraction filter and the dashboard export, so
     the three cannot disagree about what "the memory" is. True for the direct children
     listed at :data:`MEMBER_API_KEY_FILE` and its siblings, and for a named store's own
-    :data:`STORE_BACKUP_DIR_NAME`. Everything else under the tree -- the markdown, the
+    :data:`STORE_BACKUP_DIR_NAME` and :data:`STORE_INDEX_DIR_NAME` (derived, rebuilt
+    from the store). Everything else under the tree -- the markdown, the
     vector file, the index, ``lessons.jsonl``, the ownership manifest -- IS the memory
     and rides.
 
@@ -457,7 +469,8 @@ def is_host_local_store_state(rel_parts: Sequence[str]) -> bool:
         return False
     if rel_parts[1] in _HOST_LOCAL_ROOT_ENTRIES:
         return True
-    return len(rel_parts) >= 3 and rel_parts[2] == STORE_BACKUP_DIR_NAME
+    # The memory index directory is derived from the store and rebuilt from it.
+    return len(rel_parts) >= 3 and rel_parts[2] in (STORE_BACKUP_DIR_NAME, STORE_INDEX_DIR_NAME)
 
 
 def named_store_product_file(rel_parts: Sequence[str]) -> str:
@@ -672,8 +685,11 @@ def _require_legacy_store_files(store: str, target: Path) -> None:
         return
     if not database.is_file():
         raise UnknownMemoryStore(f"memory store {store!r} is unreadable")
+    # Imported here: this module loads on every MCP server's listing path.
+    from kiro_crew.sqlite_uri import read_only_uri
+
     try:
-        connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+        connection = sqlite3.connect(read_only_uri(database), uri=True)
         try:
             if connection.execute(
                 "SELECT 1 FROM sqlite_schema WHERE name='member_database'"
@@ -1113,8 +1129,10 @@ def _legacy_member_database_identity(path: Path, store: str, alias: str) -> str:
     from kiro_crew.memory_schema import MEMBER_DATABASE_FORMAT, STORE_NAME_META_KEY
 
     _require_private_member_database(path)
+    from kiro_crew.sqlite_uri import read_only_uri
+
     try:
-        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        connection = sqlite3.connect(read_only_uri(path.resolve()), uri=True)
     except sqlite3.Error as exc:
         raise UnknownMemoryStore(f"{MEMORY_DB_FILE} is unreadable: {exc}") from exc
     try:

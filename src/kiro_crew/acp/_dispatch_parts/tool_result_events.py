@@ -32,6 +32,7 @@ from kiro_crew.acp.types import (
     TODO_TEXT_MAX,
     AcpEvent,
 )
+from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP
 from kiro_crew.metrics.tool_calls import record_tool_call_finished
 from kiro_crew.security.credential_sources import tool_output_fingerprints
 
@@ -51,14 +52,18 @@ def _mcp_content_text(payload: dict[str, Any]) -> str | None:
     visually but stops matching, so the effect is dropped with no error.
     Extracting the inner text keeps the payload byte-exact.
 
-    Returns None for anything that is not a pure text envelope, so genuinely
-    structured payloads still fall back to ``json.dumps``.
+    Returns None for anything that is not a text envelope, so genuinely
+    structured payloads still fall back to ``json.dumps``. An image block beside
+    the text (the browser ``screenshot`` op's ``inline: true``) is the model's to
+    see, not the row's: it is skipped, so the row shows the text, not the base64.
     """
     blocks = payload.get("content")
     if not isinstance(blocks, list) or not blocks:
         return None
     parts: list[str] = []
     for block in blocks:
+        if isinstance(block, dict) and block.get("type") == "image":
+            continue
         if not isinstance(block, dict) or block.get("type") != "text":
             return None
         text = block.get("text")
@@ -438,6 +443,12 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
         tool_output=final_output,
         tool_output_digest=tool_output_digest,
         tool_output_bytes=tool_output_bytes,
+        hook_tool_output=(
+            _redacted[:SPEC_HOOK_OUTPUT_CHAR_CAP]
+            if len(_redacted) > session_directive.MAX_TOOL_RESULT_CHARS
+            else ""
+        ),
+        hook_tool_output_cut=len(_redacted) > SPEC_HOOK_OUTPUT_CHAR_CAP,
         # Only a result the redactor changed can hold a credential worth a
         # fingerprint, so an ordinary result pays nothing extra.
         tool_output_credentials=tool_output_fingerprints(joined) if _redacted != joined else (),

@@ -167,6 +167,11 @@ describe('SessionTabStrip wheel', () => {
     renderStrip({ tabs: ['chat-1', 'chat-2', 'chat-3'] })
     expectWheelToScrollRow(screen.getByTestId('session-tab-scroller'))
   })
+
+  it('marks the strip as owning a sideways swipe, so one at its end never reaches the side panel', () => {
+    renderStrip({ tabs: ['chat-1', 'chat-2', 'chat-3'] })
+    expect(screen.getByTestId('session-tab-scroller').closest('[data-owns-scroll-x]')).not.toBeNull()
+  })
 })
 
 describe('SessionTabStrip all-tabs menu', () => {
@@ -340,9 +345,11 @@ describe('SessionTabStrip interaction', () => {
     const tab = screen.getByTestId('session-tab-chat-2')
     const middle = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 })
     fireEvent(tab, middle)
+    fireEvent.mouseUp(tab, { button: 1 })
     expect(middle.defaultPrevented).toBe(true)
     const primary = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
     fireEvent(tab, primary)
+    fireEvent.mouseUp(tab, { button: 0 })
     expect(primary.defaultPrevented).toBe(false)
   })
 
@@ -662,8 +669,8 @@ describe('useSessionTabs', () => {
 })
 
 describe('useSessionTabs on a surface that does not own the set', () => {
-  // Every embedded host — popped-out window, artifact companion panel, Papyrus
-  // co-author panel, app-SDK chat panel — mounts ChatPage on the dashboard's own
+  // Every embedded host — popped-out window, artifact companion panel, app-SDK
+  // chat panel — mounts ChatPage on the dashboard's own
   // origin, so it shares this localStorage key. Left live, each would reconcile
   // the key against ITS active session and overwrite the dashboard's working set
   // with a session the dashboard never opened.

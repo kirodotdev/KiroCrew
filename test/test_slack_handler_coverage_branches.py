@@ -23,7 +23,7 @@ from slack_wire_helpers import SlackWire, slack_wire
 
 from conftest import MockSlackClient
 from kiro_crew import agent_discovery
-from kiro_crew.config.loader import ConfigReadError
+from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused
 from kiro_crew.messaging import auto_title
 from kiro_crew.messaging import commands as mc
 from kiro_crew.providers.base import LLMEvent
@@ -236,6 +236,42 @@ class TestConfigWriteFailures:
         monkeypatch.setattr(h, "update_config_locked", _boom)
         with pytest.raises(ValueError, match="Failed to write config"):
             h._persist_channel_config("C1", agent="kirocrew")
+
+    @pytest.mark.parametrize("cmd", ["!channel observe", "!agent off", "!voice global on"])
+    @pytest.mark.parametrize(
+        "error,shown,logged",
+        [
+            (
+                OSError(28, "No space left on device", "/home/someone/.kiro/crew/config.json"),
+                "gateway log",
+                "/home/someone",
+            ),
+            (
+                ConfigReadError("could not read config at /home/someone/.kiro/crew/config.json"),
+                "gateway log",
+                "/home/someone",
+            ),
+            # A refused value tells the owner what to fix: its text still reaches the chat.
+            (ConfigWriteRefused("agent.env FOO reaches no agent"), "agent.env FOO", ""),
+        ],
+        ids=["write", "read", "refused"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_failed_save_keeps_its_detail_out_of_the_chat(
+        self, cmd, error, shown, logged, monkeypatch, sessions, owner, caplog
+    ):
+        # A read or write error names a host path: the chat gets a fixed line, the log the detail.
+        def _boom(_path, *, mutate):
+            raise error
+
+        monkeypatch.setattr(h, "update_config_locked", _boom)
+        caplog.set_level("WARNING", logger=h.logger.name)
+        slack = MockSlackClient()
+        await h._handle_slash_command(cmd, slack, sessions, "C1", "t1", "m1", "slack:t1", owner)
+        posted = _texts(slack)
+        assert shown in posted
+        assert "/home/someone" not in posted and "No space left" not in posted
+        assert logged in caplog.text
 
     def test_persist_channel_config_merges_both_fields(self, monkeypatch, tmp_path):
         # Real file through the real locked primitive: the write must merge
@@ -686,7 +722,7 @@ class TestHandleMessageKeywordDispatch:
             ),
             pytest.param(
                 "!agent kirocrew",
-                "Owner-only command.",
+                "Only the owner can use that.",
                 id="test_owner_only_command_denied_for_a_stranger",
             ),
         ],

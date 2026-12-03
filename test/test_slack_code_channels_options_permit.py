@@ -96,8 +96,8 @@ def _click() -> tuple[dict, dict]:
 
 
 def _card() -> dict:
-    """The OPTIONS card the "Choose several..." menu was opened from (two choices:
-    the menu is offered only when there are several)."""
+    """The OPTIONS card the "Choose several..." button was clicked on (two choices:
+    the button is offered only when there are several)."""
     payload, element = _click()
     second = {**element, "action_id": f"{OPTIONS_ACTION_PREFIX}1", "value": "Hold it"}
     second["text"] = {"type": "plain_text", "text": "Hold it"}

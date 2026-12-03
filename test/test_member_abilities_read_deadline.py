@@ -11,8 +11,10 @@ deadline always expires first however slow the host is.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +25,7 @@ from kiro_crew import mate_worker_kit
 from kiro_crew.dashboard.handlers import _bounded_read as bounded_read_module
 from kiro_crew.dashboard.handlers import agent_capabilities as capabilities_handler
 from kiro_crew.dashboard.routes.agents import register
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
 
 
 class _BlockedRead:
@@ -32,8 +34,10 @@ class _BlockedRead:
     def __init__(self) -> None:
         self.release = threading.Event()
         self.returned = False
+        self.threads: list[str] = []
 
     def __call__(self, *_args: object) -> dict:
+        self.threads.append(threading.current_thread().name)
         self.release.wait()
         self.returned = True
         return {}
@@ -121,4 +125,75 @@ async def test_a_read_within_the_deadline_logs_nothing(caplog):
         lambda member: member, "pixel", what="Capabilities"
     )
     assert result == "pixel"
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == bounded_read_module.__name__] == []
+
+
+@pytest.mark.asyncio
+async def test_held_reads_leave_the_default_executor_free():
+    # Four held reads of four Bots, and a default executor of four workers: were the
+    # reads on it, the unrelated call below would have no worker to run on.
+    workers = 4
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mc-default")
+    )
+    read = _BlockedRead()
+    reads = [
+        asyncio.ensure_future(
+            bounded_read_module.bounded_read(
+                read, f"bot-{n}", what="Capabilities", timeout=default_timeout()
+            )
+        )
+        for n in range(workers)
+    ]
+    try:
+        await async_wait_until(lambda: len(read.threads) == workers, describe=lambda: read.threads)
+        assert all(name.startswith("mc-capread") for name in read.threads), read.threads
+        await finished(
+            asyncio.to_thread(lambda: None), "a default-executor call while every read is held"
+        )
+    finally:
+        read.release.set()
+    assert await finished(asyncio.gather(*reads), "the reads once released") == [{}] * workers
+
+
+@pytest.mark.asyncio
+async def test_a_bot_with_three_held_reads_is_answered_without_another(caplog):
+    read = _BlockedRead()
+    held = [
+        asyncio.ensure_future(
+            bounded_read_module.bounded_read(
+                read, "stuck", what="Capabilities", timeout=default_timeout()
+            )
+        )
+        for _ in range(3)
+    ]
+    caplog.set_level(logging.WARNING, logger=bounded_read_module.__name__)
+    try:
+        await async_wait_until(lambda: len(read.threads) == 3, describe=lambda: read.threads)
+        with pytest.raises(TimeoutError):
+            await finished(
+                bounded_read_module.bounded_read(read, "stuck", what="Worker-kit"),
+                "a fourth read of a Bot with three held",
+            )
+        assert len(read.threads) == 3
+        assert "Worker-kit read for Bot 'stuck' not started" in caplog.text
+        # The pool still has a worker for another Bot.
+        assert (
+            await finished(
+                bounded_read_module.bounded_read(
+                    lambda member: member, "pixel", what="Capabilities"
+                ),
+                "another Bot's read while three are held",
+            )
+            == "pixel"
+        )
+    finally:
+        read.release.set()
+    assert await finished(asyncio.gather(*held), "the held reads once released") == [{}] * 3
+    assert (
+        await finished(
+            bounded_read_module.bounded_read(lambda member: member, "stuck", what="Capabilities"),
+            "a read of the Bot once its reads returned",
+        )
+        == "stuck"
+    )

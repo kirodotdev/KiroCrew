@@ -757,6 +757,10 @@ def main(argv: "Sequence[str] | None" = None) -> int:
     last_seen = [time.monotonic()]
     try:
         while True:
+            # Read ``stop`` BEFORE draining: the reader sets it after its last
+            # append, so a drain taken after a set ``stop`` is complete. The
+            # order is what keeps the reader's final commands out of the gap.
+            stopped = stop.is_set()
             with lock:
                 batch = pending[:]
                 del pending[:]
@@ -766,7 +770,7 @@ def main(argv: "Sequence[str] | None" = None) -> int:
                 if not _handle(window, command):
                     return 0
             if not batch:
-                if stop.is_set():
+                if stopped:
                     return 0
                 _idle_pump(window, stop, last_seen)
     finally:

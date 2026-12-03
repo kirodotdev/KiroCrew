@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import CommandBarOverlay from './CommandBarOverlay'
 import { i18nT } from '../../i18n/t'
+import { pressMouse } from '../../test/mousePress'
 
 /**
  * The Command Bar's CREWMATES VIEW.
@@ -37,6 +38,7 @@ vi.mock('../../store', () => ({
   useAppStore: () => ({ getState: () => storeState }),
 }))
 vi.mock('../../store/chatSlice', () => ({
+  selectSlotStreamState: () => 'idle',
   createSlot: (arg: unknown) => ({ type: 'createSlot', arg }),
   setPendingInput: (text: string) => ({ type: 'setPendingInput', text }),
   switchSlot: (arg: unknown) => ({ type: 'switchSlot', arg }),
@@ -181,7 +183,7 @@ const type = (text: string) => {
 const openMatesView = async () => {
   const mounted = mount()
   await waitFor(() => expect(hasRow('Search bots')).toBe(true))
-  fireEvent.mouseDown(rowByText('Search bots'))
+  pressMouse(rowByText('Search bots'))
   await waitFor(() => expect(screen.getByPlaceholderText('Search all bots…')).toBeTruthy())
   return mounted
 }
@@ -251,7 +253,7 @@ describe('command bar — the root', () => {
     mount()
     type('acc')
     await waitFor(() => expect(hasRow('Search bots for')).toBe(true))
-    fireEvent.mouseDown(rowByText('Search bots for'))
+    pressMouse(rowByText('Search bots for'))
     // The query survives the hand-off: the view opens already narrowed, so the reader
     // does not retype what they just typed. The count is what says "narrowed" — the
     // view arriving on its full listing would also show `accountant`.
@@ -424,7 +426,7 @@ describe('command bar — mates view, listing and search', () => {
     await waitFor(() => expect(hasRow('oncall')).toBe(true))
     type('zzzzz-no-such-crew')
     await waitFor(() => expect(hasRow('show all instead')).toBe(true))
-    fireEvent.mouseDown(rowByText('show all instead'))
+    pressMouse(rowByText('show all instead'))
     await waitFor(() => expect(hasRow('oncall')).toBe(true))
   })
 
@@ -438,7 +440,7 @@ describe('command bar — mates view, listing and search', () => {
     await waitFor(() => expect(hasRow('No bots yet')).toBe(true))
     // A ROW, so the keyboard reaches it without leaving the list.
     expect(rowCount()).toBe(1)
-    fireEvent.mouseDown(rowByText('No bots yet'))
+    pressMouse(rowByText('No bots yet'))
     // No `?member=`: there is no crewmate to open.
     expect(navigate).toHaveBeenCalledWith('/members')
   })
@@ -552,7 +554,7 @@ describe('command bar — mates view, listing and search', () => {
     await openMatesView()
     await waitFor(() => expect(hasRow('Retry')).toBe(true))
     agentCatalog.mockResolvedValue({ agents: ROSTER, default_agent: '' })
-    fireEvent.mouseDown(rowByText('Retry'))
+    pressMouse(rowByText('Retry'))
     await waitFor(() => expect(hasRow('oncall')).toBe(true))
   })
 
@@ -569,7 +571,7 @@ describe('command bar — mates view, selection', () => {
   it('navigates into the mate\'s own chat thread and closes the bar', async () => {
     const { onClose } = await openMatesView()
     await waitFor(() => expect(hasRow('oncall')).toBe(true))
-    fireEvent.mouseDown(rowByText('oncall'))
+    pressMouse(rowByText('oncall'))
     expect(navigate).toHaveBeenCalledWith('/members?member=oncall')
     expect(onClose).toHaveBeenCalled()
   })
@@ -579,7 +581,7 @@ describe('command bar — mates view, selection', () => {
     // label would open the page on a crew that does not exist.
     await openMatesView()
     await waitFor(() => expect(hasRow('reviewer')).toBe(true))
-    fireEvent.mouseDown(rowByText('reviewer'))
+    pressMouse(rowByText('reviewer'))
     expect(navigate).toHaveBeenCalledWith('/members?member=qa-bot')
   })
 
@@ -587,7 +589,7 @@ describe('command bar — mates view, selection', () => {
     agentCatalog.mockResolvedValue({ agents: [mate({ name: 'Review & QA' })], default_agent: '' })
     await openMatesView()
     await waitFor(() => expect(hasRow('Review')).toBe(true))
-    fireEvent.mouseDown(rowByText('Review'))
+    pressMouse(rowByText('Review'))
     expect(navigate).toHaveBeenCalledWith('/members?member=Review%20%26%20QA')
   })
 
@@ -637,7 +639,7 @@ describe('command bar — mates view, selection', () => {
     await waitFor(() => expect(rowCount()).toBe(3))
     const input = screen.getByRole('combobox')
     fireEvent.change(input, { target: { value: 'onc' } })
-    fireEvent.mouseDown(rowByText('accountant'))
+    pressMouse(rowByText('accountant'))
     expect(navigate).toHaveBeenCalledWith('/members?member=accountant')
   })
 

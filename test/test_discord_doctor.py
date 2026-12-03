@@ -18,6 +18,8 @@ Three things here are worth more than the line-by-line rendering:
 
 from __future__ import annotations
 
+import asyncio
+import sys
 import urllib.error
 from types import SimpleNamespace
 from typing import Any
@@ -245,12 +247,34 @@ class TestProbeIntentGrants:
     async def test_goes_direct_with_no_proxy_set(self, monkeypatch) -> None:
         for var in _PROXY_VARS:
             monkeypatch.delenv(var, raising=False)
+        # No OS proxy either, whatever the host's own settings say.
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", dict)
         session = _FakeSession(_FakeResp(200, {"id": _APP_ID, "flags": 0}))
         _install_fake_aiohttp(monkeypatch, session)
 
         await intent_probe.probe_intent_grants(_TOKEN)
 
         assert session.proxies == [None]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("no_proxy", "expected"),
+        [("discord.com", None), ("other.example", "http://os-proxy.example:3128")],
+    )
+    async def test_an_os_proxy_honours_no_proxy(self, monkeypatch, no_proxy, expected) -> None:
+        for var in _PROXY_VARS:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("NO_PROXY", no_proxy)
+        monkeypatch.setattr(
+            "kiro_crew.http_proxy._system_proxies",
+            lambda: {"https": "http://os-proxy.example:3128"},
+        )
+        session = _FakeSession(_FakeResp(200, {"id": _APP_ID, "flags": 0}))
+        _install_fake_aiohttp(monkeypatch, session)
+
+        await intent_probe.probe_intent_grants(_TOKEN)
+
+        assert session.proxies == [expected]
 
     @pytest.mark.asyncio
     async def test_honours_a_caller_supplied_timeout(self, monkeypatch) -> None:
@@ -373,7 +397,13 @@ class TestDoctorIntentGrantsWrapper:
         grants = cli_doctor._discord_intent_grants(_TOKEN)
 
         assert grants.known is False
-        assert grants.error == "ValueError"
+        # The name is the one ``asyncio.run`` raises for a non-awaitable: ValueError up
+        # to CPython 3.13 and TypeError from 3.14, on every platform.
+        with pytest.raises((TypeError, ValueError)) as refused:
+            asyncio.run("not awaitable")  # type: ignore[arg-type]
+        raised = type(refused.value).__name__
+        assert raised == ("TypeError" if sys.version_info >= (3, 14) else "ValueError")
+        assert grants.error == raised
 
 
 # ── The doctor section ────────────────────────────────────────────────────────

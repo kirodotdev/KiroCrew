@@ -1311,20 +1311,26 @@ class TestOnlyASTABLELiveKeyRetainsOwnership:
         assert CronService(base_dir=tmp_path).get_job(child.id).session_key == (f"cron:{parent.id}")
 
     @pytest.mark.asyncio
-    async def test_an_agent_sequence_parents_child_stays_owned(self, tmp_path):
-        """A sequential-agent key is three segments but DURABLE, so keep it."""
+    @pytest.mark.parametrize("persistent", [True, False])
+    async def test_an_agent_sequence_parents_child_follows_its_persistence(
+        self, tmp_path, persistent
+    ):
+        """A persistent sequential-agent key is three segments but DURABLE, so keep it.
+
+        A stateless sequence keys each agent afresh on every fire, so its child is
+        released like a stateless single agent's.
+        """
         crons = CronService(base_dir=tmp_path)
         parent = crons.add_job(
             "seq-nightly",
             "sweep",
             every_secs=3600,
-            persistent_session=False,
+            persistent_session=persistent,
             agent_sequence=["researcher", "writer"],
         )
-        assert cron_session_key_is_stable(parent) is True
-        child = crons.add_job(
-            "follow-up", "ping", every_secs=3600, session_key=f"cron:{parent.id}:researcher"
-        )
+        assert cron_session_key_is_stable(parent) is persistent
+        child_key = f"cron:{parent.id}:researcher"
+        child = crons.add_job("follow-up", "ping", every_secs=3600, session_key=child_key)
         state = _make_state({})
         state.crons = crons
 
@@ -1332,9 +1338,8 @@ class TestOnlyASTABLELiveKeyRetainsOwnership:
             state, f"cron_{parent.id}", exact_owner_keys=(f"cron:{parent.id}",)
         )
 
-        assert CronService(base_dir=tmp_path).get_job(child.id).session_key == (
-            f"cron:{parent.id}:researcher"
-        )
+        kept = CronService(base_dir=tmp_path).get_job(child.id).session_key
+        assert kept == (child_key if persistent else "")
 
 
 class TestAChildCannotBeBornUnderADeadParent:

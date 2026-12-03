@@ -11,9 +11,9 @@
     "claude": {
       "literal": "Y",
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
-      "ambient": ["claude-project", "claude-user"],
-      "crew_tool_bytes_ceiling": 155000,
-      "note": "claude-agent-acp 0.94.0 (agent SDK 0.3.303) sends Crew's tool specs in full to the loopback model, about 127 KB; 0.100.0 (agent SDK 0.3.316) deferred them behind ToolSearch in the same setup. Re-measure on the bump."
+      "ambient": ["claude-user"],
+      "crew_tool_bytes_ceiling": 40000,
+      "note": "claude-agent-acp 0.107.0 (agent SDK 0.3.323) sends none of Crew's tool specs on a model request: the largest request to the loopback model carried 13 tools (34669 bytes) and 0 bytes of Crew's: they are deferred, as on 0.100.0 (agent SDK 0.3.316), which deferred them behind ToolSearch in the same setup. 0.94.0 (agent SDK 0.3.303) sent them in full, about 127 KB. Re-measure on the bump."
     },
     "codex": {
       "literal": "Y",
@@ -26,18 +26,20 @@
       "literal": "Y",
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
       "ambient": ["opencode-project", "opencode-user"],
-      "crew_tool_bytes_ceiling": 160000
+      "crew_tool_bytes_ceiling": 161929,
+      "note": "160000 plus the 486 bytes the app_store_search tool adds on this harness (#41498: 159403 bytes without it, 159889 with it, same base) and the bytes the aws_access tool adds (#44032: 161779 bytes measured with a description 449 bytes longer than the one that ships) and the 306 bytes monitor_stop's re-arm sentence adds (#44296) and the 293 bytes the spawn tools' served integer bounds and range text add (#46035: 161929 bytes measured on its head), dropping back to the target once tool specs are deferred (#30603)."
     },
     "goose": {
       "literal": "Y",
       "expansion": {"p-dollar": "L", "p-envprefix": "L"},
-      "ambient": ["goose-user"],
+      "ambient": [],
       "crew_tool_bytes_ceiling": 160000
     },
     "pi": {
       "literal": "-",
       "ambient": ["pi-user"],
-      "crew_tool_bytes_ceiling": 40000
+      "crew_tool_bytes_ceiling": 171081,
+      "note": "171081: an ordinary pi session carries Kiro Crew's core and cron servers since #42217's fix (170788 and 170788 bytes measured on main 23f72347dfba with the fix merged), plus the spawn tools' served integer bounds and range text (#46035: 171081 bytes measured on its head), dropping back to the target once tool specs are deferred (#30603)."
     },
     "deepseek": {
       "literal": "Y",

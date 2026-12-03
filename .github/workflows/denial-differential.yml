@@ -128,6 +128,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -uo pipefail
@@ -139,6 +140,11 @@ jobs:
               git fetch --no-tags origin "$sha" || true
             fi
           done
+
+          # "Before" is the head's fork point on the base branch this checkout fetched,
+          # and the corpus is that branch's tip (docs/ci/denial-differential.md#how-it-answers).
+          fork_point="$(git merge-base "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" 2>/dev/null)" || fork_point="$BASE_SHA"
+          corpus_ref="$(git rev-parse --verify -q "refs/remotes/origin/$BASE_REF^{commit}")" || corpus_ref="$BASE_SHA"
 
           # ONE corpus path, named here. This is the security-conductor's committed
           # seed -- the same file `verify_fix.py` reads -- so the fixer's own
@@ -156,13 +162,13 @@ jobs:
           # the fetch above could not supply, so it cannot tell the two apart;
           # `git ls-tree` prints nothing and exits 0 for an absent path, and
           # exits non-zero when the tree cannot be read.
-          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- "$corpus_path")"; then
-            echo "::error::Could not read the base commit's tree ($BASE_SHA) for $corpus_path. Failing closed rather than classifying against the change's own corpus."
+          if ! listed="$(git ls-tree --name-only "$corpus_ref" -- "$corpus_path")"; then
+            echo "::error::Could not read the base commit's tree ($corpus_ref) for $corpus_path. Failing closed rather than classifying against the change's own corpus."
             exit 1
           fi
           if [ -n "$listed" ]; then
-            if ! git show "$BASE_SHA:$corpus_path" > corpus.json; then
-              echo "::error::$corpus_path is on the base commit ($BASE_SHA) but could not be read. Failing closed rather than classifying against the change's own corpus."
+            if ! git show "$corpus_ref:$corpus_path" > corpus.json; then
+              echo "::error::$corpus_path is on the base commit ($corpus_ref) but could not be read. Failing closed rather than classifying against the change's own corpus."
               exit 1
             fi
           elif [ -f "$corpus_path" ]; then
@@ -184,7 +190,7 @@ jobs:
 
           rc=0
           python scripts/deny_diff.py \
-            --base "$BASE_SHA" \
+            --base "$fork_point" \
             --head "$HEAD_SHA" \
             --corpus corpus.json \
             --platform auto > report.md 2>error.log || rc=$?

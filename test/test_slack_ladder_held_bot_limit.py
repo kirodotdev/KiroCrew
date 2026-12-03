@@ -1,7 +1,7 @@
 """The native Slack ladder never auto-approves a held call.
 
 A held call is under a moved Bot's limit its worker could not carry exactly
-(``mate_held_rules``) or one only a person may answer (``person_holds``). On
+(``mate_held_rules``) or one only a person may approve (``person_ask``). On
 every rung that would approve on its own (a hook grant by name, the spawn rung,
 ``auto`` approval, a trusted session, YOLO) such a call still reaches the
 interactive prompt; a call no held limit covers is approved by that rung as before.
@@ -88,8 +88,9 @@ async def test_every_auto_rung_asks_for_a_held_call_and_approves_the_rest(monkey
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rung", ["hook", "spawn", "auto", "trust", "yolo"])
 @pytest.mark.parametrize("edition", ["lts", "oss"])
+@pytest.mark.parametrize("tool_id", ["web_fetch", "disclose_context"])
 async def test_an_org_ask_on_a_kas_web_call_reaches_the_prompt_on_every_auto_rung(
-    monkeypatch, rung, edition
+    monkeypatch, rung, edition, tool_id
 ):
     """``web_ask_rule``: in LTS no auto rung answers KAS's ask on an organisation's web
     rule; an ``oss`` build approves it on that rung as before."""
@@ -107,7 +108,7 @@ async def test_an_org_ask_on_a_kas_web_call_reaches_the_prompt_on_every_auto_run
         kind=EVENT_PERMISSION_REQUEST,
         title="Fetching https://example.com",
         request_id="r1",
-        harness_tool_id="web_fetch",
+        harness_tool_id=tool_id,
         kas_builtin_ids=True,
         kas_managed_ask=True,
     )
@@ -135,7 +136,7 @@ def _plan_handoff() -> LLMEvent:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rung", ["hook", "spawn", "auto", "trust", "yolo"])
 async def test_a_kas_plan_handoff_reaches_the_prompt_on_every_auto_rung(monkeypatch, rung):
-    """``person_holds``: no auto rung answers a Kiro Agent workflow plan handoff, in any
+    """``person_ask``: no auto rung answers a Kiro Agent workflow plan handoff, in any
     build; ``test_every_auto_rung_asks_for_a_held_call_and_approves_the_rest`` shows
     each rung approving an ordinary call."""
     monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [])
@@ -158,7 +159,7 @@ async def test_a_hook_deny_still_refuses_a_kas_plan_handoff(monkeypatch):
     monkeypatch.setattr(handler, "sel", MagicMock())
     prompt = AsyncMock(return_value=True)
     monkeypatch.setattr(handler, "_request_approval", prompt)
-    verdict = SimpleNamespace(action=handler.TOOL_DENY, reason="blocked by policy")
+    verdict = SimpleNamespace(action=handler.TOOL_DENY, reason="blocked by policy", tier="")
 
     async def gate(fn, *args, **kwargs):
         return verdict

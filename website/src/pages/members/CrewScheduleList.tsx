@@ -1,6 +1,7 @@
 import { AlarmClock, ChevronRight, ExternalLink, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { CronJob } from '../../types'
+import { isAutoPaused as autoPaused, isHealthSignal } from '../../appRunState'
 import { fmtDateTimeNumeric, fmtDuration } from '../../i18n/format'
 import { timeAgo } from '../../utils/timeAgo'
 import { cn } from '../../lib/utils'
@@ -11,6 +12,9 @@ const SCHEDULE_STATE_KEYS = {
   on: 'pages.membersPage.schedule_state_on',
   paused: 'pages.membersPage.schedule_state_paused',
   running: 'pages.membersPage.schedule_state_running',
+  // The Schedule page's own badge for a cron that matches no calendar date
+  // (`0 0 31 2 *`): the gateway says so in the row's `never_runs`.
+  'never-runs': 'pages.schedulePage.never_runs',
 } as const
 
 /** `remaining` seconds as the largest two non-zero units, the goal chip's reading.
@@ -32,6 +36,7 @@ function lastRunFailed(job: CronJob): boolean {
     && job.last_status !== 'pending'
 }
 
+
 /**
  * The profile card's Schedules tab: one readable row per schedule that wakes
  * this crewmate. Name first; when it runs under it; then the two facts a person
@@ -46,8 +51,8 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
   error?: boolean
   nowTs: number
   onOpenAll: () => void
-  /** Open one job's detail on the Schedule page. */
-  onOpenJob: (id: string) => void
+  /** Open one job's detail on the Schedule page; `logs` opens its run log. */
+  onOpenJob: (id: string, tab?: 'logs') => void
   onCreate: () => void
   /** The mate already wakes on its own (its Heartbeat is on, the row above
    *  this list): the empty line then says only that there are no schedules. */
@@ -59,7 +64,12 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
   const { t } = useTranslation()
   const sorted = [...jobs].sort((a, b) => (a.next_run_ts ?? Infinity) - (b.next_run_ts ?? Infinity))
   const next = sorted.find((j) => j.enabled && (j.next_run_ts ?? 0) > nowTs)
-  const hasFailedRun = sorted.some(lastRunFailed)
+  // The notice follows the app health rule (`isHealthSignal`): a job the user
+  // paused is not something to act on, but a job Kiro Crew paused after failing
+  // is the worst case, so it is named first.
+  const failing = sorted.filter((j) => lastRunFailed(j) && isHealthSignal(j))
+  failing.sort((a, b) => Number(autoPaused(b)) - Number(autoPaused(a)))
+  const firstFailed = failing[0]
 
   return (
     <div className="flex flex-col gap-3" data-testid="crew-schedule-list">
@@ -98,7 +108,7 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
       ) : (
         <ul className="list-none m-0 p-0 rounded-2xl border border-border bg-bg overflow-hidden">
           {sorted.map((j) => {
-            const state = j.is_running ? 'running' : j.enabled ? 'on' : 'paused'
+            const state = j.is_running ? 'running' : j.enabled ? (j.never_runs ? 'never-runs' : 'on') : autoPaused(j) ? 'auto-paused' : 'paused'
             const last = j.last_run_ts ? timeAgo(j.last_run_ts) : null
             const failed = lastRunFailed(j)
             return (
@@ -118,11 +128,16 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
                           'ml-auto shrink-0 text-[10.5px] font-semibold px-2 py-0.5 rounded-full',
                           state === 'running' && 'bg-accent-subtle text-accent',
                           state === 'on' && 'bg-ok-subtle text-ok-text',
+                          state === 'never-runs' && 'bg-warn-subtle text-warn-text',
                           state === 'paused' && 'bg-bg-hover text-muted',
+                          state === 'auto-paused' && 'bg-danger-subtle text-danger-text',
                         )}
+                        title={state === 'never-runs' ? t('pages.schedulePage.never_runs_hint') : undefined}
                         data-testid="crew-schedule-state"
                       >
-                        {t(SCHEDULE_STATE_KEYS[state])}
+                        {state === 'auto-paused'
+                          ? t('pages.membersPage.schedule_state_auto_paused', { count: j.consecutive_failures })
+                          : t(SCHEDULE_STATE_KEYS[state])}
                       </span>
                     </span>
                     <span className="block text-[12.5px] text-text mt-0.5 truncate">{j.schedule}</span>
@@ -138,6 +153,12 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
                           {t('pages.membersPage.schedule_next_run', { time: inDuration(j.next_run_ts! - nowTs) })}
                         </span>
                       )}
+                      {/* Where the next run would read: the Schedule page's own
+                          note, so the reason is in the row text, not only in the
+                          pill's tooltip. */}
+                      {state === 'never-runs' && (
+                        <span className="text-warn" data-testid="crew-schedule-never-runs-note">{t('pages.schedulePage.never_runs_note')}</span>
+                      )}
                     </span>
                   </span>
                   <ChevronRight size={16} className="shrink-0 mt-0.5 text-muted" aria-hidden="true" />
@@ -148,9 +169,17 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
         </ul>
       )}
 
-      {hasFailedRun && (
+      {firstFailed && (
         <ErrorNotice
-          message={t('pages.membersPage.schedule_run_failed_notice')}
+          message={failing.length > 1
+            ? t('pages.membersPage.schedule_failed_notice_more', { name: firstFailed.name, count: failing.length - 1 })
+            : t('pages.membersPage.schedule_failed_notice', { name: firstFailed.name })}
+          // The run log opens the job's dialog, whose Resume sits beside the Logs tab.
+          actions={
+            <button type="button" onClick={() => onOpenJob(firstFailed.id, 'logs')} data-testid="crew-schedule-open-log">
+              {t('pages.membersPage.schedule_open_run_log')}
+            </button>
+          }
           askAgent
           testId="crew-schedule-run-error"
         />

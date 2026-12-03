@@ -116,8 +116,8 @@ def _remove_if_finished_run(log: ConversationLog, key: str, active_keys: Contain
 
     The verdict and the delete share one hold of the transcript lock, so a row
     written between them cannot be deleted with the file. *active_keys* is asked
-    again inside that hold: a sequence step can register its stable key while the
-    pass runs, and it writes its execution record under the same lock.
+    again inside that hold: a sequence step can register its key while the pass
+    runs, and it writes its execution record under the same lock.
     """
     try:
         with log._locked(key):

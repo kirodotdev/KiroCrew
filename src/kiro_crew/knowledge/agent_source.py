@@ -572,8 +572,10 @@ async def _add_agent_document(
     # items, so the next add of this document neither replaces them nor is
     # refused by `find_document_by_hash`, and the content is stored twice.
     recorded_ids: list[str] = []
+    kept = False  # an item of the stored version was edited while this text was read
 
     def _record_ownership(new_ids: list[str]) -> None:
+        nonlocal kept
         # Runs INSIDE the finalize hop's delete transaction
         # (``on_committed_in_txn=True`` below), so this takes no transaction
         # and never commits: the old group's delete and this row commit as one
@@ -581,8 +583,12 @@ async def _add_agent_document(
         # "previous version deleted, new version named by no row" with this
         # attempt's intent marker still present -- which the residue sweep then
         # read as crash residue and deleted, losing the document's only copy.
-        _write_state_row(store, source_id, slug, content_hash, new_ids, title,
-                         source_uri=source_uri)
+        # The pipeline hands back the old group when it kept it; the row then stays
+        # as it was, so this document's next add reads again.
+        kept = bool(new_ids) and set(new_ids) <= set(old_item_ids)
+        if not kept:
+            _write_state_row(store, source_id, slug, content_hash, new_ids, title,
+                             source_uri=source_uri)
         # The ownership row and the intent marker live in separate tables, so
         # writing the row does not touch the marker; drop THIS attempt's marker
         # explicitly so a finished ingest leaves no crash evidence behind. But a
@@ -652,6 +658,7 @@ async def _add_agent_document(
                 on_committed=_record_ownership,
                 on_duplicate=_finalize_deduped,
                 on_committed_in_txn=True,
+                keep_edited_group=True,
             )
         except ImportChunkBudgetError as exc:
             # The cross-file import budget refused this add. Surface WHY to the
@@ -726,6 +733,11 @@ async def _add_agent_document(
             return {"status": "error",
                     "error": f"ingestion did not complete (status={status})"}
 
+    if kept:
+        return {"status": "duplicate",
+                "reason": "the stored version was kept: one of its chunks was edited "
+                          "while this version was read",
+                "slug": slug, "source_id": source_id}
     new_ids = list(recorded_ids)
     sel().log_tool_invocation(
         session_key="gateway", agent="knowledge-agent-source",

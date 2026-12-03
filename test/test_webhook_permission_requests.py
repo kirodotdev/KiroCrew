@@ -215,6 +215,15 @@ def test_gate_deny_is_audited_then_rejected(monkeypatch):
     assert result_text == "hello world"
 
 
+def test_a_gate_deny_row_names_the_rule_that_refused(monkeypatch):
+    verdict = ToolHookResult(action=TOOL_DENY, reason="Blocked by security policy")
+    verdict.tier = "sensitive-bash"
+    _client, sel, _gate, _text = _drive(monkeypatch, TOOL_DENY, gate_result=verdict)
+
+    (row,) = _denial_rows(sel)
+    assert (row["error"], row["metadata"]) == ("hook_deny", {"rule_id": "sensitive-bash"})
+
+
 def test_gate_would_ask_fails_closed(monkeypatch):
     """TOOL_ALLOW means "ask the user" interactively; headless it must deny."""
     client, sel, _gate, _text = _drive(monkeypatch, gate_action=TOOL_ALLOW)
@@ -473,7 +482,8 @@ def test_an_unauditable_auto_approve_steers_the_audit_cause(monkeypatch):
 
 
 @pytest.mark.parametrize("edition", ["lts", "oss"])
-def test_an_org_ask_on_a_kas_web_call_is_refused_by_a_webhook_turn(monkeypatch, edition):
+@pytest.mark.parametrize("tool_id", ["web_fetch", "disclose_context"])
+def test_an_org_ask_on_a_kas_web_call_is_refused_by_a_webhook_turn(monkeypatch, edition, tool_id):
     """``web_ask_rule``: nobody is attached to a webhook turn, so in LTS a hook
     auto-approve does not answer KAS's ask on an organisation's web rule."""
     from types import SimpleNamespace
@@ -485,7 +495,7 @@ def test_an_org_ask_on_a_kas_web_call_is_refused_by_a_webhook_turn(monkeypatch, 
         title="Fetching https://example.com",
         tool_kind="fetch",
         is_shell=False,
-        harness_tool_id="web_fetch",
+        harness_tool_id=tool_id,
         kas_builtin_ids=True,
         kas_managed_ask=True,
     )
@@ -498,9 +508,9 @@ def test_an_org_ask_on_a_kas_web_call_is_refused_by_a_webhook_turn(monkeypatch, 
 
 
 def test_a_kas_plan_handoff_is_refused_by_a_webhook_turn(monkeypatch):
-    """``person_holds``: nobody is attached to a webhook turn, so a hook auto-approve
+    """``person_ask.plan_handoff``: nobody is attached to a webhook turn, so a hook auto-approve
     does not answer a Kiro Agent workflow plan handoff, in any build."""
-    from kiro_crew.person_holds import PLAN_HANDOFF_CODE
+    from kiro_crew.person_ask import PLAN_TERM
 
     client = _SteeringClient()
     client._permission_event = _permission_event(
@@ -511,5 +521,5 @@ def test_a_kas_plan_handoff_is_refused_by_a_webhook_turn(monkeypatch):
     )
     _client, sel, _gate, _text = _drive(monkeypatch, TOOL_AUTO_APPROVE, client=client)
     assert client.approved == [] and client.rejected == [_REQUEST_ID]
-    assert [r["error"] for r in _denial_rows(sel)] == [PLAN_HANDOFF_CODE]
+    assert [r["error"] for r in _denial_rows(sel)] == [PLAN_TERM]
     assert "hands a Kiro Workflows run its plan" in _notice(client)

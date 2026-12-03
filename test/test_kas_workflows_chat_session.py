@@ -129,12 +129,12 @@ def test_workflow_tools_join_only_the_active_agents_list_without_mutating_it():
         "update_workflow",
         "save_workflow_definition",
         "validate_workflow",
+        "send_message",
     ]
     assert mine["tools"] == ["fs_read", "run_workflow"], "the caller's batch is not mutated"
     assert out[1] is other and out[2] is star
     assert chat.with_workflow_tools([star], "wild")[0]["tools"] == "*"
     assert chat.with_workflow_tools(None, "kirocrew") is None
-    assert "send_message" not in chat.WORKFLOW_CHAT_TOOLS
 
 
 @pytest.mark.parametrize("session_key", ["subagent:abc", "cron:daily", "taskrunner_1", ""])

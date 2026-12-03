@@ -1415,7 +1415,13 @@ private core names (`llm_helpers._steer_host_deny`, `llm_helpers._extract_json_o
 `workflows.registry._await_owned`); the app's own repository resolves each by name from
 the running gateway through a host shim of its own, failing closed when one is missing,
 until a public surface replaces it. Such a name blocks deleting the wheel copy, not
-pinning it (driver decision 4 in #26967, comment 6729725443).
+pinning it (driver decision 4 in #26967, comment 6729725443). The member provisioning
+and member turns have one from App Kit level 36: `ctx.members` creates, runs and retires
+the app's own Bots ([app-kit-platform](app-kit-platform.md) §54), and the wheel copy
+declares `permissions.members`, so the adopted copy may declare it too. A turn through it
+runs on the Bot's worker on a session of the app's own and starts no other work, so the
+adopted copy's roles carry their prompt in the turn's text rather than in an agent of the
+app's.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at

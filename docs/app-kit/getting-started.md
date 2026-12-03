@@ -214,11 +214,14 @@ Available in `@kirocrew/app-sdk`:
 | `useChatLauncher()` | `openChat`: open a new chat or target `slotKey`; set `autoSend: false` for an unsent draft. `createChat`: create or reopen the person's chat your manifest's `permissions.chatLaunch` declares, without declaring `/api/chat/slots`, and resolve to its key; seam level 10, so feature-detect `createChat` ([API reference](api-reference.md#app-sdk-hooks-dashboard-ui)) |
 
 `useAppInfo().active` tells your app whether its host surface is the one the user is
-looking at. A routed `ui.pages` page is always the visible surface, so it reads `true`.
+looking at. A routed `ui.pages` page reads `true` while it is on screen, and `false`
+while the dashboard keeps it running after the person left (`useKeepAlive`).
 A `contributes.panelTabs` side-panel tab is different: it stays MOUNTED while hidden —
 behind another tab, with the panel closed, or while another chat is active — so that
 switching back does not discard your component's state. Poll on an interval, hold a
 global hotkey, or run an animation loop and it keeps costing while nobody can see it.
+While `active` is `false`, `useNavigate` and `useChatLauncher().openChat` do nothing,
+so a hidden tab or page cannot move the dashboard the person is using.
 
 ```tsx
 const { active } = useAppInfo()
@@ -371,6 +374,16 @@ use the toggle methods instead. Foreign and missing job IDs are refused.
 `await ctx.cron.run_job_async(job_id)` runs an owned job now, paused or not,
 without touching its schedule. It returns `False` when a run of that job is
 already in flight, and has no sync form.
+
+To decide what to pause or resume, read your jobs fresh with
+`await ctx.cron.list_jobs_async(include_disabled=True)` (App Kit seam level 27): it
+re-reads the cron store under its lock, so a pause the owner just made from the CLI or
+the dashboard is seen, which `list_jobs()`'s in-memory snapshot can miss for one timer
+poll, and it lists only your app's own jobs. Then call
+`ctx.cron.raise_if_store_unreadable()` before you conclude there is nothing to change:
+an unreadable `crons.json` loads as an empty list, and this raises the backend SDK's
+`CronStoreUnreadable` (a `ValueError`) for it, so report that instead of a no-op. A host
+below level 27 has neither method; test with `getattr`.
 
 The `add_job*` methods accept `approval_mode`, `timeout_secs` and `timeout` at
 create time. Pass `approval_mode="auto"` for an unattended agent job: the

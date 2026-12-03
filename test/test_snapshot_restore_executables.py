@@ -160,6 +160,22 @@ def test_merge_does_not_name_a_bundle_job_the_home_already_has(tmp_path, monkeyp
     assert "script-job" in paused and "cmd-job" not in paused
 
 
+def test_a_command_cron_windows_cannot_run_is_not_listed_to_resume(tmp_path, monkeypatch, capsys):
+    # Native Windows refuses every command cron at fire, so the restore keeps it paused
+    # but prints it apart from the jobs it tells the user to resume.
+    import kiro_crew.mcp_cron as mcp_cron
+
+    monkeypatch.setattr(mcp_cron, "_command_cron_platform_refusal", lambda: "Error: no shell")
+    home = tmp_path / "home"
+    assert _restore(_full_bundle(tmp_path), home, monkeypatch) == 0
+    _assert_executables_off(home)
+    out = capsys.readouterr().out
+    resumable = out.split("Restored PAUSED:", 1)[1].split("Schedules page", 1)[0]
+    assert "script-job" in resumable and "cmd-job" not in resumable
+    windows = out.split("cannot run on Windows", 1)[1].split("message cron", 1)[0]
+    assert "cmd-job" in windows and "script-job" not in windows
+
+
 def test_refused_cron_merge_names_no_paused_job(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     home.mkdir()

@@ -37,14 +37,16 @@ import ThinkingBlock from './ThinkingBlock'
 import ToolCallLine from './ToolCallLine'
 import NudgeCard, { nudgeMatchesLoop } from './NudgeCard'
 import ConversationCard, { CARD_ROLE, changeCardShownAgainBelow } from '../../cards/ConversationCard'
-import { opensTurn } from './RecoveryCard'
-import { SystemNoticeRow, isSystemNoticeRow } from './CompactionCard'
+import RecoveryCard, { opensTurn, resolveInjectCard } from './RecoveryCard'
+import { SystemNoticeRow } from './CompactionCard'
+import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
 import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './ErrorCard'
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
 import { isKasSignedOut, resolveGatewayNotice } from './gatewayNotice'
+import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
 import CrewPausedNoticeCard from './CrewPausedNoticeCard'
 import McpSignInNeededNotice, { isMcpSignInNeededNotice } from './McpSignInNeededNotice'
@@ -54,9 +56,11 @@ import { KasInlineRunCard, extractKasWorkflowId, isKasRunWorkflowTool } from '..
 import { KasTurnMarkerRow, parseKasTurnMarker, KasEventMarkerRow, parseKasEventMarker } from '../../components/workflows/kas/KasTurnMarker'
 import { KasWorkflowToolLine, kasWorkflowToolKind } from '../../components/workflows/kas/KasWorkflowToolLine'
 import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './SubagentRunCard'
-import WorkflowCompletionCard, { isWorkflowCompletionMessage } from './WorkflowCompletionCard'
+import WorkflowCompletionCard from './WorkflowCompletionCard'
+import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
-import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from './subagentCompletion'
+import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
+import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
 import { REASONING_ROLES, hasReasoningContent } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
 import { parseFileRecord } from '../../lib/fileRecord'
@@ -75,8 +79,6 @@ import { renderUserContent } from './ChatPageMessageContent'
 import { fmtMessageTimeFull } from './messageTime'
 import type { ChatMessage } from '../../types'
 import { isToolCallRow } from '../../lib/toolRowContract'
-import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
-import { replyTurnStats } from './replyFooter'
 
 /** Disclosure-map identity for a tool row (#8204). messageRowKey is
  *  `${role}-${clientTs ?? ts}` and tool rows are never clientTs-stamped, so a
@@ -96,11 +98,6 @@ export function toolDisclosureKey(m: ChatMessage, key: string): string {
   if (m.role !== 'tool') return key
   const tcid = m.meta?.tool_call_id
   return typeof tcid === 'string' && tcid ? `${key}-${tcid}` : key
-}
-
-/** A reply that has no visible content in a crewmate chat. */
-function isHiddenCrewmateReply(m: ChatMessage): boolean {
-  return isHiddenInvisibleAssistantRow(m, { fileChips: false, steerChip: false })
 }
 
 export interface TranscriptRendererOptions {
@@ -141,8 +138,8 @@ export interface TranscriptRendererOptions {
   /** Open a directory in the host's side panel. Same #3300 blocker. */
   onFolderOpen?: (path: string) => void
   /** Reveal the Crew (Workers) tab from the Crew Mode dispatch-notice button.
-   *  Host-owned because it must close the find pane (which keeps the dock
-   *  unmounted while open) and rebind a background pane's slot to the active one
+   *  Host-owned because it must end the history search, as every tab opened
+   *  from the chat does, and rebind a background pane's slot to the active one
    *  before opening — neither reachable from the card. Absent (a side/embedded
    *  chat, a crew window) leaves the card's button inert, the same opt-in shape
    *  as the other host reveals above. */
@@ -187,8 +184,9 @@ export interface TranscriptRendererOptions {
    *  the very mechanics the surface hides. Off (default) the SDK's `user`
    *  entry is used unchanged. */
   hideSteerBadge?: boolean
-  /** Fix affordance for an `auth_required` row: deep-link to the Kiro sign-in
-   *  card in Settings. Omitted on a surface with no settings route. */
+  /** Set where the surface offers Kiro Crew's own sign-in on an `auth_required`
+   *  row: the row then draws the Sign in strip, which opens the sign-in dialog
+   *  in place. Omitted (embed, popout, a crew window's peer rows): plain text. */
   onOpenSignIn?: () => void
   /** True while Kiro's own sign-in works (`/api/kas-login`). The newest
    *  `kas_signed_out` row then offers Resume with the sign-in, since a
@@ -464,6 +462,18 @@ export function createTranscriptRenderers(
 
   return [
     {
+      // The SDK default's card, except for a Resume press inside a run of
+      // identical failures: the run's one card stands for it (`errorRuns.ts`).
+      id: 'recovery_inject',
+      roles: ['*'],
+      match: m => m.role === 'inject' && resolveInjectCard(m) !== null,
+      render: (m, ctx) => {
+        const parsed = resolveInjectCard(m)
+        if (!parsed || selectErrorRuns(ctx.messages).folded.has(m)) return null
+        return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} />)
+      },
+    },
+    {
       id: 'warm_task_brief_claim',
       roles: ['notice'],
       match: m => m.meta?.kind === 'warm_task_brief_claim',
@@ -491,7 +501,7 @@ export function createTranscriptRenderers(
       id: 'mcp_sign_in_needed',
       roles: ['notice'],
       match: isMcpSignInNeededNotice,
-      render: (m, ctx) => ctx.row(<McpSignInNeededNotice key={ctx.key} content={m.content} meta={m.meta} />),
+      render: (m, ctx) => ctx.row(<McpSignInNeededNotice key={ctx.key} content={m.content} meta={m.meta} slot={o.slot} />),
     },
     {
       // The main chat's one "You paused the crew" row (conductor mode Pause all).
@@ -727,16 +737,16 @@ export function createTranscriptRenderers(
       id: 'conversation_card',
       roles: [CARD_ROLE],
       // In a crewmate's chat the card is the crewmate's own message: it joins
-      // the run of the reply that explains it, in the same column and exactly
-      // as wide as a reply.
+      // the run of the reply that explains it, in the same column, and spans
+      // that column.
       render: (m, ctx) => {
         const shownAgainBelow = changeCardShownAgainBelow(m, ctx.messages, ctx.index)
         if (!crewmate) return ctx.row(<ConversationCard message={m} slot={o.slot} shownAgainBelow={shownAgainBelow} />)
         const pos = crewmateRunPosition(ctx.messages, ctx.index, crewmateTranscriptOf())
         return ctx.row(
           <CrewmateMessage pos={pos}>
-            {/* Same cap as a crewmate bubble (72ch at the message font size). */}
-            <div className="max-w-[72ch]" style={{ fontSize: 'var(--mc-message-font-size, 14px)' }}>
+            {/* The content column (--mc-content-width): the card takes no intrinsic width. */}
+            <div className="max-w-full" style={{ fontSize: 'var(--mc-message-font-size, 14px)' }}>
               <CardCornersContext.Provider value={crewmateCornerClass(pos)}>
                 <CardAuthorContext.Provider value={crewmate.label || crewmate.name}>
                   <ConversationCard message={m} slot={o.slot} shownAgainBelow={shownAgainBelow} />
@@ -813,12 +823,7 @@ export function createTranscriptRenderers(
           render: (m: ChatMessage, ctx: MessageRenderContext) => {
             // Run position reads turn boundaries off the UNFILTERED transcript
             // (a patrol wake between two replies is filtered from `ctx.messages`).
-            const transcript = crewmateTranscriptOf()
-            const pos = crewmateRunPosition(ctx.messages, ctx.index, transcript)
-            const transcriptIndex = transcript?.indexOf(m) ?? -1
-            const turnStats = transcript && transcriptIndex >= 0
-              ? replyTurnStats(m, transcript, transcriptIndex, isHiddenCrewmateReply)
-              : replyTurnStats(m, ctx.messages, ctx.index)
+            const pos = crewmateRunPosition(ctx.messages, ctx.index, crewmateTranscriptOf())
             // The run ends here (single / end): the row after it is a boundary
             // the user sees or the turn ended, so this bubble is the one that
             // carries the hover actions. No "Steered" chip on any bubble: in a
@@ -827,12 +832,16 @@ export function createTranscriptRenderers(
             // mechanics this surface hides (#17838). The marker is still
             // stripped from the prose. No file-change chips either: the
             // mate's writes (notes, scripts, its page) are not what the user
-            // reviews here (#30233).
+            // reviews here (#30233). No turn stats line either: the chat
+            // hides the turn's tool steps, quiet wakes and say-nothing
+            // replies, so the model, credits and elapsed time of the whole
+            // turn describe work the reader cannot see and read as wrong
+            // next to the short reply they do see (#45202).
             const bubble = renderAssistantBubble(m, ctx, crewmateBubbleClass(pos), {
               forceFooter: pos === 'single' || pos === 'end',
               suppressSteerAck: true,
               hideFileChanges: true,
-              turnStats,
+              hideTurnStats: true,
               // A crewmate's reply is prose about the crew's own work, so it
               // names sessions constantly. Same triple the single-chat page
               // hands its bubble, and `m.ts` with it so the SHORT form resolves
@@ -846,6 +855,9 @@ export function createTranscriptRenderers(
               revealActions: o.revealActions,
               copyOnSelect: o.copyOnSelect,
               linkPreviews: o.linkPreviews,
+              // The heading inside the bubble names the same speaker as the
+              // group around it, not the product.
+              speakerName: crewmate.label || crewmate.name,
             })
             if (bubble === null) return null
             return ctx.row(
@@ -861,6 +873,11 @@ export function createTranscriptRenderers(
       id: 'error',
       roles: ['error'],
       render: (m, ctx) => {
+        // A run of identical failures draws one card, on its first row
+        // (`errorRuns.ts`): the later rows draw nothing.
+        const runs = selectErrorRuns(ctx.messages)
+        if (runs.folded.has(m)) return null
+        const attempts = runs.attemptsByLead.get(m)
         // A gateway status row draws localized copy keyed on its notice token.
         // A transient-5xx retry the gateway is already running is routine
         // status, not a failure: a soft NoticeCard. Every other family keeps the
@@ -896,7 +913,9 @@ export function createTranscriptRenderers(
         // stamp only selects it.
         const featureRequestFormUrl =
           offersFeatureRequestForm(m) && isFeatureRequestRefusal(ctx.messages, ctx.index) ? feedbackTracker().formUrl : undefined
-        const newest = ctx.index === lastErrorIndex(ctx.messages)
+        // A run's card stands for its newest row, the one Resume would rerun.
+        const lastError = lastErrorIndex(ctx.messages)
+        const newest = attempts ? ctx.messages[lastError] === attempts[attempts.length - 1] : ctx.index === lastError
         // The same session start failed twice in a row (Resume between them
         // re-issued it): a third press would fail the same way, and the server
         // refuses it (`session_start_repeat`). Only the NEWEST row decides --
@@ -971,6 +990,8 @@ export function createTranscriptRenderers(
             freshSession={o.freshSession}
             onRepairImages={imageRepair && newest && imageRepairIsNewest(ctx.messages) ? o.onRepairImages : undefined}
             repairImages={o.repairImages}
+            attempts={attempts}
+            disclosureKey={ctx.key}
           />,
         )
       },
@@ -1020,8 +1041,12 @@ export function createTranscriptRenderers(
                 // crewmate keeps the neutral surface.
                 tone={crewmate ? 'accent' : 'default'}
                 continuesRun={continuesAuthorRun(ctx.messages, ctx.index)}
+                messageIndex={ctx.index}
+                messageTs={m.ts}
                 onReplyInThread={replyInThreadFor(m, ctx)}
                 onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
+                onJumpToQuote={ctx.onJumpToQuote}
+                onJumpToQuotedText={ctx.onJumpToQuotedText}
               />
               {threadFooterFor(m, ctx, 'end')}
             </>,
@@ -1037,7 +1062,14 @@ export function createTranscriptRenderers(
           roles: ['assistant', 'streaming'],
           render: (m: ChatMessage, ctx: MessageRenderContext) => {
             const bubble = renderAssistantBubble(m, ctx, undefined, { redactionSlot: o.revealSlot, messageTs: m.ts, copyOnSelect: o.copyOnSelect, linkPreviews: o.linkPreviews })
-            return bubble === null ? null : ctx.wrapper(bubble)
+            if (bubble === null) return null
+            // Workers under the pane's latest conductor reply (Feature Preview, off
+            // by default), read from this pane's own rows: split view is one of
+            // the places the sidebar row is out of sight.
+            const workers = o.onOpenCrewTab && m.role === 'assistant'
+              ? <CrewReplyStatus slotKey={o.revealSlot} message={m} messages={ctx.messages} running={ctx.running} askAgent={ctx.handOff !== false} onOpenWorkers={o.onOpenCrewTab} />
+              : null
+            return ctx.wrapper(workers ? <div className="flex flex-col min-w-0">{bubble}{workers}</div> : bubble)
           },
         } satisfies MessageRenderer]
       : []),

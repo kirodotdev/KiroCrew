@@ -71,6 +71,9 @@ export interface WidgetArtifact {
   probeError: string | null
   /** Star when unstarred, unstar when starred. */
   toggleArtifact: () => Promise<void>
+  /** Probe again past the cached answer: the slug when the artifact exists now,
+   *  else null. A probe that ran before the message was finalized cached a 404. */
+  recheckExisting: () => Promise<string | null>
 }
 
 export function useWidgetArtifact({ body, title = 'Widget', slug, messageTs, slotKey }: WidgetArtifactInputs): WidgetArtifact {
@@ -111,6 +114,12 @@ export function useWidgetArtifact({ body, title = 'Widget', slug, messageTs, slo
     ? (savedProbe.error instanceof Error ? savedProbe.error.message : String(savedProbe.error))
     : null
   const existingSlug = savedProbe.data?.exists ? effectiveSlug : null
+  const { refetch } = savedProbe
+  const recheckExisting = useCallback(async () => {
+    if (!effectiveSlug) return null
+    const { data } = await refetch({ cancelRefetch: false })
+    return data?.exists ? effectiveSlug : null
+  }, [effectiveSlug, refetch])
   const savedSlug = savedProbe.data?.pinned ? effectiveSlug : null
 
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -198,6 +207,7 @@ export function useWidgetArtifact({ body, title = 'Widget', slug, messageTs, slo
     saveError,
     probeError,
     toggleArtifact: savedSlug ? removeArtifact : saveAsArtifact,
+    recheckExisting,
   }
 }
 
@@ -243,13 +253,9 @@ export function WidgetStarButton({ artifact }: { artifact: WidgetArtifact }) {
       onClick={toggleArtifact}
       disabled={saving || !effectiveSlug}
       className={saving ? 'cursor-wait' : ''}
-      title={
-        !effectiveSlug
-          ? i18nT('components.widgetFrame.cannot_star_widget_has_no_slug_or_message_contex')
-          : savedSlug
-            ? i18nT('components.widgetFrame.starred_as_click_to_remove', { name: savedSlug })
-            : i18nT('components.widgetFrame.star_as_artifact')
-      }
+      // A native title only while disabled: the label tip would only repeat the
+      // label, and the title says why the star is off.
+      title={effectiveSlug ? undefined : i18nT('components.widgetFrame.cannot_star_widget_has_no_slug_or_message_contex')}
       aria-label={savedSlug ? i18nT('components.widgetFrame.remove_artifact_from_library', { name: savedSlug }) : i18nT('components.widgetFrame.star_as_artifact')}
     >
       <Star size={12} fill={savedSlug ? 'currentColor' : 'none'} />
