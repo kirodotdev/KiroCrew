@@ -6893,7 +6893,9 @@
         "skill_set_aside_title": "你的技能“{{name}}”副本已移到一旁",
         "skill_set_aside_body": "它与内置技能“{{name}}”不一致，因此内置版本使用了这个名称。你的副本已移到 {{path}}，不再加载。要再次使用它，请把该文件夹重命名为任何内置技能都没有使用的名称，并去掉开头的点。",
         "kas_telemetry_unconfirmed_title": "{{productName}} 已请求 KAS 关闭遥测",
-        "kas_telemetry_unconfirmed_body": "kiro-cli 遥测已关闭，因此 {{productName}} 请求 KAS 引擎也关闭其遥测。KAS 不会对此作出确认，所以 {{productName}} 无法检查是否已生效。"
+        "kas_telemetry_unconfirmed_body": "kiro-cli 遥测已关闭，因此 {{productName}} 请求 KAS 引擎也关闭其遥测。KAS 不会对此作出确认，所以 {{productName}} 无法检查是否已生效。",
+        "kiro_cli_on_kas_title": "Kiro CLI 现在运行在 Kiro Agent 上",
+        "kiro_cli_on_kas_body": "Kiro CLI 现在运行在 Kiro Agent 上，所以新会话已经在用它。打开“代理运行框架”，把 Kiro Agent 保存为你的设置。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",

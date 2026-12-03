@@ -7253,7 +7253,9 @@
         "skill_set_aside_title": "Tu copia de la habilidad \"{{name}}\" se apartó",
         "skill_set_aside_body": "No coincidía con la habilidad integrada \"{{name}}\", así que la versión integrada tomó ese nombre. Tu copia se movió a {{path}} y ya no se carga. Para volver a usarla, cambia el nombre de esa carpeta por uno que no use ninguna habilidad integrada, sin el punto inicial.",
         "kas_telemetry_unconfirmed_title": "{{productName}} le pidió a KAS que desactivara la telemetría",
-        "kas_telemetry_unconfirmed_body": "Tu telemetría de kiro-cli está desactivada, así que {{productName}} le pidió al motor KAS que también desactivara su telemetría. KAS no lo confirma, así que {{productName}} no puede comprobar que haya surtido efecto."
+        "kas_telemetry_unconfirmed_body": "Tu telemetría de kiro-cli está desactivada, así que {{productName}} le pidió al motor KAS que también desactivara su telemetría. KAS no lo confirma, así que {{productName}} no puede comprobar que haya surtido efecto.",
+        "kiro_cli_on_kas_title": "Kiro CLI ahora funciona con Kiro Agent",
+        "kiro_cli_on_kas_body": "Kiro CLI ahora funciona con Kiro Agent, así que las sesiones nuevas ya usan Kiro Agent. Abre Harness del agente para guardar Kiro Agent como tu configuración."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",

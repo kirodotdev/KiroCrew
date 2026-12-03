@@ -7253,7 +7253,9 @@
         "skill_set_aside_title": "Ta copie de la compétence « {{name}} » a été mise de côté",
         "skill_set_aside_body": "Elle ne correspondait pas à la compétence intégrée « {{name}} », la version intégrée a donc pris ce nom. Ta copie a été déplacée vers {{path}} et n’est plus chargée. Pour l’utiliser à nouveau, renomme ce dossier avec un nom qu’aucune compétence intégrée n’utilise, sans le point initial.",
         "kas_telemetry_unconfirmed_title": "{{productName}} a demandé à KAS de désactiver la télémétrie",
-        "kas_telemetry_unconfirmed_body": "Ta télémétrie kiro-cli est désactivée, {{productName}} a donc demandé au moteur KAS de désactiver aussi sa télémétrie. KAS ne le confirme pas, {{productName}} ne peut donc pas vérifier que la désactivation a pris effet."
+        "kas_telemetry_unconfirmed_body": "Ta télémétrie kiro-cli est désactivée, {{productName}} a donc demandé au moteur KAS de désactiver aussi sa télémétrie. KAS ne le confirme pas, {{productName}} ne peut donc pas vérifier que la désactivation a pris effet.",
+        "kiro_cli_on_kas_title": "Kiro CLI tourne désormais sur Kiro Agent",
+        "kiro_cli_on_kas_body": "Kiro CLI tourne désormais sur Kiro Agent, donc les nouvelles sessions utilisent déjà Kiro Agent. Ouvre Harness de l’agent pour enregistrer Kiro Agent comme ton réglage."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",

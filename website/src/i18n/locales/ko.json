@@ -6893,7 +6893,9 @@
         "skill_set_aside_title": "스킬 ‘{{name}}’의 내 사본을 따로 보관했습니다",
         "skill_set_aside_body": "기본 제공 스킬 ‘{{name}}’와(과) 일치하지 않아 기본 제공 버전이 그 이름을 사용합니다. 내 사본은 {{path}}(으)로 옮겨졌으며 더 이상 로드되지 않습니다. 다시 사용하려면 앞의 점을 빼고, 어떤 기본 제공 스킬도 쓰지 않는 이름으로 그 폴더 이름을 바꾸세요.",
         "kas_telemetry_unconfirmed_title": "{{productName}}이(가) KAS에 텔레메트리를 끄도록 요청했습니다",
-        "kas_telemetry_unconfirmed_body": "kiro-cli 텔레메트리가 꺼져 있어 {{productName}}이(가) KAS 엔진에도 자체 텔레메트리를 끄도록 요청했습니다. KAS는 처리 여부를 알려 주지 않으므로 {{productName}}에서 적용되었는지 확인할 수 없습니다."
+        "kas_telemetry_unconfirmed_body": "kiro-cli 텔레메트리가 꺼져 있어 {{productName}}이(가) KAS 엔진에도 자체 텔레메트리를 끄도록 요청했습니다. KAS는 처리 여부를 알려 주지 않으므로 {{productName}}에서 적용되었는지 확인할 수 없습니다.",
+        "kiro_cli_on_kas_title": "이제 Kiro CLI가 Kiro Agent에서 실행됩니다",
+        "kiro_cli_on_kas_body": "이제 Kiro CLI가 Kiro Agent에서 실행되므로 새 세션은 이미 Kiro Agent를 사용합니다. 에이전트 하네스를 열어 Kiro Agent를 설정으로 저장하세요."
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",
