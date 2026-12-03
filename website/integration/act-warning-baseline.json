@@ -9,7 +9,6 @@
   "src/test/ChatInput.optimizeSlotContext.test.tsx",
   "src/test/ChatInput.optimizeWriteback.test.tsx",
   "src/test/ChatInput.paste.test.tsx",
-  "src/test/ChatInput.projectBranch.test.tsx",
   "src/test/ChatInput.test.tsx",
   "src/test/ChatPage.chipUndo.test.tsx",
   "src/test/ChatPage.dirStaging.test.tsx",
