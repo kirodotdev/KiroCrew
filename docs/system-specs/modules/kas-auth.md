@@ -927,7 +927,9 @@ engine instead ([aws-control.md](aws-control.md)).
   expired with no refresh token, and a vault that cannot be read, keeps the spawn
   Crew-owned and reports "not signed in"; only an empty vault hands it to
   kiro-cli. Removing the Crew sign-in (`kirocrew kas logout`) is how a user goes
-  back to kiro-cli's.
+  back to kiro-cli's. For a vault that cannot be read, doctor's `crew vault:` line
+  (`auth/bridge.describe_vault_identity`) reads `sign-in vault could not be read ->
+  NOT usable -- sign in again or sign out`, so the cause is not left to a log record.
 - The card says which account sessions run as when kiro-cli is signed in too. It reads
   `GET /api/kas-login/sources` (`dashboard/handlers/kas_login_sources.py`), which sits
   on the dashboard listener behind the same token check as `GET /api/kas-login` and
