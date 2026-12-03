@@ -29,6 +29,10 @@ ONE helper, called by every path that adds them, so they cannot drift:
   only, never an app's. The mirror carries identity as it does for
   ``kirocrew.json``.
 
+The same helper applies the custom agent's own opt-out to a server its spec
+declares: the server is muted and its ``autoApprove`` and ``allowedTools`` grants
+go (:func:`without_opted_out_servers`), so every path above runs the spec without it.
+
 Nothing is written to the user's file. The servers add no new identity or memory
 path: their tools resolve the caller from the session's own key, the same way they
 do on Crew's default agent, so memory tools reach the store that session is already
@@ -236,9 +240,14 @@ def opted_out(spec: dict[str, Any], server: str) -> bool:
     server, so the server is not added. Its globs match with no bounds;
     :func:`withheld_whole` is the bounded batch form the array and report paths use.
     """
+    return _withholds(_whole_opt_outs(spec), server)
+
+
+def _withholds(opt_outs: tuple[bool, set[str], set[str]], server: str) -> bool:
+    """Whether *opt_outs* (:func:`_whole_opt_outs`) covers *server*, for :func:`opted_out`."""
     from fnmatch import fnmatchcase
 
-    every, named, globs = _whole_opt_outs(spec)
+    every, named, globs = opt_outs
     return every or server in named or any(fnmatchcase(server, g) for g in globs)
 
 
@@ -321,6 +330,119 @@ def _whole_opt_outs(spec: dict[str, Any]) -> tuple[bool, set[str], set[str]]:
             if not tool_part.strip("*"):
                 (globs if any(c in server_part for c in "*?[") else named).add(server_part)
     return every, named, globs
+
+
+def kas_tag_names() -> frozenset[str]:
+    """Names whose ``@<name>`` KAS reads as a tag or tool of its own, not one server.
+
+    Taken from the refs the KAS projection already knows: the MCP-wide tags an
+    ``@*`` exclusion becomes (``@mcp``, ``@powers``) and the refs that select the
+    sub-agent tool (``@builtin``, ``@subagent``). A server of such a name cannot be
+    named by ``@<name>`` without naming every tool of that kind.
+    """
+    from kiro_crew.acp.kas_agents import _KAS_MCP_WILDCARD_EXCLUSIONS
+    from kiro_crew.acp.kas_subagent_targets import _SUBAGENT_TOOL_NAMES
+
+    refs = (*_KAS_MCP_WILDCARD_EXCLUSIONS, *_SUBAGENT_TOOL_NAMES)
+    return frozenset(ref[1:] for ref in refs if ref.startswith("@"))
+
+
+def _named_server(ref: object) -> str:
+    """The server *ref* names literally (``@<server>``, ``@<server>/<tool>``), else ``""``.
+
+    ``""`` for a glob server part and for a KAS tag (:func:`kas_tag_names`).
+    """
+    if not isinstance(ref, str) or not ref.strip().startswith("@"):
+        return ""
+    server = ref.strip()[1:].partition("/")[0]
+    if not server or any(c in server for c in "*?[") or server in kas_tag_names():
+        return ""
+    return server
+
+
+def _auto_approved(name: str, entry: dict[str, Any]) -> list[str]:
+    """What the ``autoApprove`` of server *name*'s *entry* approves, as tool refs."""
+    verbs = entry.get("autoApprove")
+    if isinstance(verbs, list):
+        return [f"@{name}/{verb}" for verb in verbs if isinstance(verb, str)]
+    return [f"@{name}"] if verbs else []
+
+
+def without_opted_out_servers(
+    agent: str | None, spec: dict[str, Any], *, audit: bool = True
+) -> dict[str, Any]:
+    """*spec* with each server it declares and withholds whole muted, and its grants gone.
+
+    A spec can declare a server in ``mcpServers`` and withhold it whole
+    (:func:`opted_out`, read once for every declared name). The opt-out wins, in
+    the session's copy only: the entry is muted (``disabled: true``), the mute
+    KAS's projection, a kiro-cli skill view and a session array already honour
+    (KAS also withdraws a shared-gateway stub of a muted server); the entry's
+    ``autoApprove`` goes; and each ``allowedTools`` entry that names a withheld
+    server literally (``@<server>``, ``@<server>/<tool>``) goes, whether the spec
+    declares that server or a settings file supplies it.
+
+    ``permissions`` is left exactly as written. KAS judges that block whole (its
+    shape, each rule, the rule count), and so do the checks that add ``ask`` rules
+    for a nested run, so editing it would change their answers for other servers.
+    An ``allow`` rule naming a muted server approves nothing, since the session has
+    no such server. ``tools``, ``excludedTools`` and every other key stay too, and
+    an emptied ``allowedTools`` stays a list.
+
+    :func:`with_default_crew_servers` calls this last, so each of its own decisions
+    reads the spec as written. *audit* false skips the security-event record of the
+    grants left out, for a read-only caller. Returns *spec* itself when nothing
+    changes.
+    """
+    declared = spec.get("mcpServers")
+    declared = declared if isinstance(declared, dict) else {}
+    # No bounds, as `opted_out` has none: the names and the globs are both this
+    # one spec's, and a bound would need an answer for the names it leaves unjudged.
+    opt_outs = _whole_opt_outs(spec)
+    off = frozenset(
+        name for name in declared if isinstance(name, str) and _withholds(opt_outs, name)
+    )
+    allowed = spec.get("allowedTools")
+    # Every entry that names a withheld server by its literal name goes, declared
+    # or not: a server of that name may still reach the session from a settings
+    # file. A glob entry and a KAS tag (`@mcp`) approve other servers too, so stay.
+    granted = frozenset(
+        _named_server(ref)
+        for ref in (allowed if isinstance(allowed, list) else ())
+        if _named_server(ref) and _withholds(opt_outs, _named_server(ref))
+    )
+    if not off and not granted:
+        return spec
+    out = copy_json_document(spec)
+    changed = False
+    left_out: list[str] = []
+    for name in off:
+        entry = out["mcpServers"][name]
+        if isinstance(entry, dict) and (
+            entry.get("disabled") is not True or "autoApprove" in entry
+        ):
+            left_out += _auto_approved(name, entry)
+            entry["disabled"] = True
+            entry.pop("autoApprove", None)
+            changed = True
+    if granted:
+        left_out += [ref for ref in out["allowedTools"] if _named_server(ref) in granted]
+        out["allowedTools"] = [
+            ref for ref in out["allowedTools"] if _named_server(ref) not in granted
+        ]
+    if not changed and not left_out:
+        return spec
+    logger.debug("agent %r: muted %s, which its spec excludes", agent, ", ".join(sorted(off)))
+    if left_out and audit:
+        from kiro_crew.acp.kas_agents import _audit_permission_decision
+
+        _audit_permission_decision(
+            ", ".join(sorted(set(left_out))),
+            "withheld",
+            "the agent spec excludes the server",
+            agent or "",
+        )
+    return out
 
 
 def narrowed_per_tool(spec: dict[str, Any], server: str) -> bool:
@@ -551,12 +673,19 @@ def with_default_crew_servers(
     servers alone. An opt-out still keeps one out, and so does a ``permissions``
     block that would not carry the rule.
 
-    Returns *spec* itself when nothing is added, else a new dict. Nothing is added
+    A server the custom agent's own spec declares and withholds whole is muted, and
+    its ``autoApprove`` and ``allowedTools`` grants go
+    (:func:`without_opted_out_servers`), on a registry-governed install too. That is
+    the last step, so everything above is decided on the spec as written: which
+    servers join, and which ``ask`` rules.
+
+    Returns *spec* itself when nothing changes, else a new dict. Nothing is added
     on a registry-governed install (:func:`_registry_mode`). For each server:
 
     * skipped when the spec opts out (:func:`opted_out`);
     * skipped when the spec already declares it in ``mcpServers``, in any shape: the
-      author's entry (a mute, a ``disabledTools`` list) is theirs and stays as it is;
+      author's entry (a mute, a ``disabledTools`` list) is theirs and stays as it is,
+      unless the spec also opts out of it (above);
     * skipped when its managed entry cannot be resolved (a closed gate);
     * skipped when ``tools`` is absent, malformed or an empty list: an agent that
       grants no tools at all stays tool-less, except for the edition servers
@@ -576,7 +705,28 @@ def with_default_crew_servers(
     the spec sets on either may be lost, and codex runs a tool it marks
     ``readOnlyHint`` without asking.
     """
-    if not is_custom_agent(agent, spec) or _registry_mode():
+    if not is_custom_agent(agent, spec):
+        return spec
+    added = _with_added_servers(
+        agent,
+        spec,
+        audit=audit,
+        per_tool_limits_applied=per_tool_limits_applied,
+        edition_ask_rules=edition_ask_rules,
+    )
+    return without_opted_out_servers(agent, added, audit=audit)
+
+
+def _with_added_servers(
+    agent: str | None,
+    spec: dict[str, Any],
+    *,
+    audit: bool,
+    per_tool_limits_applied: bool,
+    edition_ask_rules: bool,
+) -> dict[str, Any]:
+    """What :func:`with_default_crew_servers` adds to a custom agent's *spec*, judged as written."""
+    if _registry_mode():
         return spec
     tools = spec.get("tools")
     tool_less = False

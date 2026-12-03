@@ -106,6 +106,9 @@ KAS_SUBAGENT_TOOL = KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME["use_subagent"][0]
 #: a ``*`` or ``?`` pattern that matches one, so ``@builtin`` mounts it.
 _SUBAGENT_TOOL_NAMES = (KAS_SUBAGENT_TOOL, "@builtin", "@subagent")
 
+#: The server name whose ``@<name>/...`` refs built-in tools answer to as well.
+_BUILTIN_TAG_NAME = "builtin"
+
 #: What the tag of one agent's own sub-agent tool starts with: the engine tags the
 #: tool that starts agent ``<name>`` ``subagent/<name>``.
 _PER_AGENT_TAG = "subagent/"
@@ -1309,13 +1312,20 @@ def _excluding_switched_off(entry: dict[str, Any], muted: frozenset[str]) -> dic
     own agent, or an ``mcp.json`` server. Crew's servers and KAS's always-started
     ones are not exempt, as they are in ``kas_settings_mcp.excluded_whole``: that
     spares servers an agent never named, and the target named these and switched
-    them off. Its existing exclusions keep their order.
+    them off. Its existing exclusions keep their order. A server whose ``@<name>``
+    KAS reads as its own tag or tool (``default_crew_servers.kas_tag_names``:
+    ``@mcp`` is on every MCP tool, ``@subagent`` selects the sub-agent tool) is
+    excluded as ``@<name>/*``, which only its own tools carry; one named
+    ``builtin`` gets no ref, since built-in tools answer to ``@builtin/...`` too.
     """
     if not muted:
         return entry
+    from kiro_crew.acp.default_crew_servers import kas_tag_names
+
+    tags = kas_tag_names()
     current = entry.get("excludedTools")
     kept = current if isinstance(current, list) else []
-    refs = [f"@{n}" for n in sorted(muted)]
+    refs = [f"@{n}/*" if n in tags else f"@{n}" for n in sorted(muted) if n != _BUILTIN_TAG_NAME]
     return {**entry, "excludedTools": list(dict.fromkeys([*kept, *refs]))}
 
 
