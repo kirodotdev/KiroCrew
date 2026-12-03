@@ -382,7 +382,7 @@ def _windows_wipe_targets(
     """The targets a PowerShell ``Remove-Item -Recurse`` (or an alias) or a cmd
     ``rd``/``rmdir``/``del``/``erase /s`` wipes. Both readings are tried; each only adds.
 
-    *quoted_comma*: the command has a comma next to a quote, and the words here no longer
+    *quoted_comma*: the command has a comma next to a quote, and the words here do not
     say whether that comma was quoted (``-Exclude "*.tmp," C:/`` binds ``C:/`` as the
     target), so no word goes on with the array before it."""
     kinds: set[str] = set()
@@ -445,7 +445,9 @@ def _windows_wipe_targets(
             # a target that an ``-Include`` / ``-Filter`` narrows (``$HOME\*``, ``~``, ``C:\``)
             # loses only the matches; ``-Exclude`` alone, or a filter that matches
             # everything, narrows nothing
-            if not any(narrows.values()):
+            # With a quote-adjacent comma the array a filter holds is not known (``-Include
+            # '*.tmp', '*'`` holds ``*``), so a filter on that line narrows nothing.
+            if quoted_comma or not any(narrows.values()):
                 kinds |= {kind for arg in operands if (kind := _ps_target_kind(arg))}
     if name in _CMD_REMOVE_WORDS:
         switches = [arg for arg in args if _CMD_SWITCH_RE.fullmatch(arg)]

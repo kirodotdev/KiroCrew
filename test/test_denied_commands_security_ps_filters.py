@@ -30,7 +30,6 @@ _ALLOWED = (
     r"Remove-Item -Recurse -Force $HOME -Include *.tmp",
     r"Remove-Item -Recurse -Force ~ -Filter *.tmp",
     r"Remove-Item -Recurse -Force C:\ -Filter *.tmp ",
-    r"Remove-Item -Recurse -Force C:/ -Include 'a*', 'b*'",
     r"Remove-Item -Path $HOME\*, $HOME -Recurse -Include *.tmp",
     # GNU rm refuses a word it cannot read as its own options, so the f in ``-filter`` or
     # ``-fo`` is no force for a drive root; PowerShell's reading sees the narrowing filter
@@ -92,6 +91,11 @@ _REFUSED = (
     r'Remove-Item -Recurse -Force -Exclude "*.tmp," C:/',
     r'Remove-Item -Recurse -Force -Exclude:"*.tmp," C:/',
     r"Remove-Item -Recurse -Force -Exclude '*.tmp,' ~",
+    # with a quote-adjacent comma the filter's array is not known, so it narrows nothing
+    r'Remove-Item -Recurse -Force ~ -Include "*.tmp", "*"',
+    r"Remove-Item -Path ~ -Recurse -Force -Include '*.tmp', '*'",
+    r'Remove-Item -Path C:\ -Recurse -Force -Filter "*.tmp", "*"',
+    r"Remove-Item -Recurse -Force C:/ -Include 'a*', 'b*'",  # over-refused, the safe way
     # a comma list on the positional or -Path value is all targets
     r"Remove-Item -Recurse -Force ./build, ~",
     r"Remove-Item -Recurse -Force ./build,~",
