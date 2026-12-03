@@ -808,6 +808,24 @@ describe('ArtifactPanel', () => {
       expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull()
     })
 
+    it('never submits a comment an app wrote, and hides the bar when only those are open', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment({ id: 'p1', thread_id: 'p1', author: 'app', body: 'from the app', from_app: true })]
+      const { unmount } = renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull()
+      unmount()
+      stubComments = [mkComment(), mkComment({ id: 'p1', thread_id: 'p1', author: 'app', body: 'from the app', from_app: true })]
+      renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      expect(screen.getByText('1 comment to send to this chat')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+      const message = onSubmitComments.mock.calls[0][0] as string
+      expect(message).toContain('tighten this heading')
+      expect(message).not.toContain('from the app')
+      expect(onSubmitComments.mock.calls[0][1]).toBe(1)
+    })
+
     it('submits only the human comments and clears the pending bar after submit', async () => {
       const onSubmitComments = vi.fn()
       stubComments = [

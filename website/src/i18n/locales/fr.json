@@ -5780,6 +5780,7 @@
       "edit_comment": "Modifier le commentaire…",
       "edit_comment_2": "Modifier le commentaire",
       "failed_to_sync_to_provider": "Échec de la synchronisation avec le fournisseur",
+      "from_app": "D’une application",
       "no_comments_yet_select_text_in_the_content_to_an": "Aucun commentaire pour l'instant. Sélectionnez du texte dans le contenu pour y ancrer un commentaire, ou utilisez « Ajouter un commentaire » ci-dessous.",
       "pending_sync_to_provider": "Synchronisation avec le fournisseur en attente",
       "refresh_comments": "Actualiser les commentaires",

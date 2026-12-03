@@ -5462,6 +5462,7 @@
       "edit_comment": "댓글 편집…",
       "edit_comment_2": "댓글 편집",
       "failed_to_sync_to_provider": "공급자로 동기화하지 못했습니다",
+      "from_app": "앱에서 작성",
       "no_comments_yet_select_text_in_the_content_to_an": "아직 댓글이 없습니다. 콘텐츠에서 텍스트를 선택해 댓글을 고정하거나 아래의 ‘댓글 추가’를 사용하세요.",
       "pending_sync_to_provider": "공급자로 동기화 대기 중",
       "refresh_comments": "댓글 새로 고침",

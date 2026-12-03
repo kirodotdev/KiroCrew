@@ -421,6 +421,9 @@ def decode_comments(raw_list: Any) -> _List[ArtifactComment]:
                 anchor_orphaned=bool(raw.get("anchor_orphaned")),
                 created_at=str(raw.get("created_at") or ""),
                 updated_at=str(raw.get("updated_at") or ""),
+                created_by_grant=(
+                    raw["created_by_grant"] if isinstance(raw.get("created_by_grant"), str) else ""
+                ),
             )
         )
     return comments
@@ -454,6 +457,8 @@ def encode_comments(comments: _List[ArtifactComment]) -> str:
             entry["target_external_id"] = c.target_external_id
         if c.anchor_orphaned:
             entry["anchor_orphaned"] = True
+        if c.created_by_grant:
+            entry["created_by_grant"] = c.created_by_grant
         if c.anchor_quote:
             entry["anchor_quote"] = c.anchor_quote
         if c.anchor_prefix:

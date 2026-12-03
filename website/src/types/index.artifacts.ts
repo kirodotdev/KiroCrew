@@ -310,6 +310,9 @@ export interface ArtifactComment {
   anchor_orphaned?: boolean
   created_at: string
   updated_at: string
+  /** True when an app wrote the comment through the Crew API: the app's text,
+   * not the user's. Labelled as from an app and never sent to a chat. */
+  from_app?: boolean
 }
 
 // ── WebApp Artifact types (kind="webapp") ────────────────────────────────────

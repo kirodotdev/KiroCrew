@@ -5462,6 +5462,7 @@
       "edit_comment": "コメントを編集…",
       "edit_comment_2": "コメントを編集",
       "failed_to_sync_to_provider": "プロバイダーへの同期に失敗しました",
+      "from_app": "アプリから",
       "no_comments_yet_select_text_in_the_content_to_an": "まだコメントがありません。コンテンツ内のテキストを選択してコメントをアンカーするか、下の「コメント追加」を使用してください。",
       "pending_sync_to_provider": "プロバイダーへの同期を保留中",
       "refresh_comments": "コメントを更新",
