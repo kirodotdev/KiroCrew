@@ -8,6 +8,8 @@ a gateway restart reads the line from disk again.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
@@ -75,6 +77,20 @@ async def test_resetting_the_conversation_keeps_the_pins(tmp_path, monkeypatch) 
         assert resp.status == 200, await resp.text()
 
     state.sessions.discard_conversation.assert_awaited_once()
+    assert pinned_memory.load(key, state.conversation_log) == _PINS
+
+
+@pytest.mark.asyncio
+async def test_the_real_discard_leaves_the_pins(tmp_path, monkeypatch) -> None:
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.session import SessionManager
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state, key = _seeded_state(tmp_path)
+    manager = SessionManager(KiroCrewConfig(), provider_factory=MagicMock())
+
+    await manager.discard_conversation(key, replay=True, skip_if_busy=True)
+
     assert pinned_memory.load(key, state.conversation_log) == _PINS
 
 
