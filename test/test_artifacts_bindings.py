@@ -87,7 +87,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "artifact_index_key": ("staticmethod", "06db94384f74", "artifacts_scans"),
     "check_create": ("function", "3d9bb8721033", "artifacts_writes"),
     "clear_publication": ("function", "0feb3239807e", "artifacts"),
-    "create": ("function", "bade27728595", "artifacts_writes"),
+    "create": ("function", "1e3b0b3bfe3e", "artifacts_writes"),
     "create_image": ("function", "bf9291cc3a6d", "artifacts_writes"),
     "delete": ("function", "43b04068284b", "artifacts"),
     "delete_comment": ("function", "18734594b0c6", "artifacts_comments"),

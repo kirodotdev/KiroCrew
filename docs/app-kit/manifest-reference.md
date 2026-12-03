@@ -1974,9 +1974,9 @@ most 512 characters, or whose `handler` is not callable is skipped with a warnin
 The built-ins' `AppRoute` class is still accepted.
 
 The gateway serves its own routes under some first segments of your namespace, for
-example `config`, `enable`, `update`, `token`, `frames` and, from level 12, `kiro`. Its
-route answers first, so a route of yours that one of them also matches is not reached at
-`/api/apps/<app>/...` for that method. When it wires your app up, the gateway logs one
+example `config`, `enable`, `update`, `token`, `frames`, `artifacts` and, from level 12,
+`kiro`. Its route answers first, so a route of yours that one of them also matches is not
+reached at `/api/apps/<app>/...` for that method. When it wires your app up, the gateway logs one
 warning per such route, naming the gateway route that answers it. Keep your routes out
 of those segments. An app that served its own `/kiro/...` routes moves those calls to
 `permissions.kiroOperations` ([Kiro calls](api-reference.md#kiro-calls)).

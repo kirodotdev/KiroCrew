@@ -3372,7 +3372,15 @@ Knowledge Library, declare `=/api/knowledge/ingest` and post it as the multipart
 `file`; the route checks its type, content and size and answers `429` while the import
 budget is spent. To save an artifact, declare `=/api/artifacts` and post it there; send
 the same `source_path` to save a new version of the artifact made from that file, and
-list with `?source_path=` to find it again. The workflow routes refuse every app token,
+list with `?source_path=` to find it again. An artifact your token creates is recorded as
+your app's: the answer and the listing carry `"created_by_app": "<your app>"`. Delete
+one with `DELETE /api/apps/<name>/artifacts/<slug>` and your app token, with no
+`permissions.api` entry. The Gateway deletes it as the library does, and only when the
+artifact names your app: one the person made, another app's, one saved before the Gateway
+recorded the creating app, or one whose record it cannot read answers `404` `not_found`
+and is left alone, and every answer is audited. Skip a listed artifact without
+`created_by_app` set to your app rather than asking to delete it. An older Gateway answers
+no `created_by_app` and does not serve that path. The workflow routes refuse every app token,
 and every cron job or subagent an app owns, whatever the manifest declares; run the
 workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) instead.
 
