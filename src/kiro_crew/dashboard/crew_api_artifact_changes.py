@@ -23,10 +23,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextlib import AsyncExitStack
 from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew import publish_sync
 from kiro_crew.artifact_store.model import (
     Artifact,
     ArtifactError,
@@ -35,6 +37,7 @@ from kiro_crew.artifact_store.model import (
     ArtifactStillPublishedError,
     ArtifactValidationError,
 )
+from kiro_crew.artifacts import slug_is_well_formed
 from kiro_crew.dashboard.crew_api_artifacts import (
     ITEM_PATH,
     _audit,
@@ -66,6 +69,10 @@ VERSIONS_OPERATION: Final = "crew_api.artifacts.versions.read"
 UPDATE_FIELDS: Final = frozenset({"name", "content", "description", "tags"})
 
 
+#: The lifecycle events that make a version of an artifact.
+_VERSION_EVENTS: Final = frozenset({"created", "edited", "iterated", "reverted"})
+
+
 class _Published(Exception):
     """The artifact is published, so it is not deleted."""
 
@@ -76,8 +83,6 @@ def _judged(grant_id: str | None, artifact_id: str) -> Artifact:
     Raises :class:`_NoSuchArtifact` for a malformed id, a record that is missing or
     unreadable, and an artifact this caller may not see: all one answer.
     """
-    from kiro_crew.artifacts import slug_is_well_formed
-
     if not slug_is_well_formed(artifact_id):
         raise _NoSuchArtifact
     try:
@@ -196,7 +201,12 @@ async def _delete(request: web.Request) -> web.Response:
         return grant_id
     artifact_id = request.match_info.get("artifact_id", "")
     try:
-        await asyncio.to_thread(_remove, grant_id, artifact_id)
+        # A first publish uploads before its record exists, so a delete in that window
+        # would see "not published" and strand a public copy: hold the publication guard.
+        async with AsyncExitStack() as guard:
+            if slug_is_well_formed(artifact_id):
+                await guard.enter_async_context(publish_sync.publication_guard(artifact_id))
+            await asyncio.to_thread(_remove, grant_id, artifact_id)
     except _NoSuchArtifact:
         return await _refused(request, op, 404, "not_found", "no such artifact")
     except _Published:
@@ -218,10 +228,14 @@ async def _delete(request: web.Request) -> web.Response:
 
 def _version_rows(meta: Artifact, numbers: list[int]) -> dict[str, dict[str, Any]]:
     """Each stored version of *meta* as the contract's ``ArtifactVersion``, by its number."""
+    # Only an event that makes a version dates it: a comment or an impression carries
+    # the number of the version it was made on.
     stamps = {
         int(event["version"]): str(event.get("ts", ""))
         for event in meta.events
-        if isinstance(event, dict) and isinstance(event.get("version"), int)
+        if isinstance(event, dict)
+        and event.get("type") in _VERSION_EVENTS
+        and isinstance(event.get("version"), int)
     }
     return {
         str(number): {

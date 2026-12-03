@@ -9,6 +9,7 @@ with the other three artifact routes.
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -386,3 +387,36 @@ async def test_an_app_without_artifacts_read_lists_no_versions(library, store, c
     made = await _app_creates(store, tokens)
     status, body = await _send(_app(store, tokens)(_call("VERSIONS", made["id"])), "VERSIONS")
     assert (status, body["error"]["code"]) == (403, "insufficient_scope")
+
+
+@pytest.mark.asyncio
+async def test_a_later_comment_or_impression_does_not_redate_a_version(
+    library, store, clock
+) -> None:
+    tokens, art_id = await _three_versions(library, store, clock)
+    before = await _send(_app(store, tokens)(_call("VERSIONS", art_id)), "VERSIONS")
+    meta = library.store.get_meta(art_id)
+    for kind in ("referenced", "comment"):
+        library.store._append_event(meta, type=kind, by="user", version=2)
+    meta.events[-1]["ts"] = meta.events[-2]["ts"] = "2999-01-01T00:00:00+00:00"
+    library.store._write_meta(meta)
+    after = await _send(_app(store, tokens)(_call("VERSIONS", art_id)), "VERSIONS")
+    assert after == before
+
+
+@pytest.mark.asyncio
+async def test_a_delete_holds_the_publication_guard_of_its_artifact(library, monkeypatch) -> None:
+    held: list[str] = []
+    real = changes.publish_sync.publication_guard
+
+    @asynccontextmanager
+    async def watching(slug: str):
+        async with real(slug):
+            held.append(slug)
+            yield
+
+    art = library.store.create(name="Mine", content="a", kind="markdown")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(changes.publish_sync, "publication_guard", watching)
+        status, _ = await _send(_call("DELETE", art.slug), "DELETE")
+    assert (status, held) == (200, [art.slug])
