@@ -699,7 +699,41 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    before its key was bound, and while a permission rule file the engine reads by
    itself (`permissions.yaml` or `permissions.json` under `<kiro home>/settings` or a
    `<kiro home>/workspace-roots` folder) holds an `allow` rule or cannot be read: Kiro
-   Crew cannot change such a rule for one session. The `client_id` is the calling
+   Crew cannot change such a rule for one session.
+
+   What the grant records decides what such a session may do with a Bot
+   (`local_authorization`). An owner's answer that names no scope gives every scope
+   asked for except `bots:chat`, which is given only by name. A grant given
+   `bots:chat` keeps the terms it was given under (`bots_chat_terms`,
+   `BOTS_CHAT_TERMS`) and a memory setting (`read`, `read_write` or `none`; `read`
+   when the answer names none); `bots_a_turn_may_run` gives a Bot only to a grant that
+   holds the scope and those terms, so a grant recorded without them runs none until
+   the owner agrees again. Before answering, the owner reads what `bots:chat` means
+   in the request's `scope_notices` (`BOTS_CHAT_NOTICE`).
+
+   A tool call the session's agent makes reaches the gateway as an internal request
+   whose `request["app"]` is the same claim (`derive_caller_app`). Two routes read it
+   (`crew_api_app_turn`): `POST /api/knowledge/agent-document` answers 403
+   `grant_memory_read_only` unless the grant's memory setting is `read_write`, and
+   `POST /api/send-message` answers 403 `grant_message_target_refused` when the send
+   names a channel, a person, another session, a channel transport or a cron's
+   `caller_session`, before any leg delivers it, so a message reaches the owner's
+   notification only. Each refusal writes one `denied` SEL event whose resources name
+   the grant id and the refusal code, never the message or the document.
+   `memory_setting` answers `none` for a grant that is revoked, expired or unknown,
+   so such a grant's session adds no document.
+
+   No route creates a grant's session yet, so no request carries such a claim. These
+   refusals, and the `local-grant:gone` claim that follows, apply once a route creates
+   one. The key of such a session's slot is to be `resp-g-<id>` (`GRANT_SLOT_PREFIX`):
+   for a key of that shape whose slot is gone, `derive_caller_app` answers
+   `local-grant:gone`, so a late call is refused as an app's and never read as the
+   person's. The sub-agent gate refuses such a turn as it refuses a card's
+   (`subagent_manager/admission/gate.py`). `session_memory_mode` names the session
+   mode each memory setting is to run in (`read`: incognito, `none`: temporary,
+   `read_write`: an ordinary session). `session_memory_mode`, `bots_a_turn_may_run`
+   and `GRANT_SLOT_PREFIX` outside `gone_grant_claim` have no caller outside the
+   tests. The `client_id` is the calling
    program's own choice: it is written to the audit row only, as printable ASCII of at
    most 64 characters, and never becomes part of an identity. Each refusal writes one
    `crew_api.app_credential` row (`denied`, with `not-direct-local` or the audit

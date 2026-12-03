@@ -119,6 +119,7 @@ Response body fields (`application/json`), [Grant](schemas.md#grant):
 | `grant_type` | `backend`, `embed` | no |  |
 | `scopes` | array of string | yes |  |
 | `bots` | [GrantBots](schemas.md#grantbots) | no |  |
+| `memory` | `read`, `read_write`, `none`, `null` | no | The memory setting of this grant's conversations with a Bot: read (the Bot reads its memory and the conversation changes none of it), read_write (the conversation can also become part of the Bot's memory) or none (the Bot neither reads nor writes it). Null for a grant without bots:chat (amendment, accepted by a maintainer on 2026-12-03). |
 | `wake_limits` | [WakeLimits](schemas.md#wakelimits) | no |  |
 | `memory_global` | boolean | no | The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional. |
 | `notify_per_hour` | integer (at least 0, default `10`) | no |  |
@@ -248,6 +249,7 @@ Response body fields (`application/json`), [Grant](schemas.md#grant):
 | `grant_type` | `backend`, `embed` | no |  |
 | `scopes` | array of string | yes |  |
 | `bots` | [GrantBots](schemas.md#grantbots) | no |  |
+| `memory` | `read`, `read_write`, `none`, `null` | no | The memory setting of this grant's conversations with a Bot: read (the Bot reads its memory and the conversation changes none of it), read_write (the conversation can also become part of the Bot's memory) or none (the Bot neither reads nor writes it). Null for a grant without bots:chat (amendment, accepted by a maintainer on 2026-12-03). |
 | `wake_limits` | [WakeLimits](schemas.md#wakelimits) | no |  |
 | `memory_global` | boolean | no | The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional. |
 | `notify_per_hour` | integer (at least 0, default `10`) | no |  |

@@ -1254,6 +1254,22 @@ components:
           items:
             type: string
           description: Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
+        scope_notices:
+          type: object
+          additionalProperties:
+            type: string
+          description: 'What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat when the
+            request asks for it and is empty otherwise. The bots:chat text says that every tool call of the Bot waits
+            for the owner''s answer, that the Bot replies and does not act when nobody answers, and what each memory
+            setting does (amendment, accepted by a maintainer on 2026-12-03).'
+        granted_memory:
+          enum:
+          - read
+          - read_write
+          - none
+          - null
+          description: Only when approved; the memory setting given with bots:chat, null when that scope was not
+            given (amendment, accepted by a maintainer on 2026-12-03)
         granted_bots:
           type: array
           items:
@@ -1298,7 +1314,14 @@ components:
           items:
             type: string
           description: 'Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested
-            scopes.'
+            scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).'
+        memory:
+          enum:
+          - read
+          - read_write
+          - none
+          description: 'Only with approve: the memory setting of a grant that is given bots:chat. Left out: read.
+            Kept only with bots:chat. Any other value is 400 invalid_request (amendment, accepted by a maintainer on 2026-12-03).'
         bots:
           type: array
           items:
@@ -1487,6 +1510,16 @@ components:
             type: string
         bots:
           $ref: '#/components/schemas/GrantBots'
+        memory:
+          enum:
+          - read
+          - read_write
+          - none
+          - null
+          description: 'The memory setting of this grant''s conversations with a Bot: read (the Bot reads its memory and
+            the conversation changes none of it), read_write (the conversation can also become part of the Bot''s
+            memory) or none (the Bot neither reads nor writes it). Null for a grant without bots:chat
+            (amendment, accepted by a maintainer on 2026-12-03).'
         wake_limits:
           $ref: '#/components/schemas/WakeLimits'
         memory_global:
