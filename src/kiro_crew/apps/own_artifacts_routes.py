@@ -110,8 +110,9 @@ async def handle_own_artifact_delete(request: web.Request) -> web.Response:
         _audit(caller, "denied", slug, "invalid_slug")
         return _refused("invalid_slug", "That is not an artifact name.", 400)
     try:
-        # The record alone: no body, no linked file, and nothing written.
-        record = await asyncio.to_thread(get_default_store().get_meta, slug)
+        # The record alone: no body, no linked file, and nothing written. The store is
+        # looked up in the worker too, since its first use builds it on disk.
+        record = await asyncio.to_thread(lambda: get_default_store().get_meta(slug))
     except ArtifactNotFoundError:
         _audit(caller, "not_found", slug)
         return _refused("not_found", _NOT_FOUND, 404)
