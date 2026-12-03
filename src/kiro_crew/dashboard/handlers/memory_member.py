@@ -38,6 +38,10 @@ from .cron import _is_temporary_transcript, _recognize_session
 from .memory import memory_recall_deadline
 
 MAX_SEED_ITEMS = 50
+_SEED_KINDS = {"fact", "directive", "episode"}
+# The source's record metadata a copy keeps: a fact that expired at the source
+# must not come back as current in the target.
+_COPIED_METADATA = ("category", "valid_from", "valid_until")
 MAX_RECALL_QUERY = 2000
 _MARKDOWN_RECALL_LIMIT = 5
 
@@ -667,8 +671,204 @@ async def api_memory_recall(request: web.Request) -> web.Response:
     )
 
 
+def _seed_items(
+    items: Any, limit: int = MAX_SEED_ITEMS
+) -> tuple[list[tuple[str, str]], web.Response | None]:
+    """The explicit ``items`` of a copy request, at most *limit*, validated at the boundary."""
+    if not isinstance(items, list) or not 1 <= len(items) <= limit:
+        return [], _error(f"Select between 1 and {limit} memory items.", "invalid_seed_items")
+    selections: list[tuple[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            return [], _error(
+                "Each selection requires a kind and an item id.", "invalid_seed_items"
+            )
+        kind, identity = item.get("kind"), item.get("id")
+        if not isinstance(kind, str) or kind not in _SEED_KINDS or not isinstance(identity, str):
+            return [], _error(
+                "Each selection requires a valid kind and item id.", "invalid_seed_items"
+            )
+        if not identity or len(identity) > 200 or (kind, identity) in selections:
+            return [], _error(
+                "Item ids must be unique, nonempty and at most 200 characters.",
+                "invalid_seed_items",
+            )
+        selections.append((kind, identity))
+    return selections, None
+
+
+_UNAVAILABLE_REASONS = {
+    "source_forgotten": "Forgotten since it was selected.",
+    "kind_mismatch": "The selected kind does not match this memory.",
+    "metadata_unreadable": "Its validity window could not be read, so it was not copied.",
+    "receipt_unreadable": "The copy could not be confirmed for undo, so it was not kept.",
+}
+
+
+def _unavailable(code: str, identity: str) -> dict[str, str]:
+    """A source row that cannot be copied: it fails alone, with a code and a reason."""
+    return {
+        "outcome": "unavailable",
+        "code": code,
+        "reason": _UNAVAILABLE_REASONS[code],
+        "id": identity,
+    }
+
+
+def _copied_metadata(tier: Any, kind: str, identity: str) -> tuple[dict[str, str], str]:
+    """The source row's metadata a copy keeps, and the row's metadata status.
+
+    Only a missing metadata row means the defaults. A read that fails raises:
+    copying without the window could bring back a fact that expired.
+    """
+    from kiro_crew.memory_record_metadata import get_record_metadata, record_id_for
+
+    with tier._db_lock:
+        meta = get_record_metadata(tier.db, record_id_for(kind, identity))
+    # Every field is sent, an empty window too, so a copy written over a
+    # forgotten row never keeps that row's old window or category.
+    kept = {key: str(meta.get(key) or "") for key in _COPIED_METADATA}
+    if not kept["category"]:
+        # The default the metadata layer gives a row with none.
+        kept["category"] = "episode" if kind == "episode" else identity.split(".")[0]
+    return kept, str(meta.get("status") or "active")
+
+
+def read_copy_source(source_tier: Any, kind: str, identity: str) -> dict[str, Any]:
+    """One source row a copy reads, with its metadata, in one source snapshot.
+
+    Returns ``{"row", "metadata"}`` for a row that can be copied, else
+    ``{"unavailable": code}``. Reads only, with no target transaction open.
+    """
+    from kiro_crew import memory_edit as edit
+
+    if kind != "episode" and (identity.startswith("lesson.") != (kind == "directive")):
+        return {"unavailable": "kind_mismatch"}
+    try:
+        # Holding the lock keeps both reads on the shared connection, inside
+        # the one read transaction.
+        with source_tier._db_lock, edit._read_snapshot(source_tier):
+            row = (
+                source_tier._get_episodic(identity)
+                if kind == "episode"
+                else source_tier.get_semantic(identity)
+            )
+            if row is None:
+                return {"unavailable": "source_forgotten"}
+            metadata, status = _copied_metadata(source_tier, kind, identity)
+    except sqlite3.DatabaseError as exc:
+        from kiro_crew.memory_copy_job import retryable
+
+        if retryable(exc):
+            # Busy, locked or I/O: a later try can read it, so the group stays pending.
+            raise
+        # A broken source database (corruption, "file is not a database"): not one
+        # bad row but an unreadable source. Raise so the scheduler stops the copy
+        # as source_gone, rather than settling every row as failed and marking done.
+        raise
+    except ValueError:
+        # One row's stored metadata could not be decoded: that row fails; the group goes on.
+        logger.warning("source metadata for %s could not be read", identity, exc_info=True)
+        return {"unavailable": "metadata_unreadable"}
+    if row.get("is_deleted") or status != "active":
+        return {"unavailable": "source_forgotten"}
+    return {"row": dict(row), "metadata": metadata}
+
+
+def copy_source_row(
+    target_tier: Any,
+    source_name: str,
+    kind: str,
+    identity: str,
+    read: dict[str, Any],
+    **write: Any,
+) -> dict[str, Any]:
+    """Write one row *read_copy_source* read into the target, without overwrite.
+
+    *write* passes on to ``seed_item_if_absent`` (a copy job's id, receipt
+    callback and post-commit list). Returns the seed result.
+    """
+    from kiro_crew.vector_memory_member import CopyReceiptError
+
+    if "unavailable" in read:
+        return _unavailable(read["unavailable"], identity)
+    try:
+        return target_tier.seed_item_if_absent(
+            read["row"],
+            source_store=source_name,
+            source_id=identity,
+            kind=kind,
+            metadata=read["metadata"],
+            **write,
+        )
+    except CopyReceiptError:
+        logger.warning("copy of %s rolled back", identity, exc_info=True)
+        return _unavailable("receipt_unreadable", identity)
+
+
+async def copy_stores(
+    request: web.Request, body: dict, action: str
+) -> tuple[tuple[str, str, Any, Any] | None, web.Response | None]:
+    """The owner checks every copy request passes, and the two stores it names.
+
+    The target is a bot's own V2 memory, owned by this owner, that no memory
+    provider replaces; the source is any other store the owner may read.
+    Returns ``(target, source_name, target_tier, source_tier)``.
+    """
+    from kiro_crew.dashboard.handlers.memory_provider import provider_active_refusal
+
+    target, refusal = await _admin_store(request, action, body)
+    if refusal is not None:
+        return None, refusal
+    refusal = await provider_active_refusal(target or "")
+    if refusal is not None:
+        return None, refusal
+    if not isinstance(body.get("source_store"), str) or not body["source_store"].strip():
+        return None, _error("Choose the source memory explicitly.", "invalid_seed_source")
+    source, refusal = await _admin_store(
+        request, f"{action}.source", {"store": body["source_store"]}
+    )
+    if refusal is not None:
+        return None, refusal
+    if source == target:
+        return None, _error("Choose a different source memory.", "same_memory_store")
+    target_tier, refusal = await _private_tier(request, target)
+    if refusal is not None:
+        return None, copy_unavailable(target) if refusal.status == 503 else refusal
+    try:
+        source_tier = await vector_memory_for_store(request.app["state"], source)
+    except (ValueError, OSError, sqlite3.Error):
+        return None, copy_unavailable(source or "default")
+    if source_tier is None:
+        return None, copy_unavailable(source or "default")
+    return (target, source or "default", target_tier, source_tier), None
+
+
+def copy_unavailable(store: str) -> web.Response:
+    """The 503 for a store a copy cannot open, naming it only in a ``store`` field.
+
+    The page names the store by its bot's display name, or as "the source
+    memory" when the stores list does not hold it, never by this key.
+    """
+    return web.json_response(
+        {
+            "error": "A memory store this copy uses could not be opened. Try again in a moment.",
+            "code": "store_unavailable",
+            "store": store or "default",
+        },
+        status=503,
+    )
+
+
 async def api_memory_seed(request: web.Request) -> web.Response:
-    """POST /api/memory/seed copies only explicitly selected items, without overwrite."""
+    """POST /api/memory/seed copies explicit items (at most 50) into a bot's
+    memory, without overwrite.
+
+    The source is never changed, a row the target already has is skipped,
+    and a source row forgotten since it was selected fails alone. A copy of
+    any size, with progress and whole-run undo, is a copy job instead
+    (``handlers/memory_copy_jobs.py``).
+    """
     refusal = await require_owner_dashboard_request(request, "memory.seed")
     if refusal is not None:
         return refusal
@@ -676,71 +876,30 @@ async def api_memory_seed(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     assert body is not None
-    items = body.get("items")
-    if not isinstance(items, list) or not 1 <= len(items) <= MAX_SEED_ITEMS:
-        return _error("Select between 1 and 50 memory items.", "invalid_seed_items")
-    selections: list[tuple[str, str]] = []
-    for item in items:
-        if not isinstance(item, dict):
-            return _error("Each selection requires a kind and an item id.", "invalid_seed_items")
-        kind, identity = item.get("kind"), item.get("id")
-        if (
-            not isinstance(kind, str)
-            or kind not in {"fact", "directive", "episode"}
-            or not isinstance(identity, str)
-        ):
-            return _error("Each selection requires a valid kind and item id.", "invalid_seed_items")
-        if not identity or len(identity) > 200 or (kind, identity) in selections:
-            return _error(
-                "Item ids must be unique, nonempty and at most 200 characters.",
-                "invalid_seed_items",
-            )
-        selections.append((kind, identity))
-    target, refusal = await _admin_store(request, "memory.seed", body)
+    selections, refusal = _seed_items(body.get("items"))
     if refusal is not None:
         return refusal
-    from kiro_crew.dashboard.handlers.memory_provider import provider_active_refusal
-
-    refusal = await provider_active_refusal(target or "")
+    stores, refusal = await copy_stores(request, body, "memory.seed")
     if refusal is not None:
         return refusal
-    if not isinstance(body.get("source_store"), str) or not body["source_store"].strip():
-        return _error("Choose the source memory explicitly.", "invalid_seed_source")
-    source, refusal = await _admin_store(
-        request, "memory.seed.source", {"store": body["source_store"]}
-    )
-    if refusal is not None:
-        return refusal
-    if source == target:
-        return _error("Choose a different source memory.", "same_memory_store")
-    target_tier, refusal = await _private_tier(request, target)
-    if refusal is not None:
-        return refusal
-    try:
-        source_tier = await vector_memory_for_store(request.app["state"], source)
-    except (ValueError, OSError, sqlite3.Error):
-        return _store_unavailable(source)
-    if source_tier is None:
-        return _store_unavailable(source)
+    assert stores is not None
+    target, source_name, target_tier, source_tier = stores
 
     def copy_selected() -> list[dict[str, Any]] | None:
         # Read and validate the entire selection before writing any item. A stale
         # selection is a conflict, never a request to copy an empty replacement.
-        rows = []
+        reads: list[dict[str, Any]] = []
         for kind, identity in selections:
-            row = (
-                source_tier._get_episodic(identity)
-                if kind == "episode"
-                else source_tier.get_semantic(identity)
-            )
-            if row is None or row.get("is_deleted"):
-                return None
-            if kind != "episode" and (identity.startswith("lesson.") != (kind == "directive")):
-                return None
-            rows.append(dict(row))
-        outcomes = []
+            try:
+                reads.append(read_copy_source(source_tier, kind, identity))
+            except Exception as exc:  # noqa: BLE001 -- reported on its item below
+                reads.append({"read_error": exc})
+        # A row whose stored metadata cannot be decoded still fails alone.
+        if any(read.get("unavailable") in ("source_forgotten", "kind_mismatch") for read in reads):
+            return None
+        outcomes: list[dict[str, Any]] = []
         stopped = False
-        for (kind, identity), row in zip(selections, rows):
+        for (kind, identity), read in zip(selections, reads):
             details = {"kind": kind, "source_id": identity}
             if stopped:
                 outcomes.append(
@@ -753,9 +912,9 @@ async def api_memory_seed(request: web.Request) -> web.Response:
                 )
                 continue
             try:
-                result = target_tier.seed_item_if_absent(
-                    row, source_store=source or "default", source_id=identity, kind=kind
-                )
+                if "read_error" in read:
+                    raise read["read_error"]
+                result = copy_source_row(target_tier, source_name, kind, identity, read)
             except Exception as exc:
                 # Each store helper commits its own item. A later failure cannot
                 # erase earlier success, and the failing commit itself may be
@@ -769,6 +928,10 @@ async def api_memory_seed(request: web.Request) -> web.Response:
                         "Refresh this item before retrying."
                     ),
                 }
+            result.pop("revision", None)
+            if result["outcome"] == "kept_own":
+                # This route reports only whether the target has the key or episode.
+                result["outcome"] = "existing"
             outcomes.append({**details, **result})
         return outcomes
 
@@ -782,15 +945,30 @@ async def api_memory_seed(request: web.Request) -> web.Response:
             "seed_source_changed",
             409,
         )
+    imported = sum(result["outcome"] == "imported" for result in results)
+    existing = sum(result["outcome"] == "existing" for result in results)
+    failed = [
+        {
+            "kind": result["kind"],
+            "id": result["source_id"],
+            "reason": (result["code"] if result["outcome"] == "unavailable" else result["outcome"]),
+        }
+        for result in results
+        if result["outcome"] not in {"imported", "existing"}
+    ]
     partial = any(result["outcome"] in {"unconfirmed", "not_attempted"} for result in results)
-    await _audit(request, "memory.seed", "partial" if partial else "ok", target)
+    resources = f"{source_name}->{target}:{imported}/{existing}/{len(failed)}"
+    await _audit(request, "memory.seed", "partial" if partial or failed else "ok", resources)
     return web.json_response(
         _redact_memory_field(
             {
                 "store": target,
-                "source_store": source or "default",
+                "source_store": source_name,
                 "results": results,
                 "partial": partial,
+                "imported": imported,
+                "existing": existing,
+                "failed": failed,
             }
         )
     )

@@ -89,6 +89,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/memory/graph/nodes"): RouteAccess("memory.graph.nodes.refresh", UNSTABLE),
     ("GET", "/api/memory/graph/search"): RouteAccess("memory.graph.search.refresh", UNSTABLE),
     ("GET", "/api/memory/graph/select"): RouteAccess("memory.graph.select.refresh", UNSTABLE),
+    # Owner dashboard only (handlers/memory_copy_jobs.py): a bot memory's copy jobs and
+    # the copies one memory sent, read; start one, and undo its unchanged copies.
+    # The gateway's scheduler copies and undoes to the end; no route does.
+    ("GET", "/api/memory/copy-jobs"): RouteAccess("memory.copy_jobs.read", UNSTABLE),
+    ("GET", "/api/memory/copy-jobs/outgoing"): RouteAccess(
+        "memory.copy_jobs.outgoing.read", UNSTABLE
+    ),
+    ("POST", "/api/memory/copy-jobs/start"): RouteAccess("memory.copy_jobs.start", UNSTABLE),
+    ("POST", "/api/memory/copy-jobs/undo"): RouteAccess("memory.copy_jobs.undo", UNSTABLE),
     # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     ("GET", "/api/connections/app-manifests"): RouteAccess(
         "connections.app_manifests.read", UNSTABLE

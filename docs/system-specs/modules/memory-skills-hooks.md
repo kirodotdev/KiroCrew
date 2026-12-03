@@ -30,7 +30,10 @@ the database identity is unchanged; only the record's display `owner_member`
 follows the new name. It is refused unless no crewmate holds that id or binds the
 store, no legacy crewmate derives that id as its slug, the database identity is
 exactly `(owner_member_id, store)`, and no kept chat-thread binding under the slug
-is keyed by a former name only. A name match never adopts. Adopting deliberately
+is keyed by a former name only. Before it binds, it ends every copy or undo still
+running into the store (`memory_copy_job.hold_file`, a new copy epoch), and when
+that write fails the adopt is refused with nothing adopted, so a copy job never goes
+on writing into memory a new bot owns. A name match never adopts. Adopting deliberately
 reuses that identity, so everything keyed by the member id or its slug (the kept
 chat thread, member rules, goals, activity) follows the new crewmate too; this is the
 one exception to the rule above, and only an explicit owner action takes it. The
@@ -3128,9 +3131,332 @@ on one result line. It stops at the first batch that is partial or refused, or a
 source page that fails to read. Each batch commits before the next is sent, so a
 stopped run keeps what it copied, and running it again skips those rows
 (`seed_item_if_absent` reports them `existing`). Per batch the server validates
-the complete selection before writing, copies without overwriting target
-identities, and reports outcomes with reasons and provenance. No row is
-selected automatically. This is selective copying, not V1 migration.
+the complete selection before writing (a row forgotten since it was selected, or
+whose kind does not match, refuses the batch with 409 `seed_source_changed` and
+nothing is copied), copies without overwriting target identities, and reports
+outcomes with reasons and provenance; a row whose stored metadata cannot be
+decoded fails alone. No row is selected automatically. This is selective
+copying, not V1 migration.
+
+Copy to… is the same operation started from the store being read. On the
+Memories list it sits in the selection toolbar after Edit; on the Graph it sits
+on the box selection chip beside Show in Memories, and copies the box as the same list query its hand-off produces (`box`, `box_layout`, `box_kinds`), so a box drawn on an old layout is refused with `stale_memory_box`. Its picker lists only other bots'
+own (V2) memories with their face, name and count. Global memory and the store
+being read are never listed, and a store a memory provider replaces is shown
+but cannot be picked (the stores list marks it `provider_replaces`). Picking a
+store starts the copy and ends select mode. The picker, progress, result and
+undo lines name a store only as "Global memory" or its bot's display name
+(`crewDisplayName` over `owner_member` and `owner_display_name`), never a store
+id; two bots with one name are told apart by face and count.
+
+A copy of any size is one copy job (`kiro_crew/memory_copy_job.py`, routes in
+`dashboard/handlers/memory_copy_jobs.py`), kept in the TARGET store. The
+gateway's scheduler (`dashboard/memory_copy_scheduler.py`) copies and undoes
+it to the end in small steps, so it goes on after the page closes, and a page
+only sends Start and Undo and reads views. A copy has no size cap: Start
+records the selection and the source's cutoff, not its rows, and the copy
+reads the source as it goes. Memories added to the source after Start are not
+part of it. Undo works while the copy runs, too. When the system cannot go on
+it ends the job with the reason and keeps Undo for what was copied; copying
+again continues, since rows already there are skipped. Every
+decision is one guarded write in the target store, so a lost
+reply, a second tab, a second process and a gateway crash all come down to
+which version committed. No timeout grants a write.
+
+- **The scheduler** starts with the dashboard (`on_startup`) and, once memory
+  is prepared, reads only the job headers of every declared member store
+  through a read-only connection (`memory_copy_job.headers`), at boot and every
+  `RECONCILE_SECS` (30 s), so finding work never opens every bot's memory and a
+  copy a gateway restart cut short finishes with no page open. A route wakes it
+  after a Start or an Undo. It runs one step at a time, round robin
+  across jobs, on one daemon thread that exit never joins (`_Worker`), never on
+  the event loop; `on_cleanup` does not wait for the step in flight. After
+  each step the job waits `PAUSE_SECS` (50 ms); one turn keeps stepping one
+  job for `TURN_SECS` (1 s). A copy step writes `COPY_STEP_ROWS` (8) rows and
+  an undo step forgets `UNDO_STEP_ROWS` (4): fixed sizes, the largest that kept
+  another writer under about 50 ms p99 in the bench below. Before
+  every step, `copy_allowed(target, source, snapshot)` makes the routes'
+  checks against one config read per turn (`binding_snapshot`): the target is a
+  V2 store bound to a living bot, no memory provider replaces it, and (for a
+  copy step) the source is Global memory or bound to a living bot. A reason
+  that holds for `MAX_TRIES` (3) turns in a row ends the job with it (`ended`
+  for a copy, `undo_ended` for an undo, `end_run`); a store no living bot binds
+  cannot be opened, so that end is written from its file (`end_run_in_file`).
+  A gateway stop is not an end: the next start resumes. A step begins without waiting for another
+  writer's lock (`_begin_now`, busy timeout 0). A busy or locked store is never
+  a failed try: the step is tried again after `BUSY_SECS` (0.5 s) for as long as
+  it takes (`memory_copy_job.busy`). One row whose metadata cannot be decoded
+  fails alone; any other error is a counted try, tried again after 1 s, then
+  2 s, and the third in a row ends the job: `source_gone` for an unreadable
+  source database, `disk_full` for `SQLITE_FULL`, else `repeated_error`. A
+  source restored or renumbered since Start ends the copy at once with
+  `source_restored` (see Start). A target that will not open takes its end in
+  its file (`end_run_in_file`), so its row shows the reason and Undo. An end
+  that itself fails `MAX_TRIES` times to be recorded is left to the next
+  discovery pass.
+- **Cost.** Every copied episode looks up an earlier copy of the same source
+  episode and the same text. Before a job's first step the scheduler builds two
+  partial indexes on the target's `memory_items` when they are missing
+  (`memory_copy_job.ensure_target_indexes`, once per store, never inside
+  Start): `idx_mi_copy_origin` on the provenance's `item_id`, and
+  `idx_mi_episode_text` on `(kind, is_deleted, text)`, which also serves the
+  store's own exact-text dedup (`text = ?`, unchanged from main). A V2 store
+  skips the capacity count `write_episodic` makes for V1. Without the indexes
+  a step's write lock grew with every episode already copied. A step drops
+  the target's recall caches (the FAISS index and the episodic and semantic
+  scoring sets) at most every `CACHE_DROP_SECS` (30 s) and once at a job's end
+  (`memory_copy_job.drop_caches`), not on every commit: copies carry no vector
+  yet, so a recall in between can miss a row copied in the last 30 s or still
+  rank one just undone. Measured on a synthetic 22,700-row source (7,700
+  facts, 15,000 episodes), with a writer on the target every 50 ms, host load
+  10-29 on 32 cores: 8-row copy steps copied all 22,700 rows in about 4.5
+  minutes (lock per step p50 11 ms, p99 39-70 ms) and 4-row undo steps undo
+  them in about 8 minutes (p50 13 ms); the other writer's own wait on the copy
+  stayed p99 30 ms, max 47-76 ms, and on the undo p99 37 ms, max 154 ms. At 32
+  rows a copy step pushed that writer to p99 65 ms; at 8 an undo step once held
+  the lock 1.1 s.
+- **The copy epoch.** Each target store keeps one value, `memory_meta`
+  `copy_epoch` (and `copy_epoch_reason`). `hold_file` writes a new one, and in
+  the same transaction ends every running copy or undo with the reason and a
+  new `run`: a memory restore runs it when it activates
+  (`member_memory_backup.apply_pending_restore`, at startup with the store
+  closed in every process), and a bot delete runs it on the kept store once
+  the delete's config write has committed (`member_memory_adopt.
+  stop_copies_of_deleted`, in that write's `after_write`, from the dashboard,
+  the package sync and the CLI; waiting up to 5 s for the write lock, far
+  above one step's), so a delete whose write fails leaves its copies running.
+  When the stop itself fails, the scheduler ends the copy as
+  `target_unavailable`, since no living bot binds the store. A job records the epoch it was admitted
+  under. Every step checks the epoch in its own transaction, so none writes
+  after the change, and every Start and Undo names the epoch its page read, so
+  one sent before a restore or a delete is refused (`copy_epoch_changed`, 409)
+  with the job's current view. A restore made by a build without copy jobs
+  keeps the epoch, so a job its backup brought back as running resumes when a
+  build with copy jobs starts again.
+
+- **Start** (`POST /api/memory/copy-jobs/start`) carries a client-made
+  `action_id`, unique per store: the same press sent again returns the same
+  job, and the same id naming another request is refused
+  (`copy_job_action_reused`). The handler looks the press up in the target
+  (`memory_copy_job.find_press`, read only) before it reads the source, so a
+  press seen before is answered even when its selection no longer resolves
+  (a graph box on a layout that moved). Start never reads, counts or sorts the
+  selection; it records what to copy (`memory_copy_source.plan`) in ONE target
+  transaction with the job row and the press record, and answers at once
+  whatever the source's size:
+  - **Select all matching** (`selection: {query, exclude}`, at most 500
+    exclusions) keeps its query, its exclusions, Start's clock and the
+    source's cutoff (`memory_copy_source.pin`): per physical table, one below
+    its first rowid (`lo`), its last rowid (`hi`) and the identity at `hi`.
+    A crew store has one table (`memory_items` holds facts, lessons and
+    episodes); Global memory (V1) has two, `semantic_memory` and
+    `episodic_memories`, each with its own cutoff. SQLite gives a later insert
+    a higher rowid, no memory table is ever hard-deleted, and every fact
+    rewrite updates its row in place, so "rowid at most `hi`" is "there at
+    Start". The pin also holds the source file's `(st_dev, st_ino)`. A
+    revived fact (forgotten, then written again) keeps its old rowid and is
+    copied as an edit of that record.
+  - **A graph box** is resolved once, at Start, into the ids its layout places
+    inside it (`memory_edit._with_box`; an old layout is `stale_memory_box`),
+    so a relayout during the copy changes nothing it copies; the box's other
+    terms (search, kind, filters) are checked when each id is reached.
+  - **Hand picks** (at most `memory_edit.MAX_EXPLICIT_ROWS`, 500) are copied as
+    they are. A box's ids and hand picks are kept as slice rows of
+    `SLICE_IDS` (2,000) entries (`memory_copy_job_slices`).
+  A source with nothing in range is refused with `copy_nothing_matched` (409).
+  The same press sent again finds its job. Start also names the target's copy
+  epoch its page read; another one is refused (`copy_epoch_changed`). Start looks the press up right after the owner and target checks,
+  before the provider check and before it opens the source, so a retried press
+  is answered even when the source is gone. Each job gets the next number of
+  its (source, target) pair (`seq`, kept in `memory_copy_job_pairs`, so
+  retention never reuses one); the page titles a row "Oak → June" with its
+  start time, which tells two copies of one pair apart.
+- **A replayed press.** `memory_copy_job_actions` keeps every action id Start
+  accepted, with its digest; retention prunes jobs, not these records, so a
+  press replayed after its job was pruned is refused
+  (`copy_job_action_pruned`) and copies nothing.
+- **One running copy per (source, target).** A partial unique index
+  (`memory_copy_jobs_open_v3`) allows one job in `running` or `undoing` per
+  pair. A new press while one runs is refused with `copy_job_unfinished` and
+  that job, writes nothing, and the page says so and shows its row; the check
+  runs before the epoch check, so two tabs that read the empty epoch before
+  the first copy see the running copy, not "changed". While another job of its
+  pair runs, a finished job offers no Undo (`pair_busy`), and a row that
+  still holds copies to undo says to undo once that copy finishes.
+- **A copy step** first reads the source with no target transaction open
+  (`memory_copy_scheduler.plan_step`), on a short read of its own: a pooled
+  read-only connection when the source's read pool is on, so no source writer
+  or recall waits for it (`memory_copy_source.snapshot`). A "select all
+  matching" step checks the pin (`memory_copy_source.moved`: the same inode and
+  the same identity at each `hi`; a restore installs a new file and a `VACUUM`
+  may renumber rows, and either ends the copy with `source_restored`), then
+  reads one window of at most `WINDOW_ROWS` (256) rowids of one table
+  (`memory_edit._rows(window=...)`, which restricts each branch of the read in
+  SQL), filters it as the record list does with strength read on Start's
+  clock, and takes the first matches up to the step's rows; the cursor stops
+  at the last match taken, or at the window's end. Selected rows the source
+  forgot after Start (their record metadata changed since) are counted as
+  `deleted`; one forgotten before Start was never selected. A named step takes
+  the next entries of its list. Then `memory_copy_job.advance` takes one
+  `BEGIN IMMEDIATE` on the target. Inside it the store checks the phase, the
+  version, the cursor and the epoch, writes each copy with its undo receipt
+  (the revision hash and the four facet columns the hash leaves out:
+  `surface`, `crew`, `scope`, `session_key`) in `memory_copy_job_items`, moves
+  the cursor and the counts on the job row, bumps the version and commits once.
+  A version or cursor that is no longer the job's writes nothing and returns
+  the job with `stale: true`. Each row runs in its own SAVEPOINT: a row that
+  fails is rolled back alone and counts `failed`; a retryable SQLite error
+  (BUSY, LOCKED, IOERR or FULL, `memory_copy_job.retryable`) rolls the whole
+  step back, leaving it pending. "Already there" means the same memory: a
+  fact with the same key and the same value, an episode with the same text
+  (or this source episode's earlier copy, unchanged). A key the target holds
+  with another value, or forgot itself, and an earlier copy the target edited
+  or forgot, count as `kept_own`: nothing is written and the target keeps its
+  own (`set_semantic_if_absent(..., revive_forgotten=True)` returns
+  `kept_own`; `/api/memory/seed` still reports both as `existing`).
+  The source read and the new copy's receipt read re-raise a retryable error
+  instead of settling the row, and the 503 names the store that failed in a
+  `store` field only. The copy writers' grouped mode
+  (`set_semantic_if_absent(..., after_commit=)`, `write_episodic(...,
+  after_commit=)`, which needs `preserve_existing` and `defer_embedding`) takes
+  a SAVEPOINT inside the caller's transaction, writes its audit event there,
+  and never commits; every other caller keeps the old behaviour.
+- **Undo** (`.../undo {store, job_id, run, epoch}`) is the only command on
+  a job. It names the run the page showed, not the version every step moves,
+  so an Undo pressed while the copy runs is not refused for the steps that
+  committed since the page read it. From `running` it stops the copy: the undo
+  takes over in the same transaction (phase `undoing`, a new run), and no copy
+  step writes after it commits, since each checks the phase in its own
+  transaction. From `done`, `ended`, `undone` or `undo_ended` it starts when
+  copies are left (after an undo, the ones it could not check are tried
+  again). A run that moved on (an Undo already began) starts nothing
+  (`stale`); a resend of an Undo that went through (the job is in the next
+  run) is the press's own success. The scheduler then forgets a step at a
+  time (`undo_group`), at the version it read, to the end, `UNDO_STEP_ROWS`
+  at a time. Each step forgets up to its rows of copies whose
+  revision hash AND four unhashed facet columns are still what the copy
+  wrote (the hash covers the four facets too; the receipt keeps
+  them as a second check), and commits their outcomes with the
+  forgets: `forgot`, `kept` (changed since copying, by any writer) and `absent`
+  (already gone). Each copy is checked and forgotten in its own SAVEPOINT
+  (`memory_copy_undo_row`): a copy whose current row cannot be read or
+  forgotten (unreadable metadata, say) is left in place and counted
+  `unchecked`, and only a retryable SQLite error rolls the step back. Each
+  step reads its next copies from a partial index that holds only the copies
+  no undo reached (`memory_copy_job_items_undo_left`), so a late step does not
+  step past every row undone before it. A copy an undo forgot, fact or
+  episode, is marked in its provenance (`memory_items.derived_from`,
+  `$.undone`) with the record revision that forget wrote. Copying it again
+  imports it only while that mark equals the record's current revision
+  (`memory_copy_job.UNDONE_TOMBSTONE`): a restore, an edit or the owner's own
+  forget since moves the revision, so a restored copy still counts as this
+  source's copy and a key the owner forgot stays forgotten (`kept_own` in a
+  job, `existing` on `/api/memory/seed`). An undo is refused while another job
+  of the same pair runs (`copy_job_unfinished`, naming it). Starting an undo
+  keeps the copy's own end: `copy_reason` holds why the copy ended, and
+  `checked` of `span` how far it read, so the row still says both after the
+  undo.
+
+Every count the page shows lives on the job row (`copied`, `existing`,
+`kept_own`, `deleted`, `failed` and the undo's `undo_forgot`, `undo_kept`,
+`undo_absent`, `undo_unchecked`), moved by the step that settled it, so a
+status read costs the same whatever the copy's size and never counts items.
+`GET /api/memory/copy-jobs` reads the job rows in one read transaction, on one
+of the store's read-only reader connections when it has them, so a poll never
+waits behind a step's write lock. Progress has no total: `checked` is how far
+the copy read through what it reads (rowids of each table's cutoff range, or
+entries of a named list) of `span`, so `percent` is real progress while the
+number of matching memories stays unknown until the end. The reply carries the
+store's `epoch`; each view carries `store_epoch`, `checked`, `span`,
+`percent`, `cutoff` (a "select all matching" copy, whose page line says that
+memories added after its start are not copied), the counts, the undo's
+`forgot`, `kept`, `absent`, `unchecked` and `left`, `run`,
+`seq`, `revision`, `reason` (why it ended), `copy_reason` (once an undo starts,
+why the copy itself ended), `blocked` (why Undo is off now on a finished job
+that still holds copies, from the live check, or `bot_deleted` for a deleted
+bot's kept memory), `pair_busy`,
+`state` (`copying`, `undoing`, `done`, `undone`, `ended`) and `actions`
+(`undo` or none). The actions are computed on every read
+(`memory_copy_job.view_actions`) from the job and the live check
+(`memory_copy_scheduler.live_check`, the same `copy_allowed` the scheduler
+and routes use), so the page is offered only an Undo the server would accept
+at that moment; a refusal returns the job's view so its row re-renders. An
+ended row says why; an end a new copy can get past (the source, a restore of
+either memory, a full disk, repeated failures) says to copy again, which
+skips what is already there. There is no "not running"
+state: a gateway that stopped or crashed resumes every `running` and
+`undoing` job at boot by itself.
+
+Both memory pages show the same row (`MemoryCopyTo.tsx`): a bot's page lists
+the copies into it (`GET /api/memory/copy-jobs?store=`), and every page lists
+the copies it sent (`GET /api/memory/copy-jobs/outgoing?store=`, which finds
+the targets from their job headers and opens only those; a target it cannot
+read is listed with `error`, and the page says the copies could not be read).
+A deleted bot's kept memory is never opened by a route, so its copies are
+read from its file (`jobs_in_file`), listed with `name` (the name that bot
+last showed), and offer no action; a row that still holds copies says Undo is
+off because the bot was deleted and that a new bot taking over its memory can
+undo it, which is when Undo shows. Each row is titled
+"source → target" with its start time and renders its one button (Undo) from
+`actions` and nothing else. Its copy line reads "Checked N% · Copied N ·
+Already there N", then each of "Kept {bot}'s own N", "Forgotten at the source
+N" and "Failed N" only when not zero; an undo line reads "Undoing N%" while it
+runs, then "Removed N" and each of "Kept (changed since) N", "Already gone N"
+and "Not checked, left in place N" when not zero. A "select all matching"
+copy also says that memories added after its start time are not copied, until
+it is undone. A copying or undoing row carries the dashboard's `Progress`
+bar, determinate from the view (`percent`; reached of the copies the undo
+reaches), shown below 100% until the server says done (`barValue`), with
+`aria-valuenow` and a value label; done, undone and ended rows carry none,
+and while Start has not answered the press line shows the same component
+indeterminate. The counts tick at the poll rate from the view alone, with no
+animation between reads. The row is a labelled
+group, not a live region, so polls are not read out; the bar carries the
+progress. The lists are read again
+every two seconds only while a row is copying or undoing and the tab is
+visible, every 20 s otherwise, after every press, and once more when a row
+stops so the target's records read again. A press reply replaces a row only
+when its `revision` is newer. A press with no reply is resent as is twice (the
+same action id or run, and epoch). When the read of the target's epoch
+before Start gets no reply, nothing was sent, so the page says to try again,
+never that the copy may have started. When Start still gets no reply, the
+source page says the copy may have started, offers Try again (the same press,
+with the epoch it first read) and opens the target bot's memory page; that
+line goes once a read lists a job with the press's `action_id`. The line for
+a press refused because another copy runs goes once a read shows that copy no
+longer running. An Undo another tab already began says nothing changed, unless
+the view says why Undo is off (`blocked`), which the row says instead. A
+failed read says so with Retry and hides that list's buttons; it is never an
+empty list. A row the
+target's own duplicate check matches (`EpisodicWriteOutcome.DUPLICATE`, after
+the write's normalization) counts as already there. A copy target is always a
+V2 store, which has no capacity, so no row fails as "full". Every error is a
+localized line that names a store only by its bot (or "the source memory").
+
+The job lives in additive tables, created only inside an admitted Start's own
+transaction (`memory_copy_job._create_schema`), so a press refused for any
+reason (a provider, a running pair, a changed epoch, an empty source) leaves
+the target file as it was, and `find_press` only reads (a store with no tables
+knows no press); no schema version change. None is `WITHOUT
+ROWID`: the outbound snapshot redactor (`snapshot_redact`) drops a whole
+database holding a table it cannot address by rowid. `memory_copy_jobs` holds
+one row per job (action id, request digest, source and target, phase, version,
+run, reason, number, revision, `plan_json`, `cursor_json`, `span`, `checked`,
+the counts, `epoch`, timestamps); `memory_copy_job_slices` a named list, 2,000
+entries per row; `memory_copy_job_items` one row per copy the job made (the
+source identity, the copy's id, the revision and four facets the copy wrote,
+and the undo's outcome);
+`memory_copy_job_actions` one small row per accepted press, never pruned;
+`memory_copy_job_pairs` the last number of each pair. A store that never held
+a copy gets the tables on first use; a build without copy jobs opens a store
+that holds them and never reads them. Retention: Start deletes the pair's finished jobs except the latest
+one, with their items, but never one that still holds a copy to forget
+(an item with no undo outcome) or one its undo could not check
+(`unchecked`), so every finished copy can still be undone. A copy carries the source's
+`category`, `valid_from` and `valid_until`, and its provenance carries
+`copy_job`. The security log records `memory.copy_jobs.start` and each Undo
+press `memory.copy_jobs.undo`; `memory.seed` names
+`<source>-><target>:<imported>/<existing>/<failed>`.
 
 V1 fresh-session context keeps complete preferences and eligible project-scoped
 lessons as protected context. With `memory.inject_activity` on (the default) the
@@ -5026,7 +5352,11 @@ before reading transcript bodies, opening learned memory or billing a model.
 | GET | `/api/memory/context-preview?q=` | Preview injected semantic + episodic context, plus `session_start.parts` (`[{family, text}]`, family `memory`, `lessons` or `provider`): the blocks a session start admits from the store with `q` as its first message, from the session-start build itself |
 | GET | `/api/memory/observability?q=` | `stats` + `rejections` + `context_preview`, plus `reads` — the read-volume counters (see above). `reads` is resolved LAST, so it INCLUDES the reads this request itself performed; that is what lets a caller issue the same `q` twice and compare the two objects |
 | GET | `/api/memory/recall?q=` | V2 task recall with evidence. Explicit `store` requires the dashboard owner; the authenticated MCP path uses the owning session's canonical execution context and requires memory reads to be allowed. Invalid or unavailable member memory returns an explicit error. `mode` other than `auto` (`words`, `meaning`, `exact`, `latest`, `browse`) is answered after the same gates by `memory_recall_tools.run`. Each mode is one condition and one order over a single read (`visible_rows`): every live row of the session's store, read once in one snapshot, with the rows `_eligible_rows` or the lesson project scope would drop left out before anything is counted, ordered or cut. The statement that reads a row also reads its `memory_record_meta` status and validity window, and `memory_record_metadata.eligible` (the rule `_ineligible_ids` applies, on the rows `store_bookkeeping.MAY_BLOCK` selects for both) decides on them at one instant for the whole read, so visibility costs no second read. The snapshot is on one of the store's read-only connections (`ReaderPool`), so a writer never waits for a read and the rows are the last committed state; only a store without those connections (a file not in WAL mode) is read on its own connection under its lock. So a mode says that nothing matches only after its condition was tested on every row the caller may see, and it has no candidate or page cap. `words` is the Memory page's word search (`memory_edit.folded_search_text`, `memory_record_facets.match_score`) when the query names no identifier; when it names one (other than a bare four-digit number), the rows that mention it come first in either list, newest first (`_mentions`), and a PR or issue number the query writes as one (`#2`, `PR 2`) is mentioned only by a row that spells it as one, so a row holding a lone `2` is ranked by its words. `meaning` is the page's meaning search (`memory_record_meaning.score_rows`, the same cutoff); `meaning` says how many rows have no vector of the query's width instead of saying none is close. `exact` tests an identifier with its boundaries on the same folded text (at most 8 identifiers a request); for a PR or issue number it lists the rows that spell it as one before the rows that only hold the number, and reports the number missing only when no row holds it. `latest` is the `words` condition ordered newest first by one date, the one each row shows: an experience's `created_at`, a fact or lesson's `updated_at`, which a write of an unchanged value also moves. `browse` lists fact and lesson keys under a prefix. `run` looks at the recall deadline before anything else (an expired worker does not embed either), before the snapshot, before each row and before each stored vector, and SQLite looks at it every `STEPS_PER_CHECK` steps inside a statement (a progress handler on the read's connection, which ends a statement that reads the rest of the store in one call); where the store's lock is taken, the wait is bounded by the time left. Past the deadline nothing more is read and the answer is 504 `memory_recall_timeout`, never a partial result. `meaning` embeds the query first through `memory_record_meaning.embed_query`, the Memory page's own call, which reads the stored vectors' model signature under the store's lock as it does there. The body is `{store, mode, context, ids}`: `context` lists at most 8 rows of up to 1,200 characters, each redacted whole before it is cut, within 16 KiB of UTF-8, and `ids` are redacted too. A row's date is the UTC day of the instant `latest` orders by, and a stored date that does not parse is not shown. A lesson's stored fields are redacted one by one before they are joined, and a lesson is never shown from the stored fields themselves; a lesson stored as one string (the older form) is one field and is redacted as a whole. A look-alike of the memory frame inside a row is neutralized (`markers.neutralize_memory_frame`). A row is a head line at the margin with every line of its text indented two spaces under it (`BODY_INDENT`, by `str.splitlines`), and the head is one line whatever its key or id holds, so nothing a row stores can read as the head of another row; no character of the text is filtered for that. These modes write nothing (no receipt, use count or access time) and refuse a request that carries a filter, well formed or not. They answer 409 `memory_mode_not_supported` under a memory provider that replaces or adds to Crew's memory, whose rows are not in the read, because "none" would then not be a statement about all of the session's memory. A session with no Bot (a store whose `algorithm_version` is not `v2`) has a notebook as well as rows, and the modes read both (`memory_recall_notebook`): the route runs the same catch-up `search` runs (`MemoryStore.catch_up_index`, which refuses while a path is still stale) and the mode then reads the index one document at a time (`iter_index_documents`), holding at most one document and a bounded set of matching entries, and refuses 503 `notebook_index_unavailable` with ordinary recall's notice ("absence of results is not absence of memory") when the index can be neither read nor rebuilt (a notebook with no files on disk is empty, not unavailable: the modes answer from the rows). A daily file splits at its `#### HH:MM` headings into entries dated by the file's day and the heading's time; `preferences.md` and `projects.md` are one undated entry each. `words`, `latest` and `exact` list notebook entries in their own block under the rows (newest first, undated last, cut and redacted like a row, absent from `ids`) and say "none" only after both parts were read; `meaning` and `browse` answer from the rows and add one line that the notebook was not compared (no vectors) or has no keys |
-| POST | `/api/memory/seed` | Owner-only selective copy. Body: destination `store`, `source_store`, and 1–50 unique `{kind, id}` items. Destination must be V2; V1 and V2 sources are read-only inputs. Each response item reports imported, existing or rejected with its reason |
+| POST | `/api/memory/seed` | Owner-only selective copy. Body: destination `store`, `source_store`, and 1–50 unique `{kind, id}` items. Destination must be V2; V1 and V2 sources are read-only inputs. Each response item reports imported, existing, unavailable or rejected with its reason; the body also counts `imported`/`existing` and lists `failed` |
+| GET | `/api/memory/copy-jobs` | Owner-only. `store=<bot memory>`: the copy jobs it keeps, newest first, with the counts on each job row and the store's `epoch` |
+| GET | `/api/memory/copy-jobs/outgoing` | Owner-only. `store=<any memory>`: the copies it sent, by target, read from each target's job headers; a deleted bot's kept memory is read from its file with the name it last showed |
+| POST | `/api/memory/copy-jobs/start` | Owner-only. `{store, source_store, action_id, epoch, items \| selection}`: the job one press of Copy makes, recorded in the target with the source's cutoff and no read of the selection; the same `action_id` returns the same job; `copy_job_unfinished` names the pair's running job; another `epoch` is `copy_epoch_changed` |
+| POST | `/api/memory/copy-jobs/undo` | Owner-only. `{store, job_id, run, epoch}`: starts the undo from the run shown, stopping a running copy first, which the scheduler runs to the end; a run that moved on returns the job with `stale` |
 
 **The memory-mutation gate ("gated" above).** Every route that writes durable
 memory runs one cascade, `_memory_write_gate` in `dashboard/handlers/memory.py`, in
