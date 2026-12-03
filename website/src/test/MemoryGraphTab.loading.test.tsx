@@ -1,0 +1,77 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The graph's canvas never starts here: these tests are about the wait before it.
+vi.mock('@cosmos.gl/graph', () => ({ Graph: class { constructor() { throw new Error('no WebGL') } } }))
+vi.mock('../api/client', () => ({
+  api: {
+    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(),
+    memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
+    memoryRecords: vi.fn(), memoryRecordHistory: vi.fn(),
+  },
+}))
+
+import { api } from '../api/client'
+import { i18nT } from '../i18n/t'
+import MemoryGraphTab from '../pages/overview/MemoryGraphTab'
+
+const READY = {
+  status: 'ready', layout: 'L1', clusters: [{ id: 0, x: 0, y: 0, r: 60, count: 1, label: 'topic' }],
+  totals: { fact: 1 }, bounds: [-60, -60, 60, 60],
+}
+const never = () => new Promise<never>(() => {})
+
+function renderTab() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.mocked(api.memoryGraphNodes).mockReturnValue(never() as never)
+  vi.mocked(api.memoryGraphSearch).mockReturnValue(never() as never)
+  vi.mocked(api.memoryGraphSelect).mockReturnValue(never() as never)
+  vi.mocked(api.memoryRecords).mockReturnValue(never() as never)
+  vi.mocked(api.memoryRecordHistory).mockReturnValue(never() as never)
+})
+
+describe('MemoryGraphTab loading bar', () => {
+  it('shows the bar while the first overview read is in flight', () => {
+    vi.mocked(api.memoryGraphOverview).mockReturnValue(never() as never)
+    renderTab()
+    expect(screen.getByRole('progressbar')).toBeTruthy()
+  })
+
+  it('shows the bar while the server answers building', async () => {
+    let answer!: (v: unknown) => void
+    vi.mocked(api.memoryGraphOverview)
+      .mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+      .mockReturnValue(never() as never)
+    renderTab()
+    await waitFor(() => expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1))
+    await act(async () => { answer({ status: 'building' }) })
+    expect(screen.getByRole('progressbar')).toBeTruthy()
+  })
+
+  it('drops the bar once the graph is ready', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(READY as never)
+    renderTab()
+    expect(await screen.findByTestId('memory-graph-canvas')).toBeTruthy()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+  })
+
+  it('shows the bar while a failed read is read again', async () => {
+    vi.mocked(api.memoryGraphOverview).mockRejectedValueOnce(new Error('down'))
+    renderTab()
+    const notice = await screen.findByTestId('memory-graph-load-error')
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    vi.mocked(api.memoryGraphOverview).mockReturnValue(never() as never)
+    const card = notice.parentElement!
+    fireEvent.click(within(card).getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') }))
+    expect(await screen.findByRole('progressbar')).toBeTruthy()
+    // Still the failed card: its Retry stays while the read runs again.
+    expect(within(screen.getByRole('progressbar').closest('div.flex')!).getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') })).toBeTruthy()
+  })
+})

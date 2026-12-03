@@ -28,8 +28,10 @@ const Progress = React.forwardRef<
       // Tailwind variants only generate registered utilities -- the variant
       // form compiles to nothing, silently.
       className={cn(
-        'h-full bg-accent transition-transform duration-200',
-        value == null && 'w-1/4 progress-indeterminate',
+        'h-full bg-accent transition-transform duration-200 motion-reduce:transition-none',
+        // Under reduced motion the sweep does not run, and a still quarter bar
+        // reads as 25 % done: the whole track shows faintly instead.
+        value == null && 'w-1/4 progress-indeterminate motion-reduce:w-full motion-reduce:opacity-40',
       )}
       style={value == null ? undefined : { transform: `translateX(-${100 - value}%)` }}
     />
