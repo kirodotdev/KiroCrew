@@ -552,8 +552,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /**
    * Show clusters or nodes for the current view. Entering the node view opens
    * each cluster: its nodes start at the cluster's centre and move to their own
-   * places (instant with reduced motion). False when a running motion made it wait:
-   * it then runs at the motion's end, and its caller must not act as if it had run.
+   * places (instant with reduced motion). False when it waited: for a running motion
+   * (it then runs at the motion's end) or for a re-read's hold that keeps the last
+   * picture; its caller must not act as if it had run.
    */
   const refreshShown = useCallback((reason: 'camera' | 'tiles' | 'reset' = 'reset'): boolean => {
     const g = cosmosRef.current
@@ -580,7 +581,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // picture stays until every tile in view is back, so the graph never shows
     // a few tiles of the whole; then each mark moves from where it was.
     const hold = holdRef.current
-    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return true
+    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return false
     holdRef.current = null
     // Lights index the drawn memories of one build: another build's marks start dark.
     const newBuild = drawnLayoutRef.current !== undefined && drawnLayoutRef.current !== layoutRef.current
@@ -790,7 +791,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const nodesShown = shownRef.current.mode === 'nodes'
     // A view that left the memories handed to the canvas picks them again at once.
     const outgrown = (nodesNow || (handMoving && nodesShown)) && drawnBox !== null && !contains(drawnBox.box, visibleBox(viewRef.current, sizeRef.current))
-    // A pick that waits for a motion leaves this zoom frame to the repaint below.
+    // A pick that waits for a motion or a re-read's hold leaves this zoom frame to the repaint below.
     const picked = ((!handMoving && nodesShown !== nodesNow) || outgrown) && refreshShown('camera')
     if (!picked && lastK.current !== viewRef.current.k) {
       // Dots and cluster discs are sized and inked by zoom, so a zoom repaints them; a
