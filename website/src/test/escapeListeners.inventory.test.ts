@@ -46,6 +46,8 @@ const OFF_STACK: Record<string, string> = {
     'the camera viewfinder covers the page and claims every key on window capture while open, installed at import ahead of the stack, so nothing under it hears a key',
   'components/FrameLinkChip.tsx':
     'its page-wide listener dismisses the chip on any key outside it and never consumes the press; its own Escape is the chip\'s onKeyDown',
+  'components/CommandPalette.tsx':
+    'its page-wide keydown listener handles Tab, Backspace and Alt+Enter only; the palette closes on Escape through useListKeyboardNav',
 }
 
 /** Listeners that predate the stack. They move onto it when they collide
@@ -64,7 +66,6 @@ const PREDATES_STACK = [
   'components/AgentSelector.tsx',
   'components/AgentSkillsEditor.tsx',
   'components/ArtifactPanel.tsx',
-  'components/CommandPalette.tsx',
   'components/CommentThreadPopover.tsx',
   'components/DiagramLightbox.tsx',
   'components/ImageCommentLayer.tsx',
@@ -85,12 +86,9 @@ const PREDATES_STACK = [
   'hooks/usePanelToggleShortcuts.ts',
   'hooks/useQuickSearchShortcut.ts',
   'linkPreview/LinkPreviewLayer.tsx',
-  'pages/chat/page/welcomeState.ts',
   'pages/knowledge/index.tsx',
   'pages/members/BotSessionsPanelTab.tsx',
-  'pages/members/CrewProfilePanel.tsx',
   'pages/useArtifactDetailPageEditor.ts',
-  'shell/appShell.tsx',
 ]
 
 function escapeListeners(): { file: string; onStack: boolean }[] {
