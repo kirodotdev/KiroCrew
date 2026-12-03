@@ -8,6 +8,7 @@ with the other three artifact routes.
 
 from __future__ import annotations
 
+import itertools
 import json
 from contextlib import asynccontextmanager
 from typing import Any
@@ -19,7 +20,9 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from test_crew_api_artifacts import _app_creates, _as_app, _request
 
+from kiro_crew import artifacts as artifacts_mod
 from kiro_crew.artifacts import ArtifactPublication
+from kiro_crew.dashboard.handlers import artifacts as dashboard_artifacts
 from kiro_crew.dashboard import crew_api_artifact_changes as changes
 
 audit, clock, store = kit.audit, kit.clock, kit.store
@@ -75,6 +78,14 @@ async def _patch(request_id: str, body: Any, who=None, **kw: Any) -> tuple[int, 
 
 def _app(store, tokens):
     return lambda request: _as_app(request, store, tokens)
+
+
+def _tick(scoped: pytest.MonkeyPatch) -> None:
+    """Every store timestamp is one microsecond after the last: no two generations tie."""
+    ticks = itertools.count(1)
+    scoped.setattr(
+        artifacts_mod, "_now_iso", lambda: f"2026-01-01T00:00:00.{next(ticks):06d}+00:00"
+    )
 
 
 def _denials(library) -> list[str]:
@@ -150,6 +161,7 @@ async def test_a_change_never_re_detects_the_kind_of_the_owners_blank_artifact(l
 
 @pytest.mark.asyncio
 async def test_a_slug_made_again_since_it_was_judged_is_not_changed(library, monkeypatch) -> None:
+    _tick(monkeypatch)
     art = library.store.create(name="Notes", content="first", kind="markdown")
     real = library.store.get_meta
 
@@ -301,6 +313,7 @@ async def test_a_published_artifact_is_not_deleted(library, store, clock) -> Non
 
 @pytest.mark.asyncio
 async def test_a_slug_made_again_since_it_was_judged_is_not_deleted(library, monkeypatch) -> None:
+    _tick(monkeypatch)
     art = library.store.create(name="Notes", content="first", kind="markdown")
     real = library.store.get_meta
 
@@ -464,7 +477,7 @@ async def test_a_published_copy_that_syncs_gets_the_new_version_unless_governanc
 
     with monkeypatch.context() as scoped:
         scoped.setattr(changes.publish_sync, "push_version_by_slug", push)
-        scoped.setattr(changes, "publish_denied_reason", lambda request, provider: denied)
+        scoped.setattr(dashboard_artifacts, "_publish_governance_denied", lambda r, p: denied)
         assert (await _patch(art.slug, {"name": "Renamed"}))[0] == 200
         assert pushed == []
         assert (await _patch(art.slug, {"content": "b"}))[0] == 200

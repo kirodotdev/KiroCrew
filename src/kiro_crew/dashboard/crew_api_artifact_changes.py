@@ -55,7 +55,8 @@ from kiro_crew.dashboard.crew_api_artifacts import (
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner import owner_route
-from kiro_crew.publish_governance import publish_denied_reason
+from kiro_crew.dashboard.handlers.artifacts import _notify_artifact_update, _push_after_snapshot
+from kiro_crew.publish_governance import bind_egress_session
 
 logger = logging.getLogger(__name__)
 
@@ -185,31 +186,15 @@ async def _update(request: web.Request) -> web.Response:
     return web.json_response(served(art, False))
 
 
-def _notify_artifact_update(state: Any, slug: str, version: int, *, deleted: bool = False) -> None:
-    """Best-effort ``artifact_update`` broadcast, as the dashboard's own routes send it."""
-    try:
-        if state is not None:
-            state.push_artifact_update(slug, version, deleted=deleted)
-    except Exception:  # fire-and-forget: a missed broadcast is picked up on the next fetch
-        logger.debug("artifact_update broadcast failed", exc_info=True)
-
-
 async def _after_content_change(request: web.Request, art: Artifact) -> None:
     """Tell the open views, and push the new version to a published copy that syncs.
 
-    As the dashboard's own update does: the push goes through the same publish
-    governance ceiling and is best-effort, since the version is already saved.
+    The dashboard's own update does the same, through the same two steps. The publish
+    send is judged against the request's egress session, so it is bound here first.
     """
     _notify_artifact_update(request.app.get("state"), art.slug, art.version)
-    if art.publication is None or not art.publication.auto_sync:
-        return
-    provider = art.publication.provider
-    if await asyncio.to_thread(publish_denied_reason, request, provider) is not None:
-        return
-    try:
-        await publish_sync.push_version_by_slug(art.slug)
-    except Exception as exc:  # noqa: BLE001 - best-effort egress
-        logger.info("auto-sync push after a Crew API change failed: %s", type(exc).__name__)
+    bind_egress_session(request)
+    await _push_after_snapshot(request, art)
 
 
 def _remove(grant_id: str | None, artifact_id: str) -> int:
