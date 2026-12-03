@@ -330,8 +330,12 @@ export function useOpenFollowupSession({
       // render its error on the still-mounted card instead of unmounting it.
       const slot = await dispatch(createSlot({ mode, project, folder_id: folderId, activate: false })).unwrap()
       slotKey = slot?.key || ''
-    } catch {
-      throw new Error(fail.notCreated)
+    } catch (e) {
+      // The rejection carries the gateway's refusal (a project path it refuses,
+      // a create it refuses); name it on the card, ahead of the recovery text.
+      // eslint-disable-next-line no-console -- a 4xx refusal leaves no gateway log line
+      console.warn('[followup] new session not created:', e)
+      throw new Error(withReason(errMessage(e), fail.notCreated))
     }
     // A fulfilled thunk with no key would skip every guard below and leave the
     // prompt for whatever session is on screen. Fail closed instead.
@@ -369,8 +373,10 @@ export function useOpenFollowupSession({
       if (store.getState().chat.activeSlot !== slotKey) {
         try {
           await dispatch(switchSlot(slotKey)).unwrap()
-        } catch {
-          throw new Error(fail.notOpened)
+        } catch (e) {
+          // eslint-disable-next-line no-console -- a 4xx refusal leaves no gateway log line
+          console.warn('[followup] new session not opened:', e)
+          throw new Error(withReason(errMessage(e), fail.notOpened))
         }
       }
       if (store.getState().chat.activeSlot !== slotKey) throw new Error(fail.notFocused)
