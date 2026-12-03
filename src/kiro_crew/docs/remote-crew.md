@@ -352,7 +352,19 @@ while it is online, and nothing but its status once it goes offline; either way
 choosing it brings its tab forward. The rest read **Not connected**, and choosing
 one connects it, which can take a few seconds: the window shows the Crew's name and
 **Connecting…** until its page has loaded. No row has a close of its own: past the
-few Crews kept loaded, the one used least recently closes by itself. While a Crew
+few Crews kept loaded, the one used least recently closes by itself. An offline
+row that isn't open has a **Hide** button (an eye with a line through it) at its
+end, which takes the row off the group on this device. A Crew on a machine you
+no longer use stops showing there, on a phone as on desktop. Hiding is kept in
+this browser's storage, so each device and browser hides its own; it changes
+nothing in your Kiro account, which still lists the Crew, and the Crew's own
+host is not told. A hidden Crew shows again while it is online or open, and
+hides again once it is neither. A hidden row marks nothing new and is never
+recorded as seen. While a row is hidden, **Show hidden Crews** at the end of the
+group brings back every row it hides at that moment. A hide made in another tab
+or window of the same browser shows up at once and is kept. An SSH Crew's own switcher
+leaves out the same rows. **Settings → Remote Crew** still lists every Crew.
+While a Crew
 is in front, the window around it (the top bar and anything docked) takes its dark
 or light mode. With an SSH Crew in front,
 that Crew's own switcher lists the same group. Rows are sorted by name, so a Crew stays in place from one read

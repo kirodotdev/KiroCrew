@@ -142,7 +142,7 @@ function retryAfterSeconds(body: string | undefined): number | null {
 
 /** A Crew can be opened only while the relay reports its tunnel connected. Presence
  *  follows lease renewals alone, so a Crew whose tunnel is down can still read as present. */
-export function isRelayCrewOnline(entry: RelayCrewEntry): boolean {
+export function isRelayCrewOnline(entry: Pick<RelayCrewEntry, 'relayConnectionStatus'>): boolean {
   return (entry.relayConnectionStatus || '').toUpperCase() === 'CONNECTED'
 }
 

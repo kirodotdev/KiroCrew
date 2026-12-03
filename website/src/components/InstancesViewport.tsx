@@ -84,6 +84,7 @@ import { useDeliverPendingPaneSlot } from '../lib/crewDeepLink'
 import { recallActivePane, rememberActivePane } from '../lib/activePaneMemory'
 import { useSearchParams } from 'react-router-dom'
 import { useRelayViewerCrews } from '../hooks/useRelayViewerCrews'
+import { useHiddenRelayCrews } from '../lib/hiddenRelayCrews'
 import { OPEN_RELAY_CREW_PARAM, paneRelayCrews, pickRelayFromPane } from '../lib/paneRelayCrews'
 import { relayPaneBridge } from '../lib/relayCrewPanes'
 import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_INSET_PX, winDragReservePx } from '../lib/electron'
@@ -276,6 +277,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // refusal notice says when the Crew cannot be reached.
   const relayCrews = relayViewer.hidden || relayViewer.crews.length === 0 ? NO_RELAY_CREWS : relayViewer.crews
   const relayCrewsFailed = !relayViewer.hidden && relayViewer.failed
+  const hiddenRelayCrews = useHiddenRelayCrews()
   const relayTabs = useAppSelector(s => s.instances.relayTabs ?? NO_RELAY_TABS)
   const relayActive = useAppSelector(s => s.instances.relayActive ?? null)
   // A Remote Crew the SSH pane in front picks opens as the top bar's note Open does:
@@ -1473,7 +1475,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // Desktop only: a browser could open the pick only as a pop-up, which a
         // message from the pane is not allowed to start.
         // Only to the pane in front, the one whose switcher is on screen.
-        relayCrews: relayPaneBridge() && id === activeId ? paneRelayCrews(relayCrews, relayTabs, relayActive) : [],
+        relayCrews: relayPaneBridge() && id === activeId ? paneRelayCrews(relayCrews, relayTabs, relayActive, hiddenRelayCrews) : [],
         // Its switcher says so too: the top bar's notice is hidden behind the pane.
         relayCrewsFailed: !!relayPaneBridge() && id === activeId && relayCrewsFailed,
         stableOrder,
@@ -1486,7 +1488,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         crewPopout: CREW_POPOUT_VERSION,
       }
     },
-    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify],
+    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, hiddenRelayCrews, stableOrder, chatCompleteNotify],
   )
 
   // Post the model into one embedded pane, addressed to its exact loopback
