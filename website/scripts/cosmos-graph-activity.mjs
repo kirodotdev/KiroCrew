@@ -75,8 +75,34 @@ export const SET_POINT_ACTIVITY = `  setPointActivity(at, strength) {
   }
 `
 
+/**
+ * Link colours for the links already drawn, on the GPU at once and with one draw
+ * asked for. cosmos.gl's own `setLinkColors` only stages them for the next
+ * `render()`, so a caller that recolours links on frames a running motion already
+ * draws has no call that leaves that motion alone. The next draw uses exactly
+ * these as the links' own colours; hover, focus and greying apply on top, as they
+ * do after `setLinkColors`. cosmos.gl keeps the colours it replaced as the start
+ * of a colour tween, so both ends get them, and a tween of link colours that is
+ * running uses them from then on while its clock and every other motion run on.
+ * Colours a `setLinkColors` staged and no `render()` has taken yet are replaced
+ * by these. When it cannot upload (no device yet, links still waiting for a `render()`,
+ * another link count) it keeps nothing and returns false: the caller tries again
+ * on a later frame.
+ */
+export const SET_LINK_COLORS_NOW = `  setLinkColorsNow(colors) {
+    if (this._isDestroyed || !this.lines || this.isLinksUpdateNeeded || this.graph.linksNumber * 4 !== colors.length) return false;
+    this.graph.inputLinkColors = this.graph.linkColors = colors;
+    this.lines.updateColor();
+    const from = this.lines.sourceColorBuffer;
+    if (from && !from.destroyed) from.write(colors);
+    this.requestRender();
+    return true;
+  }
+`
+
 const REWRITES = [
   ['  setPointImageSizes(e) {\n', SET_POINT_ACTIVITY + '  setPointImageSizes(e) {\n'],
+  ['  setLinkColors(e) {\n', SET_LINK_COLORS_NOW + '  setLinkColors(e) {\n'],
   // After each drawn frame (and each empty clear) the tab moves the names with the marks.
   ['x.end(), this.device.submit();', 'x.end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw();'],
   ['}).end(), this.device.submit()));', '}).end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw()));'],
