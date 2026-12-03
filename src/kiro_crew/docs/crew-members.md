@@ -133,7 +133,14 @@ Tapping it opens a page with two cards:
   **Still counting** shows while the count is read the first time or another
   period is being read. Not counted: a removed job's runs, workers its
   scheduled runs start, channel threads and sub-agent turns. The count starts
-  again when the Bot's chat moves to a new memory store.
+  again when the Bot's chat moves to a new memory store. **Last used** shows
+  when the newest counted turn of the period was recorded; it is left out
+  when the period has none and while the figures read **At least**. While you
+  have paused the Bot, you (its owner) also see **Paused since**, when the
+  current pause began (a Resume that could not hand the Bot's own turn back
+  starts it again). A turn the pause stops records its usage as it stops, so
+  Last used can fall just after Paused since, and what the card does not count
+  can run without moving Last used.
 
 The sessions a Bot opens are listed in its **Sessions** tab and, by default,
 in your own Sessions list too. Two switches at the top of that tab decide:

@@ -2267,7 +2267,7 @@ have a number to render; the telemetry probe
 present-but-unreadable store as a fault rather than as a plausible count.
 `member_job_ids_from_disk(member_id)` is a third sibling over the same read: the
 ids of the jobs whose raw `member_id` is the given Bot's, with the same `loadable`,
-for the Goals tab's Usage card (crew-mode), which reads **At least** when it is
+for the Bot's Usage card (crew-mode), which reads **At least** when it is
 False.
 
 It exists specifically
