@@ -305,6 +305,16 @@ describe('TelemetryPanel — conversations by spend', () => {
       expect(cells(unreported)).toContain(notReported())
     })
 
+    it('keeps the per-session column at every width, since it is the only place the part shows', async () => {
+      await mount([convo({ title: 'Narrow', credits_subagents: 4 })], { credits_subagents: 4 })
+      fireEvent.click(await screen.findByRole('button', { name: /full table/i }))
+      const header = await screen.findByRole('columnheader', { name: new RegExp(label()) })
+      expect(header.className).not.toMatch(/(^|\s)\S*:hidden(\s|$)/)
+      const row = screen.getAllByRole('link', { name: 'Narrow' }).map(el => el.closest('tr')).find(Boolean)
+      const cell = Array.from(row?.querySelectorAll('td') ?? []).find(td => td.textContent === '4')
+      expect(cell?.className ?? 'missing').not.toMatch(/(^|\s)\S*:hidden(\s|$)/)
+    })
+
     it('says Not reported, never 0, when no session reported a part', async () => {
       await mount([convo({ credits_subagents: null })], { credits_subagents: null })
       await screen.findAllByText(label())

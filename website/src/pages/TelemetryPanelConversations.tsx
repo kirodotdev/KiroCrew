@@ -288,7 +288,8 @@ function convoCols(
             key: 'credits_subagents',
             label: i18nT('pages.telemetryPanel.subagents_col'),
             tip: i18nT('pages.telemetryPanel.subagents_col_tip'),
-            hide: 'max-[900px]:hidden',
+            // Never hidden at a breakpoint: this column is the only place a session's
+            // sub-agent part is shown, and the table scrolls sideways on a phone.
             sort: (v: CostConvo) => v.credits_subagents ?? null,
             render: (v: CostConvo) => fmtSubagents(v.credits_subagents),
           },
