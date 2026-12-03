@@ -3975,7 +3975,9 @@ answers `tools/list` from):
   field of the default document, where the reply budget counts it. `words` lists the
   rows holding the most of the query's words when no row holds them all, and names
   the words no row holds; a word that redacting the query changed is not quoted, and
-  the reply says one was left out. The gateway resolves the caller's bound V1 or private V2 memory
+  the reply says one was left out. Rows that mention an identifier the query names (other than
+  a bare four-digit number) come first in either list, newest first. A cut list says
+  whether the rows left out are older or newer where its order makes that true. The gateway resolves the caller's bound V1 or private V2 memory
   and returns bounded context with evidence; unavailable identity or memory
   refuses the call. The MCP response keeps each selected body once in a trusted
   reference context, with body-free evidence carrying stable references, scores,
