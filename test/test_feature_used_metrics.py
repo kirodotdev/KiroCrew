@@ -850,6 +850,153 @@ def test_usage_data_off_by_any_switch_records_sends_and_stores_nothing(
 # ── f. hot paths ──────────────────────────────────────────────────────────────
 
 
+_PAUSE = feature_days._RETRY_PAUSE_SECONDS
+
+
+def _fail_saves(monkeypatch: pytest.MonkeyPatch, times: int, *, after_write: bool = False):
+    """Make the next *times* saves raise; *after_write* replaces the file first."""
+    real_save = milestones._save
+    left = [times]
+
+    def save(st):
+        if left[0] > 0:
+            left[0] -= 1
+            if after_write:
+                real_save(st)
+            raise OSError("No space left on device")
+        real_save(st)
+
+    monkeypatch.setattr(milestones, "_save", save)
+    return left
+
+
+def _count_locked_writes(monkeypatch: pytest.MonkeyPatch) -> "list[int]":
+    real_lock = milestones._file_lock
+    attempts: "list[int]" = []
+
+    @contextmanager
+    def counting_lock():
+        attempts.append(1)
+        with real_lock():
+            yield
+
+    monkeypatch.setattr(milestones, "_file_lock", counting_lock)
+    return attempts
+
+
+def test_a_failed_save_releases_the_day_so_the_next_use_counts(home, points, monkeypatch, clock):
+    _fail_saves(monkeypatch, 1)
+    _use("chat")
+    assert points == []  # nothing is published for a write that did not land
+    assert not (home / "milestones.json").exists()
+    assert "chat" not in feature_days._counted
+    clock.now += _PAUSE + 1  # the disk recovered, the same day
+    _use("chat")
+    assert _features(points) == [("install", "first"), ("chat", "first")]
+    assert _state(home)["feature_days"]["chat"]["dates"] == ["2027-01-04"]
+    _use("chat")
+    assert len(points) == 2  # claimed again once it is on disk
+
+
+@pytest.mark.parametrize("broken", ["disk_full", "unreadable_file"])
+def test_while_saves_keep_failing_hot_paths_cost_one_locked_write_a_pause(
+    home, points, monkeypatch, clock, broken
+):
+    if broken == "disk_full":
+        _fail_saves(monkeypatch, 10**6)
+    else:
+        (home / "milestones.json").write_text("{not json", encoding="utf-8")
+    attempts = _count_locked_writes(monkeypatch)
+    hot = ("schedule_run", "subagent", "skill_custom", "chat")
+    for _ in range(1000):
+        for feature in hot:
+            _use(feature)
+        clock.now += 0.01  # 4,000 uses over 10 seconds
+    assert len(attempts) == 1
+    assert feature_days._counted == set()  # no claim survives the failed save
+    clock.now += _PAUSE
+    for _ in range(1000):
+        _use("subagent")
+    assert len(attempts) == 2  # one more attempt after the pause, then paused again
+    assert points == []
+
+
+def test_a_policy_drop_releases_the_claim(home, points, monkeypatch, clock):
+    monkeypatch.setattr(milestones, "_policy_permits", lambda: False)
+    _use("chat")
+    assert feature_days._counted == set()
+    assert not (home / "milestones.json").exists()
+    monkeypatch.setattr(milestones, "_policy_permits", lambda: True)
+    _use("chat")
+    assert points == []  # still inside the pause
+    clock.now += _PAUSE + 1
+    _use("chat")
+    assert _features(points) == [("install", "first"), ("chat", "first")]
+
+
+def test_an_op_that_raises_releases_its_claim(home, points, monkeypatch, clock):
+    real_settle = feature_days._settle_start
+    left = [1]
+
+    def settle(*args):
+        if left[0]:
+            left[0] -= 1
+            raise RuntimeError("boom")
+        real_settle(*args)
+
+    monkeypatch.setattr(feature_days, "_settle_start", settle)
+    _use("chat")
+    assert points == []
+    assert feature_days._counted == set()
+    clock.now += _PAUSE + 1
+    _use("chat")
+    assert _features(points) == [("install", "first"), ("chat", "first")]
+
+
+def test_a_submit_that_raises_releases_the_claim(home, points, monkeypatch, clock):
+    real_submit = milestones._submit
+    left = [1]
+
+    def submit(op):
+        if left[0]:
+            left[0] -= 1
+            raise RuntimeError("boom")
+        real_submit(op)
+
+    monkeypatch.setattr(milestones, "_submit", submit)
+    _use("chat")
+    assert feature_days._counted == set()
+    clock.now += _PAUSE + 1
+    _use("chat")
+    assert _features(points) == [("install", "first"), ("chat", "first")]
+
+
+def test_a_save_that_raises_after_replacing_the_file_sends_no_second_point(
+    home, points, monkeypatch, clock
+):
+    _fail_saves(monkeypatch, 1, after_write=True)
+    _use("chat")
+    assert points == []  # the write landed but was reported failed: nothing published
+    assert _state(home)["feature_days"]["chat"]["dates"] == ["2027-01-04"]
+    clock.now += _PAUSE + 1
+    _use("chat")
+    _use("chat")
+    assert points == []  # the date is on disk, so the day is not counted twice
+    assert _state(home)["feature_days"]["chat"]["dates"] == ["2027-01-04"]
+    assert _state(home)["first_start"]["known"] is True
+    clock.days(1)
+    _use("chat")
+    assert _features(points) == [("chat", "again")]
+
+
+def test_a_clock_moved_back_ends_the_pause(home, points, monkeypatch, clock):
+    _fail_saves(monkeypatch, 1)
+    _use("chat")
+    clock.now -= 3 * _PAUSE
+    _use("chat")
+    assert _features(points) == [("install", "first"), ("chat", "first")]
+
+
 def test_a_thousand_calls_in_one_day_queue_one_operation(home, consent, monkeypatch, clock):
     queued: list = []
     monkeypatch.setattr(milestones, "_submit", queued.append)

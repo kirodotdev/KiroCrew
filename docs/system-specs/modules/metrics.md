@@ -3371,7 +3371,17 @@ use.
 
 **Cost.** `record_feature` keeps a process-local set of the features already
 counted today, so a feature queues at most one milestones write per local day per
-process, however hot its path.
+process, however hot its path. A claim is kept only once its operation is on
+disk. When the operation is not saved (the write fails, the milestones policy
+drops the queue, the operation raises, or submitting it raises), its claim is
+released (the op's `on_lost` hook, which `milestones._flush` and
+`_drop_pending` call) and the process queues no feature-day operation for
+`_RETRY_PAUSE_SECONDS` (60 s). A disk that stays full or a `milestones.json` that
+stays unreadable therefore costs at most one locked write a minute, not one per
+use, and the next use after the pause tries again. A write that replaced the
+file and then reported a failure leaves the date on disk, so the next attempt
+finds it and sends no second point for that day. Milestone operations without
+the hook behave as before.
 
 **Which home is new.** Each process reads the home once, at its first
 milestones read, its first milestones lock or its first install id mint,
@@ -3412,7 +3422,8 @@ older home: it would tell a collector an install date it does not otherwise see.
 - **A first-use timing read must leave out `age=unknown`.** A home that existed
   before the counter sends `use=first` on the first day it counts each feature,
   and `days_28=unknown` until it has counted for 28 days.
-- A `use=first` point lost before an export is never resent, so first-use sums
+- A `use=first` point lost before an export is never resent, and a write that
+  landed but reported a failure sends no point for that day, so first-use sums
   are a lower bound.
 
 **Limits.** A home copied to a second machine shares its install id, so that

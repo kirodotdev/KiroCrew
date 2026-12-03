@@ -730,8 +730,21 @@ def _policy_permits() -> bool:
 def _drop_pending() -> None:
     global _flush_scheduled
     with _pending_lock:
+        dropped = list(_pending)
         _pending.clear()
         _flush_scheduled = False
+    _release(dropped)
+
+
+def _release(ops: list[Op]) -> None:
+    """Tell each op that carries an ``on_lost`` hook that it was not saved."""
+    for op in ops:
+        on_lost = getattr(op, "on_lost", None)
+        if on_lost is not None:
+            try:
+                on_lost()
+            except Exception:
+                logger.debug("milestone op release failed", exc_info=True)
 
 
 def _flush() -> None:
@@ -771,15 +784,20 @@ def _flush() -> None:
             if backfill is not None:
                 ops.insert(0, backfill)
             events: list[tuple[str, dict[str, Any]]] = []
-            with _file_lock():
-                st = load(strict=True)
-                now = time.time()
-                for op in ops:
-                    try:
-                        op(st, now, events)
-                    except Exception:
-                        logger.warning("milestone op failed; skipped", exc_info=True)
-                _save(st)
+            try:
+                with _file_lock():
+                    st = load(strict=True)
+                    now = time.time()
+                    for op in ops:
+                        try:
+                            op(st, now, events)
+                        except Exception:
+                            logger.warning("milestone op failed; skipped", exc_info=True)
+                            _release([op])
+                    _save(st)
+            except Exception:
+                _release(ops)
+                raise
         for name, attrs in events:
             _emit(name, attrs)
     except Exception:

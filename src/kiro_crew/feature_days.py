@@ -47,7 +47,13 @@ never written, so it reads as a day without use.
 **Hot paths.** :func:`record_feature` keeps a process-local set of the features
 already counted today. Only the first call per feature per local day per process
 queues an operation, so a feature costs at most one milestones write a day per
-process, however often it runs.
+process, however often it runs. A claim is kept only once its operation is on
+disk: when the operation is not saved (the write fails, the milestones policy
+drops it, the operation raises, or submitting it raises), the claim is released
+and this process queues no feature-day operation for
+:data:`_RETRY_PAUSE_SECONDS`. So a disk that stays full or a ``milestones.json``
+that stays unreadable costs at most one locked write a minute, not one per use,
+and the next use after the pause tries again.
 
 **Which home is new.** Each process reads the home once, at its first milestones
 read, its first milestones lock or its first install id mint, whichever comes
@@ -81,7 +87,8 @@ older home: it would tell a collector an install date it does not otherwise see.
   denominator only against points with ``age`` other than ``unknown``.
 * **A first-use timing read must leave out** ``age=unknown``: every home that
   existed before this counter reads ``use=first`` on its first counted day.
-* A ``use=first`` point lost before an export is never resent, so first-use
+* A ``use=first`` point lost before an export is never resent, and a write
+  that landed but reported a failure sends no point for that day, so first-use
   sums are a lower bound.
 
 **Limits.**
@@ -406,6 +413,9 @@ def _op_feature_day(feature: str, today: date) -> Any:
         use = "again" if row else "first"
         events.append(_point(feature, use, age_bucket(st, now), _days_bucket(st, dates, today)))
 
+    # The milestones flush calls this for an op it did not save: the write
+    # failed, the policy dropped the queue, or this op raised.
+    apply.on_lost = lambda: _release(feature, today)  # type: ignore[attr-defined]
     return apply
 
 
@@ -415,12 +425,22 @@ _counted_lock = threading.Lock()
 _counted_day = ""
 _counted: set[str] = set()
 
+#: After an op that was not saved, this process queues no feature-day op for this
+#: long. shortcut: one fixed pause, no backoff; a disk full for hours costs one
+#: locked write a minute, which is cheap enough not to grow the pause.
+_RETRY_PAUSE_SECONDS = 60.0
+#: Wall time (``_now``) before which no claim is made; 0 when not paused.
+_paused_until = 0.0
+
 
 def _claim(feature: str, today: date) -> bool:
     """Whether this call is the first for *feature* on *today* in this process."""
     global _counted_day
     iso = today.isoformat()
     with _counted_lock:
+        # A clock moved back by more than the pause ends it instead of stretching it.
+        if 0.0 < _paused_until - _now() <= _RETRY_PAUSE_SECONDS:
+            return False
         if _counted_day != iso:
             _counted_day = iso
             _counted.clear()
@@ -437,19 +457,32 @@ def _forget(feature: str, today: date) -> None:
             _counted.discard(feature)
 
 
+def _release(feature: str, today: date) -> None:
+    """Drop the claim of an op that was not saved, and pause new claims."""
+    global _paused_until
+    with _counted_lock:
+        if _counted_day == today.isoformat():
+            _counted.discard(feature)
+        _paused_until = _now() + _RETRY_PAUSE_SECONDS
+
+
 def record_feature(feature: str) -> None:
     """Count *feature* for today. Cheap after the first call of the day; never raises."""
+    claimed: date | None = None
     try:
         if type(feature) is not str or feature not in COUNTED_FEATURES or not _consent():
             return
         today = _today()
         if not _claim(feature, today):
             return
+        claimed = today
         from kiro_crew import milestones
 
         milestones._submit(_op_feature_day(feature, today))
     except Exception:
         logger.debug("feature day record failed for %s", feature, exc_info=True)
+        if claimed is not None:
+            _release(feature, claimed)
 
 
 def closed_point_attrs(attrs: dict[str, Any]) -> dict[str, str | int | bool | float]:
@@ -475,10 +508,11 @@ def emit_point(attrs: dict[str, Any]) -> None:
 
 
 def reset_for_testing() -> None:
-    """Forget the process-local reading and set (a new process)."""
-    global _home_new_at_start, _counted_day
+    """Forget the process-local reading, set and pause (a new process)."""
+    global _home_new_at_start, _counted_day, _paused_until
     with _snapshot_lock:
         _home_new_at_start = None
     with _counted_lock:
         _counted_day = ""
         _counted.clear()
+        _paused_until = 0.0
