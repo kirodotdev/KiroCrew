@@ -141,6 +141,9 @@ _DRIVE_ROOT_RE = re.compile(r"[A-Za-z]:[\\/]+\*?")
 #: shortcut: a PowerShell line ending in ``~\`` with more lines after it is not read as
 #: home, because bash would fold it; reading it needs to know which shell runs the text.
 _ROOT_BACKSLASH_RE = re.compile(r"(?<![\w\\])([A-Za-z]:|~|(?i:\$HOME|\$\{HOME\}))\\(?!\n)")
+#: Windows only. PowerShell's line continuation: a backtick right before a newline (LF or
+#: CRLF), which joins the two lines into one command.
+_PS_CONTINUATION_RE = re.compile(r"`\r?\n")
 #: A word GNU rm reads as short options only: every letter one of its own (``-rf``,
 #: ``-Rfv``). Any other letter makes it refuse the whole command (``-filter``, ``-fo``).
 _GNU_RM_SHORT_RE = re.compile(r"-[dfiIrRv]+")
@@ -270,11 +273,18 @@ def _rm_wipe_targets(command: str) -> "set[str]":
     # each segment with whether the rm reading reads it too (the Windows reader reads all)
     segments = [(s, True) for s in (*_segments(command), *_segments(command, track=False))]
     if platform_compat.IS_WINDOWS:
-        # PowerShell and cmd read that ``\`` as a separator: ``C:\ -Recurse``, ``~\*``
-        view = _ROOT_BACKSLASH_RE.sub(r"\1/", command)
-        segments += [(s, True) for s in _segments(view)] if view != command else []
-        if "~" in command:  # PowerShell resolves a quoted ``~``; rm does not
-            segments += [(s, False) for s in _render_segments(view, True, quoted_tilde=True)]
+        # PowerShell joins a line that ends in a backtick to the next one, so
+        # ``Remove-Item -Recurse -Force `` + backtick-newline + ``~`` is one command; the
+        # shared reader splits it at the newline, so the joined text is read as well.
+        joined = _PS_CONTINUATION_RE.sub(" ", command)
+        for text in dict.fromkeys((command, joined)):
+            if text is not command:
+                segments += [(s, True) for s in _segments(text)]
+            # PowerShell and cmd read that ``\`` as a separator: ``C:\ -Recurse``, ``~\*``
+            view = _ROOT_BACKSLASH_RE.sub(r"\1/", text)
+            segments += [(s, True) for s in _segments(view)] if view != text else []
+            if "~" in text:  # PowerShell resolves a quoted ``~``; rm does not
+                segments += [(s, False) for s in _render_segments(view, True, quoted_tilde=True)]
     for segment, rm_reads in segments:
         words = _shell._shell_tokens(segment)
         while words:

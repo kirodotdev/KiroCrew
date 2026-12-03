@@ -1432,6 +1432,16 @@ class TestWindowsRespellings:
         r"rm -r ~ -WhatIf",
         r"rm -r / -WhatIf",
         r"rm -rf C:/ -WhatIf",  # -rf is force without the -WhatIf
+        # PowerShell's backtick line continuation joins the lines into one command
+        "Remove-Item -Recurse -Force `\n~",
+        "Remove-Item -Recurse -Force `\r\n~",
+        "Remove-Item -Recurse -Force `\nC:/",
+        "Remove-Item -Recurse -Force `\r\nC:\\",
+        "Remove-Item `\n  -Recurse `\n  -Force `\n  ~",
+        "ri -Recurse -Force `\n~",
+        "rm -Recurse -Force `\nC:/",
+        "rmdir -Recurse `\n$home",
+        "rm.exe -rf `\nC:/",
     )
     #: Windows only: a PowerShell preview deletes nothing.
     _WINDOWS_PREVIEWS = (
@@ -1472,6 +1482,10 @@ class TestWindowsRespellings:
         r"remove-item -r -fo c:",
         r"rd /s /q D:",
         r"rm -rf D:*",
+        # a newline with no backtick before it ends the command: ``~`` is its own line
+        "Remove-Item -Recurse -Force\n~",
+        "Remove-Item -Recurse -Force\r\nC:/",
+        "Remove-Item -Recurse -Force `\n.\\build",
         r"Remove-Item -Recurse -Force /a",  # /a is a folder to PowerShell, a drive to Git Bash rm
         r"Remove-Item -Recurse -Force /a/",
         r"Remove-Item -Recurse -Force /c",
