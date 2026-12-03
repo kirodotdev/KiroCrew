@@ -12,12 +12,16 @@ from __future__ import annotations
 import os
 import runpy
 
-# Stdlib only and run by path, like the backend itself: the interpreter on PATH
-# need not be able to import kiro_crew.
-os.environ.setdefault("KIROCREW_FAKE_ACP_RESUME", "1")
 
-if __name__ == "__main__":
+def main() -> None:
+    # Stdlib only and run by path, like the backend itself: the interpreter on
+    # PATH need not be able to import kiro_crew.
+    os.environ.setdefault("KIROCREW_FAKE_ACP_RESUME", "1")
     runpy.run_path(
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_acp_backend.py"),
         run_name="__main__",
     )
+
+
+if __name__ == "__main__":
+    main()

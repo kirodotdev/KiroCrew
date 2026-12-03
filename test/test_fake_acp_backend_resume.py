@@ -10,6 +10,7 @@ import io
 import json
 import os
 import queue
+import runpy
 import subprocess
 import sys
 import threading
@@ -237,3 +238,20 @@ def test_resume_launcher_carries_a_session_across_two_processes(tmp_path):
     finally:
         for child in children:
             child.kill()
+
+
+def test_resume_launcher_turns_the_mode_on_and_runs_the_backend(monkeypatch):
+    """In-process, so the launcher's own lines are measured; the children above are not."""
+    from kiro_crew.testing import fake_acp_backend_resume
+
+    ran: list[tuple[str, str]] = []
+    monkeypatch.delenv(fake.RESUME_ENV, raising=False)
+    monkeypatch.setattr(runpy, "run_path", lambda path, run_name: ran.append((path, run_name)))
+    fake_acp_backend_resume.main()
+    assert os.environ[fake.RESUME_ENV] == "1"
+    assert ran == [
+        (
+            os.path.join(os.path.dirname(fake_acp_backend_resume.__file__), "fake_acp_backend.py"),
+            "__main__",
+        )
+    ]
