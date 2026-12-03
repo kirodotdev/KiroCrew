@@ -84,6 +84,24 @@ def write_episodic(
     )
 
 
+def duplicate_episode_id(self: VectorMemoryStore, text: str) -> str | None:
+    """The live episode the text-hash dedup takes *text* for, else ``None``.
+
+    The one rule :func:`write_episodic_outcome` refuses a duplicate by: the same text
+    on v2, the same first 80 characters ignoring case on v1. The store's lock is
+    reentrant, so the writer calls this again under the lock it holds for the insert.
+    """
+    text = text.strip()
+    if self.algorithm_version == "v2":
+        predicate, value = "text = ?", text
+    else:
+        predicate, value = "LOWER(SUBSTR(text, 1, 80)) = ?", text[:80].lower()
+    row = self._fetch_one_locked(
+        f"SELECT id FROM episodic_memories WHERE is_deleted = 0 AND {predicate}", (value,)
+    )
+    return str(row[0]) if row is not None else None
+
+
 def write_episodic_outcome(
     self: VectorMemoryStore,
     text: str,
@@ -216,17 +234,9 @@ def write_episodic_outcome(
     # Text-hash dedup: reject near-identical text before expensive embedding.
     # The store shares one SQLite connection across worker threads, so even
     # this read must use the same lock as the write-side double-check.
-    text_prefix = text if self.algorithm_version == "v2" else text[:80].lower()
-    dedup_predicate = (
-        "text = ?" if self.algorithm_version == "v2" else "LOWER(SUBSTR(text, 1, 80)) = ?"
-    )
-    with self._db_lock:
-        existing = self.db.execute(
-            "SELECT id FROM episodic_memories WHERE is_deleted = 0 " f"AND {dedup_predicate}",
-            (text_prefix,),
-        ).fetchone()
-    if existing:
-        logger.debug("Episodic text-hash dedup: prefix matches id=%s", existing["id"])
+    duplicate = self.duplicate_episode_id(text)
+    if duplicate is not None:
+        logger.debug("Episodic text-hash dedup: prefix matches id=%s", duplicate)
         return EpisodicWriteOutcome.DUPLICATE
 
     # Auto-embed if no embedding provided and embed_fn available.
@@ -285,15 +295,9 @@ def write_episodic_outcome(
         # unnecessary embed in the common case, but cannot prevent a native
         # writer from inserting the same text between that check and this
         # critical section.
-        existing = self.db.execute(
-            "SELECT id FROM episodic_memories WHERE is_deleted = 0 " f"AND {dedup_predicate}",
-            (text_prefix,),
-        ).fetchone()
-        if existing is not None:
-            logger.debug(
-                "Episodic text-hash dedup under lock: prefix matches id=%s",
-                existing["id"],
-            )
+        duplicate = self.duplicate_episode_id(text)
+        if duplicate is not None:
+            logger.debug("Episodic text-hash dedup under lock: prefix matches id=%s", duplicate)
             return EpisodicWriteOutcome.DUPLICATE
         # Dedup via FAISS — only when THIS write has an embedding. The index
         # being non-empty says nothing about the current write: with embeddings

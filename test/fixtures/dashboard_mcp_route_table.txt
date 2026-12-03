@@ -55,6 +55,7 @@ POST /api/mediated-secret-request api_mediated_secret_request
 POST /api/connection-proxy api_connection_proxy
 DELETE /api/connection-proxy api_connection_proxy
 POST /api/aws-access api_aws_access
+POST /api/pinned-memory api_pinned_memory
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action

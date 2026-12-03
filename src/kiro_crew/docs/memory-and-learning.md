@@ -325,6 +325,30 @@ To change whether a saved lesson applies in every session that uses its memory
 store (`always`) or only when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
 changes that one setting in place and keeps the lesson's wording and history.
 
+### Pinned memory
+
+Pinned memory is a preview: it is off until you turn it on with the switch in
+**Settings → Memory**, which carries a Preview badge.
+With it on, a chat can pin memories it already has: a fact, a lesson or a past
+event from the chat's own memory (Global memory for an ordinary chat, the bot's own
+memory in a bot's chat). Tell the agent what must not be forgotten for the rest of the
+chat; it pins that memory, or saves it first and then pins it. Every time the chat is
+compacted, each pinned memory is sent to the agent again as it reads now, so an edit
+on the Memory page shows up there. A pinned memory that is deleted is no longer pinned,
+and the chat says so once; the chat also says once when a pinned lesson was replaced by
+a newer one (the newer one stays pinned), or when a pinned memory has expired (it is
+still sent). A line in the chat shows each memory pinned or unpinned. A chat forked from
+this one keeps its pins when it uses the same memory. A chat can pin as many memories
+as it needs; when all of them together are too much to send, the most recently pinned are sent, and the agent is told which were left
+out so it can unpin the ones the chat no longer needs.
+Pinned memory works in ordinary chats and bot chats. It is not available in
+scheduled (cron) chats, in a chat connected to Slack or another channel, or in a
+chat saved in an old format; use an ordinary chat. In an incognito chat the agent can
+pin and unpin memories you already have but saves no new one; a temporary chat
+keeps no pins.
+Turning the switch off again stops it and keeps the pins;
+[Configuration](configuration.md) names the setting.
+
 ## Workspaces
 
 Markdown memory is workspace-scoped: each workspace stores `memory/preferences.md`, `memory/projects.md`, and `memory/history/{date}.md` beneath its workspace directory. Legacy JSONL lessons are also workspace-local; vector memory defaults to `memory.db` under the Kiro Crew data directory. Lessons are global unless their optional `repo_scope` restricts them to a project tree.

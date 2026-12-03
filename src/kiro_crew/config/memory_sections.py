@@ -43,6 +43,9 @@ LESSON_TIER_POLICY_MODES = ("off", "shadow", "enforce")
 #: ``memory.lesson_fold`` values; :mod:`kiro_crew.memory_lesson_fold` says what each does.
 LESSON_FOLD_MODES = ("off", "enforce")
 
+#: ``memory.pinned_memory`` values; :mod:`kiro_crew.pinned_memory` says what each does.
+PINNED_MEMORY_MODES = ("off", "enforce")
+
 #: ``memory.rule_authority_order`` values; :mod:`kiro_crew.memory_rule_authority` says what each does.
 RULE_AUTHORITY_ORDER_MODES = ("off", "enforce")
 #: ``memory.relevance_rule`` values; :mod:`kiro_crew.memory_relevance_rule` says what each does.
@@ -681,6 +684,17 @@ class MemoryConfig:
             enum=list(LESSON_FOLD_MODES),
         ),
     )
+    pinned_memory: str = field(
+        default="off",
+        metadata=_meta(
+            "Pinned Memory",
+            "Keeps the memories pinned to a chat in front of its agent for the "
+            "whole chat; ask the agent in a chat to pin one. 'off' (default) "
+            "sends and changes none; the pins already kept in each chat stay. "
+            "'enforce' keeps and sends them.",
+            enum=list(PINNED_MEMORY_MODES),
+        ),
+    )
     lesson_topic_index: str = field(
         default="off",
         metadata=_meta(
@@ -908,6 +922,13 @@ def lesson_fold_mode_from(raw: object) -> str:
     if isinstance(raw, str) and raw in LESSON_FOLD_MODES:
         return raw
     return str(field_default(MemoryConfig, "lesson_fold"))
+
+
+def pinned_memory_mode_from(raw: object) -> str:
+    """A stored ``memory.pinned_memory``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in PINNED_MEMORY_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "pinned_memory"))
 
 
 def lesson_topic_index_mode_from(raw: object) -> str:

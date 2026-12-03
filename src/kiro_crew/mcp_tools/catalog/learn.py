@@ -277,4 +277,47 @@ def schemas() -> list[dict[str, Any]]:
                 "required": ["rule", "current", "applies"],
             },
         },
+        {
+            "name": "pinned_memory",
+            "description": (
+                "Pinned memory: memories this chat must not lose. Each pinned memory "
+                "is sent to you again, as it reads now, after each compaction. Pin an "
+                "existing memory of this chat's own memory by kind and id (the id the "
+                "Memory page or memory_recall shows); remember_and_pin saves new "
+                "content as a memory first and pins it. A bot's chat pins only that "
+                "bot's own memories. Unpin a memory once it no longer applies; list "
+                "shows the pins. Keep it small."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": ["list", "pin", "unpin", "remember_and_pin"],
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["fact", "directive", "episode"],
+                        "description": (
+                            "For pin, unpin and remember_and_pin: the kind of memory "
+                            "(directive is a lesson)."
+                        ),
+                    },
+                    "id": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "For pin and unpin: the memory's id.",
+                    },
+                    "content": {
+                        "type": "string",
+                        "maxLength": 2000,
+                        "description": (
+                            "For remember_and_pin: the memory to save, one "
+                            "self-contained statement."
+                        ),
+                    },
+                },
+                "required": ["op"],
+            },
+        },
     ]
