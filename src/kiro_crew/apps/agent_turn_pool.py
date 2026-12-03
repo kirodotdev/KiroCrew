@@ -39,6 +39,10 @@ fixes what the app must not choose:
   the backend billed and the agent's steps. A task may carry a tool allowlist that only
   narrows the agent's own tools, and a step and a credit cap that stop it
   (``agent_turn_limits``).
+* **Unattended (level 44).** For an app that declares ``permissions.unattended``, a task
+  may run unattended: a call is approved only when its tool is on the allowlist, every
+  path it touches is inside the task's work dir and ``POLICY ∩ PROFILE`` does not deny
+  it, and every other one is refused, never asked (``agent_turn_unattended``).
 
 Every refusal raises after one Security Event Log denial row (``agent_turn``), as the
 level-2 turn's spawn refusal does. Nothing here names an app.
@@ -64,6 +68,7 @@ from kiro_crew.apps.agent_turn_sdk import (
     AgentTurnRefused,
     _own_agent_by_session,
 )
+from kiro_crew.apps.worker_auto_approve import MAX_GRANT_TTL_SECS
 
 if TYPE_CHECKING:
     from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
@@ -299,6 +304,7 @@ class AgentTurnPool:
         cancel_ack_secs: float = DEFAULT_CANCEL_ACK_SECS,
         keep_transcript: bool = False,
         tools: Sequence[str] | None = None,
+        unattended: bool = False,
         max_turns: int | None = None,
         max_credits: float | None = None,
     ) -> PooledTurn:
@@ -317,12 +323,17 @@ class AgentTurnPool:
         Level 43 (``agent_turn_limits``): *tools* is an allowlist that narrows the
         agent's own tools, and a call off it is refused; *max_turns* caps the agent's
         steps and *max_credits* the credits billed, and either stops the task, which
-        :attr:`PooledTurn.stopped` then names. *tools* needs *agent*.
+        :attr:`PooledTurn.stopped` then names. Level 44 (``agent_turn_unattended``): with
+        *unattended* (an app that declares ``permissions.unattended``), a call on the
+        allowlist whose every path is inside the work dir (the app's data directory when
+        none is given) and that the hook gate does not deny is approved without a prompt,
+        and every other call is refused, never asked. *tools* and *unattended* need
+        *agent*.
 
-        Raises :class:`AgentTurnRefused` for a work dir, a spawn ceiling or an allowlist
-        that refuses, ``ValueError`` for a malformed label, model, effort, allowlist or
-        cap (each after a denial row), ``asyncio.TimeoutError`` for the budget and
-        ``TurnRefused`` for admission.
+        Raises :class:`AgentTurnRefused` for a work dir, a spawn ceiling, an allowlist
+        or an unattended grant that refuses, ``ValueError`` for a malformed label, model,
+        effort, allowlist or cap (each after a denial row), ``asyncio.TimeoutError`` for
+        the budget and ``TurnRefused`` for admission.
         """
         sdk = self._sdk
         app = sdk.app_name
@@ -339,16 +350,27 @@ class AgentTurnPool:
             raise TypeError("on_event must be callable")
         try:
             controls = TaskControls.build(
-                app, tools=tools, max_turns=max_turns, max_credits=max_credits
+                app,
+                tools=tools,
+                unattended=unattended,
+                max_turns=max_turns,
+                max_credits=max_credits,
             )
         except ValueError as exc:
             raise _bad_value(app, agent, str(exc)) from None
         if controls.needs_spec:
             if not agent:
-                raise _bad_value(app, agent, "an allowlisted task names its agent")
+                raise _bad_value(app, agent, "an allowlisted or unattended task names its agent")
             reason = await asyncio.to_thread(controls.spec_refusal, agent)
             if reason:
                 raise _refuse(app, agent, reason)
+        if controls.unattended:
+            if sdk._hooks() is None:
+                raise _refuse(app, agent, "no tool gate can judge an unattended task's calls")
+            # Unattended, the session always works in the app's own tree.
+            work_dir = sdk._data_dir if work_dir is None else work_dir
+            if work_dir is None:
+                raise _refuse(app, agent, "this app has no data directory to run a task in")
         open_kwargs: dict[str, Any] = {}
         if model:
             open_kwargs["model"] = model
@@ -358,11 +380,19 @@ class AgentTurnPool:
             cwd, reason = await asyncio.to_thread(work_dir_refusal, sdk._data_dir, work_dir)
             if reason:
                 raise _refuse(app, agent, reason)
-            open_kwargs["cwd"] = cwd
+            open_kwargs["cwd"] = controls.root = cwd
         feed = _tool_observer(app, on_event) if on_event is not None else None
         key = sdk.check_key(f"{app}-{label}-{uuid.uuid4().hex}")
         await self._bound.acquire()
         try:
+            if controls.unattended:
+                # Held only once a place is taken, so its TTL is not spent waiting for one.
+                ttl = MAX_GRANT_TTL_SECS if timeout_secs is None else timeout_secs + 60.0
+                reason = await asyncio.to_thread(
+                    controls.hold_grant, key, min(float(ttl), float(MAX_GRANT_TTL_SECS))
+                )
+                if reason:
+                    raise _refuse(app, agent, reason)
             return await self._run_task(
                 key,
                 text,
@@ -421,7 +451,8 @@ class AgentTurnPool:
             from kiro_crew.skill_scope_pin import pin_session_skill_spec
 
             try:
-                # A stop's cancel settles before the session ends.
+                # A stop's cancel settles, and the unattended grant ends, before the
+                # session does.
                 await controls.close()
             finally:
                 # The key is never used again, so its own-agent verdict, its binding

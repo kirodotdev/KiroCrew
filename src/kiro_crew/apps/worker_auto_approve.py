@@ -38,6 +38,11 @@ Revocation needs no permission: it only removes access.
 The SDK reaches an installed app as ``ctx.auto_approve`` (present only when the
 manifest declares the permission). A built-in whose routes hook takes no context
 builds :class:`WorkerAutoApprove` itself; the declaration and the checks are the same.
+
+An unattended pooled agent task (``apps/agent_turn_unattended.py``, App Kit level 44)
+holds the same kind of grant with no slot (:func:`hold_turn_grant`): its own scope
+namespace, its seam's own declaration (``permissions.unattended``), the same ceiling,
+audit and cap, and the same revocation with the app.
 """
 
 from __future__ import annotations
@@ -46,6 +51,7 @@ import logging
 import math
 import re
 import threading
+from collections.abc import Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -180,6 +186,78 @@ def revoke_app(app: str) -> int:
         return 0
     logger.info("app %s: revoked %d worker auto-approve grant(s)", app, len(scopes))
     return len(scopes)
+
+
+def turn_scope(app: str, name: str) -> str:
+    """The scope key of *app*'s unattended agent task *name* (``app:<app>:turn:<name>:...``).
+
+    Its own namespace beside :func:`grant_scope`'s, so no slot grant an app names can
+    address a task's. Raises ``ValueError`` on a bad part.
+    """
+    if not isinstance(app, str) or not _APP_ID_RE.fullmatch(app):
+        raise ValueError(f"not an app id: {app!r}")
+    if not isinstance(name, str) or not _GRANT_NAME_RE.fullmatch(name):
+        raise ValueError(f"a task name is 1-128 letters, digits, '_', '.' or '-', not {name!r}")
+    return f"app:{app}:turn:{name}:autoapprove"
+
+
+def hold_turn_grant(app: str, name: str, *, ttl_secs: float, holds: Callable[[str], bool]) -> str:
+    """Mint *app*'s grant for one unattended agent task; its scope key, ``""`` when refused.
+
+    The slot-less form of :meth:`WorkerAutoApprove.hold`, for a task the gateway runs on
+    a session of its own (``apps/agent_turn_unattended.py``). *holds* is that seam's own
+    reading of its declaration, the owner's approval and enable, asked before the mint
+    and again once the scope is registered, so a disable that revoked in between ends
+    it. The grant is ``SafetyOverride.activate_scoped``: refused when the approval-mode
+    policy denies ``yolo``, SEL-audited fail-closed before it exists, capped at the 24h
+    ceiling. It is registered under the app, so :func:`revoke_app`, which every teardown
+    runs first, ends it, and :func:`turn_grant_live` reads it on every approval.
+    """
+    scope = turn_scope(app, name)
+    ttl = _ttl(ttl_secs)
+    if not holds(app):
+        return ""
+    from kiro_crew.safety_override import safety_override  # noqa: PLC0415
+
+    if not safety_override().activate_scoped(scope, source=f"app:{app}", ttl=ttl).active:
+        return ""
+    with _lock:
+        _held.setdefault(app, set()).add(scope)
+    if not holds(app):
+        release_turn_grant(app, scope)
+        return ""
+    return scope
+
+
+def turn_grant_live(scope: str) -> bool:
+    """Whether the task grant *scope* still holds. Never raises; anything else is False.
+
+    ``SafetyOverride.is_scope_active``, the check the dashboard approval path makes of a
+    worker slot's grant on every approval: the approval-mode policy, the TTL and the
+    ceiling, and a :func:`revoke_app` since the mint, each end it.
+    """
+    if not scope:
+        return False
+    try:
+        from kiro_crew.safety_override import safety_override  # noqa: PLC0415
+
+        return bool(safety_override().is_scope_active(scope))
+    except Exception:  # noqa: BLE001 - an unreadable grant is no grant
+        logger.warning("an app's task grant could not be read; it is refused")
+        return False
+
+
+def release_turn_grant(app: str, scope: str) -> None:
+    """End the task grant *scope* of *app*. Idempotent; never raises."""
+    if not scope:
+        return
+    try:
+        from kiro_crew.safety_override import safety_override  # noqa: PLC0415
+
+        safety_override().deactivate_scope(scope)
+    except Exception:  # noqa: BLE001 - the TTL and revoke_app still end it
+        logger.warning("an app's task grant could not be ended; its TTL ends it")
+    _forget(app, scope)
 
 
 class WorkerAutoApprove:
@@ -331,7 +409,11 @@ __all__ = [
     "WorkerAutoApprove",
     "app_holds_worker_auto_approve",
     "grant_scope",
+    "hold_turn_grant",
+    "release_turn_grant",
     "revoke_app",
+    "turn_grant_live",
+    "turn_scope",
     "worker_auto_approve_grant_entries",
     "worker_auto_approve_grant_row",
 ]

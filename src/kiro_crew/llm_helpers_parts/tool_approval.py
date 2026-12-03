@@ -303,8 +303,9 @@ async def _resolve_permission(
     """Resolve a tool permission request. Returns True if approved.
 
     *turn_floor*, when given, is asked first of all (after a reject-all policy): the
-    turn's own limits on what it may call (an app's pooled task, its allowlist and
-    budget, ``apps/agent_turn_limits.py``). A
+    turn's own limits on what it may call (an app's pooled task: its allowlist and
+    budget, ``apps/agent_turn_limits.py``, and an unattended task's work-dir rule,
+    ``apps/agent_turn_unattended.py``). A
     ``(reason, mechanism)`` it returns refuses the call under that ``mechanism``, as
     surface policy, before any other check runs. It only ever refuses.
 

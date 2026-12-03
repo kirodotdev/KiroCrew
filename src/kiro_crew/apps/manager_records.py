@@ -1536,8 +1536,8 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     """
     # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
+    from kiro_crew.apps import members_grant, unattended_grant  # noqa: PLC0415
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
-    from kiro_crew.apps.members_grant import MEMBERS_GRANT_FAMILIES  # noqa: PLC0415
 
     name = str(app_info.get("name", ""))
     manifest = app_info.get("manifest") or {}
@@ -1546,15 +1546,15 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         if (
             family not in permissions
             or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES
-            or family in MEMBERS_GRANT_FAMILIES
+            or family in (*members_grant.MEMBERS_GRANT_FAMILIES, unattended_grant.GRANT_FAMILY)
             or family == HOST_DATA_KEY
         ):
-            # ``permissions.workerAutoApprove`` and ``permissions.members`` are flags,
-            # not entry lists, and ``permissions.hostData`` builds its seams from what
-            # is declared: each stays as declared, because every use re-reads the
-            # owner's approval itself (``worker_auto_approve.app_holds_worker_auto_approve``,
-            # ``app_members_sdk.grant_refusal``, ``host_data_grants.grant_refusal``), so
-            # an entry the owner approves after an update works with no restart.
+            # ``permissions.workerAutoApprove``, ``members`` and ``unattended`` are flags,
+            # not entry lists, and ``permissions.hostData`` builds its seams from what is
+            # declared: each stays as declared, because every use re-reads the owner's
+            # approval (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
+            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
+            # owner approves after an update works with no restart.
             continue
 
         if family == browser_recipes.GRANT_FAMILY:

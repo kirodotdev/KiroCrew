@@ -12,7 +12,10 @@ it fixes the parts an app must not choose:
 * **Approval.** :meth:`AgentTurnSDK.run` approves tools only through the hook
   gate (``HOOK_BASED``); :meth:`AgentTurnSDK.run_oneshot` rejects every tool
   (``REJECT_ALL``). No method takes an approval policy, so an app cannot ask for
-  auto-approval. A call the gate neither denies nor grants goes to the owner's
+  auto-approval; the one exception is a pooled task an app that declares
+  ``permissions.unattended`` runs unattended, whose calls are approved only within
+  its allowlist and work dir and never asked (``agent_turn_unattended``). A call the
+  gate neither denies nor grants goes to the owner's
   approval prompt, the one cron jobs use (:func:`set_turn_approver`), never to
   the caller-less default approve; under the gateway's ``auto`` approval mode that
   prompt approves it without asking, as a channel turn's does, but only when the
@@ -686,8 +689,8 @@ class AgentTurnSDK:
         work dir and reasoning effort, :data:`_POOL_OPEN_KEYS` and nothing else) to
         ``get_or_create``, and *observer* is awaited
         with every raw provider event after the person-only directive refuser. A pooled
-        task's *controls* (``agent_turn_limits``: its allowlist and budget) are bound to
-        the claimed session and asked by :meth:`_drive`. The
+        task's *controls* (``agent_turn_limits``: its allowlist, budget and unattended
+        approval) are bound to the claimed session and asked by :meth:`_drive`. The
         turn lease is released on every path; the session is kept.
 
         The turn runs the agent's registered spec by its path: the launch copy on
@@ -762,7 +765,7 @@ class AgentTurnSDK:
             else:
                 own_agent = _recorded_own_agent(key, self._app, running)
             if controls is not None:
-                controls.bind(provider)
+                controls.bind(provider, key, running)
         except BaseException:
             sessions.release(key)
             raise
@@ -886,11 +889,17 @@ class AgentTurnSDK:
         after the person-only directive refuser.
 
         A pooled task's *controls* add their floor to every permission request
-        (``stream_and_collect``'s ``turn_floor``) and read what the turn was billed.
+        (``stream_and_collect``'s ``turn_floor``) and read what the turn was billed. An
+        unattended one has no approver: the hook gate's own verdict stands, a call only a
+        person may approve is refused, the rest is approved (``_resolve_permission``'s
+        headless path), and with no hook manager to judge it every call is refused.
         """
         app = self._app
         hooks = self._hooks()
-        approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
+        if controls is not None and controls.unattended:
+            approver = _refuse_unsettled if hooks is None else None
+        else:
+            approver = _approver_for(app, own_agent=own_agent) or _refuse_unsettled
         also_agent = running if gate_agent and gate_agent != running else ""
 
         async def _run_turn() -> str:

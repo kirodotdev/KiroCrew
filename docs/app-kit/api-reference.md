@@ -3109,6 +3109,34 @@ the like read inside the session's folder unasked): name it in `tools`, or take 
 the agent. Your app's own MCP server is `@<app>:<server>`. A malformed `tools`, `max_turns` or `max_credits` raises
 `ValueError`. Each refusal leaves a Security Event Log row.
 
+#### Unattended tasks (level 44)
+
+```python
+done = await pool.run(
+    prompt,
+    agent="engineer",
+    work_dir=candidate_dir,
+    tools=["fs_read", "fs_write", "grep", "glob"],
+    unattended=True,
+    max_turns=40,
+)
+```
+
+`unattended=True` is for an app that declares `"unattended": true` under `permissions`
+(shown at install; an update that adds it waits for the owner). A tool call is approved
+without a prompt only when its tool is on `tools` (when given), every path it touches is
+inside `work_dir` (your `ctx.data_dir` when `None`) and your owner's policy does not deny
+it. Any other call is refused and nobody is asked: a shell command, a tool whose files
+cannot be told from the call, a path outside `work_dir` or through a link out of it, a
+call your owner's policy denies or that only a person may approve. It needs `agent` and
+the gateway's tool gate, and an agent whose spec approves no call itself; a task the
+declaration, the owner's approval and enable, or the approval-mode policy does not back
+raises `AgentTurnRefused` before its session opens. Every approval and refusal is written
+to the Security Event Log, an approval before the call runs. A `gh` command never runs as
+an unattended shell call: run it from your app's code through
+[`ctx.github_cli`](#github-cli-ctxgithub_cli), or give the agent your app's own MCP tool
+for it and name that tool in `tools`.
+
 ### Chat launch (`ctx.chat_launch`)
 
 Present (level 40) when your manifest declares a well-formed `permissions.chatLaunch`, and

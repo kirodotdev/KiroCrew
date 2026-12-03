@@ -252,6 +252,12 @@ gains nothing at that level.
 Level 43 adds to ``ctx.turns.pool().run`` a tool allowlist that only narrows the app's
 own agent's tools, a step cap and a credit cap that stop the task, and the credits and
 steps on ``PooledTurn``.
+
+Level 44 adds ``permissions.unattended`` (shown at install, held on an update that adds
+it): a pooled task run ``unattended=True`` has a call approved without a prompt only when
+its tool is on the allowlist, every path it touches is inside the task's work dir and
+``POLICY ∩ PROFILE`` does not deny it, under a grant of its own, and every other call is
+refused and never asked.
 """
 
-APP_SDK_LEVEL = 43
+APP_SDK_LEVEL = 44

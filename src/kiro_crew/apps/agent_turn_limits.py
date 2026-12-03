@@ -4,6 +4,7 @@
 level-38 task did, and this module holds what it means. The owner's ruling (D14, option
 A) is: the allowlist may only narrow what the app agent already has, and the result
 carries the cost and the turn count and the call stops when its budget runs out.
+Running a task unattended is ``agent_turn_unattended``'s, on the same controls.
 
 * **The allowlist narrows.** ``tools`` names tools in the agent spec's vocabulary: a
   built-in (``fs_read``, kiro-cli's short ``read`` and ``@builtin/read`` alike), one MCP
@@ -329,19 +330,24 @@ def _cap(value: object, what: str, *, integral: bool) -> float | None:
 
 
 class TaskControls:
-    """One pooled task's allowlist and budget, and what it spent.
+    """One pooled task's allowlist, budget and unattended approval, and what it spent.
 
     Built by the pool for every task (:meth:`build`), so the result always carries the
-    credits and the steps; a task that asks for no allowlist and no cap adds no floor and
-    no stream option (:attr:`gated`).
+    credits and the steps; a task that asks for no allowlist, cap or unattended run adds
+    no floor and no stream option (:attr:`gated`).
     """
 
     __slots__ = (
         "_app",
         "_entries",
         "_narrowed",
+        "unattended",
         "_max_turns",
         "_max_credits",
+        "root",
+        "_key",
+        "_agent",
+        "_scope",
         "_provider",
         "_stats_before",
         "_billed_before",
@@ -358,14 +364,20 @@ class TaskControls:
         self,
         app: str,
         entries: tuple[str, ...] | None,
+        unattended: bool,
         max_turns: int | None,
         max_credits: float | None,
     ) -> None:
         self._app = app
         self._entries = entries
         self._narrowed: tuple[str, ...] | None = None
+        self.unattended = unattended
         self._max_turns = max_turns
         self._max_credits = max_credits
+        self.root = ""
+        self._key = ""
+        self._agent = ""
+        self._scope = ""
         self._provider: Any = None
         # What the session's provider carried before the task's turn: its stats object
         # and the stream's running sum of an earlier turn, neither of them this task's.
@@ -389,22 +401,26 @@ class TaskControls:
         tools: object = None,
         max_turns: object = None,
         max_credits: object = None,
+        unattended: object = False,
     ) -> TaskControls:
         """The controls a call asks for; ``ValueError`` for a malformed one."""
+        if not isinstance(unattended, bool):
+            raise ValueError("unattended must be True or False")
         entries = None if tools is None else parse_allowlist(tools)
         turns = _cap(max_turns, "max_turns", integral=True)
         credits = _cap(max_credits, "max_credits", integral=False)
         return cls(
             app,
             entries,
+            unattended,
             int(turns) if turns is not None else None,
             float(credits) if credits is not None else None,
         )
 
     @property
     def needs_spec(self) -> bool:
-        """Whether the agent's registered spec must be read first (an allowlist)."""
-        return self._entries is not None
+        """Whether the agent's registered spec must be read first (an allowlist, unattended)."""
+        return self._entries is not None or self.unattended
 
     @property
     def gated(self) -> bool:
@@ -446,8 +462,8 @@ class TaskControls:
             return "the agent's registered spec could not be read"
         if preapproves(spec):
             return (
-                "the agent's spec approves some calls itself, so this task's allowlist "
-                "could not be asked of them"
+                "the agent's spec approves some calls itself, so this task's allowlist and "
+                "work dir could not be asked of them"
             )
         if self._entries is not None:
             self._narrowed = narrow(self._entries, spec.get("tools"))
@@ -478,17 +494,28 @@ class TaskControls:
                 return "the agent's spec changed while the task started, so it was not run"
         return ""
 
-    def bind(self, provider: Any) -> None:
+    def hold_grant(self, key: str, ttl_secs: float) -> str:
+        """Hold this task's unattended grant; why it is refused, or ``""``. Blocking."""
+        from kiro_crew.apps.agent_turn_unattended import hold_task_grant
+
+        self._scope, refused = hold_task_grant(self._app, key, ttl_secs)
+        return refused
+
+    def bind(self, provider: Any, key: str, agent: str) -> None:
         """The session this task runs on, once the gate let it start."""
         from kiro_crew.llm_helpers import _TURN_BILLED_SO_FAR_ATTR, _billing_stats
 
         self._provider = provider
+        self._key = key
+        self._agent = agent
         self._stats_before = _billing_stats(provider)
         self._billed_before = getattr(provider, _TURN_BILLED_SO_FAR_ATTR, None)
 
     def stream_options(self) -> dict[str, Any]:
         """What the turn hands ``stream_and_collect``: nothing unless :attr:`gated`."""
-        return {"turn_floor": self.floor} if self.gated else {}
+        if not self.gated:
+            return {}
+        return {"turn_floor": self.floor, **({"unattended": True} if self.unattended else {})}
 
     def _note_step(self, event: Any) -> None:
         call_id = getattr(event, "tool_call_id", "") or ""
@@ -574,10 +601,25 @@ class TaskControls:
                 return f"this task's budget ran out ({self.stopped})", MECHANISM_BUDGET
             if self._narrowed is not None and not on_allowlist(self._narrowed, event):
                 return "this tool is not on the task's allowlist", MECHANISM_ALLOWLIST
-            return None
+            if not self.unattended:
+                return None
+            return await asyncio.to_thread(self._unattended_refusal, event)
         except Exception:  # noqa: BLE001 - a floor that cannot judge refuses
             logger.warning("%s: a task's limits could not be checked", self._app, exc_info=True)
             return "this task's limits could not be checked", MECHANISM_BUDGET
+
+    def _unattended_refusal(self, event: Any) -> tuple[str, str] | None:
+        """The unattended half of :meth:`floor` (``agent_turn_unattended``). Blocking."""
+        from kiro_crew.apps.agent_turn_unattended import unattended_refusal
+
+        return unattended_refusal(
+            self._app,
+            agent=self._agent,
+            key=self._key,
+            scope=self._scope,
+            root=self.root,
+            event=event,
+        )
 
     def settle(self) -> None:
         """Read what the finished turn was billed. Never raises."""
@@ -585,17 +627,24 @@ class TaskControls:
             self.credits = self._billed()
 
     async def close(self) -> None:
-        """Settle a stop's cancel, bounded. Never raises but for the caller's own cancel."""
+        """Settle a stop's cancel, bounded, and end the unattended grant on every path."""
         cancel, self._cancel = self._cancel, None
-        if cancel is None:
-            return
         try:
-            await asyncio.wait_for(asyncio.shield(cancel), _CANCEL_ACK_SECS + 1.0)
-        except Exception:  # noqa: BLE001 - the session is destroyed next
-            logger.debug("%s: a stopped task's cancel did not settle", self._app)
+            if cancel is not None:
+                try:
+                    await asyncio.wait_for(asyncio.shield(cancel), _CANCEL_ACK_SECS + 1.0)
+                except Exception:  # noqa: BLE001 - the session is destroyed next
+                    logger.debug("%s: a stopped task's cancel did not settle", self._app)
+                finally:
+                    if not cancel.done():
+                        cancel.cancel()
         finally:
-            if not cancel.done():
-                cancel.cancel()
+            scope, self._scope = self._scope, ""
+            if scope:
+                from kiro_crew.apps.worker_auto_approve import release_turn_grant
+
+                # In memory, so it runs even while the caller is being cancelled.
+                release_turn_grant(self._app, scope)
 
 
 __all__ = [

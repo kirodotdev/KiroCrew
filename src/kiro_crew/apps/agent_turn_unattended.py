@@ -1,0 +1,209 @@
+"""An app's own agents' pooled tasks run unattended (App Kit level 44).
+
+``ctx.turns.pool().run(..., unattended=True)`` (``apps/agent_turn_pool.py``) on the
+controls of ``agent_turn_limits``. The owner's ruling (D14, option A): an app that
+declares ``unattended`` (shown at install) may have a task's calls approved with nobody
+watching, only when the tool is on the task's allowlist, every path is inside the app's
+own work dir and ``POLICY ∩ PROFILE`` does not deny it; everything else is refused and
+never asked, and every allow and refusal writes an SEL row. The model is chat's worker
+auto-approve (``worker_auto_approve``), whose grant this reuses.
+
+* **Declared, approved, enabled.** ``permissions.unattended`` (``unattended_grant``: shown
+  at install, held on an update that adds it), read before every task with the owner's
+  approval and sealed enable (``flag_grant.FlagGrant.refusal``).
+* **A grant of the task's own.** :func:`hold_task_grant` holds
+  ``worker_auto_approve.hold_turn_grant``: ``SafetyOverride.activate_scoped``, refused when
+  the approval-mode policy denies ``yolo``, SEL-audited before it exists, capped at 24h
+  and ended by every teardown of the app.
+* **Every permission request** (:func:`unattended_refusal`, the unattended half of
+  ``TaskControls.floor``, after the allowlist): the grant must still be live and every
+  path the call touches inside the task's work dir (:func:`work_dir_refusal_for_call`);
+  then a critical SEL row is written before anything else runs, and the hook gate judges
+  the call with no approver behind it (``_resolve_permission``'s headless path): a
+  ``POLICY ∩ PROFILE`` deny refuses it, a call that only a person may approve is refused,
+  and the rest is approved. No prompt is ever shown.
+
+Nothing here names an app.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from typing import Any
+
+from kiro_crew.apps.agent_turn_limits import call_names
+
+logger = logging.getLogger(__name__)
+
+#: ``metadata.mechanism`` of a request refused because the task's grant has lapsed or
+#: was revoked.
+MECHANISM_GRANT = "unattended_grant"
+#: ... one refused because a path it touches is not inside the work dir, or cannot be told.
+MECHANISM_WORK_DIR = "unattended_work_dir"
+#: ... one refused because its approval could not be recorded first.
+MECHANISM_AUDIT = "unattended_audit"
+
+#: Built-ins whose files are the paths their arguments name (kiro-cli's names; a KAS id
+#: answers to one of these through ``tool_names.builtin_names``).
+_FILE_TOOLS = frozenset({"fs_read", "fs_write", "grep", "glob", "code"})
+#: Built-ins that reach no file of the host, so a call naming no path touches none.
+_PATHLESS_TOOLS = frozenset({"thinking", "web_fetch", "web_search"})
+#: ACP kinds that put a call on a file plane, whatever its name says.
+_FILE_KINDS = frozenset({"read", "edit", "delete", "move", "search"})
+
+
+def _is_shell(event: Any, names: tuple[str, ...]) -> bool:
+    from kiro_crew.platform.tool_names import policy_aliases
+
+    tool = str(getattr(event, "tool_name", "") or "")
+    return (
+        getattr(event, "is_shell", False) is True
+        or getattr(event, "tool_kind", "") == "execute"
+        or "execute_bash" in names
+        or "execute_bash" in policy_aliases(tool)
+    )
+
+
+def _real_forms(path: str) -> set[str] | None:
+    """Every link-resolved spelling of *path*, compared in one form; None when unknown.
+
+    The bounded resolver the gates share (``paths_resolver._resolved_forms_bounded``,
+    which resolves a path that does not exist yet through its existing parents), folded
+    as ``mate_held_scope`` compares paths. Unknown for a blank path, a resolution that
+    stalls or gives nothing (a UNC path), and on Windows a path with no drive.
+    """
+    import ntpath
+
+    from kiro_crew.mate_held_scope import _fold
+    from kiro_crew.platform import allowed_paths
+    from kiro_crew.security.paths_resolver import PathResolutionStalled, _resolved_forms_bounded
+
+    if not path or (allowed_paths.ON_WINDOWS and not ntpath.splitdrive(path)[0]):
+        return None
+    try:
+        resolved = _resolved_forms_bounded(path)
+    except PathResolutionStalled:
+        return None
+    return {_fold(form) for form in resolved} or None
+
+
+def work_dir_refusal_for_call(event: Any, root: str) -> str:
+    """Why the call *event* may reach a path outside *root*, or ``""``. Blocking; fails closed.
+
+    The paths a call touches are the ones the gate reads from its arguments, the walk the
+    sensitive-path keystone and governance share (``tool_paths.edit_target_candidates``,
+    with the image and batch spellings ``mate_held_scope`` reads). A shell command, a
+    built-in this module does not know the files of, a scan cut short or a path left
+    relative to the gateway, a variable, and a file call that names no path are calls
+    whose paths cannot be told, so they are not inside. Each path is anchored at the
+    task's work dir *root* (the session's directory, which Kiro and KAS resolve a
+    relative path against) and resolved through every link, ``..`` included, bounded;
+    every resolved spelling must be *root* or below it.
+    """
+    from kiro_crew.mate_held_scope import _anchored, _inside, _names_unscanned_targets
+    from kiro_crew.platform.tool_paths import edit_target_candidates
+
+    call = call_names(event)
+    if call is None:
+        return "the call's tool could not be identified, so the files it reaches cannot be told"
+    server, names = call
+    kind = getattr(event, "tool_kind", "") or ""
+    diff_path = getattr(event, "diff_path", "") or ""
+    file_call = bool(diff_path) or kind in _FILE_KINDS or bool(set(names) & _FILE_TOOLS)
+    if not server and _is_shell(event, names):
+        return "a shell command can reach any file, so the files it touches cannot be told"
+    if not server and not file_call and not set(names) & _PATHLESS_TOOLS:
+        return "the files this tool reaches cannot be told from the call"
+    raw = getattr(event, "raw_tool_params", None)
+    if _names_unscanned_targets(raw):
+        return "the call names files under keys the gate cannot read"
+    found = edit_target_candidates(
+        raw if isinstance(raw, Mapping) else None, diff_path, tool_kind=kind
+    )
+    if found.truncated or found.unanchored:
+        return "not every path in the call could be read"
+    if not found:
+        return "the call names no path, so the files it reaches cannot be told" if file_call else ""
+    roots = _real_forms(root)
+    if roots is None:
+        return "the app's work dir could not be resolved"
+    for target in found:
+        anchored = _anchored(target, root)
+        forms = _real_forms(anchored) if anchored else None
+        if forms is None:
+            return "a path in the call could not be resolved"
+        if not all(any(form == base or _inside(form, base) for base in roots) for form in forms):
+            return "a path in the call is outside the app's work dir"
+    return ""
+
+
+def hold_task_grant(app: str, key: str, ttl_secs: float) -> tuple[str, str]:
+    """``(scope, "")`` once *app*'s task *key* holds its grant, else ``("", why)``. Blocking.
+
+    The declaration first (:data:`unattended_grant.UNATTENDED`), then the grant
+    (``worker_auto_approve.hold_turn_grant``, named by the key's id after ``<app>-``),
+    which reads the declaration again once it is registered.
+    """
+    from kiro_crew.apps import worker_auto_approve
+    from kiro_crew.apps.unattended_grant import UNATTENDED
+
+    refused = UNATTENDED.refusal(app)
+    if refused:
+        return "", f"the app's unattended grant is refused ({refused})"
+    scope = worker_auto_approve.hold_turn_grant(
+        app, key[len(app) + 1 :], ttl_secs=ttl_secs, holds=lambda name: not UNATTENDED.refusal(name)
+    )
+    return (
+        (scope, "") if scope else ("", "the unattended grant could not be held under this policy")
+    )
+
+
+def unattended_refusal(
+    app: str, *, agent: str, key: str, scope: str, root: str, event: Any
+) -> tuple[str, str] | None:
+    """Why an unattended task's permission request *event* is refused, or None. Blocking.
+
+    The task's grant must still be live and every path the call touches inside *root*;
+    then a critical ``approval_pending`` row is written before the call goes on, and an
+    unwritable one refuses it.
+    """
+    from kiro_crew.apps.worker_auto_approve import turn_grant_live
+
+    if not turn_grant_live(scope):
+        return "the app's unattended grant has ended", MECHANISM_GRANT
+    reason = work_dir_refusal_for_call(event, root)
+    if reason:
+        return reason, MECHANISM_WORK_DIR
+    from kiro_crew.permission_floor import OUTCOME_PENDING_APPROVAL
+    from kiro_crew.sel import sel
+
+    try:
+        # Audit-or-deny: nobody watches this approval, so its record comes first.
+        sel().log_tool_invocation(
+            session_key=key,
+            agent=agent,
+            source="app_agent_turn",
+            tool_name=str(getattr(event, "title", "") or "unknown"),
+            tool_kind=str(getattr(event, "tool_kind", "") or ""),
+            outcome=OUTCOME_PENDING_APPROVAL,
+            request_id=str(getattr(event, "request_id", "") or ""),
+            metadata={"app": app, "unattended": True, "mechanism": MECHANISM_GRANT},
+            critical=True,
+        )
+    except Exception:  # noqa: BLE001 - an approval nobody can see must be recorded
+        logger.warning("%s: an unattended approval could not be recorded", app)
+        return "this unattended approval could not be recorded, so it was refused", (
+            MECHANISM_AUDIT
+        )
+    return None
+
+
+__all__ = [
+    "MECHANISM_AUDIT",
+    "MECHANISM_GRANT",
+    "MECHANISM_WORK_DIR",
+    "hold_task_grant",
+    "unattended_refusal",
+    "work_dir_refusal_for_call",
+]
