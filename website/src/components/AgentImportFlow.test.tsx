@@ -354,6 +354,26 @@ describe('AgentImportFlow', () => {
     expect(log).toEqual([])
   })
 
+  it('leaves a press from inside another dialog in front, or one that ends IME composition, alone', async () => {
+    mockSuccessfulRequests()
+    const onSkipAll = vi.fn()
+    const foreign = vi.fn()
+    renderWithProviders(
+      <>
+        <AgentImportFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} />
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only */}
+        <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') foreign() }}>
+          <input aria-label="foreign field" />
+        </div>
+      </>,
+    )
+    await screen.findByRole('dialog', { name: 'Import agent setup' })
+    expect(fireEvent.keyDown(screen.getByRole('textbox', { name: 'foreign field' }), { key: 'Escape' })).toBe(true)
+    expect(foreign).toHaveBeenCalledTimes(1)
+    expect(fireEvent.keyDown(document.body, { key: 'Escape', isComposing: true })).toBe(true)
+    expect(onSkipAll).not.toHaveBeenCalled()
+  })
+
   it('treats Escape as "Skip all", not "Skip import"', async () => {
     mockSuccessfulRequests()
     const onComplete = vi.fn()

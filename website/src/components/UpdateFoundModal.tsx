@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 import { Trans } from 'react-i18next'
@@ -25,6 +25,7 @@ import { belowFloor, containerImagePromptDue, stagedConsumesOffer } from '../uti
 import { editionOwnsUpdatePrompts, type UpdateState } from '../hooks/useUpdateSubscription'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { reportForError } from '../utils/errorReport'
 
 /**
@@ -485,8 +486,15 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // opens over whatever was open, so one Escape closes only it. The layer is
   // armed in the commit that shows the modal (useEscapeLayer registers in a
   // layout effect), so a press made the moment it appears is not missed. A
-  // required update has no layer, as it had no listener.
-  useEscapeLayer(open && !required, () => { dismiss(); return 'take' }, ESCAPE_PRIORITY.dialog)
+  // required update has no layer, as it had no listener. A press from inside
+  // another dialog in front (one that portals above this prompt) is that
+  // dialog's.
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useEscapeLayer(open && !required, e => {
+    if (escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    dismiss()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
 
   // Surface a background apply failure in the same slot a synchronous
   // rejection uses, and drop the restarting latch so the buttons come back:
@@ -587,6 +595,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
       onClick={e => { if (e.target === e.currentTarget && !required) dismiss() }}
     >
       <UpdateFoundDialog
+        dialogRef={dialogRef}
         label={required
           ? i18nT('components.updateFoundModal.update_required')
           : i18nT('components.updateFoundModal.update_available')}
@@ -833,16 +842,15 @@ function isolateKeys(e: ReactKeyboardEvent) {
  * The "update found" dialog node. Mounted only while the dialog is open, so the
  * focus trap's focus-in and focus-restore run on the dialog's own open and close.
  */
-function UpdateFoundDialog({ label, children }: { label: string; children: ReactNode }) {
+function UpdateFoundDialog({ dialogRef, label, children }: { dialogRef: RefObject<HTMLDivElement>; label: string; children: ReactNode }) {
   // Tab stays inside and focus returns on close.
-  const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
   // Focus lands on the dialog node rather than its first control, so opening
   // it puts no focus ring on a button. Declared after the trap, so it runs
   // after the trap's focus-in and the trap still holds the element to restore.
   useEffect(() => {
     dialogRef.current?.focus()
-  }, [])
+  }, [dialogRef])
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the handler only stops keystrokes reaching page shortcuts; it performs no action, so there is nothing for a keyboard user to reach
     <div

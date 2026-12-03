@@ -68,7 +68,8 @@ async function openConfirm(below?: ReactNode) {
   const trigger = await screen.findByRole('button', { name: /^Update(?! the gateway)/ })
   trigger.focus()
   fireEvent.click(trigger)
-  const dialog = await screen.findByRole('dialog')
+  // The update confirm, not a harness dialog a test renders beside it.
+  const dialog = (await screen.findAllByRole('dialog')).find(d => d.getAttribute('aria-label') !== 'foreign')!
   // Wait for the pre-apply check to land so the dialog's controls settle.
   await within(dialog).findByRole('button', { name: /^Update when I restart$/i })
   return { trigger, dialog }
@@ -124,6 +125,19 @@ describe('AboutPanel update confirm focus', () => {
     expect(log).toEqual([])
     fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(log).toEqual(['below'])
+  })
+
+  it('leaves a press from inside another dialog in front to that dialog', async () => {
+    const foreign = vi.fn()
+    await openConfirm((
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only
+      <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') foreign() }}>
+        <input aria-label="foreign field" />
+      </div>
+    ))
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'foreign field' }), { key: 'Escape' })
+    expect(foreign).toHaveBeenCalledTimes(1)
+    expect(screen.getAllByRole('dialog')).toHaveLength(2)
   })
 
   it('keeps the dialog on Escape while the update runs', async () => {

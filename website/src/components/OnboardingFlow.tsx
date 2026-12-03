@@ -21,6 +21,7 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { i18nT } from '../i18n/t'
 import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
 import { builtInEngineOn } from './FirstRunSignInHold'
 /**
@@ -532,7 +533,10 @@ export default function OnboardingFlow({
   const crewHidden = useLocalCrewHidden()
   // The page stays usable beside a tour popover, so a modal the user opens
   // from it is in front of the tour: its Escape is the modal's, not a skip.
-  useEscapeLayer(open, () => {
+  // So is a press from inside another dialog in front, and an Escape that
+  // ends IME composition.
+  useEscapeLayer(open, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, step <= 2 ? dialogRef.current : null)) return 'yield'
     if (step > 2 && document.querySelector('[aria-modal="true"]')) return 'yield'
     if (!savingProfile) skipAll()
     return 'take'

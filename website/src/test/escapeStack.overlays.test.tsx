@@ -58,6 +58,23 @@ describe('one Escape closes only the top overlay', () => {
     expect(log).toEqual([])
   })
 
+  it('the snip overlay leaves a press from inside another dialog in front to that dialog', async () => {
+    const onCancel = vi.fn()
+    const foreign = vi.fn()
+    render(
+      <>
+        <SnipOverlay frame={frame} onComplete={() => {}} onCancel={onCancel} />
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only */}
+        <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') foreign() }}>
+          <input aria-label="foreign field" />
+        </div>
+      </>,
+    )
+    await press(screen.getByRole('textbox', { name: 'foreign field' }))
+    expect(foreign).toHaveBeenCalledTimes(1)
+    expect(onCancel).not.toHaveBeenCalled()
+  })
+
   it.each(LOWER)('the file-drop overlay drops first, then the $name below hears Escape', async ({ priority }) => {
     const log: string[] = []
     render(<><Below log={log} priority={priority} /><DropHarness /></>)

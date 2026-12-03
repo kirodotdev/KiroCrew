@@ -419,6 +419,24 @@ describe('UpdateFoundModal — desktop source', () => {
     expect(log).toEqual(['below'])
   })
 
+  it('leaves a press from inside another dialog in front to that dialog', async () => {
+    const foreign = vi.fn()
+    await mount(found, createTestStore(), (
+      <>
+        <UpdateFoundModal />
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only */}
+        <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') foreign() }}>
+          <input aria-label="foreign field" />
+        </div>
+      </>
+    ))
+    await screen.findByRole('dialog', { name: i18nT('components.updateFoundModal.update_available') })
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'foreign field' }), { key: 'Escape' })
+    expect(foreign).toHaveBeenCalledTimes(1)
+    expect(screen.getAllByRole('dialog')).toHaveLength(2)
+    expect(mockedApi.patchConfig).not.toHaveBeenCalled()
+  })
+
   it('Escape during a pending skip cannot overwrite it with a snooze', async () => {
     let resolvePatch!: (v: unknown) => void
     mockedApi.patchConfig.mockReturnValue(new Promise(r => { resolvePatch = r }) as never)

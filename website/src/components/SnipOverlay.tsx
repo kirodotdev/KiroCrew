@@ -4,6 +4,7 @@ import { normalizeRect, cropCanvas, canvasToFile, type SnipRect } from '../hooks
 import { i18nT } from '../i18n/t'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 
 // Escape is this overlay's layer on the Escape stack (below), so the trap is
 // wired with Escape off and a stable no-op in its place.
@@ -46,8 +47,13 @@ export default function SnipOverlay({ frame, onComplete, onCancel, onError }: Pr
 
   // Escape cancels through the page-wide Escape stack (#25202). The overlay
   // opens over whatever was open, so it is the newest layer and one Escape
-  // cancels only it, not a sidebar flyout or menu left open under it.
-  useEscapeLayer(true, () => { onCancel(); return 'take' }, ESCAPE_PRIORITY.dialog)
+  // cancels only it, not a sidebar flyout or menu left open under it. A press
+  // from inside another dialog in front is that dialog's.
+  useEscapeLayer(true, e => {
+    if (escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    onCancel()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
 
   const rel = (e: React.MouseEvent) => {
     const r = surfaceRef.current?.getBoundingClientRect()

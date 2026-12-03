@@ -29,6 +29,7 @@ import { useDocumentImeLatch } from '../hooks/useImeGuard'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useLocalCrewHidden } from './overlayRoot'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { Btn, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
 import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from './AgentSpecNotRewrittenNotice'
@@ -428,8 +429,13 @@ export default function AgentImportFlow({
   // mandatory Privacy chapter — that is the host's job, and both exits route
   // through it (see shell/boot/firstRun.tsx). It answers through the page-wide
   // Escape stack (#25202), so one press skips and does not also close a flyout
-  // or menu left open under the chapter.
-  useEscapeLayer(open, () => { skipAll(); return 'take' }, ESCAPE_PRIORITY.dialog)
+  // or menu left open under the chapter. An Escape that ends IME composition,
+  // or a press from inside another dialog in front, is not a skip.
+  useEscapeLayer(open, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    skipAll()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
   useEffect(() => {
     if (!open || crewHidden) return
     const onKeyDown = (event: KeyboardEvent) => {
