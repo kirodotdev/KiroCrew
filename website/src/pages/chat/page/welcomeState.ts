@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from '../../../components/chat-input/escapeOwners'
+import { isEditableElement } from '../../../utils/editableTarget'
 import type { pendingQuestionFor } from '../../../store/chatSlice'
 import type { ChatMessage, SessionInfo } from '../../../types'
 import type { useKnowledgeFetch } from '../useKnowledgeFetch'
@@ -58,9 +59,14 @@ export function useWelcomeState({ messages, slotRunning, slotLoading, sendingRef
   // Escape dismisses the suggestions through the Escape stack (#25202), ranked
   // with the flyouts: they sit over the composer, so one press dismisses them
   // and never also reaches a layer under them (an optimize in flight).
+  // An open menu keeps its press, and a text field other than the composer (a
+  // file search, a title rename) gets its own Escape: the layer runs before
+  // that field's handler, so it passes rather than starve it.
   useEscapeLayer(showHistorySuggestions, e => {
     if (e.isComposing || escapeFromAnotherDialog(e, null)) return 'yield'
-    if (e.target instanceof Element && e.target.closest('[data-escape-owner]')) return 'yield'
+    const t = e.target
+    if (t instanceof Element && t.closest('[data-escape-owner], [role="menu"]')) return 'yield'
+    if (isEditableElement(t) && !(t instanceof Element && t.closest('[data-composer-input]'))) return 'pass'
     setHistoryDismissed(true)
     return 'take'
   }, ESCAPE_PRIORITY.flyout)
