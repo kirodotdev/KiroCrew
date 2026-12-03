@@ -147,18 +147,12 @@ async def _update(request: web.Request) -> web.Response:
         return grant_id
     length = request.content_length
     if length is None:
-        return await _refused(
-            request, op, 400, "invalid_request", "the body must carry its length"
-        )
+        return await _refused(request, op, 400, "invalid_request", "the body must carry its length")
     if length > body_max():
-        return await _refused(
-            request, op, 413, "payload_too_large", "the body is too large"
-        )
+        return await _refused(request, op, 413, "payload_too_large", "the body is too large")
     raw = await request.read()
     if len(raw) > body_max():
-        return await _refused(
-            request, op, 413, "payload_too_large", "the body is too large"
-        )
+        return await _refused(request, op, 413, "payload_too_large", "the body is too large")
     artifact_id = request.match_info.get("artifact_id", "")
     try:
         changes = await asyncio.to_thread(_changes, raw)
@@ -166,9 +160,7 @@ async def _update(request: web.Request) -> web.Response:
     except _Invalid as invalid:
         return await _refused(request, op, 400, "invalid_request", str(invalid))
     except _TooLarge:
-        return await _refused(
-            request, op, 413, "payload_too_large", "the content is too large"
-        )
+        return await _refused(request, op, 413, "payload_too_large", "the content is too large")
     except ArtifactValidationError as invalid:
         # The store's own rule on a field the caller sent (name, description, tags).
         return await _refused(request, op, 400, "invalid_request", str(invalid))
@@ -189,9 +181,7 @@ def _remove(grant_id: str | None, artifact_id: str) -> None:
     if meta.publication is not None:
         raise _Published
     try:
-        _store().delete(
-            artifact_id, refuse_if_published=True, expect_created_at=meta.created_at
-        )
+        _store().delete(artifact_id, refuse_if_published=True, expect_created_at=meta.created_at)
     except ArtifactStillPublishedError as exc:
         raise _Published from exc
     except (ArtifactNotFoundError, ArtifactReplacedError) as exc:
@@ -223,9 +213,7 @@ async def _delete(request: web.Request) -> web.Response:
             request, op, 503, "instance_unavailable", "the artifacts are unavailable"
         )
     await _audit(request, op, f"artifact={artifact_id}")
-    return web.json_response(
-        {"id": artifact_id, "object": "artifact.deleted", "deleted": True}
-    )
+    return web.json_response({"id": artifact_id, "object": "artifact.deleted", "deleted": True})
 
 
 def _version_rows(meta: Artifact, numbers: list[int]) -> dict[str, dict[str, Any]]:
@@ -293,6 +281,4 @@ async def _versions(request: web.Request) -> web.Response:
 
 api_artifact_update = owner_route(_update, UPDATE_OPERATION, app_route=UPDATE_KEY)
 api_artifact_delete = owner_route(_delete, DELETE_OPERATION, app_route=DELETE_KEY)
-api_artifact_versions = owner_route(
-    _versions, VERSIONS_OPERATION, app_route=VERSIONS_KEY
-)
+api_artifact_versions = owner_route(_versions, VERSIONS_OPERATION, app_route=VERSIONS_KEY)

@@ -38,12 +38,8 @@ def _call(
 ) -> web.Request:
     """The request for *method* on *artifact_id*, as the owner would send it."""
     request = _request("GET", "/v1/crew/artifacts")
-    data = (
-        raw if raw is not None else (b"" if body is None else json.dumps(body).encode())
-    )
-    path = (
-        ITEM.format(artifact_id) + ("/versions" if method == "VERSIONS" else "") + query
-    )
+    data = raw if raw is not None else (b"" if body is None else json.dumps(body).encode())
+    path = ITEM.format(artifact_id) + ("/versions" if method == "VERSIONS" else "") + query
     sent = "GET" if method == "VERSIONS" else method
     headers = {"Content-Length": str(len(data))} if sent == "PATCH" and length else {}
     made = make_mocked_request(
@@ -95,9 +91,7 @@ async def test_an_app_changes_its_own_artifact_and_content_is_a_new_version(
     tokens = kit._grant(store, clock, scope=BOTH)
     made = await _app_creates(store, tokens)
     app = _app(store, tokens)
-    status, body = await _patch(
-        made["id"], {"content": "second", "name": "Renamed"}, app
-    )
+    status, body = await _patch(made["id"], {"content": "second", "name": "Renamed"}, app)
     assert (status, body["name"], body["version"], body["kind"]) == (
         200,
         "Renamed",
@@ -114,9 +108,7 @@ async def test_an_app_changes_its_own_artifact_and_content_is_a_new_version(
 
 
 @pytest.mark.asyncio
-async def test_a_change_never_moves_an_apps_artifact_to_another_kind(
-    library, store, clock
-) -> None:
+async def test_a_change_never_moves_an_apps_artifact_to_another_kind(library, store, clock) -> None:
     tokens = kit._grant(store, clock, scope=BOTH)
     made = await _app_creates(store, tokens, content="")
     page = "<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>"
@@ -128,9 +120,7 @@ async def test_a_change_never_moves_an_apps_artifact_to_another_kind(
 @pytest.mark.asyncio
 async def test_the_owner_changes_any_artifact_of_the_contracts_kinds(library) -> None:
     mine = library.store.create(name="Mine", content="a", kind="markdown")
-    theirs = library.store.create(
-        name="Theirs", content="a", kind="text", created_by_grant="g1"
-    )
+    theirs = library.store.create(name="Theirs", content="a", kind="text", created_by_grant="g1")
     for art in (mine, theirs):
         status, body = await _patch(art.slug, {"content": "b"})
         assert (status, body["version"]) == (200, 2)
@@ -138,9 +128,7 @@ async def test_the_owner_changes_any_artifact_of_the_contracts_kinds(library) ->
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["webapp", "dashboard", "image"])
-async def test_a_kind_outside_the_contract_is_not_changed_even_for_the_owner(
-    library, kind
-) -> None:
+async def test_a_kind_outside_the_contract_is_not_changed_even_for_the_owner(library, kind) -> None:
     art = library.store.create(name="Other", content="a", kind="markdown")
     meta = library.store.get_meta(art.slug)
     meta.kind = kind
@@ -151,9 +139,7 @@ async def test_a_kind_outside_the_contract_is_not_changed_even_for_the_owner(
 
 
 @pytest.mark.asyncio
-async def test_an_app_cannot_change_what_its_grant_did_not_create(
-    library, store, clock
-) -> None:
+async def test_an_app_cannot_change_what_its_grant_did_not_create(library, store, clock) -> None:
     tokens = kit._grant(store, clock, scope=BOTH)
     other = kit._grant(store, clock, scope=BOTH)
     owners = library.store.create(name="Owner", content="keep", kind="markdown")
@@ -174,14 +160,10 @@ async def test_an_app_without_artifacts_write_is_refused_by_the_handler(
     library, store, clock
 ) -> None:
     tokens = kit._grant(store, clock, scope="artifacts:read")
-    made = library.store.create(
-        name="Mine", content="keep", kind="text", created_by_grant="x"
-    )
+    made = library.store.create(name="Mine", content="keep", kind="text", created_by_grant="x")
     status, body = await _patch(made.slug, {"content": "x"}, _app(store, tokens))
     assert (status, body["error"]["code"]) == (403, "insufficient_scope")
-    status, body = await _send(
-        _app(store, tokens)(_call("DELETE", made.slug)), "DELETE"
-    )
+    status, body = await _send(_app(store, tokens)(_call("DELETE", made.slug)), "DELETE")
     assert (status, body["error"]["code"]) == (403, "insufficient_scope")
     assert library.store.get(made.slug).content == "keep"
 
@@ -216,16 +198,12 @@ async def test_a_body_the_contract_does_not_allow_is_400_and_changes_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_body_that_is_not_json_or_has_no_length_is_400(
-    library, store, clock
-) -> None:
+async def test_a_body_that_is_not_json_or_has_no_length_is_400(library, store, clock) -> None:
     tokens = kit._grant(store, clock, scope=BOTH)
     made = await _app_creates(store, tokens)
     status, answer = await _patch(made["id"], None, _app(store, tokens), raw=b"{nope")
     assert (status, answer["error"]["code"]) == (400, "invalid_request")
-    request = _app(store, tokens)(
-        _call("PATCH", made["id"], {"name": "x"}, length=False)
-    )
+    request = _app(store, tokens)(_call("PATCH", made["id"], {"name": "x"}, length=False))
     status, answer = await _send(request, "PATCH")
     assert (status, answer["error"]["code"]) == (400, "invalid_request")
 
@@ -237,9 +215,7 @@ async def test_content_over_the_limit_is_413_and_changes_nothing(
     tokens = kit._grant(store, clock, scope=BOTH)
     made = await _app_creates(store, tokens)
     monkeypatch.setattr(changes, "_content_max", lambda: 8)
-    status, answer = await _patch(
-        made["id"], {"content": "123456789"}, _app(store, tokens)
-    )
+    status, answer = await _patch(made["id"], {"content": "123456789"}, _app(store, tokens))
     assert (status, answer["error"]["code"]) == (413, "payload_too_large")
     assert library.store.get_meta(made["id"]).version == 1
 
@@ -248,15 +224,11 @@ async def test_content_over_the_limit_is_413_and_changes_nothing(
 
 
 @pytest.mark.asyncio
-async def test_an_app_deletes_its_own_artifact_with_its_versions(
-    library, store, clock
-) -> None:
+async def test_an_app_deletes_its_own_artifact_with_its_versions(library, store, clock) -> None:
     tokens = kit._grant(store, clock, scope=BOTH)
     made = await _app_creates(store, tokens)
     await _patch(made["id"], {"content": "two"}, _app(store, tokens))
-    status, body = await _send(
-        _app(store, tokens)(_call("DELETE", made["id"])), "DELETE"
-    )
+    status, body = await _send(_app(store, tokens)(_call("DELETE", made["id"])), "DELETE")
     assert (status, body) == (
         200,
         {"id": made["id"], "object": "artifact.deleted", "deleted": True},
@@ -264,28 +236,20 @@ async def test_an_app_deletes_its_own_artifact_with_its_versions(
     assert not (library.store.root / made["id"]).exists()
     row = library.audit.log_api_access.call_args.kwargs
     assert (row["operation"], row["outcome"]) == (changes.DELETE_OPERATION, "allowed")
-    status, body = await _send(
-        _app(store, tokens)(_call("DELETE", made["id"])), "DELETE"
-    )
+    status, body = await _send(_app(store, tokens)(_call("DELETE", made["id"])), "DELETE")
     assert (status, body["error"]["code"]) == (404, "not_found")
 
 
 @pytest.mark.asyncio
-async def test_an_app_cannot_delete_what_its_grant_did_not_create(
-    library, store, clock
-) -> None:
+async def test_an_app_cannot_delete_what_its_grant_did_not_create(library, store, clock) -> None:
     tokens = kit._grant(store, clock, scope=BOTH)
     other = kit._grant(store, clock, scope=BOTH)
     owners = library.store.create(name="Owner", content="keep", kind="markdown")
     theirs = await _app_creates(store, other)
     for target in (owners.slug, theirs["id"], "app-ffffffffffffffff", "../x"):
-        status, body = await _send(
-            _app(store, tokens)(_call("DELETE", target)), "DELETE"
-        )
+        status, body = await _send(_app(store, tokens)(_call("DELETE", target)), "DELETE")
         assert (status, body["error"]["code"]) == (404, "not_found")
-    assert sorted(a.slug for a in library.store.list()) == sorted(
-        [owners.slug, theirs["id"]]
-    )
+    assert sorted(a.slug for a in library.store.list()) == sorted([owners.slug, theirs["id"]])
     assert _denials(library) == ["not_found"] * 4
 
 
@@ -307,9 +271,7 @@ async def test_a_published_artifact_is_not_deleted(library, store, clock) -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_slug_made_again_since_it_was_judged_is_not_deleted(
-    library, monkeypatch
-) -> None:
+async def test_a_slug_made_again_since_it_was_judged_is_not_deleted(library, monkeypatch) -> None:
     art = library.store.create(name="Notes", content="first", kind="markdown")
     real = library.store.get_meta
 
@@ -319,10 +281,10 @@ async def test_a_slug_made_again_since_it_was_judged_is_not_deleted(
         library.store.create(name="Notes", content="newcomer", kind="markdown")
         return meta
 
-    monkeypatch.setattr(library.store, "get_meta", judged_then_replaced)
-    status, body = await _send(_call("DELETE", art.slug), "DELETE")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(library.store, "get_meta", judged_then_replaced)
+        status, body = await _send(_call("DELETE", art.slug), "DELETE")
     assert (status, body["error"]["code"]) == (404, "not_found")
-    monkeypatch.undo()
     assert library.store.get(art.slug).content == "newcomer"
 
 
@@ -350,15 +312,10 @@ async def test_an_app_lists_the_versions_of_its_own_artifact_newest_first(
     library, store, clock
 ) -> None:
     tokens, art_id = await _three_versions(library, store, clock)
-    status, body = await _send(
-        _app(store, tokens)(_call("VERSIONS", art_id)), "VERSIONS"
-    )
+    status, body = await _send(_app(store, tokens)(_call("VERSIONS", art_id)), "VERSIONS")
     assert status == 200
     assert [row["version"] for row in body["data"]] == [3, 2, 1]
-    assert all(
-        isinstance(row["created_at"], int) and row["created_at"] > 0
-        for row in body["data"]
-    )
+    assert all(isinstance(row["created_at"], int) and row["created_at"] > 0 for row in body["data"])
     assert all("content" not in row for row in body["data"])
     assert (body["object"], body["first_id"], body["last_id"], body["has_more"]) == (
         "list",
@@ -369,23 +326,15 @@ async def test_an_app_lists_the_versions_of_its_own_artifact_newest_first(
 
 
 @pytest.mark.asyncio
-async def test_the_versions_are_paged_with_after_and_limit(
-    library, store, clock
-) -> None:
+async def test_the_versions_are_paged_with_after_and_limit(library, store, clock) -> None:
     tokens, art_id = await _three_versions(library, store, clock)
     app = _app(store, tokens)
-    status, body = await _send(
-        app(_call("VERSIONS", art_id, query="?limit=2")), "VERSIONS"
-    )
+    status, body = await _send(app(_call("VERSIONS", art_id, query="?limit=2")), "VERSIONS")
     assert ([r["version"] for r in body["data"]], body["has_more"]) == ([3, 2], True)
-    status, body = await _send(
-        app(_call("VERSIONS", art_id, query="?after=2")), "VERSIONS"
-    )
+    status, body = await _send(app(_call("VERSIONS", art_id, query="?after=2")), "VERSIONS")
     assert ([r["version"] for r in body["data"]], body["has_more"]) == ([1], False)
     for query in ("?after=9", "?after=x", "?limit=0"):
-        status, body = await _send(
-            app(_call("VERSIONS", art_id, query=query)), "VERSIONS"
-        )
+        status, body = await _send(app(_call("VERSIONS", art_id, query=query)), "VERSIONS")
         assert (status, body["error"]["code"]) == (400, "invalid_request")
 
 
@@ -396,9 +345,7 @@ async def test_an_app_lists_no_versions_of_what_its_grant_did_not_create(
     tokens = kit._grant(store, clock, scope=BOTH)
     owners = library.store.create(name="Owner", content="keep", kind="markdown")
     for target in (owners.slug, "app-ffffffffffffffff", "../x"):
-        status, body = await _send(
-            _app(store, tokens)(_call("VERSIONS", target)), "VERSIONS"
-        )
+        status, body = await _send(_app(store, tokens)(_call("VERSIONS", target)), "VERSIONS")
         assert (status, body["error"]["code"]) == (404, "not_found")
     # The owner lists the versions of the same artifact.
     status, body = await _send(_call("VERSIONS", owners.slug), "VERSIONS")
@@ -406,12 +353,8 @@ async def test_an_app_lists_no_versions_of_what_its_grant_did_not_create(
 
 
 @pytest.mark.asyncio
-async def test_an_app_without_artifacts_read_lists_no_versions(
-    library, store, clock
-) -> None:
+async def test_an_app_without_artifacts_read_lists_no_versions(library, store, clock) -> None:
     tokens = kit._grant(store, clock, scope="artifacts:write")
     made = await _app_creates(store, tokens)
-    status, body = await _send(
-        _app(store, tokens)(_call("VERSIONS", made["id"])), "VERSIONS"
-    )
+    status, body = await _send(_app(store, tokens)(_call("VERSIONS", made["id"])), "VERSIONS")
     assert (status, body["error"]["code"]) == (403, "insufficient_scope")
