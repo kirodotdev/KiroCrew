@@ -249,7 +249,7 @@ the first send -- and the eager spawn -- to resolve from the stamp alone, and a
 `template` stamp must never resolve a same-named Bot's store and pin. A
 record, once written, stays authoritative. The kind is part of every binding
 tuple the race guards compare (`_slot_binding`, `_current_binding`, the
-agent-conflict compare), so a kind change is a binding change.
+agent-conflict compare), so a kind change is a binding change. The store in `_slot_binding` is compared by the store it names (`named_store_or_empty`), because the agent switch commits the global store as `"default"` and the first turn's admission writes it back as `""`: a message sent while a switched chat's eager start is still running changes only that spelling, and must not tear down the session it is about to use.
 
 An app's session never runs as a Bot. The owner approves the paths an app may
 call (`permissions.api`), never a Bot, so owning a session gives an app no claim
