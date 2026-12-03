@@ -9206,10 +9206,14 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   worker slot's grant); and every path the call touches inside the work dir
   (`work_dir_refusal_for_call`). The paths are the ones the gate reads from the call's
   arguments (`tool_paths.edit_target_candidates`, with `mate_held_scope`'s image and batch
-  spellings): a shell call, a built-in outside the file tools (`fs_read`, `fs_write`,
-  `grep`, `glob`, `code`) and the pathless ones (`thinking`, `web_fetch`, `web_search`),
-  a scan cut short or left relative to the gateway, a path holding a variable, and a file
-  call that names no path cannot be told, so they are not inside. Each path is anchored at
+  spellings): an MCP tool (its server decides what it touches, a file its arguments name
+  or not, now or later, as a cron job's command does), a shell call, a built-in outside
+  the file tools (`fs_read`, `fs_write`, `grep`, `glob`, a directory covering what is in
+  it) and `thinking`, the one with no effect outside the model, `code` (its language
+  server picks the files) and `web_fetch` and `web_search` (they reach out of the host)
+  included, a scan cut short or left relative to the gateway, a path holding a variable,
+  and a file call that names no path cannot be told, so they are not inside: an empty
+  path scan proves nothing. Each path is anchored at
   the work dir (the session's directory, which Kiro and KAS resolve a relative path
   against) and resolved through every link and `..`, bounded
   (`paths_resolver._resolved_forms_bounded`); every resolved spelling must be the work
@@ -9223,12 +9227,19 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   (`on_tool_approval=None`, `unattended=True`, so a governance evaluation that raises
   refuses): a `POLICY ∩ PROFILE` deny refuses it (`policy_deny`), a call only a person may
   approve (a held Bot limit, a KAS web `ask`) and a git read are refused by
-  `_resolve_permission`'s headless rules, and the rest is approved (`auto_approved`). No
-  prompt is shown on any path. With no hook manager at drive time every call is refused.
+  `_resolve_permission`'s headless rules, and the rest is approved (`auto_approved`),
+  unless the grant has ended by then: the task hands `_resolve_permission` a
+  `turn_withdrawal` (`TaskControls.withdrawal`, `grant_ended`, in memory) that both
+  approval branches read right before the approval is sent and pass to the transport as
+  `withdraw_if`, which reads it again under its write lock, so a TTL, a `revoke_app` or an
+  approval-mode policy change during the gate's awaits refuses the call
+  (`unattended_grant`) and nothing is written for it. No prompt is shown on any path. With
+  no hook manager at drive time every call is refused.
 
 `ctx.turns.run`, `run_oneshot` and `run_member_turn` are unchanged. Writers:
 `apps/agent_turn_unattended.py`, `apps/flag_grant.py`, `apps/unattended_grant.py`,
-`apps/worker_auto_approve.py` (the task grant). Tests:
+`apps/worker_auto_approve.py` (the task grant), `llm_helpers_parts/tool_approval.py` and
+`llm_helpers_parts/turn_stream.py` (`turn_withdrawal`). Tests:
 `test/test_app_agent_turn_unattended.py`, `test/test_app_unattended_grant.py`,
 `website/src/test/TrustAppModalUnattended.test.tsx`.
 

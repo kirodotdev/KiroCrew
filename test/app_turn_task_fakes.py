@@ -179,6 +179,7 @@ def streaming(monkeypatch: pytest.MonkeyPatch, events: list[Any]) -> dict[str, A
                     agent=kwargs["agent"],
                     app=kwargs["app"],
                     turn_floor=kwargs.get("turn_floor"),
+                    turn_withdrawal=kwargs.get("turn_withdrawal"),
                 )
         return "reply"
 

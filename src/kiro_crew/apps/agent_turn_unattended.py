@@ -20,11 +20,14 @@ auto-approve (``worker_auto_approve``), whose grant this reuses.
   and ended by every teardown of the app.
 * **Every permission request** (:func:`unattended_refusal`, the unattended half of
   ``TaskControls.floor``, after the allowlist): the grant must still be live and every
-  path the call touches inside the task's work dir (:func:`work_dir_refusal_for_call`);
-  then a critical SEL row is written before anything else runs, and the hook gate judges
-  the call with no approver behind it (``_resolve_permission``'s headless path): a
+  path the call touches inside the task's work dir (:func:`work_dir_refusal_for_call`),
+  so only a built-in whose files its arguments name can pass, never an MCP tool; then a
+  critical SEL row is written before anything else runs, and the hook gate judges the
+  call with no approver behind it (``_resolve_permission``'s headless path): a
   ``POLICY ∩ PROFILE`` deny refuses it, a call that only a person may approve is refused,
-  and the rest is approved. No prompt is ever shown.
+  and the rest is approved, unless the grant has ended by the time the approval is sent
+  (:func:`grant_ended`, ``_resolve_permission``'s ``turn_withdrawal``, read again by the
+  transport under its write lock). No prompt is ever shown.
 
 Nothing here names an app.
 """
@@ -48,11 +51,15 @@ MECHANISM_WORK_DIR = "unattended_work_dir"
 #: ... one refused because its approval could not be recorded first.
 MECHANISM_AUDIT = "unattended_audit"
 
-#: Built-ins whose files are the paths their arguments name (kiro-cli's names; a KAS id
-#: answers to one of these through ``tool_names.builtin_names``).
-_FILE_TOOLS = frozenset({"fs_read", "fs_write", "grep", "glob", "code"})
-#: Built-ins that reach no file of the host, so a call naming no path touches none.
-_PATHLESS_TOOLS = frozenset({"thinking", "web_fetch", "web_search"})
+#: Built-ins whose files are the paths their arguments name, a directory covering what is
+#: in it (kiro-cli's names; a KAS id answers to one of these through
+#: ``tool_names.builtin_names``). ``code`` is not one: its language server picks files
+#: the arguments do not name.
+_FILE_TOOLS = frozenset({"fs_read", "fs_write", "grep", "glob"})
+#: Built-ins with no effect outside the model, so a call naming no path touches nothing.
+#: ``web_fetch`` and ``web_search`` are not: they reach out of the host, and what they
+#: send cannot be told from a path.
+_PATHLESS_TOOLS = frozenset({"thinking"})
 #: ACP kinds that put a call on a file plane, whatever its name says.
 _FILE_KINDS = frozenset({"read", "edit", "delete", "move", "search"})
 
@@ -103,10 +110,12 @@ def work_dir_refusal_for_call(event: Any, root: str) -> str:
 
     The paths a call touches are the ones the gate reads from its arguments, the walk the
     sensitive-path keystone and governance share (``tool_paths.edit_target_candidates``,
-    with the image and batch spellings ``mate_held_scope`` reads). A shell command, a
-    built-in this module does not know the files of, a scan cut short or a path left
-    relative to the gateway, a variable, and a file call that names no path are calls
-    whose paths cannot be told, so they are not inside. Each path is anchored at the
+    with the image and batch spellings ``mate_held_scope`` reads). An MCP tool (its server
+    does with its arguments what it likes, a file it names or not, now or later), a shell
+    command, a web fetch or search, a built-in this module does not know the files of, a
+    scan cut short or a path left relative to the gateway, a variable, and a file call
+    that names no path are calls whose reach cannot be told, so they are not inside. An
+    empty path scan proves nothing: only ``thinking`` is approved with no path. Each path is anchored at the
     task's work dir *root* (the session's directory, which Kiro and KAS resolve a
     relative path against) and resolved through every link, ``..`` included, bounded;
     every resolved spelling must be *root* or below it, compared case and all
@@ -119,12 +128,14 @@ def work_dir_refusal_for_call(event: Any, root: str) -> str:
     if call is None:
         return "the call's tool could not be identified, so the files it reaches cannot be told"
     server, names = call
+    if server:
+        return "an MCP tool's server decides which files it reaches, so they cannot be told"
     kind = getattr(event, "tool_kind", "") or ""
     diff_path = getattr(event, "diff_path", "") or ""
     file_call = bool(diff_path) or kind in _FILE_KINDS or bool(set(names) & _FILE_TOOLS)
-    if not server and _is_shell(event, names):
+    if _is_shell(event, names):
         return "a shell command can reach any file, so the files it touches cannot be told"
-    if not server and not file_call and not set(names) & _PATHLESS_TOOLS:
+    if not set(names) & (_FILE_TOOLS | _PATHLESS_TOOLS):
         return "the files this tool reaches cannot be told from the call"
     raw = getattr(event, "raw_tool_params", None)
     if _names_unscanned_targets(raw):
@@ -194,6 +205,21 @@ def hold_task_grant(app: str, key: str, ttl_secs: float) -> tuple[str, str]:
     )
 
 
+def grant_ended(scope: str) -> tuple[str, str] | None:
+    """The refusal of a call whose task grant *scope* has ended, or None. Never raises.
+
+    Asked by the floor and again right before the approval is sent: the TTL, a
+    ``revoke_app`` and the approval-mode policy can each end the grant at any moment,
+    the hook gate's awaits included. Cheap (``SafetyOverride.is_scope_active``, in
+    memory), so the transport can read it under its write lock.
+    """
+    from kiro_crew.apps.worker_auto_approve import turn_grant_live
+
+    if turn_grant_live(scope):
+        return None
+    return "the app's unattended grant has ended", MECHANISM_GRANT
+
+
 def unattended_refusal(
     app: str, *, agent: str, key: str, scope: str, root: str, event: Any
 ) -> tuple[str, str] | None:
@@ -203,10 +229,9 @@ def unattended_refusal(
     then a critical ``approval_pending`` row is written before the call goes on, and an
     unwritable one refuses it.
     """
-    from kiro_crew.apps.worker_auto_approve import turn_grant_live
-
-    if not turn_grant_live(scope):
-        return "the app's unattended grant has ended", MECHANISM_GRANT
+    ended = grant_ended(scope)
+    if ended is not None:
+        return ended
     reason = work_dir_refusal_for_call(event, root)
     if reason:
         return reason, MECHANISM_WORK_DIR
@@ -238,6 +263,7 @@ __all__ = [
     "MECHANISM_AUDIT",
     "MECHANISM_GRANT",
     "MECHANISM_WORK_DIR",
+    "grant_ended",
     "hold_task_grant",
     "unattended_refusal",
     "work_dir_refusal_for_call",

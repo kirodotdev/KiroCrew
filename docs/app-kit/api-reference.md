@@ -3127,16 +3127,19 @@ done = await pool.run(
 without a prompt only when its tool is on `tools` (when given), every path it touches is
 inside `work_dir` and your owner's policy does not deny it. `work_dir` is required: a
 directory under `ctx.data_dir`, never `ctx.data_dir` itself, whose top holds your app's
-own files the gateway reads (`agent_mcp_policy.json`). Any other call is refused and nobody is asked: a shell command, a tool whose files
-cannot be told from the call, a path outside `work_dir` or through a link out of it, a
-call your owner's policy denies or that only a person may approve. It needs `agent` and
+own files the gateway reads (`agent_mcp_policy.json`). Any other call is refused and
+nobody is asked: an MCP tool (its server decides what it touches), a shell command, a
+web fetch or search, a tool whose files cannot be told from the call (`code` among them), a path outside
+`work_dir` or through a link out of it, a call your owner's policy denies or that only a
+person may approve, and a call whose task grant ended before its approval was sent. It needs `agent` and
 the gateway's tool gate, and an agent whose spec approves no call itself; a task the
 declaration, the owner's approval and enable, or the approval-mode policy does not back
 raises `AgentTurnRefused` before its session opens. Every approval and refusal is written
-to the Security Event Log, an approval before the call runs. A `gh` command never runs as
-an unattended shell call: run it from your app's code through
-[`ctx.github_cli`](#github-cli-ctxgithub_cli), or give the agent your app's own MCP tool
-for it and name that tool in `tools`.
+to the Security Event Log, an approval before the call runs. An unattended agent works
+with the built-in file tools in `work_dir` (`fs_read`, `fs_write`, `grep`, `glob`) and
+`thinking`. A `gh` command, a fetch, a script or any other effect outside them runs from
+your app's own code: `gh` through
+[`ctx.github_cli`](#github-cli-ctxgithub_cli), never as an agent's shell or MCP call.
 
 ### Chat launch (`ctx.chat_launch`)
 

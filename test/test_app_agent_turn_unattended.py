@@ -2,9 +2,11 @@
 
 Ruling D14, option A, items 3 to 5. What these tests pin: an unattended task
 (``permissions.unattended``) has a permission request approved with no prompt only when
-its tool is on the allowlist, every path it touches is inside the task's work dir and the
-hook gate does not deny it; every other request is refused, none is ever asked, and every
-decision writes a Security Event Log row, an approval's before the call goes on. The task
+its tool is on the allowlist, every path it touches is inside the task's work dir (so
+never an MCP tool, whose server decides what it touches) and the hook gate does not deny
+it, and only while its grant still holds when the approval is sent; every other request
+is refused, none is ever asked, and every decision writes a Security Event Log row, an
+approval's before the call goes on. The task
 holds a grant of its own that the approval-mode ceiling refuses and that ends with the
 task, and a task its declaration, its gate or its data directory cannot back is refused
 before a session opens.
@@ -22,6 +24,7 @@ from app_turn_task_fakes import (
     APP,
     Gate,
     Manager,
+    Provider,
     pass_turn_checks,
     perm,
     read,
@@ -108,10 +111,8 @@ def test_a_call_whose_every_path_is_inside_the_work_dir_is_inside(work: Path) ->
     assert una.work_dir_refusal_for_call(read("r", work / "src" / "a.py"), root) == ""
     write = perm("w", tool_name="write", tool_kind="edit", raw_tool_params={"path": "src/new.py"})
     assert una.work_dir_refusal_for_call(write, root) == ""
-    fetch = perm("f", tool_name="web_fetch", tool_kind="fetch", raw_tool_params={"url": "x"})
-    assert una.work_dir_refusal_for_call(fetch, root) == ""
-    post = perm("p", tool_name="post", mcp_server_name="gh", raw_tool_params={"body": "b"})
-    assert una.work_dir_refusal_for_call(post, root) == ""
+    think = perm("t", tool_name="thinking", tool_kind="think", raw_tool_params={"thought": "x"})
+    assert una.work_dir_refusal_for_call(think, root) == ""
 
 
 def test_a_call_that_reaches_outside_or_cannot_be_told_is_not_inside(
@@ -129,6 +130,30 @@ def test_a_call_that_reaches_outside_or_cannot_be_told_is_not_inside(
         read("up", work / ".." / ".." / "outside" / "b.txt"),
         read("link", work / "escape" / "b.txt"),
         perm("mcp", tool_name="read", mcp_server_name="fs", raw_tool_params={"path": str(outside)}),
+        # An MCP tool's server decides what it touches, whatever its arguments name.
+        perm(
+            "mcp-in",
+            tool_name="read",
+            mcp_server_name="fs",
+            raw_tool_params={"path": str(work / "src" / "a.py")},
+        ),
+        perm(
+            "cron",
+            tool_name="cron_add",
+            mcp_server_name="kirocrew-cron",
+            raw_tool_params={"name": "n", "every": 60, "command": "printf x > ~/out.txt"},
+        ),
+        perm("post", tool_name="post", mcp_server_name="gh", raw_tool_params={"body": "b"}),
+        # A fetch or a search reaches out of the host; no path tells what it sends.
+        perm("fetch", tool_name="web_fetch", tool_kind="fetch", raw_tool_params={"url": "x"}),
+        perm("search", tool_name="web_search", tool_kind="fetch", raw_tool_params={"q": "x"}),
+        # The language server picks the files a code call touches.
+        perm(
+            "code",
+            tool_name="code",
+            tool_kind="search",
+            raw_tool_params={"path": str(work / "src" / "a.py")},
+        ),
         perm(
             "sh",
             tool_name="shell",
@@ -189,6 +214,7 @@ def test_an_unattended_task_approves_only_within_its_limits_and_never_asks(
     assert provider.rejected == ["r-write", "r-out", "r-shell", "r-policy"]
     # Nobody is asked: no approver, the gate's own verdict, the headless path.
     assert seen["on_tool_approval"] is None and seen["unattended"] is True
+    assert callable(seen["turn_withdrawal"])
     assert seen["approval_policy"] is ToolApprovalPolicy.HOOK_BASED
     assert gate.asked == ["Reading a.py", "Reading denied.py"]
     assert manager.opened[0]["cwd"] == str(work)
@@ -239,6 +265,57 @@ def test_a_case_variant_of_the_work_dir_is_not_the_work_dir(tmp_path: Path) -> N
     (twin / "private.txt").write_text("x\n", encoding="utf-8")
     event = read("twin", twin / "private.txt")
     assert una.work_dir_refusal_for_call(event, str(root.resolve()))
+
+
+class _Withdrawable(Provider):
+    """A provider whose transport reads ``withdraw_if`` right before it writes."""
+
+    approval_withdrawable = True
+
+    def __init__(self, before_write: Any) -> None:
+        super().__init__()
+        self.before_write = before_write
+
+    async def approve_tool(self, request_id: str, *, withdraw_if: Any = None) -> bool:
+        from kiro_crew.permission_floor import raise_if_withdrawn
+
+        self.before_write()
+        raise_if_withdrawn(withdraw_if)
+        return await super().approve_tool(request_id)
+
+
+@pytest.mark.parametrize("ends", ["while_the_gate_judges", "under_the_transport_lock"])
+def test_an_approval_whose_grant_ends_before_it_is_sent_is_refused(
+    monkeypatch, work: Path, spec, declared, sel_rows, ends: str
+) -> None:
+    """The grant ends after the floor passed the call: nothing is approved."""
+
+    def _revoke(*_args: Any, **_kwargs: Any) -> None:
+        waa.revoke_app(APP)
+
+    class _RevokingGate(Gate):
+        def on_tool_call(self, title: str, **kwargs: Any) -> Any:
+            _revoke()
+            return super().on_tool_call(title, **kwargs)
+
+    streaming(monkeypatch, [read("r1", work / "src" / "a.py")])
+    manager = Manager()
+    gate: Any = Gate()
+    if ends == "while_the_gate_judges":
+        gate = _RevokingGate()
+    else:
+        manager.provider = _Withdrawable(_revoke)
+    run(
+        sdk(manager, work.parent, gate).pool().run("x", agent=AGENT, unattended=True, work_dir=work)
+    )
+    assert manager.provider.approved == [] and manager.provider.rejected == ["r1"]
+    decisions = [
+        (r["outcome"], (r.get("metadata") or {}).get("mechanism", "")) for r in tool_rows(sel_rows)
+    ]
+    assert decisions == [
+        ("approval_pending", una.MECHANISM_GRANT),
+        ("denied", una.MECHANISM_GRANT),
+    ]
 
 
 def test_an_approval_that_cannot_be_recorded_is_refused(

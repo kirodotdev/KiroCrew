@@ -515,7 +515,25 @@ class TaskControls:
         """What the turn hands ``stream_and_collect``: nothing unless :attr:`gated`."""
         if not self.gated:
             return {}
-        return {"turn_floor": self.floor, **({"unattended": True} if self.unattended else {})}
+        if not self.unattended:
+            return {"turn_floor": self.floor}
+        return {"turn_floor": self.floor, "turn_withdrawal": self.withdrawal, "unattended": True}
+
+    def withdrawal(self) -> tuple[str, str] | None:
+        """The ``turn_withdrawal`` of an unattended task: its grant ended. Never raises.
+
+        Read right before an approval the floor let through is sent, and by the
+        transport under its write lock (``agent_turn_unattended.grant_ended``).
+        """
+        from kiro_crew.apps.agent_turn_unattended import grant_ended
+
+        try:
+            return grant_ended(self._scope)
+        except Exception:  # noqa: BLE001 - an approval its grant cannot back is withdrawn
+            logger.warning("%s: a task's grant could not be read", self._app)
+            from kiro_crew.apps.agent_turn_unattended import MECHANISM_GRANT
+
+            return "the app's unattended grant could not be read", MECHANISM_GRANT
 
     def _note_step(self, event: Any) -> None:
         call_id = getattr(event, "tool_call_id", "") or ""
