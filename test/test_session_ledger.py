@@ -1211,3 +1211,146 @@ def test_the_ledger_read_budget_matches_the_write_path(monkeypatch):
 
     transport_default = inspect.signature(mcp_core._send).parameters["timeout"].default
     assert tools._LEDGER_READ_TIMEOUT_S >= transport_default
+
+
+# ── MCP reply size ────────────────────────────────────────────────────────
+
+
+def _full_ledger_answer(text: str) -> dict[str, Any]:
+    """The GET route's answer for a ledger written to every cap through the real writer.
+
+    Each field is *text* repeated to the text cap, behind a numbered prefix, so the
+    newest entry of each list can be told apart in the reply.
+    """
+    slot = "dashboard:full-ledger"
+    _unit(slot=slot)
+
+    def field(prefix: str) -> str:
+        return (prefix + text * sl._MAX_TEXT)[: sl._MAX_TEXT]
+
+    _record(slot, goal=field("goal "), next_step=field("next "))
+    for i in range(sl._MAX_TRIED):
+        _record(
+            slot,
+            tried_approach=field(f"approach {i:02d} "),
+            tried_rejected_because=field("because "),
+        )
+    for i in range(sl._MAX_ARTIFACTS):
+        _record(slot, artifacts={f"k{i:02d}": field(f"artifact {i:02d} ")})
+    for i in range(sl._MAX_EVENT_TAIL):
+        _record(slot, event=field(f"event {i:02d} "), event_kind="progress")
+    record = sl.read_state(slot)
+    state = {k: v for k, v in record.items() if k != "events"}
+    return {"state": state, "events": record["events"][-sl._MAX_EVENT_TAIL :]}
+
+
+def _read_through_the_tool(monkeypatch, answer: dict[str, Any]) -> tuple[str, str]:
+    """``session_ledger_read`` over *answer*: the handler's text and what the server sends."""
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import ledger as tools
+    from kiro_crew.validation import build_tool_response
+
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-v-1")
+    monkeypatch.setattr(mcp_core, "_get", lambda _path, *, session_key, timeout: answer)
+    text = tools.session_ledger_read("x", {})
+    return text, build_tool_response(text)["content"][0]["text"]
+
+
+@pytest.mark.parametrize("text", ["a", '"', "\U0001f600"], ids=["ascii", "escaped", "emoji"])
+def test_a_full_ledger_reads_back_whole_under_the_reply_cut(monkeypatch, text):
+    """A ledger the store accepts reads back as JSON that parses, newest entries kept.
+
+    The write caps admit a record several times the tool-reply cut, and the cut keeps
+    the head: ``events`` is serialized last, so a cut reply was torn JSON missing its
+    newest events. Characters JSON escapes (a quote, an emoji under ``ensure_ascii``)
+    grow the reply past the field caps, which is why those spellings are here.
+    """
+    from kiro_crew.mcp_tools import ledger as tools
+    from kiro_crew.validation import MAX_RESPONSE_LEN
+
+    answer = _full_ledger_answer(text)
+    assert len(json.dumps(answer, indent=2)) > MAX_RESPONSE_LEN, "the ledger must overflow"
+    _text, sent = _read_through_the_tool(monkeypatch, answer)
+
+    assert len(sent) <= MAX_RESPONSE_LEN, "the tool-reply cut tore the read"
+    assert len(sent) <= tools._READ_BUDGET_CHARS < MAX_RESPONSE_LEN
+    doc = json.loads(sent)
+    state, events = doc["state"], doc["events"]
+    assert state["goal"] == answer["state"]["goal"]
+    assert state["next"] == answer["state"]["next"]
+    assert events[-1] == answer["events"][-1], "the newest event must survive"
+    assert state["tried"][-1] == answer["state"]["tried"][-1], "the newest tried must survive"
+    newest_artifact = list(answer["state"]["artifacts"].items())[-1]
+    assert list(state["artifacts"].items())[-1] == newest_artifact
+    left_out = doc["truncated"]
+    assert left_out["omitted_oldest_events"] + len(events) == len(answer["events"])
+    assert left_out["omitted_oldest_tried"] + len(state["tried"]) == len(answer["state"]["tried"])
+    assert left_out["omitted_oldest_artifacts"] + len(state["artifacts"]) == len(
+        answer["state"]["artifacts"]
+    )
+    assert next(iter(doc)) == "truncated", "the note leads, so a reader meets it first"
+
+
+def test_a_ledger_that_fits_once_unescaped_reads_back_whole_with_no_note(monkeypatch):
+    """Escaping alone overflowing the cut leaves nothing out, so no note says it did."""
+    from kiro_crew.validation import MAX_RESPONSE_LEN
+
+    slot = "dashboard:cjk-ledger"
+    _unit(slot=slot)
+    # Six escaped characters each: past the cut escaped, a fifth of it unescaped.
+    for i in range(MAX_RESPONSE_LEN // sl._MAX_TEXT // 5):
+        _record(slot, tried_approach=f"{i} " + "中" * sl._MAX_TEXT, tried_rejected_because="不")
+    record = sl.read_state(slot)
+    answer = {
+        "state": {k: v for k, v in record.items() if k != "events"},
+        "events": record["events"],
+    }
+    assert len(json.dumps(answer, indent=2)) > MAX_RESPONSE_LEN, "escaping must overflow"
+
+    _text, sent = _read_through_the_tool(monkeypatch, answer)
+
+    assert json.loads(sent) == answer
+
+
+def test_a_trimmed_read_counts_artifact_keys_its_normalization_merges(monkeypatch):
+    """Two keys the reply's NFC pass would fold into one are not lost silently."""
+    from kiro_crew.validation import MAX_RESPONSE_LEN
+
+    overflow = MAX_RESPONSE_LEN // sl._MAX_TEXT + 1
+    events = [
+        {"kind": "progress", "text": f"event {i} " + "e" * sl._MAX_TEXT} for i in range(overflow)
+    ]
+    artifacts = {"e\u0301": "decomposed", "\u00e9": "composed", "pr": "1", "pr ": "2", " ": "3"}
+    answer = {"state": {"goal": "g", "artifacts": artifacts}, "events": events}
+    assert len(json.dumps(answer, indent=2)) > MAX_RESPONSE_LEN
+
+    _text, sent = _read_through_the_tool(monkeypatch, answer)
+
+    doc = json.loads(sent)
+    assert doc["state"]["artifacts"] == {"\u00e9": "composed", "pr": "1", "pr ": "2", " ": "3"}
+    assert doc["truncated"]["omitted_oldest_artifacts"] == 1
+    assert doc["events"][-1] == events[-1]
+
+
+def test_a_ledger_that_fits_the_reply_cut_reads_back_byte_identical(monkeypatch):
+    """A reply the cut leaves whole is the same bytes it always was."""
+    from kiro_crew.validation import MAX_RESPONSE_LEN
+
+    slot = "dashboard:small-ledger"
+    _unit(slot=slot)
+    _record(slot, goal="Ship the release", next_step="Check CI")
+    for i in range(sl._MAX_TRIED):
+        _record(slot, tried_approach=f"approach {i}", tried_rejected_because="it failed")
+    _record(slot, artifacts={"pr": "#1", "café": "naïve ✓"})
+    _record(slot, event="started", event_kind="progress")
+    record = sl.read_state(slot)
+    answer = {
+        "state": {k: v for k, v in record.items() if k != "events"},
+        "events": record["events"],
+    }
+    expected = json.dumps(answer, indent=2)
+    assert len(expected) <= MAX_RESPONSE_LEN
+
+    text, _sent = _read_through_the_tool(monkeypatch, answer)
+
+    assert text == expected

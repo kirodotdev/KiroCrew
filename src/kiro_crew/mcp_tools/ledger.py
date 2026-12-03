@@ -21,6 +21,7 @@ from kiro_crew.constants import env_file_display
 from kiro_crew.mcp_tools.catalog.ledger import (  # noqa: F401
     schemas,
 )
+from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_string
 
 # The read's own ceiling, because the GET does real work rather than serving a
 # stored document: ``/api/session-ledger`` folds the slot's crew log, which is
@@ -78,7 +79,66 @@ def session_ledger_read(name: str, args: dict[str, Any]) -> str:
             f"unset it (or remove it from {env_file_display()}) and restart "
             "the gateway (the env var is the only setting; there is no config key)."
         )
-    return json.dumps({"state": state, "events": events}, indent=2)
+    return _fit_read(state, events)
+
+
+#: The most characters a trimmed ``session_ledger_read`` reply may be. The write
+#: caps (50 tried pairs, 32 artifacts, a 20-event tail, 2,000 characters a field)
+#: admit a record several times the tool-reply cut, and the cut keeps the head:
+#: ``events`` is serialized last, so a cut reply is torn JSON missing its newest
+#: events. The same budget as ``work_ledger_read``'s, for the same reason.
+_READ_BUDGET_CHARS = 90_000
+
+
+def _fit_read(state: dict[str, Any], events: list[Any]) -> str:
+    """The read as indented JSON the tool-reply cut leaves whole.
+
+    A reply that fits under ``MAX_RESPONSE_LEN`` is rendered exactly as before. One
+    that does not is trimmed to :data:`_READ_BUDGET_CHARS`, measured on the text the
+    server sends: the longer of ``tried`` and ``events`` loses its oldest entry, one
+    at a time, until each holds only its newest; then the oldest artifacts go the
+    same way. A leading ``truncated`` key counts what each list left out, and is
+    absent when nothing was. The trimmed reply keeps non-ASCII characters
+    unescaped, because an escaped emoji costs twelve characters of the budget, so
+    the artifacts pass through the reply's own normalization first: two keys it
+    would merge are merged here, the later value kept, and counted as left out. Goal,
+    phase, next and one entry of each list always fit: at most 2,000 characters a
+    field, under 40,000 escaped.
+    """
+    text = json.dumps({"state": state, "events": events}, indent=2)
+    if len(text) <= MAX_RESPONSE_LEN:
+        return text
+    events = list(events)
+    tried = list(state.get("tried") or [])
+    held = state.get("artifacts") or {}
+    counts = {"events": len(events), "tried": len(tried), "artifacts": len(held)}
+    artifacts = json.loads(sanitize_string(json.dumps(held, ensure_ascii=False)))
+
+    def render() -> str:
+        doc: dict[str, Any] = {
+            "state": {**state, "tried": tried, "artifacts": artifacts},
+            "events": events,
+        }
+        omitted = {
+            "omitted_oldest_events": counts["events"] - len(events),
+            "omitted_oldest_tried": counts["tried"] - len(tried),
+            "omitted_oldest_artifacts": counts["artifacts"] - len(artifacts),
+        }
+        if any(omitted.values()):
+            note = {**omitted, "reason": "the full record is larger than one tool reply"}
+            doc = {"truncated": note, **doc}
+        return json.dumps(doc, indent=2, ensure_ascii=False)
+
+    text = render()
+    while len(text) > _READ_BUDGET_CHARS or len(sanitize_string(text)) > _READ_BUDGET_CHARS:
+        if len(tried) > 1 or len(events) > 1:
+            (tried if len(tried) >= len(events) else events).pop(0)
+        elif len(artifacts) > 1:
+            del artifacts[next(iter(artifacts))]
+        else:
+            break
+        text = render()
+    return text
 
 
 def session_ledger_record(name: str, args: dict[str, Any]) -> str:
