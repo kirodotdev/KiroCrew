@@ -146,7 +146,7 @@ _ROOT_BACKSLASH_RE = re.compile(r"(?<![\w\\])([A-Za-z]:|~|(?i:\$HOME|\$\{HOME\})
 _PS_CONTINUATION_RE = re.compile(r"`\r?\n")
 #: Windows only. What a comma inside quotes becomes before the words are read: data, which
 #: neither splits nor continues a PowerShell array.
-_QUOTED_COMMA = "\2"
+_QUOTED_COMMA = "\ue000"  # a private-use character, apart from the \0-\2 markers above
 #: A word GNU rm reads as short options only: every letter one of its own (``-rf``,
 #: ``-Rfv``). Any other letter makes it refuse the whole command (``-filter``, ``-fo``).
 _GNU_RM_SHORT_RE = re.compile(r"-[dfiIrRv]+")

@@ -40,6 +40,9 @@ _ALLOWED = (
     r"Remove-Item -Path ~ -Recurse -Force -Include 'it''s.tmp'",
     # a doubled single quote: both shells agree on where the quoted text runs
     r"Remove-Item -Path ~ -Recurse -Force -Include 'it''s.tmp', 'b*'",
+    # a folder named by a quoted comma is an ordinary folder, not home
+    r'Remove-Item -Recurse -Force ","',
+    r"Remove-Item -Recurse -Force ./build/','",
     r"""Remove-Item -Recurse -Force ~/* -Include "*.tmp",'*.log'""",
     r"""Remove-Item -Recurse -Force C:/ -Filter 'a,b*' """,
     r"""Remove-Item -Recurse -Force ~/* -Exclude "*.tmp" -Include 'x*', "y*" """,
