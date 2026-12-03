@@ -644,7 +644,11 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      (`crew_api_bots`), which lists the Bots of its grant to a credential that
      holds `bots:read` or `bots:chat`, and `GET /v1/crew/bots/{bot_id}/goals`
      and `GET /v1/crew/bots/{bot_id}/reports` (`crew_api_bot_goals`), which read
-     one of those Bots for a credential that holds `bots:read`. This is the one
+     one of those Bots for a credential that holds `bots:read`, and
+     `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
+     `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
+     list and read the artifacts of its own grant for a credential that holds
+     `artifacts:write` or `artifacts:read`. This is the one
      point where token auth lets an app credential through: it publishes the actor
      and calls the handler, and runs none of the later steps, which judge a session
      (the peer pin, the link exchange, the installed-app allowlist). A route joins
