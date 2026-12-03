@@ -108,6 +108,7 @@ import { APPROVAL_COMMAND_TAG } from '../lib/approvalNotificationBody'
 import { FormattedPayloadCard } from '../pages/chat/ToolDetails'
 import { isGenericLang, looksLikeMarkdown } from './markdown/markdownSniff'
 import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS, rehypeSanitize, remarkVerbatimUnknownTags } from './markdown/sanitize'
+import { rehypeMarkSvgWithoutWidth } from './markdown/markSvgWithoutWidth'
 import { holdsSessionRef, rehypeMarkFencedCode, rehypeSessionRefPunctuation, rehypeSourcepos, rehypeStableRootKeys, rehypeUnwrapBlocks, remarkSoftBreaks, SESSION_REF_TRAILING } from './markdown/treeTransforms'
 import { GLOW_TAIL_CHARS, REVEAL_IDLE_SETTLE_MS, rehypeStreamingCaret, rehypeStreamingGlow, rehypeStreamingReveal } from './markdown/streamingEffects'
 import { deferIncompleteStreamingTable, holdPartialTableRow } from './markdown/streamingTable'
@@ -679,7 +680,7 @@ function MdParagraph({ node, children }: React.HTMLAttributes<HTMLParagraphEleme
   // whether the reference ends it or sits mid-sentence. Only such a paragraph
   // gets the slot, so every other paragraph keeps its exact DOM.
   if (holdsSessionRef(node)) return <ParagraphWithNoticeSlot node={node}>{children}</ParagraphWithNoticeSlot>
-  return <p {...sp(node)} className={MD_PARAGRAPH_CLS}>{children}</p>
+  return <p {...sp(node)} data-fills-bubble={unfurl && meta === undefined ? '' : undefined} className={MD_PARAGRAPH_CLS}>{children}</p>
 }
 
 function ParagraphWithNoticeSlot({ node, children }: { node?: HastElement; children?: React.ReactNode }) {
@@ -841,7 +842,7 @@ const REMARK_PLUGINS: PluggableList = [
 // hast conversion can overflow on it.
 // `rehypeSessionRefPunctuation` runs after the sanitizer so the marker it
 // stamps is the only one a session reference can carry into `MdAnchor` / `InlineCode`.
-const REHYPE_PLUGINS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeSessionRefPunctuation, rehypeKatexLazy]
+const REHYPE_PLUGINS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeMarkSvgWithoutWidth, rehypeSessionRefPunctuation, rehypeKatexLazy]
 
 // User-message variant: base remark chain plus soft-break → hard-break.
 const REMARK_PLUGINS_WITH_BREAKS: PluggableList = [...REMARK_PLUGINS, remarkSoftBreaks]
@@ -860,7 +861,7 @@ const REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS = withTextPreviews(REMARK_PLUGINS
  *  block of the message after the message itself has re-armed its scan budget. */
 const TextPreviewsCtx = createContext(0)
 
-const REHYPE_PLUGINS_WITH_SOURCEPOS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeSessionRefPunctuation, rehypeKatexLazy, rehypeSourcepos]
+const REHYPE_PLUGINS_WITH_SOURCEPOS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeMarkSvgWithoutWidth, rehypeSessionRefPunctuation, rehypeKatexLazy, rehypeSourcepos]
 // NOTE: remark plugin config is shared via REMARK_PLUGINS above (singleDollarTextMath:
 // false). The sourcepos variant only differs in the rehype chain.
 

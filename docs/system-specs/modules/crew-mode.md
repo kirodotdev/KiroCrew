@@ -4724,11 +4724,17 @@ the full text column, left-aligned; like the user's bubble it fits its content,
 so a short reply hugs its text and a long paragraph, a wide table or a long code
 block grows to that column and stops there. The transcript row clamps the column
 to `--mc-content-width`, so Settings → Chat → Content Width sets the bubble's
-maximum width as it sets the user's bubble's (#30200). A bubble holding a block
-marked `data-fills-bubble` (a widget frame or its placeholder, a mermaid or
-excalidraw diagram or its streaming placeholder, a `[GRILL:]` card) spans the
-column, and a Bot's change card or guide offer takes the same width (the
-reply-thread panel
+maximum width as it sets the user's bubble's (#30200). A view the reader
+switches (the raw markdown, a card's Raw view) or a card they open in place may
+change the width, as content that needs more room does. A bubble holding a
+block marked `data-fills-bubble` (a widget frame or its placeholder, a mermaid
+or excalidraw diagram or its streaming placeholder, a PlantUML block, a link
+preview card or the link paragraph it replaces while loading, an outermost
+raw `<svg>` with a percentage width, or with a viewBox, no width and no height
+or a percentage one, a `[GRILL:]` card, a warm brief's waiting cards; a nested
+`<svg>`, KaTeX's own and any `data-fills-bubble` the message's own HTML
+carries are never marked) spans the column, and a Bot's change card or guide
+offer takes the same width (the reply-thread panel
 has no Content Width clamp, so its Bot column holds a 72ch reading measure at
 the bubble's 13px, and a long thread reply stops there); the user's bubble
 opposite is filled with the theme
