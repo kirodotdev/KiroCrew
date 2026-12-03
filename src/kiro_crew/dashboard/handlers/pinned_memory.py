@@ -199,22 +199,9 @@ def _same_life(pin: pm.Pin, records: dict[tuple[str, str], pm.Record]) -> pm.Rec
     return record
 
 
-def _sizes(pins: pm.Pins, records: dict[tuple[str, str], pm.Record]) -> dict[str, Any]:
-    """The list's size as a send would count it: live entries short enough to send."""
-    sent = [
-        r.text
-        for p in pins.pins
-        if (r := _same_life(p, records)) is not None and len(r.text) <= pm.ENTRY_MAX_CHARS
-    ]
-    chars = sum(len(t) for t in sent)
-    return {
-        "count": len(pins.pins),
-        "chars": chars,
-        "max_pins": pm.MAX_PINS,
-        "soft_chars": pm.SOFT_CHARS,
-        "hard_chars": pm.HARD_CHARS,
-        "size_line": pm.size_line(len(sent), chars),
-    }
+def _sizes(pins: pm.Pins) -> dict[str, Any]:
+    """How many memories the chat pins now."""
+    return {"count": len(pins.pins)}
 
 
 def _read_failed() -> web.Response:
@@ -283,7 +270,7 @@ async def _answer(
         record = _same_life(pin, records)
         shown = record.text if record is not None else f"{kind} {record_id}"
         await _visible_row(state, slot, binding, f"Unpinned: {_short(shown)}")
-        return web.json_response({"ok": True, "outcome": "unpinned", **_sizes(after, records)})
+        return web.json_response({"ok": True, "outcome": "unpinned", **_sizes(after)})
     return await _pin(state, slot, binding, vectors, current, records, kind, record_id)
 
 
@@ -310,20 +297,6 @@ def _listing(pins: pm.Pins, records: dict[tuple[str, str], pm.Record]) -> list[d
     return out
 
 
-def _pin_refusal(
-    current: pm.Pins, records: dict[tuple[str, str], pm.Record], kind: str, chars: int
-) -> web.Response | None:
-    """The refusal a pin of a *chars*-long *kind* record gets before it is read or written."""
-    if len(current.pins) >= pm.MAX_PINS:
-        return _refusal("too_many", **_sizes(current, records))
-    if chars > pm.ENTRY_MAX_CHARS:
-        return _refusal("entry_too_long")
-    sizes = _sizes(current, records)
-    if sizes["chars"] + chars > pm.HARD_CHARS:
-        return _refusal("set_full", **sizes)
-    return None
-
-
 async def _pin(
     state: DashboardState,
     slot: Any,
@@ -337,9 +310,7 @@ async def _pin(
     """Pin one live record of the chat's own store."""
     session_key, store = binding.session_key, binding.store
     if current.find(kind, record_id) is not None:
-        return _refusal("already_pinned", **_sizes(current, records))
-    if len(current.pins) >= pm.MAX_PINS:
-        return _refusal("too_many", **_sizes(current, records))
+        return _refusal("already_pinned", **_sizes(current))
     try:
         record = await asyncio.to_thread(pm.read_record, vectors, kind, record_id)
     except Exception:
@@ -350,9 +321,6 @@ async def _pin(
     if not record.live:
         # Only the chat's own store is read, so a bot learns nothing about Global.
         return _refusal("not_in_bot_memory" if store else "not_live")
-    refused = _pin_refusal(current, records, kind, len(record.text))
-    if refused is not None:
-        return refused
     life = record.incarnation
     if not life:
         # A record from before life ids gets one now, when a person pins it.
@@ -376,7 +344,7 @@ async def _pin(
             "outcome": "pinned",
             "kind": kind,
             "id": record_id,
-            **_sizes(after, {**records, pin.ref: record}),
+            **_sizes(after),
         }
     )
 
@@ -411,14 +379,6 @@ async def _remember_and_pin(
     config = await asyncio.to_thread(KiroCrewConfig.load)
     if memory_writes_off_key(config.memory) is not None:
         return _refusal("writes_off")
-    # Sized as a send will render it, so a memory too long to send is not written.
-    try:
-        sent = await asyncio.to_thread(_rendered, vectors, kind, content)
-    except Exception:
-        return _read_failed()
-    refused = _pin_refusal(current, records, kind, len(sent))
-    if refused is not None:
-        return refused
     if kind not in _REMEMBER_HERE:
         return web.json_response({"ok": True, "outcome": "ready"})
     # The mode is checked once more right before the memory is written.
@@ -458,19 +418,6 @@ async def _remember_and_pin(
 def _existing_episode(vectors: Any, content: str) -> str:
     """The id of the live episode the store took *content* for a duplicate of, else ``""``."""
     return vectors.duplicate_episode_id(content) or ""
-
-
-def _rendered(vectors: Any, kind: str, content: str) -> str:
-    """*content* as a send renders it once saved as a *kind* memory."""
-    if kind == "episode":
-        return pm.entry_text(kind, "", content)
-    if kind == "directive":
-        return pm.entry_text(kind, "lesson.", json.dumps({"rule": content}))
-    from kiro_crew.memory_provider.builtin import _fact_key
-    from kiro_crew.memory_provider.contract import NewItem
-
-    key = _fact_key(NewItem(kind=kind, text=content), vectors)
-    return pm.entry_text(kind, key, json.dumps(content))
 
 
 def _ok(response: web.Response) -> bool:

@@ -5766,7 +5766,7 @@ pin anything.
   only which records it pinned; there is no text that belongs to the chat alone.
 - **The list lives in the transcript's metadata line**, field `pinned_memories`:
   `{"store": <legacy store name, "" for Global>, "pins": [{kind, id, incarnation,
-  pinned_at, said}]}`, at most `MAX_PINS` (20). It is read with `get_metadata_status`
+  pinned_at, said}]}`, with no cap on their number. It is read with `get_metadata_status`
   each time and never cached; an unreadable line or a malformed field raises
   `ReadError`, so an unreadable list is never taken for an empty one. It is written with
   `update_metadata_if(require_existing=True, require_write=True)` under a guard that the
@@ -5828,7 +5828,7 @@ pin anything.
   place; a lesson on the way with no recorded successor, or a chain that loops, drops
   the pin as deleted. A record whose validity window
   closed, or one retired with status `expired`, is still sent, because a person pinned it; so is a directive scoped to another
-  repository. Each of these (deleted, replaced, expired, too long) is said once in the
+  repository. Each of these (deleted, replaced, expired) is said once in the
   chat as a `notice` row (`meta.kind = "pinned_memory_notice"`), and the reason is kept in
   the pin's `said` list so a later send does not repeat it; a reason that stops holding
   is cleared, so it is said again if it comes back. The send writes the list first and
@@ -5836,14 +5836,16 @@ pin anything.
   so the dashboard registers a notice writer (`dashboard/pinned_memory_notices.py`,
   holding its state weakly) that hands the row to the chat's live window on the
   dashboard loop; with no live window the row is appended to the transcript.
-- **Size.** One entry is sent up to `ENTRY_MAX_CHARS` (2,000, about twice the longest
-  rule seen); a longer one is not sent and gets one line saying so. Past `SOFT_CHARS`
-  (6,000 characters sent, about 10 person-taught rules at their p90 length of 688 from
-  456 such rules in one real store, and 16% of the rule budget) the block and every
-  route answer carry one line asking the agent to unpin some. Nothing past `HARD_CHARS`
-  (30,000) is sent; the block says how many were left out. A `pin` that would pass it is
-  refused as `set_full`, and one of a record over 2,000 characters as
-  `entry_too_long`.
+- **Size.** A chat may pin any number of memories, and no pin is refused for its size.
+  Each memory is sent whole: every kind's writer already bounds one far below the block
+  (a fact's value JSON and a lesson at 4,096 bytes, an episode at 2,000 characters). The
+  one guard is the whole block, `HARD_CHARS` (30,000, under the 37,000
+  rule budget): when the pins together pass it, the most recently pinned that fit are
+  sent, in pin order (`_fit`), and each pin left out is marked `left_out` in its `said`
+  list. One `notice` row (`reason` `left_out`, `memories` the pins left out) names them
+  by their first 40 characters and asks to unpin some; it is given again only when a
+  pin not left out before is left out, and a pin that fits again loses the mark. A
+  memory larger than the whole block does not fit and is named like any other.
 - **Tool `pinned_memory`** (`kirocrew-core`, `mcp_tools/learn.py`), a stateless shim
   over `POST /api/pinned-memory` (strict internal path, attested caller via
   `require_strict_session_key`, one call per session at a time under a per-session lock
@@ -5861,8 +5863,7 @@ pin anything.
   the way forward (copy a Global memory into the bot's memory, then pin the copy).
   A record's text is shown (listing, unpin row) only while its incarnation matches the
   pin; otherwise only the kind and id are. `remember_and_pin` runs every refusal the pin
-  can give (mode, chat, transcript, store, the 20-pin cap, the entry and total size,
-  measured on the text a send would render: a fact's key and value) before anything is
+  can give (mode, chat, transcript, store, memory writes off) before anything is
   written. A fact or an episode is then saved through Crew's own
   merge-only writer (`memory_provider.builtin`) and pinned; for a directive the route
   answers `ready` and the tool saves it through `POST /api/lessons` (which answers the
@@ -5907,7 +5908,8 @@ pin anything.
   revived or rewritten; with persistent memory writes turned off nothing is written); an empty entry or a chat that is not persistent is `skip`.
   `format_plan` shows one line per entry for a person to choose from, and `apply` acts
   only on the entries named in `include`, under the same pin rules as the route (the
-  chat's own store, a live record, its incarnation, the 20-pin and size caps). Each
+  chat's own store, a live record, its incarnation; no count or size cap, since a send
+  applies the one total guard). Each
   migrated entry leaves a receipt in the metadata line (`pinned_memories_migrated`,
   `{old id: "<kind>:<record id>"}`) written in the same compare-and-set as its pin,
   so a second run does nothing for it. It does not depend on `memory.pinned_memory`.

@@ -274,8 +274,6 @@ def _new_fact_refusal(vectors: Any, key: str, text: str) -> str:
     refused = vectors.validate_semantic(key, text, _FACT_CONFIDENCE, _FACT_SOURCE)
     if refused is not None:
         return f"the store would refuse it ({getattr(refused[0], 'value', refused[0])})"
-    if len(pm.entry_text("fact", key, json.dumps(text))) > pm.ENTRY_MAX_CHARS:
-        return f"longer than {pm.ENTRY_MAX_CHARS:,} characters as sent"
     return ""
 
 
@@ -391,27 +389,6 @@ def receipts_of(metadata: Mapping[str, Any]) -> dict[str, str]:
     return dict(raw)
 
 
-def _sent_chars(pins: list[pm.Pin], records: dict[tuple[str, str], pm.Record]) -> int:
-    total = 0
-    for pin in pins:
-        record = records.get(pin.ref)
-        if record is not None and record.live and record.incarnation == pin.incarnation:
-            if len(record.text) <= pm.ENTRY_MAX_CHARS:
-                total += len(record.text)
-    return total
-
-
-def _cap_refusal(pins: list[pm.Pin], chars: int, size: int) -> str:
-    """The pin rule a record of *size* sent characters breaks, ``""`` when none."""
-    if len(pins) >= pm.MAX_PINS:
-        return "too_many"
-    if size > pm.ENTRY_MAX_CHARS:
-        return "entry_too_long"
-    if chars + size > pm.HARD_CHARS:
-        return "set_full"
-    return ""
-
-
 def apply(
     session_key: str,
     rows: list[PlanRow],
@@ -440,8 +417,6 @@ def apply(
         refusal = "the chat's pins belong to another memory store"
     pins = list(before.pins)
     receipts = dict(receipts_before)
-    records = {p.ref: pm.read_record(vectors, p.kind, p.id) for p in pins} if vectors else {}
-    chars = _sent_chars(pins, records)
     outcomes: list[Outcome] = []
     for row in chosen:
         if refusal:
@@ -453,7 +428,7 @@ def apply(
             outcomes.append(Outcome(row.id, "not_applied", detail=row.reason or row.action))
         else:
             assert binding is not None
-            outcome, record = _act(row, pins, chars, vectors, binding)
+            outcome, record = _act(row, pins, vectors, binding)
             outcomes.append(outcome)
             if record is None:
                 continue
@@ -462,7 +437,6 @@ def apply(
                 pins.append(
                     pm.Pin(outcome.kind, outcome.record_id, record.incarnation, time.time())
                 )
-                chars += len(record.text)
     if binding is None or (pins == list(before.pins) and receipts == receipts_before):
         return outcomes
     after = pm.Pins(store, tuple(pins))
@@ -496,7 +470,7 @@ def _writes_off() -> str:
 
 
 def _act(
-    row: PlanRow, pins: list[pm.Pin], chars: int, vectors: Any, binding: pm.Binding
+    row: PlanRow, pins: list[pm.Pin], vectors: Any, binding: pm.Binding
 ) -> tuple[Outcome, pm.Record | None]:
     """Pin the record *row* names, saving it first for ``save_new``.
 
@@ -509,8 +483,7 @@ def _act(
         return Outcome(row.id, "already_pinned", kind, record_id), record
     # A fact an earlier run saved before its pin landed is pinned, not written again.
     if row.action == SAVE_NEW and not _saved_before(vectors, record_id, row.text):
-        size = len(pm.entry_text("fact", record_id, json.dumps(row.text)))
-        refused = _cap_refusal(pins, chars, size) or _new_fact_refusal(vectors, record_id, row.text)
+        refused = _new_fact_refusal(vectors, record_id, row.text)
         if refused:
             return Outcome(row.id, "refused", kind, record_id, refused), None
         writes_off = _writes_off()
@@ -533,8 +506,4 @@ def _act(
         if not life:
             return Outcome(row.id, "refused", kind, record_id, "the store keeps no life ids"), None
         record = replace(record, incarnation=life)
-    refused = _cap_refusal(pins, chars, len(record.text))
-    if refused:
-        saved = " (saved, not pinned)" if row.action == SAVE_NEW else ""
-        return Outcome(row.id, "refused", kind, record_id, refused + saved), None
     return Outcome(row.id, "pinned", kind, record_id), record

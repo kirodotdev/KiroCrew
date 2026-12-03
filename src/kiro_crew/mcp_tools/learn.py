@@ -23,7 +23,6 @@ from typing import Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
-from kiro_crew import pinned_memory as pinned_memory_limits
 from kiro_crew.lesson_validation import LESSON_REFUSED_AT_CAPACITY
 from kiro_crew.mcp_tools.catalog.learn import schemas  # noqa: F401
 from kiro_crew.validation import MAX_RESPONSE_LEN
@@ -721,18 +720,9 @@ _PIN_REFUSALS = {
         "memory, copy it into this bot's memory first, then pin the copy."
     ),
     "already_pinned": "That memory is already pinned.",
-    "too_many": "Nothing pinned: a chat holds at most {max_pins} pins. Unpin one first.",
     "not_live": (
         "Nothing pinned: no memory with that kind and id is live in this chat's memory. "
         "Use the id the Memory page or memory_recall shows."
-    ),
-    "entry_too_long": (
-        "Nothing pinned: that memory is longer than {max:,} characters, so it would not "
-        "be sent. Shorten it first."
-    ),
-    "set_full": (
-        "Nothing pinned: pinned memory would pass {hard:,} characters "
-        "(now {chars:,}). Unpin memories that no longer apply first."
     ),
     "not_pinned": "That memory is not pinned. List the pins with op=list.",
     "not_saved": (
@@ -752,11 +742,6 @@ _PIN_REFUSALS = {
 }
 
 
-def _size_note(d: dict[str, Any]) -> str:
-    line = d.get("size_line")
-    return f"\n{line}" if isinstance(line, str) and line else ""
-
-
 def _pin_answer(op: Any, d: dict[str, Any]) -> str:
     """The tool's text for one route answer *d* to *op*."""
     if not isinstance(d, dict):
@@ -767,10 +752,6 @@ def _pin_answer(op: Any, d: dict[str, Any]) -> str:
         reason = str(d.get("reason") or "")
         text = _PIN_REFUSALS.get(reason, f"Refused: {reason or 'unknown reason'}")
         return text.format(
-            max=pinned_memory_limits.ENTRY_MAX_CHARS,
-            max_pins=int(d.get("max_pins") or pinned_memory_limits.MAX_PINS),
-            hard=int(d.get("hard_chars") or pinned_memory_limits.HARD_CHARS),
-            chars=int(d.get("chars") or 0),
             detail=str(d.get("detail") or "refused"),
             kind=str(d.get("kind") or ""),
             id=str(d.get("id") or ""),
@@ -786,8 +767,8 @@ def _pin_answer(op: Any, d: dict[str, Any]) -> str:
         )
     if d.get("outcome") == "pinned":
         before = "Already saved, so nothing new was saved. " if d.get("existing") else ""
-        return f"{before}Pinned {d.get('kind')} {d.get('id')}." + _size_note(d)
-    return "Unpinned." + _size_note(d)
+        return f"{before}Pinned {d.get('kind')} {d.get('id')}."
+    return "Unpinned."
 
 
 def _remember_lesson_and_pin(sk: str, content: str) -> str:

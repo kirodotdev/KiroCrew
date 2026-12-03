@@ -10,8 +10,7 @@ is sent as it reads now and a deleted one stops being sent:
   steered by the dashboard turn loop).
 
 **The list lives in the transcript's metadata line**, field :data:`FIELD`:
-``{"store": <the store's legacy name, "" for Global>, "pins": [...]}``, at most
-:data:`MAX_PINS`. It follows the transcript through delete, restore, rotation and
+``{"store": <the store's legacy name, "" for Global>, "pins": [...]}``. It follows the transcript through delete, restore, rotation and
 rewind, is read each time and never cached, and an unreadable line is
 :class:`ReadError`, never an empty list. Only the gateway route
 (``dashboard/handlers/pinned_memory.py``) adds or removes pins; a send writes the line
@@ -31,9 +30,10 @@ chat whose store cannot be told (never Global by default). The chat's mode is ch
 again right before every write and every send: a temporary chat gets nothing, an
 incognito one may list, pin and unpin existing memories but saves none.
 
-Sizes: one entry is sent up to :data:`ENTRY_MAX_CHARS`; a longer one is not sent and
-gets one line saying so. Past :data:`SOFT_CHARS` the block carries one line asking
-the agent to unpin some, and nothing past :data:`HARD_CHARS` is sent.
+Sizes: a chat may pin any number of memories, each sent whole (every kind's writer
+already bounds one memory far below the block). The one guard is the whole block: when
+the pins together pass :data:`HARD_CHARS`, the most recently pinned that fit are sent and
+the chat is told once which were left out, until that changes.
 """
 
 from __future__ import annotations
@@ -51,8 +51,6 @@ logger = logging.getLogger(__name__)
 
 #: The metadata-line field holding a chat's pins.
 FIELD: Final = "pinned_memories"
-#: Pins one chat may hold.
-MAX_PINS: Final = 20
 #: The kinds of memory a pin can name, as the Memory page names them.
 KINDS: Final = ("fact", "directive", "episode")
 #: Kinds sent under the lessons context group, and under the memory group.
@@ -64,19 +62,15 @@ NOTICE_KIND: Final = "pinned_memory_notice"
 SAID_DELETED: Final = "deleted"
 SAID_REPLACED: Final = "replaced"
 SAID_EXPIRED: Final = "expired"
-SAID_TOO_LONG: Final = "too_long"
-_SAID: Final = frozenset({SAID_DELETED, SAID_REPLACED, SAID_EXPIRED, SAID_TOO_LONG})
+#: A pin the last send left out because the block was full.
+SAID_LEFT_OUT: Final = "left_out"
+_SAID: Final = frozenset({SAID_DELETED, SAID_REPLACED, SAID_EXPIRED, SAID_LEFT_OUT})
 #: The header every block opens with, so the model never reads it as the user.
 PINNED_MEMORY_PREFIX: Final = "[Kiro Crew pinned memory]"
 PINNED_MEMORY_END: Final = "[End of pinned memory]"
-#: Sent text past which the block and the route's answers ask the agent to unpin some.
-#: About 10 person-taught rules at their p90 length (688 chars, 456 rules in one
-#: real store), and 16% of the 37,000-char rule budget.
-SOFT_CHARS: Final = 6_000
-#: Sent text the block never passes: 5x the soft line, still under the rule budget.
+#: Sent text the block never passes: under the 37,000-char rule budget, and about 40
+#: person-taught rules at their p90 length (688 chars, 456 rules in one real store).
 HARD_CHARS: Final = 30_000
-#: One entry's text: about twice the longest person-taught rule seen (1,015 chars).
-ENTRY_MAX_CHARS: Final = 2_000
 #: Sessions whose render gate this process keeps.
 # shortcut: an LRU bound, so a session idle past 512 others reads as "no build yet"
 # and gets no mid-turn send until its next prompt build; make it per-slot state if
@@ -95,10 +89,13 @@ _NOTICES: Final = {
     SAID_DELETED: "A pinned memory was deleted, so it is no longer pinned.",
     SAID_REPLACED: "A pinned lesson was replaced by a newer one; the newer one is pinned now.",
     SAID_EXPIRED: "A pinned memory has expired. It is still sent because it is pinned.",
-    SAID_TOO_LONG: (
-        f"A pinned memory is longer than {ENTRY_MAX_CHARS:,} characters, so it is not sent."
-    ),
 }
+#: The one line a full block gives, naming the pins it left out.
+_LEFT_OUT_NOTICE: Final = (
+    "Not all pinned memories fit, so these are not sent: {names}. Unpin some to send them."
+)
+#: Characters of each left-out memory the line quotes.
+_LEFT_OUT_QUOTE: Final = 40
 
 
 @dataclass(frozen=True)
@@ -439,7 +436,26 @@ def notice_meta(reason: str, pin: Pin) -> dict[str, Any]:
 
 def _say(session_key: str, reason: str, pin: Pin, log: Any) -> None:
     """Give the notice for *reason* in the chat. Never raises."""
-    text, meta = _NOTICES[reason], notice_meta(reason, pin)
+    _give(session_key, _NOTICES[reason], notice_meta(reason, pin), log)
+
+
+def _say_left_out(session_key: str, left: list[tuple[Pin, Record]], log: Any) -> None:
+    """Give the one line naming the pins a full block left out. Never raises."""
+    names = ", ".join(f"“{_quote(record.text)}”" for _pin, record in left)
+    meta = {
+        "kind": NOTICE_KIND,
+        "reason": SAID_LEFT_OUT,
+        "memories": [{"kind": pin.kind, "id": pin.id} for pin, _record in left],
+    }
+    _give(session_key, _LEFT_OUT_NOTICE.format(names=names), meta, log)
+
+
+def _quote(text: str) -> str:
+    return text if len(text) <= _LEFT_OUT_QUOTE else text[: _LEFT_OUT_QUOTE - 1] + "…"
+
+
+def _give(session_key: str, text: str, meta: dict[str, Any], log: Any) -> None:
+    """Append one notice row, through the dashboard's sink when it takes it."""
     try:
         sink = _notice_sink
         if sink is not None and sink(session_key, text, meta):
@@ -459,6 +475,8 @@ class _Settled:
     after: Pins
     said: list[tuple[str, Pin]] = field(default_factory=list)
     entries: list[tuple[Pin, Record]] = field(default_factory=list)
+    #: The pins the block left out, when one of them was not left out before.
+    left_out: list[tuple[Pin, Record]] = field(default_factory=list)
 
 
 def _with_said(pin: Pin, reason: str, on: bool) -> Pin:
@@ -483,10 +501,8 @@ def _settle(pins: Pins, vectors: Any, *, now: float, kinds: frozenset[str]) -> _
         same_life = bool(pin.incarnation) and record.incarnation == pin.incarnation
         if record.live and same_life:
             kept = _with_said(pin, SAID_EXPIRED, record.expired)
-            kept = _with_said(kept, SAID_TOO_LONG, len(record.text) > ENTRY_MAX_CHARS)
-            for reason in (SAID_EXPIRED, SAID_TOO_LONG):
-                if reason in kept.said and reason not in pin.said:
-                    out.said.append((reason, kept))
+            if SAID_EXPIRED in kept.said and SAID_EXPIRED not in pin.said:
+                out.said.append((SAID_EXPIRED, kept))
             out.after = out.after.with_pin(kept)
             out.entries.append((kept, record))
             continue
@@ -510,6 +526,29 @@ def _settle(pins: Pins, vectors: Any, *, now: float, kinds: frozenset[str]) -> _
             out.entries.append((moved, successor))
             continue
         out.said.append((SAID_DELETED, pin))
+    return _fit(out)
+
+
+def _fit(out: _Settled) -> _Settled:
+    """Keep the most recently pinned entries that fit :data:`HARD_CHARS`, in pin order.
+
+    Each pin left out is marked ``left_out``, and a pin that fits again is unmarked, so
+    the chat is told once per change of what was left out.
+    """
+    chars, kept, left = 0, set(), []
+    for pin, record in reversed(out.entries):
+        size = len(record.text)
+        if chars + size <= HARD_CHARS:
+            chars += size
+            kept.add(pin.ref)
+        else:
+            left.append((pin, record))
+    left.reverse()
+    newly = any(SAID_LEFT_OUT not in pin.said for pin, _record in left)
+    marked = {p.ref: _with_said(p, SAID_LEFT_OUT, p.ref not in kept) for p, _record in out.entries}
+    out.after = replace(out.after, pins=tuple(marked.get(p.ref, p) for p in out.after.pins))
+    out.entries = [(marked[p.ref], r) for p, r in out.entries if p.ref in kept]
+    out.left_out = [(marked[p.ref], r) for p, r in left] if newly else []
     return out
 
 
@@ -528,48 +567,15 @@ def _live_successor(vectors: Any, key: str, start: str) -> tuple[str, Record] | 
     return None
 
 
-def size_line(count: int, chars: int) -> str:
-    """The one line asking the agent to unpin some, ``""`` at or under the soft line."""
-    if chars <= SOFT_CHARS:
-        return ""
-    return (
-        f"Pinned memory sends {count} memories, {chars:,} characters, over the suggested "
-        f"{SOFT_CHARS:,}. Unpin the ones that no longer apply (pinned_memory op=unpin)."
-    )
-
-
 def render(entries: list[tuple[Pin, Record]]) -> str:
-    """The pinned memories as one block, ``""`` when there are none."""
+    """The pinned memories as one block, ``""`` when there are none.
+
+    *entries* already fit the block (:func:`_fit`).
+    """
     if not entries:
         return ""
-    lines: list[str] = []
-    chars = sent = skipped = 0
-    for pin, record in entries:
-        label = f"- [{pin.kind} {pin.id}] "
-        if len(record.text) > ENTRY_MAX_CHARS:
-            lines.append(label + f"(not sent: longer than {ENTRY_MAX_CHARS:,} characters)\n")
-            continue
-        if chars + len(record.text) > HARD_CHARS:
-            skipped += 1
-            continue
-        chars += len(record.text)
-        sent += 1
-        lines.append(label + record.text + "\n")
-    if skipped:
-        lines.append(
-            f"{skipped} more pinned memories were not sent: together they pass "
-            f"{HARD_CHARS:,} characters.\n"
-        )
-    nudge = size_line(sent, chars)
-    return (
-        PINNED_MEMORY_PREFIX
-        + "\n"
-        + _BLOCK_INTRO
-        + "".join(lines)
-        + (nudge + "\n" if nudge else "")
-        + PINNED_MEMORY_END
-        + "\n"
-    )
+    lines = [f"- [{pin.kind} {pin.id}] {record.text}\n" for pin, record in entries]
+    return PINNED_MEMORY_PREFIX + "\n" + _BLOCK_INTRO + "".join(lines) + PINNED_MEMORY_END + "\n"
 
 
 class Refused(Exception):
@@ -734,6 +740,8 @@ def send_block(session_key: str, log: Any = None, kinds: frozenset[str] = frozen
         for reason, pin in settled.said:
             if still_bound(binding):
                 _say(session_key, reason, pin, log)
+        if settled.left_out and still_bound(binding):
+            _say_left_out(session_key, settled.left_out, log)
     # The mode is checked once more right before the block leaves.
     return render(settled.entries) if still_bound(binding) else ""
 

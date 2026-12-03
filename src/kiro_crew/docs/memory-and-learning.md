@@ -311,10 +311,11 @@ chat; it pins that memory, or saves it first and then pins it. Every time the ch
 compacted, each pinned memory is sent to the agent again as it reads now, so an edit
 on the Memory page shows up there. A pinned memory that is deleted is no longer pinned,
 and the chat says so once; the chat also says once when a pinned lesson was replaced by
-a newer one (the newer one stays pinned), when a pinned memory has expired (it is still
-sent), or when one is too long to send. A line in the chat shows each memory pinned or
-unpinned. A chat forked from this one keeps its pins when it uses the same memory. A
-chat holds at most 20 pins; if they grow large the agent is told to unpin some.
+a newer one (the newer one stays pinned), or when a pinned memory has expired (it is
+still sent). A line in the chat shows each memory pinned or unpinned. A chat forked from
+this one keeps its pins when it uses the same memory. A chat can pin as many memories
+as it needs; when all of them together are too much to send, the most recently pinned are sent and the chat says once which were left
+out, so you can unpin some.
 Pinned memory works in ordinary chats and bot chats. It is not available in
 scheduled (cron) chats, in a chat connected to Slack or another channel, or in a
 chat saved in an old format; use an ordinary chat. In an incognito chat the agent can

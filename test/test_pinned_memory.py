@@ -269,33 +269,64 @@ class TestSend:
         assert "user.old: x" in pm.compaction_block(_KEY)
         assert world.log.notices() == [pm.SAID_EXPIRED]
 
-    def test_an_entry_over_the_cap_is_not_sent_and_gets_one_line(self, world):
+    def test_a_long_memory_is_sent_whole_with_no_notice(self, world):
         store = world.store("")
         _pin_now(world, "fact", _fact(store))
-        _fact(store, value="z" * (pm.ENTRY_MAX_CHARS + 10))
-        block = pm.compaction_block(_KEY)
-        assert "z" * pm.ENTRY_MAX_CHARS not in block
-        assert len([line for line in block.splitlines() if "[fact user.target]" in line]) == 1
-        pm.compaction_block(_KEY)
-        assert world.log.notices() == [pm.SAID_TOO_LONG]
-        assert [p.id for p in pm.load(_KEY).pins] == ["user.target"]
+        _fact(store, value="z" * 3000)
+        assert "user.target: " + "z" * 3000 in pm.compaction_block(_KEY)
+        assert world.log.notices() == []
 
-    def test_past_the_soft_line_one_line_asks_to_unpin(self, world):
+    def test_a_memory_larger_than_the_whole_block_is_named_left_out(self, world, monkeypatch):
         store = world.store("")
-        for n in range(4):
-            _pin_now(world, "fact", _fact(store, f"user.rule{n}", f"{n} " + "y" * 1900))
+        monkeypatch.setattr(pm, "HARD_CHARS", 500)
+        _pin_now(world, "fact", _fact(store, "user.small", "fits"))
+        _pin_now(world, "fact", _fact(store, "user.big", "b" * 600))
         block = pm.compaction_block(_KEY)
-        assert len([line for line in block.splitlines() if "op=unpin" in line]) == 1
+        assert "user.small: fits" in block and "b" * 600 not in block
+        rows = [r for r in world.log.rows[_KEY] if r["meta"].get("reason") == pm.SAID_LEFT_OUT]
+        assert [m["id"] for m in rows[0]["meta"]["memories"]] == ["user.big"]
 
-    def test_nothing_past_the_hard_cap_is_sent(self, world):
-        entries = [
-            (pm.Pin("fact", f"k{n}", "", 1.0), pm.Record(live=True, text=f"{n:02d}" + "w" * 1990))
-            for n in range(16)
+    def test_over_the_total_the_newest_pins_that_fit_are_sent(self, world, monkeypatch):
+        store = world.store("")
+        monkeypatch.setattr(pm, "HARD_CHARS", 3 * 1010)
+        for n in range(5):
+            _pin_now(world, "fact", _fact(store, f"user.rule{n}", f"{n} " + "y" * 990))
+        block = pm.compaction_block(_KEY)
+        sent = [line.split("]")[0] for line in block.splitlines() if line.startswith("- [fact")]
+        # The three most recently pinned, in the order they were pinned.
+        assert sent == ["- [fact user.rule2", "- [fact user.rule3", "- [fact user.rule4"]
+        rows = [r for r in world.log.rows[_KEY] if r["meta"].get("reason") == pm.SAID_LEFT_OUT]
+        assert [m["id"] for m in rows[0]["meta"]["memories"]] == ["user.rule0", "user.rule1"]
+        # Said once: the next send leaves the same pins out and says nothing.
+        pm.compaction_block(_KEY)
+        assert len([r for r in world.log.rows[_KEY] if r["meta"].get("reason") == "left_out"]) == 1
+
+    def test_the_left_out_line_comes_again_once_the_set_changes(self, world, monkeypatch):
+        store = world.store("")
+        monkeypatch.setattr(pm, "HARD_CHARS", 2 * 1010)
+        for n in range(3):
+            _pin_now(world, "fact", _fact(store, f"user.rule{n}", f"{n} " + "y" * 990))
+        pm.compaction_block(_KEY)
+        _pin_now(world, "fact", _fact(store, "user.rule3", "3 " + "y" * 990))
+        pm.compaction_block(_KEY)
+        rows = [r for r in world.log.rows[_KEY] if r["meta"].get("reason") == "left_out"]
+        assert [[m["id"] for m in r["meta"]["memories"]] for r in rows] == [
+            ["user.rule0"],
+            ["user.rule0", "user.rule1"],
         ]
-        block = pm.render(entries)
-        sent = [line for line in block.splitlines() if line.startswith("- [fact")]
-        assert sum(len(line) for line in sent) <= pm.HARD_CHARS + 16 * 20
-        assert len(sent) == pm.HARD_CHARS // 1992
+
+    def test_a_pin_that_fits_again_is_told_again_when_it_is_next_left_out(self, world, monkeypatch):
+        store = world.store("")
+        monkeypatch.setattr(pm, "HARD_CHARS", 1010)
+        for n in range(2):
+            _pin_now(world, "fact", _fact(store, f"user.rule{n}", f"{n} " + "y" * 990))
+        pm.compaction_block(_KEY)
+        monkeypatch.setattr(pm, "HARD_CHARS", 3000)
+        pm.compaction_block(_KEY)
+        assert all(pm.SAID_LEFT_OUT not in p.said for p in pm.load(_KEY).pins)
+        monkeypatch.setattr(pm, "HARD_CHARS", 1010)
+        pm.compaction_block(_KEY)
+        assert len([r for r in world.log.rows[_KEY] if r["meta"].get("reason") == "left_out"]) == 2
 
     def test_a_credential_in_a_pinned_memory_is_redacted_before_it_is_sent(self, world):
         from kiro_crew.testing.synthetic_credentials import github_classic
@@ -523,13 +554,13 @@ class TestRoute:
         out = _route_call(world, monkeypatch, {"op": op, "text": "a"})
         assert out["code"] == "op_removed"
 
-    def test_a_full_list_refuses(self, world, monkeypatch):
+    def test_any_number_of_pins_is_accepted(self, world, monkeypatch):
         store = world.store("")
-        for n in range(pm.MAX_PINS):
+        for n in range(25):
             _pin_now(world, "fact", _fact(store, f"user.k{n}", str(n)))
-        _fact(store, "user.extra", "x")
+        _fact(store, "user.extra", "x" * 1500)
         out = _route_call(world, monkeypatch, {"op": "pin", "kind": "fact", "id": "user.extra"})
-        assert out["reason"] == "too_many"
+        assert out["outcome"] == "pinned" and out["count"] == 26
 
     @pytest.mark.parametrize("op", ["list", "pin", "unpin"])
     def test_a_temporary_session_gets_nothing(self, world, monkeypatch, op):
@@ -877,15 +908,6 @@ def _shown_rows(world) -> list[str]:
 
 
 class TestRememberChecksFirst:
-    def test_a_full_list_writes_nothing(self, world, monkeypatch):
-        store = world.store("")
-        for n in range(pm.MAX_PINS):
-            _pin_now(world, "fact", _fact(store, f"user.k{n}", str(n)))
-        before = _semantic_count(store)
-        body = {"op": "remember_and_pin", "kind": "fact", "content": "The staging host is s2."}
-        assert _route_call(world, monkeypatch, body)["reason"] == "too_many"
-        assert _semantic_count(store) == before
-
     def test_a_directive_is_checked_by_the_route_before_any_lesson_write(self, monkeypatch):
         from kiro_crew import mcp_core
         from kiro_crew.mcp_tools import learn
@@ -910,19 +932,16 @@ class TestRememberChecksFirst:
         assert _route_call(world, monkeypatch, body) == {"ok": True, "outcome": "ready"}
         assert _semantic_count(store) == before and pm.load(_KEY).pins == ()
 
-    def test_a_fact_too_long_to_send_is_refused_before_it_is_written(self, world, monkeypatch):
+    def test_a_long_fact_is_saved_and_pinned(self, world, monkeypatch):
         from kiro_crew.memory_provider.builtin import BuiltinMemoryProvider
 
         store = world.store("")
         monkeypatch.setattr(BuiltinMemoryProvider, "_vectors", lambda self, scope: store)
-        before = _semantic_count(store)
-        # The content fits, but "key: value" as sent does not.
-        content = "x" * (pm.ENTRY_MAX_CHARS - 5)
+        content = "x" * 1995
         out = _route_call(
             world, monkeypatch, {"op": "remember_and_pin", "kind": "fact", "content": content}
         )
-        assert out == {"ok": False, "reason": "entry_too_long"}
-        assert _semantic_count(store) == before
+        assert out["ok"] and out["outcome"] == "pinned"
 
     def test_a_pin_refused_after_the_write_answers_with_the_saved_id(self, world, monkeypatch):
         from kiro_crew.memory_provider.builtin import BuiltinMemoryProvider
@@ -1282,7 +1301,6 @@ _PIN_INTERNAL_REFERENCES = {
     ("dashboard/handlers/pinned_memory.py", "load"),
     ("dashboard/handlers/pinned_memory.py", "save"),
     ("dashboard/handlers/pinned_memory.py", "read_record"),
-    ("dashboard/handlers/pinned_memory.py", "entry_text"),
     ("dashboard/handlers/pinned_memory.py", "life_for_pin"),
     ("dashboard/chat_fork_pins.py", "chat_binding"),
     ("dashboard/chat_fork_pins.py", "load"),
@@ -1292,7 +1310,6 @@ _PIN_INTERNAL_REFERENCES = {
     ("pinned_memory_migration.py", "load"),
     ("pinned_memory_migration.py", "save"),
     ("pinned_memory_migration.py", "read_record"),
-    ("pinned_memory_migration.py", "entry_text"),
     ("pinned_memory_migration.py", "life_for_pin"),
     ("pinned_memory_migration.py", "_vectors_for"),
 }
