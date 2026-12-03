@@ -28,7 +28,8 @@ as before this change.
 
 shortcut: only the dashboard chat stamps ``resolved_agent`` today, so on other
 surfaces (Slack, cron, subagents, the task runner) a bound grant is not enforced;
-upgrade by stamping the served agent at those gate sites (#46801). The default
+upgrade by stamping the served agent at those gate sites; follow-up:
+https://github.com/kirodotdev/KiroCrew/issues/46801. The default
 template is never assumed for them: it can mount a different server of the same
 name.
 
