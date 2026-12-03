@@ -26,7 +26,8 @@ import type { MarkdownPanelHandle } from './MarkdownPanel'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { isEditableTarget } from '../utils/editableTarget'
-import { useLocalCrewHidden } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { overlayCaptionClearancePx } from '../lib/electron'
 interface Props {
   slug: string
@@ -94,8 +95,9 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   const fsPreviewRef = useRef<HTMLDivElement>(null)
   const fsScrollRef = useRef<HTMLDivElement>(null)
   const [fullscreen, setFullscreen] = useState(false)
-  // True while a remote Crew covers the local dashboard this panel lives in.
-  const crewHidden = useLocalCrewHidden()
+  // The full-screen overlay: a role="dialog" that is the panel's own, so a
+  // press from inside it is still the panel's Escape.
+  const fsRootRef = useRef<HTMLDivElement | null>(null)
   // Shared IME latch for the full-screen preview's Tab trap: a Tab that lands
   // during an IME composition (or its post-`compositionend` window) is
   // choosing a candidate, not leaving the field, so the trap must decline it
@@ -269,35 +271,37 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   }, [connected, onSubmitComments, pendingComments, slug, name, markSent])
   useEffect(() => () => clearTimeout(submitResetTimer.current), [])
 
-  // Esc closes fullscreen first, then the panel; lock body scroll while the
-  // fullscreen overlay is open — mirrors MarkdownPanel.
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      // A background tab, or any tab in a closed-but-mounted panel, is still
-      // listening — closing it would dismiss an artifact that is nowhere on
-      // screen. Aliased from the `active` prop: a local `active` in this file
-      // already names the fullscreen icon. While a remote Crew is showing, the
-      // whole local dashboard is off screen too.
-      if (!visible || crewHidden) return
-      // While the discard prompt is open, Escape belongs to it: this document
-      // listener runs before Modal's window one, so re-running the guard here
-      // would ask again under the prompt. Mirrors MarkdownPanel.
-      if (confirmOpen) return
-      // Don't hijack Esc while the user is in an editable field (e.g. the
-      // add-instruction textarea) — let the field handle it instead of
-      // closing/exiting the panel out from under them.
-      if (isEditableTarget(e)) return
-      // An open annotation box owns Escape: the toolbar closes it (and hands the
-      // selection back) on its own, and the box need not hold focus (a touch or
-      // Shift+Arrow open leaves the caret elsewhere) — the panel must not ALSO
-      // close or exit full screen out from under it. Mirrors MarkdownPanel.
-      if (active.isComposerOpen()) return
-      if (fullscreen) exitFullscreen(); else requestClose()
-    }
-    document.addEventListener('keydown', h)
-    return () => document.removeEventListener('keydown', h)
-  }, [visible, fullscreen, exitFullscreen, requestClose, active, crewHidden, confirmOpen])
+  // Esc closes fullscreen first, then the panel, through the page-wide Escape
+  // stack (#25202) at panel rank: a menu, flyout, card or popover opened over
+  // the panel closes first, and the press the panel takes reaches nothing
+  // else. Only the visible tab listens: a background tab, or any tab in a
+  // closed-but-mounted panel, would dismiss an artifact that is nowhere on
+  // screen (aliased from the `active` prop: a local `active` in this file
+  // already names the fullscreen icon). The stack stands the layer down while
+  // a remote Crew is showing. Every case below that does not act yields, so
+  // the press stays with its owner and no other layer acts on it either.
+  useEscapeLayer(visible, e => {
+    if (e.isComposing) return 'yield'
+    // While the discard prompt is open, Escape belongs to it: Modal answers on
+    // window bubble, after the stack, so re-running the guard here would ask
+    // again under the prompt. Mirrors MarkdownPanel.
+    if (confirmOpen) return 'yield'
+    // A press from inside a dialog in front of the panel (a Modal opened over
+    // it) is that dialog's. The full-screen overlay is the panel's own.
+    if (escapeFromAnotherDialog(e, fullscreen ? fsRootRef.current : null)) return 'yield'
+    // Don't hijack Esc while the user is in an editable field (e.g. the
+    // add-instruction textarea) — let the field handle it instead of
+    // closing/exiting the panel out from under them.
+    if (isEditableTarget(e)) return 'yield'
+    // An open annotation box owns Escape: the toolbar closes it (and hands the
+    // selection back) on its own, and the box need not hold focus (a touch or
+    // Shift+Arrow open leaves the caret elsewhere) — the panel must not ALSO
+    // close or exit full screen out from under it. Mirrors MarkdownPanel.
+    if (active.isComposerOpen()) return 'yield'
+    if (fullscreen) exitFullscreen(); else requestClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.panel)
+  // Lock body scroll while the fullscreen overlay is open — mirrors MarkdownPanel.
   useEffect(() => {
     if (!fullscreen) return
     document.body.style.overflow = 'hidden'
@@ -468,7 +472,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
     {fullscreen && <OverlayPortal>{
       // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- `dialog` is a structural role, and this onKeyDown is the modal focus trap the house a11y contract requires, not an activation: it only redirects a boundary Tab back inside. The operable controls are the buttons and the artifact body within.
       <div className="fixed inset-0 z-[9999] bg-bg flex flex-col p-safe" role="dialog" aria-modal="true" aria-label={i18nT('components.artifactPanel.full_screen_artifact_preview')}
-        ref={el => { if (el && !el.dataset.focused) { el.dataset.focused = '1'; const first = el.querySelector<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])'); first?.focus() } }}
+        ref={el => { fsRootRef.current = el; if (el && !el.dataset.focused) { el.dataset.focused = '1'; const first = el.querySelector<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])'); first?.focus() } }}
         onKeyDown={e => {
           if (e.key !== 'Tab') return
           const focusable = e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])')

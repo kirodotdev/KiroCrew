@@ -43,11 +43,10 @@
  * the probe must not treat it as an owner.
  *
  * SessionControlHost deliberately stays in the `[role="dialog"]` set: it is a
- * non-modal dialog that does NOT steal focus and lets Escape reach the
- * document unstopped (its onKeyDown is `if (e.key !== 'Escape')
- * e.stopPropagation()`, and its document Escape listener closes without
- * preventDefault), so it relies on THIS probe to keep one Escape from both
- * closing it and discarding a dictation.
+ * non-modal dialog that does NOT steal focus. It closes from an Escape stack
+ * layer that consumes the press, but an Escape that layer declines (IME, a
+ * dialog in front) reaches the document unstopped, so the probe still keeps
+ * that press from discarding a dictation while the popover is open.
  */
 
 /** True when the press comes from inside a dialog other than `own`: that
