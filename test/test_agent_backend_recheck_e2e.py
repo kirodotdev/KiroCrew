@@ -285,6 +285,72 @@ class TestRecheckOverHttp:
         finally:
             await client.close()
 
+    async def test_a_folder_saved_on_the_windows_path_after_start_is_found_on_recheck(
+        self, tmp_path, monkeypatch, owner_middleware
+    ):
+        """An installer added a folder to the PATH Windows saved, not to this process's.
+
+        The registry read is stubbed (this host may have none); the handler must still
+        append its folder to the process PATH before the re-probe, so the binary there
+        resolves with no restart, and a folder the PATH already holds is not repeated.
+        """
+        from kiro_crew import env_windows_path
+        from kiro_crew.acp import client as acp_client
+
+        started = _bin_dir(tmp_path)
+        saved = tmp_path / "npm"
+        saved.mkdir()
+        monkeypatch.setenv("PATH", str(started))
+        monkeypatch.setattr(acp_client, "_self_served_bin_caches", {})
+        monkeypatch.setattr(
+            env_windows_path, "persisted_path_additions", lambda: (str(started), str(saved))
+        )
+
+        client = await _client(owner_middleware)
+        try:
+            assert (await _row(client, ACP_BACKEND_DEEPSEEK))["installed"] == MISSING
+            _install(saved, _binary_name())
+
+            resp = await client.post(
+                "/api/acp-backends/recheck",
+                data=json.dumps({"backend": ACP_BACKEND_DEEPSEEK}),
+                headers={"Content-Type": "application/json"},
+            )
+            assert resp.status == 200
+            rechecked = (await resp.json())["backend"]
+            assert rechecked["installed"] == INSTALLED
+            assert rechecked["restart_required"] is False
+            assert os.environ["PATH"].split(os.pathsep) == [str(started), str(saved)]
+        finally:
+            await client.close()
+
+    async def test_an_unreadable_saved_path_is_logged_with_the_restart_remedy(
+        self, tmp_path, monkeypatch, owner_middleware, caplog
+    ):
+        """A failed registry read leaves the PATH alone and says a restart is the remedy."""
+        from kiro_crew import env_windows_path
+        from kiro_crew.acp import client as acp_client
+
+        started = _bin_dir(tmp_path)
+        monkeypatch.setenv("PATH", str(started))
+        monkeypatch.setattr(acp_client, "_self_served_bin_caches", {})
+        monkeypatch.setattr(env_windows_path, "persisted_path_additions", lambda: None)
+
+        client = await _client(owner_middleware)
+        try:
+            with caplog.at_level("WARNING"):
+                resp = await client.post(
+                    "/api/acp-backends/recheck",
+                    data=json.dumps({"backend": ACP_BACKEND_DEEPSEEK}),
+                    headers={"Content-Type": "application/json"},
+                )
+            assert resp.status == 200
+            assert (await resp.json())["backend"]["installed"] == MISSING
+            assert os.environ["PATH"] == str(started)
+            assert any("Restart Kiro Crew" in r.getMessage() for r in caplog.records)
+        finally:
+            await client.close()
+
     async def test_an_unknown_backend_is_refused_over_http(self, monkeypatch, owner_middleware):
         """The id validation, through the router rather than the handler alone."""
         client = await _client(owner_middleware)
