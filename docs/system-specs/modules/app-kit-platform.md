@@ -10193,8 +10193,8 @@ exists. `permissions.agentTurns` gives the backend `ctx.turns.run_oneshot` (§ 3
 place of the Knowledge Library's pool, so the question planner and the report draft run
 as tool-less `kirocrew-lite` turns under the app's `capabilities.spawn` row and turn
 admission, with no model id named. Both host entries are exact: `/api/artifacts/*` would
-admit the edit, delete, publish and sharing routes of every artifact, and `/api/knowledge`
-every library route. Holding `=/api/artifacts` also admits what that path offers any app
+admit the edit, delete, publish and sharing routes of every artifact (an app deletes one it
+made through § 56 instead), and `/api/knowledge` every library route. Holding `=/api/artifacts` also admits what that path offers any app
 token that declares it: the list returns the library's records, and a `source_path` the
 create is given is read into the artifact when `_promote_verdict` admits it (home, the
 data home, a project folder or a relocate root, sensitive paths refused). The campaign
@@ -12237,7 +12237,8 @@ registry (§55, `ctx.aws_profiles`), `transcribe`, `vector_memory`, `cron` beyon
 An app's own entries in its chat slots' crew log are §41's
 level-30 crew log methods, not a `crew_log` name here. Three such reaches are closed outside this package, with no name
 in it: a Knowledge Library upload is the declared `=/api/knowledge/ingest` route, an
-artifact is made through `=/api/artifacts` (and the library is listed and read, read-only,
+artifact is made through `=/api/artifacts`, deleted by the app that made it through §56's
+`DELETE /api/apps/{name}/artifacts/{slug}` (and the library is listed and read, read-only,
 through §55's `ctx.artifact_library`), and a one-shot model call is
 `ctx.turns.run_oneshot` (§ 32a) in place of `knowledge.llm_pool.LLMPool`, as Research
 Lab's frozen copy declares them (§ 33, "Permission parity of the wheel copies"). The
@@ -14649,6 +14650,99 @@ Writers: `apps/host_data_grants.py`, `apps/aws_profiles_sdk.py`,
 `apps/host_export_conversations.py`, `snapshot.py`, `hooks.py`, `apps/context.py`, `apps/point_grants.py`,
 `apps/manifest_sections.py`, `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/manager_lookup.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`.
+
+## 56. An app deletes only the artifacts it created (no seam level)
+
+Code Review Sage deletes its own old review reports, one artifact per run, with
+`DELETE /api/artifacts/<slug>`. The only grant an app token could hold for that is
+`/api/artifacts/*`, which admits the edit, delete, publish and sharing routes of every
+artifact in the person's library (§ 33). The owner's ruling (D17, option C) is a small
+seam through which an app deletes only the artifacts it created, judged by an ownership
+mark written when the artifact is created; deleting anything else is refused and
+audited. This section is that shape and nothing more.
+
+**The mark.** An artifact's record carries `created_by_app` ([artifacts](artifacts.md),
+"Artifact files"). A genuine create on `POST /api/artifacts` writes it from
+`creating_app(request)` (`dashboard/handlers/artifacts_parts/route_plumbing.py`): the app
+claim of a verified app token (`request["auth_token"]` set), when the claim is an
+admissible app name (`app_name_error`). Nothing else names a creating app: not the
+internal secret, even where token auth derived an app from its calling session (the
+secret proves only that the call came from inside, and a process in an agent sandbox can
+read it), not a dashboard user's empty claim, not a Crew API grant's `local-grant:` claim,
+and never a body field. A `source_path` dedup lands on an artifact that already exists
+and writes no mark, so an app cannot claim the person's artifact by naming its file. The
+mark is kept across every later write and a non-string one loads as no app's. The create
+answer carries it, which is how an app learns that the host marks what it makes and which
+records of a listing are its own. Core never guesses the owner of an unmarked artifact:
+one created before the field existed is no app's.
+
+**The route.** `DELETE /api/apps/{name}/artifacts/{slug}` (`apps/own_artifacts_routes.py`)
+sits in the app's own namespace (`token_auth_app_scope._app_owns_path`), so the app
+declares no `permissions.api` entry for it, and `artifacts` is a core segment of that
+namespace (`CORE_APP_ROUTE_SEGMENTS`, mirrored in `website/src/apps/coreAppRoutes.ts`), so
+no app can claim it. It checks, in this order, and a refusal touches nothing:
+
+- the caller is the app `{name}`'s own token (`creating_app` equals `{name}`), else 403
+  `forbidden`: another app's token, the internal secret, the owner's dashboard and an
+  unauthenticated call alike;
+- the owner's enable for `{name}` stands, read from the sandbox-sealed marker
+  `host_exec_grants.host_exec_granted` (an unreadable marker is not granted), else 403
+  `not_enabled`, since a token outlives a disable until it expires;
+- the request is not from a restricted session, else 403 `restricted_session`, as on the
+  library's own delete;
+- the slug is well formed, else 400 `invalid_slug`;
+- the record, read by `ArtifactStore.get_meta` (no body, no linked file, nothing
+  written), names `{name}`. A slug with no artifact, a record that cannot be read or
+  decoded (a `meta.json` that is not JSON or holds a field of the wrong type, a read
+  error, a Windows sharing violation) and a record naming
+  another app, no app or a damaged mark all answer the same 404 `not_found`, so the route
+  tells an app nothing about artifacts that are not its own.
+
+An admitted call deletes through the library's own delete
+(`artifacts_parts.item_lifecycle.delete_artifact`, which `DELETE /api/artifacts/{slug}`
+runs too): the published copy withdrawn first, under the request's bound egress session,
+then the removal under the publication guard, pinned to a generation. It is given the
+generation the mark was read from (`judged_created_at`), so a slug deleted and re-made
+between the check and the delete answers 409 with nothing withdrawn or removed, and the
+removal itself refuses inside the store's lock whatever arrived after the read.
+
+**Audit.** Every decision writes one SEL row through `log_api_access`, operation
+`artifacts.delete_own`, source `apps`, caller `app:<the calling app>` (or `internal`, the
+dashboard user or `unknown` for a caller that is no app), resources `slug=<slug>`
+(`<invalid>` for a slug that is not one): `allowed` before the delete, `not_found` for a
+slug with no artifact, and `denied` with the reason otherwise (`forbidden`, `not_enabled`,
+`restricted_session`, `invalid_slug`, `unreadable`, `not_owned`). The 404 hides the
+reason from the app and the row keeps it. An admitted delete then writes the library
+delete's own `artifact_delete` row, as every delete does.
+
+**What it does not change.** `/api/artifacts/*` admits what it did, `=/api/artifacts`
+admits no delete, and the owner deletes any artifact exactly as before. The mark adds no
+reach for a process that can write `meta.json`: that process can already remove the
+artifact's folder.
+
+**No level.** The seam adds no context attribute, backend SDK name or manifest key, so it
+takes no App Kit seam level and `scripts/adoption_pin.py` counts nothing for it. An app
+finds it by `created_by_app` in its create answer; on an older host that field is absent
+and the path is not a core route there.
+
+`test/test_app_own_artifacts.py` pins the identity (only a verified app token names a
+creating app), the mark (written on an app token's create and answered, never from the
+body or the internal secret, not on a `source_path` dedup, kept across later writes, a
+damaged one read as no app's, an unmarked record's shape unchanged), the route (the app
+deletes its own artifact with one `allowed` row; another app's, the person's, a damaged
+mark, a record that is not JSON or holds a mistyped field, a missing and a malformed slug
+each refused with one row and
+nothing touched; another app's token, the internal secret, the owner and no caller
+refused; a disabled app and a restricted session refused), the generation hold (409, the
+artifact kept), and the reach (the route needs no grant, and `=/api/artifacts` admits no
+delete).
+
+Writers: `apps/own_artifacts_routes.py`, `apps/routes.py`, `apps/manifest.py`,
+`dashboard/handlers/artifacts_parts/route_plumbing.py`,
+`dashboard/handlers/artifacts_parts/create_update.py`,
+`dashboard/handlers/artifacts_parts/item_lifecycle.py`, `dashboard/handlers/artifacts.py`,
+`dashboard/route_access.py`, `artifact_store/model.py`, `artifact_store/records.py`,
+`artifacts_writes.py`, `website/src/apps/coreAppRoutes.ts`.
 
 ## Windows stale-backend cleanup capacity
 
