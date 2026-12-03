@@ -300,7 +300,10 @@ DirectML and node-addon-api for `onnxruntime-node`, each grammar
 `@unit-mesh/treesitter-artifacts` builds its WebAssembly files from, and the
 emscripten runtime libraries built into the WebAssembly files of
 `web-tree-sitter` (with ICU, whose UTF-8/16 macros the tree-sitter runtime
-compiles in) and `z3-solver`. The
+compiles in) and `z3-solver`. Each `@vscode/ripgrep-*` package's folder keeps
+ripgrep's license and a `crates.txt` that lists the crates and the PCRE2
+library its build for that platform compiles into `rg`, with the license files
+each ships. The
 platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
 and `test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
