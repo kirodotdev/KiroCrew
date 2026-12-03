@@ -122,7 +122,7 @@
  1 member_essential_context.py
  7 member_goals.py
  1 member_memory_auth.py
- 2 memory_kind_routing.py
+ 1 memory_kind_routing.py
  1 memory_provider/contract.py
  4 memory_provider/migration.py
  2 messaging/driver.py
@@ -174,7 +174,6 @@
  1 transcribe_ffmpeg.py
  1 transcribe_local.py
  1 validation_parts/artifact_schemas.py
- 1 vector_memory_runtime/semantic.py
  2 voice_reply.py
  1 whatsapp/renderer.py
  5 widget_parse.py
