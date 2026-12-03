@@ -18067,6 +18067,7 @@
         "session_preview_lines": "会话卡片的预览行数",
         "session_preview_lines_desc": "最新消息预览在被截断前可占用的行数",
         "content_width": "内容宽度",
+        "content_width_phone_desc": "在桌面布局中生效。",
         "context": "上下文",
         "turns": "轮次",
         "context_usage_at_which_auto_compaction_triggers": "触发自动压缩的上下文使用率 %。越低 = 压缩越频繁，会话越长。不适用于 KAS 会话，它们会自行压缩。",

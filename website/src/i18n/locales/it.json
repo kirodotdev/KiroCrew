@@ -19109,6 +19109,7 @@
         "session_preview_lines": "Righe di anteprima nelle schede sessione",
         "session_preview_lines_desc": "Quante righe può occupare l'anteprima dell'ultimo messaggio prima di essere troncata",
         "content_width": "Larghezza del contenuto",
+        "content_width_phone_desc": "Si applica nel layout desktop.",
         "context": "Contesto",
         "turns": "Turni",
         "context_usage_at_which_auto_compaction_triggers": "Percentuale di utilizzo del contesto che attiva la compattazione automatica. Più bassa = compattazione più frequente, sessioni più lunghe. Non si applica alle sessioni KAS, che compattano da sole.",

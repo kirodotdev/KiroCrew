@@ -18067,6 +18067,7 @@
         "session_preview_lines": "세션 카드의 미리보기 줄 수",
         "session_preview_lines_desc": "최신 메시지 미리보기가 잘리기 전까지 사용할 수 있는 줄 수",
         "content_width": "콘텐츠 너비",
+        "content_width_phone_desc": "데스크톱 레이아웃에서 적용됩니다.",
         "context": "컨텍스트",
         "turns": "턴",
         "context_usage_at_which_auto_compaction_triggers": "자동 압축이 시작되는 컨텍스트 사용률 %. 낮을수록 압축이 잦아지고 세션이 길어집니다. KAS 세션에는 적용되지 않으며, KAS는 직접 압축합니다.",
