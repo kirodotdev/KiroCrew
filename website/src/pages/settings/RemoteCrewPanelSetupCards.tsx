@@ -14,6 +14,7 @@ import { Card, Btn } from '../../components/ui'
 import { useConnected } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import ErrorNotice from '../../components/ErrorNotice'
+import { CopyCommand } from '../../components/agentHarness/CopyCommand'
 import { parseErrorCode, parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
 import {
@@ -61,6 +62,14 @@ export function PrereqCard({
   const preflightSandboxRemedy = preflightNoSandbox && preflightQuery.error instanceof ApiError
     ? parseErrorField(preflightQuery.error.body, 'remedy')
     : undefined
+  // The host has no sandbox at all: the alert carries the fix to copy.
+  const preflightNoBackend = preflightNoSandbox && preflightSandboxRemedy !== 'userns_cap_zero'
+    && preflightSandboxKind !== 'transient' && preflightSandboxKind !== 'foreign_sandbox'
+  const preflightApparmor = preflightNoBackend && preflightSandboxRemedy === 'apparmor_userns'
+  // An edition or governance floor overrides the opt-out, so it is offered only
+  // when the gateway says setting it would take effect.
+  const preflightOptout = preflightNoBackend && preflightQuery.error instanceof ApiError
+    && parseErrorField(preflightQuery.error.body, 'unsandboxed_optout') === 'available'
   // Found but refused is not "not installed": the install command would put the
   // same refused file back, so the plugin row says why it was refused instead.
   const pluginRefusal = preflight ? pluginRefusalCopy(preflight) : null
@@ -160,8 +169,13 @@ export function PrereqCard({
                 ? i18nT('pages.settings.remoteCrewPanel.aws_check_sandbox_busy')
                 : preflightSandboxKind === 'foreign_sandbox'
                   ? i18nT('pages.settings.remoteCrewPanel.aws_check_outer_sandbox')
-                  : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
+                  : preflightApparmor
+                    ? i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox_apparmor')
+                    : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
             : errMsg(preflightQuery.error, i18nT('pages.settings.remoteCrewPanel.credentials_bad'))}
+          footer={preflightApparmor || preflightOptout
+            ? <NoSandboxFix apparmor={preflightApparmor} optout={preflightOptout} />
+            : undefined}
           report={preflightNoSandbox ? reportForError(preflightQuery.error) : undefined}
           askAgent
         />
@@ -253,6 +267,29 @@ export function PrereqCard({
         <CheckCircle size={13} className="mt-0.5 shrink-0 text-ok" /> {i18nT('pages.settings.remoteCrewPanel.profile_name_only')}
       </p>
     </Card>
+  )
+}
+
+/** The fix for a host with no sandbox for the `aws` command, as the install
+ *  guide gives it: the AppArmor profile `service install` adds (it needs sudo),
+ *  then, where no floor overrides it, the opt-out that runs commands with no
+ *  sandbox, as a last resort. */
+function NoSandboxFix({ apparmor, optout }: { apparmor: boolean, optout: boolean }) {
+  return (
+    <div className="mt-2 space-y-2 text-[13px] text-text" data-testid="aws-check-sandbox-fix">
+      {apparmor && (
+        <>
+          <CopyCommand><code>kirocrew service install</code></CopyCommand>
+          <p className="text-muted">{i18nT('components.kiroPrerequisiteGate.sandbox_fix_needs_administrator')}</p>
+        </>
+      )}
+      {optout && (
+        <>
+          <p>{i18nT('pages.settings.remoteCrewPanel.aws_check_unsandboxed_last_resort')}</p>
+          <CopyCommand><code>kirocrew config set agent.sandbox_allow_unsandboxed_exec true</code></CopyCommand>
+        </>
+      )}
+    </div>
   )
 }
 
