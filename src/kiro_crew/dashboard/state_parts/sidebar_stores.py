@@ -891,10 +891,10 @@ def _load_tag_boards(self: DashboardState) -> None:
                 self._hidden_board_tag_ids = {}
                 for col in self._tag_boards:
                     tag_ids = col.get("tag_ids")
+                    hidden: list[str] = []
                     if isinstance(tag_ids, list):
                         col["tag_ids"], hidden = split_tag_ids(tag_ids, known)
-                        if hidden:
-                            self._hidden_board_tag_ids[col["id"]] = hidden
+                    self._hidden_board_tag_ids.setdefault(col["id"], []).append(hidden)
         self._tag_boards_load_failed = not boards_ok
     except Exception:
         logger.warning("Failed to load sidebar columns", exc_info=True)
@@ -988,14 +988,17 @@ def _boards_to_persist(self: DashboardState, boards: list[dict]) -> list[dict]:
     from kiro_crew.dashboard.tag_vocabulary_read import with_hidden
 
     hidden = getattr(self, "_hidden_board_tag_ids", {})
-    return [
-        (
-            {**col, "tag_ids": with_hidden(col.get("tag_ids") or [], hidden[col.get("id")])}
-            if col.get("id") in hidden and isinstance(col.get("tag_ids", []), list)
-            else col
-        )
-        for col in boards
-    ]
+    occurrences: dict[str, int] = {}
+    persisted = []
+    for col in boards:
+        cid = col.get("id", "")
+        index = occurrences.get(cid, 0)
+        occurrences[cid] = index + 1
+        per_column = hidden.get(cid, [])
+        if index < len(per_column) and isinstance(col.get("tag_ids", []), list):
+            col = {**col, "tag_ids": with_hidden(col.get("tag_ids") or [], per_column[index])}
+        persisted.append(col)
+    return persisted
 
 
 def save_tag_boards_snapshot(self: DashboardState, snapshot: list[dict]) -> None:
