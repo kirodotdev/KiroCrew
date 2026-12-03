@@ -67,12 +67,19 @@ const cosmos = vi.hoisted(() => {
     render() { this.requestRender() }
     /** The camera handed over last: cosmos.gl's store.transform, which the next draw reads. */
     view: Camera = { k: 0, x: 0, y: 0 }
-    setViewTransform(t: Camera) { this.view = t; this.requestRender() }
+    /** Every camera handed over, in order. */
+    sets: Camera[] = []
+    setViewTransform(t: Camera) { this.view = t; this.sets.push(t); this.requestRender() }
+    /** As cosmos.gl's syncScreenSize does after a canvas resize: it moves its own camera. */
+    recentre(dx: number) { this.view = { ...this.view, x: this.view.x + dx }; this.requestRender() }
+    /** A held draw (a GPU read pending): no frame is drawn until it is released. */
+    held = false
+    release() { this.held = false; this.requestRender() }
     /** Every draw: the camera it used, then whatever the test reads right after kcAfterDraw. */
     draws: Camera[] = []
     onDraw: ((drawn: Camera) => void) | null = null
     raf = 0
-    requestRender() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.drawFrame() }) }
+    requestRender() { if (!this.raf && !this.held) this.raf = requestAnimationFrame(() => { this.raf = 0; this.drawFrame() }) }
     drawFrame() {
       const drawn = { ...this.view }
       this.draws.push(drawn)
@@ -159,8 +166,8 @@ const finger = (type: string, target: EventTarget, x: number, y: number) => {
 const shift = (el: HTMLElement) => el.style.translate.split(' ').map(v => parseFloat(v) || 0)
 /** Each shown name's shift right after a draw, against the shift of the camera that draw used. */
 function watch(g: FakeGraph, names: () => HTMLElement[], rest: Camera) {
-  const seen: { drawn: Camera; off: number[] }[] = []
-  g.onDraw = drawn => { for (const el of names()) { const [x, y] = shift(el); seen.push({ drawn, off: [x - (drawn.x - rest.x), y - (drawn.y - rest.y)] }) } }
+  const seen: { drawn: Camera; off: number[]; raw: number[]; el: HTMLElement }[] = []
+  g.onDraw = drawn => { for (const el of names()) { const [x, y] = shift(el); seen.push({ drawn, el, raw: [x, y], off: [x - (drawn.x - rest.x), y - (drawn.y - rest.y)] }) } }
   return seen
 }
 
@@ -179,14 +186,16 @@ describe('names and marks during a drag', () => {
   it('draws each move in the frame it arrives, not one frame later', async () => {
     const { g, canvas, frame } = await atRest()
     finger('pointerdown', canvas, 300, 200)
+    const start = { ...g.draws.at(-1)! }
     for (let i = 1; i <= 6; i++) {
       finger('pointermove', window, 300 - 10 * i, 200)
-      const asked = { ...g.view }
       const before = g.draws.length
       await frame()
-      // The frame after a move draws once, with the camera that move asked for.
+      // The frame of a move draws once, with the marks moved as far as the finger.
       expect(g.draws.length).toBe(before + 1)
-      expect(g.draws.at(-1)).toEqual(asked)
+      expect(g.draws.at(-1)!.x).toBeCloseTo(start.x - 10 * i, 5)
+      expect(g.draws.at(-1)!.y).toBeCloseTo(start.y, 5)
+      expect(g.draws.at(-1)!.k).toBe(start.k)
     }
     finger('pointerup', window, 240, 200)
   })
@@ -209,7 +218,67 @@ describe('names and marks during a drag', () => {
     for (const s of first) { expect(s.off[0]).toBeCloseTo(0, 5); expect(s.off[1]).toBeCloseTo(0, 5) }
   })
 
-  it('places the names again on their marks once the finger lifts and the view settles', async () => {
+  it('draws a wheel zoom in the frame it arrives, with the names on it', async () => {
+    const { g, canvas, frame, names, rest } = await atRest()
+    const seen = watch(g, names, rest)
+    for (let i = 0; i < 4; i++) {
+      const before = g.draws.length, k = g.draws.at(-1)!.k
+      // A pinch on a trackpad arrives as a wheel with the Ctrl key held (jsdom's WheelEvent
+      // drops the mouse fields from its init, so they are set on the event).
+      const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 20 })
+      for (const [key, value] of [['ctrlKey', true], ['clientX', 300], ['clientY', 200]] as const) Object.defineProperty(e, key, { value })
+      act(() => { canvas.dispatchEvent(e) })
+      await frame()
+      expect(g.draws.length).toBe(before + 1)
+      expect(g.draws.at(-1)!.k).toBeLessThan(k)
+    }
+    // After each zoom's draw the topic's name is centred where that draw puts the topic's
+    // centre (0, 0): cosmos.gl's transform x = w/2 - k*cx + k*2048 - k*w/2 on the 800 px canvas.
+    expect(new Set(seen.map(r => r.drawn.k)).size).toBe(4)
+    for (const r of seen) {
+      const { k, x } = r.drawn, cx = (400 + k * 2048 - k * 400 - x) / k
+      const centre = parseFloat(r.el.style.left) + parseFloat(r.el.style.width) / 2 + r.raw[0]
+      expect(centre).toBeCloseTo(400 + (0 - cx) * k, 3)
+    }
+  })
+
+  it('keeps a name placed while the canvas holds its draw on the picture the canvas shows', async () => {
+    const { g, canvas, frame, settle, names } = await atRest()
+    const shown = { ...g.draws.at(-1)! }
+    g.held = true
+    finger('pointerdown', canvas, 300, 200)
+    for (let i = 1; i <= 4; i++) { finger('pointermove', window, 300 - 15 * i, 200); await frame() }
+    finger('pointerup', window, 240, 200)
+    await frame()
+    await settle()
+    for (let i = 0; i < 6; i++) await frame()
+    // The canvas still shows the camera before the pan; the hand asked for one 60 px on.
+    expect(g.draws.at(-1)).toEqual(shown)
+    expect(g.view.x - shown.x).toBeCloseTo(-60, 5)
+    const placed = names()
+    expect(placed.length).toBeGreaterThan(0)
+    for (const el of placed) expect(shift(el)[0]).toBeCloseTo(shown.x - g.view.x, 5)
+    g.release()
+    await frame()
+    for (const el of names()) expect(shift(el)[0]).toBeCloseTo(0, 5)
+  })
+
+  it('hands the same camera over again, so it puts back a camera cosmos.gl moved itself', async () => {
+    const { g, canvas, frame } = await atRest()
+    finger('pointerdown', canvas, 300, 200)
+    finger('pointermove', window, 280, 200)
+    const asked = { ...g.view }
+    await frame()
+    // The move went over at the input, and the frame's own view sync hands it again.
+    expect(g.sets.filter(c => c.x === asked.x && c.y === asked.y && c.k === asked.k).length).toBeGreaterThanOrEqual(2)
+    g.recentre(12)
+    finger('pointerup', window, 280, 200)
+    for (let i = 0; i < 3; i++) await frame()
+    expect(g.view).toEqual(asked)
+    expect(g.draws.at(-1)).toEqual(asked)
+  })
+
+  it('guard: the settle still places the names on their marks after a pan, at rest', async () => {
     const { g, canvas, frame, settle, names } = await atRest()
     finger('pointerdown', canvas, 300, 200)
     for (let i = 1; i <= 4; i++) { finger('pointermove', window, 300 - 20 * i, 200); await frame() }

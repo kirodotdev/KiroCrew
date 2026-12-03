@@ -2425,13 +2425,16 @@ name now shares its grid cell, and adds others only where there is room. Placed 
 the move until their replacements are ready, and each one rides the camera the
 marks were drawn with (`followOffset`, the offset from the camera it was placed
 under, taken at the name's own point, so a title keeps its screen gap from its
-mark), so it stays on its marks while a finger pans or pinches. The tab keeps one
-value for that camera, the last one it handed the canvas (`drawnViewRef`), and
-every draw and the names moved after it read that value, never the newer view a
-hand has asked for. A pan or zoom by hand hands its camera to the canvas at
-once, at the input: the browser runs input before the frame's callbacks, so the
-marks and the names drawn in that frame show that move. Handing over the same
-camera again is skipped, so it asks for no draw. The settle, the tile reads and
+mark), so it stays on its marks while a finger pans or pinches. The names always
+stand on the camera of the canvas's last draw: the tab records the camera it hands
+the canvas, and after each draw (`kcAfterDraw`) copies it as the drawn camera
+(`drawnViewRef`), which every name placement reads, never the newer view a hand
+has asked for. A pan or zoom by hand hands its camera to the canvas at the input.
+When the browser runs input before the frame's callbacks and the canvas does not
+hold that draw, the marks and the names drawn in that frame show that move; dot
+sizes and the re-pick of memories follow in the tab's own frame, one frame after
+the camera. The tab's frame hands the same camera over again, which puts back a
+camera cosmos.gl moved itself after a canvas resize. The settle, the tile reads and
 the level decision still read the newest view. A name the move carries
 past the canvas edge, or one the last placement dropped while its fade-out
 runs, is hidden (`filter: opacity(0)`), so no name shows cut. Each name binds
@@ -2624,10 +2627,13 @@ activation requests every animation frame until its last light has faded. After
 each frame cosmos.gl draws, and after an empty graph clears its canvas, the
 `kcAfterDraw` hook moves the names with the marks in that same frame. A touch
 pointer does not count as a pointer over the canvas (`_isPointerOnCanvas`
-stays false for `pointerType` touch): a finger has no hover, and the hover pick
-cosmos.gl would otherwise ask for every few frames of a one-finger pan reads the
-GPU back and holds the following frames until it returns. A tap still picks its
-mark at its click. The same script adds `setLinkColorsNow(rgba)` to cosmos.gl's Graph: it uploads colours for
+stays false for `pointerType` touch): a finger has no hover, so it asks for no
+hover pick, whose GPU read would hold the following frames of a one-finger pan
+until it returns. Other GPU reads can still hold a single frame. A finger that
+enters the canvas clears the hover a mouse or pen left (cosmos.gl's
+`processHoverResult(null, null)`, which also ends the tab's hover). A tap still
+picks its mark at its click; when that pick cannot run, the tap is a click on
+the background. The same script adds `setLinkColorsNow(rgba)` to cosmos.gl's Graph: it uploads colours for
 the links already drawn and asks for one draw, with no `render()`, so a motion
 that is running keeps running. The next draw uses exactly those as the links'
 own colours (hover, focus and greying still apply on top): a tween of link
