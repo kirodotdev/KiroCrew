@@ -6032,7 +6032,9 @@
       "send_now": "अभी भेजें",
       "send_now_2": "अभी भेजो: {{option}}",
       "action_closes_this_session": "सत्र बंद करो — {{label}}",
-      "action_click_again_to_close": "बंद करने के लिए फिर से क्लिक करो — {{label}}"
+      "action_click_again_to_close": "बंद करने के लिए फिर से क्लिक करो — {{label}}",
+      "action_note": "चैट में नोट के रूप में जोड़ो: {{label}}",
+      "action_note_failed": "नोट सहेजा नहीं गया। फिर से कोशिश करो।"
     },
     "followUpCard": {
       "add_to_this_session": "इस सत्र में जोड़ें",

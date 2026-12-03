@@ -1082,6 +1082,7 @@ def relocate_glued_tail_marker(text: str) -> str:
 #   * ``<!-- deliver:<route> -->``    — heartbeat routing
 #   * ``<!-- plan_task_id:<id> -->``  — task-planner Apply-to-Tasks anchor
 #   * ``<!-- option-action:close=<label> -->`` — dashboard close-session chip,
+#     and ``<!-- option-action:note=<label> -->`` — dashboard note chip,
 #     matched by string checks (``_is_string_tag_line``), not by these regexes
 #
 # ONE GRAMMAR, TAIL-ANCHORED + FENCE-GUARDED, case-insensitive, both

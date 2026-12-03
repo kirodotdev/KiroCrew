@@ -658,6 +658,8 @@ from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
     MAX_SOURCE_LABEL_LEN,
     MERGED_FROM_MAX_CREATED_AT_CHARS,
     MERGED_FROM_META_KEY,
+    OPTION_ACTION_META_KEY,
+    OPTION_ACTION_NOTE,
     SOURCE_LABEL_CTRL_RE,
     DeferredHoldFull,
     DeferredHoldOutcome,

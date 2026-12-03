@@ -6205,7 +6205,9 @@
       "send_now": "Invia ora",
       "send_now_2": "Invia ora: {{option}}",
       "action_closes_this_session": "Chiudi la sessione — {{label}}",
-      "action_click_again_to_close": "Fai di nuovo clic per chiudere — {{label}}"
+      "action_click_again_to_close": "Fai di nuovo clic per chiudere — {{label}}",
+      "action_note": "Aggiungi alla chat come nota: {{label}}",
+      "action_note_failed": "La nota non è stata salvata. Riprova."
     },
     "followUpCard": {
       "add_to_this_session": "Aggiungi a questa sessione",
