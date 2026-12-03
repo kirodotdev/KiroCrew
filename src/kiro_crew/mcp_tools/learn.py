@@ -42,6 +42,17 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
     if not session:
         return refusal
     params = {"q": query.strip()}
+    mode = args.get("mode") or "auto"
+    if mode != "auto":
+        # The other modes answer with one bounded text the route already built.
+        params["mode"] = str(mode)
+        if any(args.get(name) not in (None, "") for name in ("kind", "since", "until", "as_of")):
+            return "Error: kind, since, until and as_of apply to mode=auto only"
+        result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+        if not isinstance(result, dict) or not isinstance(result.get("context"), str):
+            error = result.get("error") if isinstance(result, dict) else None
+            return f"Error: {error or 'memory recall failed'}"
+        return result["context"]
     filters, warning = parse_filters(args)
     if filters is not None:
         params.update(filters.describe())
