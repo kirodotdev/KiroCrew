@@ -77,10 +77,14 @@ count above leaves out. It carries:
   schedule). Picking two shows a Bot in either state.
 
 Each row shows the Bot's face, the last message in its thread, and a
-**Stopped** chip when you stopped that turn yourself. A Bot whose own
-thread has a live monitor or goal loop running shows an **on watch** mark — a
-faint accent ring with one dot orbiting its avatar, and the word beside it —
-until the loop stops.
+**Stopped** chip when you stopped that turn yourself. A Bot shows an
+**on watch** mark — a faint accent ring with one dot orbiting its avatar,
+and the words **On watch** in its chat header — while a live monitor or
+goal loop runs in its own thread, or while its **Heartbeat** is on. So a
+Bot with the Heartbeat on keeps the mark while it is idle between wakes.
+The mark goes once the loop stops and the Heartbeat is off; the Heartbeat
+is the first switch under [Proactive](#proactive) on the Bot's
+**Schedules** tab.
 
 ## The standing thread
 
