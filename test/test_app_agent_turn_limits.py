@@ -1,0 +1,295 @@
+"""Level 43: a pooled task's tool allowlist and budget, and what it spent.
+
+Ruling D14, option A, items 1 and 2. What these tests pin: the allowlist only narrows the
+tools the app agent's own registered spec declares, and an empty intersection refuses the
+call; a call is on it only by the identity the host read from the frame; a spec that
+approves calls itself is refused, since no allowlist could be asked of those calls; a call
+off the list is refused before any other check and nobody is asked; the result carries the
+credits and the steps; and the step past the cap, or credits at the cap, stop the task.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from app_turn_task_fakes import (
+    AGENT,
+    APP,
+    Gate,
+    Manager,
+    pass_turn_checks,
+    perm,
+    read,
+    run,
+    sdk,
+    sel_recorder,
+    step,
+    streaming,
+    tool_rows,
+    work_dir,
+)
+
+from kiro_crew import llm_helpers
+from kiro_crew.acp.types import TurnUsage
+from kiro_crew.apps import agent_launch
+from kiro_crew.apps import agent_turn_limits as limits
+from kiro_crew.apps import agent_turn_sdk, spawn_sdk
+from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
+from kiro_crew.llm_helpers import ToolApprovalPolicy
+
+
+@pytest.fixture(autouse=True)
+def _seams(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    pass_turn_checks(_floor_monkeypatch)
+
+
+@pytest.fixture
+def sel_rows(monkeypatch: pytest.MonkeyPatch) -> Any:
+    return sel_recorder(monkeypatch)
+
+
+@pytest.fixture
+def denials(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    reasons: list[str] = []
+
+    def _record(app: str, agent: str, reason: str, tool_name: str = "spawn_run") -> None:
+        reasons.append(reason)
+
+    monkeypatch.setattr(spawn_sdk, "_audit_spawn_denied", _record)
+    return reasons
+
+
+@pytest.fixture
+def spec(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The app agent's registered spec, as the launch reader returns it; editable per test."""
+    data: dict[str, Any] = {"name": AGENT, "tools": ["fs_read", "fs_write", "execute_bash"]}
+    monkeypatch.setattr(agent_launch, "_read_registered_spec", lambda _app, _agent, _dir: data)
+    return data
+
+
+@pytest.fixture
+def work(tmp_path: Path) -> Path:
+    return work_dir(tmp_path)
+
+
+# ── the allowlist ────────────────────────────────────────────────────────────
+
+
+def test_an_allowlist_names_its_tools_one_by_one_under_crews_names() -> None:
+    parsed = limits.parse_allowlist(["read", "fs_read", "@builtin/write", "@gh/post", "@gh/*"])
+    assert parsed == ("fs_read", "fs_write", "@gh/post", "@gh")
+    for bad in (["*"], ["@builtin"], ["fs_*"], [""], [3], "fs_read", ["@a b/x"], ["@srv/to*"]):
+        with pytest.raises(ValueError):
+            limits.parse_allowlist(bad)
+    with pytest.raises(ValueError):
+        limits.parse_allowlist([f"@srv/t{n}" for n in range(limits.MAX_ALLOWLIST_ENTRIES + 1)])
+
+
+def test_the_allowlist_only_narrows_the_tools_the_spec_declares() -> None:
+    entries = limits.parse_allowlist(["fs_read", "execute_bash", "@gh/post", "@mem"])
+    declared = ["read", "grep", "@gh", "@mem/recall", "@mem/learn"]
+    assert limits.narrow(entries, declared) == ("fs_read", "@gh/post", "@mem/recall", "@mem/learn")
+    assert limits.narrow(entries, "*") == entries
+    assert limits.narrow(entries, ["@builtin"]) == ("fs_read", "execute_bash")
+    for nothing in (None, "fs_read", [], [7]):
+        assert limits.narrow(entries, nothing) == ()
+
+
+def test_a_call_is_on_the_allowlist_only_by_the_identity_the_host_read() -> None:
+    narrowed = ("fs_read", "@gh/post", "@mem")
+    assert limits.on_allowlist(narrowed, perm("r", tool_name="read"))
+    assert limits.on_allowlist(narrowed, perm("r", tool_name="read_file"))
+    assert limits.on_allowlist(narrowed, perm("r", tool_name="post", mcp_server_name="gh"))
+    assert limits.on_allowlist(narrowed, perm("r", tool_name="recall", mcp_server_name="mem"))
+    assert not limits.on_allowlist(narrowed, perm("r", tool_name="shell"))
+    assert not limits.on_allowlist(narrowed, perm("r", tool_name="delete", mcp_server_name="gh"))
+    assert not limits.on_allowlist(narrowed, perm("r", tool_name="read", trusted=False))
+    assert not limits.on_allowlist(narrowed, perm("r", tool_name="", title="fs_read"))
+
+
+def test_a_spec_that_approves_calls_itself_is_told_apart() -> None:
+    assert not limits.preapproves({"tools": ["fs_read"]})
+    assert not limits.preapproves(
+        {
+            "allowedTools": [],
+            "mcpServers": {"s": {"command": "x"}},
+            "permissions": {"rules": [{"capability": "shell", "effect": "deny"}]},
+            "toolsSettings": {
+                "execute_bash": {"deniedCommands": ["rm .*"], "autoAllowReadonly": False}
+            },
+        }
+    )
+    for approving in (
+        {"allowedTools": ["@gh"]},
+        {"allowedTools": "x"},
+        {"mcpServers": {"s": {"autoApprove": ["t"]}}},
+        {"mcpServers": ["s"]},
+        {"permissions": {"rules": [{"capability": "mcp", "effect": "allow"}]}},
+        {"permissions": "allow"},
+        {"toolsSettings": {"fs_write": {"allowedPaths": ["/x"]}}},
+        {"toolsSettings": {"execute_bash": {"autoAllowReadonly": True}}},
+        {"toolsSettings": {"use_aws": {"allowedServices": ["s3"]}}},
+        {"toolsSettings": ["x"]},
+    ):
+        assert limits.preapproves(approving), approving
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"max_turns": 0},
+        {"max_turns": -1},
+        {"max_turns": True},
+        {"max_turns": 1.5},
+        {"max_credits": 0.0},
+        {"max_credits": float("nan")},
+        {"max_credits": "1"},
+    ],
+)
+def test_a_cap_of_the_wrong_shape_is_refused(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        limits.TaskControls.build(APP, tools=None, **kwargs)
+
+
+# ── the permission resolver's floor ─────────────────────────────────────────
+
+
+def test_the_floor_refuses_before_any_other_check_and_asks_nobody(sel_rows: Any) -> None:
+    provider = Manager().provider
+    asked: list[str] = []
+
+    async def _approver(event: Any) -> bool:
+        asked.append(event.request_id)
+        return True
+
+    async def _floor(_event: Any) -> tuple[str, str]:
+        return "this tool is not on the task's allowlist", limits.MECHANISM_ALLOWLIST
+
+    approved = run(
+        llm_helpers._resolve_permission(
+            provider,
+            read("r1", "/x"),
+            ToolApprovalPolicy.HOOK_BASED,
+            Gate(),
+            on_tool_approval=_approver,
+            session_key=f"{APP}-task-1",
+            turn_floor=_floor,
+        )
+    )
+    assert approved is False
+    assert (provider.approved, provider.rejected, asked) == ([], ["r1"], [])
+    rows = tool_rows(sel_rows)
+    assert [(r["outcome"], r["metadata"]["mechanism"]) for r in rows] == [
+        ("denied", limits.MECHANISM_ALLOWLIST)
+    ]
+
+
+def test_a_call_off_the_allowlist_is_refused_and_one_on_it_goes_to_the_owner(
+    monkeypatch, work: Path, spec, sel_rows, denials
+) -> None:
+    asked: list[str] = []
+
+    def _factory(_app: str, **_kw: Any):
+        async def _approve(event: Any) -> bool:
+            asked.append(event.request_id)
+            return True
+
+        return _approve
+
+    monkeypatch.setattr(agent_turn_sdk, "_turn_approver", _factory, raising=False)
+    events = [
+        read("r-read", work / "src" / "a.py", title="Reading a.py"),
+        perm("r-write", tool_name="write", tool_kind="edit", raw_tool_params={"path": "b.py"}),
+    ]
+    seen = streaming(monkeypatch, events)
+    manager = Manager()
+
+    answer = run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, tools=["read"]))
+
+    assert manager.provider.approved == ["r-read"] and manager.provider.rejected == ["r-write"]
+    assert asked == ["r-read"]
+    assert "unattended" not in seen and callable(seen["turn_floor"])
+    rows = [
+        (r["request_id"], (r.get("metadata") or {}).get("mechanism")) for r in tool_rows(sel_rows)
+    ]
+    assert ("r-write", limits.MECHANISM_ALLOWLIST) in rows
+    assert (answer.turns, answer.stopped) == (2, "")
+    assert denials == []
+
+
+@pytest.mark.parametrize("setup", ["empty", "approving", "unreadable"])
+def test_an_allowlist_its_agent_cannot_hold_is_refused_before_a_session_opens(
+    monkeypatch, work: Path, spec, denials, setup: str
+) -> None:
+    streaming(monkeypatch, [])
+    tools = ["read"]
+    if setup == "empty":
+        tools = ["@other/tool"]
+    elif setup == "approving":
+        spec["allowedTools"] = ["@gh"]
+    else:
+
+        def _gone(_app: str, _agent: str, _dir: Any) -> Any:
+            raise agent_launch.AppAgentLaunchError("not_installed", "gone")
+
+        monkeypatch.setattr(agent_launch, "_read_registered_spec", _gone)
+    manager = Manager()
+    with pytest.raises(AgentTurnRefused):
+        run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, tools=tools))
+    assert manager.opened == [] and len(denials) == 1
+
+
+def test_an_allowlisted_task_names_its_agent_and_a_bad_cap_is_refused(
+    monkeypatch, work: Path, spec, denials
+) -> None:
+    streaming(monkeypatch, [])
+    manager = Manager()
+    for kwargs in ({"tools": ["read"]}, {"max_turns": 0}, {"max_credits": -1.0}):
+        with pytest.raises(ValueError):
+            run(sdk(manager, work, Gate()).pool().run("x", **kwargs))
+    assert manager.opened == [] and len(denials) == 3
+
+
+# ── the budget and what the task spent ──────────────────────────────────────
+
+
+def test_a_task_with_no_limits_adds_nothing_to_the_stream_and_reports_its_spend(
+    monkeypatch, work: Path
+) -> None:
+    def _bill(provider: Any) -> None:
+        provider.last_prompt_stats = SimpleNamespace(credits=2.5)
+        provider._kc_turn_billed = (provider.last_prompt_stats, TurnUsage(credits=2.5))
+
+    seen = streaming(monkeypatch, [step("c1"), step("c2"), step("c1"), _bill])
+    answer = run(sdk(Manager(), work, Gate()).pool().run("x", agent=AGENT))
+    assert "turn_floor" not in seen and "unattended" not in seen
+    assert (answer.turns, answer.credits, answer.stopped) == (2, 2.5, "")
+
+
+def test_the_step_past_the_cap_stops_the_task(monkeypatch, work: Path, sel_rows) -> None:
+    streaming(monkeypatch, [step("c1"), step("c2"), read("c3", work / "src" / "a.py")])
+    manager = Manager()
+    answer = run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, max_turns=1))
+    assert answer.stopped == limits.STOP_MAX_TURNS and answer.turns == 3
+    assert manager.provider.cancels == 1
+    assert manager.provider.rejected == ["c3"] and manager.provider.approved == []
+    assert [(r["request_id"], r["metadata"]["mechanism"]) for r in tool_rows(sel_rows)] == [
+        ("c3", limits.MECHANISM_BUDGET)
+    ]
+
+
+def test_billed_credits_at_the_cap_stop_the_task(monkeypatch, work: Path) -> None:
+    def _billed(provider: Any) -> None:
+        provider.last_prompt_stats = SimpleNamespace(credits=3.0)
+
+    def _published(provider: Any) -> None:
+        provider._kc_turn_billed = (provider.last_prompt_stats, TurnUsage(credits=3.0))
+
+    streaming(monkeypatch, [step("c1"), _billed, step("c2"), _published])
+    manager = Manager()
+    answer = run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, max_credits=2.0))
+    assert answer.stopped == limits.STOP_MAX_CREDITS and answer.credits == 3.0
+    assert manager.provider.cancels == 1

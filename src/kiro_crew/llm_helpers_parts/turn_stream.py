@@ -191,6 +191,7 @@ async def stream_and_collect(
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
     spec_hooks: Any = None,
     also_agent: str = "",
+    turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -316,6 +317,9 @@ async def stream_and_collect(
         also_agent: A second name the hook gate judges each call under, beside
             *agent*, the stricter verdict holding (``_resolve_permission``). Empty
             (default) judges under *agent* alone.
+        turn_floor: The turn's own refusals, asked of every permission request
+            before any other check (``_resolve_permission``): a ``(reason,
+            mechanism)`` refuses the call. ``None`` (default) asks nothing.
 
     Returns:
         The complete response text.
@@ -472,6 +476,7 @@ async def stream_and_collect(
                             app=app,
                             app_run=app_run,
                             also_agent=also_agent,
+                            turn_floor=turn_floor,
                             on_decision=lambda outcome, mech, why: _decision.append(
                                 (outcome, mech, why)
                             ),

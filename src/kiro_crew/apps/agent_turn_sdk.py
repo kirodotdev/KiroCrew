@@ -103,6 +103,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.apps.agent_turn_pool import AgentTurnPool
+    from kiro_crew.apps.agent_turn_limits import TaskControls
 
 from kiro_crew.apps.app_redaction import redacted_for_app_off_loop
 
@@ -676,6 +677,7 @@ class AgentTurnSDK:
         cancel_ack_secs: float,
         open_kwargs: dict[str, Any] | None = None,
         observer: Callable[[Any], Awaitable[None]] | None = None,
+        controls: TaskControls | None = None,
     ) -> tuple[str, Any]:
         """One gated, admitted turn on the checked key *key*; the reply and its provider.
 
@@ -683,7 +685,9 @@ class AgentTurnSDK:
         *open_kwargs* adds the session-open options a pooled turn names (its model,
         work dir and reasoning effort, :data:`_POOL_OPEN_KEYS` and nothing else) to
         ``get_or_create``, and *observer* is awaited
-        with every raw provider event after the person-only directive refuser. The
+        with every raw provider event after the person-only directive refuser. A pooled
+        task's *controls* (``agent_turn_limits``: its allowlist and budget) are bound to
+        the claimed session and asked by :meth:`_drive`. The
         turn lease is released on every path; the session is kept.
 
         The turn runs the agent's registered spec by its path: the launch copy on
@@ -747,6 +751,8 @@ class AgentTurnSDK:
                 _own_agent_by_session[key] = (self._app, running, own_agent)
             else:
                 own_agent = _recorded_own_agent(key, self._app, running)
+            if controls is not None:
+                controls.bind(provider)
         except BaseException:
             sessions.release(key)
             raise
@@ -760,6 +766,7 @@ class AgentTurnSDK:
             timeout_secs=timeout_secs,
             cancel_ack_secs=cancel_ack_secs,
             observer=observer,
+            controls=controls,
         )
         return reply, provider
 
@@ -858,6 +865,7 @@ class AgentTurnSDK:
         gate_agent: str = "",
         release: bool = True,
         observer: Callable[[Any], Awaitable[None]] | None = None,
+        controls: TaskControls | None = None,
     ) -> str:
         """Stream *text* on the held session *key* through the gate, admitted; the reply.
 
@@ -866,6 +874,9 @@ class AgentTurnSDK:
         alone. With *release* the turn lease is released at the end, never the session.
         *observer* (a pooled turn's tool feed) is awaited with every raw provider event,
         after the person-only directive refuser.
+
+        A pooled task's *controls* add their floor to every permission request
+        (``stream_and_collect``'s ``turn_floor``) and read what the turn was billed.
         """
         app = self._app
         hooks = self._hooks()
@@ -902,7 +913,10 @@ class AgentTurnSDK:
                 on_event=_on_event,
                 # The session agent's own spec PreToolUse hooks, asked first.
                 spec_hooks=SessionSpecGate(provider, key),
+                **(controls.stream_options() if controls is not None else {}),
             )
+            if controls is not None:
+                controls.settle()
             # A directive tool result the reply quotes is protocol, not reply text.
             reply = "\n\n".join([*refusals, strip_quoted_markers(reply)])
             # The app's code is never the owner alone: a secret the model repeats is masked.

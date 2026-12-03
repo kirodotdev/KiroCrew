@@ -8714,7 +8714,9 @@ resume of a transcript the gateway recorded as the app's own pooled turn
 applies to the new chat it makes (§44);
 level 41 adds `ctx.host_exports`, redacted copies of the person's data the gateway makes into
 the app's own `exports` folder, behind three more `permissions.hostData` entries (§55);
-level 42 adds `ChatPanel`'s `hide` (Embedded chat `hide`).
+level 42 adds `ChatPanel`'s `hide` (Embedded chat `hide`);
+level 43 adds the pool's tool allowlist, step and credit caps and the credits and steps on
+`PooledTurn` (§32a).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -9078,6 +9080,58 @@ transcript a resume loads; the built-in offered a follow-up on it alone), it set
 `set_keep_transcript(True)` on the provider's ACP session provider (`client`) before the
 destroy and writes the record (`app_turn_transcripts.record`, §44) whose id
 `PooledTurn.resume` answers; a failed write loses the resume, never the task.
+
+**Limits and spend (level 43).** Ruling D14, option A, items 1 and 2: a pooled task may
+carry a tool allowlist that only narrows the app agent's own tools, and its result carries
+the cost and the turn count and it stops when its budget runs out. `pool.run` gains
+`tools`, `max_turns` and `max_credits` (`apps/agent_turn_limits.TaskControls`, built for
+every task, so the result always carries its spend; a task that asks for none of them
+hands the stream nothing new). `PooledTurn` gains `credits` (what the backend billed, read
+through `provider_last_turn_usage` against the stats object the session had when the gate
+let it start; Kiro and KAS bill in credits, never in dollars), `turns` (the agent's tool
+calls, one per call id, from the turn's stream and its permission requests) and `stopped`
+(`""`, `max_turns` or `max_credits`).
+
+* **The allowlist** is names in the agent spec's vocabulary, folded to Crew's
+  (`tool_names.canonical_kiro_cli_tool_name` and `KIRO_TOOL_ALIASES`: `read` and
+  `@builtin/read` are `fs_read`), `@server/tool` or `@server`; a wildcard (`*`,
+  `@builtin`, a glob) and more than 64 entries are `ValueError`. It is intersected with
+  the `tools` of the app's own registered spec, read by its path through
+  `agent_launch._read_registered_spec` (`narrow`: `*` keeps every entry, `@builtin` every
+  built-in, `@server` that server's entries, an allowlist `@server` against a spec naming
+  some of its tools keeps those tools); a name the spec does not declare is dropped, and
+  an empty result refuses the call. A spec that cannot be read refuses it too. A
+  permission request is on the list only by the identity the host read from the frame
+  (`mcp_identity_trusted` and the stamped `tool_name`: a built-in answers to
+  `tool_names.builtin_names`, deny-only aliases left out, an MCP call to `@server` and
+  `@server/tool`), never by its title. An allowlisted task must name its agent.
+* **Nothing skips the floor.** A call the spec approves itself never raises a permission
+  request, so no allowlist could be asked of it: a task with an allowlist is refused when
+  the agent's spec has a non-empty `allowedTools`, a server `autoApprove`, a
+  `permissions` rule that is not `deny` or `ask`, or a `toolsSettings` grant key
+  (`allowedPaths`, `allowedCommands`, `autoAllowReadonly`, `allowedServices`,
+  `trustedAgents`), a malformed value of any of them included (`preapproves`). The reads
+  and searches kiro-cli runs itself inside the session's folder raise no request either.
+* **The budget.** `max_turns` (a positive int) caps the steps and `max_credits` (a
+  positive number) the billed credits. The step past the cap, or any event once the
+  credits on the session's live stats reach their cap, stops the task: the provider is
+  asked to cancel in a task of its own (so the stream keeps reading the backend's
+  cancelled end), every later permission request is refused (`turn_budget`), and the
+  cancel is settled, bounded, before the session is destroyed. Kiro and KAS report a
+  prompt's credits when the prompt closes, so the credit cap stops a call there and no
+  sooner.
+* **The floor.** Every permission request of a task with an allowlist or a cap is asked
+  first of `TaskControls.floor`, through `stream_and_collect`'s `turn_floor` into
+  `_resolve_permission`, right after a reject-all policy and before the spec hooks, the
+  always-enforced deny checks and the hook gate. A `(reason, mechanism)` it returns is
+  logged as a `denied` `tool_invocation` row with `metadata.mechanism` (`turn_budget`,
+  `turn_allowlist`), steered as surface policy and rejected; nobody is asked. A floor that
+  raises refuses. A call it lets through takes the task's ordinary path: the hook gate and
+  the gateway's approval prompt.
+
+Writers: `apps/agent_turn_limits.py`, `llm_helpers_parts/tool_approval.py` and
+`llm_helpers_parts/turn_stream.py` (`turn_floor`). Tests:
+`test/test_app_agent_turn_limits.py`.
 
 **Untrusted text** (`apps/untrusted_text_sdk.UntrustedTextSDK`, `ctx.untrusted`).
 Always present, built in `AppContext.__post_init__` from `name`, because it adds no
@@ -10983,6 +11037,15 @@ False. That is what lets an app tell a grant a person took away from a slot it n
 granted (a new slot after a restart), and not mint it again over the person's choice. It
 only reads: `scope_remaining_secs` neither expires a lapsed grant nor writes a row, and a
 malformed name raises `ValueError` as `hold` does.
+
+**A pooled task's grant** (level 44). `hold_turn_grant(app, name, *, ttl_secs, holds)` is
+the slot-less form of `hold`, for an unattended pooled task (§32a): no slot, a scope of its
+own namespace (`turn_scope`, `app:<app>:turn:<name>:autoapprove`, so no slot grant an app
+names can address it), *holds* the caller seam's own declaration reading (there
+`permissions.unattended`, never `workerAutoApprove`) asked before the mint and again once
+the scope is registered, the same `activate_scoped` ceiling, audit and cap, and the same
+`_held` registry, so `revoke_app` ends it with the app. `turn_grant_live` is the
+per-approval `is_scope_active` read and `release_turn_grant` ends it when the task does.
 
 **Seam level.** The seam itself adds no level; an app feature-detects it
 with `getattr(ctx, "auto_approve", None)`, which is `None` on an older host and for an app

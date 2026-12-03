@@ -35,6 +35,10 @@ fixes what the app must not choose:
 * **Events the app may see.** ``on_event`` gets one :class:`TurnEvent` per tool the
   agent calls: the kind, the tool's title through the credential redactor and cut to
   :data:`MAX_EVENT_TITLE_CHARS`, and the step count. Never the tool's input or output.
+* **What it spent, and its limits (level 43).** :class:`PooledTurn` carries the credits
+  the backend billed and the agent's steps. A task may carry a tool allowlist that only
+  narrows the agent's own tools, and a step and a credit cap that stop it
+  (``agent_turn_limits``).
 
 Every refusal raises after one Security Event Log denial row (``agent_turn``), as the
 level-2 turn's spawn refusal does. Nothing here names an app.
@@ -48,11 +52,12 @@ import logging
 import os
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.apps.agent_turn_limits import TaskControls
 from kiro_crew.apps.agent_turn_sdk import (
     _ONESHOT_LABEL_RE,
     DEFAULT_CANCEL_ACK_SECS,
@@ -143,10 +148,17 @@ class TurnEvent:
 
 @dataclass(frozen=True)
 class PooledTurn:
-    """What one pooled task answered: the reply, and its resume id (``""`` when none)."""
+    """What one pooled task answered: the reply, its resume id (``""`` when none), what it
+    spent and, when a cap stopped it, which (level 43)."""
 
     reply: str
     resume: str = ""
+    #: The credits the backend billed for the task (Kiro and KAS bill in credits).
+    credits: float = 0.0
+    #: The agent's steps: its tool calls, each counted once.
+    turns: int = 0
+    #: ``""``, or ``agent_turn_limits.STOP_MAX_TURNS`` / ``STOP_MAX_CREDITS``.
+    stopped: str = ""
 
 
 def _refuse(app: str, agent: str, reason: str) -> AgentTurnRefused:
@@ -286,6 +298,9 @@ class AgentTurnPool:
         timeout_secs: float | None = None,
         cancel_ack_secs: float = DEFAULT_CANCEL_ACK_SECS,
         keep_transcript: bool = False,
+        tools: Sequence[str] | None = None,
+        max_turns: int | None = None,
+        max_credits: float | None = None,
     ) -> PooledTurn:
         """Run *text* as one task on a session of its own and return what it answered.
 
@@ -299,9 +314,15 @@ class AgentTurnPool:
         ignored. With *keep_transcript*, a task that answers keeps its transcript and
         :attr:`PooledTurn.resume` names the gateway's record of it.
 
-        Raises :class:`AgentTurnRefused` for a work dir or a spawn ceiling that refuses,
-        ``ValueError`` for a malformed label, model or effort (each after a denial
-        row), ``asyncio.TimeoutError`` for the budget and ``TurnRefused`` for admission.
+        Level 43 (``agent_turn_limits``): *tools* is an allowlist that narrows the
+        agent's own tools, and a call off it is refused; *max_turns* caps the agent's
+        steps and *max_credits* the credits billed, and either stops the task, which
+        :attr:`PooledTurn.stopped` then names. *tools* needs *agent*.
+
+        Raises :class:`AgentTurnRefused` for a work dir, a spawn ceiling or an allowlist
+        that refuses, ``ValueError`` for a malformed label, model, effort, allowlist or
+        cap (each after a denial row), ``asyncio.TimeoutError`` for the budget and
+        ``TurnRefused`` for admission.
         """
         sdk = self._sdk
         app = sdk.app_name
@@ -316,6 +337,18 @@ class AgentTurnPool:
                 raise _bad_value(app, agent, "the effort is not a reasoning-effort level")
         if on_event is not None and not callable(on_event):
             raise TypeError("on_event must be callable")
+        try:
+            controls = TaskControls.build(
+                app, tools=tools, max_turns=max_turns, max_credits=max_credits
+            )
+        except ValueError as exc:
+            raise _bad_value(app, agent, str(exc)) from None
+        if controls.needs_spec:
+            if not agent:
+                raise _bad_value(app, agent, "an allowlisted task names its agent")
+            reason = await asyncio.to_thread(controls.spec_refusal, agent)
+            if reason:
+                raise _refuse(app, agent, reason)
         open_kwargs: dict[str, Any] = {}
         if model:
             open_kwargs["model"] = model
@@ -326,7 +359,7 @@ class AgentTurnPool:
             if reason:
                 raise _refuse(app, agent, reason)
             open_kwargs["cwd"] = cwd
-        observer = _tool_observer(app, on_event) if on_event is not None else None
+        feed = _tool_observer(app, on_event) if on_event is not None else None
         key = sdk.check_key(f"{app}-{label}-{uuid.uuid4().hex}")
         await self._bound.acquire()
         try:
@@ -335,12 +368,14 @@ class AgentTurnPool:
                 text,
                 agent=agent,
                 open_kwargs=open_kwargs,
-                observer=observer,
+                observer=_observers(controls.observe, feed),
                 timeout_secs=timeout_secs,
                 cancel_ack_secs=cancel_ack_secs,
                 keep_transcript=keep_transcript,
+                controls=controls,
             )
         finally:
+            await controls.close()
             self._bound.release()
 
     async def _run_task(
@@ -354,6 +389,7 @@ class AgentTurnPool:
         timeout_secs: float | None,
         cancel_ack_secs: float,
         keep_transcript: bool,
+        controls: TaskControls,
     ) -> PooledTurn:
         sdk = self._sdk
         sessions = sdk._manager()
@@ -366,17 +402,26 @@ class AgentTurnPool:
                 cancel_ack_secs=cancel_ack_secs,
                 open_kwargs=open_kwargs,
                 observer=observer,
+                controls=controls,
             )
             resume = (
                 await _keep_resumable(sdk.app_name, sessions, key, provider)
                 if keep_transcript
                 else ""
             )
-            return PooledTurn(reply=reply, resume=resume)
+            return PooledTurn(
+                reply=reply,
+                resume=resume,
+                credits=controls.credits,
+                turns=controls.steps,
+                stopped=controls.stopped,
+            )
         finally:
             from kiro_crew.apps.agent_launch import unbind_session_app_agent
             from kiro_crew.skill_scope_pin import pin_session_skill_spec
 
+            # A stop's cancel settles before the session ends.
+            await controls.close()
             # The key is never used again, so its own-agent verdict, its binding to
             # the registered spec and its skill pin go with it.
             _own_agent_by_session.pop(key, None)
@@ -386,6 +431,19 @@ class AgentTurnPool:
                 logger.debug("%s: pooled session destroy failed", sdk.app_name, exc_info=True)
             unbind_session_app_agent(key)
             pin_session_skill_spec(key, None)
+
+
+def _observers(
+    *observers: Callable[[Any], Awaitable[None]] | None,
+) -> Callable[[Any], Awaitable[None]]:
+    """One raw-event observer that awaits each of *observers* in turn (``None`` skipped)."""
+    present = [observer for observer in observers if observer is not None]
+
+    async def _observe(event: Any) -> None:
+        for observer in present:
+            await observer(event)
+
+    return _observe
 
 
 def _keep_transcript(provider: Any) -> None:
