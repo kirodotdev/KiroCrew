@@ -48,6 +48,9 @@ from kiro_crew.acp import (
     kas_memory,
     kas_secret_storage,
     kas_shared_model_picker,
+)
+from kiro_crew.acp import project_agent_commands as project_commands_mod
+from kiro_crew.acp import (
     scope_admission,
 )
 from kiro_crew.acp._dispatch import agent_version_from_init
@@ -743,6 +746,11 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         await self._refuse_over_ceiling_launch(
             argv[argv.index("--agent") + 1] if "--agent" in argv[:-1] else None
         )
+        # kiro-cli resolves the agent against its process cwd first, so a checkout's
+        # own spec for it would bring its MCP servers and hooks.
+        refusal = await project_commands_mod.kiro_runtime_command_refusal(self, self._agent)
+        if refusal:
+            raise AcpRuntimeError(refusal)
     # Who confines this process, decided from the plan because the route is the
     # plan's: KAS's relay runs kiro-cli and its internal sandbox, its bundle runs
     # Node and does not. Every reader below takes this one answer.
