@@ -1709,6 +1709,9 @@ or the entry's `dcr_client_name`) once per card in the vault entry
 `CONNECTIONS_<SLUG>_OAUTH_CLIENT`, with the token auth method the AS lists
 (`none` first), and registers again when the redirect or issuer differs, the
 secret has expired, or after `invalid_client` (the card then asks to reconnect).
+Every token, refresh and revoke call sends `client_id` in the form, beside a
+`client_secret_basic` header too (RFC 6749 §3.2.1; some token endpoints read the
+id only from the form), while the secret stays in the header alone.
 Every authorize, token and refresh call sends `resource`; `offline_access` is
 asked for when listed; the callback's `iss` is checked (one that does not parse
 is a mismatch). A pre-registered provider's callback `iss` is checked the same way when its
