@@ -602,11 +602,12 @@ to record.
 So `OtlpDestination` carries four optional NARROWING fields. Each can only
 reduce or label what THAT destination receives; none of them can widen anything,
 reach the local sink, or touch another destination. All four default to no
-narrowing, so a destination that sets none of them gets the full payload.
+narrowing, so a destination that sets none of them gets the full payload, less
+the held names (`HELD_FROM_EXPORT`, dropped for every destination).
 
 | Field | Default | What it does |
 |-------|---------|--------------|
-| `allow: frozenset[str] \| None` | `None` | A metric whose name is not in the set is dropped before encoding. `None` sends every metric collected. Full instrument names, `kirocrew.` prefix included. |
+| `allow: frozenset[str] \| None` | `None` | A metric whose name is not in the set is dropped before encoding. `None` sends every metric collected except a name in `HELD_FROM_EXPORT`, which no destination receives whatever its `allow` says ([Feature days](#feature-days-held-from-export)). Full instrument names, `kirocrew.` prefix included. |
 | `point_attributes: Mapping[str, str]` | empty | Fixed pairs added to every exported data point of this destination. |
 | `resource_allow: frozenset[str] \| None` | `None` | This destination's batches carry a `Resource` reduced to these keys. A key the shared resource does not set is simply absent. |
 | `named_entity_namespaces: frozenset[str]` | empty | The namespaces whose `<namespace>.<app>` `Entity` values (apps from a registry the edition named) this destination may see. Any other namespaced `Entity` is sent as `private`, with that point's `entity_version`; empty names nothing. The local sink and `telemetry.otlp_endpoint*` entries keep names. `personal` is special: a `personal.*` value is sent only to a destination that lists it, only as `personal.<16 hex>` or `personal.other`, and the `otlp_endpoint*` entries do not keep it (`telemetry.personal_app_ids`). Counter points left with the same attributes are summed into one, so the destination sees one `private` series. |
@@ -3276,7 +3277,7 @@ Shared attributes (`metrics/usage_attrs.py`):
 | `kirocrew.tips.feedback` | counter | `action`: `shown` / `ack` / `dismiss` / `snooze` / `helpful` / `optout` / `optin` / `other`; `source`: `curated` / `catalog` / `generated` / `exploratory` / `other`; `feature`: a curated tip's id when the tip ships in `data/tips_curated.json` or is listed in the edition pool's `TipsPool.metric_tip_ids`, an exploratory tip's id when it ships in `data/tips_exploratory.json`, else the tip's doc when it is in `TIP_DOC_ALLOWLIST`, else `other` | `POST /api/tips/feedback`, after the tips state is saved (`tips_metrics.record_tip_feedback_metric`) |
 | `kirocrew.feature_video.status` | counter | `status`: `seen` / `dismissed` / `other`; `feature`: the video's feature key when it is an Explore feature id, an allowlisted doc or the stem of one, else `other` | `feature_videos.record_status`, after the status is saved |
 | `kirocrew.milestone.*` (`panel_opened`, `starter_clicked`, `reached`, `skipped`, `mark_all_done`, `notice_shown`, `features_completed`) | counter | `group`, `milestone` (catalog keys, tier keys, `all`), `surface`, `send`, `via`; `reached` adds `recommended_by` | the Explore panel and the milestone hooks (`milestones.py`); every value is checked by `milestones.closed_attrs` at the emit site |
-| `kirocrew.feature.used` | counter, **held from export** | `feature`: `install` or one of 20 counted features (`feature_days.COUNTED_FEATURES`), else `other`; `use`: `first` (the first day this home counted the feature) / `again`; `age`: the home's age at the use, `lt_15m` / `15m_1h` / `1h_1d` / `1d_2d` / `2d_7d` / `7d_30d` / `30d_90d` / `gt_90d` / `unknown`; `days_28`: local days of use in the 28 ending today, `1` / `2_3` / `4_7` / `8_14` / `15_28` / `unknown` | at most once per home, per feature, per local day, from hooks inside existing record helpers, counters and milestone operations (`feature_days.py`); in neither `PRODUCT_METRICS` nor `BEHAVIORAL_METRICS`, so the local sink records it and no product destination sends it. See [Feature days](#feature-days-held-from-export) |
+| `kirocrew.feature.used` | counter, **held from export** | `feature`: `install` or one of 20 counted features (`feature_days.COUNTED_FEATURES`), else `other`; `use`: `first` (the first day this home counted the feature) / `again`; `age`: the home's age at the use, `lt_15m` / `15m_1h` / `1h_1d` / `1d_2d` / `2d_7d` / `7d_30d` / `30d_90d` / `gt_90d` / `unknown`; `days_28`: local days of use in the 28 ending today, `1` / `2_3` / `4_7` / `8_14` / `15_28` / `unknown` | at most once per home, per feature, per local day, from hooks inside existing record helpers, counters and milestone operations (`feature_days.py`); in neither `PRODUCT_METRICS` nor `BEHAVIORAL_METRICS`, and in `HELD_FROM_EXPORT`, so the local sink records it and no network destination sends it, whatever its `allow` says. See [Feature days](#feature-days-held-from-export) |
 
 Recording is an in-memory add after the measured action commits, and a recording
 failure never changes that action's result.
@@ -3327,13 +3328,18 @@ and how soon after a home first started: at most one point per home, per
 feature, per local day of use. Every other feature counter counts events, so a
 thousand uses on one install read like one use on a thousand installs.
 
-**Held.** The name is on no export list. The build's Kiro destination sends only
-`PRODUCT_METRICS`, so the counter stays in the local sink (an operator's own
-`telemetry.otlp_endpoint*` collector that takes every metric receives it like
-any other). It joins `PRODUCT_METRICS`, and `BEHAVIORAL_METRICS` if allowed, only
-in a reviewed change after a privacy sign-off on what the points add up to: a
-per-home calendar of feature use. `product_metrics.py` lists it under PENDING,
-and `test_product_metrics.py` keeps it out.
+**Held.** The name is in `product_metrics.HELD_FROM_EXPORT`, the names no network
+destination receives until a privacy sign-off on what their points add up to,
+here a per-home calendar of feature use. `provider._build_otlp_reader` builds the
+reader of every destination (the built-in Kiro destination, each
+`telemetry.otlp_endpoint*` entry, each destination an edition supplies) and wraps
+its exporter last in `destination_filter.hold_back`, which drops a held name
+before the destination's own narrowing runs. So an `allow` of `None`, a preset
+and a list that names the counter all send nothing of it. The local sink is not
+wrapped and records it. Lifting the hold is taking the name out of
+`HELD_FROM_EXPORT` (and adding it to `PRODUCT_METRICS`, and `BEHAVIORAL_METRICS`
+if allowed), in the reviewed change that records the sign-off.
+`test/metrics/test_held_from_export.py` pins both directions.
 
 **What it counts.** The 20 values of `COUNTED_FEATURES`, each recorded by a
 hook in an existing record helper, counter or milestone operation: `chat`,

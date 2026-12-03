@@ -22,13 +22,11 @@ attribute      values
 No time, name, path, id or free text is an attribute. The raw start time stays
 in ``milestones.json``.
 
-**Held from export.** The name is in neither ``PRODUCT_METRICS`` nor
-``BEHAVIORAL_METRICS``. The build's Kiro destination sends only
-``PRODUCT_METRICS``, so this counter goes to the local sink and to no product
-destination. An operator's own ``telemetry.otlp_endpoint*`` collector that takes
-every metric receives it, as it does any other metric. It joins an export list
-only in a reviewed change after a privacy sign-off (``metrics/product_metrics.py``,
-PENDING).
+**Held from export.** The name is in ``product_metrics.HELD_FROM_EXPORT``, so
+``destination_filter.hold_back`` drops it for every network destination, whatever
+its ``allow`` says, and only the local sink records it. It is in neither
+``PRODUCT_METRICS`` nor ``BEHAVIORAL_METRICS``. The hold is lifted only in a
+reviewed change after a privacy sign-off.
 
 **State.** Three keys in the owner-only ``milestones.json``, written in the
 milestones transaction (one cross-process lock, one read-modify-write):

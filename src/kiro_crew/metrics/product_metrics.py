@@ -206,6 +206,22 @@ PRODUCT_METRICS: "frozenset[str]" = (
     | _CHAT_RUNTIME_SHARE
 )
 
+#: Names held back from EVERY network destination until a privacy review signs
+#: off what their points add up to. A PENDING name below only stays out of the
+#: product allowlist, so a destination with no ``allow`` would still send it; a
+#: held name is dropped for each destination ``provider._build_otlp_reader``
+#: builds, whatever its ``allow`` says (none, a preset, or a list that names it),
+#: by ``destination_filter.hold_back``. Only the local sink records it. Lifting a
+#: hold is removing the name here, in the reviewed change that records the
+#: sign-off (and adding it to PRODUCT_METRICS, if it is to reach product
+#: destinations at all).
+#:
+#:   kirocrew.feature.used -- each point says which feature one home used on
+#:     which local day, how old the home is and on how many of the last 28 days it
+#:     used it: a per-home calendar of use that no other series makes
+#:     (``kiro_crew.feature_days``).
+HELD_FROM_EXPORT: "frozenset[str]" = frozenset({"kirocrew.feature.used"})
+
 # PENDING -- reviewed for export but NOT exportable yet. Each one joins
 # PRODUCT_METRICS in the change that clears its reason, not before.
 #
@@ -230,14 +246,7 @@ PRODUCT_METRICS: "frozenset[str]" = (
 # nothing while reading as if it did:
 #   kirocrew.knowledge.searched
 #
-# Held on a privacy sign-off:
-#   kirocrew.feature.used -- every attribute is closed (``feature_days``), but each
-#     point says which feature one home used on which local day, how old the home
-#     is and how many of the last 28 days it used it: a per-home calendar of use no
-#     other exported series makes. It stays in the local sink until a privacy
-#     review signs that profile off, then joins here, and BEHAVIORAL_METRICS if the
-#     review allows the behavioral scope, each in its own reviewed change. A
-#     negative guard in test_product_metrics.py keeps it out until then.
+# Held on a privacy sign-off, from every destination: HELD_FROM_EXPORT above.
 #
 # Held on the kind oracle:
 #   kirocrew.crew.session.tree.roots -- an observable gauge declared outside
