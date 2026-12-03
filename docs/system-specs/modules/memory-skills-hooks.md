@@ -2654,12 +2654,14 @@ tile again in place; a tab that mounts for another store drops them, a new
 build drops them, and a page reload starts empty. A re-read tile that no longer
 holds a row keeps it drawn at its last place until the re-read pass ends, so a
 row that moved to a tile read later never blinks out. When a pass has read again
-every tile the current kind filter and bounds need, every other cached tile (of
-another filter, of bounds the layout no longer has, or a whole-store read the
-total has outgrown) is dropped with the rows only it held (`NodeCache.retain`);
-until then the old tiles stay drawn, so a change of filter or bounds never
-empties the picture and the cache holds at most one filter's set of tiles once
-a pass ends. Overview clusters still include all
+every tile the current kind filter and bounds need, every other cached tile that
+was read before the store last changed (of another filter, of bounds the layout
+no longer has, or a whole-store read the total has outgrown) is dropped with the
+rows only it held (`NodeCache.retain`): no pass would read it again. Until then
+the old tiles stay drawn, so a change of filter or bounds never empties the
+picture. Another filter's tiles read since the last store change stay, so going
+back to that filter reads nothing; the next store change makes them stale and the
+pass after it drops them. Overview clusters still include all
 kinds until cluster replies carry per-kind counts. A tile is read in the
 background and joins the drawing when it arrives; a fresh cached tile is not read
 again, and no tile is evicted. A store change under one build (a row placed,
