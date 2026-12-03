@@ -65,3 +65,29 @@ async def test_a_fork_onto_another_store_starts_with_none(tmp_path, monkeypatch)
     child = await _fork(state)
 
     assert pinned_memory.load(slot_history_key(child), state.conversation_log).pins == ()
+
+
+@pytest.mark.asyncio
+async def test_a_fork_carries_only_the_newest_pins_its_header_can_keep(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state, parent_key = _seeded_state(tmp_path)
+    many = pinned_memory.Pins(
+        "", tuple(pinned_memory.Pin("fact", f"user.k{n}", "r1", float(n)) for n in range(6))
+    )
+    log = state.conversation_log
+    assert pinned_memory.save(parent_key, _PINS, many, log)
+    metadata, _ = log.get_metadata_status(parent_key)
+    two = replace(many, pins=many.pins[-2:])
+    room = pinned_memory._line_bytes(
+        {**metadata, "_probe": "x" * 200}, {pinned_memory.FIELD: two.to_json()}
+    )
+    monkeypatch.setattr(pinned_memory, "HEADER_MAX_BYTES", room)
+
+    child = await _fork(state)
+
+    kept = pinned_memory.load(slot_history_key(child), log).pins
+    assert kept and len(kept) < len(many.pins)
+    assert [p.id for p in kept] == [p.id for p in many.pins[-len(kept) :]]
+    assert pinned_memory.load(parent_key, log) == many

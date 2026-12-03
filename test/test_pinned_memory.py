@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -142,6 +143,13 @@ def _pin_now(world, kind: str, record_id: str, store: str = "") -> pm.Pins:
     after = pm.Pins(store, (*before.pins, pm.Pin(kind, record_id, record.incarnation, 1.0)))
     assert pm.save(_KEY, before, after)
     return after
+
+
+def _last_line(block: str) -> str:
+    """The block's last line before its end frame."""
+    lines = block.splitlines()
+    assert lines[-1] == pm.PINNED_MEMORY_END
+    return lines[-2]
 
 
 class TestHeader:
@@ -276,57 +284,71 @@ class TestSend:
         assert "user.target: " + "z" * 3000 in pm.compaction_block(_KEY)
         assert world.log.notices() == []
 
-    def test_a_memory_larger_than_the_whole_block_is_named_left_out(self, world, monkeypatch):
+    def test_a_memory_larger_than_the_whole_block_is_named_to_the_agent_only(
+        self, world, monkeypatch
+    ):
         store = world.store("")
         monkeypatch.setattr(pm, "HARD_CHARS", 500)
         _pin_now(world, "fact", _fact(store, "user.small", "fits"))
         _pin_now(world, "fact", _fact(store, "user.big", "b" * 600))
+        rows = len(world.log.rows.get(_KEY, []))
         block = pm.compaction_block(_KEY)
         assert "user.small: fits" in block and "b" * 600 not in block
-        rows = [r for r in world.log.rows[_KEY] if r["meta"].get("reason") == pm.SAID_LEFT_OUT]
-        assert [m["id"] for m in rows[0]["meta"]["memories"]] == ["user.big"]
+        assert "user.big" in _last_line(block)
+        assert len(world.log.rows.get(_KEY, [])) == rows
 
     def test_over_the_total_the_newest_pins_that_fit_are_sent(self, world, monkeypatch):
         store = world.store("")
         monkeypatch.setattr(pm, "HARD_CHARS", 3 * 1010)
         for n in range(5):
             _pin_now(world, "fact", _fact(store, f"user.rule{n}", f"{n} " + "y" * 990))
+        rows = len(world.log.rows.get(_KEY, []))
+        pins = pm.load(_KEY)
         block = pm.compaction_block(_KEY)
         sent = [line.split("]")[0] for line in block.splitlines() if line.startswith("- [fact")]
         # The three most recently pinned, in the order they were pinned.
         assert sent == ["- [fact user.rule2", "- [fact user.rule3", "- [fact user.rule4"]
-        rows = [r for r in world.log.rows[_KEY] if r["meta"].get("reason") == pm.SAID_LEFT_OUT]
-        assert [m["id"] for m in rows[0]["meta"]["memories"]] == ["user.rule0", "user.rule1"]
-        # Said once: the next send leaves the same pins out and says nothing.
-        pm.compaction_block(_KEY)
-        assert len([r for r in world.log.rows[_KEY] if r["meta"].get("reason") == "left_out"]) == 1
+        last = _last_line(block)
+        assert "user.rule0" in last and "user.rule1" in last and "user.rule2" not in last
+        # Named by value, not by key, and never as a chat row or a mark on the pins.
+        assert "0 yyy" in last and "user.rule0: " not in last
+        assert len(world.log.rows.get(_KEY, [])) == rows and pm.load(_KEY) == pins
+        # The same block after the next compaction.
+        assert pm.compaction_block(_KEY) == block
 
-    def test_the_left_out_line_comes_again_once_the_set_changes(self, world, monkeypatch):
+    def test_the_last_line_follows_the_pins_that_do_not_fit(self, world, monkeypatch):
         store = world.store("")
         monkeypatch.setattr(pm, "HARD_CHARS", 2 * 1010)
         for n in range(3):
             _pin_now(world, "fact", _fact(store, f"user.rule{n}", f"{n} " + "y" * 990))
-        pm.compaction_block(_KEY)
+        assert "user.rule1" not in _last_line(pm.compaction_block(_KEY))
         _pin_now(world, "fact", _fact(store, "user.rule3", "3 " + "y" * 990))
-        pm.compaction_block(_KEY)
-        rows = [r for r in world.log.rows[_KEY] if r["meta"].get("reason") == "left_out"]
-        assert [[m["id"] for m in r["meta"]["memories"]] for r in rows] == [
-            ["user.rule0"],
-            ["user.rule0", "user.rule1"],
-        ]
+        last = _last_line(pm.compaction_block(_KEY))
+        assert "user.rule0" in last and "user.rule1" in last
+        monkeypatch.setattr(pm, "HARD_CHARS", 30_000)
+        block = pm.compaction_block(_KEY)
+        assert _last_line(block).startswith("- [fact user.rule3]")
+        assert world.log.notices() == []
 
-    def test_a_pin_that_fits_again_is_told_again_when_it_is_next_left_out(self, world, monkeypatch):
+    def test_the_newest_by_pin_time_is_kept_wherever_it_sits(self, world, monkeypatch):
         store = world.store("")
         monkeypatch.setattr(pm, "HARD_CHARS", 1010)
         for n in range(2):
             _pin_now(world, "fact", _fact(store, f"user.rule{n}", f"{n} " + "y" * 990))
-        pm.compaction_block(_KEY)
-        monkeypatch.setattr(pm, "HARD_CHARS", 3000)
-        pm.compaction_block(_KEY)
-        assert all(pm.SAID_LEFT_OUT not in p.said for p in pm.load(_KEY).pins)
+        before = pm.load(_KEY)
+        first, second = before.pins
+        after = pm.Pins("", (replace(first, pinned_at=9.0), second))
+        assert pm.save(_KEY, before, after)
+        block = pm.compaction_block(_KEY)
+        assert "- [fact user.rule0]" in block and "user.rule1" in _last_line(block)
+
+    def test_the_last_line_names_at_most_ten_left_out_pins(self, world, monkeypatch):
+        store = world.store("")
         monkeypatch.setattr(pm, "HARD_CHARS", 1010)
-        pm.compaction_block(_KEY)
-        assert len([r for r in world.log.rows[_KEY] if r["meta"].get("reason") == "left_out"]) == 2
+        for n in range(13):
+            _pin_now(world, "fact", _fact(store, f"user.rule{n:02}", f"{n} " + "y" * 990))
+        last = _last_line(pm.compaction_block(_KEY))
+        assert "user.rule09" in last and "user.rule10" not in last and "user.rule12" not in last
 
     def test_a_credential_in_a_pinned_memory_is_redacted_before_it_is_sent(self, world):
         from kiro_crew.testing.synthetic_credentials import github_classic
@@ -464,6 +486,40 @@ class TestRoute:
         gone = _route_call(world, monkeypatch, {"op": "unpin", "kind": "fact", "id": "user.target"})
         assert gone["reason"] == "not_pinned"
         assert pm.load(_KEY).pins == ()
+
+    def test_a_pin_past_the_header_limit_is_refused_to_the_agent_only(self, world, monkeypatch):
+        from kiro_crew.mcp_tools import learn
+
+        store = world.store("")
+        for key in ("user.a", "user.b", "user.c"):
+            _fact(store, key)
+        for key in ("user.a", "user.b"):
+            _route_call(world, monkeypatch, {"op": "pin", "kind": "fact", "id": key})
+        pins, rows = pm.load(_KEY), len(world.log.rows[_KEY])
+        monkeypatch.setattr(pm, "HEADER_MAX_BYTES", pm._line_bytes(world.log.meta[_KEY], {}) + 8)
+        out = _route_call(world, monkeypatch, {"op": "pin", "kind": "fact", "id": "user.c"})
+        assert out == {"ok": False, "reason": "pins_full", "count": 2}
+        assert pm.load(_KEY) == pins and len(world.log.rows[_KEY]) == rows
+        assert not learn._pin_answer("pin", out).startswith("Refused:")
+        # Unpinning still works, and makes room.
+        _route_call(world, monkeypatch, {"op": "unpin", "kind": "fact", "id": "user.a"})
+        monkeypatch.setattr(pm, "HEADER_MAX_BYTES", pm._line_bytes(world.log.meta[_KEY], {}) + 200)
+        out = _route_call(world, monkeypatch, {"op": "pin", "kind": "fact", "id": "user.c"})
+        assert out["ok"] is True
+
+    def test_remember_and_pin_past_the_header_limit_writes_nothing(self, world, monkeypatch):
+        from kiro_crew.memory_provider.builtin import BuiltinMemoryProvider
+
+        store = world.store("")
+        monkeypatch.setattr(BuiltinMemoryProvider, "_vectors", lambda self, scope: store)
+        monkeypatch.setattr(pm, "HEADER_MAX_BYTES", pm._line_bytes(world.log.meta[_KEY], {}) + 8)
+        content = "The staging cluster for this project is staging-2 in us-west-2."
+        body = {"op": "remember_and_pin", "kind": "fact", "content": content}
+        assert _route_call(world, monkeypatch, body)["reason"] == "pins_full"
+        directive = {"op": "remember_and_pin", "kind": "directive", "content": "Ask first."}
+        assert _route_call(world, monkeypatch, directive)["reason"] == "pins_full"
+        assert pm.load(_KEY).pins == ()
+        assert store.db.execute("SELECT COUNT(*) FROM semantic_memory").fetchone()[0] == 0
 
     def test_pin_refuses_a_record_that_is_not_live(self, world, monkeypatch):
         store = world.store("")
@@ -1232,6 +1288,27 @@ class TestLifeIds:
         body = {"op": "pin", "kind": "fact", "id": "user.target"}
         assert _route_call(world, monkeypatch, body) == {"ok": False, "reason": "no_identity"}
         assert pm.load(_KEY).pins == ()
+
+
+def test_the_newest_pins_that_fit_the_header_are_kept_in_pin_order(monkeypatch):
+    metadata = {"_type": "metadata", "memory_mode": "persistent"}
+    pins = pm.Pins(
+        "", tuple(pm.Pin("fact", f"user.k{n}", "r", float(t)) for n, t in enumerate([5, 1, 4, 2]))
+    )
+    assert pm.newest_that_fit_header(metadata, pins) == pins
+    one = pm.Pins("", pins.pins[:1])
+    room = pm._line_bytes(metadata, {pm.FIELD: replace(one, pins=pins.pins[:2]).to_json()})
+    monkeypatch.setattr(pm, "HEADER_MAX_BYTES", room)
+    kept = pm.newest_that_fit_header(metadata, pins)
+    # Pinned at 5 and 4, the two newest, in the order they sit.
+    assert [p.id for p in kept.pins] == ["user.k0", "user.k2"]
+    assert pm.header_fits(metadata, kept)
+
+
+def test_the_header_limit_leaves_room_under_the_shared_one():
+    from kiro_crew.history import TRANSCRIPT_HEADER_MAX_BYTES
+
+    assert 0 < pm.HEADER_MAX_BYTES < TRANSCRIPT_HEADER_MAX_BYTES
 
 
 def test_the_callers_of_the_pin_internals_are_listed():

@@ -150,6 +150,28 @@ def test_only_included_entries_are_acted_on(chat):
     assert chat.store.get_semantic(rows["m2"].record_id) is None
 
 
+def test_an_entry_past_the_header_limit_saves_and_pins_nothing(chat, monkeypatch):
+    chat.pins(("m1", "The staging cluster is staging-2"), ("m2", "The prod cluster is prod-7"))
+    rows = _plan(chat)
+    metadata = chat.log.get_metadata(_KEY)
+    # Room for one pin and its receipt, not two.
+    one = pm.Pins("", (pm.Pin("fact", "x" * 256, "x" * 64, 1.0),))
+    room = pm._line_bytes(
+        metadata, {pm.FIELD: one.to_json(), mig.RECEIPTS_FIELD: {"m1": "x" * 300}}
+    )
+    monkeypatch.setattr(pm, "HEADER_MAX_BYTES", room + 40)
+    before = _snapshot(chat.store)
+    out = _apply(chat, rows, {"m1", "m2"})
+    assert out["m1"].outcome == "pinned" and out["m2"].outcome == "refused"
+    assert [p.id for p in pm.load(_KEY, chat.log).pins] == [rows["m1"].record_id]
+    assert set(mig.receipts_of(chat.log.get_metadata(_KEY))) == {"m1"}
+    # No fact was written for the entry that could not be pinned.
+    assert chat.store.get_semantic(rows["m2"].record_id) is None
+    assert set(_snapshot(chat.store)["semantic"]) - set(before["semantic"]) == {
+        rows["m1"].record_id
+    }
+
+
 def test_a_second_run_does_nothing(chat):
     chat.pins(("m1", "The staging cluster is staging-2"))
     rows = _plan(chat)

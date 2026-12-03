@@ -33,7 +33,10 @@ incognito one may list, pin and unpin existing memories but saves none.
 Sizes: a chat may pin any number of memories, each sent whole (every kind's writer
 already bounds one memory far below the block). The one guard is the whole block: when
 the pins together pass :data:`HARD_CHARS`, the most recently pinned that fit are sent and
-the chat is told once which were left out, until that changes.
+the block's last line tells the agent, and only the agent, which were left out and to
+unpin the ones the chat does not need now. The person sees nothing of it. Apart from
+that, the list itself must fit the metadata line (:data:`HEADER_MAX_BYTES`): a pin that
+would pass it is refused to the agent, and a fork carries the newest that fit.
 """
 
 from __future__ import annotations
@@ -62,15 +65,17 @@ NOTICE_KIND: Final = "pinned_memory_notice"
 SAID_DELETED: Final = "deleted"
 SAID_REPLACED: Final = "replaced"
 SAID_EXPIRED: Final = "expired"
-#: A pin the last send left out because the block was full.
-SAID_LEFT_OUT: Final = "left_out"
-_SAID: Final = frozenset({SAID_DELETED, SAID_REPLACED, SAID_EXPIRED, SAID_LEFT_OUT})
+_SAID: Final = frozenset({SAID_DELETED, SAID_REPLACED, SAID_EXPIRED})
 #: The header every block opens with, so the model never reads it as the user.
 PINNED_MEMORY_PREFIX: Final = "[Kiro Crew pinned memory]"
 PINNED_MEMORY_END: Final = "[End of pinned memory]"
 #: Sent text the block never passes: under the 37,000-char rule budget, and about 40
 #: person-taught rules at their p90 length (688 chars, 456 rules in one real store).
 HARD_CHARS: Final = 30_000
+#: Bytes the transcript's metadata line may reach with its pins: the 64 KiB
+#: ``TRANSCRIPT_HEADER_MAX_BYTES`` every header reader takes, less 8 KiB for the line's
+#: other fields. A line past that is skipped by export, import and the deferred notes.
+HEADER_MAX_BYTES: Final = 56 * 1024
 #: Sessions whose render gate this process keeps.
 # shortcut: an LRU bound, so a session idle past 512 others reads as "no build yet"
 # and gets no mid-turn send until its next prompt build; make it per-slot state if
@@ -90,12 +95,18 @@ _NOTICES: Final = {
     SAID_REPLACED: "A pinned lesson was replaced by a newer one; the newer one is pinned now.",
     SAID_EXPIRED: "A pinned memory has expired. It is still sent because it is pinned.",
 }
-#: The one line a full block gives, naming the pins it left out.
-_LEFT_OUT_NOTICE: Final = (
-    "Not all pinned memories fit, so these are not sent: {names}. Unpin some to send them."
+#: The block's last line when not every pin fits: for the agent only, never a chat row.
+_LEFT_OUT_LINE: Final = (
+    "Pinned but not sent, as together they are too long: {names}. Unpin the ones this "
+    "chat no longer needs (pinned_memory, op=unpin) so the rest fit; op=list shows "
+    "their text.\n"
 )
 #: Characters of each left-out memory the line quotes.
 _LEFT_OUT_QUOTE: Final = 40
+#: Left-out pins the line names; the rest are counted.
+# shortcut: a count bound so a chat with hundreds of pins left out keeps the line
+# short; name them all if an agent ever needs the line itself to find one.
+_LEFT_OUT_NAMED: Final = 10
 
 
 @dataclass(frozen=True)
@@ -247,6 +258,46 @@ def can_hold_pins(session_key: str, log: Any = None) -> bool:
     return log._metadata_projection._metadata_replacement(session_key, head, {}) is not None
 
 
+class HeaderFull(Exception):
+    """The metadata line cannot hold these pins; nothing was written."""
+
+
+def _line_bytes(metadata: Mapping[str, Any], fields: Mapping[str, Any]) -> int:
+    """The bytes of the metadata line *metadata* becomes with *fields*, as the writer serializes it."""
+    from kiro_crew.history_projection import metadata_record_for_update
+
+    record = metadata_record_for_update(dict(metadata), dict(fields), healing_corrupt_line=False)
+    return len(json.dumps(record).encode("utf-8")) + 1
+
+
+def header_fits(
+    metadata: Mapping[str, Any], pins: Pins, extra: Mapping[str, Any] | None = None
+) -> bool:
+    """Whether the line *metadata* holds stays within :data:`HEADER_MAX_BYTES` with *pins*."""
+    return _line_bytes(metadata, {FIELD: pins.to_json(), **(extra or {})}) <= HEADER_MAX_BYTES
+
+
+def room_for_one_more(metadata: Mapping[str, Any], pins: Pins, kind: str) -> bool:
+    """Whether one more pin of *kind* fits the line, before its id is known."""
+    # shortcut: the id and life are sized at 256 and 64 characters, past any key a
+    # writer mints today; size the real pin if a longer id ever appears.
+    probe = Pin(kind, "x" * 256, "x" * 64, time.time())
+    return header_fits(metadata, pins.with_pin(probe))
+
+
+def newest_that_fit_header(metadata: Mapping[str, Any], pins: Pins) -> Pins:
+    """*pins* cut to the most recently pinned the line *metadata* holds can keep, in pin order."""
+    room = HEADER_MAX_BYTES - _line_bytes(metadata, {FIELD: replace(pins, pins=()).to_json()})
+    kept: set[tuple[str, str]] = set()
+    for pin in sorted(reversed(pins.pins), key=lambda p: p.pinned_at, reverse=True):
+        # Each pin costs its JSON, and every one after the first the ", " before it.
+        room -= len(json.dumps(pin.to_json()).encode("utf-8")) + (2 if kept else 0)
+        if room < 0:
+            break
+        kept.add(pin.ref)
+    return replace(pins, pins=tuple(p for p in pins.pins if p.ref in kept))
+
+
 def save(
     session_key: str,
     before: Pins,
@@ -256,29 +307,43 @@ def save(
     binding: Binding | None = None,
     extra: Mapping[str, Any] | None = None,
     guard: Callable[[Mapping[str, Any]], bool] | None = None,
+    check_room: bool = False,
 ) -> bool:
     """Write *after* when the line still holds *before*; ``True`` once it is on disk.
 
     A transcript that does not exist (deleted meanwhile) is never recreated, and a
     write another writer beat is refused rather than overwritten. With *binding*,
     the chat's mode is checked again against the line the write holds. *extra* are
-    more fields for the same line, written only when *guard* also accepts it.
+    more fields for the same line, written only when *guard* also accepts it. With
+    *check_room*, a write that would pass :data:`HEADER_MAX_BYTES` is refused with
+    :class:`HeaderFull`, checked against the line the write holds.
     """
+    fields = {FIELD: after.to_json(), **(extra or {})}
+    full = False
+
+    def _accept(metadata: Mapping[str, Any]) -> bool:
+        nonlocal full
+        if not (
+            _stored(metadata) == before
+            and (guard is None or guard(metadata))
+            and (binding is None or still_bound(binding, metadata))
+        ):
+            return False
+        full = check_room and _line_bytes(metadata, fields) > HEADER_MAX_BYTES
+        return not full
+
     try:
-        return bool(
+        saved = bool(
             _log(log).update_metadata_if(
-                session_key,
-                {FIELD: after.to_json(), **(extra or {})},
-                lambda metadata: _stored(metadata) == before
-                and (guard is None or guard(metadata))
-                and (binding is None or still_bound(binding, metadata)),
-                require_existing=True,
-                require_write=True,
+                session_key, fields, _accept, require_existing=True, require_write=True
             )
         )
     except Exception:
         logger.warning("pinned memory: could not write the pins of %s", session_key, exc_info=True)
         return False
+    if full:
+        raise HeaderFull(session_key)
+    return saved
 
 
 # ── Records ──
@@ -439,21 +504,6 @@ def _say(session_key: str, reason: str, pin: Pin, log: Any) -> None:
     _give(session_key, _NOTICES[reason], notice_meta(reason, pin), log)
 
 
-def _say_left_out(session_key: str, left: list[tuple[Pin, Record]], log: Any) -> None:
-    """Give the one line naming the pins a full block left out. Never raises."""
-    names = ", ".join(f"“{_quote(record.text)}”" for _pin, record in left)
-    meta = {
-        "kind": NOTICE_KIND,
-        "reason": SAID_LEFT_OUT,
-        "memories": [{"kind": pin.kind, "id": pin.id} for pin, _record in left],
-    }
-    _give(session_key, _LEFT_OUT_NOTICE.format(names=names), meta, log)
-
-
-def _quote(text: str) -> str:
-    return text if len(text) <= _LEFT_OUT_QUOTE else text[: _LEFT_OUT_QUOTE - 1] + "…"
-
-
 def _give(session_key: str, text: str, meta: dict[str, Any], log: Any) -> None:
     """Append one notice row, through the dashboard's sink when it takes it."""
     try:
@@ -475,7 +525,7 @@ class _Settled:
     after: Pins
     said: list[tuple[str, Pin]] = field(default_factory=list)
     entries: list[tuple[Pin, Record]] = field(default_factory=list)
-    #: The pins the block left out, when one of them was not left out before.
+    #: The pins too many to fit the block, in pin order: named to the agent only.
     left_out: list[tuple[Pin, Record]] = field(default_factory=list)
 
 
@@ -530,25 +580,19 @@ def _settle(pins: Pins, vectors: Any, *, now: float, kinds: frozenset[str]) -> _
 
 
 def _fit(out: _Settled) -> _Settled:
-    """Keep the most recently pinned entries that fit :data:`HARD_CHARS`, in pin order.
+    """Keep the most recently pinned entries that fit :data:`HARD_CHARS`, sent in pin order.
 
-    Each pin left out is marked ``left_out``, and a pin that fits again is unmarked, so
-    the chat is told once per change of what was left out.
+    The rest go to ``left_out``, in pin order, for the block's last line. The same pins
+    and texts always give the same split, so every compaction sends the same block.
     """
-    chars, kept, left = 0, set(), []
-    for pin, record in reversed(out.entries):
-        size = len(record.text)
-        if chars + size <= HARD_CHARS:
-            chars += size
+    chars, kept = 0, set()
+    # Newest pinned first; of two pinned at the same time, the later in the list.
+    for pin, record in sorted(reversed(out.entries), key=lambda e: e[0].pinned_at, reverse=True):
+        if chars + len(record.text) <= HARD_CHARS:
+            chars += len(record.text)
             kept.add(pin.ref)
-        else:
-            left.append((pin, record))
-    left.reverse()
-    newly = any(SAID_LEFT_OUT not in pin.said for pin, _record in left)
-    marked = {p.ref: _with_said(p, SAID_LEFT_OUT, p.ref not in kept) for p, _record in out.entries}
-    out.after = replace(out.after, pins=tuple(marked.get(p.ref, p) for p in out.after.pins))
-    out.entries = [(marked[p.ref], r) for p, r in out.entries if p.ref in kept]
-    out.left_out = [(marked[p.ref], r) for p, r in left] if newly else []
+    out.left_out = [e for e in out.entries if e[0].ref not in kept]
+    out.entries = [e for e in out.entries if e[0].ref in kept]
     return out
 
 
@@ -567,15 +611,41 @@ def _live_successor(vectors: Any, key: str, start: str) -> tuple[str, Record] | 
     return None
 
 
-def render(entries: list[tuple[Pin, Record]]) -> str:
+def render(
+    entries: list[tuple[Pin, Record]], left_out: list[tuple[Pin, Record]] | None = None
+) -> str:
     """The pinned memories as one block, ``""`` when there are none.
 
-    *entries* already fit the block (:func:`_fit`).
+    *entries* already fit the block (:func:`_fit`); *left_out* are the pins that did
+    not, named on the block's last line.
     """
-    if not entries:
+    if not entries and not left_out:
         return ""
     lines = [f"- [{pin.kind} {pin.id}] {record.text}\n" for pin, record in entries]
+    if left_out:
+        lines.append(_left_out_line(left_out))
     return PINNED_MEMORY_PREFIX + "\n" + _BLOCK_INTRO + "".join(lines) + PINNED_MEMORY_END + "\n"
+
+
+def _left_out_line(left_out: list[tuple[Pin, Record]]) -> str:
+    """The agent's line naming *left_out* by kind, id and first words; a fact by its value."""
+    names = [
+        f"[{pin.kind} {pin.id}] “{_quote(_name(pin, record.text))}”"
+        for pin, record in left_out[:_LEFT_OUT_NAMED]
+    ]
+    rest = len(left_out) - len(names)
+    if rest:
+        names.append(f"and {rest} more")
+    return _LEFT_OUT_LINE.format(names=", ".join(names))
+
+
+def _name(pin: Pin, text: str) -> str:
+    """*text* without the ``<key>: `` a fact's sent text opens with."""
+    return text.removeprefix(f"{pin.id}: ") if pin.kind == "fact" else text
+
+
+def _quote(text: str) -> str:
+    return text if len(text) <= _LEFT_OUT_QUOTE else text[: _LEFT_OUT_QUOTE - 1] + "…"
 
 
 class Refused(Exception):
@@ -740,10 +810,8 @@ def send_block(session_key: str, log: Any = None, kinds: frozenset[str] = frozen
         for reason, pin in settled.said:
             if still_bound(binding):
                 _say(session_key, reason, pin, log)
-        if settled.left_out and still_bound(binding):
-            _say_left_out(session_key, settled.left_out, log)
     # The mode is checked once more right before the block leaves.
-    return render(settled.entries) if still_bound(binding) else ""
+    return render(settled.entries, settled.left_out) if still_bound(binding) else ""
 
 
 # ── Per-process memory ──

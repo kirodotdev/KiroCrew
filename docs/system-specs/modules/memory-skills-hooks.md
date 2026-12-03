@@ -5840,12 +5840,20 @@ pin anything.
   Each memory is sent whole: every kind's writer already bounds one far below the block
   (a fact's value JSON and a lesson at 4,096 bytes, an episode at 2,000 characters). The
   one guard is the whole block, `HARD_CHARS` (30,000, under the 37,000
-  rule budget): when the pins together pass it, the most recently pinned that fit are
-  sent, in pin order (`_fit`), and each pin left out is marked `left_out` in its `said`
-  list. One `notice` row (`reason` `left_out`, `memories` the pins left out) names them
-  by their first 40 characters and asks to unpin some; it is given again only when a
-  pin not left out before is left out, and a pin that fits again loses the mark. A
-  memory larger than the whole block does not fit and is named like any other.
+  rule budget): when the pins together pass it, the most recently pinned (`pinned_at`,
+  newest first) that fit are sent, in pin order (`_fit`), so the same pins give the same
+  block after every compaction. The block's last line, before its end frame
+  (`_left_out_line`), names the rest to the agent by kind, id and first 40 characters (a
+  fact by its value), up to ten and then a count, and tells it to unpin the ones the
+  chat no longer needs (`op=unpin`); `op=list` shows their text. It is for the agent
+  only: no row, card or notice, nothing kept in the pins, and nothing tells the person.
+  A memory larger than the whole block does not fit and is named like any other.
+  Separately, the list itself must fit the transcript's metadata line: a write that
+  adds pins (`save(check_room=True)`, from `pin` and a fork) is refused
+  with `HeaderFull` when the line would pass `HEADER_MAX_BYTES` (56 KiB: the 64 KiB
+  `TRANSCRIPT_HEADER_MAX_BYTES` every header reader takes, less 8 KiB for the line's
+  other fields), checked against the line the write holds. The route answers the agent
+  `pins_full` (unpin first); nothing is shown to the person.
 - **Tool `pinned_memory`** (`kirocrew-core`, `mcp_tools/learn.py`), a stateless shim
   over `POST /api/pinned-memory` (strict internal path, attested caller via
   `require_strict_session_key`, one call per session at a time under a per-session lock
@@ -5863,8 +5871,8 @@ pin anything.
   the way forward (copy a Global memory into the bot's memory, then pin the copy).
   A record's text is shown (listing, unpin row) only while its incarnation matches the
   pin; otherwise only the kind and id are. `remember_and_pin` runs every refusal the pin
-  can give (mode, chat, transcript, store, memory writes off) before anything is
-  written. A fact or an episode is then saved through Crew's own
+  can give (mode, chat, transcript, store, memory writes off, room on the metadata
+  line for one more pin) before anything is written. A fact or an episode is then saved through Crew's own
   merge-only writer (`memory_provider.builtin`) and pinned; for a directive the route
   answers `ready` and the tool saves it through `POST /api/lessons` (which answers the
   `key` the lesson landed on) and then pins that key. A pin refused after the write
@@ -5887,8 +5895,9 @@ pin anything.
   delivered.
 - **Fork.** `chat_fork.fork_slot`, the copy both the Fork route and `session_fork`
   run, carries the parent's list into the child's metadata line right after the child's
-  birth save when the child reads the same store (`chat_fork_pins.carry_pins`); a child
-  on another store starts with none (`test_chat_fork_pinned_memory.py`).
+  birth save when the child reads the same store (`chat_fork_pins.carry_pins`), cut to
+  the most recently pinned its line can keep (`newest_that_fit_header`); a child on
+  another store starts with none (`test_chat_fork_pinned_memory.py`).
 
 - **Migration of text pins** (`pinned_memory_migration.py`, one-time, no entry point
   of its own). Before pins named records, a chat kept free-text entries as `notice` or
@@ -5912,7 +5921,9 @@ pin anything.
   applies the one total guard). Each
   migrated entry leaves a receipt in the metadata line (`pinned_memories_migrated`,
   `{old id: "<kind>:<record id>"}`) written in the same compare-and-set as its pin,
-  so a second run does nothing for it. It does not depend on `memory.pinned_memory`.
+  so a second run does nothing for it. An entry whose pin and receipt would take the
+  line past `HEADER_MAX_BYTES` is refused before anything is saved for it, and the
+  write itself uses `save(check_room=True)`. It does not depend on `memory.pinned_memory`.
   It never merges, edits, deletes or supersedes a memory, and the old rows stay in
   the transcript.
 

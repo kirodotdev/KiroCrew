@@ -21,7 +21,8 @@ def carry_pins(log: Any, parent_key: str, child_key: str) -> bool:
 
     Both chats go through :func:`kiro_crew.pinned_memory.chat_binding`, so a child the
     pin code may not serve (another store, a channel chat, a temporary chat) starts
-    with none. Returns whether pins were copied. Never raises: the fork stands
+    with none. A child whose metadata line cannot keep them all gets the most recently
+    pinned that fit. Returns whether pins were copied. Never raises: the fork stands
     without them, and the parent keeps its own.
     """
     try:
@@ -30,10 +31,14 @@ def carry_pins(log: Any, parent_key: str, child_key: str) -> bool:
         pins = pm.load(parent_key, log)
         if not pins.pins or pins.store != parent.store or child.store != parent.store:
             return False
-        if pm.save(child_key, pm.Pins(), pins, log, binding=child):
+        metadata, readable = log.get_metadata_status(child_key)
+        if not readable or not isinstance(metadata, dict):
+            return False
+        pins = pm.newest_that_fit_header(metadata, pins)
+        if pins.pins and pm.save(child_key, pm.Pins(), pins, log, binding=child, check_room=True):
             return True
         logger.warning("chat_fork: pinned memory not carried to %s", child_key)
-    except pm.Refused:
+    except (pm.Refused, pm.HeaderFull):
         return False
     except Exception:
         logger.warning("chat_fork: pinned memory not carried to %s", child_key, exc_info=True)

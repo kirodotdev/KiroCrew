@@ -426,6 +426,10 @@ def apply(
             outcomes.append(Outcome(row.id, "done_before", kind, record_id))
         elif row.action not in (PIN_EXISTING, SAVE_NEW):
             outcomes.append(Outcome(row.id, "not_applied", detail=row.reason or row.action))
+        elif not _room(metadata, store, pins, receipts, row.id):
+            # Checked before anything is saved, so a new fact is not written for a
+            # pin the line could not keep.
+            outcomes.append(Outcome(row.id, "refused", detail=_FULL))
         else:
             assert binding is not None
             outcome, record = _act(row, pins, vectors, binding)
@@ -440,25 +444,55 @@ def apply(
     if binding is None or (pins == list(before.pins) and receipts == receipts_before):
         return outcomes
     after = pm.Pins(store, tuple(pins))
-    written = pm.save(
-        session_key,
-        before,
-        after,
-        log,
-        binding=binding,
-        extra={RECEIPTS_FIELD: receipts},
-        guard=lambda line: receipts_of(line) == receipts_before,
-    )
+    detail = "the chat's metadata line changed"
+    try:
+        written = pm.save(
+            session_key,
+            before,
+            after,
+            log,
+            binding=binding,
+            extra={RECEIPTS_FIELD: receipts},
+            guard=lambda line: receipts_of(line) == receipts_before,
+            check_room=True,
+        )
+    except pm.HeaderFull:
+        written, detail = False, _FULL
     if written:
         return outcomes
     return [
         (
-            Outcome(o.id, "not_saved", o.kind, o.record_id, "the chat's metadata line changed")
+            Outcome(o.id, "not_saved", o.kind, o.record_id, detail)
             if o.outcome in ("pinned", "already_pinned")
             else o
         )
         for o in outcomes
     ]
+
+
+#: Why an entry was not pinned when the chat's metadata line has no room for it.
+_FULL: Final = (
+    "the chat holds as many pins as its saved transcript can keep; unpin the ones it "
+    "no longer needs first"
+)
+
+
+def _room(
+    metadata: Mapping[str, Any],
+    store: str,
+    pins: list[pm.Pin],
+    receipts: dict[str, str],
+    old_id: str,
+) -> bool:
+    """Whether the line has room for one more pin and its receipt."""
+    # shortcut: sized like ``pm.room_for_one_more``'s probe, plus a 300-character
+    # receipt; size the real pin if a longer id ever appears.
+    probe = pm.Pin("fact", "x" * 256, "x" * 64, time.time())
+    return pm.header_fits(
+        metadata,
+        pm.Pins(store, (*pins, probe)),
+        {RECEIPTS_FIELD: {**receipts, old_id: "x" * 300}},
+    )
 
 
 def _writes_off() -> str:

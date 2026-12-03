@@ -738,6 +738,10 @@ _PIN_REFUSALS = {
         "memory, copy it into this bot's memory first, then pin the copy."
     ),
     "already_pinned": "That memory is already pinned.",
+    "pins_full": (
+        "Nothing pinned: this chat holds as many pins as its saved transcript can keep. "
+        "Unpin the ones it no longer needs first (op=list shows them, op=unpin removes one)."
+    ),
     "not_live": (
         "Nothing pinned: no memory with that kind and id is live in this chat's memory. "
         "Use the id the Memory page or memory_recall shows."

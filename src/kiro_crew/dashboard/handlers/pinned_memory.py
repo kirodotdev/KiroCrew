@@ -332,9 +332,14 @@ async def _pin(
     pin = pm.Pin(kind, record_id, life, time.time())
     # A list held for another store was refused before this, unless it is empty.
     after = pm.Pins(store, (*current.pins, pin))
-    saved = await asyncio.to_thread(
-        lambda: pm.save(session_key, current, after, binding.log, binding=binding)
-    )
+    try:
+        saved = await asyncio.to_thread(
+            lambda: pm.save(
+                session_key, current, after, binding.log, binding=binding, check_room=True
+            )
+        )
+    except pm.HeaderFull:
+        return _refusal("pins_full", **_sizes(current))
     if not saved:
         return await _not_saved(binding)
     await _visible_row(state, slot, binding, f"Pinned: {_short(record.text)}")
@@ -379,6 +384,8 @@ async def _remember_and_pin(
     config = await asyncio.to_thread(KiroCrewConfig.load)
     if memory_writes_off_key(config.memory) is not None:
         return _refusal("writes_off")
+    if not await asyncio.to_thread(_room_for_one_more, binding, current, kind):
+        return _refusal("pins_full", **_sizes(current))
     if kind not in _REMEMBER_HERE:
         return web.json_response({"ok": True, "outcome": "ready"})
     # The mode is checked once more right before the memory is written.
@@ -413,6 +420,17 @@ async def _remember_and_pin(
             "detail": _reason(pinned),
         }
     )
+
+
+def _room_for_one_more(binding: pm.Binding, current: pm.Pins, kind: str) -> bool:
+    """Whether the chat's metadata line has room for one more pin; ``True`` when unreadable.
+
+    An unreadable line is left to the pin's own write, which refuses it.
+    """
+    metadata, readable = binding.log.get_metadata_status(binding.session_key)
+    if not readable or not isinstance(metadata, dict):
+        return True
+    return pm.room_for_one_more(metadata, current, kind)
 
 
 def _existing_episode(vectors: Any, content: str) -> str:
