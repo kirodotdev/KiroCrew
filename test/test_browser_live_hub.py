@@ -174,6 +174,60 @@ async def test_the_owner_socket_is_sent_the_browser_snapshot_frames() -> None:
     assert frames[0]["data"]["state"] == "waiting_allow"
 
 
+async def test_a_get_form_password_never_reaches_the_card_address_or_title(hub) -> None:
+    h, wire = hub
+    h.turn_started("chat-1", "t1")
+    url = "http://127.0.0.1:8000/signin.html?username=test-user&password=S3cretPass%21"
+    h.set_state("chat-1", lh.STATE_LIVE)
+    h.page_changed("chat-1", url=url, title=url.removeprefix("http://"))
+    await _settled(h)
+    ev = wire.events[-1][1]
+    assert ev["url"] == "http://127.0.0.1:8000/signin.html"
+    assert ev["title"] == "127.0.0.1:8000/signin.html"
+    # A title that comes later on its own is cleaned against the same address.
+    h.set_state("chat-1", lh.STATE_LIVE, title=url.removeprefix("http://"))
+    await _settled(h)
+    assert wire.events[-1][1]["title"] == "127.0.0.1:8000/signin.html"
+    assert all("S3cretPass" not in str(e) for _, e in wire.events)
+
+
+async def test_a_title_kept_before_its_address_is_cleaned_when_the_address_comes(hub) -> None:
+    h, wire = hub
+    h.turn_started("chat-1", "t1")
+    h.set_state("chat-1", lh.STATE_LIVE, title="a.example/signin?password=S3cretPass%21")
+    h.set_state("chat-1", lh.STATE_LIVE, url="https://a.example/signin?password=S3cretPass%21")
+    await _settled(h)
+    assert wire.events[-1][1]["title"] == "a.example/signin"
+
+
+def test_clean_title_cuts_the_credentials_query_and_fragment_only() -> None:
+    from kiro_crew.browser_harness.recording import clean_title
+
+    url = "https://u:pw@a.example/p?pin=1234#tok=xyz"
+    assert clean_title("u:pw@a.example/p?pin=1234#tok=xyz", url) == "a.example/p"
+    overlap = "https://u:pw@a.example/p?password=u:pw@S3cretPass%21"
+    assert clean_title(overlap.removeprefix("https://"), overlap) == "a.example/p"
+    decoded = "https://a.example/?password=S3cret%20Pass%21"
+    assert clean_title("A.example/?password=S3cret Pass!", decoded) == "a.example/"
+    params = "https://a.example/app;v=2/signin;jsessionid=abc?pin=1234"
+    assert clean_title(params.removeprefix("https://"), params) == "a.example/app/signin"
+    assert clean_title("a.example/;x=1?pin=1234", "https://a.example/;x=1") == "a.example/"
+    spaced = "https://a.example/sign%20in?pin=S3cretPass%21"
+    assert clean_title("a.example/sign in?pin=S3cretPass!", spaced) == "a.example/sign%20in"
+    noted = "https://a.example/signin;note=hello%20world?pin=1234"
+    assert clean_title("a.example/signin;note=hello world?pin=1234", noted) == "a.example/signin"
+    slashes = "https://a.example/signin//?password=S3cretPass"
+    assert clean_title(slashes.removeprefix("https://"), slashes) == "a.example/signin//"
+    # A long near-miss path fails at once rather than backtracking 2^40 ways.
+    deep = "https://a.example" + "/a" * 40 + "/b?pin=1"
+    near = "a.example" + "/a" * 40 + "/c?pin=1"
+    assert clean_title(near, deep) == near
+    assert clean_title("Sign in ? Help", url) == "Sign in ? Help"
+    assert clean_title("Sign in", "") == "Sign in"
+    assert clean_title(None, url) == ""
+    assert clean_title("Sign in", "http://[::1") == "Sign in"
+
+
 async def test_start_stream_goes_live_and_frames_reach_the_owner_sender(hub) -> None:
     h, wire = hub
     relay = FakeRelay()
