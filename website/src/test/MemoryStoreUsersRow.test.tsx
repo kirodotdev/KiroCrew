@@ -34,10 +34,15 @@ beforeEach(() => {
 })
 
 describe('the store switcher line that says who uses a store', () => {
-  it.each(['', 'member-reviewer'])('sits inside the switcher on a wide layout (%s)', async store => {
+  it.each([
+    ['', false], ['member-reviewer', false], ['', true], ['member-reviewer', true],
+  ])('sits inside the switcher on a wide layout, and describes it (%s, touch: %s)', async (store, touch) => {
+    viewport.touch = touch
     const switcher = mount(store)
-    expect(await within(switcher).findByTestId('memory-store-users')).toBeInTheDocument()
+    const users = await within(switcher).findByTestId('memory-store-users')
     expect(screen.queryByTestId('memory-store-users-row')).toBeNull()
+    expect(screen.getByRole('combobox')).toHaveAttribute('aria-describedby', users.id)
+    expect(users.id).not.toBe('')
   })
 
   it('draws Global memory\'s name and line as two sibling spans in the desktop pill', async () => {
@@ -133,14 +138,35 @@ describe('the open store list', () => {
     expect(options.map(o => o.textContent)).toEqual(NAMES)
   })
 
-  it('keeps the users line only on a row whose name another keyless row also shows', async () => {
-    const bot: MemoryStoreSummary = { ...base, name: 'member-notes', is_default: false, owner_member: 'notes', owner_display_name: '', memory_version: 2 }
-    const declared: MemoryStoreSummary = { ...base, name: 'notes', is_default: false, lineage: 'v1', memory_version: 1 }
-    api.memoryStores.mockResolvedValue({ stores: [STORES[0], bot, declared], active: 'default' })
+  const bot: MemoryStoreSummary = { ...base, name: 'member-notes', is_default: false, owner_member: 'notes', owner_display_name: '', memory_version: 2 }
+  const declared: MemoryStoreSummary = { ...base, name: 'notes', is_default: false, lineage: 'v1', memory_version: 1 }
+  // Two bots named Ops read "Ops west" and "Ops east"; a third is named "Ops west".
+  const ops = (key: string, display: string): MemoryStoreSummary => ({ ...base, name: `member-${key}`, is_default: false, owner_member: key, owner_display_name: display, memory_version: 2 })
+  const west = ops('west', 'Ops'), east = ops('east', 'Ops'), third = ops('third', 'Ops west')
+
+  it.each([
+    ['a bot named by its key beside a declared store of that name', [bot, declared], [storeUsersLine(bot), undefined]],
+    ['a bot named like another bot\'s name and key', [west, east, third], [storeUsersLine(west), undefined, storeUsersLine(third)]],
+    // Same name, but one row carries a key: the two already read differently.
+    ['a keyed row beside a keyless row of its name', [ops('other', 'notes'), declared], [undefined, undefined]],
+  ])('keeps the users line only on rows that read like another row: %s', async (_case, stores, lines) => {
+    api.memoryStores.mockResolvedValue({ stores: [STORES[0], ...stores], active: 'default' })
     mount('')
     await waitFor(() => expect(screen.getByRole('combobox')).not.toBeDisabled())
     fireEvent.click(screen.getByRole('combobox'))
     const options = await screen.findAllByRole('option')
-    expect(options.map(o => o.querySelector('[data-option-subline]')?.textContent)).toEqual([undefined, storeUsersLine(bot), undefined])
+    expect(options.map(o => o.querySelector('[data-option-subline]')?.textContent)).toEqual([undefined, ...lines])
+  })
+
+  it.each([
+    ['a bot named by its key beside a declared store of that name', [bot, declared]],
+    ['a bot named like another bot\'s name and key', [west, east, third]],
+  ])('reads every row differently in the native list too: %s', async (_case, stores) => {
+    viewport.touch = true
+    api.memoryStores.mockResolvedValue({ stores: [STORES[0], ...stores], active: 'default' })
+    mount('')
+    await waitFor(() => expect(screen.getByRole('combobox')).not.toBeDisabled())
+    const texts = within(screen.getByRole('combobox')).getAllByRole('option').map(o => o.textContent)
+    expect(new Set(texts).size).toBe(texts.length)
   })
 })

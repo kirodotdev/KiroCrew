@@ -41,6 +41,7 @@ const SETTLED_REFUSAL_STATUSES: ReadonlySet<number> = new Set([400, 403, 404, 40
 const STORE_USERS_LINE = 'block truncate px-1 text-[11px] font-normal leading-4 text-muted'
 /** The id of the phone's own row for the line, which the switcher names as its description. */
 const STORE_USERS_ROW_ID = 'memory-store-users-row'
+const STORE_USERS_PILL_ID = 'memory-store-users-pill'
 
 
 /** Retry policy for every store-scoped memory query. */
@@ -255,10 +256,11 @@ export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; o
   const phone = useIsMobile()
   const users = pending ? undefined : storeUsersLine(selected)
   // The open list names each store and nothing else. A row keeps its users line
-  // only when another row shows the same name and neither carries a key to tell
-  // them apart: a bot whose name is its config key, beside a store with no
-  // owner that was declared under that same name.
-  const sameNameRow = (s: MemoryStoreSummary) => !nameKey(s) && rows.some(r => r.name !== s.name && !nameKey(r) && storeDisplayName(r) === storeDisplayName(s))
+  // only when another row reads the same, name and key together as the list
+  // draws them: a bot whose name is its config key beside a store with no owner
+  // declared under that name, or a bot named like another bot's name and key.
+  const rowText = (s: MemoryStoreSummary) => [storeDisplayName(s), nameKey(s)].filter(Boolean).join(' ')
+  const readsLikeAnother = (s: MemoryStoreSummary) => rows.some(r => r.name !== s.name && rowText(r) === rowText(s))
   // On a phone the line leaves the pill for a row of its own (MemoryStoreUsersRow),
   // so the header row keeps its width for the name and the actions.
   const inPill = users && !phone
@@ -269,11 +271,11 @@ export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; o
           that a translator orders as one phrase; a bot's name is data. */}
       {inPill && selected?.is_default ? <Trans i18nKey="memoryPage.global_name_with_users" components={{
         name: <span data-testid="memory-store-name" className="block truncate px-1" />,
-        users: <span data-testid="memory-store-users" className={STORE_USERS_LINE} />,
+        users: <span id={STORE_USERS_PILL_ID} data-testid="memory-store-users" className={STORE_USERS_LINE} />,
       }} /> : <>
         {/* A phone wraps the name rather than cutting it, and drops the muted key first. */}
         <span data-testid="memory-store-name" className={phone ? 'block whitespace-normal px-1 [overflow-wrap:anywhere]' : 'block truncate px-1'}>{pending ? name : <StoreName summary={selected} showKey={!phone} />}</span>
-        {inPill && <>{' '}<span data-testid="memory-store-users" className={STORE_USERS_LINE}>{users}</span></>}
+        {inPill && <>{' '}<span id={STORE_USERS_PILL_ID} data-testid="memory-store-users" className={STORE_USERS_LINE}>{users}</span></>}
       </>}
     </span>
   </span>
@@ -282,16 +284,17 @@ export function MemoryStoreSwitcher({ store, onStoreChange }: { store: string; o
       <div className="min-w-0 flex-1">
         <SimpleSelect
           aria-label={i18nT('pages.overview.memoryStoreCard.memory_store')}
-          // The list's rows name the store only, so on a phone the switcher
-          // names the line's own row as its description, on touch and pointer alike.
-          aria-describedby={users && phone ? STORE_USERS_ROW_ID : undefined}
+          // The list's rows name the store only, so the switcher names the line
+          // as its description wherever the line is drawn: its own row on a phone,
+          // the pill elsewhere, on touch and pointer alike.
+          aria-describedby={users ? (phone ? STORE_USERS_ROW_ID : STORE_USERS_PILL_ID) : undefined}
           title={selected ? storeDisplayName(selected) : undefined}
           variant="title"
           className="h-auto min-h-12 w-full"
           options={rows.map(s => s.name)}
           optionLabels={rows.map(storeDisplayName)}
           optionNotes={rows.map(nameKey)}
-          optionSublines={rows.map(s => sameNameRow(s) ? storeUsersLine(s) : undefined)}
+          optionSublines={rows.map(s => readsLikeAnother(s) ? storeUsersLine(s) : undefined)}
           optionIcons={rows.map(s => <MemoryStoreAvatar key={s.name} summary={s} />)}
           // The trigger hugs the short name, so the list sizes to its longest store
           // label instead (up to 22rem, then each row truncates with a tooltip).
