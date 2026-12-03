@@ -3393,8 +3393,10 @@ route all the same.
   `DELETE {token}` releases it. `granted: false` is a normal answer: a cutover is in
   flight or has committed, a restart of the Gateway is under way, or a start from that
   checkout runs. A lease delays a cutover and a restart of the Gateway (`POST
-  /api/restart` answers `409 removal_in_progress` while one is live); keep the token to
-  yourself, since it is what renews and releases the lease.
+  /api/restart` answers `409 removal_in_progress` while one is live), and a `kirocrew
+  stop` or `kirocrew restart` that ends the Gateway itself (not a service manager's stop,
+  the desktop app's quit or its pinned `--expect-pid` stop); keep the token to yourself,
+  since it is what renews and releases the lease.
 - `POST /api/gateway/live-target/cutover` is the cutover itself, with
   `{path, dry_run?, expected_staged?, undo?}`. It is the machine owner's alone: your
   page calls it with the person's session through a declared

@@ -14065,10 +14065,21 @@ same refusal where it asks the gateway first: a supervised POSIX gateway's in-pl
 restart answers `409 removal_in_progress` or `409 cutover_in_progress`, and the CLI
 prints the gateway's sentence, writes a denied `gateway_restart` row and exits 75 with
 the gateway still running. It never turns those two codes into its stop and spawn, and
-it does not wait for the work to finish. The stop and spawn itself is not held
-(`/api/shutdown` has no such check, as before; #46230): `kirocrew stop`, `kirocrew
-restart` of a gateway that does not restart in place (an unsupervised or a Windows
-gateway, a service restart) and the service manager stop the gateway from outside.
+it does not wait for the work to finish. A stop from outside reads the work a stop
+would cut: the plain `POST /api/restart/when-idle` read names it as `held_off`
+(`restart_pending.refusal(committed=False)`: a live removal lease or a held
+`_MAKE_LIVE_LOCK`, never the committed latch, since a committed cutover has finished
+its writes). `kirocrew stop`, the stop and spawn of a `kirocrew restart` whose gateway
+does not restart in place (an unsupervised or a Windows gateway) and the desktop app's
+"Stop and restart" of an orphaned gateway ask it right before they signal the gateway
+or request `/api/shutdown`, then exit 75 with nothing stopped while it names one, and
+name the manual stop command. A gateway that does not answer is stopped as before.
+The gateway's own foreground restart spawns `kirocrew restart --port N` under
+`_MAKE_LIVE_LOCK` and releases the lock as soon as the spawn returns, long before that
+command reaches its stop, so the stop finds nothing named. Not
+held: the `/api/shutdown` route itself (the desktop app's quit), the desktop app's
+pinned stop (`kirocrew stop --expect-pid`, a pidfd SIGTERM) and the service manager's
+stop or restart.
 
 **Dev Fleet on the routes** (owner ruling D9 = A, row F8b-2). Its page calls Make live,
 its staged cancel and Switch back on `POST /api/gateway/live-target/cutover` and

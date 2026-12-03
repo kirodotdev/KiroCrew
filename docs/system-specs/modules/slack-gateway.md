@@ -812,7 +812,11 @@ take the hold in `cli.main` after argument parsing.
   whether a restart now would cut work. A plain ask reads the one quiescence census
   (`DashboardState._quiescence_probe`, `quiescence.assess`) and answers `{idle,
   turns, background, service_managed}`, where queued messages and approval cards
-  fold into `background`. It pauses nothing and holds nothing, so an `idle` answer is
+  fold into `background`, plus `held_off` (`removal_in_progress` or
+  `cutover_in_progress`, from `restart_pending.refusal(committed=False)`) while a
+  worktree removal or a cutover's writes are in progress, which `kirocrew stop` and
+  the CLI's stop and spawn read before they end the gateway ([cli](cli.md) → Stop
+  Command). It pauses nothing and holds nothing, so an `idle` answer is
   only a snapshot. The CLI asks an `idle` answer a second time at once, and that ask
   sets `commit`: the handler then runs `restart_admission.admit_restart(force=False)`,
   the same pause, drain, census and fence as the dashboard restart below, so a turn

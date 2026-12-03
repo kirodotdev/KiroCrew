@@ -22,7 +22,9 @@ does every gateway that refuses or cannot answer the request: an older build, a
 gateway the ownership proof refuses, a wedged one. Once the gateway has accepted,
 nothing here starts another: a supervisor may be the one starting it. One refusal
 stops the command instead: a worktree removal or a cutover in progress
-(:data:`HELD_OFF_CODES`), which a stop and spawn would cut all the same.
+(:data:`HELD_OFF_CODES`), which a stop and spawn would cut all the same. That stop
+asks the gateway for the same two codes before it ends it
+(:func:`kiro_crew.cli_server_stop._refuse_if_held_off`).
 
 Every name shared with :mod:`kiro_crew.cli_server_restart` is read from it at call
 time, so a patch through the ``kiro_crew.cli_server`` facade reaches this module too.
@@ -39,6 +41,7 @@ from typing import NoReturn
 
 from kiro_crew import cli_server_restart as _restart_cli
 from kiro_crew import platform_compat
+from kiro_crew.cli_server_stop import EXIT_HELD_OFF, HELD_OFF_WORK
 from kiro_crew.terminal_safe import safe_terminal_line
 
 #: Seconds the restart request may take to be answered; the restart itself runs after.
@@ -50,12 +53,8 @@ _RESTART_BODY = b'{"restart":true}'
 #: The codes the gateway refuses its restart with while a worktree removal or a cutover
 #: runs (``kiro_crew.restart_pending``). Stopping the gateway and spawning a new one
 #: would cut that work all the same, so these are no reason to fall back: the command
-#: says why and restarts nothing.
-HELD_OFF_CODES = frozenset({"removal_in_progress", "cutover_in_progress"})
-
-#: Exit status of a restart held off that way (``EX_TEMPFAIL``): nothing was
-#: restarted, and a later try may succeed.
-EXIT_HELD_OFF = 75
+#: says why, restarts nothing and exits :data:`EXIT_HELD_OFF`.
+HELD_OFF_CODES = frozenset(HELD_OFF_WORK)
 
 
 def restart_in_place(port: int, *, headless: bool | None) -> bool:
