@@ -6,7 +6,6 @@ import React from 'react'
  */
 import { useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { useMenuKeyboard } from '../../hooks/useMenuKeyboard'
-import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { petBridge } from './petBridge'
 
 const api = petBridge
@@ -133,26 +132,25 @@ export function ContextMenu({ x, y, items, reportHitbox, onAction, onClose }: Pr
     return () => { api?.setMenuHitbox?.(null) }
   }, [reportHitbox])
 
-  // Escape closes the menu through the page-wide Escape stack (#25202): the
-  // menu is the newest layer, so one press closes it and nothing under it.
-  useEscapeLayer(true, () => { onClose(); return 'take' }, ESCAPE_PRIORITY.menu)
-
-  // Close on click outside, or window losing focus.
+  // Close on click outside, Escape, or window losing focus.
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) onClose()
     }
+    const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     const handleBlur = () => onClose()
 
     // Deferred one tick so the click that OPENED the menu does not immediately
     // close it again.
     const timer = setTimeout(() => {
       window.addEventListener('mousedown', handleClick, true)
+      window.addEventListener('keydown', handleKey, true)
       window.addEventListener('blur', handleBlur)
     }, 50)
     return () => {
       clearTimeout(timer)
       window.removeEventListener('mousedown', handleClick, true)
+      window.removeEventListener('keydown', handleKey, true)
       window.removeEventListener('blur', handleBlur)
     }
   }, [onClose])

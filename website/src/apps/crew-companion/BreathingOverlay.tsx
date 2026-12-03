@@ -25,9 +25,8 @@ import { PetAvatar, type PetState } from './PetAvatar'
 import { i18nT } from '../../i18n/t'
 import { breathStateAt, BREATH_CYCLES, type BreathState } from './breathing'
 import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
-import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 
-// Escape is this overlay's layer on the Escape stack (below), so the trap is
+// Escape stays on this overlay's own window listener (below), so the trap is
 // wired with Escape off and a stable no-op in its place.
 const NO_ESCAPE = () => {}
 
@@ -120,10 +119,14 @@ export default function BreathingOverlay({ onDone, onEnd }: BreathingOverlayProp
     }
   }, [onDone])
 
-  // Escape ends it early — this is a suggestion, never a commitment. It
-  // answers through the page-wide Escape stack (#25202): the exercise opens
-  // over the panel, so it is the newest layer and one Escape ends only it.
-  useEscapeLayer(true, () => { onEnd(); return 'take' }, ESCAPE_PRIORITY.dialog)
+  // Escape ends it early — this is a suggestion, never a commitment.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onEnd()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onEnd])
 
   // Focus moves in on open, Tab stays inside, focus returns on close.
   const dialogRef = useRef<HTMLDivElement>(null)

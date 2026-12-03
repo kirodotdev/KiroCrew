@@ -125,11 +125,10 @@ describe('overlay context menu — click-outside dismissal', () => {
       render(
         <ContextMenu x={10} y={10} items={items} reportHitbox onAction={() => {}} onClose={onClose} />,
       )
-      // The click-outside listener is attached one tick after open (so the
-      // opening click does not self-close it); Escape answers through the
-      // Escape stack, which a real key press reaches via the document.
+      // The key listener is attached one tick after open (so the opening click does
+      // not self-close it); step past that guard before dispatching.
       vi.advanceTimersByTime(60)
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       expect(onClose).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
@@ -275,7 +274,7 @@ describe('mochi context menu — role="menu" keyboard contract', () => {
       // attached one tick late so the click that OPENED the menu cannot
       // immediately dismiss it. Step past it before dispatching.
       vi.advanceTimersByTime(60)
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       expect(onClose).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
@@ -379,7 +378,7 @@ describe('mochi context menu — focus returns to the opener on close (#6267 rev
       // are attached one tick late so the click that OPENED the menu cannot
       // dismiss it. Inside `act` because advancing timers runs React effects.
       act(() => { vi.advanceTimersByTime(60) })
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+      fireEvent.keyDown(window, { key: 'Escape' })
       // The host really unmounted it — this is the condition the mocked-onClose
       // tests above never reproduce.
       expect(menuRows(container)).toHaveLength(0)
@@ -652,7 +651,7 @@ describe('crew-companion context menu — focus returns to the opener on close (
       // Past the 50ms listener guard; inside `act` because advancing timers
       // runs React effects.
       act(() => { vi.advanceTimersByTime(60) })
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+      fireEvent.keyDown(window, { key: 'Escape' })
       expect(menuRows(container)).toHaveLength(0)
       expect(opener).toHaveFocus()
     } finally {

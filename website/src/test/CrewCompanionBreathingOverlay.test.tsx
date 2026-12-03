@@ -97,7 +97,7 @@ describe('BreathingOverlay', () => {
     render(<BreathingOverlay onDone={vi.fn()} onEnd={onEnd} />)
     stepTo(0)
     act(() => {
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     })
     expect(onEnd).toHaveBeenCalledTimes(1)
   })

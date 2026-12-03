@@ -15,7 +15,6 @@
 import { ChevronDown, MoreHorizontal, Plus, X } from 'lucide-react'
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
-import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useInlineStyledConfirm } from '../../components/InlineStyledConfirm'
 import type { PackMeta } from '../../lib/appearancePacks/types'
 import { REQUIRED_STATES, STATUS_STATES, RANDOM_STATES, LEGACY_STATES, ALL_MOODS } from '../../lib/appearancePacks/types'
@@ -646,10 +645,12 @@ function ImportPetDialog({ input, onInput, resolving, resolved, importing, error
   const inputRef = useRef<HTMLInputElement>(null)
   useDialogFocusTrap(dialogRef, onClose, { handleEscape: false })
   useEffect(() => { inputRef.current?.focus({ preventScroll: true }) }, [])
-  // Esc closes, like any dialog. It answers through the page-wide Escape stack
-  // (#25202) and takes the press, so the gallery window's own Escape (which
-  // skips a claimed press) stays open: one Escape closes only this dialog.
-  useEscapeLayer(true, () => { onClose(); return 'take' }, ESCAPE_PRIORITY.dialog)
+  // Esc closes, like any dialog
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   return (
     <div role="presentation" style={S.detailOverlay} onClick={onClose}>

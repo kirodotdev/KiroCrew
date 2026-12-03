@@ -3,8 +3,8 @@
  * opens, keeps Tab inside, and gives focus back on close.
  *
  * Focus left on the panel behind the overlay, or a Tab that walks out of it,
- * reaches controls the overlay hides. Escape is the overlay's layer on the
- * Escape stack and still ends the exercise once.
+ * reaches controls the overlay hides. Escape stays on the overlay's own window
+ * listener and still ends the exercise once.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
@@ -61,7 +61,7 @@ describe('BreathingOverlay focus', () => {
 
   it('still ends the exercise once per Escape', () => {
     const { onEnd } = openOverlay()
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    fireEvent.keyDown(window, { key: 'Escape' })
     expect(onEnd).toHaveBeenCalledTimes(1)
   })
 })
