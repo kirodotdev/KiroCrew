@@ -24,10 +24,12 @@ from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.acp import relaunch_reload, stale_compaction
 from kiro_crew.acp.client import AcpClient, AcpError
+from kiro_crew.acp.engine_fallback import begin_turn_without_prompt
 from kiro_crew.acp.launch_tuning import switch_barrier
 from kiro_crew.acp.types import (
     ACP_BACKENDS_KIRO_SLASH_COMMANDS,
     EVENT_COMPACTION_STATUS,
+    EVENT_COMPLETE,
     STOP_REASON_CANCELLED,
     STOP_REASON_END_TURN,
 )
@@ -317,13 +319,17 @@ async def stream(
     # The direct client can respawn in ensure_ready; resolve that BEFORE
     # comparing receipts so a recycled conversation receives the full text.
     await self._ready_confirmed_session()
+    message = await _switch_back_before_prompt(self, message)
     stale_compaction.sync_provider_compaction_delivery(self, self.essential_delivery)
+    # The client's ``stream_events``, which sends the prompt and nothing else: this
+    # provider makes the switch back itself, with the effort re-apply its own
+    # ``set_model`` carries.
     send = self._client.stream_events
     if ask or prompt_gate is not None:
         from kiro_crew.acp.session_provider import AcpSessionProvider
 
         if isinstance(self._client, AcpSessionProvider):
-            send = functools.partial(self._client.stream, sign_in_ask=ask, prompt_gate=prompt_gate)
+            send = functools.partial(send, sign_in_ask=ask, prompt_gate=prompt_gate)
         elif prompt_gate is not None:
             send = functools.partial(send, prompt_gate=prompt_gate)
     if not allow_image:
@@ -340,12 +346,48 @@ async def stream(
             )
         ) as events:
             async for e in events:
+                if e.kind == EVENT_COMPLETE:
+                    # Before the terminal is handed on: a caller stops reading at it.
+                    await _restore_engine_promotion(self)
                 yield self._to_llm_event(e)
     finally:
-        # Record any child this turn forked while the leader is still alive,
-        # so a leader that exits before teardown does not leave them
-        # unrecorded and their group reported "kill failed".
-        await record_live_children_after_turn(self._client)
+        try:
+            # Record any child this turn forked while the leader is still alive,
+            # so a leader that exits before teardown does not leave them
+            # unrecorded and their group reported "kill failed".
+            await record_live_children_after_turn(self._client)
+        finally:
+            # A prompt that ended without its terminal (a cancel, an error) goes back too.
+            await _restore_engine_promotion(self)
+
+
+async def _switch_back_before_prompt(provider: AcpProvider, message: str) -> str:
+    """*message* as it goes out, once a failed switch back is tried again before it.
+
+    ``llm_helpers.switch_back_before_prompt``, which also restates the prompt's
+    ``[ACTIVE MODEL]`` line when the retry moves the session. Never raises.
+    """
+    # llm_helpers sits above the providers, so it is imported where it is used.
+    from kiro_crew.llm_helpers import switch_back_before_prompt
+
+    return cast(str, await switch_back_before_prompt(provider, message, surface="provider"))
+
+
+async def _restore_engine_promotion(provider: AcpProvider, *, before_prompt: bool = False) -> None:
+    """Move the session back to its own model when kiro-cli kept it on a fallback.
+
+    The engine's refusal fallback answers the prompt that just ended and no
+    other (``llm_helpers.restore_engine_promotion``). Every prompt this provider
+    sends ends here, at its terminal and again when its stream closes, and starts
+    here before it is written (*before_prompt*), so every surface on it gets the
+    same restore and a switch that failed is tried again before the next prompt
+    runs. A call finds nothing left once one has switched the session back.
+    Never raises.
+    """
+    # llm_helpers sits above the providers, so it is imported where it is used.
+    from kiro_crew.llm_helpers import restore_engine_promotion
+
+    await restore_engine_promotion(provider, surface="provider", before_prompt=before_prompt)
 
 
 async def stream_command(self: AcpProvider, command: str) -> AsyncIterator[LLMEvent]:
@@ -371,6 +413,7 @@ async def stream_command(self: AcpProvider, command: str) -> AsyncIterator[LLMEv
     # so the next warm turn resends the complete snapshot even when the
     # status receipt is missing or arrives late.
     await self._ready_confirmed_session()
+    await _restore_engine_promotion(self, before_prompt=True)
     stale_compaction.sync_provider_compaction_delivery(self, self.essential_delivery)
     self.essential_delivery.prepare_command(command)
     native = self._client.backend in ACP_BACKENDS_KIRO_SLASH_COMMANDS
@@ -380,6 +423,9 @@ async def stream_command(self: AcpProvider, command: str) -> AsyncIterator[LLMEv
     # on kiro, and only a real commands/execute call leaves the floor alone.
     per_command = getattr(self._client, "command_is_native", None)
     makes_no_request = per_command(command) if native and callable(per_command) else native
+    if native:
+        # commands/execute sends no prompt, so its turn's walk starts here.
+        begin_turn_without_prompt(self._client)
     try:
         async with aclosing(
             # Native commands/execute makes no model request, so it never moves
@@ -389,9 +435,14 @@ async def stream_command(self: AcpProvider, command: str) -> AsyncIterator[LLMEv
             )
         ) as events:
             async for e in events:
+                if e.kind == EVENT_COMPLETE:
+                    await _restore_engine_promotion(self)
                 yield self._to_llm_event(e)
     finally:
-        await record_live_children_after_turn(self._client)
+        try:
+            await record_live_children_after_turn(self._client)
+        finally:
+            await _restore_engine_promotion(self)
 
 
 def watch_agent_turns(self: AcpProvider, callback: Callable[[], None] | None) -> bool:
@@ -466,6 +517,7 @@ async def compact(self: AcpProvider, context: str = "") -> None:
         self._compact_result = None
         return
     await self._ready_confirmed_session()
+    await _restore_engine_promotion(self, before_prompt=True)
     self.essential_delivery.invalidate()
     if context:
         # Truncate to avoid overwhelming the compact prompt
@@ -490,15 +542,19 @@ async def compact(self: AcpProvider, context: str = "") -> None:
     # subsequent wait_for_compaction() (task_executor, wecom, cli_chat)
     # until timeout even though the compact succeeded.
     self._compact_result = None
-    async for event in self._client.stream_events(message):
-        if event.kind == EVENT_COMPACTION_STATUS and event.text in (
-            "completed",
-            "failed",
-        ):
-            self._compact_result = {
-                "type": event.text,
-                "summary": event.title or "",
-            }
+    try:
+        async for event in self._client.stream_events(message):
+            if event.kind == EVENT_COMPACTION_STATUS and event.text in (
+                "completed",
+                "failed",
+            ):
+                self._compact_result = {
+                    "type": event.text,
+                    "summary": event.title or "",
+                }
+    finally:
+        # A drain its caller cancels (a bounded wait) goes back too.
+        await _restore_engine_promotion(self)
 
 
 async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:

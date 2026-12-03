@@ -180,11 +180,15 @@ async def test_a_resolved_stop_on_a_transient_5xx_leaves_the_next_turn_a_full_la
     assert slot._fallback_walked == []
 
 
-async def _poisoned_run(tmp_path, monkeypatch, *, stop_resolves_first):
+async def _poisoned_run(
+    tmp_path, monkeypatch, *, stop_resolves_first, client_hook=None, canary=None
+):
     """Two cycles that each exhaust the pre-stream transient ladder, so the
     second reaches the poisoned-conversation reset arm (canary, discard,
     verbatim replay). With ``stop_resolves_first`` the user's Stop lands on the
-    second cycle's last attempt and resolves to idle before its error."""
+    second cycle's last attempt and resolves to idle before its error.
+    ``client_hook`` adjusts the client before the run, and ``canary`` is the
+    background one-liner the canary probe runs through."""
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.chat import _run_chat
     from kiro_crew.llm_helpers import TRANSIENT_RETRIES
@@ -205,13 +209,16 @@ async def _poisoned_run(tmp_path, monkeypatch, *, stop_resolves_first):
 
     state = _state(tmp_path, monkeypatch)
     monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
-    _wire(state, _client(_stream))
+    client = _client(_stream)
+    if client_hook is not None:
+        client_hook(client)
+    _wire(state, client)
     slot = state.get_or_create_slot("s1")
     slot._titled = True
 
     with (
         patch.object(chat_runner, "_recovery_delay", new_callable=AsyncMock),
-        patch.object(chat_runner, "run_bg_oneliner", new_callable=AsyncMock, return_value="OK"),
+        patch.object(chat_runner, "run_bg_oneliner", canary or AsyncMock(return_value="OK")),
     ):
         await _run_chat(state, slot, "first try")
         await _drain(state)
@@ -244,3 +251,29 @@ async def test_a_resolved_stop_vetoes_the_poisoned_reset_replay(tmp_path, monkey
 
     assert len(calls) == poisoned_calls
     state.sessions.discard_conversation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_canary_probes_the_model_kiro_cli_moved_the_failing_prompts_onto(
+    tmp_path, monkeypatch
+):
+    """The switch back at each prompt's end puts the session on its own model, but the
+    prompts failed on the model kiro-cli moved them onto, so the canary probes that one."""
+    from kiro_crew.acp.engine_fallback import EngineFallbackTracker, normalize_kas
+
+    def _moved_by_kiro_cli(client):
+        client._engine_fallback = tracker = EngineFallbackTracker()
+        move = {"from": "test-model", "to": "engine-model", "trigger": "refusal"}
+        for notice in normalize_kas({**move, "scope": "session"}):
+            tracker.walk.record(notice)
+
+    canary = AsyncMock(return_value="OK")
+    await _poisoned_run(
+        tmp_path,
+        monkeypatch,
+        stop_resolves_first=False,
+        client_hook=_moved_by_kiro_cli,
+        canary=canary,
+    )
+
+    assert canary.await_args.kwargs["model"] == "engine-model"

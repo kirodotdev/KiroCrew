@@ -371,6 +371,9 @@ async def _served_default_after_set_mode(self: AcpSessionHandle) -> None:
     if not activated:
         return
     self._mode_model_unjudged = False
+    # The activated agent's model replaced whatever the session ran, a refusal
+    # fallback kiro-cli kept included, so that fallback is not switched back.
+    self._engine_fallback.drop_promotion(self)
     await self.ensure_served_default(activated_model=activated)
 
 

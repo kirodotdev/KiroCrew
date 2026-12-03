@@ -38,6 +38,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpError
+from kiro_crew.acp.engine_fallback import carry_promotion, fields_before_promotion
 from kiro_crew.acp.types import ACP_BACKENDS_MCP_WIRE_REINJECT, ACP_BACKENDS_MEMBER_DISPATCH
 
 if TYPE_CHECKING:
@@ -220,6 +221,10 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     new_handle.inherited_model = getattr(old, "inherited_model", "") or getattr(
         new_handle, "inherited_model", ""
     )
+    # A switch back off kiro-cli's fallback that has not landed goes with the
+    # session: the load restores the model kiro-cli's record names, so the next
+    # switch back runs on the reloaded handle.
+    carry_promotion(old, new_handle)
     # Accumulated, not replaced: the old handle's KAS launch snapshots are this
     # session's too, and only this provider's shutdown removes them.
     new_handle.kas_launch_snapshots = [
@@ -239,7 +244,9 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     except Exception:
         logger.debug("re-injection: stub re-claim failed", exc_info=True)
     logger.info("session %s: projection re-sent; the new MCP set is live", sid)
-    prior_model = old.model
+    # The pick from before a fallback kiro-cli still keeps the old handle on, never
+    # that fallback.
+    prior_model = fields_before_promotion(old).get("_model", old.model)
     if isinstance(prior_model, str) and prior_model and prior_model != DEFAULT_MODEL:
         # Last, and after the swap, so a failure or a cancel here costs the pinned
         # model for this session (the engine restored its own) and nothing else.

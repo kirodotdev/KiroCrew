@@ -2,9 +2,8 @@
 
 ``slot.model`` holds only a person's pick. A thread that inherits its Bot's model
 keeps it empty, so a later change to the Bot's model reaches its next turn, and a
-model the engine moves the session onto (a fallback promotion) lasts only until the
-session's next fresh start. A person's pick in the thread still wins and still takes
-the promotion, as kiro-cli's own client does.
+model the engine moves the session onto (a fallback promotion) is stored nowhere. A
+person's pick in the thread wins, and the engine's fallback does not replace it.
 
 The REAL ``_run_chat`` runs against the mocked session boundary of
 ``test_chat_send_agent_model_default``.
@@ -102,7 +101,7 @@ async def test_an_engine_switch_lasts_until_the_next_fresh_start(tmp_path, _runn
 
 
 @pytest.mark.asyncio
-async def test_a_pick_in_a_bot_thread_wins_and_takes_the_promotion(tmp_path, _runner_config):
+async def test_a_pick_in_a_bot_thread_wins_and_outlasts_the_fallback(tmp_path, _runner_config):
     _cfg, state, client, slot = await _bot_thread(tmp_path, _runner_config)
     slot.model = SLOT_PIN
     client.client._model = SLOT_PIN
@@ -113,10 +112,10 @@ async def test_a_pick_in_a_bot_thread_wins_and_takes_the_promotion(tmp_path, _ru
     _engine_promotes(client, SLOT_PIN)
     await _drive(state, slot)
 
-    assert slot.model == ENGINE_TARGET
+    assert slot.model == SLOT_PIN
     _next_turn(state, client)
     await _drive(state, slot)
-    assert _requested(state) == ENGINE_TARGET
+    assert _requested(state) == SLOT_PIN
 
 
 @pytest.mark.asyncio

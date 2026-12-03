@@ -27,7 +27,6 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import running_bot_turns, runtime_death
-from kiro_crew.agent_sdk.drivers.acp_vocab import follow_engine_promotion
 from kiro_crew.context import build_cancelled_turn_preamble, session_store_for_turn
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
@@ -548,10 +547,6 @@ async def _run_turn(
             is_new_session=is_new,
         )
         accumulated = await driver.run(full_message)
-        if resumed_key is None:
-            # The route's pick is what `/model` shows and what a cold start
-            # re-applies; follow a model the engine promoted this turn.
-            follow_engine_promotion(self._model_pref, route, provider, before=_pick_before)
 
         # ── Post-turn bookkeeping (each guarded so a failure here can't
         # fall through to the except and re-record the successful turn). ──

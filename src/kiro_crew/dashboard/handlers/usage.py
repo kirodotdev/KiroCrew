@@ -34,6 +34,7 @@ from aiohttp import web
 from kiro_crew import _facade_mirror
 from kiro_crew import wrapper_chain as _wrapper_chain
 from kiro_crew.acp.types import TurnUsage
+from kiro_crew.agent_sdk.drivers.acp_vocab import engine_served_model
 from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
 from kiro_crew.dashboard.handlers.usage_history import _parse_token_history
 from kiro_crew.dashboard.handlers.usage_sessions import _CACHE_TTL, _usage_sessions_snapshot
@@ -180,8 +181,12 @@ def read_turn_model(source: object) -> str:
     when the chain requests Auto or the backend reported ``auto`` as the
     resolved id (a session left on the default model); a chain with neither
     stays ``""``. Never raises.
+
+    A move kiro-cli made inside the turn's prompt wins over all of these
+    (``engine_served_model``, the usage rows' rule): its target answered the
+    turn even once Crew has switched the session back to its own model.
     """
-    resolved = read_effective_model(source)
+    resolved = engine_served_model(source) or read_effective_model(source)
     if resolved:
         return resolved
     return "auto" if _source_requests_auto(source) else ""

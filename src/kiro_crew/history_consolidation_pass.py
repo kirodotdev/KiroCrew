@@ -1728,6 +1728,7 @@ async def _call_llm(
         # Function-local: a module-level name here would join the facade's served surface.
         from kiro_crew.llm_helpers import (
             _billing_stats,
+            engine_attributed_model,
             provider_last_turn_usage,
             usage_has_billing,
         )
@@ -1805,7 +1806,8 @@ async def _call_llm(
             self._logger.warning(
                 "LLM consolidation turn failed after %.1fs (model=%s prompt_chars=%d)",
                 _time.monotonic() - t_start,
-                str(getattr(client, "served_model", "") or "") or "unknown",
+                engine_attributed_model(str(getattr(client, "served_model", "") or ""), client)
+                or "unknown",
                 len(prompt),
                 exc_info=True,
             )
@@ -1840,7 +1842,8 @@ async def _call_llm(
         # The reply may quote the user's chat, credentials included, so none of it is logged.
         self._logger.warning(
             "LLM consolidation reply held no usable JSON object (model=%s prompt_chars=%d): %s",
-            str(getattr(client, "served_model", "") or "") or "unknown",
+            engine_attributed_model(str(getattr(client, "served_model", "") or ""), client)
+            or "unknown",
             len(prompt),
             reason,
         )

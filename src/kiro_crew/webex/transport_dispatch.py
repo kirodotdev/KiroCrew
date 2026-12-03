@@ -692,18 +692,6 @@ class WebexDispatcher:
                 sessions=self.sessions,
                 ctx_builder=self.ctx_builder,
             )
-            # The person's pick is what `/model` shows and a cold start re-applies,
-            # so it follows a promotion, before any await lets the next prompt
-            # reset the walk. Imported here because this facade's bound names are
-            # pinned (composition test).
-            from kiro_crew.agent_sdk.drivers.acp_vocab import follow_engine_promotion
-
-            follow_engine_promotion(
-                self._model_pref,
-                email,
-                self.sessions.get_provider(session_key),
-                before=_pick_before,
-            )
         finally:
             # A reservation the driver never awaited (the prompt rendered, then the
             # turn failed before the decider) would otherwise outlive this turn and
