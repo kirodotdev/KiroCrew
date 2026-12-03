@@ -56,6 +56,11 @@ nobody to ask (a scheduled run, for example) gets no AWS access. If your setup
 does not resolve, for example because a sign-in ran out, the agent is told to
 report the step you take in your own terminal.
 
+On a host with an enterprise governance policy, or where such a policy raises
+the sandbox tier, Kiro Crew does not hand out AWS credentials, and no sign-in
+changes that. The agent is told so, and asks you which way to AWS that host's
+administrator set up.
+
 Each chat is also told this once, before any refusal, in an `[AWS ACCESS]` note
 on its first turn and again after a compaction. A Bot's own chat is told that
 its worker does AWS work.
