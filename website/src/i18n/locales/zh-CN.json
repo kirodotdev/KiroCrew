@@ -191,6 +191,7 @@
       "stream_ended_without_completion": "流在完成前结束",
       "token_not_accepted": "该登录 URL 未被接受。请重新运行 kirocrew token，然后将新的登录 URL 粘贴到下方。",
       "sign_in_url_not_verified_here": "此 {{productName}} 无法验证该登录 URL。此地址可能连到了另一个 {{productName}}，而非你想要的那个（例如经由转发端口），也可能该 URL 未完整复制。请确认此地址连到你想要的那个 {{productName}}，在那里运行 kirocrew token，然后将新的登录 URL 粘贴到下方。",
+      "sign_in_page_gateway_id": "此页面由 ID 为 {{id}} 的 {{productName}} 提供。如果 kirocrew token 随你的 URL 打印了不同的 ID，则该 URL 属于另一个 {{productName}}。",
       "token_exchange_unreachable": "无法连接到网关，因此没有校验登录 URL。请确认它正在运行，然后再按一次 Enter。",
       "unexpected_server_response": "服务器响应异常"
     }
