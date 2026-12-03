@@ -36,12 +36,21 @@ const OFF_STACK: Record<string, string> = {
     'its page-wide keydown listener only ends the folder-order hold; it never acts on Escape',
   'pages/chat-sidebar/rename.ts':
     'its page-wide keydown listener only records that the last input was a key; it never acts on Escape',
+  'hooks/useCommandPalette.ts':
+    'its page-wide keydown listener only opens the palette on its shortcut; it never acts on Escape',
+  'hooks/useMenuKeyboard.ts':
+    'its page-wide keydown listener only walks and contains menu rows; it never acts on Escape',
+  'lib/quietFocusReturn.ts':
+    'its page-wide keydown listener only records that the last input was a key; it never acts on Escape',
+  'api/qrScan.ts':
+    'the camera viewfinder covers the page and claims every key on window capture while open, installed at import ahead of the stack, so nothing under it hears a key',
+  'components/FrameLinkChip.tsx':
+    'its page-wide listener dismisses the chip on any key outside it and never consumes the press; its own Escape is the chip\'s onKeyDown',
 }
 
 /** Listeners that predate the stack. They move onto it when they collide
  *  (#25202); this list may only shrink. */
 const PREDATES_STACK = [
-  'api/qrScan.ts',
   'apps/crew-companion/BreathingOverlay.tsx',
   'apps/crew-companion/ContextMenu.tsx',
   'apps/crew-companion/GalleryPanel.tsx',
@@ -58,7 +67,6 @@ const PREDATES_STACK = [
   'components/CommandPalette.tsx',
   'components/CommentThreadPopover.tsx',
   'components/DiagramLightbox.tsx',
-  'components/FrameLinkChip.tsx',
   'components/ImageCommentLayer.tsx',
   'components/InfoTip.tsx',
   'components/InlineStyledConfirm.tsx',
@@ -72,17 +80,12 @@ const PREDATES_STACK = [
   'components/chat-input/typingLockKeys.ts',
   'components/chat-input/voice.ts',
   'components/markdown/Lightbox.tsx',
-  'hooks/useCommandPalette.ts',
   'hooks/useGlobalHotkey.ts',
-  'hooks/useMenuKeyboard.ts',
   'hooks/useMessageSearch.ts',
   'hooks/usePanelToggleShortcuts.ts',
   'hooks/useQuickSearchShortcut.ts',
-  'lib/quietFocusReturn.ts',
   'linkPreview/LinkPreviewLayer.tsx',
-  'pages/ChannelPage.tsx',
   'pages/chat/page/welcomeState.ts',
-  'pages/connections/ConnectionsPageCard.tsx',
   'pages/knowledge/index.tsx',
   'pages/members/BotSessionsPanelTab.tsx',
   'pages/members/CrewProfilePanel.tsx',
