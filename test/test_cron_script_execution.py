@@ -388,10 +388,15 @@ class TestCommandCronShellResolution:
         assert "+B" in output
         assert "script cron" in output
         # A failed probe is believed for a fixed interval and then run again, so
-        # the refusal names that interval and asks for no restart.
+        # a shell that works again needs no restart; a sandbox-backend verdict is
+        # kept for the process life, so that cause alone still asks for one.
         assert "5 minutes" in output
         assert "run again by the next command cron" in output
-        assert "restart the gateway" not in output
+        assert "a shell that works again needs no gateway restart" in output
+        assert "no gateway restart is needed once the shell works" not in output
+        assert "sandbox backend check that failed for good" in output
+        assert "not a one-off launch failure" in output
+        assert "keeps that verdict until restart, so restart the gateway" in output
 
     def test_windows_refusal_keeps_its_by_design_reason(self, monkeypatch):
         """The Windows wording is unchanged: there the refusal IS the platform."""
@@ -499,6 +504,9 @@ class TestCommandCronShellResolution:
         assert (
             probe["calls"] == [False, True] * 2
         ), "a cached failure past the interval was not re-probed"
+        assert cron_script._POSIX_STRICT_CACHE == {
+            "/bin/sh": clock["now"]
+        }, "a repeated failure did not renew its failure time"
 
         probe["passes"] = True
         clock["now"] += interval

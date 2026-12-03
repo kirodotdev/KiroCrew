@@ -975,7 +975,10 @@ def _no_command_shell_message() -> str:
         "OS sandbox refused to start the probe. Use a script cron or an LLM "
         "`message` cron until that is fixed. A failed probe is believed for "
         f"{int(_POSIX_STRICT_RETRY_SECS // 60)} minutes and then run again by the "
-        "next command cron, so no gateway restart is needed once the shell works."
+        "next command cron, so a shell that works again needs no gateway restart. "
+        "The exception is a sandbox backend check that failed for good (the kernel "
+        "or sandbox-exec refused it, not a one-off launch failure): the gateway keeps "
+        "that verdict until restart, so restart the gateway once the sandbox works."
     )
 
 
