@@ -23,6 +23,12 @@ from governance_distribution_helpers import _doc, _sign
 from kiro_crew.cron_script import run_script_sandboxed
 from kiro_crew.platform import PROFILE_ENTERPRISE
 from kiro_crew.platform.discovery import PLUGIN_GROUP
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+# Four cases start a real launcher interpreter (D8). Each launch is the subject,
+# so it cannot share one child; keep them on one worker so the cold starts never
+# overlap, like the other cron-child spawn suites.
+pytestmark = pytest.mark.xdist_group(name="subprocess_spawn")
 
 
 @pytest.fixture(autouse=True)
@@ -271,9 +277,7 @@ def test_centrally_governed_script_boots_from_cache(
     monkeypatch.setenv("KIROCREW_ADMISSION_POLICY", str(admission))
     if cache_present:
         doc = _sign(_doc("fleet-control"), "trust-key")
-        pd.write_cache(
-            json.dumps(doc).encode("utf-8"), source="https://policy.example/source"
-        )
+        pd.write_cache(json.dumps(doc).encode("utf-8"), source="https://policy.example/source")
     script = _write_cron_script(
         _cron_home,
         "import os\n"
@@ -285,7 +289,7 @@ def test_centrally_governed_script_boots_from_cache(
         "    raise Report('signed policy loaded')\n",
     )
 
-    result = run_script_sandboxed(script + ":run", "job-policy", timeout=60)
+    result = run_script_sandboxed(script + ":run", "job-policy", timeout=FALLBACK_TIMEOUT_SECS)
 
     if cache_present:
         assert result == {"status": "report", "message": "signed policy loaded"}
