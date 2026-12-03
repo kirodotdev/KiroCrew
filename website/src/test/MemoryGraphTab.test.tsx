@@ -720,24 +720,15 @@ describe('the memory graph over every memory', () => {
     }
   })
 
-  it('draws each topic whole as a dim round under its dots before any tile lands, then the memories where they are', async () => {
-    const arcs: number[][] = []
-    const ctx = { setTransform() {}, clearRect() {}, beginPath() {}, fill() {}, arc(...a: number[]) { arcs.push(a) }, globalAlpha: 1, fillStyle: '' }
-    const real = HTMLCanvasElement.prototype.getContext
-    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string) {
-      return this.dataset.testid === 'memory-graph-underlay' && kind === '2d' ? ctx : null
-    } as never
-    onTestFinished(() => { HTMLCanvasElement.prototype.getContext = real })
+  it('draws nothing in a topic\'s place before any tile lands, then the memories where they are', async () => {
     let answer: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(r => { answer = r }) as never)
     renderTab()
     await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalled(), LAZY_INIT)
     const g = graph()
-    // No mark stands in for the memories, but the one topic's round is drawn whole, dim.
+    // No mark stands in for the memories, and no second canvas sits under the graph's own.
     expect(g.positions.length).toBe(0)
-    expect(arcs.length).toBeGreaterThan(0)
-    expect(arcs.at(-1)!.slice(3)).toEqual([0, 2 * Math.PI])
-    expect(ctx.globalAlpha).toBeLessThan(0.5)
+    expect(screen.getByTestId('memory-graph-canvas').parentElement!.querySelector(':scope > canvas')).toBeNull()
     await act(async () => { answer({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null }) })
     await drawn()
     // No opening motion: every memory starts at its own place.
