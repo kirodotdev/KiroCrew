@@ -7,6 +7,14 @@ import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { MORE_BELOW_MASK } from './ModelEffortDropdown'
 export interface TocEntry { level: number; text: string; index: number }
 
+/** The shallowest heading level in `entries`, read in one pass: a spread into
+ *  `Math.min` throws `RangeError` once a file has ~100k headings. */
+export function minHeadingLevel(entries: readonly TocEntry[]): number {
+  let min = Infinity
+  for (const e of entries) if (e.level < min) min = e.level
+  return min
+}
+
 /** Extract TOC entries from rendered DOM headings — guarantees consistency with what the user sees */
 export function extractHeadingsFromDOM(container: HTMLElement | null): TocEntry[] {
   if (!container) return []
@@ -66,23 +74,27 @@ const TICK_WIDTH = [16, 11, 8, 6, 5]
 const tickWidth = (depth: number) => TICK_WIDTH[Math.min(depth, TICK_WIDTH.length - 1)]
 
 /**
- * Document-style outline rail. A minimal column of tick marks is always pinned to
- * the right edge of the scroll container and floats *over* the content (never
- * reflows it). Hover or focus expands it into a labeled flyout. The currently
- * scrolled section is tracked with an IntersectionObserver; click a tick or row
- * to scroll there.
+ * The outline rail's view: a minimal column of tick marks pinned to the right
+ * edge of the scroll container that floats *over* the content (never reflows
+ * it). Hover or focus expands it into a labeled flyout; click a tick or row to
+ * jump. The caller owns the headings, which one is active and what a jump does,
+ * so the rendered preview (`MarkdownOutlineRail`) and the source editor share it.
  *
  * When a document has more headings than fit vertically, the collapsed ticks
- * become a "follow window" synced to document scroll: the top of the document
- * shows the first headings, the bottom shows the last — no separate scrollbar.
- *
- * Anchors to `containerRef` — the scrollable viewport — so it must be rendered
- * inside a `position: relative` ancestor that shares that viewport's box.
+ * become a "follow window" synced to `containerRef`'s scroll: the top of the
+ * document shows the first headings, the bottom shows the last, with no separate
+ * scrollbar. `containerRef` is the scrollable viewport, so the rail must be
+ * rendered inside a `position: relative` ancestor that shares that viewport's box.
+ * A new ref object when the viewport element changes re-attaches the listeners.
  */
-const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: { containerRef: React.RefObject<HTMLElement | null> }) {
+export const OutlineRail = memo(function OutlineRail({ containerRef, entries, active, onJump }: {
+  containerRef: React.RefObject<HTMLElement | null>
+  entries: readonly TocEntry[]
+  /** Index into `entries` of the current section. */
+  active: number
+  onJump: (i: number) => void
+}) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
-  const [entries, setEntries] = useState<TocEntry[]>([])
-  const [active, setActive] = useState(0)
   const [expanded, setExpanded] = useState(false)
   // Which entry currently has keyboard focus (-1 = none / mouse-driven). Mirrored
   // into the flyout as a distinct highlight so a keyboard user can see where Enter
@@ -96,74 +108,9 @@ const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: 
   // until scroll a mouse user saw a list that just ended. The bottom fade says
   // more rows sit below (see MORE_BELOW_MASK).
   const [attachFlyoutList, flyoutListEdges, remeasureFlyoutList] = useScrollEdgesY<HTMLDivElement>()
-  // While a click-initiated scroll is animating, freeze the active index so the
-  // IntersectionObserver doesn't light up every heading the viewport passes
-  // through on the way to the target. Our animation releases it deterministically.
-  const scrollLock = useRef(false)
-  const animCancel = useRef<(() => void) | undefined>(undefined)
   // Latest active index for the scroll-sync loop to read without re-subscribing.
-  const activeRef = useRef(0)
+  const activeRef = useRef(active)
   activeRef.current = active
-
-  // Re-extract headings whenever the rendered markdown changes.
-  useEffect(() => {
-    const container = containerRef.current
-    if (!container) return
-    const extract = () => {
-      const next = extractHeadingsFromDOM(container)
-      setEntries(prev => (prev.length === next.length && prev.every((e, i) => e.text === next[i].text && e.level === next[i].level && e.index === next[i].index)) ? prev : next)
-    }
-    extract()
-    const mo = new MutationObserver(extract)
-    mo.observe(container, { childList: true, subtree: true })
-    return () => mo.disconnect()
-  }, [containerRef])
-
-  // Track the active section while scrolling.
-  useEffect(() => {
-    const container = containerRef.current
-    if (!container || entries.length === 0) return
-    const headings = container.querySelectorAll('h1, h2, h3, h4, h5, h6')
-    if (headings.length === 0) return
-    // Whether the viewport is scrolled to (within 2px of) the bottom. Guarded
-    // on actual scrollability: for a short doc that fits without a scrollbar
-    // (scrollHeight === clientHeight) the raw distance is 0, which would
-    // wrongly read as "at bottom" — so require a real overflow first. There the
-    // observer's top-20% band owns active-tracking and this stays false.
-    const atBottom = () => {
-      const max = container.scrollHeight - container.clientHeight
-      return max > 2 && container.scrollTop >= max - 2
-    }
-    const observer = new IntersectionObserver((obs) => {
-      if (scrollLock.current) return // a click jump is animating — don't fight it
-      // At the very bottom the last heading can never reach the top-20% active
-      // band (its trailing content is shorter than the -80% rootMargin), so the
-      // observer would leave the final tick perpetually unlit. The scroll
-      // listener below owns that case — don't let a stale intersection fight it.
-      if (atBottom()) return
-      for (const e of obs) {
-        if (e.isIntersecting) {
-          const domIdx = Array.from(headings).indexOf(e.target as Element)
-          const entryIdx = entries.findIndex(en => en.index === domIdx)
-          if (entryIdx >= 0) setActive(entryIdx)
-          break
-        }
-      }
-    }, { root: container, rootMargin: '0px 0px -80% 0px', threshold: 0 })
-    headings.forEach(h => observer.observe(h))
-    // Scroll-end fallback: when the viewport is scrolled to the bottom, force
-    // the last heading active. Without this, any heading whose following
-    // content is shorter than 80% of the viewport height (most commonly the
-    // final heading) never enters the observer's top-20% band and its tick
-    // stays dark even though the user has reached it.
-    const onScrollEnd = () => {
-      if (scrollLock.current) return
-      if (atBottom()) setActive(entries.length - 1)
-    }
-    container.addEventListener('scroll', onScrollEnd, { passive: true })
-    onScrollEnd() // catch the case where the doc loads already scrolled to the end
-    return () => { observer.disconnect(); container.removeEventListener('scroll', onScrollEnd) }
-  }, [containerRef, entries])
 
   // Position the collapsed tick column. When it fits, center it. When it
   // overflows, translate it as a window that follows document scroll — BUT the
@@ -226,7 +173,7 @@ const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: 
   // observer on the scroller reports.
   useEffect(() => { remeasureFlyoutList() }, [entries, remeasureFlyoutList])
 
-  useEffect(() => () => { clearTimeout(closeTimer.current); animCancel.current?.() }, [])
+  useEffect(() => () => { clearTimeout(closeTimer.current) }, [])
 
   // A touch tap's replayed mouseenter (and the focus its mousedown gives the
   // tick) is not a hover: expanding synchronously on it makes iOS read the tap
@@ -242,21 +189,10 @@ const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: 
   }, [fromTouch])
   // Small grace period on leave so a quick mouse path off a tick doesn't flicker.
   const scheduleClose = useCallback(() => { closeTimer.current = setTimeout(() => { setExpanded(false); setFocused(-1) }, 120) }, [])
-  const jumpTo = useCallback((entry: TocEntry, i: number) => {
-    const container = containerRef.current
-    if (!container) return
-    setActive(i)
-    const el = container.querySelectorAll('h1, h2, h3, h4, h5, h6')[entry.index]
-    if (!el) return
-    const targetTop = container.scrollTop + (el.getBoundingClientRect().top - container.getBoundingClientRect().top) - 8
-    scrollLock.current = true
-    animCancel.current?.()
-    animCancel.current = animateScrollTo(container, targetTop, () => { scrollLock.current = false })
-  }, [containerRef])
 
   // Not worth the chrome for a single heading.
   if (entries.length < 2) return null
-  const minLevel = Math.min(...entries.map(e => e.level))
+  const minLevel = minHeadingLevel(entries)
 
   return (
     // Wrapper spans the viewport height but is click-through (pointer-events-none);
@@ -299,7 +235,7 @@ const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: 
               key={entry.index}
               type="button"
               className="group flex items-center justify-end h-[6px] pointer-coarse:h-[12px] pointer-coarse:w-[24px] cursor-pointer bg-transparent border-none p-0"
-              onClick={() => jumpTo(entry, i)}
+              onClick={() => onJump(i)}
               onFocus={() => setFocused(i)}
               title={entry.text}
               aria-label={entry.text}
@@ -336,7 +272,7 @@ const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: 
               data-focused={focused === i}
               className={`w-full text-left text-[12px] leading-tight pr-2 py-1.5 rounded-r cursor-pointer transition-colors truncate border-l-2 ${active === i ? 'border-[var(--accent)] text-accent font-medium' : 'border-transparent text-muted hover:text-text'} ${focused === i ? 'bg-bg-hover ring-1 ring-inset ring-[var(--accent)]' : 'bg-transparent hover:bg-bg-hover'}`}
               style={{ paddingLeft: `${(entry.level - minLevel) * 12 + 12}px` }}
-              onClick={() => jumpTo(entry, i)}
+              onClick={() => onJump(i)}
               title={entry.text}
             >
               {entry.text}
@@ -346,6 +282,100 @@ const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: 
       </div>
     </nav>
   )
+})
+
+/**
+ * The outline rail for RENDERED markdown: headings come from the DOM under
+ * `containerRef` (so they match what the user sees), the current section is
+ * tracked with an IntersectionObserver, and a jump scrolls the viewport to the
+ * heading with a clamped animation.
+ */
+const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: { containerRef: React.RefObject<HTMLElement | null> }) {
+  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  const [entries, setEntries] = useState<TocEntry[]>([])
+  const [active, setActive] = useState(0)
+  // While a click-initiated scroll is animating, freeze the active index so the
+  // IntersectionObserver doesn't light up every heading the viewport passes
+  // through on the way to the target. Our animation releases it deterministically.
+  const scrollLock = useRef(false)
+  const animCancel = useRef<(() => void) | undefined>(undefined)
+
+  // Re-extract headings whenever the rendered markdown changes.
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+    const extract = () => {
+      const next = extractHeadingsFromDOM(container)
+      setEntries(prev => (prev.length === next.length && prev.every((e, i) => e.text === next[i].text && e.level === next[i].level && e.index === next[i].index)) ? prev : next)
+    }
+    extract()
+    const mo = new MutationObserver(extract)
+    mo.observe(container, { childList: true, subtree: true })
+    return () => mo.disconnect()
+  }, [containerRef])
+
+  // Track the active section while scrolling.
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || entries.length === 0) return
+    const headings = container.querySelectorAll('h1, h2, h3, h4, h5, h6')
+    if (headings.length === 0) return
+    // Whether the viewport is scrolled to (within 2px of) the bottom. Guarded
+    // on actual scrollability: for a short doc that fits without a scrollbar
+    // (scrollHeight === clientHeight) the raw distance is 0, which would
+    // wrongly read as "at bottom" — so require a real overflow first. There the
+    // observer's top-20% band owns active-tracking and this stays false.
+    const atBottom = () => {
+      const max = container.scrollHeight - container.clientHeight
+      return max > 2 && container.scrollTop >= max - 2
+    }
+    const observer = new IntersectionObserver((obs) => {
+      if (scrollLock.current) return // a click jump is animating — don't fight it
+      // At the very bottom the last heading can never reach the top-20% active
+      // band (its trailing content is shorter than the -80% rootMargin), so the
+      // observer would leave the final tick perpetually unlit. The scroll
+      // listener below owns that case — don't let a stale intersection fight it.
+      if (atBottom()) return
+      for (const e of obs) {
+        if (e.isIntersecting) {
+          const domIdx = Array.from(headings).indexOf(e.target as Element)
+          const entryIdx = entries.findIndex(en => en.index === domIdx)
+          if (entryIdx >= 0) setActive(entryIdx)
+          break
+        }
+      }
+    }, { root: container, rootMargin: '0px 0px -80% 0px', threshold: 0 })
+    headings.forEach(h => observer.observe(h))
+    // Scroll-end fallback: when the viewport is scrolled to the bottom, force
+    // the last heading active. Without this, any heading whose following
+    // content is shorter than 80% of the viewport height (most commonly the
+    // final heading) never enters the observer's top-20% band and its tick
+    // stays dark even though the user has reached it.
+    const onScrollEnd = () => {
+      if (scrollLock.current) return
+      if (atBottom()) setActive(entries.length - 1)
+    }
+    container.addEventListener('scroll', onScrollEnd, { passive: true })
+    onScrollEnd() // catch the case where the doc loads already scrolled to the end
+    return () => { observer.disconnect(); container.removeEventListener('scroll', onScrollEnd) }
+  }, [containerRef, entries])
+
+  useEffect(() => () => { animCancel.current?.() }, [])
+
+  const jumpTo = useCallback((i: number) => {
+    const container = containerRef.current
+    const entry = entries[i]
+    if (!container || !entry) return
+    setActive(i)
+    const el = container.querySelectorAll('h1, h2, h3, h4, h5, h6')[entry.index]
+    if (!el) return
+    const targetTop = container.scrollTop + (el.getBoundingClientRect().top - container.getBoundingClientRect().top) - 8
+    scrollLock.current = true
+    animCancel.current?.()
+    animCancel.current = animateScrollTo(container, targetTop, () => { scrollLock.current = false })
+  }, [containerRef, entries])
+
+  return <OutlineRail containerRef={containerRef} entries={entries} active={active} onJump={jumpTo} />
 })
 
 export default MarkdownOutlineRail

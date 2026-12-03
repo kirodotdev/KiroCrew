@@ -4666,6 +4666,8 @@
     },
     "markdownToc": {
       "contents": "বিষয়সূচি",
+      "current_section": "বর্তমান অংশ",
+      "outline_unavailable": "বিভাগের রূপরেখা উপলভ্য নয়।",
       "table_of_contents": "সূচিপত্র"
     },
     "matesDock": {

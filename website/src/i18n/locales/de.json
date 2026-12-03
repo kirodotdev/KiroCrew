@@ -4666,6 +4666,8 @@
     },
     "markdownToc": {
       "contents": "Inhalt",
+      "current_section": "Aktueller Abschnitt",
+      "outline_unavailable": "Die Abschnittsübersicht ist nicht verfügbar.",
       "table_of_contents": "Inhaltsverzeichnis"
     },
     "matesDock": {

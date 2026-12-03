@@ -996,12 +996,14 @@ class TestAdfToMarkdown:
         renderer = components / "MarkdownRenderer.tsx"
         if not renderer.is_file():
             pytest.skip("frontend renderer is not part of this checkout")
-        # The renderer's leading parse plugins live in a shared list it spreads
-        # in (the rich-text copy uses the same list), and rehype-katex loads on
+        # The renderer's plugins live in shared lists it spreads in
+        # (remarkBase.ts, also used by the rich-text copy, and remarkPlugins.ts,
+        # also used by the Edit outline's heading worker), and rehype-katex loads on
         # demand from its own module, so the stack is the union.
         sources = [
             renderer,
             components / "markdown" / "remarkBase.ts",
+            components / "markdown" / "remarkPlugins.ts",
             components / "markdown" / "katexPlugin.ts",
         ]
         imported = set()

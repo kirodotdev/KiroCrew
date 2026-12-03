@@ -4751,6 +4751,8 @@
     },
     "markdownToc": {
       "contents": "Contenuto",
+      "current_section": "Sezione corrente",
+      "outline_unavailable": "La struttura delle sezioni non è disponibile.",
       "table_of_contents": "Indice"
     },
     "matesDock": {
