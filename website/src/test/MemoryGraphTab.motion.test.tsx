@@ -284,7 +284,8 @@ describe('a position motion while the view still moves', () => {
     expect(next.drawn.length).toBe(6)
     const renders = next.renders.length
     fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
-    for (let i = 0; i < 20; i++) await frame()
+    // A zoom frame renders nothing (it sizes and inks by uniform): the settle after the flight draws.
+    for (let i = 0; i < 30; i++) await frame()
     expect(next.renders.length).toBeGreaterThan(renders)
   })
 
@@ -300,7 +301,8 @@ describe('a position motion while the view still moves', () => {
     cosmos.state.dropEnd = false
     const renders = g.renders.length
     fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
-    for (let i = 0; i < 20; i++) await frame()
+    // A zoom frame renders nothing (it sizes and inks by uniform): the settle after the flight draws.
+    for (let i = 0; i < 30; i++) await frame()
     expect(g.renders.slice(renders).some(r => r.ms === 0)).toBe(true)
   })
 
@@ -485,7 +487,7 @@ describe('a re-read that holds the last picture', () => {
     // Two pinch steps in, one frame apart (inside one repaint's throttle), past twice the
     // drawn set's zoom; the view settles while the hold still keeps the picture.
     const canvas = screen.getByTestId('memory-graph-canvas')
-    const before = [...g.sizes], uploads = g.uploads.length
+    const before = scaleOf(g), uploads = g.uploads.length
     for (let i = 0; i < 2; i++) {
       const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 })
       // jsdom's WheelEvent constructor drops these: without them the pinch pans, or zooms about no point.
@@ -493,11 +495,12 @@ describe('a re-read that holds the last picture', () => {
       act(() => { canvas.dispatchEvent(e) }); await frame()
     }
     for (let i = 0; i < 10; i++) await frame(50)
-    // The held memories stay, sized for the settled zoom, after the camera's last move.
+    // The held memories stay, sized and inked for the settled zoom, after the camera's last move.
     expect(g.uploads.length).toBe(uploads)
-    expect([...g.sizes]).toEqual(zoomSizes(g, NODES))
-    expect(g.sizedAt).toBeGreaterThan(g.viewedAt)
-    expect(before).not.toEqual(zoomSizes(g, NODES))
+    expect([...g.sizes]).toEqual(kindSizes(NODES))
+    expect(scaleOf(g)).toEqual(zoomScale(g, OVERVIEW.clusters[0].count))
+    expect(g.scaledAt).toBeGreaterThanOrEqual(g.viewedAt)
+    expect(before).not.toEqual(zoomScale(g, OVERVIEW.clusters[0].count))
   })
 })
 
