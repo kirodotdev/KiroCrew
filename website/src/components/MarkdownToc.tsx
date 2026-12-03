@@ -79,23 +79,27 @@ const TICK_WIDTH = [16, 11, 8, 6, 5]
 const tickWidth = (depth: number) => TICK_WIDTH[Math.min(depth, TICK_WIDTH.length - 1)]
 
 /**
- * Document-style outline rail. A minimal column of tick marks is always pinned to
- * the right edge of the scroll container and floats *over* the content (never
- * reflows it). Hover or focus expands it into a labeled flyout. The currently
- * scrolled section is tracked with an IntersectionObserver; click a tick or row
- * to scroll there.
+ * The outline rail's view: a minimal column of tick marks pinned to the right
+ * edge of the scroll container that floats *over* the content (never reflows
+ * it). Hover or focus expands it into a labeled flyout; click a tick or row to
+ * jump. The caller owns the headings, which one is active and what a jump does,
+ * so the rendered preview (`MarkdownOutlineRail`) and the source editor share it.
  *
  * When a document has more headings than fit vertically, the collapsed ticks
- * become a "follow window" synced to document scroll: the top of the document
- * shows the first headings, the bottom shows the last — no separate scrollbar.
- *
- * Anchors to `containerRef` — the scrollable viewport — so it must be rendered
- * inside a `position: relative` ancestor that shares that viewport's box.
+ * become a "follow window" synced to `containerRef`'s scroll: the top of the
+ * document shows the first headings, the bottom shows the last, with no separate
+ * scrollbar. `containerRef` is the scrollable viewport, so the rail must be
+ * rendered inside a `position: relative` ancestor that shares that viewport's box.
+ * A new ref object when the viewport element changes re-attaches the listeners.
  */
-const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: { containerRef: React.RefObject<HTMLElement | null> }) {
+export const OutlineRail = memo(function OutlineRail({ containerRef, entries, active, onJump }: {
+  containerRef: React.RefObject<HTMLElement | null>
+  entries: readonly TocEntry[]
+  /** Index into `entries` of the current section. */
+  active: number
+  onJump: (i: number) => void
+}) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
-  const [entries, setEntries] = useState<TocEntry[]>([])
-  const [active, setActive] = useState(0)
   const [expanded, setExpanded] = useState(false)
   // Which entry currently has keyboard focus (-1 = none / mouse-driven). Mirrored
   // into the flyout as a distinct highlight so a keyboard user can see where Enter
@@ -109,14 +113,196 @@ const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: 
   // until scroll a mouse user saw a list that just ended. The bottom fade says
   // more rows sit below (see MORE_BELOW_MASK).
   const [attachFlyoutList, flyoutListEdges, remeasureFlyoutList] = useScrollEdgesY<HTMLDivElement>()
+  // Latest active index for the scroll-sync loop to read without re-subscribing.
+  const activeRef = useRef(active)
+  activeRef.current = active
+  // Position the collapsed tick column. When it fits, center it. When it
+  // overflows, translate it as a window that follows document scroll — BUT the
+  // active tick is never allowed to leave the visible band. Headings aren't
+  // evenly distributed (a heading with lots of text below it spans more scroll
+  // distance than one with little), so a pure scroll-fraction sync can push the
+  // active tick off-screen. Priority: (1) keep the active tick in view,
+  // (2) otherwise stay as close to the sync position as possible.
+  const positionStrip = useCallback(() => {
+    const container = containerRef.current, clip = clipRef.current, strip = stripRef.current
+    if (!container || !clip || !strip) return
+    const availH = clip.clientHeight
+    const stripH = strip.scrollHeight
+    if (stripH <= availH) { strip.style.transform = `translateY(${(availH - stripH) / 2}px)`; return }
+    const overflow = stripH - availH
+    // Desired offset from pure scroll-fraction sync (positive = strip scrolled up).
+    const max = container.scrollHeight - container.clientHeight
+    const frac = max > 0 ? Math.min(1, Math.max(0, container.scrollTop / max)) : 0
+    let offset = frac * overflow
+    // Clamp so the active tick stays within a comfortable margin of the band.
+    const activeEl = strip.children[activeRef.current] as HTMLElement | undefined
+    if (activeEl) {
+      const margin = Math.min(24, availH / 4)
+      offset = Math.min(offset, activeEl.offsetTop - margin) // larger would hide the tick's top
+      offset = Math.max(offset, activeEl.offsetTop + activeEl.offsetHeight - (availH - margin)) // smaller would hide its bottom
+    }
+    offset = Math.min(overflow, Math.max(0, offset))
+    strip.style.transform = `translateY(${-offset}px)`
+  }, [containerRef])
+
+  // Reposition on document scroll (rAF-throttled so a 500-heading doc never
+  // re-renders the list) and on resize.
+  useEffect(() => {
+    const container = containerRef.current, clip = clipRef.current, strip = stripRef.current
+    if (!container || !clip || !strip) return
+    let raf = 0
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; positionStrip() }) }
+    positionStrip()
+    container.addEventListener('scroll', onScroll, { passive: true })
+    const ro = new ResizeObserver(positionStrip)
+    ro.observe(clip); ro.observe(strip)
+    return () => { container.removeEventListener('scroll', onScroll); ro.disconnect(); cancelAnimationFrame(raf) }
+  }, [containerRef, entries, positionStrip])
+
+  // Reposition the instant the active tick changes (e.g. mid-scroll) so the
+  // clamp pulls it back into view immediately, not only on the next scroll event.
+  useEffect(() => { positionStrip() }, [active, positionStrip])
+
+  // Keep the relevant row visible in the expanded flyout: the keyboard-focused
+  // one when navigating by Tab, otherwise the active (current-scroll) one.
+  useEffect(() => {
+    if (!expanded) return
+    const flyout = flyoutRef.current
+    if (!flyout) return
+    const sel = focused >= 0 ? `[data-focused="true"]` : `[data-active="true"]`
+    flyout.querySelector<HTMLElement>(sel)?.scrollIntoView({ block: 'nearest' })
+  }, [expanded, active, focused])
+
+  // New headings grow the list inside a box that stays capped, which no
+  // observer on the scroller reports.
+  useEffect(() => { remeasureFlyoutList() }, [entries, remeasureFlyoutList])
+
+  useEffect(() => () => { clearTimeout(closeTimer.current) }, [])
+
+  // A touch tap's replayed mouseenter (and the focus its mousedown gives the
+  // tick) is not a hover: expanding synchronously on it makes iOS read the tap
+  // as a hover and drop the tick's click. Recorded on the <nav> through React's
+  // synthesized pointer events -- the nav itself is pointer-events-none, so a
+  // native listener there would never fire, but the ticks' pointer events
+  // bubble up to it (see useTouchReplay).
+  const { fromTouch, pointerProps } = useTouchReplay()
+  const open = useCallback(() => {
+    if (fromTouch()) return
+    clearTimeout(closeTimer.current)
+    setExpanded(true)
+  }, [fromTouch])
+  // Small grace period on leave so a quick mouse path off a tick doesn't flicker.
+  const scheduleClose = useCallback(() => { closeTimer.current = setTimeout(() => { setExpanded(false); setFocused(-1) }, 120) }, [])
+
+  // Not worth the chrome for a single heading.
+  if (entries.length < 2) return null
+  const minLevel = Math.min(...entries.map(e => e.level))
+
+  return (
+    // Wrapper spans the viewport height but is click-through (pointer-events-none);
+    // only the tick column and the expanded flyout opt back into pointer events,
+    // so the rail never steals clicks/selection from the document underneath.
+    // <nav> is the correct landmark for this TOC rail. The hover handlers only
+    // reveal the flyout and are mirrored by onFocusCapture/onBlurCapture for
+    // keyboard users, so the pointer listeners add no keyboard-only behavior.
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+    <nav
+      aria-label={i18nT('components.markdownToc.table_of_contents')}
+      className="absolute inset-y-0 right-0 z-20 pointer-events-none select-none"
+      {...pointerProps}
+      onMouseEnter={open}
+      onMouseLeave={scheduleClose}
+      onFocusCapture={open}
+      onBlurCapture={scheduleClose}
+    >
+      {/* Collapsed: tick marks, clipped to the viewport height and translated to
+          follow document scroll when they overflow. Fade out as the flyout fades in.
+          MUST drop pointer-events when expanded: this clip overlaps the flyout's
+          right-edge scrollbar and its `will-change:transform` strip composites it
+          above the flyout in hit-testing — so while visible it would swallow wheel
+          events over the scrollbar (it's overflow-hidden, so nothing scrolls).
+          NOT aria-hidden: the ticks are the always-available accessible TOC (each
+          carries an aria-label) and stay focusable in both states — focusable
+          elements inside an aria-hidden subtree are a WCAG violation. The flyout is
+          a decorative visual mirror and is aria-hidden instead. */}
+      <div
+        ref={clipRef}
+        className={`absolute inset-y-0 right-3 overflow-hidden transition-opacity duration-150 ${expanded ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'}`}
+      >
+        {/* On a coarse pointer the ticks are the only tap targets (a touch tap
+            never opens the flyout), so each tick's button grows to the whole
+            12px row pitch and 24px wide. Same pitch as the mouse layout, the
+            visible tick stays the 2px bar pinned right, so nothing moves. */}
+        <div ref={stripRef} className="flex flex-col items-end gap-[6px] pointer-coarse:gap-0 will-change-transform">
+          {entries.map((entry, i) => (
+            <button
+              key={entry.index}
+              type="button"
+              className="group flex items-center justify-end h-[6px] pointer-coarse:h-[12px] pointer-coarse:w-[24px] cursor-pointer bg-transparent border-none p-0"
+              onClick={() => onJump(i)}
+              onFocus={() => setFocused(i)}
+              title={entry.text}
+              aria-label={entry.text}
+            >
+              <span
+                className="block h-[2px] rounded-full transition-all duration-150 group-hover:!bg-[var(--accent)]"
+                style={{ width: tickWidth(entry.level - minLevel), background: active === i ? 'var(--accent)' : 'var(--border-strong)' }}
+              />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Expanded: labeled flyout — a decorative visual mirror of the ticks (which
+          already carry aria-labels), so it stays aria-hidden to avoid announcing the
+          TOC twice. Rows are mouse-only (tabIndex={-1}); keyboard users drive the same
+          `focused` highlight via the focusable ticks behind it. */}
+      <div
+        ref={flyoutRef}
+        className={`${expanded ? 'pointer-events-auto opacity-100 translate-x-0' : 'opacity-0 translate-x-2'} absolute top-1/2 right-2 -translate-y-1/2 w-[230px] max-h-[80%] flex flex-col rounded-lg border border-border bg-bg-elevated shadow-xl transition-all duration-150`}
+        aria-hidden
+      >
+        {/* The fade sits on this inner scroller, not the flyout: a mask clips
+            everything outside the masked box, so on the flyout it would also
+            erase the border and the drop shadow. */}
+        <div ref={attachFlyoutList} data-testid="markdown-toc-flyout-list" className={`min-h-0 overflow-y-auto py-1.5 ${flyoutListEdges.bottom ? MORE_BELOW_MASK : ''}`}>
+          <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted">{i18nT('components.markdownToc.contents')}</div>
+          {entries.map((entry, i) => (
+            <button
+              key={entry.index}
+              type="button"
+              tabIndex={-1}
+              data-active={active === i}
+              data-focused={focused === i}
+              className={`w-full text-left text-[12px] leading-tight pr-2 py-1.5 rounded-r cursor-pointer transition-colors truncate border-l-2 ${active === i ? 'border-[var(--accent)] text-accent font-medium' : 'border-transparent text-muted hover:text-text'} ${focused === i ? 'bg-bg-hover ring-1 ring-inset ring-[var(--accent)]' : 'bg-transparent hover:bg-bg-hover'}`}
+              style={{ paddingLeft: `${(entry.level - minLevel) * 12 + 12}px` }}
+              onClick={() => onJump(i)}
+              title={entry.text}
+            >
+              {entry.text}
+            </button>
+          ))}
+        </div>
+      </div>
+    </nav>
+  )
+})
+
+/**
+ * The outline rail for RENDERED markdown: headings come from the DOM under
+ * `containerRef` (so they match what the user sees), the current section is
+ * tracked with an IntersectionObserver, and a jump scrolls the viewport to the
+ * heading with a clamped animation.
+ */
+const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: { containerRef: React.RefObject<HTMLElement | null> }) {
+  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  const [entries, setEntries] = useState<TocEntry[]>([])
+  const [active, setActive] = useState(0)
   // While a click-initiated scroll is animating, freeze the active index so the
   // IntersectionObserver doesn't light up every heading the viewport passes
   // through on the way to the target. Our animation releases it deterministically.
   const scrollLock = useRef(false)
   const animCancel = useRef<(() => void) | undefined>(undefined)
-  // Latest active index for the scroll-sync loop to read without re-subscribing.
-  const activeRef = useRef(0)
-  activeRef.current = active
   // Latest outline for the intersection callback, which is created once per
   // scroller and must keep reading the current entries without re-subscribing.
   const entriesRef = useRef<TocEntry[]>(entries)
@@ -229,86 +415,12 @@ const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: 
     syncBottom() // catch the case where the doc loads already scrolled to the end
   }, [containerRef, entries, syncBottom])
 
-  // Position the collapsed tick column. When it fits, center it. When it
-  // overflows, translate it as a window that follows document scroll — BUT the
-  // active tick is never allowed to leave the visible band. Headings aren't
-  // evenly distributed (a heading with lots of text below it spans more scroll
-  // distance than one with little), so a pure scroll-fraction sync can push the
-  // active tick off-screen. Priority: (1) keep the active tick in view,
-  // (2) otherwise stay as close to the sync position as possible.
-  const positionStrip = useCallback(() => {
-    const container = containerRef.current, clip = clipRef.current, strip = stripRef.current
-    if (!container || !clip || !strip) return
-    const availH = clip.clientHeight
-    const stripH = strip.scrollHeight
-    if (stripH <= availH) { strip.style.transform = `translateY(${(availH - stripH) / 2}px)`; return }
-    const overflow = stripH - availH
-    // Desired offset from pure scroll-fraction sync (positive = strip scrolled up).
-    const max = container.scrollHeight - container.clientHeight
-    const frac = max > 0 ? Math.min(1, Math.max(0, container.scrollTop / max)) : 0
-    let offset = frac * overflow
-    // Clamp so the active tick stays within a comfortable margin of the band.
-    const activeEl = strip.children[activeRef.current] as HTMLElement | undefined
-    if (activeEl) {
-      const margin = Math.min(24, availH / 4)
-      offset = Math.min(offset, activeEl.offsetTop - margin) // larger would hide the tick's top
-      offset = Math.max(offset, activeEl.offsetTop + activeEl.offsetHeight - (availH - margin)) // smaller would hide its bottom
-    }
-    offset = Math.min(overflow, Math.max(0, offset))
-    strip.style.transform = `translateY(${-offset}px)`
-  }, [containerRef])
+  useEffect(() => () => { animCancel.current?.() }, [])
 
-  // Reposition on document scroll (rAF-throttled so a 500-heading doc never
-  // re-renders the list) and on resize.
-  useEffect(() => {
-    const container = containerRef.current, clip = clipRef.current, strip = stripRef.current
-    if (!container || !clip || !strip) return
-    let raf = 0
-    const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; positionStrip() }) }
-    positionStrip()
-    container.addEventListener('scroll', onScroll, { passive: true })
-    const ro = new ResizeObserver(positionStrip)
-    ro.observe(clip); ro.observe(strip)
-    return () => { container.removeEventListener('scroll', onScroll); ro.disconnect(); cancelAnimationFrame(raf) }
-  }, [containerRef, entries, positionStrip])
-
-  // Reposition the instant the active tick changes (e.g. mid-scroll) so the
-  // clamp pulls it back into view immediately, not only on the next scroll event.
-  useEffect(() => { positionStrip() }, [active, positionStrip])
-
-  // Keep the relevant row visible in the expanded flyout: the keyboard-focused
-  // one when navigating by Tab, otherwise the active (current-scroll) one.
-  useEffect(() => {
-    if (!expanded) return
-    const flyout = flyoutRef.current
-    if (!flyout) return
-    const sel = focused >= 0 ? `[data-focused="true"]` : `[data-active="true"]`
-    flyout.querySelector<HTMLElement>(sel)?.scrollIntoView({ block: 'nearest' })
-  }, [expanded, active, focused])
-
-  // New headings grow the list inside a box that stays capped, which no
-  // observer on the scroller reports.
-  useEffect(() => { remeasureFlyoutList() }, [entries, remeasureFlyoutList])
-
-  useEffect(() => () => { clearTimeout(closeTimer.current); animCancel.current?.() }, [])
-
-  // A touch tap's replayed mouseenter (and the focus its mousedown gives the
-  // tick) is not a hover: expanding synchronously on it makes iOS read the tap
-  // as a hover and drop the tick's click. Recorded on the <nav> through React's
-  // synthesized pointer events -- the nav itself is pointer-events-none, so a
-  // native listener there would never fire, but the ticks' pointer events
-  // bubble up to it (see useTouchReplay).
-  const { fromTouch, pointerProps } = useTouchReplay()
-  const open = useCallback(() => {
-    if (fromTouch()) return
-    clearTimeout(closeTimer.current)
-    setExpanded(true)
-  }, [fromTouch])
-  // Small grace period on leave so a quick mouse path off a tick doesn't flicker.
-  const scheduleClose = useCallback(() => { closeTimer.current = setTimeout(() => { setExpanded(false); setFocused(-1) }, 120) }, [])
-  const jumpTo = useCallback((entry: TocEntry, i: number) => {
+  const jumpTo = useCallback((i: number) => {
     const container = containerRef.current
-    if (!container) return
+    const entry = entries[i]
+    if (!container || !entry) return
     setActive(i)
     const el = queryHeadings(container)[entry.index]
     if (!el) return
@@ -316,100 +428,9 @@ const MarkdownOutlineRail = memo(function MarkdownOutlineRail({ containerRef }: 
     scrollLock.current = true
     animCancel.current?.()
     animCancel.current = animateScrollTo(container, targetTop, () => { scrollLock.current = false })
-  }, [containerRef])
+  }, [containerRef, entries])
 
-  // Not worth the chrome for a single heading.
-  if (entries.length < 2) return null
-  const minLevel = Math.min(...entries.map(e => e.level))
-
-  return (
-    // Wrapper spans the viewport height but is click-through (pointer-events-none);
-    // only the tick column and the expanded flyout opt back into pointer events,
-    // so the rail never steals clicks/selection from the document underneath.
-    // <nav> is the correct landmark for this TOC rail. The hover handlers only
-    // reveal the flyout and are mirrored by onFocusCapture/onBlurCapture for
-    // keyboard users, so the pointer listeners add no keyboard-only behavior.
-    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-    <nav
-      aria-label={i18nT('components.markdownToc.table_of_contents')}
-      className="absolute inset-y-0 right-0 z-20 pointer-events-none select-none"
-      {...pointerProps}
-      onMouseEnter={open}
-      onMouseLeave={scheduleClose}
-      onFocusCapture={open}
-      onBlurCapture={scheduleClose}
-    >
-      {/* Collapsed: tick marks, clipped to the viewport height and translated to
-          follow document scroll when they overflow. Fade out as the flyout fades in.
-          MUST drop pointer-events when expanded: this clip overlaps the flyout's
-          right-edge scrollbar and its `will-change:transform` strip composites it
-          above the flyout in hit-testing — so while visible it would swallow wheel
-          events over the scrollbar (it's overflow-hidden, so nothing scrolls).
-          NOT aria-hidden: the ticks are the always-available accessible TOC (each
-          carries an aria-label) and stay focusable in both states — focusable
-          elements inside an aria-hidden subtree are a WCAG violation. The flyout is
-          a decorative visual mirror and is aria-hidden instead. */}
-      <div
-        ref={clipRef}
-        className={`absolute inset-y-0 right-3 overflow-hidden transition-opacity duration-150 ${expanded ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'}`}
-      >
-        {/* On a coarse pointer the ticks are the only tap targets (a touch tap
-            never opens the flyout), so each tick's button grows to the whole
-            12px row pitch and 24px wide. Same pitch as the mouse layout, the
-            visible tick stays the 2px bar pinned right, so nothing moves. */}
-        <div ref={stripRef} className="flex flex-col items-end gap-[6px] pointer-coarse:gap-0 will-change-transform">
-          {entries.map((entry, i) => (
-            <button
-              key={entry.index}
-              type="button"
-              className="group flex items-center justify-end h-[6px] pointer-coarse:h-[12px] pointer-coarse:w-[24px] cursor-pointer bg-transparent border-none p-0"
-              onClick={() => jumpTo(entry, i)}
-              onFocus={() => setFocused(i)}
-              title={entry.text}
-              aria-label={entry.text}
-            >
-              <span
-                className="block h-[2px] rounded-full transition-all duration-150 group-hover:!bg-[var(--accent)]"
-                style={{ width: tickWidth(entry.level - minLevel), background: active === i ? 'var(--accent)' : 'var(--border-strong)' }}
-              />
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Expanded: labeled flyout — a decorative visual mirror of the ticks (which
-          already carry aria-labels), so it stays aria-hidden to avoid announcing the
-          TOC twice. Rows are mouse-only (tabIndex={-1}); keyboard users drive the same
-          `focused` highlight via the focusable ticks behind it. */}
-      <div
-        ref={flyoutRef}
-        className={`${expanded ? 'pointer-events-auto opacity-100 translate-x-0' : 'opacity-0 translate-x-2'} absolute top-1/2 right-2 -translate-y-1/2 w-[230px] max-h-[80%] flex flex-col rounded-lg border border-border bg-bg-elevated shadow-xl transition-all duration-150`}
-        aria-hidden
-      >
-        {/* The fade sits on this inner scroller, not the flyout: a mask clips
-            everything outside the masked box, so on the flyout it would also
-            erase the border and the drop shadow. */}
-        <div ref={attachFlyoutList} data-testid="markdown-toc-flyout-list" className={`min-h-0 overflow-y-auto py-1.5 ${flyoutListEdges.bottom ? MORE_BELOW_MASK : ''}`}>
-          <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted">{i18nT('components.markdownToc.contents')}</div>
-          {entries.map((entry, i) => (
-            <button
-              key={entry.index}
-              type="button"
-              tabIndex={-1}
-              data-active={active === i}
-              data-focused={focused === i}
-              className={`w-full text-left text-[12px] leading-tight pr-2 py-1.5 rounded-r cursor-pointer transition-colors truncate border-l-2 ${active === i ? 'border-[var(--accent)] text-accent font-medium' : 'border-transparent text-muted hover:text-text'} ${focused === i ? 'bg-bg-hover ring-1 ring-inset ring-[var(--accent)]' : 'bg-transparent hover:bg-bg-hover'}`}
-              style={{ paddingLeft: `${(entry.level - minLevel) * 12 + 12}px` }}
-              onClick={() => jumpTo(entry, i)}
-              title={entry.text}
-            >
-              {entry.text}
-            </button>
-          ))}
-        </div>
-      </div>
-    </nav>
-  )
+  return <OutlineRail containerRef={containerRef} entries={entries} active={active} onJump={jumpTo} />
 })
 
 export default MarkdownOutlineRail

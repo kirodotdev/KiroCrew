@@ -5863,6 +5863,7 @@
     },
     "markdownToc": {
       "contents": "İçindekiler",
+      "current_section": "Geçerli bölüm",
       "table_of_contents": "İçindekiler tablosu"
     },
     "mateWorkers": {
