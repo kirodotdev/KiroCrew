@@ -53,3 +53,17 @@ def _reset_creator_titles():
         yield
     finally:
         _reset()
+
+
+@per_test_guard
+def _isolate_builtin_template_scan(_floor_monkeypatch):
+    """Give each test no kept shipped-template scan (``dashboard_templates.catalog``).
+
+    A kept scan is keyed on its folder's names and stats, so a test that counts or
+    patches the loader would otherwise see an earlier test's scan answer for it. Only
+    an imported module can hold one, so a run that never imports it pays nothing.
+    """
+    catalog = sys.modules.get("kiro_crew.dashboard_templates.catalog")
+    if catalog is None:
+        return
+    _floor_monkeypatch.setattr(catalog, "_builtin_memo", None)
