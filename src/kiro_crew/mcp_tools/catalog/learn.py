@@ -57,21 +57,8 @@ def schemas() -> list[dict[str, Any]]:
                 "is since 2026-10-01, until 2026-11-01); as_of (keeps what was valid at "
                 "that moment, including facts whose validity window has since closed). "
                 "Time filters apply to facts and episodes, not lessons. "
-                "mode picks how to search (default auto, as above; filters work with auto "
-                "only). The other modes list up to 8 whole rows, each with the date it was "
-                "recorded: words, rows holding every word of a short query, like the "
-                "Memory page's word search; meaning, rows closest in meaning, like the "
-                "page's meaning search, for a question worded unlike the stored text; "
-                "exact, rows naming an identifier in the query (PR or issue number, "
-                "session key, SHA, version), and says when no stored row names it; "
-                "latest, rows about a subject, newest first, when you need the most "
-                "recent record (the newest row is not proof it is still true); browse, "
-                "fact and lesson keys starting with the query, to see what is stored "
-                "under a topic. "
-                "mode open with the id of one result ([memory:<id>]) returns that "
-                "memory, its quote and the conversation turns it was recorded from; "
-                "use it for why something was decided or what exactly was said. "
-                "Turns are shown for a Bot's own memory only."
+                "mode (omit=auto): words=all words; meaning=similar; exact=an id; "
+                "latest=newest; browse=key prefix; open=one [memory:<id>] with its turns."
             ),
             "inputSchema": {
                 "type": "object",
