@@ -438,8 +438,10 @@ Crew's sealed gate extension registers each entry with pi's built-in MCP support
 (`pi.registerMcpServer`, from `PI_MIN_VERSION`). A same-named server in pi's own
 `mcp.json`, user-level or a trusted project's, outranks that registration, so the
 extension refuses its tools (`acp/harness/pi.py`, `test_pi_gate_extension_mcp.py`).
-The spawn of a Bot's worker or a Bot's own chat (`kirocrew-mate-conductor`) and its
-read-back tell the extension that the session's grant is the handed-off servers, and
+The spawn of a Bot's worker, a Bot's own chat (`kirocrew-mate-conductor`) or a
+conductor whose spec Crew rebuilds to its own servers
+(`template_mcp_additions.INSTALLER_MERGED_TEMPLATES`) and its read-back tell the
+extension that the session's grant is the handed-off servers, and
 the extension then runs pi's MCP support itself
 (`createMcpExtension`, exported from `PI_MIN_VERSION` on) with no config of its
 own. An extension that registers `/mcp` takes the place of pi's built-in MCP
@@ -658,9 +660,12 @@ that runs on the KAS path is a KAS session and is parked like any other.
 A dashboard chat of the default agent sends its session-stable blocks as the KAS
 agent's prompt instead of in the first message (`session_head.py`,
 [providers.md](providers.md)). The gate is positive (H5): `KasHarness` builds the head
-only while its own `agent_prompt_applied` holds (a relay at or above
+only while its own `session_head_sent` holds (a relay at or above
 `KAS_AGENT_PROMPT_MIN_KIRO_CLI`), so Crew's bundled engine and every other harness
-build none and their first message is unchanged. The records
+build none and their first message is unchanged. `agent_prompt_applied` is the
+wider fact, that the engine applies a custom agent's prompt: it also holds on
+Crew's bundled engine from `KAS_AGENT_PROMPT_MIN_ENGINE`, and it gates only the
+record of that prompt (`template://<agent>#prompt`), never the head. The records
 it writes are read by an exact match, so a harness that writes none keeps every
 block in its message (`test_session_head.py`).
 

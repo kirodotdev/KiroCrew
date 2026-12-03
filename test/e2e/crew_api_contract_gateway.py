@@ -283,6 +283,17 @@ class Gateway:
         )
         return str(json.loads(made.body)["id"])
 
+    def artifact(self) -> str:
+        """The id of a markdown artifact the owner made."""
+        made = self._must(
+            self._owner_call(
+                "POST", "/v1/crew/artifacts", {"name": "Contract notes", "content": "# notes"}
+            ),
+            201,
+            "POST /v1/crew/artifacts",
+        )
+        return str(json.loads(made.body)["id"])
+
     def conversation_with_a_turn(self) -> str:
         """The id of a conversation the owner ran one turn in."""
         ran = self._must(
@@ -388,6 +399,18 @@ class Gateway:
         ]
         assert agents, f"the seeded gateway lists no agent\n{self.diagnostics()}"
         return str(agents[0])
+
+    @functools.cached_property
+    def bot(self) -> str:
+        """A Bot the owner can name as ``bot_id``."""
+        listed = self._must(
+            self._http("GET", "/v1/crew/bots", headers={"Authorization": f"Bearer {self._owner}"}),
+            200,
+            "GET /v1/crew/bots",
+        )
+        bots = [row["id"] for row in json.loads(listed.body)["data"]]
+        assert bots, f"the seeded gateway lists no Bot\n{self.diagnostics()}"
+        return str(bots[0])
 
     def send(self, operation: Operation, case: Case) -> tuple[Reply, str]:
         """Send *case* to *operation*; the reply and the request id that went with it."""

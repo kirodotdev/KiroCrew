@@ -181,6 +181,12 @@ const renderChatPage = (connected: boolean, extraSlots: typeof SLOT_A[] = []) =>
     return (real as (a: unknown) => unknown)(action)
   }) as typeof store.dispatch
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  // Seeded so the page reads its config on the first render. A fetched config
+  // reaches the page through TanStack Query's notify scheduler, a macrotask that
+  // `findByTestId` does not wait for. On a warm mount the chip is found first,
+  // and the config's `setSidePanelAlwaysOpen` dispatch then lands inside the
+  // click window the disconnected case asserts is empty.
+  qc.setQueryData(['dashboardConfig'], {})
   render(
     <QueryClientProvider client={qc}>
       <Provider store={store}>

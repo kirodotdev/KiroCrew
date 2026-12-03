@@ -323,6 +323,12 @@ from kiro_crew.dashboard.handlers.memory_edit import (  # noqa: E402, F401
     api_memory_records,
     api_memory_records_refresh,
 )
+from kiro_crew.dashboard.handlers.memory_graph_layout_api import (  # noqa: E402, F401
+    api_memory_graph_nodes,
+    api_memory_graph_overview,
+    api_memory_graph_search,
+    api_memory_graph_select,
+)
 from kiro_crew.dashboard.handlers.memory_member import (  # noqa: E402, F401
     api_memory_recall,
     api_memory_seed,
@@ -497,6 +503,9 @@ from kiro_crew.dashboard.handlers.sessions import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.skill_budget import (  # noqa: E402, F401
     api_skills_budget,
 )
+
+# ── Skill overlap audit (handlers/skills_audit.py) ──
+from kiro_crew.dashboard.handlers.skills_audit import api_skills_audit  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.sso_login import (  # noqa: E402, F401
     api_sso_login_ws,
 )
@@ -588,6 +597,9 @@ from kiro_crew.dashboard.handlers.telemetry import (  # noqa: E402, F401
 )
 from kiro_crew.dashboard.handlers.telemetry_app_view import (  # noqa: E402, F401
     api_app_view,
+)
+from kiro_crew.dashboard.handlers.telemetry_onboarding_step import (  # noqa: E402, F401
+    api_onboarding_step,
 )
 from kiro_crew.dashboard.handlers.telemetry_ui_control import (  # noqa: E402, F401
     api_ui_control_clicked,

@@ -13,7 +13,7 @@ vi.mock('../../../hooks/usePanelTabs', () => ({ openPanelView: panel.openPanelVi
 import { setQuestionCard, switchSlot } from '../../../store/chatSlice'
 import { sseSlotPatch } from '../../../store/dashboardSlice'
 import { ApiError } from '../../../api/apiError'
-import { CREW_WORKERS_FAILED_POLL_MS, CREW_WORKERS_FALLBACK_POLL_MS, CREW_WORKERS_PUSH_COALESCE_MS, CrewWorkersTab, crewWorkerQueryKey, crewWorkersPollMs, reopenCrewSession } from './CrewWorkerList'
+import { CREW_WORKERS_FAILED_POLL_MS, CREW_WORKERS_FALLBACK_POLL_MS, CREW_WORKERS_PUSH_COALESCE_MS, CrewWorkersTab, crewWorkerQueryKey, crewWorkersPollMs, reopenCrewSession, useCrewWorkerSummary } from './CrewWorkerList'
 import ConductorModeCrewPanel, { CREW_BOARD_EXPANDED_KEY } from './ConductorModeCrewPanel'
 import { setCrewModeCatalog } from '../../../lib/crewMode'
 import { requestCrewPanelList, takeCrewPanelView } from './crewPanelView'
@@ -53,6 +53,33 @@ function renderWith(ui: React.ReactElement, slots: unknown[] = []) {
   const view = render(<QueryClientProvider client={qc}><Provider store={store}>{ui}</Provider></QueryClientProvider>)
   return Object.assign(store, { unmount: view.unmount })
 }
+
+describe('useCrewWorkerSummary pausedAt', () => {
+  afterEach(() => { vi.clearAllMocks(); resetCrewWorkersPoll() })
+  function Probe() {
+    const { rootPaused, pausedAt } = useCrewWorkerSummary('root-1')
+    return <span data-testid="probe" data-root-paused={String(rootPaused)}>{pausedAt}</span>
+  }
+
+  it("is the pause record's paused_at while the root's own pause stands", async () => {
+    api.crewWorkers.mockResolvedValue({ ...WORKERS, paused: { stopped: [], paused_at: '2026-12-01T09:30:00+00:00' } })
+    renderWith(<Probe />)
+    await waitFor(() => expect(screen.getByTestId('probe')).toHaveAttribute('data-root-paused', 'true'))
+    expect(screen.getByTestId('probe').textContent).toBe('2026-12-01T09:30:00+00:00')
+  })
+
+  it.each([
+    ['not paused', undefined],
+    ['released by a Resume', { stopped: ['w-work'], paused_at: '2026-12-01T09:30:00+00:00', root_released: true }],
+    ['paused with no time', { stopped: [], paused_at: '' }],
+  ])('is empty when %s', async (_case, paused) => {
+    api.crewWorkers.mockResolvedValue({ ...WORKERS, paused })
+    renderWith(<Probe />)
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.getByTestId('probe').textContent).toBe('')
+  })
+})
 
 describe('Conductor mode Crew tab', () => {
   beforeEach(() => {

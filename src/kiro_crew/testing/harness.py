@@ -324,7 +324,7 @@ class _StdoutPump:
         return b"".join(self._tail).decode("utf-8", errors="replace")
 
 
-def fake_acp_backend_launcher(directory: Path) -> Path:
+def fake_acp_backend_launcher(directory: Path, *, resume: bool = False) -> Path:
     """The path to hand ``KIROCREW_KIRO_BIN`` so the gateway spawns the packaged
     fake ACP backend, on every platform.
 
@@ -346,8 +346,12 @@ def fake_acp_backend_launcher(directory: Path) -> Path:
     ``%``; a caller that needs one must not use this shim.
 
     Written in the console's OEM code page, the one cmd.exe decodes a ``.cmd`` in.
+
+    ``resume=True`` hands out ``fake_acp_backend_resume`` instead: the same
+    backend with session resume on (see its module docstring).
     """
-    backend = Path(str(fake_acp_backend.__file__))
+    module = "fake_acp_backend_resume" if resume else "fake_acp_backend"
+    backend = Path(str(fake_acp_backend.__file__)).with_name(f"{module}.py")
     if not platform_compat.IS_WINDOWS:
         return backend
     exe = str(sys.executable)
@@ -359,7 +363,7 @@ def fake_acp_backend_launcher(directory: Path) -> Path:
         )
     launcher = Path(directory) / "kiro-backend.cmd"
     launcher.write_text(
-        "@echo off\r\n" f'"{exe.replace("%", "%%")}" -m kiro_crew.testing.fake_acp_backend %*\r\n',
+        "@echo off\r\n" f'"{exe.replace("%", "%%")}" -m kiro_crew.testing.{module} %*\r\n',
         encoding=SHIM_ENCODING,
     )
     return launcher

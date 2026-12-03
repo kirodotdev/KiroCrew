@@ -1271,8 +1271,10 @@ def _install_scoring_set(
     return built
 
 
-def _fact_lines(store: VectorMemoryStore, rows: list, cap: int) -> list[str]:
-    """The fact lines that fit *cap*, best first."""
+def _fact_lines(
+    store: VectorMemoryStore, rows: list, cap: int, kept: list[str] | None = None
+) -> list[str]:
+    """The fact lines that fit *cap*, best first. *kept*, when given, gets their keys."""
     lines: list[str] = []
     if not rows:
         return lines
@@ -1292,6 +1294,8 @@ def _fact_lines(store: VectorMemoryStore, rows: list, cap: int) -> list[str]:
             continue
         lines.append(line)
         total += len(line) + 1
+        if kept is not None:
+            kept.append(str(r["key"]))
     return lines
 
 
@@ -1360,9 +1364,12 @@ def get_semantic_context(
     if facts_only:
         rows = [r for r in rows if not str(r["key"]).startswith("pref.")]
 
-    lines = _fact_lines(store, rows, cap)
+    kept: list[str] = []
+    lines = _fact_lines(store, rows, cap, kept)
     if not lines:
         return ""
+    if store.algorithm_version == "v2":
+        store._touch_last_accessed([memory_schema.semantic_item_id(key) for key in kept])
     if facts_only:
         # A distinct marker: the protected preferences block already opens
         # with "[Semantic Memory", and a reader (or a golden test) counting

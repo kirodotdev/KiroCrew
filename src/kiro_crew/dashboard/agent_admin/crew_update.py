@@ -398,7 +398,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     if "provision_memory" in body:
         return web.json_response(
             {
-                "error": "Memory is initialized only when creating a new member. Restore missing member memory from backup.",
+                "error": "A bot's memory is set up only when the bot is created. Restore missing memory from a backup.",
                 "code": "member_memory_creation_only",
             },
             status=400,

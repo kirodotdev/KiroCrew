@@ -1286,6 +1286,35 @@ class TestALongMatchIsSplitNotRefused:
         assert _merge({"rules": [allow, rule]}, derived=_DERIVED) == _DERIVED
 
 
+class TestAnAllowForKiroCliAwsToolIsLeftOutAlone:
+    """KAS has no AWS tool: an AWS call there is an ``aws`` shell command under the
+    shell's own rules, so an ``allow`` naming kiro-cli's AWS tool grants nothing and
+    is left out alone, the rest of the block still read."""
+
+    _DENY = {"capability": "shell", "match": ["rm *"], "effect": "deny"}
+    _ASK = {"capability": "fs_write", "effect": "ask"}
+
+    @pytest.mark.parametrize("spelling", ["use_aws", "useAws", "aws"])
+    def test_the_deny_and_ask_beside_it_still_travel(self, spelling, caplog):
+        block = {"rules": [{"capability": spelling, "effect": "allow"}, self._DENY, self._ASK]}
+        dropped: list[int] = []
+        with caplog.at_level("WARNING", logger="kiro_crew.acp.kas_permissions"):
+            rules = kas_permissions.parse_user_permissions(block, agent_id="uno", dropped=dropped)
+        assert rules == [self._DENY, self._ASK]
+        assert dropped == [0]
+        assert "rule 0" in caplog.text and "AWS tool" in caplog.text
+        assert "refusing its whole" not in caplog.text and "exclude" not in caplog.text
+
+    @pytest.mark.parametrize("effect", ["deny", "ask"])
+    def test_a_deny_or_ask_naming_it_still_refuses_the_block(self, effect):
+        block = {"rules": [{"capability": "use_aws", "effect": effect}, self._DENY, self._ASK]}
+        assert kas_permissions.parse_user_permissions(block) is None
+
+    def test_an_allow_for_another_unknown_capability_still_refuses_the_block(self):
+        block = {"rules": [{"capability": "knowledge", "effect": "allow"}, self._DENY, self._ASK]}
+        assert kas_permissions.parse_user_permissions(block) is None
+
+
 class TestRule2NarrowingTravelsUnconditionally:
     """A user who writes ``deny`` is entitled to be obeyed.
 

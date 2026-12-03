@@ -241,6 +241,11 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
         session_key=str(raw.get("session_key", "")),
         auto_registered=bool(raw.get("auto_registered", False)),
         goal_report=raw.get("goal_report") is True,
+        # Only text names a grant: any other value reads as no grant, so a damaged
+        # record is never shown to an app.
+        created_by_grant=(
+            raw["created_by_grant"] if isinstance(raw.get("created_by_grant"), str) else ""
+        ),
         publication=publication,
         fork_metadata=fork_metadata,
         version_kinds=version_kinds,

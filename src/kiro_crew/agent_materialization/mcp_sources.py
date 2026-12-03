@@ -14,7 +14,6 @@ App ownership is read from the manifests that mint the keys
 from __future__ import annotations
 
 import functools
-import hashlib
 import itertools
 import json
 import os
@@ -26,7 +25,8 @@ from typing import Any, NamedTuple
 from kiro_crew import agent as agent_mod
 from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
-from kiro_crew.agent_materialization import auto_approve, mcp_aliases
+from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases
+from kiro_crew.agent_spec_format import mcp_file_digest
 from kiro_crew.env import (
     MCP_PATH_HINT,
     dedup_path,
@@ -43,7 +43,11 @@ from kiro_crew.mcp_cleanup import (
     mcp_entry_names_launch,
     warn_invalid_disabled,
 )
-from kiro_crew.mcp_gateway.secret_uri import routed_for_secret_reference, secret_reference_keys
+from kiro_crew.mcp_gateway.secret_uri import (
+    routed_for_secret_reference,
+    secret_reference_keys,
+    unresolved_reference_remedy,
+)
 from kiro_crew.mcp_provenance import (
     COPIED_KEY,
     DERIVED_KEY,
@@ -540,7 +544,7 @@ def sources_fingerprint() -> tuple[tuple[str, bytes | None], ...]:
     answer: list[tuple[str, bytes | None]] = []
     for path in user_mcp_files():
         try:
-            digest: bytes | None = hashlib.sha256(Path(path).read_bytes()).digest()
+            digest: bytes | None = mcp_file_digest(Path(path).read_bytes())
         except OSError:
             digest = None
         answer.append((str(path), digest))
@@ -1231,27 +1235,12 @@ def _unrouted_secret_reference(
         return False
     if mcp_server_alias(name) in app_owned():
         return False
-    from kiro_crew.mcp_gateway import is_gateway_supported  # deferred, like the routing read
-
-    if is_gateway_supported():
-        remedy = (
-            "Turn on routing for the server in MCP Management, approve its launch "
-            "there and restart, so the gateway starts it and resolves the reference "
-            "from the vault."
-        )
-    else:
-        # Routing cannot help here: the gateway does not run on this platform.
-        remedy = (
-            "The MCP gateway does not run on this platform, so no reference can be "
-            "resolved here: put the credential in the env directly, or remove the "
-            "server."
-        )
     agent_mod.logger.warning(
         "Not starting MCP server %r: env %s holds a secret:// reference, which is "
         "resolved only when the MCP gateway starts the server. %s",
         name,
         ", ".join(repr(k) for k in keys),
-        remedy,
+        unresolved_reference_remedy(managed_mcp._mcp_registry_mode()),
     )
     return True
 

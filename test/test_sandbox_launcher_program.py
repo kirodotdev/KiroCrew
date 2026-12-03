@@ -19,7 +19,6 @@ from __future__ import annotations
 import ast
 import ctypes
 import errno
-import importlib.util
 import os
 import re
 import shutil
@@ -34,6 +33,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import sandbox_launcher, sandbox_launcher_program, sandbox_plan
+from kiro_crew.testing.module_table import load_private_copy
 
 try:
     import fcntl
@@ -458,11 +458,7 @@ def _renderer_loaded_over(package: Path, monkeypatch: pytest.MonkeyPatch) -> Any
     monkeypatch.setattr(
         resources, "files", lambda name: package if name == "kiro_crew" else files(name)
     )
-    spec = importlib.util.spec_from_file_location("renderer_under_test", sandbox_launcher.__file__)
-    assert spec is not None and spec.loader is not None
-    renderer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(renderer)
-    return renderer
+    return load_private_copy(sandbox_launcher.__name__, "renderer_under_test", monkeypatch)
 
 
 def _package_copy(tmp_path: Path) -> Path:

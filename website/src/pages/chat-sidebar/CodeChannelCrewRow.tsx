@@ -3,8 +3,9 @@
  *  speaks for the hidden workers, the fold toggle with their count, and the
  *  most pressing thing a folded worker wants. `SessionRow` places them; their
  *  markup lives here so the row file stays one readable unit. */
-import { ShieldCheck, CircleCheck, Loader2, TriangleAlert } from 'lucide-react'
+import { CircleCheck, Loader2, TriangleAlert } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
+import { attentionGlyph } from '../../lib/attentionIcon'
 import { DisclosureChevron } from './chrome'
 import type { CodeChannelCrewView, CrewAttention, CrewState } from './codeChannelCrew'
 import { CodeChannelBadge } from '../../components/CodeChannelBadge'
@@ -32,7 +33,7 @@ export function CodeChannelCrewLine({ state: st, lineCls, iconPx }: { state: Cre
 export function codeChannelCrewMark(st: CrewState, iconPx: number): { label: string; glyph: ReactNode; ink: { className: string; style?: CSSProperties } } {
   if (st.key === 'needs_you') {
     // A worker's tool approval reads as its own row reads it.
-    return { label: i18nT(st.approval ? 'pages.chatSidebar.needs_approval' : 'pages.chatSidebar.code_channel_crew_waiting'), glyph: <ShieldCheck size={iconPx} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden />, ink: { className: 'font-medium', style: { color: 'var(--warn)' } } }
+    return { label: i18nT(st.approval ? 'pages.chatSidebar.needs_approval' : 'pages.chatSidebar.code_channel_crew_waiting'), glyph: attentionGlyph('approval', iconPx), ink: { className: 'font-medium', style: { color: 'var(--warn)' } } }
   }
   if (st.key === 'interrupted' || st.key === 'stuck') {
     return { label: i18nT(st.key === 'stuck' ? 'pages.chatSidebar.code_channel_crew_stuck' : 'pages.chatSidebar.code_channel_crew_interrupted', { count: st.count }), glyph: <TriangleAlert size={iconPx} className="shrink-0 text-danger" aria-hidden />, ink: { className: 'font-medium text-danger' } }
@@ -82,7 +83,7 @@ export function CodeChannelCrewAttentionMark({ attention, interrupted, iconPx }:
       : i18nT('pages.chatSidebar.agent_finished_your_turn')
   const testProps = { role: 'img', 'aria-label': label, title: label, 'data-testid': 'code-channel-crew-attention', 'data-crew-attention': attention }
   if (attention === 'needs_you') {
-    return <span className="inline-flex shrink-0" {...testProps}><ShieldCheck size={iconPx} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden /></span>
+    return <span className="inline-flex shrink-0" {...testProps}>{attentionGlyph('approval', iconPx)}</span>
   }
   if (attention === 'interrupted') {
     return <span className="inline-flex shrink-0" {...testProps}><TriangleAlert size={iconPx} className="shrink-0 text-danger" aria-hidden /></span>

@@ -555,21 +555,44 @@ _SESSION_WRITES = frozenset({"update_metadata", "update_metadata_if"})
 
 
 def _k20_on_loop_session_write(module: _Module) -> Iterable[ast.AST]:
-    """``<log>.update_metadata(...)`` or ``update_metadata_if`` in a coroutine's own frame.
+    """``<log>.update_metadata(...)`` or ``update_metadata_if`` in a coroutine's own frame,
+    or a call there (``seed(...)``, ``self.seed(...)``) to a sync function of this file
+    that makes one, directly or through another such function.
     On the loop thread ``replace_with_retry`` makes one rename attempt, so a Windows
     sharing violation on the transcript fails the test;
-    ``await asyncio.to_thread(log.update_metadata, ...)`` gets the retry. A call in a
-    nested ``def`` or ``lambda`` runs wherever that is sent, so it is not counted. Known
-    miss: a sync helper that writes, called from a coroutine."""
+    ``await asyncio.to_thread(log.update_metadata, ...)`` (or ``(seed, ...)``) gets the
+    retry. A call in a nested ``def`` or ``lambda`` runs wherever that is sent, so it is
+    not counted. Known miss: a helper imported from another file."""
     frames = (*FUNC_TYPES, ast.Lambda)
-    for node in module.calls:
-        if not (isinstance(node.func, ast.Attribute) and node.func.attr in _SESSION_WRITES):
-            continue
+
+    def frame_of(node: ast.AST) -> ast.AST | None:
         frame = module.parents.get(node)
         while frame is not None and not isinstance(frame, frames):
             frame = module.parents.get(frame)
-        if isinstance(frame, ast.AsyncFunctionDef):
-            yield node
+        return frame
+
+    def helper_name(func: ast.expr) -> str | None:
+        if isinstance(func, ast.Name):
+            return func.id
+        if isinstance(func, ast.Attribute) and _dotted(func.value) in ("self", "cls"):
+            return func.attr
+        return None
+
+    writes = {
+        node
+        for node in module.calls
+        if isinstance(node.func, ast.Attribute) and node.func.attr in _SESSION_WRITES
+    }
+    helpers: set[str] = set()
+    found = list(writes)
+    while found:
+        new = {f.name for f in map(frame_of, found) if isinstance(f, ast.FunctionDef)} - helpers
+        helpers |= new
+        found = [node for node in module.calls if helper_name(node.func) in new]
+    for node in module.calls:
+        if node in writes or helper_name(node.func) in helpers:
+            if isinstance(frame_of(node), ast.AsyncFunctionDef):
+                yield node
 
 
 def _kiro_crew_module_names(module: _Module) -> frozenset[str]:
@@ -1359,12 +1382,19 @@ PY_CASES: dict[str, tuple[tuple[str, ...], str]] = {
             "async def test_x(log):\n    log.update_metadata(k, {})\n",
             "class T:\n    async def seed(self):\n        with lock:\n"
             "            self.log.update_metadata_if(k, {}, ok)\n",
+            "def seed(log):\n    log.update_metadata(k, {})\nasync def test_x(log):\n    seed(log)\n",
+            "class T:\n    def _write(self):\n        self.log.update_metadata(k, {})\n"
+            "    def _seed(self):\n        self._write()\n"
+            "    async def test_x(self):\n        self._seed()\n",
         ),
-        # Off the loop: a sync test, the method handed to a worker, a nested def or lambda.
+        # Off the loop: a sync test, the method or helper handed to a worker, a nested def
+        # or lambda; and another object's method of the same name.
         "def test_x(log):\n    log.update_metadata(k, {})\n"
         "async def test_y(log):\n    await asyncio.to_thread(log.update_metadata, k, {})\n"
         "    await asyncio.to_thread(lambda: log.update_metadata(k, {}))\n"
-        "    def seed():\n        log.update_metadata(k, {})\n",
+        "    def seed():\n        log.update_metadata(k, {})\n"
+        "    await asyncio.to_thread(seed)\n    await asyncio.to_thread(lambda: seed())\n"
+        "    other.seed()\n",
     ),
     "K23-read-after-exists-wait": K23_CASES,
     "K24-silent-park-expiry": K24_CASES,

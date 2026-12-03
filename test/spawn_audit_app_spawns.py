@@ -68,7 +68,9 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # contained; these calls are the harness around it, not the agent's hands.
         "apps/builtins/auto_improvement/backend/clone_setup.py::_disable_push",
         "apps/builtins/auto_improvement/backend/clone_setup.py::_local_config_values",
-        "apps/builtins/auto_improvement/backend/clone_setup.py::_record_clone_identity",
+        # `git config --local` in the setup clone: the key is one of the module's own
+        # constants and the value is the computed clone identity or the literal "https".
+        "apps/builtins/auto_improvement/backend/clone_setup.py::_record_local_value",
         "apps/builtins/auto_improvement/backend/clone_setup.py::_repository_is_safe",
         "apps/builtins/auto_improvement/backend/clone_setup.py::_gh_prefers_ssh",
         "apps/builtins/auto_improvement/profiles/gitlab_repo/glab_cli.py::glab_prefers_ssh",
@@ -96,6 +98,8 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "::test_disable_push_replaces_every_url_value",
         "apps/builtins/auto_improvement/tests/test_clone_setup_idempotent.py"
         "::test_a_clone_made_before_identities_were_recorded_is_adopted",
+        "apps/builtins/auto_improvement/tests/test_clone_setup_idempotent.py"
+        "::test_a_local_branch_named_origin_main_does_not_rename_the_offered_branches",
         # A FIXED argv of `[sys.executable, "-c", <literal>]` — the interpreter running the
         # test plus a constant source string with no interpolation, so neither the command
         # nor its args are agent-influenced. The child only imports a module and prints
@@ -550,15 +554,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # lifecycle scripts). Same class as npm_preflight.py::probe, whose npm
         # spawn is listed above.
         "apps/builtins/dev_fleet/npm_preflight.py::_frontend_tree_complete",
-        # Foreground last-resort restart (Make Live on hosts with no drivable
-        # service manager): a detached `kirocrew restart --port <marker port>`,
-        # fixed argv whose binary is validated (basenamed kirocrew, absolute,
-        # executable) from the gateway's own keystone-fenced run-marker or
-        # shutil.which — never agent input. Deliberately NOT sandboxed for the
-        # same reason as cli_server_restart.py::_spawn_detached_gateway above: the child
-        # must outlive and REPLACE the gateway (kill + respawn + own session),
-        # which a scoped/sandboxed child cannot do.
-        "apps/builtins/dev_fleet/gateway_service.py::default_detached_spawn",
         # TEST-ONLY, and the spawn IS the thing under test: the crew bundle
         # curator's contract (PACKAGING-CONTRACT T1) is a COMMAND -- `python -m
         # packaging.build ... ` printing `SMC_BUNDLE_JSON=<path>` as its last

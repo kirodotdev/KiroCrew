@@ -274,6 +274,11 @@ def test_unknown_process_incarnation_never_bootstraps_owner(monkeypatch):
 def test_unknown_or_sandboxed_host_provenance_refuses_owner(monkeypatch, platform, answer):
     monkeypatch.setattr(auth.sys, "platform", platform)
     monkeypatch.setattr(auth.platform_compat, "process_namespaces_match", lambda *a: answer)
+    monkeypatch.setattr(
+        auth.platform_compat,
+        "process_mount_namespaces_match_without_user_namespaces",
+        lambda *a: None,
+    )
     monkeypatch.setattr(auth.platform_compat, "process_is_sandboxed", lambda *a: answer)
     assert not auth._verified_host_process(123)
 

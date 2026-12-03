@@ -25,7 +25,7 @@ from __future__ import annotations
 import ast
 import re
 import shlex
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 # The reader names a test instruments on the facade are reached as attributes of
 # the reader module rather than bound here at import: the facade mirrors a patch
@@ -64,6 +64,9 @@ from .shell_normalizer import (
     _substitution_depth_delta,
 )
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
+
+if TYPE_CHECKING:
+    from .shell_commands import ShellCommand
 
 # ── Self-protection floor (argv-structural, not a regex) ──
 # The two self-protection rules below are enforced by TOKENIZING the command
@@ -1059,16 +1062,16 @@ def _bare_kill_raw_bodies(source: str) -> "list[str]":
     return bodies
 
 
-def _is_self_kill(text_lower: str) -> bool:
+def _is_self_kill(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* terminates a Kiro Crew process.
 
     Boolean wrapper over :func:`_self_kill_span`, so the verdict and the span the
     diagnostic reports are derived from one walk and cannot disagree.
     """
-    return _self_kill_span(text_lower) is not None
+    return _self_kill_span(text_lower, raw_text=raw_text) is not None
 
 
-def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
+def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple[int, int] | None":
     """Where the self-kill was matched in *text_lower*, or ``None`` if none is.
 
     ``None`` means "not a self-kill"; a match ALWAYS yields ``(start, end)`` -- the
@@ -1086,6 +1089,22 @@ def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
     # holds, so a miss skips both descents.
     if not _self_floor_can_fire(text_lower):
         return None
+    # A here-document body no program runs is data, as it is to the ssh, mint and
+    # subcommand floors, so a ``*`` comment leader in it is not a globbed by-name kill.
+    # The view is taken on the command as written (bash matches a closing tag by case)
+    # and declined under the mint floor's guard: a ``\r`` or a ``<<`` line ending in a
+    # backslash can make a body look unclosed and blank a command bash runs after it.
+    # A view that blanked nothing stays ``text_lower`` itself, so ``_locate`` still
+    # places a span exactly as it did.
+    cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
+    guarded = "\r" in text_lower or any(
+        "<<" in line and line.endswith("\\") for line in text_lower.split("\n")
+    )
+    view = text_lower
+    if cased is not None and not guarded:
+        blanked = _heredoc_data_view(cased).lower()
+        if blanked != text_lower:
+            view = blanked
 
     whole = (0, len(text_lower))
     # A located span is honest only where the matched token sits in the command
@@ -1138,7 +1157,7 @@ def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
             return whole
         return (pos + name.start(), pos + name.end())
 
-    for source, tokens in _self_frames(text_lower):
+    for source, tokens in _self_frames(view):
         programs = _argv_programs(tokens)
         # Once per FRAME, not once per trigger token: see ``_is_credential_mint``.
         disqualified: "bool | None" = None
@@ -1182,8 +1201,9 @@ def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
                 if depth <= 0 and _ends_argv(arg):
                     break
                 depth = max(depth, 0)
-        # ``taskkill``, ``Stop-Process`` and ``wmic`` name their target in one place.
-        if _windows_self_kill(tokens):
+    # ``taskkill``, ``Stop-Process`` and ``wmic`` name their target in one place.
+    for _source, frame in _self_frames(text_lower):
+        if _windows_self_kill(frame):
             return whole
     # Bare ``kill`` whose PID comes out of a substitution naming the product.
     # The VERB is matched on tokens (so ``/usr/bin/kill``, ``$(which kill)`` and a
@@ -1653,7 +1673,11 @@ def _heredoc_data_view(text_lower: str) -> str:
     ``python [-]`` (options only from :data:`_PYTHON_INERT_OPTIONS`) whose every
     statement only stores or prints
     (:func:`_python_body_is_data`), spelled as a bare word and the only command in
-    the text. Every other body is kept, so ``bash <<'EOF'``, ``perl <<'EOF'`` and
+    the text, or the one command after a plain ``cd <path> &&`` (:func:`_is_plain_cd`).
+    A ``cat > F`` body that the next and last command runs as ``python F``
+    (:func:`_is_stored_script`) is read as that ``python`` body, and kept when a
+    ``#`` comment line holding ``coding`` is among its first two lines.
+    Every other body is kept, so ``bash <<'EOF'``, ``perl <<'EOF'`` and
     ``python3 script.py <<'EOF'`` are read as before. Nothing is blanked when the
     text outside the bodies has a pipe, a group, a substitution or a lone ``&``,
     because each can carry the body to a shell (``cat <<'EOF' | sh``,
@@ -1679,7 +1703,13 @@ def _heredoc_data_view(text_lower: str) -> str:
     if any(ch in rest for ch in "|(){}`") or "&" in rest.replace("&&", ""):
         return text_lower
     argvs = [[word.raw for word in cmd.argv] for cmd in commands]
-    if sum(1 for argv in argvs if argv) != 1:
+    live = [cmd for cmd, argv in zip(commands, argvs) if argv]
+    stored = None
+    if len(live) == 2 and _is_plain_cd(live[0], text_lower):
+        live = live[1:]
+    elif len(live) == 2 and _is_stored_script(live[0], live[1], text_lower):
+        stored, live = live[0], live[:1]
+    if len(live) != 1:
         return text_lower  # another command can rebind the name (alias, hash -p, PATH)
     # The reader matches a heredoc's closing tag literally, but bash decodes a tag
     # spelled with ``$'…'`` / quotes / a backslash before matching it. So such a tag
@@ -1694,8 +1724,9 @@ def _heredoc_data_view(text_lower: str) -> str:
             continue
         # The raw word, never a normalised one: ``$cat`` or ``/tmp/x/cat`` may run a shell.
         options = argv[1:-1] if argv[-1] == "-" else argv[1:]
-        python = _PYTHON_PROGRAM_RE.match(argv[0]) is not None and all(
-            word.lower() in _PYTHON_INERT_OPTIONS for word in options
+        python = cmd is stored or (
+            _PYTHON_PROGRAM_RE.match(argv[0]) is not None
+            and all(word.lower() in _PYTHON_INERT_OPTIONS for word in options)
         )
         if argv[0] not in _HEREDOC_DATA_PROGRAMS and not python:
             continue
@@ -1704,9 +1735,88 @@ def _heredoc_data_view(text_lower: str) -> str:
                 continue
             if python and not _python_body_is_data(doc.body):
                 continue
+            if cmd is stored and any(
+                ln.lstrip(" \t\f").startswith("#") and "coding" in ln
+                for ln in doc.body.split("\n")[:2]
+            ):
+                continue  # a stored file's comment line here may declare its encoding
             blank = "".join(ch if ch == "\n" else " " for ch in doc.body)
             view = view[: doc.start] + blank + view[doc.end :]
     return view
+
+
+def _is_plain_cd(cmd: "ShellCommand", text_lower: str) -> bool:
+    """True if *cmd* is ``cd <path> &&`` whose path is one plain word.
+
+    Such a ``cd`` only moves the directory the next command runs in and rebinds no
+    name, so that command is read as if it stood alone. The words are read as the
+    view gets them (lowered on the self floors): the path holds only ASCII letters,
+    digits and ``/ . _ -`` and does not start with ``-``; the ``cd`` has no
+    redirection or heredoc of its own. No ``cd`` is read past on a text holding a
+    ``\\r`` or a ``<<`` line that ends in a backslash.
+    """
+    argv = [word.raw for word in cmd.argv]
+    return (
+        len(argv) == 2
+        and argv[0] == "cd"
+        and _is_plain_path(argv[1])
+        and cmd.separator == "&&"
+        and not cmd.heredocs
+        and not cmd.redirects
+        and _lines_read_as_typed(text_lower)
+    )
+
+
+def _is_stored_script(store: "ShellCommand", run: "ShellCommand", text_lower: str) -> bool:
+    """True if *store* is ``cat > F <<TAG`` and *run* is ``python F`` on the same word F.
+
+    The body ``cat`` stores is then the program ``python`` runs, so the view reads it
+    as a ``python -`` body. The words are read as the view gets them (lowered on the
+    self floors). ``cat`` has no other word, one heredoc and one other redirection,
+    ``>`` to F, and ends at a newline or ``&&``; F is a plain path (as for
+    :func:`_is_plain_cd`); ``python`` takes only :data:`_PYTHON_INERT_OPTIONS` before F,
+    nothing after it, no redirection or heredoc, and ends the text or its line. Never
+    on a text holding a ``\\r`` or a ``<<`` line that ends in a backslash.
+    """
+    out = [(op.raw, target) for op, target in store.redirects if not op.raw.startswith("<<")]
+    if len(store.redirects) != 2 or len(out) != 1 or len(store.heredocs) != 1:
+        return False
+    op, target = out[0]
+    if target is None:
+        path = op[1:]  # a glued ``>F``
+    else:
+        path = target.raw if op == ">" else ""
+    argv = [word.raw for word in run.argv]
+    return (
+        [word.raw for word in store.argv] == ["cat"]
+        and op.startswith(">")
+        and _is_plain_path(path)
+        and store.separator in ("\n", "&&")
+        and len(argv) >= 2
+        and argv[-1] == path
+        and _PYTHON_PROGRAM_RE.match(argv[0]) is not None
+        and all(word.lower() in _PYTHON_INERT_OPTIONS for word in argv[1:-1])
+        and not run.heredocs
+        and not run.redirects
+        and run.separator in ("", "\n")
+        and _lines_read_as_typed(text_lower)
+    )
+
+
+def _is_plain_path(word: str) -> bool:
+    """True if *word* is ASCII letters, digits and ``/ . _ -`` and does not start with ``-``."""
+    return (
+        bool(word)
+        and not word.startswith("-")
+        and all((c.isascii() and c.isalnum()) or c in "/._-" for c in word)
+    )
+
+
+def _lines_read_as_typed(text_lower: str) -> bool:
+    """True if *text_lower* holds no ``\\r`` and no ``<<`` line that ends in a backslash."""
+    return "\r" not in text_lower and not any(
+        "<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n")
+    )
 
 
 #: A ``<<`` / ``<<-`` opener and the tag word after it, with optional blanks.
@@ -1804,9 +1914,28 @@ def _is_self_cloud_destructive(text_lower: str) -> bool:
     return _matches_self_subcommand(text_lower, ("cloud", _SELF_CLOUD_DESTRUCTIVE_VERBS))
 
 
+def _is_self_stop(text_lower: str) -> bool:
+    """``kirocrew stop`` behind any shell dressing of interposed flags."""
+    return _matches_self_subcommand(text_lower, ("stop",))
+
+
+def _is_self_service_uninstall(text_lower: str) -> bool:
+    """``kirocrew service uninstall`` behind interposed shell dressing.
+
+    The ``service uninstall`` subcommand stops the gateway's service and removes it,
+    so it belongs with the stop family rather than the restart one.
+    """
+    return _matches_self_subcommand(text_lower, ("service", "uninstall"))
+
+
 def _is_self_skills_authority_retire(text_lower: str) -> bool:
     """``kirocrew skills authority-retire`` behind interposed shell dressing."""
     return _matches_self_subcommand(text_lower, ("skills", "authority-retire"))
+
+
+def _is_self_cron_remove(text_lower: str) -> bool:
+    """``kirocrew cron remove`` behind interposed shell dressing."""
+    return _matches_self_subcommand(text_lower, ("cron", "remove"))
 
 
 _DEV_MODE_CONFIRM_FLAG = "--confirm-out-of-install-root"

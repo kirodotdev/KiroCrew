@@ -142,6 +142,30 @@ _REBUILD_PATH = "/api/work-ledger/rebuild"
 #: A code channel's conductor's ``accept_eval``, evaluated by the gateway.
 _ACCEPT_EVAL_PATH = "/api/work-ledger/accept-eval"
 
+#: The ``_READ_PATH`` GET's ceiling. ``_get``'s 10s default is sized for a
+#: telemetry read, and this route does real work behind it: it waits on the board
+#: lock the Crew board's build also takes, pulls remote items when remote dispatch
+#: is on, and reads every shown item's event tail. The value is the write path's
+#: (``_post``'s default), so a read is never given less than a ``work_ledger_record``
+#: on the same board.
+_LEDGER_READ_TIMEOUT_S = 30.0
+
+#: The ledger read's refusals of the CALLER: this session owns no ledger, or is not
+#: a session that can reach one. Only these mean a check tool was called from the
+#: wrong session. Any other error is a read that did not complete (a timeout, an
+#: unreachable gateway, ``ledger_unreadable``, ``cache_dirty``), and the caller may
+#: well hold a ledger.
+_LEDGER_GATE_CODES = frozenset(
+    {
+        "no_ledger",
+        "unknown_session",
+        "missing_session_key",
+        "restricted_session",
+        "channel_session",
+        "internal_auth_required",
+    }
+)
+
 #: Fields ``work_ledger_record`` forwards. The action selects which of them it
 #: REQUIRES; a field an action has no use for is generally IGNORED rather than
 #: refused, so a caller cannot infer from a 200 that every field it sent was read.
@@ -164,6 +188,7 @@ _RECORD_FIELDS: tuple[str, ...] = (
     "concurrency_cap",
     "new_goal",
     "reason",
+    "pending_wake_at",
 )
 
 #: Fields ``work_ledger_read`` forwards as a query string. Same defence as
@@ -776,6 +801,15 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                         ),
                     },
                     "reason": {"type": "string", "enum": list(WORK_CONDUCTOR_RETIRE_REASONS)},
+                    "pending_wake_at": {
+                        "type": "string",
+                        "description": (
+                            "verdict=pending only: when to recheck, an ISO-8601 time with "
+                            "a zone, in the future and at most 24 hours ahead. Your patrol "
+                            "wakes you once at its first tick at or after it while the item "
+                            "is still done and pending. Every verdict replaces it."
+                        ),
+                    },
                 },
                 "required": ["action"],
             },
@@ -1068,10 +1102,16 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # come from, so the caller's own ledger gate admits the call and feeds it.
         from_ledger = name == "accept_eval" and args.get("items") is None
         if from_ledger:
-            resp = _get(_READ_PATH, session_key=caller_key)
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         else:
-            resp = _get(f"{_READ_PATH}?compact=true", session_key=caller_key)
+            resp = _get(
+                f"{_READ_PATH}?compact=true",
+                session_key=caller_key,
+                timeout=_LEDGER_READ_TIMEOUT_S,
+            )
         if resp.get("error"):
+            if resp.get("code") not in _LEDGER_GATE_CODES:
+                return _refusal("could not read your work ledger", resp)
             return _refusal(f"{name} runs only for a session that holds a work ledger", resp)
 
     if name == "accept_eval":
@@ -1149,9 +1189,13 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # auth guard can resolve it; a bound variable would hide it.
         query = _read_query(args)
         if query:
-            resp = _get(f"{_READ_PATH}?{urlencode(query)}", session_key=caller_key)
+            resp = _get(
+                f"{_READ_PATH}?{urlencode(query)}",
+                session_key=caller_key,
+                timeout=_LEDGER_READ_TIMEOUT_S,
+            )
         else:
-            resp = _get(_READ_PATH, session_key=caller_key)
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         if resp.get("error"):
             return _refusal("could not read your work ledger", resp)
         # The ledger holds worker-authored prose written from untrusted work, and a

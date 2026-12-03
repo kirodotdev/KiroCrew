@@ -243,6 +243,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _collect_session_docs,
         _collision_report,
         _materialize_and_pin,
+        _PinnedSourcePaths,
         _recorded_doc_identities,
         _scan_session_docs,
         api_artifact_materialize,

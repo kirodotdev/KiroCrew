@@ -1325,7 +1325,7 @@ async def _cron_run_single(
         # attempt fails it may have dispatched, so the transient ladder
         # must not run again. A failed reset leaves it unset.
         _acp_retry_attempted = False
-        _retry_exc_for_auth: Exception | None = None  # set when the retry ran and failed
+        _rerun_exc: Exception | None = None  # set when the retry ran and failed
         if (
             # Match the death by type: the pipe-broken raise sites in
             # acp/client.py word it "pipe broken", which no substring
@@ -1381,12 +1381,13 @@ async def _cron_run_single(
                 job._cron_retry_session_key = session_key  # type: ignore[attr-defined]
                 return await retry(job)
             except Exception as _retry_exc:
-                # Keep the retry's exception for the auth-expiry decision only
-                # (``_cron_auth_expiry`` below). The outer raise stays bare so the
-                # original process-death exception is reported and stored, and
-                # the transient-retry ladder can still read it.
+                # Keep the retry's exception for the auth-expiry decision
+                # (``_cron_auth_expiry`` below) and for the alert's opening
+                # sentence. The outer raise stays bare so the original
+                # process-death exception is reported and stored, and the
+                # transient-retry ladder can still read it.
                 if _acp_retry_attempted:
-                    _retry_exc_for_auth = _retry_exc
+                    _rerun_exc = _retry_exc
             finally:
                 job._acp_retried = False  # type: ignore[attr-defined]
                 job._cron_retry_session_key = None  # type: ignore[attr-defined]
@@ -1488,7 +1489,7 @@ async def _cron_run_single(
             raise
         # Classify from the retry's exception when the ACP retry ran and failed,
         # since that is what ended the turn; else from the original one.
-        _exc_for_auth = _retry_exc_for_auth if _retry_exc_for_auth is not None else exc
+        _exc_for_auth = _rerun_exc if _rerun_exc is not None else exc
         # From typed data only (``acp_error_needs_sign_in``), never the error's text.
         _auth_expiry = _cron_auth_expiry(job, _exc_for_auth)
         _job_owns_failure, _hand_over_streak = _cron_failure_attribution(job, _run_provider)
@@ -1500,6 +1501,7 @@ async def _cron_run_single(
             _job_owns_failure,
             _hand_over_streak,
             _auth_expiry=_auth_expiry,
+            _rerun_exc=_rerun_exc,
         )
         raise
     finally:

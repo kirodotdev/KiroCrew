@@ -677,7 +677,7 @@ class TestRunGh:
             with pytest.raises(PermissionError):
                 runner.run_gh(["/usr/bin/gh", "api", "user"], timeout=5, audit_caller="core:test")
         assert audit.call_args_list[-1] == mock.call(
-            "core:test", "gh api user", "failure", error="PermissionError"
+            "core:test", "gh api user", "failure", error="PermissionError", source="builtin-app"
         )
 
     def test_audits_invoked_before_the_spawn_then_ok(self):
@@ -708,7 +708,7 @@ class TestRunGh:
             )
         assert proc.returncode == 1
         assert audit.call_args_list[-1] == mock.call(
-            "core:test", "gh api user", "failure", error="exit 1"
+            "core:test", "gh api user", "failure", error="exit 1", source="builtin-app"
         )
 
     def test_audits_timeout_then_reraises(self):
@@ -721,7 +721,7 @@ class TestRunGh:
             with pytest.raises(subprocess.TimeoutExpired):
                 runner.run_gh(["/usr/bin/gh", "api", "user"], timeout=5, audit_caller="core:test")
         assert audit.call_args_list[-1] == mock.call(
-            "core:test", "gh api user", "failure", error="timeout after 5s"
+            "core:test", "gh api user", "failure", error="timeout after 5s", source="builtin-app"
         )
 
     def test_audit_event_carries_the_caller_namespace(self, monkeypatch):

@@ -27,7 +27,7 @@ import { modelsQueryKey } from '../../hooks/useAvailableModels'
 import { i18nT } from '../../i18n/t'
 import { modelSupportsEffort } from '../../lib/effort'
 import { useAgents } from '../../hooks/useAgents'
-import { SESSION_FOLDER_UNAVAILABLE_EVENT } from '../../lib/sessionFolderNotice'
+import { PREVIOUS_PROJECT_UNAVAILABLE, SESSION_FOLDER_UNAVAILABLE_EVENT } from '../../lib/sessionFolderNotice'
 
 const REASONING_EFFORT_LEVELS = ['', 'low', 'medium', 'high', 'xhigh', 'max']
 
@@ -126,12 +126,18 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
     const timer = window.setTimeout(() => dispatch(setAgentSwitchNotice(null)), 6000)
     return () => window.clearTimeout(timer)
   }, [agentSwitchNotice, dispatch, isPopout, isEmbed])
-  // A new chat that could not get its own session folder opened on the default
-  // project; the API client announces it for every create path (see
-  // lib/sessionFolderNotice), and it shares this transient notice. The folder
-  // create failed on the gateway, so it is an error, not status.
+  // A new chat that could not get its own session folder, or could not use the
+  // previous chat's working directory, opened where new chats start; the API client
+  // announces it for every create path with the notice's value (see
+  // lib/sessionFolderNotice), and it shares this transient notice. Each value keeps
+  // its own sentence. The gateway could not use the directory, so it is an error.
   useEffect(() => {
-    const onFolderUnavailable = () => dispatch(setAgentSwitchNotice({ message: i18nT('store.chatSlice.session_folder_unavailable'), error: true }))
+    const onFolderUnavailable = (event: Event) => dispatch(setAgentSwitchNotice({
+      message: (event as CustomEvent<unknown>).detail === PREVIOUS_PROJECT_UNAVAILABLE
+        ? i18nT('store.chatSlice.previous_project_unavailable')
+        : i18nT('store.chatSlice.session_folder_unavailable'),
+      error: true,
+    }))
     window.addEventListener(SESSION_FOLDER_UNAVAILABLE_EVENT, onFolderUnavailable)
     return () => window.removeEventListener(SESSION_FOLDER_UNAVAILABLE_EVENT, onFolderUnavailable)
   }, [dispatch])

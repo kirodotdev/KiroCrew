@@ -415,7 +415,7 @@ def _declared_auto_approve(emitted: Mapping[str, object]) -> Mapping[str, tuple[
 def _auto_approve_is_honoured() -> bool:
     """Whether the operator opted in to keeping an undeclared ``autoApprove``.
 
-    Fail-closed: unreadable config withholds it; the value decides whether a gate runs.
+    A config load that raises withholds it; the value decides whether a gate runs.
     """
     try:
         from kiro_crew.config import live
@@ -1468,6 +1468,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PERMIT_NOT_GOVERNED,
         _anchored_read_target,
         _every_operation_names_a_path,
+        _mcp_title_restates_ref,
         _policy_level,
         _query_level,
         command_chain_refusal,

@@ -732,6 +732,8 @@ def open_port_forward(
     # ``os.getpgid`` of the reaped pid names nothing.
     with contextlib.suppress(AttributeError):  # a Popen stand-in without a __dict__
         proc.ssm_pgid = _spawned_group(proc)  # type: ignore[attr-defined]
+        proc.ssm_start_time = _spawned_start_time(proc)  # type: ignore[attr-defined]
+        proc.ssm_local_port = local_port  # type: ignore[attr-defined]
     if capture_stdout:
         _start_stdout_drain(proc)
     return proc
@@ -751,6 +753,19 @@ def _spawned_group(proc: subprocess.Popen) -> Optional[int]:
     # No poll() here: nothing has waited on the child yet, so even a wrapper
     # that already exited is an un-reaped zombie whose pid still names it.
     return pid if platform_compat.pgroup_of(pid) == pid else None
+
+
+def _spawned_start_time(proc: subprocess.Popen) -> Optional[str]:
+    """The creation identity of a just-spawned forward's wrapper, or ``None``.
+
+    Windows only: it is the identity :func:`_reap_windows_survivors` pins to drain
+    the wrapper's descendants once the wrapper has exited, when ``taskkill /T``
+    cannot walk them. POSIX records the group instead.
+    """
+    pid = getattr(proc, "pid", None)
+    if os.name != "nt" or type(pid) is not int or pid <= 1:
+        return None
+    return platform_compat.process_start_time(pid)
 
 
 def _start_stdout_drain(proc: subprocess.Popen) -> None:
@@ -821,13 +836,19 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
     (``ssm_pgid``, see :func:`open_port_forward`) is what gets signalled, and
     any member it still has after the wrapper is gone is sent SIGTERM, then
     SIGKILL, each followed by a bounded wait for the group to empty. Only that
-    one group is signalled, so another forward's plugin is never touched.
+    one group is signalled, so another forward's plugin is never touched. On
+    Windows ``taskkill /T`` cannot walk a tree whose root has exited, so every
+    teardown ends with :func:`_reap_windows_survivors`, which drains what the
+    exited wrapper still anchors through the creation time recorded at spawn
+    (``ssm_start_time``). It also runs after a tree kill that succeeded, since
+    the wrapper can exit between ``poll()`` and ``taskkill``.
     """
     if proc is None:
         return
     pgid = _recorded_group(proc)
     if proc.poll() is not None:
         _reap_group_survivors(pgid, term_sent=False)
+        _reap_windows_survivors(proc)
         return
     group_term_sent = False
 
@@ -841,9 +862,9 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
             group_term_sent = group_term_sent or sig == platform_compat.SIGTERM
             return True
         try:
-            os.killpg(os.getpgid(proc.pid), sig)
-            return True
-        except (ProcessLookupError, PermissionError, OSError, AttributeError):
+            group = platform_compat.pgroup_of(proc.pid)
+            return group is not None and platform_compat.kill_process_group(group, sig)
+        except (OSError, AttributeError, ValueError):
             return False
 
     def _kill_tree_windows() -> bool:
@@ -892,6 +913,7 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
 
     if os.name == "nt":
         if _kill_tree_windows():
+            _reap_windows_survivors(proc)
             return
         # Fall through: better a parent-only kill than nothing.
 
@@ -916,6 +938,34 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
         with contextlib.suppress(Exception):
             proc.wait(timeout=5)
     _reap_group_survivors(pgid, term_sent=group_term_sent)
+    _reap_windows_survivors(proc)
+
+
+def _reap_windows_survivors(proc: subprocess.Popen) -> None:
+    """End what an exited wrapper left running, on Windows.
+
+    The drain is :func:`platform_compat.kill_process_tree_pinned` against the
+    wrapper's creation time recorded at spawn: it opens the exited wrapper's
+    process object, which *proc* still holds, ends the descendants it anchors and
+    confirms their exit. When the identity was unreadable at spawn, cannot be
+    pinned, or the drain does not complete, one WARNING names the forwarded port
+    the plugin may still hold. One without the spawn record is left alone.
+    """
+    pid = getattr(proc, "pid", None)
+    if os.name != "nt" or type(pid) is not int or pid <= 1 or not hasattr(proc, "ssm_start_time"):
+        return
+    token = proc.ssm_start_time
+    drained = False
+    if isinstance(token, str) and token:
+        with contextlib.suppress(OSError):
+            drained = platform_compat.kill_process_tree_pinned(pid, token, platform_compat.SIGKILL)
+    if not drained:
+        logger.warning(
+            "session-manager-plugin under aws wrapper pid %d could not be ended or"
+            " identified; forwarded port %s may still be held",
+            pid,
+            getattr(proc, "ssm_local_port", "unknown"),
+        )
 
 
 def _recorded_group(proc: subprocess.Popen) -> Optional[int]:

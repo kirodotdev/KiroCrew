@@ -520,16 +520,14 @@ class WebexDispatcher:
         # path; ``on_busy`` captures what the shared owner cannot see. Keyed on the
         # ROUTE (``_route_of``), so a group space never lands in a private session.
         override_mode, body = parse_mid_turn_override(text) if interpret_commands else (None, text)
-        # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
-        # turn), so narrow before reusing ``session_key``.
-        resolved_key = await resolve_pre_turn(
-            conv=self._conv,
-            sessions=self.sessions,
-            key=route,
-            session_key_for=self._session_key,
-            idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
-            daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
-            on_busy=lambda sk: self._handle_busy(
+        from kiro_crew.messaging.turn_ceiling import refuse_generated_turn
+
+        async def _on_busy(sk: str) -> None:
+            if refuse_generated_turn():
+                # A plain nudge that finds the session held skips its cycle, as on
+                # Discord: it never steers or queues itself into that turn.
+                return
+            await self._handle_busy(
                 inbound,
                 sk,
                 body,
@@ -544,7 +542,18 @@ class WebexDispatcher:
                     skill_trigger_text=skill_trigger_text,
                     option_press=option_press,
                 ),
-            ),
+            )
+
+        # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
+        # turn), so narrow before reusing ``session_key``.
+        resolved_key = await resolve_pre_turn(
+            conv=self._conv,
+            sessions=self.sessions,
+            key=route,
+            session_key_for=self._session_key,
+            idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
+            daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
+            on_busy=_on_busy,
         )
         if resolved_key is None:
             return  # folded into the running turn

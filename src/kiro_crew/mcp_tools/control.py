@@ -703,6 +703,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _count,
         _McpWaitStep,
         _quoted,
+        _registry_mode,
     )
     from kiro_crew.mcp_tools.control_parts.monitor import (  # noqa: F401
         _arming_preflight_refusal,

@@ -268,9 +268,10 @@ def resolve_remote_url(
     passes no ``env=`` and so inherits this process's environment, including
     the user's global and system config (``kirocrew update``, the dashboard
     update). The gateway's auto-update passes its :func:`git_command_env`
-    result, which reads neither, so a ``~/.gitconfig`` ``url.<x>.insteadOf`` an
-    agent planted cannot move what that fetch connects to and is not what the
-    pin judges there either. Each caller keeps one variable for both calls.
+    result, which reads no global config (and no system config outside
+    Windows), so a ``~/.gitconfig`` ``url.<x>.insteadOf`` an agent planted
+    cannot move what that fetch connects to and is not what the pin judges
+    there either. Each caller keeps one variable for both calls.
 
     Pass *remote* for a FIXED remote name: the CLI and gateway paths run
     ``git fetch origin <branch>``, so they must validate ``origin`` rather than
@@ -449,7 +450,10 @@ _PROGRAM_VALUED_PINS = frozenset(
 #: entries included, and re-creating the user's list from outside git kept
 #: missing a case. The repository's own value of these keys is REFUSED instead
 #: (:func:`repo_exec_config_reason` with ``human_transport=True``); the per-URL
-#: and arbitrary-named forms already are.
+#: and arbitrary-named forms already are. The click's scratch-dir fetch matches
+#: no include scoped to the checkout, so ``update_fetch._scratch_credential_pairs``
+#: hands it the global and system ``credential.*`` list git resolves for the
+#: checkout; a ``core.sshCommand`` such an include selects still misses there.
 _HUMAN_TRANSPORT_KEYS = frozenset({"credential.helper", "core.sshcommand"})
 
 
@@ -621,7 +625,7 @@ def git_command_env(*, human_transport: bool = False) -> dict[str, str]:
     Combines the exec-vector pins from :func:`git_neutralizer_env` with the
     removal of every :data:`_GIT_LOCATION_VARS` entry, and with
     :func:`_git_home_config_isolation_env`, which stops git reading the user's
-    global and system config and attributes files.
+    global config and attributes files, and the system ones outside Windows.
 
     *human_transport* builds the env for the FETCH of an update a human started
     (``kirocrew update``, the dashboard button). Those fetches read the operator's
@@ -705,7 +709,7 @@ def git_neutralizer_env(*, skip: frozenset[str] = frozenset()) -> dict[str, str]
 
 
 def _git_home_config_isolation_env(env: dict[str, str]) -> dict[str, str]:
-    """Entries that keep the user's global and system git files out of the call.
+    """Entries that keep global git files, and system ones outside Windows, out of the call.
 
     A sandboxed agent runs as the gateway's user and can write that user's home,
     so ``~/.gitconfig``, ``$XDG_CONFIG_HOME/git/config``, the default attributes
@@ -728,12 +732,17 @@ def _git_home_config_isolation_env(env: dict[str, str]) -> dict[str, str]:
       config does not drop it. ``GIT_ATTR_NOSYSTEM`` drops the system one.
 
     The system files are kept on Windows. Git for Windows stores settings it
-    needs there (``http.sslBackend``/``http.sslCAInfo``, ``core.autocrlf``,
-    ``core.longpaths``) in its system gitconfig under ``Program Files``, which a
-    standard install leaves admin-only. Dropping it would fail the update's TLS
-    fetch behind a store-only corporate CA and make a CRLF checkout read as
-    modified. A per-user Git for Windows install leaves that file user-writable;
-    that residual is accepted there.
+    needs there (``http.sslBackend``/``http.sslCAInfo``, ``core.autocrlf``) in
+    its system gitconfig under ``Program Files``, which a standard install leaves
+    admin-only. Dropping it would fail the update's TLS fetch behind a store-only
+    corporate CA and make a CRLF checkout read as modified. A per-user Git for
+    Windows install leaves that file user-writable; that residual is accepted
+    there.
+
+    ``core.longpaths`` is pinned to ``true`` on Windows. A user who sets it in
+    global config would lose it here, and without it a checkout path past 260
+    characters fails with "Filename too long". The pin outranks every config
+    file, so it also overrides a deliberate ``false``.
 
     Appended after *env*'s existing ``GIT_CONFIG_*`` entries so their indices do
     not move. ``safe.directory`` is carried over (see
@@ -746,6 +755,8 @@ def _git_home_config_isolation_env(env: dict[str, str]) -> dict[str, str]:
     """
     pins = [("core.attributesFile", os.devnull)]
     pins += [("safe.directory", value) for value in _protected_safe_directories()]
+    if platform_compat.IS_WINDOWS:
+        pins.append(("core.longpaths", "true"))
     count = int(env.get("GIT_CONFIG_COUNT") or 0)
     out = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": str(count + len(pins))}
     if not platform_compat.IS_WINDOWS:

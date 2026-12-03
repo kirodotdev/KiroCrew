@@ -20,12 +20,13 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { PREVIEW_INSTANCE_SESSIONS, PREVIEW_REMOTE_CREW_CHAT } from '../utils/previewFlags'
 import en from '../i18n/locales/en.json'
 import enManual from '../i18n/locales/en.manual.json'
+import { ApiError } from '../api/apiError'
 
-const { instanceChatSlotsMock, listInstancesMock, chatFoldersMock, crewPeerGetMock } = vi.hoisted(() => ({
+const { instanceChatSlotsMock, listInstancesMock, chatFoldersMock, crewPeerFoldersMock } = vi.hoisted(() => ({
   instanceChatSlotsMock: vi.fn(),
   listInstancesMock: vi.fn(),
   chatFoldersMock: vi.fn(),
-  crewPeerGetMock: vi.fn(),
+  crewPeerFoldersMock: vi.fn(),
 }))
 
 vi.mock('../api/client', async (importOriginal) => {
@@ -46,7 +47,7 @@ vi.mock('../api/client', async (importOriginal) => {
       kirocrewConfig: vi.fn().mockResolvedValue({}),
       listInstances: listInstancesMock,
       instanceChatSlots: instanceChatSlotsMock,
-      crewPeerGet: crewPeerGetMock,
+      crewPeerFolders: crewPeerFoldersMock,
       // A gateway without the Shared Crew routes.
       sharedCrewCapabilities: vi.fn().mockResolvedValue(null),
     },
@@ -168,7 +169,7 @@ describe('ChatSidebar – per-machine groups', () => {
     chatFoldersMock.mockReset().mockResolvedValue([])
     instanceChatSlotsMock.mockReset().mockResolvedValue([PEER_ROW])
     listInstancesMock.mockReset().mockResolvedValue({ instances: [crew('connected')] })
-    crewPeerGetMock.mockReset().mockResolvedValue([])
+    crewPeerFoldersMock.mockReset().mockResolvedValue([])
   })
 
   it('renders Local and one group per connected crew, each row in its own group', async () => {
@@ -409,14 +410,13 @@ describe('ChatSidebar – spaces inside a crew group', () => {
       // Filed in a folder the crew did not list: shown unfiled, never lost.
       peerRow('c-gone', 'GONE-folder chat', 'f-missing'),
     ])
-    crewPeerGetMock.mockReset().mockImplementation((_id: string, path: string) =>
-      Promise.resolve(path === 'api/chat/folders' ? PEER_FOLDERS : []))
+    crewPeerFoldersMock.mockReset().mockResolvedValue(PEER_FOLDERS)
   })
 
   it('nests each chat under the crew\'s own folder, unfiled chats last', async () => {
     renderSidebar()
     const work = await screen.findByTestId('crew-space-inst-a-f-work', {}, CHAIN_WAIT)
-    expect(crewPeerGetMock).toHaveBeenCalledWith('inst-a', 'api/chat/folders')
+    expect(crewPeerFoldersMock).toHaveBeenCalledWith('inst-a')
     const sub = within(work).getByTestId('crew-space-inst-a-f-sub')
     expect(within(work).getByTestId('crew-space-toggle-inst-a-f-work')).toHaveTextContent(/Work\s*2/)
     expect(rowIn(sub, 'SUB chat')).not.toBeNull()
@@ -451,7 +451,12 @@ describe('ChatSidebar – spaces inside a crew group', () => {
   })
 
   it('lists the chats flat when the crew\'s folder read fails', async () => {
-    crewPeerGetMock.mockReset().mockRejectedValue(new Error('peer down'))
+    // The error `crewPeerFolders` throws for a crew whose host went down while
+    // the hub still calls it connected (#45230): thrown, not journaled, and
+    // said here in the crew's own group.
+    crewPeerFoldersMock.mockReset().mockRejectedValue(new ApiError(
+      503, 'peer down', JSON.stringify({ error: 'peer down', code: 'proxy_peer_not_connected' }),
+    ))
     renderSidebar()
     const group = await screen.findByTestId('crew-group-inst-a', {}, CHAIN_WAIT)
     await waitFor(() => expect(rowIn(group, 'SUB chat')).not.toBeNull(), CHAIN_WAIT)
@@ -496,7 +501,7 @@ describe('ChatSidebar – what a crew group header says needs you', () => {
     chatFoldersMock.mockReset().mockResolvedValue([])
     listInstancesMock.mockReset().mockResolvedValue({ instances: [crew('connected')] })
     instanceChatSlotsMock.mockReset().mockResolvedValue([PEER_ROW])
-    crewPeerGetMock.mockReset().mockResolvedValue([])
+    crewPeerFoldersMock.mockReset().mockResolvedValue([])
   })
 
   it('names its count as chats, and draws no attention button when nothing asks', async () => {

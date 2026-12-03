@@ -134,6 +134,72 @@ def _branch_tips(ref):
     return list(dict.fromkeys(tips))
 
 
+def _change(sha):
+    """Exactly what the commit ``sha`` changes against its parent, or None when unreadable.
+
+    Two commits with equal answers apply the same change, whatever base each sits
+    on: the same paths with the same modes and status, and the same patch read
+    byte for byte (``patch-id --verbatim``, binary content included). A merge, a
+    commit git cannot read (pruned, say) or a git without ``--verbatim`` answers
+    None, which matches nothing, so its paths stay unaccounted for.
+    """
+    rc, parents, _ = run(["git", "rev-list", "--parents", "--max-count=1", sha, "--"])
+    if rc != 0 or len(parents.split()) > 2:
+        return None
+    diff = ["git", "diff-tree", "-r", "--root", "--no-renames", "--ignore-submodules=none"]
+    rc, listing, _ = run([*diff, "-z", "--no-commit-id", "--raw", sha, "--"], raw=True)
+    if rc != 0:
+        return None
+    fields = [f for f in listing.split(b"\0") if f]
+    # Each entry is ":<old mode> <new mode> <old blob> <new blob> <status>" then its path.
+    # The blobs are left out: a rebase onto a base that moved changes them.
+    entries = []
+    for header, path in zip(fields[0::2], fields[1::2]):
+        old_mode, new_mode, _, _, status = header.lstrip(b":").split(b" ")
+        entries.append((path, old_mode, new_mode, status))
+    rc, patch, _ = run([*diff, "-p", "--binary", sha, "--"], raw=True)
+    if rc != 0:
+        return None
+    rc, patch_id, _ = run(["git", "patch-id", "--verbatim"], input=patch)
+    if rc != 0:
+        return None
+    return tuple(sorted(entries)), patch_id.split(" ", 1)[0]
+
+
+def _replays_of_recorded(directory, names, commits):
+    """The paths of each of ``commits`` whose change equals one the guard recorded.
+
+    Moving a branch onto a rebased copy of its commit (``git checkout -B``,
+    ``switch -C``, ``branch -f``, ``reset``), cherry-picking the commit onto a
+    reset branch, or starting a branch from such a copy leaves a commit no record
+    names and a reflog that stops before the recorded tip. When that commit
+    changes exactly what a recorded commit changes (_change), its paths hold the
+    guard's change and nothing else, so they are accounted for. Only records
+    holding every path the commit changes are compared.
+    """
+    accounted: set = set()
+    records = None
+    seen: dict = {}
+    for sha in commits:
+        if sha in names:
+            continue
+        mine = _change(sha)
+        if mine is None:
+            continue
+        own = {entry[0] for entry in mine[0]}
+        if records is None:
+            records = {n: _built(os.path.join(directory, n)) for n in names if _is_sha(n)}
+        for name, recorded in records.items():
+            if name == sha or not own <= recorded:
+                continue
+            if name not in seen:
+                seen[name] = _change(name)
+            if seen[name] == mine:
+                accounted |= own
+                break
+    return accounted
+
+
 def _local_email():
     """The email of the identity this checkout commits as, or None when git has none."""
     rc, out, _ = run(["git", "var", "GIT_AUTHOR_IDENT"])
@@ -199,11 +265,13 @@ def _unrecorded(git_dir, ref, paths, commits, pinned=None, head=None, vouched=()
     recorded it for one of ``commits`` (the branch's own: what HEAD carries);
     when it recorded it for a past tip of the branch ``ref`` (_branch_tips:
     what a rebase or squash rewrote), followed through the renames the base
-    made since, given ``pinned``; or, given ``head`` (a commit), when it is
-    published on the pushed branch (_published).  A detached HEAD has no
-    branch reflog, so only its own commits count; a deleted, re-created or
-    reset branch name has no tips from before, so nothing recorded for what
-    it named before carries over.
+    made since, given ``pinned``; when one of ``commits`` changes exactly what
+    a recorded commit changes (_replays_of_recorded); or, given ``head`` (a
+    commit), when it is published on the pushed branch (_published).  A
+    detached HEAD has no branch reflog, so only its own commits count; a
+    deleted, re-created or reset branch name has no tips from before, so
+    nothing recorded for what it named before carries over unless one of its
+    commits carries that recorded change unaltered.
     """
     unknown = set(paths) - set(vouched)
     if not unknown:
@@ -233,6 +301,8 @@ def _unrecorded(git_dir, ref, paths, commits, pinned=None, head=None, vouched=()
         for mbase, own in by_base.items():
             if unknown:
                 unknown -= _follow_renames(own, mbase, pinned)
+    if unknown:
+        unknown -= _replays_of_recorded(directory, names, commits)
     if unknown and pinned and head:
         unknown -= _published(ref, pinned, head, tips)
     return sorted(unknown)

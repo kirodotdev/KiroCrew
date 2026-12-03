@@ -49,6 +49,7 @@ from kiro_crew.agent_plugins.skills import (
     frontmatter_name,
     is_valid_skill_name,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.platform_compat_links import is_link_or_junction, unlink_link_or_junction
 from kiro_crew.user_json import loads_user_json
 
@@ -179,7 +180,7 @@ def convert_plugin(src: Path, dest: Path) -> ConversionReport:
         _write_servers(servers, staging, report)
         _write_json(staging / MANIFEST_FILE, manifest, MAX_MANIFEST_BYTES)
         _validate(staging, report)
-        os.replace(staging, dest)
+        replace_with_retry(staging, dest)
     except BaseException as exc:
         for tmp in (staging, scratch):
             if tmp is not None:
@@ -397,12 +398,12 @@ def _place_skills(
                         where = _rel(entry, staging)
                         report.notes.append(f"{where} was replaced by a placed skill of that name")
                     else:
-                        os.replace(entry, fresh / entry.name)
+                        replace_with_retry(entry, fresh / entry.name)
             shutil.rmtree(target)
         else:
             report.notes.append(f"{SKILLS_DIR} was not a folder and was replaced")
             unlink_link_or_junction(target)
-    os.replace(fresh, target)
+    replace_with_retry(fresh, target)
 
 
 def _copy_skill(source: Path, target: Path, staging: Path, budget: _CopyBudget) -> None:

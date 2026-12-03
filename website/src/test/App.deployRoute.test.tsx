@@ -11,6 +11,7 @@ import instancesReducer from '../store/instancesSlice'
 import App from '../App'
 import { ThemeProvider } from '../hooks/useTheme'
 import { namedCeiling } from './namedCeiling'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 
 // Mock pages to isolate routing
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
@@ -95,14 +96,14 @@ describe('F5: /deploy route (artifact slug "deploy" no longer shadowed)', () => 
     renderAt('/deploy')
     await waitFor(() => {
       expect(screen.getByTestId('artifact-deploy-page')).toBeInTheDocument()
-    })
+    }, LAZY_ROUTE_CHUNK)
   })
 
   it('/artifacts/deploy redirects to /deploy', async () => {
     renderAt('/artifacts/deploy')
     await waitFor(() => {
       expect(screen.getByTestId('artifact-deploy-page')).toBeInTheDocument()
-    })
+    }, LAZY_ROUTE_CHUNK)
   })
 
   it('an artifact with slug "deploy" is redirected to the deploy page', async () => {

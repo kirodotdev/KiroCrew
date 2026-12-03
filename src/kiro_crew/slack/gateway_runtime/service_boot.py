@@ -852,6 +852,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
                     f"version took that name. Your copy was moved to {path} and is no "
                     "longer loaded. To use it again, rename that folder to a name no "
                     "built-in skill uses, without the leading dot.",
+                    i18n={"id": "skill_set_aside", "params": {"name": name, "path": str(path)}},
                 )
 
         task = asyncio.create_task(_notify_set_aside_skills(sync_task))
@@ -926,6 +927,15 @@ async def run(self: GatewayOrchestrator) -> None:
     # plus MCP server subprocesses. Default macOS limit (256) is too low.
     # No-op on Windows (no per-process descriptor rlimit).
     platform_compat.raise_nofile_soft_limit(10240)
+
+    # A saved workspace root on a volume that mounts a few seconds after login is
+    # waited for (bounded) while the steps below run; the task runner's folder is
+    # fixed from it, before the bind, at ``_init_task_runner``, which awaits it.
+    from kiro_crew.workspace_boot_wait import wait_for_saved_workspace
+
+    _workspace_wait_task = asyncio.create_task(wait_for_saved_workspace())
+    self._background_tasks.add(_workspace_wait_task)
+    _workspace_wait_task.add_done_callback(self._background_tasks.discard)
 
     # ── Keystone content-provenance host probe ──
     # Probe once, in a tracked background worker thread, whether this host can build the
@@ -1131,6 +1141,7 @@ async def run(self: GatewayOrchestrator) -> None:
     await self._init_cron(arm=False)
     self._init_mcp_discovery()
     self._init_subagents()
+    await _workspace_wait_task
     self._init_task_runner()
 
     async def _release_orphan_notices_once_rebuilt(tabs_rebuilt: asyncio.Event) -> None:
@@ -1695,10 +1706,9 @@ async def run(self: GatewayOrchestrator) -> None:
                 print(line)
 
             # Auto-open dashboard — skip on headless remote sessions
-            from kiro_crew.dashboard.urls import is_ssm_session
+            from kiro_crew.dashboard.urls import is_remote_session
 
-            _is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
-            _is_remote = _is_ssh or is_ssm_session()
+            _is_remote = is_remote_session()
             _has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
             _skip_open = _is_remote and not _has_display and sys.platform != "darwin"
             if self._no_open or not self._cfg.dashboard.auto_open_browser:

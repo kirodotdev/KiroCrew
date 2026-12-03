@@ -252,6 +252,11 @@ set in the
 gate's terminal recheck cannot spend the loop's own wake), bounded by
 `_MAX_REMEMBERED_TOKENS` and `_MAX_WATCHERS_PER_ITEM`, and dropped when the item
 closes. A newer stall token replaces older ones, since only the newest can recur.
+A `done` item whose `pending` verdict named a `pending_wake_at` raises one more
+wake once that time has come (`work_ledger.is_recheck_due`): the token
+`recheck:<pending_wake_at>` in the same seen set, replacing an older recheck token,
+on the item's own budget, with the brief `reason=recheck_due status=done`
+(`ledger_wake.recheck_brief`). A verdict still wakes nobody; it records a time.
 The probe also raises host wakes that belong to no report
 (`_posture_observations`): a change of the host's memory-and-disk posture, a
 further fall at the same `tight` or `critical` level
@@ -351,7 +356,10 @@ hook, background-turn budget and run kwargs): an idle slot runs that starter,
 which, once it admits the turn, writes the nudge row through
 `session_deliver.write_origin_row` (the `automation` origin, plus its `monitor`
 record), the same mapping a steered wake uses; a running slot declines it, and the
-fire then steers a work-ledger wake or leaves the cycle to the turn's end.
+fire then steers a work-ledger wake or leaves the cycle to the turn's end. The
+wake's text goes out as injected context, so a picture it names reaches the model
+as its path: the starter runs its turn with `_text_injected`, and a requeued
+wake's entry carries `TEXT_INJECTED_META_KEY` for the drain.
 
 The `monitoring/` package now has a different extension point:
 `models.MonitorProbe`, a structural Protocol with no behaviour inheritance, plus
@@ -434,8 +442,9 @@ only the live config snapshot, on every wake, so no restart is needed. When the
 agent turns, tokens or runtime have reached that share,
 `decision.monitor_budget_note` builds one `Budget:` line with each bound's used and
 total (the runtime as time left, the tokens as `at least` when a turn's usage went
-unreported), and `format_monitor_wake` places it above the next action. Below the
-share, or with the setting off, the envelope is unchanged. The line format is in
+unreported, or as `not reported` when no turn reported any), and
+`format_monitor_wake` places it above the next action. Below the share, or with
+the setting off, the envelope is unchanged. The line format is in
 [injected-messages](../common/injected-messages.md).
 
 `_timer` stops a prompt loop on a spent runtime budget only when it wakes, so

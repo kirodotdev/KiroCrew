@@ -15,10 +15,10 @@ from kiro_crew import mcp_guide, ui_index
 @pytest.mark.parametrize(
     "query,lang",
     [
-        ("uninstall Mochi", "en"),
-        ("remove the Mochi app", "en"),
-        ("卸载 Mochi", "zh-CN"),
-        ("删除 Research Lab 应用", "zh-CN"),
+        ("uninstall Dev Fleet", "en"),
+        ("remove the Dev Fleet app", "en"),
+        ("卸载 Dev Fleet", "zh-CN"),
+        ("删除 Issue Radar 应用", "zh-CN"),
     ],
 )
 def test_uninstalling_a_named_app_reaches_the_uninstall_guide_with_that_app_as_pick(

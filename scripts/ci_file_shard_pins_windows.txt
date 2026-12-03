@@ -780,7 +780,6 @@
 5 test/test_warm_runtime_patch_reach.py
 2 test/test_web_ask_rule.py
 6 test/test_windows_fail_closed_optin.py
-3 test/test_windows_held_file_renames.py
 1 test/test_work_board_own_units.py
 8 test/test_work_ledger.py
 5 test/test_work_ledger_caps.py

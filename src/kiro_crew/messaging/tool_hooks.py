@@ -288,13 +288,18 @@ class ChannelTurnHooks:
             return
         output, _ = redact_exfiltration_urls(str(getattr(event, "tool_output", "") or ""))
         output, _ = redact_credentials(output)
+        # The spec's hooks get the longer copy of a result the ACP hold cut.
+        spec_output = str(getattr(event, "hook_tool_output", "") or "")
+        if spec_output:
+            spec_output, _ = redact_exfiltration_urls(spec_output)
+            spec_output, _ = redact_credentials(spec_output)
         try:
             await store.fire(
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=title,
                 tool_response=bounded_hook_output(output),
                 extra_hooks_tool_response=spec_hook_output(
-                    output, bool(getattr(event, "tool_output_cut", False))
+                    spec_output or output, bool(getattr(event, "hook_tool_output_cut", False))
                 ),
                 session_key=self.turn.session_key,
                 tool_match_names=match_names,

@@ -11,6 +11,7 @@ import { useKasLoginStatus } from '../hooks/useKasLogin'
 import { rereadModelsAfterSwitch } from '../providers/adapters/acp'
 import { KIRO_PREREQUISITE_KEY } from '../hooks/useKiroPrerequisite'
 import { i18nT } from '../i18n/t'
+import type { OnboardingStartAction } from '../lib/onboardingTelemetry'
 import { HarnessLogo } from './HarnessLogo'
 import { providerLabelFromWire } from './kasProviderLabel'
 import { KiroSignInFlow } from './KiroSignInDialog'
@@ -56,9 +57,12 @@ type Screen = 'start' | 'harness' | 'kiro-cli-sign-in' | 'ready'
  * - The choice is saved with the two keys Settings writes. No chat exists yet,
  *   so there is no restart prompt: the first chat starts on what was saved.
  */
-export default function FirstRunHarnessSetup({ status, onDone }: {
+export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   status?: KiroPrerequisiteStatus
   onDone: () => void
+  /** How the person got past this step, for the first-run usage count: a saved
+   *  pick, or "Set up later". The host reports the first answer only. */
+  onAnswer?: (action: OnboardingStartAction) => void
 }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -189,6 +193,7 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
       return
     }
     setSavedId(id)
+    onAnswer?.(id === BUILT_IN ? 'sign_in' : id === KIRO_CLI ? 'kiro_cli' : 'own_harness')
     // The built-in harness is saved only once a Kiro sign-in is stored.
     if (id === BUILT_IN) setScreenSet('ready')
     else if (id === KIRO_CLI) setScreenSet(cliSignedIn ? 'ready' : 'kiro-cli-sign-in')
@@ -358,7 +363,7 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
 
   // ── start: two choices ──
   const later = (
-    <Btn type="button" disabled={saveMut.isPending} onClick={onDone} data-testid="harness-setup-later">
+    <Btn type="button" disabled={saveMut.isPending} onClick={() => { onAnswer?.('skip'); onDone() }} data-testid="harness-setup-later">
       {i18nT('components.firstRunHarnessSetup.set_up_later')}
     </Btn>
   )

@@ -812,7 +812,8 @@ jobs:
     # (fast-gate.yml has a push trigger) and this job consumes it.
     if: github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true' || github.actor != 'github-merge-queue[bot]'
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
-    # Covers TOTAL_BUDGET (2100s, await-fast-gate.sh) plus CANCEL_WAIT, so
+    # Covers TOTAL_BUDGET (2100s, await-fast-gate.sh) plus SUPERSEDE_SLACK
+    # and CANCEL_WAIT, so
     # the step reports its own verdict instead of being killed mid-poll. At
     # 40 it is the longest chain into `lint-gate` (`changes` plus
     # `frontend-lint` is 15 + 20, `backend-lint` alone 25), and the longest
@@ -897,7 +898,8 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !(vars.MERGE_QUEUE_ENABLED == 'true' && github.actor == 'github-merge-queue[bot]')
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     # Covers the probe's TOTAL_BUDGET (2100s, await-fast-gate.sh) plus
-    # LAND_BUDGET, so a gate evicted late in that wait is still cancelled.
+    # SUPERSEDE_SLACK and LAND_BUDGET, so a gate evicted late in that wait is
+    # still cancelled.
     timeout-minutes: 40
     permissions:
       # actions:write is what lets this cancel its own run (it also covers the
@@ -4716,9 +4718,7 @@ jobs:
           # traceback in the log, including one printed inside a warning, and
           # never matches a pytest failure.
           echo "::remove-matcher owner=python::"
-          python -m pytest -q -rs --no-cov \
-            test/test_find_ui_auto.py::test_the_generated_auto_tier_is_well_formed \
-            test/test_find_ui_auto.py::test_a_generated_shell_only_control_is_on_every_page
+          python -m pytest -q -rs --no-cov test/test_find_ui_auto.py
 
       - name: Check the color utilities this change touches name real tokens
         # A Tailwind utility naming a token the theme never declared is not an

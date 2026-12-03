@@ -342,6 +342,12 @@ AUTH_REQUIRED_KIND = "auth_required"
 #: sign-in commands, read from the prerequisite status, instead of Crew's card.
 KIRO_CLI_SIGN_IN_KIND = "kiro_cli_sign_in"
 
+#: Row-level kind for the same signed-out turn on any other harness (Claude Code,
+#: Codex, Pi, ...), whose fix is that harness's own sign-in. The row keeps the
+#: harness's own remedy as its prose and gets no card of its own; the kind lets a
+#: consumer tell a sign-in stop from other errors without matching words.
+SIGN_IN_REQUIRED_KIND = "sign_in_required"
+
 #: Row-level kind for the terminal `error` row a SPENT PLAN ALLOWANCE produces
 #: ("The monthly usage limit has been reached"). Like the two above, no
 #: recovery is queued -- the allowance does not come back until it resets, so a
@@ -635,10 +641,11 @@ COMPOSER_SEND_META = "composer_send"
 
 #: Queue-entry and row meta key: the text is not the person's (a gateway prompt),
 #: so the drain runs it with ``_text_injected`` and a picture it names stays a
-#: path. A recovery requeue carries it on, the row the drain writes keeps it for a
-#: regenerate of that row, and an edit that changes the text drops it. Like
-#: ``EXPANSIONS_OFF_META_KEY`` it only takes something away, so the durable queue
-#: keeps it across a restart, where the entry loses its kind.
+#: path. A recovery requeue carries it on, and so does the record Resume resends a
+#: failed turn from (``turn_failures._unsent_resend``); the row the drain writes
+#: keeps it for a regenerate of that row, and an edit that changes the text drops
+#: it. Like ``EXPANSIONS_OFF_META_KEY`` it only takes something away, so the
+#: durable queue keeps it across a restart, where the entry loses its kind.
 TEXT_INJECTED_META_KEY = "textInjected"
 
 #: Queue-entry meta key: this entry is an AUTOMATION steer (a work-ledger wake)

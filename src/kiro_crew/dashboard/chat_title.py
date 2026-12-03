@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from aiohttp import web  # noqa: F401 - read by the composed chat_title_explicit
 
+from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ui_language_tag
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
@@ -41,6 +42,7 @@ from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging.outbound_files import angle_destination_close
+from kiro_crew.messaging.split import FENCE_CLOSE, FENCE_OPEN, iter_fence_lines
 from kiro_crew.mrkdwn_title import is_slack_slot, is_slack_text_row, slack_title_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -351,6 +353,17 @@ _looks_like_prose = looks_like_prose
 _is_verdict_reply = is_verdict_reply
 
 
+def _strip_code_fence_lines(content: str) -> str:
+    """*content* without its code-fence opener and closer lines, keeping the code inside.
+
+    Lines are classified in fence context, so a shorter fence-like line inside a
+    longer fence, or a would-be closer with an info string, stays as code.
+    """
+    return "\n".join(
+        line for line, role in iter_fence_lines(content) if role not in (FENCE_OPEN, FENCE_CLOSE)
+    )
+
+
 def _strip_markdown_images(content: str, *, drop_trailing_partial: bool = False) -> str:
     """Remove dashboard-generated image blocks in one forward pass.
 
@@ -564,6 +577,7 @@ def _title_text(
     attached_files: tuple[str, ...] = (),
     *,
     substitute_labels: bool = False,
+    strip_code_fences: bool = False,
 ) -> str:
     """Return bounded message text suitable for title generation.
 
@@ -577,9 +591,15 @@ def _title_text(
     "compare   and". The FALLBACK title path deliberately leaves it off -- that
     path is a raw slice of user text with no model to interpret it, so a bare
     filename reads worse than the "New session" label it already falls back to.
+
+    ``strip_code_fences`` drops code-fence opener and closer lines and keeps the code
+    between them. The fallback title path sets it, since its whitespace join
+    would otherwise make a fence line such as "```python" the title's first word.
     """
     source_was_truncated = len(content) > _TITLE_SOURCE_SCAN_LIMIT
     content = content[:_TITLE_SOURCE_SCAN_LIMIT]
+    if strip_code_fences:
+        content = _strip_code_fence_lines(content)
     content = _strip_markdown_images(content, drop_trailing_partial=source_was_truncated)
     content = _strip_attached_file_tokens(
         content,
@@ -1055,6 +1075,10 @@ def _fallback_title_from_messages(messages: list[dict[str, Any]], *, slack: bool
     """Fallback title used only when the LLM can't title the chat: the first
     user message, cleaned and truncated to ~60 chars with an ellipsis.
 
+    Code-fence marker lines are dropped first, so a message that opens with a
+    fenced block is titled by its code ("class Solution: def …"), not "```python".
+    Slack mrkdwn rows keep theirs: Slack puts code on the opener line itself.
+
     *slack*: the messages are a Slack conversation's, stored as Slack mrkdwn, so
     the text is read as plain text (``mrkdwn_title``) before it is cut. A row
     copied in from a Slack thread (``SLACK_TEXT_META_KEY``) is read the same way.
@@ -1068,7 +1092,13 @@ def _fallback_title_from_messages(messages: list[dict[str, Any]], *, slack: bool
             (text, m)
             for m in messages
             if m.get("role") == "user"
-            and (text := _title_text(m.get("content", ""), _message_attachment_paths(m)))
+            and (
+                text := _title_text(
+                    m.get("content", ""),
+                    _message_attachment_paths(m),
+                    strip_code_fences=not (slack or is_slack_text_row(m)),
+                )
+            )
         ),
         ("", None),
     )
@@ -1340,9 +1370,15 @@ async def _maybe_auto_title(state: DashboardState, slot: _ChatSlot) -> None:
         key = await _ticket_key_if_enabled(_ticket_key_from_messages(messages))
         failed = False
         try:
-            title = await _generate_title_via_kiro(
-                state, messages, session_key=effective_session_key(slot)
-            )
+            if user_rate_limit_pauses_background(state.sessions):
+                # Kiro's per-user limit is in force: this call would be throttled
+                # too, so take the failed-call path (unlocked) without sending it.
+                logger.info("Auto-title: paused under the rate limit for slot %s", slot.key)
+                title, failed = "", True
+            else:
+                title = await _generate_title_via_kiro(
+                    state, messages, session_key=effective_session_key(slot)
+                )
         except Exception:
             logger.warning("Auto-title: generation failed for slot %s", slot.key, exc_info=True)
             title, failed = "", True
@@ -1555,6 +1591,10 @@ async def maybe_refresh_title(state: DashboardState, slot: _ChatSlot) -> None:
     # becomes refresh-eligible at turn >= 24 — e.g. rehydrated mid-life — gets
     # ONE refresh, not a catch-up burst. The budget is a ceiling, not a quota.
     if not _title_refresh_due(slot._title_refresh_mark, user_count, every, milestones):
+        return
+    if user_rate_limit_pauses_background(state.sessions):
+        # Unspent: the milestone stays due for the next chat_done after the pause.
+        logger.info("Title refresh: paused under the rate limit for slot %s", slot.key)
         return
     slot._title_in_flight = True
     # Consume the milestone up-front: a failed/KEEP attempt must not be retried

@@ -278,6 +278,17 @@ def test_ui_control(rec):
     ]
 
 
+def test_onboarding_step(rec):
+    fu.record_onboarding_step("start", "skip")
+    fu.record_onboarding_step("first_message", "done")
+    fu.record_onboarding_step("/home/user/project", 7)
+    assert [c["attrs"] for c in _named(rec, fu.ONBOARDING_STEP)] == [
+        {"step": "start", "action": "skip"},
+        {"step": "first_message", "action": "done"},
+        {"step": "other", "action": "other"},
+    ]
+
+
 # -- channel admission --------------------------------------------------------
 
 

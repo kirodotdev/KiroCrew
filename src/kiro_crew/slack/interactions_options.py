@@ -916,12 +916,12 @@ async def _answer_options(
 
 
 # ---------------------------------------------------------------------------
-# "Choose several..." -- the overflow menu's modal
+# "Choose several..." -- the multi-select modal
 # ---------------------------------------------------------------------------
 
 
 async def _open_options_several(payload: dict, action: dict, channel: str, msg_ts: str) -> None:
-    """The ⋯ menu's "Choose several..." item: open the multi-select modal.
+    """The card's "Choose several..." button (or an older card's ⋯ menu item): open the modal.
 
     Refuses an already answered card at once with a private "Already answered"
     instead of opening a form that could only lose. Staleness is judged when the

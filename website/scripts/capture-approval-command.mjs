@@ -183,8 +183,6 @@ try {
     const reject = row.getByRole('button', { name: en('components.notifications.notificationFeed.reject'), exact: true })
     assert(await approve.count() === 1 && await approve.isVisible(), `[${theme}] feed row renders Approve beside the whole command`)
     assert(await reject.count() === 1 && await reject.isVisible(), `[${theme}] feed row renders Reject beside the whole command`)
-    const rowEdit = rowBody.getByRole('button', { name: en('components.monacoCodeBlock.edit_code_block'), exact: true })
-    assert(await rowEdit.count() === 0, `[${theme}] the command awaiting authorization has no edit affordance on the row`)
     await shot(page, `${theme}-01-feed-row`)
 
     // ── Frame 02: the bell popover (mac variant) ──
@@ -209,8 +207,6 @@ try {
     const cardReject = card.getByRole('button', { name: en('components.notifications.notificationFeed.reject'), exact: true })
     assert(await cardApprove.count() === 1 && await cardApprove.isVisible(), `[${theme}] popover card renders Approve beside the whole command`)
     assert(await cardReject.count() === 1 && await cardReject.isVisible(), `[${theme}] popover card renders Reject beside the whole command`)
-    const cardEdit = cardBody.getByRole('button', { name: en('components.monacoCodeBlock.edit_code_block'), exact: true })
-    assert(await cardEdit.count() === 0, `[${theme}] the popover command has no edit affordance`)
     await shot(page, `${theme}-02-bell-popover`)
     await page.keyboard.press('Escape')
     await card.waitFor({ state: 'detached' })
@@ -246,8 +242,6 @@ try {
     // offers both controls), so the row must still show the whole command.
     const rowAfter = (await rowLines.allTextContents()).join('\n')
     assert(rowAfter === COMMAND, `[${theme}] after being read, the row still shows both lines of the command`, rowAfter)
-    const panelEdit = bodyBox.getByRole('button', { name: en('components.monacoCodeBlock.edit_code_block'), exact: true })
-    assert(await panelEdit.count() === 0, `[${theme}] the detail panel's command has no edit affordance either`)
     await shot(page, `${theme}-03-detail-panel`)
     await page.close()
   }

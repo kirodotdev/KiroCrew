@@ -188,8 +188,11 @@ async def take_runtime_hop(info: Any, manager: Any) -> None:
     ``info.backend`` becomes the new backend, which is what the respawned run
     starts on and what a continuation later reads, and ``info.failover_from``
     keeps the backend the caller asked for (the FIRST one, across several hops),
-    so ``spawn_status`` and ``spawn_list`` say where the work went. The run's
-    ``state.json`` ``backend`` is written FIRST, through the run's own off-loop
+    so ``spawn_status`` and ``spawn_list`` say where the work went.
+    ``info.resolved_model`` is cleared in the same step, because the model the
+    refused attempt served belongs to the refused backend; the successor's spawn
+    read or first text chunk fills in the one it serves. The run's ``state.json``
+    ``backend`` and ``resolved_model`` are written FIRST, through the run's own off-loop
     writer, so a continuation after a restart resumes on the harness that holds
     the conversation; a write that did not land ends the recovery instead. The raise names the members tried; the recovery's failure
     path records it.
@@ -206,10 +209,14 @@ async def take_runtime_hop(info: Any, manager: Any) -> None:
         )
     # Persist before publishing: a continuation after a restart reads
     # ``state.json`` ``backend``, so a hop the record does not hold must not run.
-    if not await manager._write_state_off_loop(info, "failover backend", backend=hop):
+    # The model reads ``""`` (unknown) until the successor names its own.
+    if not await manager._write_state_off_loop(
+        info, "failover backend", backend=hop, resolved_model=""
+    ):
         raise RuntimeError(f"could not record the move to {backend_to_stored(hop)!r}")
     info.failover_from = info.failover_from or current
     info.backend = hop
+    info.resolved_model = ""
     logger.warning(
         "Subagent %s: %s on %r before any output; agent.acp_failover moved it to %r",
         info.id,
