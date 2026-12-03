@@ -5003,12 +5003,14 @@ The `spec-denies` deny row refuses a call a deny names: a shell command one
 `deniedCommands` entry matches whole or in a leading piece that ends at a word
 (`make clean` refuses `make clean now`, not `make cleanup`), while the grant check
 reads every leading piece, so a mid-word match only asks, or a write whose target, in any spelling, a deny
-covers. A chain is judged one command at a time with the grant side's splitter
-(`allowed_commands.chain_commands`: `&&`, `||`, `;`, `|`), so `docker push x && true`
-or `true; docker push x` is refused when a deny names one of its commands; a
+covers. A command's plain redirects are taken off first with the grant side's
+reader (`allowed_commands.split_redirects`), then a chain is judged one command at
+a time with its splitter (`allowed_commands.chain_commands`: `&&`, `||`, `;`, `|`),
+so `docker push x && true`, `true; docker push x`, `make clean > out.log 2>&1`
+or `docker push x > out` is refused when a deny names one of its commands; a
 command that does not split there (a quote, backslash, `#`, non-ASCII character or
-PowerShell `--%` in a chain, a redirect, `$(...)`, a backtick) is not refused by the
-row, as before, and the recorded grant does not cover it. The row adds two cases
+PowerShell `--%` in a chain, a redirect it cannot read, `$(...)`, a backtick) is
+not refused by the row, as before, and the recorded grant does not cover it. The row adds two cases
 itself: a `#` may start a comment that holds a separator, so a piece after it
 might never run; and inside a `[[ ... ]]` test a separator is part of the test,
 not a new command (`(( ... ))` already holds a parenthesis, so it never splits). `spec-builtin-grant` honours the recorded grant only after the same
@@ -5093,15 +5095,18 @@ is refused by the same row with no grant beside it
 (`Pattern.spelled`), once an optional `^`/`\A` and
 `$`/`\z` anchor is taken off, so not a redirect, separator or substitution): the record then holds those entries and no grant, so on KAS an
 auto-approved call (a cron job with `approval_mode: auto`, a workflow, a spawned
-run) cannot run a plain command, or a plain chain, that such an entry names. Any other entry,
+run) cannot run a command, a plain chain, or one carrying a plain redirect, that
+such an entry names. Any other entry,
 a redirect deny such as `echo .* > /etc/hosts` included, refuses nothing, as
 before, and the session-start notice names it as not refused
 (`kas_spec_denies.unread_denied_commands`). A refused uncarried entry is named too,
 marked `GATE_JUDGED_MARK` ("refused by Kiro Crew's gate"), and the notice says what
-the row does not judge: any command `allowed_commands.chain_commands` cannot split
-into plain commands (`$(...)`, a backtick, a redirect, a newline, a lone `&`, a tab,
-a `( )` group, a quote, a backslash, a non-ASCII character, PowerShell's `--%`, `#` or `[[`
-in a chain, past the length or part bounds),
+the row does not judge: any command whose plain redirects
+`allowed_commands.split_redirects` cannot take off, or that
+`allowed_commands.chain_commands` cannot split into plain commands (`$(...)`, a
+backtick, a redirect it cannot read, a newline, a lone
+`&`, a tab, a `( )` group, a quote, a backslash, a non-ASCII character,
+PowerShell's `--%`, `#` or `[[` in a chain, past the length or part bounds),
 which runs without a refusal (`spec_denied_gate.spec_denies_refusal`). An
 entry KAS carries is not named.
 

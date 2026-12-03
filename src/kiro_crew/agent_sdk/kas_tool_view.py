@@ -411,11 +411,12 @@ def deny_sentences(
     if judged:
         out.append(
             f"Agent {agent} sets {' and '.join(judged)}, which this backend does not "
-            "receive. Kiro Crew's own approval gate refuses a plain command they name, "
-            "and each command of a plain chain (&&, ||, ;, |). It does not judge any "
-            "other command, such as one with $(...), a backtick, a redirect, a newline, "
-            "a trailing &, a tab, a ( ) group, or a quote, a backslash, a non-ASCII "
-            "character, PowerShell's --%, # or [[ in a chain"
+            "receive. Kiro Crew's own approval gate refuses a command they name, with "
+            "plain redirects taken off, and each command of a plain chain "
+            "(&&, ||, ;, |). It does not judge any other command, such as one with "
+            "$(...), a backtick, a redirect it cannot read, a newline, a trailing &, "
+            "a tab, a ( ) group, or a quote, a backslash, a non-ASCII character, "
+            "PowerShell's --%, # or [[ in a chain, so "
             + (
                 "."
                 if shell_refused

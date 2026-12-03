@@ -343,8 +343,9 @@ def _refusable_deny(raw: object) -> bool:
     holds no character a command the row judges never holds
     (``allowed_commands.UNGRANTABLE_COMMAND_CHARS``: a redirect, a separator, a
     substitution), written as itself or as a ``\\x`` escape (``\\x3b``:
-    ``Pattern.spelled``). The row judges a plain command and each command of a
-    chain, so an entry naming one of those characters could never match. One reader
+    ``Pattern.spelled``). The row takes a command's plain redirects off, then judges
+    a plain command and each command of a plain chain, so an entry naming one of
+    those characters could never match. One reader
     for the record and the notice, so they cannot disagree."""
     pattern = allowed_commands.parse_deny(raw)
     if not isinstance(raw, str) or pattern is None:
@@ -461,9 +462,9 @@ def unread_denied_commands(tools_settings: Any, policy: Any = None) -> list[str]
     return [denied_command_notice(item) for item in denied_command_items(tools_settings, policy)]
 
 
-#: Marks a notice item the gate refuses, one command of a chain at a time; a
-#: command that does not split there (``spec_denied_gate.spec_denies_refusal``)
-#: is not judged.
+#: Marks a notice item the gate refuses, a command's plain redirects taken off and
+#: one command of a chain at a time; a command that does not split there
+#: (``spec_denied_gate.spec_denies_refusal``) is not judged.
 GATE_JUDGED_MARK = " (refused by Kiro Crew's gate)"
 
 

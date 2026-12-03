@@ -94,12 +94,21 @@ def _is_write(call: ToolCall, names: tuple[str, ...]) -> bool:
 def shell_denies_match(patterns: tuple[str, ...], command: str | None) -> bool | None:
     """The refusal row's shell judgement: match, definite no-match, or unknown.
 
-    A redirect or unsplittable command is unknown. A ``#`` or ``[[`` in a chain
+    A command's plain redirects are taken off first, as the grant side reads them
+    (``allowed_commands.split_redirects``), so a deny that names the command the
+    redirect runs still refuses it: ``make clean > out.log`` beside a ``make clean``
+    deny. A command that does not split there (an unreadable redirect, a quote, a
+    substitution), or that does not split into plain commands
+    (``allowed_commands.chain_commands``), is unknown. A ``#`` or ``[[`` in a chain
     can change which pieces execute, so those chains are unknown too. A match
     wins over an unknown piece, preserving the ordinary session's refusal.
     """
+    split = allowed_commands.split_redirects(command)
+    if split is None:
+        return None
+    command = split[0]
     pieces = allowed_commands.chain_commands(command) or ()
-    if not pieces or (len(pieces) > 1 and ("#" in str(command) or "[[" in str(command))):
+    if not pieces or (len(pieces) > 1 and ("#" in command or "[[" in command)):
         return None
     unknown = False
     for piece in pieces:
@@ -115,10 +124,13 @@ def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
     ``deniedCommands`` or write ``deniedPaths`` names it. A ``deny_policy``: the
     refusal is the spec's state, as for ``spec-shell-allowlist``.
 
-    A chain is judged one command at a time (``allowed_commands.chain_commands``)
-    and refused when a deny names any of them. A command that does not split there
-    (a quote, a backslash, a non-ASCII character, PowerShell's ``--%``, ``#`` or
-    ``[[`` in a chain, a redirect, ``$(...)``, a backtick) is not refused here."""
+    A command's plain redirects are taken off first (``allowed_commands.split_redirects``),
+    then a chain is judged one command at a time (``allowed_commands.chain_commands``)
+    and refused when a deny names any of them, so a deny that names a command refuses
+    the call whether or not a plain redirect follows the command. A command that
+    does not split there (a quote, a backslash, a non-ASCII character, PowerShell's
+    ``--%``, ``#`` or ``[[`` in a chain, a redirect it cannot read, ``$(...)``, a
+    backtick) is not refused here."""
     grant = call.spec_denied_grant
     if grant is None or call.mcp_server:
         return None
