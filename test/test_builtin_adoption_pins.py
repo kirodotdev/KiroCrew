@@ -569,10 +569,10 @@ _SHIPPED_PINS = [
     {
         "name": "md-notebook",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-        "commit": "c9bbf17202a15311111a68c6052e3852667d1246",
-        "version": "1.0.3",
-        "treeSha256": "58e9eaee3d25b7f07e5e3b679466c0632de05de9437c4eb4d2258aa3506a85c1",
-        "archiveSha256": "74bfe28fe9e44c1b10c4fa003d469670e25cdf8744caca87cc0d44827ee4acf2",
+        "commit": "d2bc3004dd9c2dc64ac46557002cc8676bf0530a",
+        "version": "1.0.5",
+        "treeSha256": "6988022483f2836336f88cd6c703d6a03b24a891b08b81892d6bdb4bbc22c029",
+        "archiveSha256": "ad46430fc74d3bc2781edf0041eb546a98b08b8e2b83485f093224f842bbf819",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/md-notebook", "icon": "NotebookPen"},
         # ``adoption_pin.py freeze md-notebook``: the copy at the parent of the commit

@@ -10,6 +10,9 @@ like any app. The app's routes, save guard, git behaviour, page and tests are do
 tested in that repository (its `README.md` and `PORTING.md`); its backend reaches Kiro Crew
 only through the public backend SDK and the proxy signature check (app-kit-platform.md
 § 40), so its pin carries `minAppSdkLevel` 21. A fix to the app lands there.
+From release 1.0.5 its manifest sets `backend.signedPrincipal`, and its backend serves
+every route but the health probes only to a principal claim that verifies as
+`owner-session` (app-kit-platform.md § 24), answering 403 `owner_required` otherwise.
 
 The pin row carries the deleted copy frozen (`deletedCopy`: its `permissions`, `grants`
 and `credentialMasks` `["state/"]`), so a host that never adopted adopts with the grants it
