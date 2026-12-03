@@ -664,6 +664,13 @@ async def _spawn(self: AcpClient) -> None:
             early_descendants = await _loop.run_in_executor(
                 subprocess_executor(), runtime_process_tree._get_child_pids, self._pid
             )
+        elif not runtime_process_tree.walk_observes_descendants():
+            # Windows: the POSIX walk sees nothing, so the guarded pass records
+            # the tree with its own walk. A failed record must not fail the spawn.
+            try:
+                await self.refresh_process_tree()
+            except Exception:
+                logger.warning("Early descendant record failed", exc_info=True)
         if early_descendants:
             self._child_pids = await _loop.run_in_executor(
                 subprocess_executor(),

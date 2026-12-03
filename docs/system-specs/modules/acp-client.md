@@ -6273,8 +6273,9 @@ pass, serialized and identity-bracketed like the rest, which the kill cancels.
 Where the walk cannot
 see a descendant (`walk_observes_descendants()` is false: Windows) the runtime's
 pass walks `platform_compat.attributed_descendants` from the root's spawn
-identity instead, and no retry is scheduled; the client's scans record nothing
-there. That in-memory snapshot is the half the
+identity instead, and no retry is scheduled; the client's three record paths
+(spawn, session start, pre-teardown refresh) run its guarded add-only
+`refresh_process_tree` pass there with the same walk. That in-memory snapshot is the half the
 teardown sweep falls back on when the root cannot be walked: a walk enumerates
 descendants FROM the root, so a root that exits first leaves its subtree
 reparented to init and unreachable. Teardown prunes by descendant liveness and

@@ -548,11 +548,14 @@ class TestSpawnFailureCannotLeaveAnUntrackedProcess:
         killed.assert_awaited_once_with(force=True)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("record_error", [None, OSError("tracking file locked")])
     async def test_client_spawn_skips_the_early_scan_where_the_walk_sees_nothing(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, record_error
     ) -> None:
         """The wait before the early scan and the scan itself are one step, and
-        neither runs on a platform whose walk cannot see a descendant.
+        neither runs on a platform whose walk cannot see a descendant. The tree
+        is recorded there through the guarded pass instead, and a failed record
+        does not fail the spawn.
 
         The settle delay is set far beyond the test, so the spawn can only come
         back because it did not take it."""
@@ -586,12 +589,16 @@ class TestSpawnFailureCannotLeaveAnUntrackedProcess:
             patch("kiro_crew.session._track_pid"),
             patch("kiro_crew.session._track_session_pid"),
             patch.object(client_mod, "_get_child_pids") as scan,
+            patch.object(
+                AcpClient, "refresh_process_tree", new=AsyncMock(side_effect=record_error)
+            ) as record,
         ):
             await await_until(asyncio.ensure_future(client._spawn()))
 
         await _stop_stderr_drain(client)
 
         scan.assert_not_called()
+        record.assert_awaited_once_with()
         assert client._child_pids == {}
 
     @pytest.mark.asyncio
