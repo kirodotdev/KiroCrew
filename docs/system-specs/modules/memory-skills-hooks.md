@@ -2454,18 +2454,30 @@ A graph request never waits on a layout build: the build runs in its own child,
 one per store, and a request during it answers `building` at once. The gateway's
 paced memory loop also builds layouts before the tab is opened, except on Windows
 (below; `memory_graph_service.start_due_build`, from `_repair_member_memory` once the boot's
-migration and re-embedding are over). Each pass takes the open stores, the Global
-one first, then the bot stores by name: the Global store is open from boot, a bot's
-store only once something has opened it since boot, such as that bot's first turn,
-and the loop never opens one itself, so a bot store not yet opened is built on its
-first graph open, as before. A store must pass the startup gate a cached handle
+migration and re-embedding are over). Each pass takes the open stores (Global, and a
+bot store once something has opened it since boot) and every other store
+`active_store_names` lists, by its database path: the loop never opens a store
+itself, and the build child reads only the database, read-only. It asks them
+newest last write first (the later modification time of `memory.db` and its WAL,
+which the probe stats anyway; ties keep Global, then the open stores, then the rest,
+each by name), because nothing records which store a person opened last. It starts
+at most `BACKGROUND_BUILD_CAP` (8) builds per process and none for a store whose
+database is over `BACKGROUND_BUILD_MAX_BYTES` (1 GiB; the child peaked at about 660
+MB for 92,000 memories of 600 characters, a 534 MB database); such a store, and
+every store past the cap, is built on its first graph open, as before. For a store
+not open in this process the probe skips the vector-width check (a scan of the
+store), so a layout of another width is rebuilt at the first open, and a finished
+build is adopted with no reconcile (the weights need the open store's decay
+settings): the store keeps no file stamp, so its first graph read reconciles it, as
+the first read after a restart does. A store must pass the startup gate a cached handle
 passes (`require_memory_ready`, so a store whose recovery failed is refused) and the
 same `require_memory_store` check the repair pass makes, asked only when the pass is about to act on it (adopt
 a finished build, or probe a store not yet asked), or the pass skips it. The pass first finishes every
 build of those stores whose child has exited, under the store's lock as a graph read
-does: adopts and reconciles it with the open store, logs it, or logs the failure and
-leaves the retry to the next graph read (`BUILD_RETRY_SECS`). Then, unless any build
-child runs, it starts the build of the first store that has memories and no usable
+does: adopts and reconciles it with the open store (or, for a store not open, adopts
+it alone), logs it, or logs the failure and leaves the retry to the next graph read
+(`BUILD_RETRY_SECS`). Then, unless any build child runs, it starts the build of the
+first store in that order that has memories and no usable
 layout (a missing file, another `LAYOUT_VERSION`, anything `needs_rebuild` reports),
 never for a store whose upkeep a memory provider turned off or whose build failed
 (that retry stays on the graph read's clock), and at most once per store per process. A build that exits after the last pass and before a stop is

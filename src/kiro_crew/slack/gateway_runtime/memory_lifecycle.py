@@ -566,9 +566,10 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
     from kiro_crew.memory_graph_files import child_tied_to_gateway
 
     def start_graph_build() -> None:
-        # The memory graph's layout of each open store with memories, built once
-        # before its Graph tab is first opened and adopted once it exits
-        # (memory_graph_service.start_due_build). The service admits no child after
+        # The memory graph's layout of each store with memories, open in this
+        # gateway or not, built once before its Graph tab is first opened and
+        # adopted once it exits, the store written last first and a capped number
+        # per start (memory_graph_service.start_due_build). The service admits no child after
         # the stop signal; this keeps a pass queued before the stop
         # from opening store files while the stop closes them.
         if self._memory_repair_stop.is_set():
@@ -577,7 +578,12 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
         from kiro_crew.memory_graph_service import start_due_build
         from kiro_crew.memory_provider.resolver import builtin_background_allowed
         from kiro_crew.memory_startup import require_memory_ready
-        from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, require_memory_store
+        from kiro_crew.memory_stores import (
+            DEFAULT_MEMORY_STORE,
+            active_store_names,
+            require_memory_store,
+            resolve_store_path,
+        )
 
         def admitted(name: str) -> bool:
             # The store resolver's check that the repair pass makes of a store,
@@ -594,11 +600,23 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
         named = dict(cached_vector_store_entries())
         named.pop(DEFAULT_MEMORY_STORE, None)
         default = getattr(self, "vector_memory", None)
-        stores = [
+        stores: list[tuple[str, Any]] = [
             (name, store)
             for name, store in [(DEFAULT_MEMORY_STORE, default), *sorted(named.items())]
             if getattr(store, "_db_path", None) is not None
         ]
+        # Every other store too, by its database path: the pass builds it without
+        # opening it, and its first graph read reconciles it (start_due_build).
+        for name in active_store_names():
+            if name == DEFAULT_MEMORY_STORE or name in named:
+                continue
+            try:
+                db_path = resolve_store_path(name)
+            except Exception:  # noqa: BLE001 -- skipped this pass, as an unusable store
+                logger.debug("Memory graph build skips store %s", name, exc_info=True)
+                continue
+            if db_path.is_file():
+                stores.append((name, db_path))
         start_due_build(
             stores,
             lambda name: builtin_background_allowed(None if name == DEFAULT_MEMORY_STORE else name),
