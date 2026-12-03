@@ -430,6 +430,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
 )
+from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
