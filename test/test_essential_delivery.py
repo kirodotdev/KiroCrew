@@ -243,6 +243,7 @@ async def test_each_surface_and_minimal_conversation_gets_its_own_receipt(env, s
     ],
 )
 async def test_each_changed_source_refreshes_complete_snapshot_once(env, source):
+    """Every source but the briefing re-sends the whole snapshot once."""
     target = provider(env.project)
     await send(target, build(env, target, fresh=True))
     body = "UPDATED_SOURCE_中文"
@@ -283,6 +284,15 @@ async def test_each_changed_source_refreshes_complete_snapshot_once(env, source)
         assert all(body not in message for message in target.client.messages)
         assert "your briefing file is NOT injected" in target.client.messages[0]
         assert "You are writer." in target.client.messages[0]
+        env.forbidden.assert_not_called()
+        return
+    if source == "briefing":
+        # The briefing is acknowledged apart from the rest of the snapshot: an
+        # edit sends the [CURRENT ASSIGNMENT] section alone, once.
+        assert [m.count(HEADER) for m in target.client.messages] == [1, 0, 0]
+        assert [m.count(body) for m in target.client.messages] == [0, 1, 0]
+        assert "[CURRENT ASSIGNMENT" in target.client.messages[1]
+        assert "You are writer." not in target.client.messages[1]
         env.forbidden.assert_not_called()
         return
     assert [m.count(HEADER) for m in target.client.messages] == [1, 1, 0]
@@ -576,7 +586,9 @@ async def test_startup_captures_native_inputs_after_real_private_binding(env, mo
 
     key = "dashboard:native-start"
     bind_private_session_store(key, env.store)
-    ConversationLog().update_metadata(key, {"memory_store": env.store, "agent": "writer"})
+    await asyncio.to_thread(
+        ConversationLog().update_metadata, key, {"memory_store": env.store, "agent": "writer"}
+    )
     target = AcpProvider(
         work_dir=env.project,
         agent="writer-template",
@@ -614,12 +626,14 @@ async def test_existing_receipt_preserves_captured_store_after_legacy_metadata_c
     key = "dashboard:private"
     bind_private_session_store(key, env.store)
     log = ConversationLog()
-    log.update_metadata(key, {"memory_store": env.store, "agent": "writer"})
+    await asyncio.to_thread(
+        log.update_metadata, key, {"memory_store": env.store, "agent": "writer"}
+    )
     env.builder.conversation_log = log
     execution = read_session_execution(key, required=True)
     target = provider(env.project)
     await send(target, build(env, target, fresh=True, execution_context=execution))
-    log.update_metadata(key, {"memory_store": "default"})
+    await asyncio.to_thread(log.update_metadata, key, {"memory_store": "default"})
     assert await session_store_for_turn(env.builder, key) == env.store
     assert read_session_execution(key, required=True) == execution
     await send(target, build(env, target, execution_context=execution))

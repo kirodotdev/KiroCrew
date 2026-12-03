@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from turn_harness import Do, TurnContext, TurnScript, run_turn
+from image_destination_helpers import md_image_dest
+from turn_harness import Do, ScriptedProvider, TurnContext, TurnRecord, TurnScript, run_turn
 
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
@@ -28,6 +29,8 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
+from kiro_crew.dashboard.chat_turn.recipient import _MIRROR_THINKING
+from kiro_crew.messaging.renderer import MIRROR_ECHO_LABEL
 from kiro_crew.slack.client import SlackClientOps
 
 _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
@@ -297,3 +300,306 @@ class TestMirrorReplyOptionsFromNewestRowEvenWhenFlushed:
         posted = slack.thread_text()
         assert "[OPTIONS:" not in posted
         assert "Which target?" in posted
+
+
+# kiro-cli's receipt for a message folded into the running turn, as the model writes it.
+_ACK = "[STEERING steer-1a2b3c4d-0e5f: Posted both comments on the PR.]"
+_ACK_2 = "[STEERING steer-5e6f7a8b-9c0d: Left the second task alone.]"
+
+
+def _text(text: str) -> AcpEvent:
+    return AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)
+
+
+async def _run_linked_reply(*events: AcpEvent) -> tuple[_NoRecipientSlack, TurnRecord]:
+    """One linked turn made of *events*: what reached the thread, and what was stored."""
+    slack = _NoRecipientSlack()
+
+    def _linked(ctx: TurnContext) -> None:
+        ctx.state.slack_client = slack
+        ctx.state.sessions.set_slack_link("dashboard:chat-1", "thread-1", "C-1")
+
+    record = await run_turn(TurnScript(events=[*events, _DONE], setup=_linked))
+    return slack, record
+
+
+def _reply_posts(slack: _NoRecipientSlack) -> list[str]:
+    """What the reply leg posted: the thread's posts but the user echo and the placeholder."""
+    posts = [a.get("text", "") for n, a in slack.calls if n == "post_message"]
+    return [p for p in posts if MIRROR_ECHO_LABEL not in p and p != _MIRROR_THINKING]
+
+
+def _stored_reply(record: TurnRecord) -> str:
+    return "\n".join(str(row.get("content", "")) for row in record.rows("assistant"))
+
+
+class TestMirrorReplyDropsTheSteerAck:
+    """The thread gets the answer without the ack; the stored row keeps it for the chip."""
+
+    @pytest.mark.asyncio
+    async def test_an_ack_on_the_last_line_is_not_posted_and_the_row_keeps_it(self) -> None:
+        slack, record = await _run_linked_reply(_text("Both are started.\n\n" + _ACK))
+        assert _reply_posts(slack) == ["Both are started."]
+        assert _ACK in _stored_reply(record)
+
+    @pytest.mark.asyncio
+    async def test_an_ack_above_the_options_is_dropped_and_the_buttons_still_post(self) -> None:
+        slack, _record = await _run_linked_reply(
+            _text("No worker is on it.\n\n" + _ACK + "\n\n[OPTIONS: Start one | Leave it]")
+        )
+        assert _reply_posts(slack) == ["No worker is on it."]
+        blocks = slack.posted_blocks_json()
+        assert "Start one" in blocks and "Leave it" in blocks
+
+    @pytest.mark.asyncio
+    async def test_a_reply_that_is_only_the_ack_posts_nothing(self) -> None:
+        slack, record = await _run_linked_reply(_text(_ACK))
+        assert _reply_posts(slack) == []
+        assert "post_blocks" not in [n for n, _ in slack.calls]
+        assert _ACK in _stored_reply(record)
+
+    @pytest.mark.asyncio
+    async def test_two_acks_in_one_reply_are_both_dropped(self) -> None:
+        slack, _record = await _run_linked_reply(
+            _text("Both are started.\n\n" + _ACK + "\n\n" + _ACK_2)
+        )
+        assert _reply_posts(slack) == ["Both are started."]
+
+    @pytest.mark.asyncio
+    async def test_an_ack_in_the_middle_leaves_the_text_on_both_sides(self) -> None:
+        slack, _record = await _run_linked_reply(
+            _text("Before the note.\n\n" + _ACK + "\n\nAfter the note.")
+        )
+        (posted,) = _reply_posts(slack)
+        assert "[STEERING" not in posted
+        assert posted.startswith("Before the note.") and posted.endswith("After the note.")
+
+    @pytest.mark.asyncio
+    async def test_an_ack_flushed_before_a_textless_last_tool_is_dropped(self) -> None:
+        # The tool boundary flushes the answer and its ack to a reply row and
+        # empties the accumulator, so the mirror reads both back from the row.
+        slack, _record = await _run_linked_reply(
+            _text("Which target?\n\n" + _ACK + "\n\n[OPTIONS: Staging | Production]"),
+            _tool(1),
+        )
+        assert _reply_posts(slack) == ["Which target?"]
+        assert "Staging" in slack.posted_blocks_json()
+
+    @pytest.mark.asyncio
+    async def test_a_reply_keeps_the_indentation_of_its_first_line(self) -> None:
+        slack, _record = await _run_linked_reply(_text("    indented = True\n\n" + _ACK))
+        assert _reply_posts(slack) == ["    indented = True"]
+
+    @pytest.mark.asyncio
+    async def test_a_complete_ack_quoted_in_a_code_block_is_dropped_too(self) -> None:
+        # The shared remover reads frames, not fences, on every channel that uses it.
+        slack, _record = await _run_linked_reply(_text("Look:\n\n```\n" + _ACK + "\n```\n\nDone."))
+        (posted,) = _reply_posts(slack)
+        assert "[STEERING" not in posted
+        assert posted.startswith("Look:") and posted.endswith("Done.")
+
+    @pytest.mark.asyncio
+    async def test_a_bracket_line_that_is_no_ack_is_posted_as_written(self) -> None:
+        # No ``steer-<id>``, so the remover does not read it as a frame.
+        slack, _record = await _run_linked_reply(_text("The tag [STEERING notes] is my own."))
+        assert _reply_posts(slack) == ["The tag [STEERING notes] is my own."]
+
+
+_TABLE = "| PR | Merged |\n|---|---|\n| [#1](https://example.com/pull/1) | Oct 29 |"
+_TABLE_REPLY = f"Here is the list.\n\n{_TABLE}\n\nThat is all."
+_TABLE_AS_TEXT = "Here is the list.\n\n*PR | Merged*\n• *<https://example.com/pull/1|#1>:* Oct 29\n\nThat is all."
+
+
+class _RefusingSlack(_NoRecipientSlack):
+    """A Slack whose ``post_blocks`` fails with *error* for a ``markdown`` block."""
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__()
+        self._error = error
+
+    async def post_blocks(self, channel: str, blocks: list[dict], text: str, thread_ts=None) -> str:
+        self.calls.append(("post_blocks", {"blocks": blocks, "text": text, "thread_ts": thread_ts}))
+        if blocks[0]["type"] == "markdown":
+            raise self._error
+        return "post_blocks-ts"
+
+
+async def _run_table_reply(reply: str, slack: _NoRecipientSlack | None = None) -> _NoRecipientSlack:
+    slack = slack or _NoRecipientSlack()
+
+    def _linked(ctx: TurnContext) -> None:
+        ctx.state.slack_client = slack
+        ctx.state.sessions.set_slack_link("dashboard:chat-1", "thread-1", "C-1")
+
+    await run_turn(TurnScript(events=[_text(reply), _DONE], setup=_linked))
+    return slack
+
+
+def _markdown_posts(slack: _NoRecipientSlack) -> list[dict[str, Any]]:
+    """The arguments of each post that carried one ``markdown`` block."""
+    return [
+        a
+        for n, a in slack.calls
+        if n == "post_blocks" and [b["type"] for b in a["blocks"]] == ["markdown"]
+    ]
+
+
+class TestMirrorReplyWithATableIsAMarkdownBlock:
+    """Slack draws a table from a ``markdown`` block, never from mrkdwn text."""
+
+    @pytest.mark.asyncio
+    async def test_the_table_is_posted_as_written_in_one_markdown_block(self) -> None:
+        slack = await _run_table_reply(_TABLE_REPLY)
+        (post,) = _markdown_posts(slack)
+        assert post["blocks"] == [{"type": "markdown", "text": _TABLE_REPLY}]
+        assert post["thread_ts"] == "thread-1"
+        assert _reply_posts(slack) == []
+
+    @pytest.mark.asyncio
+    async def test_a_code_channel_reply_posts_the_block_top_level(self, monkeypatch) -> None:
+        from kiro_crew.dashboard import chat_runner
+
+        # A code channel's own session posts top-level (``mirror_post_thread``).
+        monkeypatch.setattr(chat_runner, "code_channel_post_thread", lambda *_: None)
+        (post,) = _markdown_posts(await _run_table_reply(_TABLE_REPLY))
+        assert post["blocks"] == [{"type": "markdown", "text": _TABLE_REPLY}]
+        assert post["thread_ts"] is None
+
+    @pytest.mark.asyncio
+    async def test_the_options_line_still_becomes_buttons(self) -> None:
+        slack = await _run_table_reply(_TABLE_REPLY + "\n\n[OPTIONS: Merge it now | Hold]")
+        (post,) = _markdown_posts(slack)
+        assert post["text"] == _TABLE_REPLY
+        assert "Merge it now" in slack.posted_blocks_json()
+
+    @pytest.mark.asyncio
+    async def test_a_reply_without_a_table_is_posted_as_text(self) -> None:
+        slack = await _run_table_reply("Both are **started**.")
+        assert _reply_posts(slack) == ["Both are *started*."]
+        assert _markdown_posts(slack) == []
+
+    @pytest.mark.asyncio
+    async def test_a_secret_named_column_is_posted_as_redacted_text(self) -> None:
+        from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+
+        slack = await _run_table_reply(
+            f"| Profile | SecretAccessKey |\n|---|---|\n| prod | {SAMPLE_AWS_SECRET} |"
+        )
+        assert _markdown_posts(slack) == []
+        assert _reply_posts(slack) == [
+            "• *Profile:* prod | *SecretAccessKey:* [REDACTED: credential]"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_secret_named_by_its_row_is_posted_as_redacted_text(self) -> None:
+        from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+
+        slack = await _run_table_reply(
+            f"| Setting | Value |\n|---|---|\n| SecretAccessKey | {SAMPLE_AWS_SECRET} |"
+        )
+        assert _markdown_posts(slack) == []
+        assert _reply_posts(slack) == [
+            "*Setting | Value*\n• *SecretAccessKey:* [REDACTED: credential]"
+        ]
+        assert SAMPLE_AWS_SECRET not in str(slack.calls)
+
+    @pytest.mark.asyncio
+    async def test_a_refused_block_is_posted_as_text(self) -> None:
+        from slack_sdk.errors import SlackApiError
+
+        refusal = SlackApiError("chat.postMessage", {"ok": False, "error": "invalid_blocks"})
+        slack = await _run_table_reply(_TABLE_REPLY, _RefusingSlack(refusal))
+        assert len(_markdown_posts(slack)) == 1
+        assert _reply_posts(slack) == [_TABLE_AS_TEXT]
+
+    @pytest.mark.asyncio
+    async def test_a_block_that_may_have_landed_is_not_posted_again(self) -> None:
+        from types import SimpleNamespace
+
+        from slack_sdk.errors import SlackApiError
+
+        unknown = SlackApiError("chat.postMessage", SimpleNamespace(status_code=503, data={}))
+        slack = await _run_table_reply(_TABLE_REPLY, _RefusingSlack(unknown))
+        assert len(_markdown_posts(slack)) == 1
+        assert _reply_posts(slack) == []
+
+
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+class _SlackKeepingUploads(_NoRecipientSlack):
+    """Also keeps what each upload carried: the staged file is gone once the call returns."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.uploads: list[tuple[str, bytes]] = []
+
+    async def upload_file(
+        self, channel: str, thread_ts: str, file: str | bytes, filename: str, title: str
+    ) -> None:
+        data = file if isinstance(file, bytes) else Path(file).read_bytes()
+        self.uploads.append((filename, data))
+
+
+async def _run_linked_reply_from(
+    work: Path, text: str, *, channel: str, typed: bool
+) -> tuple[_SlackKeepingUploads, TurnRecord]:
+    """One turn answering *text*, in a session working in *work* and linked to *channel*."""
+    slack = _SlackKeepingUploads()
+
+    class _WorkingIn(ScriptedProvider):
+        cwd = str(work)
+
+    def _linked(ctx: TurnContext) -> None:
+        ctx.state.slack_client = slack
+        ctx.state.sessions.set_slack_link("dashboard:chat-1", "thread-1", channel)
+
+    script = TurnScript(
+        events=[_text(text), _DONE], setup=_linked, provider=_WorkingIn, user_row=typed
+    )
+    return slack, await run_turn(script)
+
+
+class TestMirrorSendsThePictureTheAgentWrote:
+    """The save points a reply's picture at the session's copy; the mirror judges the path written."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("channel", "typed"),
+        [
+            pytest.param("C-1", True, id="channel-thread"),
+            pytest.param("D-OWNER", True, id="owner-dm"),
+            pytest.param("C-1", False, id="turn-nobody-typed"),
+        ],
+    )
+    async def test_a_working_folder_picture_is_uploaded_and_one_from_elsewhere_refused(
+        self, tmp_path: Path, channel: str, typed: bool
+    ) -> None:
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "chart.png").write_bytes(_PNG)
+        elsewhere = tmp_path / "elsewhere.png"
+        elsewhere.write_bytes(_PNG + b"\x01")
+
+        slack, record = await _run_linked_reply_from(
+            work,
+            f"Both:\n\n![chart]({md_image_dest(work / 'chart.png')})\n\n![other]({md_image_dest(elsewhere)})",
+            channel=channel,
+            typed=typed,
+        )
+
+        # The save ran: the stored row names the session's copy of both pictures.
+        stored = _stored_reply(record)
+        assert (
+            stored.count(".attachments/") == 2
+            and md_image_dest(work, angle_wrapped=True) not in stored
+        )
+        # The working-folder picture reached the thread, with the bytes the agent wrote.
+        assert slack.uploads == [("chart.png", _PNG)]
+        # The other is named and refused, and no path on this host is posted.
+        posted = "\n".join(_reply_posts(slack))
+        assert "elsewhere.png not sent: outside the approved workspace" in posted
+        assert (
+            md_image_dest(tmp_path, angle_wrapped=True) not in posted
+            and ".attachments" not in posted
+        )

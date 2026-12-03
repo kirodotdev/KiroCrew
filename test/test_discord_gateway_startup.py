@@ -34,7 +34,9 @@ class _Client:
     register_error: Exception | None = None
     fatal_error: str = ""
 
-    def __init__(self, *, token: str, on_interaction: Any, enable_guild_threads: bool) -> None:
+    def __init__(
+        self, *, token: str, on_interaction: Any, enable_guild_threads: bool, proxy: str = ""
+    ) -> None:
         self.token, self.on_interaction = token, on_interaction
         self.enable_guild_threads = enable_guild_threads
         self.message_handler: Any = None

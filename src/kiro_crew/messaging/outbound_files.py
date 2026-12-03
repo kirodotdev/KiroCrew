@@ -408,7 +408,10 @@ def _walk_destination(rest: str) -> tuple[str | None, int]:
 
     Markdown allows unescaped parentheses in a destination as long as they
     balance, which is exactly the common ``screenshot(1).png`` case, so this
-    tracks depth rather than stopping at the first ``)``. Backslash escapes are
+    tracks depth rather than stopping at the first ``)``. Inside a ``<...>`` wrap
+    that opens the destination (:func:`angle_destination_close`) a parenthesis is a
+    character, as CommonMark reads it, because the composer wraps exactly the paths
+    whose parentheses may not balance (``</tmp/p(aren/x.png>``). Backslash escapes are
     honoured only before markdown-significant characters
     (:data:`_MD_ESCAPABLE`): a native Windows path is ``C:\\Users\\me\\shot.png``,
     and treating every backslash as an escape strips the separators and leaves a
@@ -418,8 +421,10 @@ def _walk_destination(rest: str) -> tuple[str | None, int]:
     this walk as a regex unit, bounded to one nesting level with escaped
     parentheses and a ``[`` that opens a nested ``[label](`` refused, for the channel
     renderers and the display-safety screen that compose it into one ``re.sub``
-    pass. Wherever it matches it closes at the
-    same ``)`` as this walk; only the text can differ, because this walk drops the
+    pass. Wherever it matches it closes at the same ``)`` as this walk, except in
+    an angle destination whose parentheses do not balance: the unit has no angle
+    form, so it counts them and closes at another ``)``. Only the text can differ,
+    because this walk drops the
     backslash of an escaped non-parenthesis character and :func:`_finish_destination`
     rewrites or rejects what it collected once the close is found. Neither moves the end.
     ``test/test_markdown_link_parentheses.py`` pins the shared end.
@@ -429,6 +434,10 @@ def _walk_destination(rest: str) -> tuple[str | None, int]:
     # Indices into `out` of characters that arrived escaped, so the finish can
     # tell a `\>` in the path from the `>` that closes a `<...>` wrap.
     escaped: set[int] = set()
+    # The `>` closing the angle destination this walk opens with, else -1. Inside
+    # it a parenthesis is a character, as in CommonMark, so the composer's
+    # `</tmp/p(aren/x.png>` closes at the `)` after its `>`.
+    angle_close = _angle_destination_after(rest, 0)
     i = 0
     while i < len(rest):
         ch = rest[i]
@@ -439,17 +448,55 @@ def _walk_destination(rest: str) -> tuple[str | None, int]:
             out.append(rest[i + 1])
             i += 2
             continue
-        if ch == "(":
-            depth += 1
-            if depth > _MAX_DESTINATION_PAREN_DEPTH:
-                return None, 0
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return _finish_destination("".join(out), escaped), i + 1
+        if i > angle_close:
+            if ch == "(":
+                depth += 1
+                if depth > _MAX_DESTINATION_PAREN_DEPTH:
+                    return None, 0
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return _finish_destination("".join(out), escaped), i + 1
         out.append(ch)
         i += 1
     return None, 0
+
+
+def angle_destination_close(markup: str, start: int) -> int:
+    """Index of the ``>`` closing the angle destination opened by ``markup[start]``, or ``-1``.
+
+    ``markup[start]`` is the ``<`` of a ``<...>`` destination. CommonMark closes it
+    at the first unescaped ``>``; an unescaped ``<`` or a line break before that
+    means it is no angle destination, and the parenthesis walk reads it as a bare
+    one. The tokenisation is :func:`_walk_destination`'s. Each scan stops at the
+    next ``<``, so scans started from different ``<`` never overlap.
+    """
+    i = start + 1
+    while i < len(markup):
+        ch = markup[i]
+        if ch == "\\" and i + 1 < len(markup) and markup[i + 1] in _MD_ESCAPABLE:
+            i += 2
+            continue
+        if ch == ">":
+            return i
+        if ch in "<\r\n":
+            return -1
+        i += 1
+    return -1
+
+
+def _angle_destination_after(markup: str, start: int) -> int:
+    """:func:`angle_destination_close` for a destination starting at ``markup[start]``.
+
+    *start* is just past the ``(`` that follows a link's ``]``. CommonMark allows
+    blanks before the ``<``; anything else first means a bare destination, ``-1``.
+    """
+    i = start
+    while i < len(markup) and markup[i] in " \t":
+        i += 1
+    if i < len(markup) and markup[i] == "<":
+        return angle_destination_close(markup, i)
+    return -1
 
 
 def angle_wrap_close(markup: str, start: int, limit: int) -> int:
@@ -531,41 +578,72 @@ class _ParenIndex:
     The index is exact for a destination that starts right after the ``(`` of an
     :data:`IMAGE_MD_RE` opener: that ``(`` follows a ``]``, never a backslash, so
     it is a token of its own here exactly as it is for a walk started after it.
+
+    A destination that opens with an angle wrap is walked from the wrap's ``>`` at
+    depth one, so it closes at the ``)`` that pops whatever is on top of the stack
+    there; with nothing open, a stand-in is pushed to take that place, which no
+    other walk's answer can see. Many wraps can close at that one ``)``, so only
+    the wrap itself is walked: :func:`_finish_destination` reads nothing past its
+    ``>``, and wraps never overlap, so these walks stay linear too. The pass itself
+    counts every parenthesis, so a walk from any other ``(`` reads exactly as before.
     """
 
     def __init__(self, text: str) -> None:
-        self._close: dict[int, int] = {}
+        # The ``)`` that pops each stack entry, and the last push that took the stack
+        # past the depth cap above it: an entry at stack index ``s`` is that deep once
+        # the stack holds ``s + _MAX_DESTINATION_PAREN_DEPTH + 1`` entries, so a walk
+        # from it stops there before it closes.
+        self._pops: dict[int, int] = {}
+        self._capped_at: dict[int, int] = {}
+        # For a destination that opens with an angle wrap, keyed by its ``(``: the
+        # entry whose ``)`` closes it, and the wrap's ``>``.
+        self._wrapped: dict[int, tuple[int, int]] = {}
+        # Just past each wrap's ``>``, the ``(`` its destination opened at.
+        wrap_ends: dict[int, int] = {}
         stack: list[int] = []
-        # Positions whose walk stops on the depth cap before it closes: a ``(`` at
-        # stack index ``s`` is that deep once the stack holds
-        # ``s + _MAX_DESTINATION_PAREN_DEPTH + 1`` entries.
-        capped: set[int] = set()
+        after_bracket = False
         i = 0
         n = len(text)
         while i < n:
+            opened_at = wrap_ends.pop(i, None)
+            if opened_at is not None:
+                if not stack:
+                    stack.append(-1 - i)
+                self._wrapped[opened_at] = (stack[-1], i - 1)
             ch = text[i]
             if ch == "\\" and i + 1 < n and text[i + 1] in _MD_ESCAPABLE:
+                after_bracket = False
                 i += 2
                 continue
             if ch == "(":
                 stack.append(i)
                 deep = len(stack) - _MAX_DESTINATION_PAREN_DEPTH - 1
                 if deep >= 0:
-                    capped.add(stack[deep])
+                    self._capped_at[stack[deep]] = i
+                if after_bracket:
+                    angle_close = _angle_destination_after(text, i + 1)
+                    if angle_close != -1:
+                        wrap_ends[angle_close + 1] = i
             elif ch == ")":
                 if stack:
-                    opened = stack.pop()
-                    if opened not in capped:
-                        self._close[opened] = i
+                    self._pops[stack.pop()] = i
             elif ch in "\r\n":
                 stack.clear()
+            after_bracket = ch == "]"
             i += 1
 
     def walk(self, text: str, start: int) -> tuple[str | None, int]:
         """:func:`_walk_destination` of ``text[start:]``, where ``text[start - 1]`` is ``(``."""
-        close = self._close.get(start - 1)
-        if close is None:
+        opened = start - 1
+        wrapped = self._wrapped.get(opened)
+        entry, walked_from = wrapped if wrapped is not None else (opened, opened)
+        close = self._pops.get(entry)
+        if close is None or self._capped_at.get(entry, -1) > walked_from:
             return None, 0
+        if wrapped is not None:
+            # Many wraps can close at one `)`, and the finish reads nothing past
+            # the wrap's `>`, so only the wrap is walked.
+            return _walk_destination(text[start : walked_from + 1] + ")")[0], close + 1 - start
         return _walk_destination(text[start : close + 1])
 
 

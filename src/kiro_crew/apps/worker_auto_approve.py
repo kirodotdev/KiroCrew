@@ -259,6 +259,28 @@ class WorkerAutoApprove:
             return False
         return True
 
+    def holds(self, slot: Any, name: str) -> bool:
+        """Whether this app's grant *name* is still live on its own *slot* (seam level 37).
+
+        True only when the slot is this app's (``slot._app``), carries this app's scope
+        *name* (``slot._trust_scope``) and that scope has time left. A person's narrower
+        approval choice on the slot, a disable, the TTL and the 24h ceiling each end it,
+        and then this answers False, so an app can tell a grant that was taken away from
+        one it never held and does not mint it again over the person's choice. Reads
+        only: nothing is granted, slid, expired or audited. A malformed *name* raises
+        ``ValueError``, as :meth:`hold` does.
+        """
+        scope = self.scope(name)
+        if str(getattr(slot, "_app", "") or "") != self._app:
+            return False
+        if str(getattr(slot, "_trust_scope", "") or "") != scope:
+            return False
+        from kiro_crew.safety_override import safety_override  # noqa: PLC0415
+
+        # ``scope_remaining_secs`` and not ``is_scope_active``: the latter expires a
+        # lapsed grant and writes a ``scope_expired`` row, and this is a read.
+        return safety_override().scope_remaining_secs(scope) > 0
+
     def release(self, name: str, slot: Any = None) -> bool:
         """End grant *name*, and clear it from *slot* if it carries it. Idempotent.
 

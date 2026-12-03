@@ -563,7 +563,13 @@ def test_every_binder_declares_whether_it_vouches():
     # `template_id` of a member DM thread's record. Its store comes from that same
     # record, which the session can write, so it must not vouch: the thread's next
     # gate-verified admission re-vouches from its DM key and config instead.
+    #
+    # `_bind_turn_session` publishes an app's turn for one of its own Bots on a key
+    # derived under the Bot's thread (`members.member_app_turn_session_key`), which is
+    # never a dashboard slot, in a session the turn ends when it ends, and the store
+    # comes from the roster, so it publishes with `vouch=False`.
     expected = {
+        ("apps/app_members_sdk.py", "_bind_turn_session"): "False",
         ("cron_service/identity.py", "rebind_cron_session_template"): "False",
         ("cron_service/identity.py", "_move_member_named_session"): "False",
         ("mate_config_migration.py", "_repoint_member_threads"): "False",

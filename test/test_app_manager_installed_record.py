@@ -6,6 +6,7 @@ absent one. ``test_app_manager.py`` heads the suite and lists its parts.
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 import stat
@@ -14,9 +15,11 @@ from pathlib import Path
 
 import pytest
 from app_manager_helpers import app_home_fixture  # noqa: F401 - fixture
+from app_manager_helpers import _make_app_source
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from kiro_crew.apps import manager
 from kiro_crew.apps.manager import (
     AppResult,
     InstalledApp,
@@ -24,6 +27,7 @@ from kiro_crew.apps.manager import (
     _write_installed,
     app_enabled_state,
     get_app,
+    install_app,
     is_app_enabled,
     list_apps,
     uninstall_app,
@@ -278,10 +282,13 @@ class TestInstalledApp:
 
     def test_uninstall_locked_rejected(self, tmp_path, app_home):
         """lifecycle=locked apps cannot be uninstalled."""
+        from kiro_crew.apps.discovery import discover_builtin_apps
         from kiro_crew.apps.manager import register_builtin_apps
 
         register_builtin_apps()
-        result = uninstall_app("agent-worlds")
+        # Any built-in the wheel still ships is registered locked.
+        name = sorted(app["name"] for app in discover_builtin_apps())[0]
+        result = uninstall_app(name)
         assert not result.ok
         assert "locked" in result.error
 
@@ -537,6 +544,53 @@ class TestEnabledStateTellsUnreadableFromNotInstalled:
         (app_root / "installed.json").write_text(
             '{"name": "shape-probe", "enabled": true}', encoding="utf-8"
         )
+
+        assert app_enabled_state("shape-probe") is True
+
+    @staticmethod
+    def _link_record_to(app_home, target: Path, *, enabled: bool) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"name": "shape-probe", "enabled": enabled}), encoding="utf-8")
+        app_root = app_home / "apps" / "shape-probe"
+        app_root.mkdir(parents=True)
+        (app_root / "installed.json").symlink_to(target)
+
+    def test_a_link_into_a_protected_location_is_unknown_and_not_read(
+        self, app_home, tmp_path, monkeypatch
+    ):
+        """The record is screened as the owner lookup screens it: a refusal is None."""
+        home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(Path, "home", lambda: home)
+        self._link_record_to(app_home, home / ".aws" / "installed.json", enabled=True)
+
+        def no_read(self, *args, **kwargs):
+            raise AssertionError(f"read {self} past the screen")
+
+        monkeypatch.setattr(Path, "read_text", no_read)
+
+        assert app_enabled_state("shape-probe") is None
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_a_link_to_an_ordinary_file_still_reports_its_flag(
+        self, app_home, tmp_path, monkeypatch, enabled
+    ):
+        """The control: the screen refuses protected targets only, not every link."""
+        home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(Path, "home", lambda: home)
+        self._link_record_to(app_home, home / "elsewhere" / "installed.json", enabled=enabled)
+
+        assert app_enabled_state("shape-probe") is enabled
+
+    def test_a_regular_record_reads_beside_an_unlistable_apps_entry(self, app_home):
+        """A looped apps entry fences the whole apps folder; a regular record still reads."""
+        app_root = app_home / "apps" / "shape-probe"
+        app_root.mkdir(parents=True)
+        (app_root / "installed.json").write_text(
+            '{"name": "shape-probe", "enabled": true}', encoding="utf-8"
+        )
+        (app_home / "apps" / "loop").symlink_to(app_home / "apps" / "loop")
 
         assert app_enabled_state("shape-probe") is True
 
@@ -801,3 +855,68 @@ class TestListingReusesTheWalk:
         aside.rename(record)
 
         assert [r["name"] for r in list_apps()] == ["new-app"]
+
+
+class TestTheGrantsRowReadsTheStoreOnly:
+    """An app row's ``approvedGrants`` comes from the protected store alone.
+
+    ``list_apps`` and ``get_app`` read each install record before they build a row, so
+    the grants part of the row reads only the store.
+    """
+
+    _STORED = {"approvedGrants": {"api": ["/api/sessions"], "events": ["slots:own"]}}
+
+    def _install(self, tmp_path, name):
+        src = _make_app_source(
+            tmp_path, name, permissions={"api": ["/api/sessions"], "events": ["slots:own"]}
+        )
+        result = install_app(src)
+        assert result.ok, result.error
+
+    def _count_record_reads(self, monkeypatch):
+        reads: collections.Counter[str] = collections.Counter()
+        real = manager._read_installed
+
+        def counting(name, *args, **kwargs):
+            reads[name] += 1
+            return real(name, *args, **kwargs)
+
+        # Through the facade, which patches every owner's binding of the name.
+        monkeypatch.setattr(manager, "_read_installed", counting)
+        return reads
+
+    def test_the_grants_row_reads_no_install_record(self, app_home, tmp_path, monkeypatch):
+        self._install(tmp_path, "grants-app")
+        reads = self._count_record_reads(monkeypatch)
+
+        assert manager._approved_grants_row("grants-app") == self._STORED
+        assert reads == {}
+
+    def test_get_app_reads_its_record_once(self, app_home, tmp_path, monkeypatch):
+        self._install(tmp_path, "grants-app")
+        reads = self._count_record_reads(monkeypatch)
+
+        assert get_app("grants-app")["approvedGrants"] == self._STORED["approvedGrants"]
+        # A read budget: a new reader in get_app raises it on purpose, here.
+        assert reads == {"grants-app": 1}
+
+    def _assert_shown(self, name, expected):
+        """The row, ``get_app``, ``list_apps`` and the grant checks all give *expected*."""
+        assert manager._approved_grants_row(name) == {"approvedGrants": expected}
+        assert get_app(name)["approvedGrants"] == expected
+        assert [row["approvedGrants"] for row in list_apps()] == [expected]
+        effective = manager._effective_approved_grants(name, manager._read_installed(name))
+        assert {family: effective[family] for family in ("api", "events")} == expected
+
+    def test_the_row_shows_the_stored_set(self, app_home, tmp_path):
+        self._install(tmp_path, "grants-app")
+        self._assert_shown("grants-app", self._STORED["approvedGrants"])
+
+        # A stored subset of what the manifest declares: the row shows the store.
+        subset = {"api": [], "events": ["slots:own"]}
+        manager._write_approved_grants("grants-app", subset)
+        self._assert_shown("grants-app", subset)
+
+        # The store gone: nothing is approved, and the row says so.
+        manager._write_approved_grants("grants-app", None)
+        self._assert_shown("grants-app", {"api": [], "events": []})

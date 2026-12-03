@@ -15,7 +15,7 @@ A folder is removable when nothing that still runs would notice it going:
 * it is not, and does not hold, the folder Settings files new chats into
   (``dashboard.default_session_folder``), which is kept by id the same way,
 * none of its rows carries a setting the person chose (project directory,
-  default agent, steering directories, tags, color, icon), and
+  default agent, steering directories, tags, color, icon, Chat expiry time), and
 * it is not a channel folder: neither one stamped for a channel nor one whose
   name a channel's ``session_folder`` setting names. Inbound channel sessions
   are filed by looking that name up, and only a settings save creates the
@@ -84,6 +84,7 @@ _KEEP_FIELDS = (
     "default_agent",
     "default_destination_crew",
     "default_prompt",
+    "chat_expiry_hours",
     "steering_dirs",
     "tags",
     "color",

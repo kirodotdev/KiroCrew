@@ -3,11 +3,12 @@
 :class:`LoopStore` owns everything about the store that is not a live loop: the two
 paths, whether the last load could vet the store at all, the rows held aside in the
 sidecar and the rows the loader could not parse, the disk-only cycle-claim markers,
-the stop-record baseline of the last committed store, and the removals whose durable
-write has not landed yet. It writes a payload atomically (temp file, fsync, sidecar
-first, rename as the commit point, stop record under the commit lock, directory sync,
-sidecar compaction) and builds every payload's ``loops`` list so no writer can omit a
-held or unparsed row.
+the stop-record baseline of the last committed store, the removals whose durable
+write has not landed yet, and the gateway-owned digest record of every committed row.
+It writes a payload atomically (temp file, fsync, sidecar first, digest superset,
+rename as the commit point, stop record under the commit lock, directory sync,
+sidecar and digest compaction) and builds every payload's ``loops`` list so no writer
+can omit a held or unparsed row.
 
 :class:`~kiro_crew.autonudge.AutoNudgeService` composes one ``LoopStore`` and keeps the
 entry points callers and tests patch (``_write_state``, ``_save``, ``_serialize_state``,
@@ -19,6 +20,7 @@ at the trust boundary; it reads and records through this store.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -33,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
 from kiro_crew import autonudge_stop_log, platform_compat
+from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.autonudge_service.model import AutoNudgeStoreUnvetted, NudgeLoop
 from kiro_crew.metrics import monitor_loops as monitor_loop_metrics
 from kiro_crew.monitoring.models import monitor_state_to_dict
@@ -50,7 +53,20 @@ _NUDGES_FILE = "autonudge.json"
 # A build predating the ``quarantined`` key writes only ``autonudge.json``, so an
 # embedded copy dies with its next wholesale write; a sidecar it never opens survives.
 _QUARANTINE_FILE = "autonudge.quarantine.json"
+# The digest of every row the gateway committed, under ``.vault/``: the store itself is
+# agent-writable, and a sandboxed process can neither read nor write this directory.
+_ROW_DIGESTS_FILE = "autonudge-row-digests.json"
 _STORE_VERSION = 1
+
+
+def row_digest(row: Any) -> str:
+    """SHA-256 of one stored row in a canonical JSON form.
+
+    Taken over the row as JSON reads it back, on both sides, so the value a write records
+    is the value the next load computes from the same bytes.
+    """
+    canonical = json.dumps(row, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
 def _quarantine_row_key(row: dict) -> str:
@@ -105,6 +121,10 @@ class LoopStore:
     def __init__(self, base_dir: Path) -> None:
         self.path = base_dir / _NUDGES_FILE
         self.quarantine_path = base_dir / _QUARANTINE_FILE
+        self.row_digests_path = base_dir / ".vault" / _ROW_DIGESTS_FILE
+        # Counts commits under ``commit_lock``, so only the newest one compacts the digest
+        # record: an older write finishing late would drop the rows of its successor.
+        self._commits = 0
         # Stop record (see autonudge_stop_log): the loops ACTIVE in the last store this
         # instance committed or loaded, and the reason a REMOVAL in flight gives for
         # the row it is deleting. ``commit_lock`` spans the rename and the diff so
@@ -211,17 +231,28 @@ class LoopStore:
                 "restart; the file on disk is untouched."
             )
         ensure_directory(self.path.parent)
+        text = json.dumps(payload, indent=2)
+        # Digested from the text this write commits, read back as ``_load`` will read it.
+        rows = _rows_or_empty(json.loads(text).get("loops"))
+        digests = frozenset(row_digest(row) for row in rows)
         fd, tmp_path = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, indent=2)
+                fh.write(text)
                 fh.flush()
                 os.fsync(fh.fileno())
             # BEFORE the main store lands: if this raises, the file on disk is still the
             # old consistent one rather than a new one whose rows have no durable copy.
             self._write_quarantine_sidecar()
             with self.commit_lock:
+                # Also BEFORE the rename, and as a superset, so a crash leaves a record that
+                # verifies either store. A record that cannot be written refuses the save:
+                # a committed row without a digest would load stopped at the next start.
+                superset = (self.read_row_digests() or frozenset()) | digests
+                self._write_row_digests(superset)
                 seams.replace_with_retry(tmp_path, self.path)
+                self._commits += 1
+                commit = self._commits
                 self._record_stops_committed(payload)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -250,6 +281,83 @@ class LoopStore:
                 "store write; the durable copy is kept and the next write retries",
                 exc_info=True,
             )
+        # Non-fatal too: a record left a superset still verifies every committed row.
+        try:
+            with self.commit_lock:
+                if commit == self._commits and superset != digests:
+                    self._write_row_digests(digests)
+        except Exception:
+            logger.warning(
+                "autonudge: could not compact the row digest record after a committed "
+                "store write; the superset is kept and the next write retries",
+                exc_info=True,
+            )
+
+    def read_row_digests(self) -> frozenset[str] | None:
+        """The digests of the rows the gateway committed, or ``None`` with no record yet.
+
+        An unreadable or malformed record reads as EMPTY, never as absent: absent adopts
+        the store's rows, and that must not be reachable by damaging the record.
+        """
+        try:
+            raw = json.loads(read_bytes_with_retry(self.row_digests_path).decode("utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            logger.warning(
+                "autonudge: the row digest record at %s is unreadable; no stored row verifies",
+                self.row_digests_path,
+                exc_info=True,
+            )
+            return frozenset()
+        digests = raw.get("digests") if isinstance(raw, dict) else None
+        if not isinstance(digests, list) or not all(isinstance(d, str) for d in digests):
+            logger.warning(
+                "autonudge: the row digest record at %s is malformed; no stored row verifies",
+                self.row_digests_path,
+            )
+            return frozenset()
+        return frozenset(digests)
+
+    def adopt_row_digests(self, rows: list) -> frozenset[str]:
+        """Record *rows* as committed: the first load on a build that keeps the record.
+
+        A record that cannot be written leaves it absent, so the next save writes it.
+        """
+        digests = frozenset(row_digest(row) for row in rows)
+        try:
+            self._write_row_digests(digests)
+        except OSError:
+            logger.warning(
+                "autonudge: could not record the store's rows at %s; the next save retries",
+                self.row_digests_path,
+                exc_info=True,
+            )
+        return digests
+
+    def _write_row_digests(self, digests: frozenset[str]) -> None:
+        """Atomically replace the digest record; raise if it is not in place."""
+        from kiro_crew import autonudge as seams  # read at call time: the facade imports us
+
+        payload = {"version": _STORE_VERSION, "digests": sorted(digests)}
+        ensure_directory(self.row_digests_path.parent)
+        fd, tmp_path = tempfile.mkstemp(dir=self.row_digests_path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            seams.replace_with_retry(tmp_path, self.row_digests_path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+            raise
+        try:
+            seams.fsync_dir(self.row_digests_path.parent)
+        except OSError:
+            # In place, so not a refusal: as with the store's own sync after its commit,
+            # a failure here costs durability across a crash, not the write.
+            logger.warning("autonudge: could not sync the directory of %s", self.row_digests_path)
 
     def _record_stops_committed(self, payload: dict) -> None:
         """Log and record every loop this just-committed store stopped or started.
@@ -346,8 +454,8 @@ class LoopStore:
             )
             self._refuse_writes_and_preserve_sidecar()
             return []
-        # `_rows_or_empty` answers a dict- or scalar-shaped value with [], which reads as
-        # "nothing is held aside" and lets the next persist unlink the only copy.
+        # A non-list `quarantined` refuses writes instead of reading as []: an empty list
+        # reads as "nothing is held aside" and lets the next persist unlink the only copy.
         if "quarantined" in raw and not isinstance(raw["quarantined"], list):
             logger.warning(
                 "autonudge: quarantine sidecar at %s has a non-list `quarantined` (%s); "
@@ -367,7 +475,7 @@ class LoopStore:
             )
             self._refuse_writes_and_preserve_sidecar()
             return []
-        rows = _rows_or_empty(raw["quarantined"])
+        rows = raw["quarantined"]
         # FILTERING a non-dict member would silently shrink the held-aside set and let the
         # load proceed, so an unreadable member refuses the store exactly as a bad file does.
         if any(not isinstance(row, dict) for row in rows):

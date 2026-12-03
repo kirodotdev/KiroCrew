@@ -31,9 +31,15 @@ from kiro_crew.coder.client import CoderClientError
 from kiro_crew.remote_session import link as link_mod
 from kiro_crew.remote_session import workspace_tools
 from kiro_crew.remote_session.link import RemoteLink
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX guest shell")
+# Each child-starting case controls a distinct process lifecycle or guest home, so one
+# module-scoped child cannot serve them; group their cold starts on one worker (D8).
+pytestmark = [
+    pytest.mark.skipif(sys.platform == "win32", reason="POSIX guest shell"),
+    pytest.mark.xdist_group(name="remote_session_launch_children"),
+]
 # The guest's worker-identity check reads /proc/<pid>/cmdline; Coder guests are Linux.
 needs_proc = pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="Linux guest /proc")
 
@@ -316,6 +322,35 @@ async def test_worker_runs_on_the_oldest_guest_python(tmp_path):
     finally:
         await link.aclose()
         await launch.stop_worker("sess-py39")
+
+
+@needs_proc
+@pytest.mark.parametrize("service_launch", [False, True], ids=["nohup", "systemd-run"])
+@sync
+async def test_worker_starts_in_a_guest_home_holding_a_space(tmp_path, service_launch):
+    # Nothing exists at the part before the space, which an unquoted launch runs.
+    shell = LocalShell(tmp_path / "guest home", service_launch=service_launch)
+    launch = remote_worker.RemoteWorkerLaunch("sess-spaced", shell)
+    try:
+        _secret, port = await _start_worker(launch, "sess-spaced")
+        assert 0 < port < 65536
+        calls = (shell.home / "systemd-calls").read_text()
+        assert ("systemd-run --user" in calls) is service_launch
+    finally:
+        await launch.stop_worker("sess-spaced")
+
+
+def test_dial_runs_the_worker_in_a_guest_home_holding_a_space(tmp_path):
+    shell = LocalShell(tmp_path / "guest home")
+    worker_dir = shell.home / ".kirocrew-worker"
+    worker_dir.mkdir()
+    (worker_dir / "worker.py").write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    launch = remote_worker.RemoteWorkerLaunch("sess-dial", shell)
+    dialled = subprocess.run(
+        launch.dial_argv(7), capture_output=True, timeout=FALLBACK_TIMEOUT_SECS, **UTF8_TEXT
+    )
+    assert dialled.returncode == 0, dialled.stderr
+    assert json.loads(dialled.stdout) == ["attach", "--port", "7"]
 
 
 def stat_mode(path: Path) -> int:
@@ -814,10 +849,13 @@ async def test_git_proxy_runs_in_the_guest_and_answers_through_the_gateway(tmp_p
             http_session=upstream,
         )
         port_file = tmp_path / "guest" / ".kirocrew-worker" / launch.git_proxy_port_file
-        await async_wait_until(
-            port_file.exists, off_loop=True, describe=lambda: "guest proxy port is unpublished"
+        text = await async_wait_until(
+            port_file.read_text,
+            off_loop=True,
+            ignoring=(FileNotFoundError, PermissionError),
+            describe=lambda: "guest proxy port is unpublished",
         )
-        port = int(port_file.read_text().strip())
+        port = int(text.strip())
 
         def fetch() -> int:
             # A loopback connection to the guest proxy: only the port varies.

@@ -54,10 +54,14 @@ class DirectiveOutcome:
     ``TERMINAL_DIRECTIVES`` applied its effect, so the runner skips the
     empty-response recovery for this turn. A refusal, an error and a delivery
     failure all leave it False — the model must then fall back to a plain reply.
+    ``applied`` mirrors the SEL audit: True only when the applier ran the
+    directive and audited it a success, so a refusal or an ``Error:`` result
+    leaves it False.
     """
 
     text: str
     ends_turn: bool = False
+    applied: bool = False
 
 
 # Card directives require a connected dashboard surface. ``set_project`` is
@@ -99,8 +103,8 @@ _STOP_DIRECTIVES = frozenset({"monitor_stop", "autonudge_stop"})
 # Transcript row prefix for a refused arm. Fixed text so the frontend and tests
 # can match on it; the authorizer's reason follows the colon.
 ARM_REFUSAL_NOTICE_PREFIX = "⚠️ Automation loop NOT armed: "
-# ``meta.kind`` stamped on every arm/revision/stop refusal notice. The crewmate
-# chat's notice allowlist (``crewmateBubbles.CREWMATE_HIDDEN_NOTICE_KINDS``)
+# ``meta.kind`` stamped on every arm/revision/stop/person-only refusal notice.
+# The crewmate chat's notice allowlist (``crewmateBubbles.CREWMATE_HIDDEN_NOTICE_KINDS``)
 # hides a notice ONLY by its kind, so a refusal must carry one to be dropped
 # there; every other notice (a dropped queued message, a model-fallback hint)
 # keeps drawing. Fixed string, mirrored by that allowlist and the tests.
@@ -116,6 +120,10 @@ REVISION_REFUSAL_NOTICE_PREFIX = (
 # Same contract for a refused stop. Neither of the two above fits: nothing was
 # armed and nothing was revised, and the loop the refusal names is untouched.
 STOP_REFUSAL_NOTICE_PREFIX = "⚠️ Automation loop NOT stopped: "
+# Same contract for a person-only directive (``_USER_ORIGIN_DIRECTIVES``) the
+# user-origin gate refused: its tool answered "requested" too, so without a row
+# the agent reports a tag, title or project change that never landed.
+USER_ORIGIN_REFUSAL_NOTICE_PREFIX = "⚠️ NOT applied: "
 # Leads the applied outcome of a stop that was NOT refused, queued for the agent of a
 # session that cannot read notices: the stop tool only says "requested", so without it
 # that agent cannot tell a stopped loop from one that is still running.
@@ -170,7 +178,8 @@ def _surface_arm_refusal(
 
     ``prefix`` selects the wording for the class of directive that was refused
     (an arm by default, a revision for ``monitor_update``, a stop for
-    ``monitor_stop`` / ``autonudge_stop``). Only the leading
+    ``monitor_stop`` / ``autonudge_stop``, a person-only directive refused by
+    the user-origin gate). Only the leading
     text differs: the redaction, the row role and the best-effort contract are
     the same guarantees either way, which is why this is one helper.
 
@@ -241,7 +250,7 @@ def _deliver_refusal_to_crewmate(
     a user-message merge (``steer_queue``), so it is never counted as the person
     stepping in.
     """
-    from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND
+    from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND, TEXT_INJECTED_META_KEY
     from kiro_crew.members import is_crewmate_worker_session, is_member_session_key
 
     key = session_key or getattr(slot, "key", "") or ""
@@ -250,13 +259,15 @@ def _deliver_refusal_to_crewmate(
     append = getattr(slot, "queue_append", None)
     if not callable(append):
         return
-    meta: dict[str, Any] | None = None
+    # The runtime's words, so the turn sends them as injected context: a picture
+    # the echoed directive arguments name stays a path.
+    meta: dict[str, Any] = {TEXT_INJECTED_META_KEY: True}
     if producer_is_self_wake:
         # Carry the originating wake's provenance to the successor turn, so a
         # retried stop from it still passes the stale-wake guard. Only when the
         # refused directive was itself a self-wake, so an ordinary refusal does
         # not fabricate wake authority.
-        meta = {REFUSAL_SELF_WAKE_META_KEY: True}
+        meta[REFUSAL_SELF_WAKE_META_KEY] = True
         if producer_wake_loop_id:
             meta[REFUSAL_WAKE_LOOP_ID_META_KEY] = producer_wake_loop_id
     append(f"[Automation notice] {text}", kind=AUTOMATION_NOTICE_KIND, meta=meta)

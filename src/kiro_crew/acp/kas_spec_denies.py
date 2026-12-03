@@ -7,24 +7,34 @@ that deny list is one Crew reads the way kiro-cli does, this module records the
 grants the deny alone held back under :data:`CREW_SPEC_DENIES_KEY`, together with
 the list, and the session handle reads them back as one
 :class:`~kiro_crew.platform.spec_denied_grant.SpecDeniedGrant`. See that module for
-how the gate uses it. Any other key beside a deny (``fallbackAction``, an
-authored ``ask``) keeps the grant withheld, as before; a boolean shell
+how the gate uses it. A shell ``ask`` or ``deny`` rule scoped by a ``match``
+Crew reads is lifted the same way, and the gate grants only a command it may not
+match that KAS, on that request, matched to no rule (:func:`with_kas_verdict`).
+Any other key beside a deny (``fallbackAction``, an
+unscoped authored ``ask``) keeps the grant withheld, as before; a boolean shell
 ``autoAllowReadonly`` does not, and ``denyByDefault`` withholds only the whole-tool
 shell grant, never the ``allowedCommands`` beside it.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
+import string
 from typing import Any, cast
 
+from kiro_crew.acp.kas_deny_alternatives import top_level_branches
 from kiro_crew.acp.kas_grant_only_settings import without_grant_only_settings
 from kiro_crew.acp.kas_permissions import (
+    _MAX_PATTERN_LENGTH,
     _SHELL_SETTINGS_KEYS,
     _WRITE_SETTINGS_KEYS,
     CREW_SPEC_DENIES_KEY,
     CREW_UNJUDGED_DENIES_KEY,
+    _chunked_rules,
+    _shell_glob_pattern,
+    _url_glob,
     shell_denies_carried,
     shell_deny_carried,
     shell_deny_globs,
@@ -41,6 +51,7 @@ from kiro_crew.platform.tools_settings_aliases import canonical_tools_settings
 _LIFTABLE: frozenset[str] = frozenset(
     {"execute_bash", "execute_pwsh", "fs_write", "fs_append", "str_replace"}
 )
+_SHELL_LIFTABLE: frozenset[str] = frozenset({"execute_bash", "execute_pwsh"})
 
 #: Bound on each recorded deny list, like the allowlists'.
 _MAX_DENIES = 64
@@ -102,10 +113,12 @@ def _authored_web_fetch_restricted(authored_permissions: Any) -> bool:
     merge drops still counts; or a block the merge refuses whole, or one this
     cannot read. Crew's gate then grants no ``web_fetch``, so the author's rule
     keeps the prompt it had on main."""
-    raw = authored_permissions
-    if raw is None:
+    if authored_permissions is None:
         return False
     from kiro_crew.acp.kas_permissions import projection_accepts
+    from kiro_crew.acp.kas_policy_bundle import without_policy_bundle
+
+    raw = without_policy_bundle(authored_permissions)
 
     if not isinstance(raw, dict) or set(raw) - {"rules", "policies"}:
         return True
@@ -129,21 +142,141 @@ def web_fetch_gate(tools_settings: Any, authored_permissions: Any = None) -> dic
     allow for it, so the fetch asks. On a fetch that reaches Crew's gate,
     ``spec-builtin-grant`` grants one a trusted entry names as a plain URL or a
     plain URL plus ``.*`` (:func:`url_literal`), only when every
-    ``web_fetch.blocked`` entry has that shape too and none matches. Anything
-    else keeps main's prompt; the blocked list is only read to withhold the grant,
-    and KAS's host deny stays as on main. An ``ask`` or ``deny`` in
-    *authored_permissions* reaching ``web_fetch``, or a block the merge refuses,
-    drops the grant (:func:`_authored_web_fetch_restricted`). Empty when nothing
-    can be granted.
+    ``web_fetch.blocked`` entry has that shape too and none matches. An ``ask`` or
+    ``deny`` in *authored_permissions* reaching ``web_fetch``, or a block the merge
+    refuses, drops the grant (:func:`_authored_web_fetch_restricted`).
+
+    The readable blocked entries travel too, and ``spec-denies`` refuses a fetch
+    one definitely matches (``spec_denied_gate.web_fetch_blocked_match``); with no
+    trusted grant they travel alone when an entry is one the gate refuses
+    (:func:`gate_refused_blocked`). Empty when the gate has nothing to judge.
     """
     blocked, complete, trusted, _ = _web_fetch_lists(tools_settings)
-    if not trusted or not complete or _authored_web_fetch_restricted(authored_permissions):
+    if trusted and complete and not _authored_web_fetch_restricted(authored_permissions):
+        return {
+            "webFetchBlocked": blocked,
+            "webFetchBlockedComplete": complete,
+            "webFetchTrusted": trusted,
+        }
+    if not gate_refused_blocked(tools_settings):
         return {}
-    return {
-        "webFetchBlocked": blocked,
-        "webFetchBlockedComplete": complete,
-        "webFetchTrusted": trusted,
-    }
+    return {"webFetchBlocked": blocked, "webFetchBlockedComplete": complete, "webFetchTrusted": []}
+
+
+def gate_refused_blocked(tools_settings: Any) -> list[str]:
+    """The ``web_fetch.blocked`` entries KAS cannot carry as a host deny that Crew's
+    gate refuses itself: each one :func:`url_literal` reads among the entries the
+    record carries (:func:`_web_fetch_lists`), as written, that can match an
+    ``http(s)`` URL (:func:`_blocked_ask_host`; any other stays as on main). ``[]`` while
+    ``agent.kas_fail_closed_web_fetch_blocked`` is on: its KAS deny over ``*``
+    already refuses every fetch. One reader for the record, the asks
+    (:func:`with_blocked_host_asks`) and the notice, so they cannot disagree."""
+    from kiro_crew.acp import kas_unread_commands
+
+    def carried(raw: str) -> bool:
+        glob = _url_glob(raw.strip())
+        return glob is not None and len(glob) <= _MAX_PATTERN_LENGTH
+
+    blocked = _web_fetch_lists(tools_settings)[0]
+    uncarried = [
+        raw for raw in blocked if raw.strip() and not carried(raw) and _blocked_ask_host(raw) != ""
+    ]
+    if not uncarried or kas_unread_commands.fails_closed_on_uncarried_blocked():
+        return []
+    return uncarried
+
+
+#: The characters of a host an ``ask`` is scoped to; any other asks unscoped.
+_ASK_HOST_CHARS = frozenset(string.ascii_lowercase + string.digits + "._-")
+
+
+def _blocked_ask_host(raw: str) -> str | None:
+    """The host glob a KAS ``web_fetch`` ``ask`` for the blocked entry *raw* is
+    scoped to, read with string work like ``kas_permissions._url_glob``: the
+    literal's authority up to the first ``/``, ``?`` or ``#``, port dropped,
+    lower-cased, with a trailing ``*`` when a prefix entry ends inside the host.
+
+    ``""`` when the entry needs no ask: another scheme's, or one with no ``://``
+    that cannot start an ``http(s)`` URL, never matches one. ``None`` when it
+    names no clear host (empty, userinfo, an address literal, another character,
+    past the pattern bound): the caller then asks for every fetch."""
+    entry = url_literal(raw)
+    if entry is None:
+        return None
+    literal, prefix = entry
+    scheme, sep, rest = literal.partition("://")
+    if not sep:
+        starts_url = prefix and any(s.startswith(literal) for s in ("http://", "https://"))
+        return None if starts_url else ""
+    if scheme.lower() not in ("http", "https"):
+        return ""
+    cut = min((i for i in map(rest.find, "/?#") if i >= 0), default=len(rest))
+    authority = rest[:cut]
+    if "@" in authority or "[" in authority:
+        return None
+    host, colon, _port = authority.partition(":")
+    host = host.lower()
+    if prefix and cut == len(rest) and not colon:
+        host += "*"
+    name = host.removesuffix("*")
+    if not name or not _ASK_HOST_CHARS.issuperset(name) or len(host) > _MAX_PATTERN_LENGTH:
+        return None
+    return host
+
+
+def with_blocked_host_asks(policy: Any, tools_settings: Any) -> Any:
+    """*policy* with a KAS ``web_fetch`` ``ask`` scoped to the host of each
+    :func:`gate_refused_blocked` entry (:func:`_blocked_ask_host`), or one unscoped
+    ``ask`` when an entry names no clear host. KAS resolves deny over ask over
+    allow and matches a ``web_fetch`` rule on the URL's host, so a fetch to one of
+    those hosts reaches Crew's gate as a permission request; any other fetch is
+    left as it was. *policy* unchanged when no entry needs one."""
+    hosts = [_blocked_ask_host(raw) for raw in gate_refused_blocked(tools_settings)]
+    if any(host is None for host in hosts):
+        asks: list[dict[str, Any]] = [{"capability": "web_fetch", "effect": "ask"}]
+    else:
+        asks = _chunked_rules("web_fetch", "ask", list(dict.fromkeys(h for h in hosts if h)))
+    if not asks:
+        return policy
+    block = dict(policy) if isinstance(policy, dict) else {}
+    block["rules"] = [*(block.get("rules") or []), *asks]
+    return block
+
+
+def _auto_approves_web_fetch(policy: Any) -> bool:
+    """Whether *policy* runs a ``web_fetch`` unprompted on any host: an unscoped
+    ``allow`` reaching it and no unscoped ``ask`` or ``deny`` (a hook's ``ask``, a
+    kept authored rule) holding it back."""
+    rules = policy.get("rules") if isinstance(policy, dict) else None
+    if not isinstance(rules, list) or any(v for k, v in policy.items() if k != "rules"):
+        return False
+    unscoped = [
+        r
+        for r in rules
+        if isinstance(r, dict)
+        and r.get("capability") in _WEB_FETCH_CAPABILITIES
+        and "match" not in r
+        and "exclude" not in r
+    ]
+    effects = {r.get("effect") for r in unscoped}
+    return "allow" in effects and not effects & {"ask", "deny"}
+
+
+def web_fetch_regranted(tools_settings: Any, authored_permissions: Any, policy: Any) -> bool:
+    """Whether the record lifts ``web_fetch`` by name (its ``builtins``): the
+    asks of :func:`with_blocked_host_asks` are all that hold a fetch back. *policy*
+    is the projected ``permissions`` before those asks; it must auto-approve the
+    fetch (:func:`_auto_approves_web_fetch`), the spec's own block must not
+    restrict ``web_fetch`` (:func:`_authored_web_fetch_restricted`), and the ceiling
+    must let the gate grant it. The gate then grants only a URL clear of every
+    readable blocked entry (``spec_denied_gate.denied_grant_applies``)."""
+    if not gate_refused_blocked(tools_settings) or not _auto_approves_web_fetch(policy):
+        return False
+    if _authored_web_fetch_restricted(authored_permissions):
+        return False
+    from kiro_crew.platform.governance import may_grant_builtin_at_gate_now
+
+    return may_grant_builtin_at_gate_now("web_fetch")
 
 
 def web_fetch_carried(tools_settings: Any, authored_permissions: Any) -> frozenset[str]:
@@ -152,23 +285,27 @@ def web_fetch_carried(tools_settings: Any, authored_permissions: Any) -> frozens
     is readable, the spec's own block does not restrict ``web_fetch`` and the
     ceiling lets the gate grant it. A trusted list past the bound still counts: the
     gate grants its first entries, and the notice names the rest
-    (:func:`trusted_past_bound`). ``web_fetch.blocked`` is never dropped: a fetch
-    KAS's policy allows skips the gate, so an entry KAS cannot carry still may not
-    apply.
+    (:func:`trusted_past_bound`). ``web_fetch.blocked`` when every entry KAS cannot
+    carry is one the gate refuses (:func:`gate_refused_blocked`); otherwise the
+    notice names each entry neither applies
+    (``kas_unread_commands._uncarried_web_fetch_blocked``).
     """
+    from kiro_crew.acp.kas_unread_commands import _uncarried_web_fetch_blocked
+
+    carried: set[str] = set()
+    if gate_refused_blocked(tools_settings) and not _uncarried_web_fetch_blocked(tools_settings):
+        carried.add("web_fetch.blocked")
     _blocked, complete, trusted, trusted_complete = _web_fetch_lists(tools_settings)
     trusted_complete = trusted_complete or bool(trusted_past_bound(tools_settings))
     if not (trusted and complete and trusted_complete):
-        return frozenset()
+        return frozenset(carried)
     if _authored_web_fetch_restricted(authored_permissions):
-        return frozenset()
+        return frozenset(carried)
     from kiro_crew.platform.governance import may_grant_builtin_at_gate_now
 
-    return (
-        frozenset({"web_fetch.trusted"})
-        if may_grant_builtin_at_gate_now("web_fetch")
-        else frozenset()
-    )
+    if may_grant_builtin_at_gate_now("web_fetch"):
+        carried.add("web_fetch.trusted")
+    return frozenset(carried)
 
 
 def _checkable(tools_settings: Any, keys: tuple[str, ...], field: str, read: Any) -> list[str]:
@@ -205,17 +342,20 @@ def _refusable_deny(raw: object) -> bool:
     and, with an optional ``^`` / ``\\A`` and ``$`` / ``\\z`` anchor taken off, it
     holds no character a command the row judges never holds
     (``allowed_commands.UNGRANTABLE_COMMAND_CHARS``: a redirect, a separator, a
-    substitution). The row judges a plain command and each command of a chain, so
-    an entry naming one of those characters could never match. One reader for the
-    record and the notice, so they cannot disagree."""
-    if not isinstance(raw, str) or allowed_commands.parse_deny(raw) is None:
+    substitution), written as itself or as a ``\\x`` escape (``\\x3b``:
+    ``Pattern.spelled``). The row judges a plain command and each command of a
+    chain, so an entry naming one of those characters could never match. One reader
+    for the record and the notice, so they cannot disagree."""
+    pattern = allowed_commands.parse_deny(raw)
+    if not isinstance(raw, str) or pattern is None:
         return False
     body = raw.removeprefix("\\A") if raw.startswith("\\A") else raw.removeprefix("^")
     if body.endswith("\\z") and not body.endswith("\\\\z"):
         body = body[:-2]
     elif body.endswith("$") and not body.endswith("\\$"):
         body = body[:-1]
-    return not allowed_commands.UNGRANTABLE_COMMAND_CHARS.intersection(body)
+    ungrantable = allowed_commands.UNGRANTABLE_COMMAND_CHARS
+    return ungrantable.isdisjoint(body) and ungrantable.isdisjoint(pattern.spelled)
 
 
 def uncarried_denied_commands(tools_settings: Any, policy: Any) -> list[str]:
@@ -241,11 +381,16 @@ def uncarried_denied_commands(tools_settings: Any, policy: Any) -> list[str]:
     return list(dict.fromkeys(out))[:_MAX_DENIES]
 
 
-def denied_command_items(tools_settings: Any, policy: Any = None) -> list[dict[str, Any]]:
+def denied_command_items(
+    tools_settings: Any, policy: Any = None, *, top_level_split_carries: bool = True
+) -> list[dict[str, Any]]:
     """Uncarried denies with raw values and classification separate from display text.
 
     ``whole`` names a malformed list; ``past_bound`` distinguishes a readable
-    entry beyond the record limit from one the gate can actually check.
+    entry beyond the record limit from one the gate can actually check. With
+    *top_level_split_carries* false, an entry KAS receives only as the branches of
+    a top-level ``|`` (``kas_deny_alternatives.top_level_branches``) counts as not
+    carried, so a Bot worker keeps holding its shell for it.
     """
     out: list[dict[str, Any]] = []
     if not isinstance(tools_settings, dict):
@@ -273,7 +418,11 @@ def denied_command_items(tools_settings: Any, policy: Any = None) -> list[dict[s
             past = readable and raw not in kept and len(kept) >= _MAX_DENIES
             if readable and not past:
                 kept.add(raw)
-            if not (isinstance(raw, str) and shell_deny_carried(raw, globs)):
+            if not (
+                isinstance(raw, str)
+                and shell_deny_carried(raw, globs)
+                and (top_level_split_carries or len(top_level_branches(raw.strip())) == 1)
+            ):
                 out.append(
                     dict(
                         key=f"{key}.deniedCommands",
@@ -334,6 +483,43 @@ def _without(tools_settings: Any, keys: tuple[str, ...], field: str) -> Any:
     return out
 
 
+def _without_scoped_shell_asks(block: Any) -> tuple[Any, list[str]]:
+    """*block* without each ``shell`` ``ask``/``deny`` rule scoped by a ``match``
+    Crew reads (``kas_permissions._shell_glob_pattern``, which also bounds each
+    glob's length), and those globs as ``allowedCommands``-style patterns.
+
+    The gate withholds a lifted shell grant from any command one of them may match
+    and from any call KAS does not clear (``spec_denied_gate.denied_grant_applies``,
+    :func:`with_kas_verdict`), so the calls the rule covers keep prompting. A rule with an unreadable glob, an unscoped one, or one on a
+    meta capability stays in *block* and still withholds the whole tool.
+    """
+    rules = block.get("rules") if isinstance(block, dict) else None
+    if not isinstance(rules, list):
+        return block, []
+    kept: list[Any] = []
+    asked: list[str] = []
+    for rule in rules:
+        match = rule.get("match") if isinstance(rule, dict) else None
+        patterns = (
+            [_shell_glob_pattern(glob) if isinstance(glob, str) else None for glob in match]
+            if isinstance(match, list)
+            else []
+        )
+        if (
+            isinstance(rule, dict)
+            and rule.get("capability") == "shell"
+            and rule.get("effect") in ("ask", "deny")
+            and patterns
+            and all(patterns)
+        ):
+            asked.extend(p for p in patterns if p)
+        else:
+            kept.append(rule)
+    if not asked:
+        return block, []
+    return {**block, "rules": kept}, list(dict.fromkeys(asked))
+
+
 def spec_denies_record(
     spec: dict[str, Any],
     *,
@@ -350,6 +536,8 @@ def spec_denies_record(
     ``permissions`` BEFORE the translated ``toolsSettings`` (whose denies are the
     ones lifted here; an authored rule still counts), *commands* the usable
     ``allowedCommands`` and *commands_answered* whether they are already answered.
+    A scoped shell ``ask``/``deny`` rule is lifted the same way, its globs recorded
+    as ``askedCommands`` (:func:`_without_scoped_shell_asks`).
     """
     # One key per kiro-cli alias group, the one kiro-cli itself keeps: a deny under
     # a spelling kiro-cli discards is not one it enforces.
@@ -360,7 +548,16 @@ def spec_denies_record(
     denied_paths = _checkable(
         tools_settings, _WRITE_SETTINGS_KEYS, "deniedPaths", allowed_paths.parse
     )
-    if not (denied_commands or denied_paths):
+    lifted_policy, policy_asked = _without_scoped_shell_asks(policy)
+    authored, authored_asked = _without_scoped_shell_asks(spec.get("permissions"))
+    asked = list(dict.fromkeys([*policy_asked, *authored_asked]))
+    if len(asked) > _MAX_DENIES:
+        # Every glob travels, or none is lifted and the shell keeps prompting.
+        asked = []
+    if asked:
+        policy = lifted_policy
+        spec = {**spec, "permissions": authored}
+    if not (denied_commands or denied_paths or asked):
         return None
     lifted_settings = without_grant_only_settings(tools_settings)
     if denied_commands:
@@ -373,7 +570,9 @@ def spec_denies_record(
         authored_permissions=spec.get("permissions"),
         tools_settings=lifted_settings,
     )
-    builtins = sorted((lifted & candidates & _LIFTABLE) - answered)
+    # A shell ask lifts only the shell: it never held any other built-in back.
+    liftable = _LIFTABLE if denied_commands or denied_paths else _SHELL_LIFTABLE
+    builtins = sorted((lifted & candidates & liftable) - answered)
     # The `allowedCommands` answer's own reading: `denyByDefault` refuses only a
     # command no entry matches, so it holds no matched one back.
     from kiro_crew.acp.kas_agents import _allowed_commands_withheld
@@ -387,12 +586,15 @@ def spec_denies_record(
     )
     if not (builtins or lifted_commands):
         return None
-    return {
+    record: dict[str, Any] = {
         "builtins": builtins,
         "commands": list(lifted_commands),
         "deniedCommands": denied_commands,
         "deniedPaths": denied_paths,
     }
+    if asked:
+        record["askedCommands"] = asked
+    return record
 
 
 def commands_lifted_by_denies(spec: dict[str, Any]) -> bool:
@@ -430,10 +632,11 @@ def _entry_spec_denies(entry: Any, cwd: str) -> SpecDeniedGrant | None:
     web_blocked = raw.get("webFetchBlocked", [])
     web_trusted = raw.get("webFetchTrusted", [])
     web_complete = raw.get("webFetchBlockedComplete", True)
+    asked = raw.get("askedCommands", [])
     if not (
         all(
             isinstance(v, list) and all(isinstance(x, str) for x in v)
-            for v in (web_blocked, web_trusted)
+            for v in (web_blocked, web_trusted, asked)
         )
         and isinstance(web_complete, bool)
     ):
@@ -455,7 +658,38 @@ def _entry_spec_denies(entry: Any, cwd: str) -> SpecDeniedGrant | None:
         web_fetch_blocked=tuple(web_blocked),
         web_fetch_blocked_complete=web_complete,
         web_fetch_trusted=tuple(web_trusted),
+        asked_commands=tuple(asked),
     )
+
+
+def with_kas_verdict(denies: Any, params: object) -> Any:
+    """*denies* for one KAS permission request whose frame params are *params*.
+
+    A record with ``askedCommands`` gets, as ``kas_unmatched``, the command the
+    request's ``_meta.kiro.consent`` names when KAS judged it and matched it to no
+    rule: shell capability, ``askType`` ``implicit``, and a ``triggeringResource``
+    equal to the ``resource``. KAS sends no ``triggeringResource`` with the
+    implicit ask it gives a command it does not split (a login shell outside the
+    dialects it parses, an unresolved substitution), so that call keeps its prompt.
+    Any other record, or any other consent, is returned as it is.
+    """
+    from kiro_crew.acp.kas_wire import kiro_meta
+
+    record = denies if isinstance(denies, SpecDeniedGrant) else None
+    kiro = kiro_meta(params) if isinstance(params, dict) else None
+    consent = kiro.get("consent") if kiro is not None else None
+    if record is None or not record.asked_commands or not isinstance(consent, dict):
+        return denies
+    resource = consent.get("resource")
+    if (
+        consent.get("capability") == "shell"
+        and consent.get("askType") == "implicit"
+        and isinstance(resource, str)
+        and resource
+        and consent.get("triggeringResource") == resource
+    ):
+        return dataclasses.replace(record, kas_unmatched=resource)
+    return denies
 
 
 def projected_spec_denies(custom_agents: Any, agent_id: str, cwd: str) -> SpecDeniedGrant | None:
@@ -486,7 +720,7 @@ def unjudged_denied_commands(
     return list(
         dict.fromkeys(
             deny_entry_text(item)
-            for item in denied_command_items(settings, policy)
+            for item in denied_command_items(settings, policy, top_level_split_carries=False)
             if item["conditional"] is conditional
         )
     )
@@ -498,13 +732,17 @@ def with_unjudged_denies(
     """Record structured denies for the Bot worker, never on the KAS wire.
 
     Conditional entries use the refusal row's shared judge; other entries hold
-    every non-read-only command. Authored text never carries classification.
+    every non-read-only command. Authored text never carries classification. A
+    top-level ``a|b`` holds even though its branches travel: their globs are
+    narrower than the entry's own regex, which anchors only its outer ends.
     """
     out: list[dict[str, Any]] = []
     for entry in custom_agents:
         if isinstance(entry, dict) and entry.get("id") == agent_id:
             settings, _ = canonical_tools_settings(spec.get("toolsSettings"))
-            unjudged = denied_command_items(settings, entry.get("permissions"))
+            unjudged = denied_command_items(
+                settings, entry.get("permissions"), top_level_split_carries=False
+            )
             if unjudged:
                 entry = {**entry, CREW_UNJUDGED_DENIES_KEY: unjudged}
         out.append(entry)

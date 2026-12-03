@@ -17,7 +17,9 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { Trans } from 'react-i18next'
-import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
+import { useGatewayPlatform, type GatewayPlatform } from '../../hooks/useGatewayPlatform'
+import { useConnected } from '../../hooks/useConnected'
+import { offlineProps } from '../../utils/offline'
 
 // Re-exported so the form's existing consumers keep one import site, while the
 // shapes themselves live in a neutral module the store can read without
@@ -75,12 +77,17 @@ export const EMPTY_INSTANCE_FORM: InstanceFormValues = {
   remoteBin: '',
 }
 
-/** Whether the form holds nothing worth keeping. Compared against the defaults,
- *  not against emptiness: `method` and `remotePort` ship with values, so a
- *  never-touched form is not all-blank. */
-export function isBlankInstanceForm(values: InstanceFormValues): boolean {
-  return (Object.keys(EMPTY_INSTANCE_FORM) as (keyof InstanceFormValues)[]).every(
-    key => values[key] === EMPTY_INSTANCE_FORM[key],
+// SSH tunnel is not supported on a Windows gateway, so a new form starts on SSM there.
+export function newInstanceForm(platform: GatewayPlatform): InstanceFormValues {
+  return platform === 'windows' ? { ...EMPTY_INSTANCE_FORM, method: 'ssm' } : EMPTY_INSTANCE_FORM
+}
+
+/** Whether the form holds nothing worth keeping. Compared against `blank`, the caller's
+ *  baseline (what a reset restores), not against emptiness: `method` and `remotePort`
+ *  ship with values, so a never-touched form is not all-blank. */
+export function isBlankInstanceForm(values: InstanceFormValues, blank: InstanceFormValues): boolean {
+  return (Object.keys(blank) as (keyof InstanceFormValues)[]).every(
+    key => values[key] === blank[key],
   )
 }
 
@@ -159,7 +166,9 @@ export function useInstanceFormState(
   // The transport-specific required field: ssh_host for SSH, ssm_target for
   // SSM and fargate (an ECS task target there; the backend checks its shape).
   const targetFilled = ssmFields ? !!values.ssmTarget.trim() : !!values.sshHost.trim()
-  const valid = !!values.name.trim() && targetFilled && portValid && ttlValid
+  // A fargate form hides the TTL field (the forward mints no token), so a TTL left
+  // invalid by another transport must not hold Save disabled behind it.
+  const valid = !!values.name.trim() && targetFilled && portValid && (isFargate || ttlValid)
   /**
    * The request payload. Fields belonging to the transport that is NOT selected
    * are omitted rather than blanked: the backend validates them only for their
@@ -222,15 +231,17 @@ export function useInstanceFormState(
               // name: the forward reaches its front port and nothing else.
               coordinates
             : { ssh_host: v.sshHost.trim() }),
-        // Both are gated by `valid`, so no fallback coercion here: a submit can
-        // only carry a port and TTL the form already accepted.
+        // The port is gated by `valid`, so no fallback coercion here. The TTL is
+        // too, except on fargate, where `valid` ignores it: a hidden TTL the
+        // backend would refuse is left out, so create takes its default and an
+        // edit leaves the stored value as is.
         remote_port: Number(v.remotePort.trim()),
-        ttl: v.ttl.trim(),
+        ...(fargate && !ttlValid ? {} : { ttl: v.ttl.trim() }),
         ...(fargate ? {} : { remote_bin: opt(v.remoteBin) }),
       }
       return full
     },
-    [values],
+    [values, ttlValid],
   )
 
   /**
@@ -401,6 +412,9 @@ export function EditInstanceForm({
     onSuccess: onSaved,
   })
   const savePending = saveMutation.isPending
+  // Saving writes to the gateway, so it is refused while the dashboard is offline.
+  // Cancel, Stop waiting and "Use my edits anyway" write nothing and stay live.
+  const online = useConnected()
   const stale = !!externallyChanged?.length && form.dirty
   // An abort is never an API rejection: it is either this form unmounting or the
   // user choosing Stop waiting on a hung save. The latter keeps the draft open and
@@ -480,7 +494,8 @@ export function EditInstanceForm({
             setStoppedSave(false)
             saveMutation.mutate()
           }}
-          disabled={savePending || !form.valid}
+          disabled={savePending || !form.valid || !online}
+          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.remoteCrewPanel.save_changes'))}
         >
           {savePending
             ? i18nT('pages.settings.remoteCrewPanel.saving')
@@ -648,6 +663,9 @@ export function InstanceFormFields({
         <label htmlFor={`${idPrefix}-ssh-host`} className="flex flex-col gap-1 text-[13px] text-muted">
           {i18nT('pages.settings.instancesPanel.ssh_host_alias')}
           <input id={`${idPrefix}-ssh-host`} aria-label={i18nT('pages.settings.instancesPanel.ssh_host_alias')} className={inputCls} value={values.sshHost} onChange={e => set('sshHost', e.target.value)} placeholder={i18nT('pages.settings.instancesPanel.host_1_alias')} />
+          <span className="text-[12px] text-muted leading-snug">
+            {i18nT('pages.settings.instancesPanel.ssh_host_alias_hint')}
+          </span>
         </label>
       )}
       <label htmlFor={`${idPrefix}-remote-port`} className="flex flex-col gap-1 text-[13px] text-muted">
@@ -702,8 +720,15 @@ export function InstanceFormFields({
           placeholder={i18nT('pages.settings.instancesPanel.home_you_local_bin_kirocrew_leave_blank_for_stan')}
         />
         <span className="text-[12px] text-muted leading-snug">
-          {i18nT('pages.settings.instancesPanel.only_needed_if')} <code className="text-text">{i18nT('pages.settings.instancesPanel.kirocrew')}</code> {i18nT('pages.settings.instancesPanel.is_installed_somewhere_non_standard_on_the_remot')} <code className="text-text">{i18nT('pages.settings.instancesPanel.command_v_kirocrew')}</code>{' '}
-          <Trans i18nKey="pages.settings.instancesPanel.commonly_path_use_absolute" components={{ path: <code className="text-text">{i18nT('pages.settings.instancesPanel.local_bin_kirocrew')}</code>, tilde: <code className="text-text">~</code> }} />
+          <Trans
+            i18nKey="pages.settings.instancesPanel.only_needed_if_installed_non_standard"
+            components={{
+              bin: <code className="text-text">{i18nT('pages.settings.instancesPanel.kirocrew')}</code>,
+              cmd: <code className="text-text">{i18nT('pages.settings.instancesPanel.command_v_kirocrew')}</code>,
+              path: <code className="text-text">{i18nT('pages.settings.instancesPanel.local_bin_kirocrew')}</code>,
+              tilde: <code className="text-text">~</code>,
+            }}
+          />
         </span>
       </label>
       )}

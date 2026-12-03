@@ -33,6 +33,7 @@ from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat_runner import _eager_spawn, schedule_eager_spawn
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.session import FirstTurnState, SessionManager
+from kiro_crew.session_idle_clock import release_ends_a_turn
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import await_until, until_parked
 
@@ -394,7 +395,9 @@ class TestEagerSpawn:
         state = _mock_state(slot)
         with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
             await _eager_spawn(state, slot)
-        state.sessions.reset.assert_awaited_once_with("dashboard:t1", skip_if_busy=True)
+        state.sessions.reset.assert_awaited_once_with(
+            "dashboard:t1", skip_if_busy=True, forget_unused_start=True
+        )
         assert slot._pending_reset_history_key is None
         state.sessions.get_or_create.assert_awaited_once()
 
@@ -630,12 +633,18 @@ class TestEagerSpawn:
             return (MagicMock(), False, False)
 
         state.sessions.get_or_create = AsyncMock(side_effect=_lose_race_and_switch)
+        ends_a_turn: list[bool] = []
+        state.sessions.release = MagicMock(
+            side_effect=lambda *a, **kw: ends_a_turn.append(release_ends_a_turn())
+        )
         with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
             await _eager_spawn(state, slot)
         state.sessions.remove.assert_not_awaited()
-        # Semaphore still released so the winner's next turn isn't blocked.
+        # Semaphore still released so the winner's next turn isn't blocked, and
+        # the winner's idle-timeout mark is kept: this release ends no turn.
         key = state.sessions.get_or_create.await_args.args[0]
         state.sessions.release.assert_called_once_with(key)
+        assert ends_a_turn == [False]
 
 
 class TestTtftMetric:
@@ -795,10 +804,14 @@ class TestSpeculativeGetOrCreate:
 
 
 class TestProjectSetWiring:
-    @pytest.mark.asyncio
-    async def test_agent_switch_schedules_eager_spawn(self):
-        """The agent-switch reset destroys any eager session; the handler must
-        re-arm the spawn for the new bindings (Design Review coverage gap)."""
+    @staticmethod
+    async def _switch_agent(*, sid_before, sid_after, reset_verdict=True):
+        """Switch chat t1's agent and return (state, slot, scheduler mock, body).
+
+        The session map holds *sid_before* until the reset runs and *sid_after*
+        once it has, as ``_reset_slot_session(forget_unused_start=True)`` leaves
+        it: an unused prewarm's sid is dropped, a used chat's is kept.
+        """
         from aiohttp import web
         from aiohttp.test_utils import TestClient, TestServer
 
@@ -815,23 +828,68 @@ class TestProjectSetWiring:
         # the re-probe passes and the committed switch proceeds.
         state.sessions = MagicMock()
         state.sessions.get_provider = MagicMock(return_value=None)
+        mapped = {"sid": sid_before}
+        state.sessions.resumable_sid = MagicMock(side_effect=lambda _key: mapped["sid"])
+
+        async def reset(*_args, **_kwargs):
+            mapped["sid"] = sid_after
+            return reset_verdict
+
         app = web.Application()
         app["state"] = state
         app.router.add_post("/api/chat/slots/{slot}/agent", api_chat_slot_agent)
         with (
-            patch(
-                "kiro_crew.dashboard.chat_handlers._reset_slot_session_or_warn",
-                new=AsyncMock(return_value=True),
-            ),
+            patch("kiro_crew.dashboard.chat_handlers._reset_slot_session_or_warn", new=reset),
             patch("kiro_crew.dashboard.chat_handlers.save_slot_off_loop", new=AsyncMock()),
             patch("kiro_crew.dashboard.chat_handlers.schedule_eager_spawn") as sched,
         ):
             async with TestClient(TestServer(app)) as client:
                 resp = await client.post("/api/chat/slots/t1/agent", json={"agent": "kirocrew"})
                 assert resp.status == 200
-            # No owner identity on this request, so BACKGROUND (test_start_priority
-            # pins the owner case).
-            sched.assert_called_once_with(state, slot, start_priority=StartPriority.BACKGROUND)
+                body = await resp.json()
+        return state, slot, sched, body
+
+    @pytest.mark.asyncio
+    async def test_agent_switch_schedules_eager_spawn(self):
+        """The agent-switch reset destroys any eager session; the handler must
+        re-arm the spawn for the new bindings (Design Review coverage gap). A
+        chat with history keeps its resume sid through the reset, so the spawn
+        opts into the resume prefetch, which would otherwise be refused."""
+        state, slot, sched, _ = await self._switch_agent(sid_before="sess-1", sid_after="sess-1")
+        # No owner identity on this request, so BACKGROUND (test_start_priority
+        # pins the owner case).
+        sched.assert_called_once_with(
+            state, slot, allow_resume=True, start_priority=StartPriority.BACKGROUND
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("sid_before", "sid_after"),
+        [
+            ("sess-unused", None),  # an unused prewarm: the reset drops its sid
+            (None, None),  # a chat that never had a session
+        ],
+        ids=["unused-prewarm", "no-session"],
+    )
+    async def test_agent_switch_with_nothing_to_resume_spawns_fresh(self, sid_before, sid_after):
+        """A resume prefetch with no sid to load is refused and starts nothing,
+        so a chat with nothing left to resume keeps the fresh eager spawn."""
+        state, slot, sched, _ = await self._switch_agent(sid_before=sid_before, sid_after=sid_after)
+        sched.assert_called_once_with(
+            state, slot, allow_resume=False, start_priority=StartPriority.BACKGROUND
+        )
+
+    @pytest.mark.asyncio
+    async def test_agent_switch_after_an_incomplete_teardown_does_not_resume(self):
+        """A degraded teardown (verdict None) may leave the old process holding
+        the conversation, so the re-armed spawn keeps the resume refusal."""
+        state, slot, sched, body = await self._switch_agent(
+            sid_before="sess-1", sid_after="sess-1", reset_verdict=None
+        )
+        assert "warning" in body
+        sched.assert_called_once_with(
+            state, slot, allow_resume=False, start_priority=StartPriority.BACKGROUND
+        )
 
     @pytest.mark.asyncio
     async def test_project_change_schedules_eager_spawn(self, tmp_path):

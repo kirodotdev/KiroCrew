@@ -545,6 +545,9 @@ function ChangeRow({ file }: { file: PullRequestFile }) {
       >
         {open ? <ChevronDown className="lucide-inline shrink-0 text-muted" /> : <ChevronRight className="lucide-inline shrink-0 text-muted" />}
         <span className="text-[13px] text-text truncate min-w-0 flex-1">{file.path}</span>
+        {file.symlink && (
+          <span className="text-[11px] text-muted shrink-0" data-testid="pr-file-symlink">{i18nT('components.pullRequestPanel.file_symlink')}</span>
+        )}
         <span className="text-[11px] text-muted shrink-0">{i18nT(FILE_STATUS_LABEL_KEY[file.status?.toLowerCase()] ?? 'components.pullRequestPanel.file_status_changed')}</span>
         <span className="text-[11px] shrink-0"><span className="text-ok">+{file.additions}</span> <span className="text-danger">-{file.deletions}</span></span>
       </Btn>
@@ -1006,6 +1009,9 @@ export default function PullRequestPanel({
   const source = query.data
   const queryError = pullRequestErrorDetails(query.error)
   const sourceUrl = safeExternalUrl(source?.url || '')
+  // A failed read still knows which review it was asked for, so the failure
+  // card can open it on the provider's own site.
+  const requestedUrl = safeExternalUrl(selected?.url || '')
   const instanceHost = source ? sourceInstanceHost(source) : null
   // One meta lookup for every provider-shaped decision in this component: the
   // Checks tab and its poll, the merge affordances, and the labels.
@@ -1346,7 +1352,10 @@ export default function PullRequestPanel({
                 testId="pull-request-panel-load-error"
               />
             )}
-            <Btn type="button" onClick={handleRefresh} className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-transparent text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer"><RefreshCw className="lucide-inline" aria-hidden="true" />{i18nT('components.pullRequestPanel.retry')}</Btn>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <Btn type="button" onClick={handleRefresh} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-transparent text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer"><RefreshCw className="lucide-inline" aria-hidden="true" />{i18nT('components.pullRequestPanel.retry')}</Btn>
+              {requestedUrl && <a href={requestedUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border text-[12px] text-muted no-underline hover:text-text hover:bg-bg-hover"><ExternalLink className="lucide-inline" aria-hidden="true" />{i18nT('components.pullRequestPanel.open_pull_request')}</a>}
+            </div>
           </div>
         </div>
       )}
@@ -1413,7 +1422,8 @@ export default function PullRequestPanel({
                 <Btn
                   type="button"
                   onClick={() => onAddToChat(mergeBlocker.handoff!)}
-                  className="text-[11px] shrink-0 px-2 py-1 rounded-md border border-border bg-transparent text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
+                  // Filled, with the strong edge: the plain edge vanishes on the tint.
+                  className="text-[11px] shrink-0 px-2 py-1 rounded-md border border-border-strong bg-bg-elevated text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
                 >
                   {i18nT('components.pullRequestPanel.add_to_chat')}
                 </Btn>

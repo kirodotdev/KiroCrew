@@ -212,15 +212,17 @@ def _interactive_approval(
         _held_call = mate_held_rules.call_is_held() or bool(
             await asyncio.to_thread(mate_held_rules.held_for, event, session_key=parent_session_key)
         )
-        # A request only a person may answer (``person_holds``: an LTS
-        # organisation's ``ask`` on a KAS web call, a Kiro Agent plan handoff): only
-        # the person's prompt may answer it, as for a held Bot limit.
-        from kiro_crew import person_holds
+        # A call only a person may approve (``person_ask``: an LTS organisation's
+        # ``ask`` on a KAS web call, the AWS access tool, a Kiro Agent plan handoff):
+        # only the person's prompt may answer it, as for a held Bot limit.
+        from kiro_crew import person_ask
 
-        _person_hold = person_holds.hold_code(event)
+        _person_term = await person_ask.needs_person(event)
         # Passed only when set, so every other request is made exactly as before.
-        _person_only: dict[str, Any] = {"person_only": True} if _person_hold else {}
-        _held_call = _held_call or bool(_person_hold)
+        _person_only: dict[str, Any] = (
+            {"person_only": True, **person_ask.aws_card_mark(_person_term)} if _person_term else {}
+        )
+        _held_call = _held_call or bool(_person_term)
         if _held_call:
             _child_grant_eligible = False
         # A tool request's id is the backend's JSON-RPC id, counted per connection,
@@ -430,7 +432,7 @@ def _interactive_approval(
                     # is what blocks the auto-approve, so the audit names it.
                     _sel_log(
                         caller=f"slot:{_parent_slot_key}",
-                        operation=f"{source}.{_person_hold or 'bot_limit_held'}",
+                        operation=f"{source}.{person_ask.held_audit_reason(_person_term)}",
                         outcome="not_auto_approved",
                         resources=_safe_title,
                     )
@@ -706,7 +708,7 @@ def _interactive_approval(
             # No human surface answered and none of the (skipped)
             # shortcuts may speak for an agent-authored request, for a call a
             # held Bot limit covers, or for one only a person may answer
-            # (``person_holds``): fail closed.
+            # (``person_ask``): fail closed.
             return _by_host(False)
         return _by_host(True)  # no UI → auto-approve
 
@@ -778,14 +780,14 @@ async def _heartbeat_approval(
             critical=critical,
         )
 
-    from kiro_crew import person_holds
+    from kiro_crew import person_ask
 
-    _person_hold = person_holds.hold_code(event)
-    if _person_hold:
-        # A request only a person may answer (``person_holds``): the heartbeat has
+    _person_term = await person_ask.needs_person(event)
+    if _person_term:
+        # A call only a person may approve (``person_ask``): the heartbeat has
         # nobody to ask, so it refuses the call, never approves it.
         try:
-            _audit("denied", reason=_person_hold)
+            _audit("denied", reason=person_ask.audit_reason(_person_term))
         except Exception:
             logger.warning(
                 "SEL audit failed on heartbeat person-hold deny path — tool was still rejected",

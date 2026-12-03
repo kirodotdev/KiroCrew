@@ -10,7 +10,9 @@ import { bindReadCover, bindSlotReadSender, emitSlotRead, flushSlotRead, newerTs
 import { queueRead } from '../../lib/readOutbox'
 import { bindComposeIntentSender } from '../../lib/composeIntent'
 import { getViewedThreadSlot } from '../../lib/viewedThread'
+import { isChatTranscriptMounted } from '../../lib/mountedChatTranscript'
 import { getMountedMemberThreadSlot, subscribeMountedMemberThread } from '../../lib/mountedMemberThread'
+import { getSplitPaneFocus, setSplitPaneFocus } from '../../lib/splitPaneFocus'
 // A change of the store's focused slot supersedes any split-view pane focus.
 import { storeFocusedSlot } from '../../lib/storeFocusedSlot'
 import { subscribeRouteChange } from '../../lib/routeChange'
@@ -58,11 +60,6 @@ bindReadCover(conductor => store.getState().dashboard.slots.reduce<string | unde
 const isChatSurfaceVisible = (): boolean =>
   typeof window !== 'undefined' && isChatPath(appPathname())
 
-/* Split view's own pane focus, as last reported through emitSlotFocused;
-   `undefined` while no split view reports one. */
-let splitPaneFocus: string | null | undefined
-
-
 const isCrewModeRootSlot = (slot: string | null): boolean =>
   !!slot && store.getState().dashboard.slots.some(s => s.key === slot && s.crew_mode_root === true)
 
@@ -80,8 +77,10 @@ const reportedActiveSlot = (): string | null => {
  *  mounted crewmate thread, else the focused split-view pane, else the active
  *  chat. One resolver keeps the server's foreground row, the next hide and the
  *  next return naming the same slot. */
-export const focusedSlotForCurrentSurface = (): string | null =>
-  getMountedMemberThreadSlot() || (splitPaneFocus !== undefined ? splitPaneFocus : reportedActiveSlot())
+export const focusedSlotForCurrentSurface = (): string | null => {
+  const pane = getSplitPaneFocus()
+  return getMountedMemberThreadSlot() || (pane !== undefined ? pane : reportedActiveSlot())
+}
 
 /** Whether a page hide may arm a warm task brief: a mounted crewmate
  *  transcript, or, on a chat route, a Crew Mode root as the slot the server
@@ -91,15 +90,21 @@ const hideMayArmWarmBrief = (announced: string | null): boolean => {
   if (!announced || !isChatSurfaceVisible()) return false
   return store.getState().dashboard.slots.some(s => s.key === announced && s.crew_mode_root === true)
 }
+/** True when this window renders the active slot's transcript: a chat route,
+ *  or a ChatPage an app or the artifact companion mounted on another route.
+ *  On any other route the retained `chat.activeSlot` is not on screen. */
+const isActiveSlotRendered = (): boolean => isChatSurfaceVisible() || isChatTranscriptMounted()
+
 /** True when *slot* is the thread this window is displaying: the chat
- *  surfaces' `chat.activeSlot`, or the thread a non-chat surface (the Crew
- *  Members page) registered in `viewedThread`. The unread-marker's gate: a
- *  message landing in a thread the user is watching is not unread. Without
- *  the second source every message in an open member thread was flagged and
- *  then cleared by the page's read effect one render later -- a badge that
- *  lit and vanished on the parent dashboard's crew tab for each message. */
+ *  surfaces' `chat.activeSlot` while a transcript renders it, or the thread a
+ *  non-chat surface (the Crew Members page) registered in `viewedThread`. The
+ *  unread-marker's gate: a message landing in a thread the user is watching
+ *  is not unread. Without the second source every message in an open member
+ *  thread was flagged and then cleared by the page's read effect one render
+ *  later -- a badge that lit and vanished on the parent dashboard's crew tab
+ *  for each message. */
 export const isSlotOnScreen = (slot: string): boolean =>
-  !relayTabCovers() && (slot === store.getState().chat.activeSlot || slot === getViewedThreadSlot())
+  !relayTabCovers() && ((slot === store.getState().chat.activeSlot && isActiveSlotRendered()) || slot === getViewedThreadSlot())
 
 /** A relay Crew tab fills <main> with its native pane, so nothing local under it is on screen. */
 const relayTabCovers = (): boolean => store.getState().instances?.relayActive != null
@@ -153,7 +158,7 @@ export function recordShown(slot: string, ts: string | undefined): void {
 let sendSlotFocusedImpl: (slot: string | null) => void = () => {}
 
 export function emitSlotFocused(slot: string | null): void {
-  splitPaneFocus = slot
+  setSplitPaneFocus(slot)
   sendSlotFocusedImpl(slot)
 }
 
@@ -165,8 +170,8 @@ let reannounceFocusImpl: () => void = () => {}
  *  now, because leaving the grid need not change activeSlot, and the server
  *  and the next hide must stop naming the pane that had focus. */
 export function endSplitPaneFocus(): void {
-  if (splitPaneFocus === undefined) return
-  splitPaneFocus = undefined
+  if (getSplitPaneFocus() === undefined) return
+  setSplitPaneFocus(undefined)
   reannounceFocusImpl()
 }
 
@@ -221,7 +226,7 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
     const now = isChatSurfaceVisible()
     if (now === onChatSurface) return
     onChatSurface = now
-    if (getMountedMemberThreadSlot() || splitPaneFocus !== undefined) return
+    if (getMountedMemberThreadSlot() || getSplitPaneFocus() !== undefined) return
     if (isCrewModeRootSlot(store.getState().chat.activeSlot)) reannounceFocusImpl()
   })
   // A view that starts showing more slots' subagent cards asks for their
@@ -255,7 +260,7 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
     lastFocusSent = active
     // A store-driven focus change (sidebar, keyboard, deep link) supersedes
     // the split-view pane focus until a pane reports again.
-    splitPaneFocus = undefined
+    setSplitPaneFocus(undefined)
     onActiveSlotChange()
     if (!document.hidden) sendFocus(focusedSlotForCurrentSurface())
   }

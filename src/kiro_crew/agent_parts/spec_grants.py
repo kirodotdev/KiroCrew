@@ -54,7 +54,9 @@ _MATE_SERVER = "kirocrew-mate"
 #: offers the Preview opt-in card first). ``find_capabilities`` only reads the
 #: worker's tools and the catalog.
 #: ``save_notes`` writes only the calling crewmate's own briefing, the file it
-#: has always kept for itself, admitted only in its own thread. A tool
+#: has always kept for itself, admitted only in its own thread. ``memory_list``
+#: only reads the crewmate's own memory store, and ``propose_memory_changes``
+#: only offers a card whose rows the user ticks. A tool
 #: added to the server is not in this tuple, so it asks first until it is
 #: reviewed here.
 _MATE_AUTO_GRANTS = (
@@ -71,6 +73,8 @@ _MATE_AUTO_GRANTS = (
     f"@{_MATE_SERVER}/key_result_progress",
     f"@{_MATE_SERVER}/save_goal_report",
     f"@{_MATE_SERVER}/save_notes",
+    f"@{_MATE_SERVER}/memory_list",
+    f"@{_MATE_SERVER}/propose_memory_changes",
 )
 
 
@@ -263,6 +267,12 @@ _MATE_AUTO_GRANTS = (
 #:   target to carry on, so every call asks for an approval until an owner
 #:   decides it belongs in the member set.
 #:
+#: * ``worker_capabilities`` — GRANTED (below). A pure READ of the caller's OWN
+#:   next worker: the server names of the spec its ``session_create`` would open,
+#:   capped by the server, no transcript, no other session. It is the check the
+#:   conductor makes before a dispatch or before telling the user something is
+#:   unavailable, so a prompt on it would stall the very step it exists for.
+#:
 #: Every withheld verb stays MOUNTED (``@kirocrew-dashboard`` is still in
 #: ``tools``) — it just passes through ``hooks.on_tool_call`` like any ungranted
 #: tool. The cost is an approval when a round files a session, seeds a child, or
@@ -272,6 +282,7 @@ _CONDUCTOR_DASHBOARD_GRANTS: tuple[str, ...] = (
     "@kirocrew-dashboard/session_create",
     "@kirocrew-dashboard/session_read_message",
     "@kirocrew-dashboard/session_status",
+    "@kirocrew-dashboard/worker_capabilities",
 )
 
 

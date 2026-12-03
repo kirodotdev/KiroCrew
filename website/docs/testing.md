@@ -437,9 +437,36 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   a test that turns such inherited fake timers OFF leaves them off for the tests after
   it, so restore them yourself.
   `unstubEnvs` resets every `vi.stubEnv` before each test, a `beforeAll` one included,
-  so stub env in `beforeEach` or the test. Globals are not restored, so undo your own
-  `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
+  so stub env in `beforeEach` or the test. `restoreMocks` does the same for every
+  `vi.spyOn` spy, so a spy never carries its calls into the next test: create spies
+  in `beforeEach` or the test, never in `beforeAll` or at module level. Globals are
+  not restored, so undo your own `vi.stubGlobal`. A test that reads storage an earlier test wrote fails here; the one
   file that still does is listed in `STORAGE_CARRYOVER_FILES` until it is fixed.
+- **A test waits for the focus moves it scheduled.** A Radix menu, select or dialog
+  hands focus back on a zero-delay timer after it closes, and a menu mock or a
+  composer hand-back does it on an animation frame. A test that ends first lets that
+  move land in the next test. `integration/setup.ts` runs every pending frame and
+  zero-delay timer after each test and fails the test when one it scheduled calls
+  `focus()` or `blur()`; a restore that RTL's cleanup caused by unmounting an open
+  menu just runs there. After a close, wait for the restored focus with `waitFor`, or
+  `await waitForMenuFocusRestore()` from `src/test/focusRestore.ts` when focus goes
+  back to the page body.
+- **Every mouse press ends.** A `mousedown` with no `mouseup` after it leaves React
+  DOM's onSelect plugin believing the mouse is still down, so every later `onSelect`
+  in the file is dropped. `integration/setup.ts` fails a test that ends with a press
+  open and names the line that fired it. Use `pressMouse(el)` from
+  `src/test/mousePress.ts` for a press-and-release, or fire `mouseUp` yourself after
+  the gesture, for example at the end of a drag. A release on the window or the
+  document, or on an element the press removed, counts: a browser sends it to the
+  pressed element.
+- **A production check that acts on a measured box is off under test.** happy-dom
+  lays nothing out, so every `getBoundingClientRect()` reads 0 x 0, and a check
+  that closes what it measures as empty acts in every test, after a delay a loaded
+  shard can outlast. The side panel's on-screen check (`useSidePanelHealth`) closed
+  the open panel about half a second in, before a lazy tab chunk had mounted.
+  `integration/setup.ts` mocks that hook to a no-op for every file; its own spec
+  `vi.unmock`s it and sizes each box by hand. A new check of that kind gets the
+  same treatment in setup, not a mock per file.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
   the host. Assert the work (calls, items, frames) instead.
@@ -529,10 +556,10 @@ one is a rule:
   (15 of 22 red from one edit). Install fake timers after the last real-timer wait,
   and restore them in an `afterEach` that runs whether or not the test threw.
 - **A synchronous simulation is CPU time, and a file-wide ceiling does not know
-  that.** `MissionControlSceneCoverage`'s errand tests step the scene frame by frame
-  through its own 1800+-frame idle timer with a full canvas draw per frame — ~8s of
-  pure CPU on an idle laptop and past 15s the moment the host is shared. Nothing in
-  them waits on a timer or a promise, so no `waitFor` change helps: give exactly
+  that.** A test that steps a canvas scene frame by frame through an 1800+-frame
+  idle timer, with a full draw per frame, spends ~8s of pure CPU on an idle laptop
+  and past 15s the moment the host is shared. Nothing in such tests waits on a timer
+  or a promise, so no `waitFor` change helps: give exactly
   those tests an explicit `it(name, { timeout }, fn)` ceiling, say in a comment why
   the work is real and how it is bounded (the frame budgets), and leave the file-wide
   `testTimeout` alone for everything else.
@@ -558,6 +585,8 @@ floor (`engines.node >=22.12.0`), while CI runs 24 — and added two rules:
   `node --require`, which sets `ELECTRON_OVERRIDE_DIST_PATH` before any source loads;
   with that variable set `index.js` returns a path without touching the network. A test
   never needs the real binary — if yours seems to, it is testing Electron, not our code.
+  The same preload exits 2 before any spec loads when a package `electron/package.json`
+  declares is not installed, and names the `npm ci` to run in `website/electron`.
 
 ### What a second set of full runs found
 
@@ -580,8 +609,9 @@ argument configures matching and does not change the wait timeout.
   a row existed, not that it was the row the assertion was about. Wait for the debounced
   key's fetch to have been ISSUED (`toHaveBeenCalledWith`), then for its row.
 - **A one-shot rejection armed after the edit races the autosave debounce.** The
-  notebook test edited, then armed `saveNote.mockRejectedValueOnce`; under load the
-  `SAVE_DEBOUNCE_MS` autosave fired first against the default resolved mock, the buffer
+  notebook test (since moved to the Notes app's repository) edited, then armed the save
+  mock's one-shot rejection; under load the debounced
+  autosave fired first against the default resolved mock, the buffer
   read clean, and the vault was legitimately forgotten. Arm the outcome BEFORE the action
   that starts the timer, and make it persistent when either of two paths may consume it.
 

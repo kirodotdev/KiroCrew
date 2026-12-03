@@ -278,7 +278,7 @@ async def test_a_child_tool_approval_sits_under_the_childs_own_turn(spans, by, e
     try:
         child = turns.start_turn(_source("acp-child", "subagent:sa2"))
         prompt = _ApprovalPrompt(run, info)
-        prompt.closed(prompt.opened(ask), "approved", by)
+        prompt.closed(prompt.opened(ask), "approved", by, "")
         child.finish(None)
     finally:
         turns.release_turn_root(token)

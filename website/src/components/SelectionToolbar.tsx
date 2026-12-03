@@ -1731,6 +1731,8 @@ export function useSelectionActions(
   onQuote?: (text: string, rect: DOMRect) => void,
   onAsk?: (text: string, rect: DOMRect) => void,
   copy: (text: string) => Promise<boolean> = copyToClipboard,
+  /** Quote's hint, for a host whose composer is not the main chat's. */
+  quoteHint?: string,
 ): SelectionAction[] {
   const actions: SelectionAction[] = []
 
@@ -1739,9 +1741,10 @@ export function useSelectionActions(
       id: 'quote',
       icon: <MessageSquareQuote size={12} />,
       label: i18nT('components.selectionToolbar.quote'),
-      // The pair's hints disambiguate each other: this one names the main
-      // conversation as the destination, Ask's names the Side Chat.
-      hint: i18nT('components.selectionToolbar.quote_hint'),
+      // The pair's hints disambiguate each other: by default this one names
+      // the main conversation as the destination, Ask's names the Side Chat.
+      // A host whose composer is not the main chat's passes its own.
+      hint: quoteHint ?? i18nT('components.selectionToolbar.quote_hint'),
       onClick: onQuote,
     })
   }

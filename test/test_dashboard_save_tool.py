@@ -1478,9 +1478,9 @@ async def test_the_browser_of_a_saved_page_is_given_a_copy_and_never_the_record(
 
     secrets = ["ZXQ-LEDGER-7781", "it_5e1d9c0b", "https://intranet.example.test/secret-path"]
     record = dashboard_frame.read_payload(
-        {"open_prs": 4821, "headline": secrets[0], "owner": secrets[1], "link": secrets[2]},
+        {"open_prs": 4821730965, "headline": secrets[0], "owner": secrets[1], "link": secrets[2]},
         agentic=["open_prs", "headline"],
-        seq=914827,
+        seq=9148273605,
     )
     monkeypatch.setattr(_FakeLivePage, "record", record)
     fake = browser()
@@ -1491,9 +1491,7 @@ async def test_the_browser_of_a_saved_page_is_given_a_copy_and_never_the_record(
 
     assert payload["verification"]["status"] == "passed", payload["verification"]
     assert payload["verification"]["data"] == "synthetic"
-    everything = (fake.directory / "received.jsonl").read_text()
-    for value in (*secrets, "4821", "914827"):
-        assert value not in everything, value
+    fake.assert_never_received(*secrets, 4821730965, 9148273605)
     (served,) = fake.records("fulfill")
     for name in ("open_prs", "headline", "owner", "link"):
         assert f'"{name}"' in served["document"], name
@@ -1536,7 +1534,7 @@ async def test_a_page_that_breaks_only_on_text_the_filter_rewrites_fails_and_say
     assert clean["verification"]["status"] == "passed" and clean["verification"]["notes"] == []
     served, _ = fake.records("fulfill")
     assert _MARK in served["document"] and _KEY not in served["document"]
-    assert _KEY not in (fake.directory / "received.jsonl").read_text()
+    fake.assert_never_received(_KEY)
     assert _KEY not in json.dumps(broken)
 
 
@@ -1820,6 +1818,8 @@ def test_only_a_save_of_a_written_page_can_start_a_check():
         "dashboard/handlers/member_dashboard_fields.py",
         "dashboard_page_image.py",
         "dashboard_verify.py",
+        # names the module only as a row of its redaction allowlist
+        "security_posture.py",
     ]
     # a mirror facade: its code is in the owners it lists
     tree = ast.parse(

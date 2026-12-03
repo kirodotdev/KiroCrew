@@ -721,7 +721,7 @@ class TestAdvertisedModelCache:
         with caplog.at_level("WARNING", logger=mr.logger.name):
             assert mr.refresh_advertised_models("acp", ids[:5] + ids[:5]) is True
         assert mr.advertised_models("acp") == ids[:5]
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == mr.logger.name]
 
     def test_a_refused_id_is_not_readmitted_from_the_sidecar(self, monkeypatch, tmp_path, caplog):
         # The persisted copy is the same population: an oversized or over-long

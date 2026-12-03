@@ -184,8 +184,8 @@ async def test_eof_inside_an_oversize_line_retires_the_same_way(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_observed_exit_on_windows_drains_the_tree_instead(monkeypatch):
-    """A Windows descendant has no registry line of its own, so the confirmed
-    exit drains the root's tree, which retires the root's lines itself."""
+    """A sweep ends only the Windows descendants a registry line names, so the
+    confirmed exit drains the root's tree, which retires the root's lines itself."""
     import kiro_crew.acp.runtime as rt_mod
 
     rt, reader, proc = _make_runtime()

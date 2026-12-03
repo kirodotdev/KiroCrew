@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { Clock, FolderX } from 'lucide-react'
 import { api } from '../../api/client'
+import { cronJobsQuery } from '../../api/cronJobsQuery'
 import { invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
 import ErrorNotice from '../../components/ErrorNotice'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
@@ -10,8 +11,8 @@ import { Btn, PanelSectionHeader } from '../../components/ui'
 import { joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
-import { closeBusyReasons } from '../../lib/closeBusyGate'
-import { reasonLine } from '../../lib/closeConfirmPrompt'
+import { closeBusyReasons, openWorkerCount } from '../../lib/closeBusyGate'
+import { closeWorkerCount, jobsLine, reasonLine, reportingJobNames, workersLine } from '../../lib/closeConfirmPrompt'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { deleteSlot } from '../../store/chatSlice'
 import { collectFolderSubtreeIds } from '../../utils/folderTree'
@@ -87,7 +88,54 @@ export default function FolderCleanupPanel({ folders, root, slots = [], onClose 
     const tree = collectFolderSubtreeIds(folders, root.id)
     return slots.filter(s => s.folder_id && tree.has(s.folder_id))
   }, [root, folders, slots])
-  const busy = useAppSelector(state => toClose.map(s => joinSentences(closeBusyReasons(state, s.key).map(reasonLine))), shallowEqual)
+  // A conductor's row names the open workers that close with it.
+  const conductors = useAppSelector(state => toClose.filter(s => openWorkerCount(state, s.key) > 0).map(s => s.key), shallowEqual)
+  // Keyed on the stamped sessions: a worker dispatched meanwhile re-reads the count.
+  const stamped = useAppSelector(state => conductors.map(key => `${key}:${state.dashboard.slots
+    .filter(s => s.key !== key && (s.crew_root === key || s.mate_root === key)).map(s => s.key).sort().join(',')}`), shallowEqual)
+  const workerCounts = useQuery({
+    queryKey: ['folder-cleanup-close-preview', ...stamped],
+    queryFn: async () => Object.fromEntries(await Promise.all(conductors.map(async key => [key, await closeWorkerCount(key)] as const))),
+    enabled: conductors.length > 0,
+    gcTime: 0,
+  })
+  const countingWorkers = conductors.length > 0 && workerCounts.isFetching
+  const mounted = useRef(true)
+  // Set in setup too: StrictMode runs setup, cleanup, setup.
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  // `closeWorkerCount` answers null for a failed read.
+  const workerCountFailed = (key: string) =>
+    !countingWorkers && !!workerCounts.data && key in workerCounts.data && workerCounts.data[key] === null
+  // A handoff to a conductor moves no stamp, so the count can change without the
+  // query key moving. Close reads it again first and, when it moved, shows the new
+  // count and asks for a second press instead of closing on the old one.
+  const closeAfterRecount = async () => {
+    setError(''); setNotice('')
+    if (conductors.length > 0) {
+      const shown = workerCounts.data
+      const fresh = (await workerCounts.refetch()).data
+      if (!mounted.current) return // dismissed during the read: close nothing
+      if (!shown || !fresh || conductors.some(key => shown[key] !== fresh[key])) {
+        // A failed read is explained on its row instead.
+        if (!fresh || !conductors.some(key => fresh[key] === null)) setNotice(i18nT('pages.chatSidebar.worker_count_changed'))
+        return
+      }
+    }
+    cleanup.mutate()
+  }
+  const busy = useAppSelector(state => toClose.map(s => {
+    const lines = closeBusyReasons(state, s.key).map(reasonLine)
+    if (conductors.includes(s.key)) {
+      // Until the count is read the row still says workers close with it.
+      const workers = workerCounts.data && !countingWorkers ? (workerCounts.data[s.key] ?? null) : null
+      if (workers === null || workers > 0) lines.push(workersLine(workers))
+    }
+    return joinSentences(lines)
+  }), shallowEqual)
+  // The cached job list, never fetched from here: a row names the scheduled
+  // jobs that report to it.
+  const { data: cronJobs } = useQuery({ ...cronJobsQuery, enabled: false })
+  const notes = toClose.map((s, i) => joinSentences([busy[i], jobsLine(reportingJobNames(s.key, cronJobs), 'close')]))
   const cleanup = useMutation({
     mutationFn: async () => {
       // The open chat closes last, so its close lands outside this tree
@@ -142,7 +190,11 @@ export default function FolderCleanupPanel({ folders, root, slots = [], onClose 
               return (
                 <div key={s.key} className="text-[12px] text-muted py-0.5 px-1">
                   <div className="truncate" title={path}>{path}</div>
-                  {busy[i] && <div className="text-[11px] text-warn" data-testid="folder-cleanup-busy">{busy[i]}</div>}
+                  {notes[i] && <div className="text-[11px] text-warn" data-testid="folder-cleanup-busy">{notes[i]}</div>}
+                  {workerCountFailed(s.key) && (
+                    // Wrapped, so the hand-off takes its own line in this narrow row.
+                    <ErrorNotice message={i18nT('pages.chatSidebar.worker_count_failed')} variant="inline" askAgent className="flex-wrap" messageClassName="grow basis-[calc(100%-2rem)]" testId="folder-cleanup-workers-error" />
+                  )}
                 </div>
               )
             })}
@@ -196,8 +248,8 @@ export default function FolderCleanupPanel({ folders, root, slots = [], onClose 
             danger
             className="text-[12px] px-2 py-1 whitespace-nowrap"
             data-testid="folder-cleanup-confirm"
-            disabled={cleanup.isPending || preview.isFetching}
-            onClick={() => { setError(''); setNotice(''); cleanup.mutate() }}
+            disabled={cleanup.isPending || preview.isFetching || countingWorkers}
+            onClick={() => { void closeAfterRecount() }}
           >{root
             ? (rootKept
               ? i18nT(cleanup.isPending ? 'pages.chatSidebar.closing_sessions' : 'pages.chatSidebar.close_sessions')

@@ -49,19 +49,6 @@ operator-configured rather than agent-selected in the finding's sense):
 repo, and ``sync/*`` push/pull. Routing these would also need their real-git
 unit tests to tolerate the sandbox wrapper.
 
-The Design Tweak builtin (``apps/builtins/design_tweak/backend/server.py``)
-adds three spawns in the same non-agent-selected categories:
-``_lsof_fields`` (fixed-argv ``lsof`` on numeric pids the backend discovered —
-a system probe like the sysctl/ps ones above), ``_h_pick_folder`` (fixed-argv
-``osascript`` running a hardcoded AppleScript for the macOS folder picker — a
-desktop-UI spawn), and ``_start_dev_proc`` (the user's OWN registered project
-dev server: cwd is the user-selected project dir and the argv is that project's
-package-manager dev script — operator/user-configured, reached only via the
-HMAC-signed gateway proxy, not agent-prompt-selected). ``_start_dev_proc`` is
-directly analogous to ``code_reviewer/git.py`` and is a follow-up sandbox-routing
-candidate; routing a long-lived dev server would need the resource/filesystem
-wrapper not to starve it.
-
 OUT OF SCOPE BY SHAPE: a skill's own helper scripts, under ``builtin_skills/**``
 or ``apps/builtins/<app>/skills/**`` (see ``_is_bundled_skill_asset``). These are
 scripts an agent runs in a shell, gated by the shell approval path, not
@@ -291,7 +278,10 @@ FIRST_PARTY_SPAWNS: frozenset[str] = frozenset(
         # env into the child environment and ``LD_PRELOAD`` changes what code
         # runs for the same argv. Third-party servers and any customized
         # managed command/args/env compare unequal, pass False, and keep the
-        # full fail-close + opt-in behavior.
+        # full fail-close + opt-in behavior. On a centrally governed host the
+        # argv may start with a trusted absolute ``env`` binary
+        # (``sandbox_argv._unset_env_argv``) plus the policy markers the gateway
+        # derives itself (``policy_cache_only_env``), never spec text.
         "mcp_discovery_probe.py::probe_server",
         # The built-in SAPI synthesizer. The flag value is COMPUTED
         # (``engine == SYSTEM_ENGINE_SAPI``), so only the Windows branch claims

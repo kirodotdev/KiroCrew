@@ -37,6 +37,7 @@ from kiro_crew.apps.manager import (
     disable_app,
     enable_app,
     get_app,
+    revoke_agent_tools,
 )
 from kiro_crew.apps.manifest import Dependencies
 from kiro_crew.apps.point_grants import point_grant_families
@@ -200,6 +201,42 @@ async def _notify_builtin_service(request: web.Request, name: str) -> str | None
         return f"restart failed: {exc}"
 
 
+#: The most ``agentToolsRevoke`` entries one request reads; a switch sends one.
+MAX_AGENT_TOOLS_REVOKE = 16
+
+
+async def _revoke_agent_tools(request: web.Request, name: str, raw: Any) -> web.Response:
+    """``agentToolsRevoke``: a dashboard user turns approved agent tools off (``revoke_agent_tools``).
+
+    The caller already passed ``handle_enable_app``'s gates: an app token is refused,
+    and ``require_owner_dashboard_request`` admits only a signed-in dashboard user
+    (the owner or a Shared Crew teammate). The app is not enabled or touched otherwise.
+    """
+    if (
+        not isinstance(raw, list)
+        or len(raw) > MAX_AGENT_TOOLS_REVOKE
+        or not all(isinstance(e, str) for e in raw)
+    ):
+        return web.json_response(
+            {
+                "error": f"agentToolsRevoke must list at most {MAX_AGENT_TOOLS_REVOKE} entries",
+                "code": "invalid_agent_tools_revoke",
+            },
+            status=400,
+        )
+    async with app_lifecycle_lock(name):
+        result = await asyncio.to_thread(revoke_agent_tools, name, raw)
+    if result.error_code == "agent_tools_not_saved":
+        return web.json_response(
+            {"error": result.error, "code": "agent_tools_not_saved"}, status=500
+        )
+    if not result.ok:
+        return web.json_response(
+            {"error": result.error, "code": "agent_tools_revoke_failed"}, status=400
+        )
+    return web.json_response(result.to_dict())
+
+
 async def handle_enable_app(request: web.Request) -> web.Response:
     """POST /api/apps/{name}/enable — enable an app.
 
@@ -212,7 +249,7 @@ async def handle_enable_app(request: web.Request) -> web.Response:
     server-install app the script is part of bringing the app up, so a failure
     means the app would be enabled but broken and rolling back is right. A client
     app's script instead launches a desktop application distributed SEPARATELY
-    (``crew-companion``'s ``open "$HOME/Applications/Crew Companion.app"``), so on
+    (an ``open "$HOME/Applications/<App>.app"``), so on
     a host where the user has not installed that application yet the script can
     only fail — and rolling back made the dashboard half of the app impossible to
     enable at all, reporting "onEnable script failed — app remains disabled" with
@@ -260,6 +297,7 @@ async def handle_enable_app(request: web.Request) -> web.Response:
     info = await asyncio.to_thread(get_app, name)
     if not info:
         return web.json_response({"error": f"app {name!r} not installed"}, status=404)
+    from kiro_crew import bot_chat_app_tools
 
     body: dict[str, Any] = {}
     if request.can_read_body:
@@ -272,6 +310,9 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             # before parsing: a bad charset or invalid bytes must land on the
             # same "no body" path as malformed JSON, not a 500.
             pass
+    if "agentToolsRevoke" in body:
+        # The app page's switch: it only narrows, and does nothing else on this route.
+        return await _revoke_agent_tools(request, name, body["agentToolsRevoke"])
     session_approval_consent = body.get("sessionApprovalConsent") is True
     # Whether the disclosure the owner confirmed named member threads. Consent
     # covers only what was shown, so it travels with the request rather than
@@ -330,6 +371,16 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             return web.json_response(result.to_dict(), status=400)
 
         resp: dict[str, Any] = result.to_dict()
+        if grants_consent and grants_consent.get("browserRecipeWatch"):
+            # A watch with nothing to run has ended; the new yes starts it again.
+            from kiro_crew.dashboard.handlers.browser_media_watch import (  # noqa: PLC0415
+                watch_app_tabs,
+            )
+
+            try:
+                watch_app_tabs(request.app.get("state"), name)
+            except Exception:  # noqa: BLE001 - the approval is stored; a watch starts later
+                logger.warning("could not restart the media watch of an app", exc_info=True)
 
         # Register resources if gateway-managed
         if resources == "gateway":
@@ -515,6 +566,8 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             await _reach_sessions(request)
         except Exception:  # noqa: BLE001 - the enable has committed
             logger.warning("Open chats did not get %s's MCP change", name, exc_info=True)
+    # A Bot chat the owner turned this app's server on for reconnects (``bot_chat_app_tools``).
+    await bot_chat_app_tools.after_app_change(request.app.get("state"))
     return web.json_response(resp)
 
 
@@ -535,14 +588,32 @@ async def handle_disable_app(request: web.Request) -> web.Response:
     name = request.match_info["name"]
     info = await asyncio.to_thread(get_app, name)
     if not info:
+        # No installed record, but a Bot chat may still run the app's tools: stop
+        # those from the Bot tracking tables before answering.
+        from kiro_crew.bot_chat_ending_fence import stop_tracked_bot_chats
+
+        failed = await stop_tracked_bot_chats(request.app.get("state"), name)
+        if failed:
+            return web.json_response(
+                {
+                    "error": f"app {name!r} is not installed, but its Bot chats could not be stopped",
+                    "code": "bot_chat_stop_incomplete",
+                    "bot_chat_stop_failed": failed,
+                    "retryable": True,
+                },
+                status=409,
+            )
         return web.json_response({"error": f"app {name!r} not installed"}, status=404)
 
     warnings: list[str] = []
+    _disable_bot_stop_failures: list[str] = []
+    from kiro_crew.bot_chat_app_tools import app_stop_fence
 
     # Per-app lifecycle lock: disable stops the backend and deregisters
     # resources — must not interleave with a concurrent install/update/
-    # uninstall/enable of the same app.
-    async with app_lifecycle_lock(name):
+    # uninstall/enable of the same app. The stop fence spans the teardown and
+    # the disabled-state write, so no Bot chat mounts the app in between.
+    async with app_lifecycle_lock(name), app_stop_fence(name):
         startup_refusal = await _refuse_while_startup_hook_runs(name, action="disable")
         if startup_refusal is not None:
             return startup_refusal
@@ -560,13 +631,21 @@ async def handle_disable_app(request: web.Request) -> web.Response:
         # resources through the ONE shared teardown that revoking an app's
         # third-party execution grant also calls — see apps/teardown.py. Keeping a
         # second copy here is how the revoke path came to miss steps.
-        teardown = await teardown_app_runtime(name, info)
+        teardown = await teardown_app_runtime(name, info, state=request.app.get("state"))
         # This handler's documented contract is that disable proceeds even when a
         # step fails, so both lists become user-visible warnings rather than an
         # abort. (Trust revocation treats `failures` as fatal instead — it must not
         # claim an app was stopped when its crons may still fire.)
         for note in (*teardown.warnings, *teardown.failures):
             warnings.append(_redact_warning(note))
+        # Bot-chat stop failures go in their own key, which the Apps page shows
+        # as the stop-failed notice with the Bots' names and a retry, the same
+        # notice uninstall and trust revoke get; they are not repeated as raw
+        # warnings, which would name the Bots by slug.
+        _disable_bot_stop_failures = teardown.bot_stop_failures
+        if teardown.bot_stop_errored and not _disable_bot_stop_failures:
+            # stop_app_bot_chat_servers raised: which Bot chats still run is unknown.
+            _disable_bot_stop_failures = ["unknown"]
 
         result = await asyncio.to_thread(disable_app, name)
         if not result.ok:
@@ -584,8 +663,7 @@ async def handle_disable_app(request: web.Request) -> web.Response:
         # (hyphenated, e.g. `code-review-sage`) while `BUILTIN_NAMES` and the
         # package dirs use underscores, so the membership test and the import both
         # need the normalized form — without it this hook is unreachable for every
-        # multi-word builtin, which is all of them but `meetings`, `mochi` and
-        # `papyrus`.
+        # multi-word builtin, which is all of them but `mochi`.
         module_name = name.replace("-", "_")
         from kiro_crew.apps.builtin_adoption import builtin_package_released
 
@@ -646,6 +724,8 @@ async def handle_disable_app(request: web.Request) -> web.Response:
         resp = result.to_dict()
         if warnings:
             resp["warnings"] = warnings
+        if _disable_bot_stop_failures:
+            resp["bot_chat_stop_failed"] = _disable_bot_stop_failures
         # Under the lock, so an enable that waits on it announces after this, never
         # before: a late "off" would otherwise overwrite that "on" in every tab.
         await _end_turned_off_app_views(request, name)
@@ -661,6 +741,9 @@ async def handle_disable_app(request: web.Request) -> web.Response:
             await _reach_sessions(request)
         except Exception:  # noqa: BLE001 - the disable has committed
             logger.warning("Open chats did not get %s's MCP change", name, exc_info=True)
+    # Bot chat stop and after_app_change are handled inside teardown_app_runtime
+    # (called with state= above) so session_consent.py and other non-handler paths
+    # are covered too.  No separate calls here.
     return web.json_response(resp)
 
 
@@ -758,7 +841,9 @@ async def handle_open_app(request: web.Request) -> web.Response:
     if not open_cmd:
         return web.json_response({"error": "app has no openCommand"}, status=400)
 
-    denied = app_execution_denied(
+    # Off-loop: a granted app's admission reads its installed row (``get_app``).
+    denied = await asyncio.to_thread(
+        app_execution_denied,
         name,
         action="open_command",
         app_root=apps_dir() / name,

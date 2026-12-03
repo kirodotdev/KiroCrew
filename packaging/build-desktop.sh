@@ -555,6 +555,16 @@ build_backend() {
       "$ROOT[voice-codex]"; then
     log "Codex dictation media packages did not install for ${OS}/${want_arch:-$HOST_ARCH}; this bundle ships without Codex dictation."
   fi
+  # The memory index's usearch ships macOS wheels for both arches; a sealed bundle
+  # cannot add it later, so it goes in now, and a target without a wheel ships
+  # without it (recall then reads every memory).
+  if ! env PYTHONNOUSERSITE=1 PYTHONPATH= KIROCREW_SKIP_FRONTEND=1 \
+      "$out/bin/python3.12" -m pip install --prefer-binary \
+      --only-binary usearch,numkong \
+      --no-warn-script-location --disable-pip-version-check \
+      "$ROOT[memory-index]"; then
+    log "No memory-index wheel for ${OS}/${want_arch:-$HOST_ARCH}; this bundle ships without the memory index."
+  fi
   if ! env PYTHONNOUSERSITE=1 PYTHONPATH= KIROCREW_SKIP_FRONTEND=1 \
       "$out/bin/python3.12" -m pip install --prefer-binary \
       --only-binary pywhispercpp \
@@ -670,6 +680,10 @@ LAUNCH
 
   # After pruning, so it validates what actually ships.
   stdlib_probe_gate "$out"
+  # After pruning too: the notices name only license files that ship, and a
+  # distribution with no license text fails the build.
+  "$out/bin/python3.12" -B -I "$ROOT/packaging/python_notices.py" \
+    --extra-licenses "$ROOT/packaging/python-licenses" --output "$out/THIRD-PARTY-NOTICES.txt"
 
   # Ship hash-based bytecode beside the sources, never TIMESTAMP bytecode.
   #
@@ -754,6 +768,16 @@ build_backend_windows() {
     --only-binary pywhispercpp \
     --no-warn-script-location --disable-pip-version-check \
     "kirocrew[voice] @ $root_uri"
+  # The memory index's usearch ships Windows wheels; a sealed bundle cannot add
+  # it later, so it goes in now, and a target without a wheel ships without it
+  # (recall then reads every memory).
+  if ! env PYTHONNOUSERSITE=1 PYTHONPATH= KIROCREW_SKIP_FRONTEND=1 \
+      "$out/python.exe" -m pip install --prefer-binary \
+      --only-binary usearch,numkong \
+      --no-warn-script-location --disable-pip-version-check \
+      "kirocrew[memory-index] @ $root_uri"; then
+    log "No memory-index wheel for ${OS}/${want_arch:-$HOST_ARCH}; this bundle ships without the memory index."
+  fi
   # The Feishu channel SDK is installed on first use, as in build_backend.
 
   sp="$out/Lib/site-packages"
@@ -819,6 +843,9 @@ build_backend_windows() {
 
   # After pruning, so it validates what actually ships.
   stdlib_probe_gate "$out"
+  # The same notices as build_backend writes, after the prune for the same reason.
+  "$out/python.exe" -B -I "$ROOT/packaging/python_notices.py" \
+    --extra-licenses "$ROOT/packaging/python-licenses" --output "$out/THIRD-PARTY-NOTICES.txt"
 
   # Trace the real gateway import after the final prune and ship hash-based
   # (UNCHECKED) pycs for exactly that closure. Windows can consume these beside
@@ -1127,8 +1154,8 @@ esac
 # KIROCREW_KIRO_BIN operator override (kiro_cli.known_kiro_cli_dirs). Without
 # the payload the shell exports nothing and the app is detect-only.
 #
-# Payload budget: the macOS universal DMG download is ~360 MB and each Linux zip
-# ~160 MB. The Windows MSI is ~190 MB and expands to one executable. What is
+# Payload budget: the macOS universal DMG download is ~375 MB and each Linux zip
+# ~165 MB. The Windows MSI is ~385 MB and expands to one executable. What is
 # staged is one binary. On macOS that lands the signing zip near 1 GB;
 # packaging/signing/sign.sh's poll window and sign-and-notarize.yml's job timeout
 # are sized for that. A kiro-cli release that grows past it shows up as a signing
@@ -1143,9 +1170,9 @@ KIRO_CLI_MANIFEST_URL="$KIRO_CLI_RELEASE_BASE/latest/manifest.json"
 # sha256sum format, keyed
 # by the artifact's release path, <version>/<file> -- the manifest's own
 # download field. Upstream hosts every release under that prefix
-# (<base>/<version>/<file>) but publishes a manifest -- the only
-# document naming sha256s -- for "latest" alone, so a pinned build fetches the
-# pinned version's own artifact URL and verifies it against the committed sha:
+# (<base>/<version>/<file>) but publishes a manifest for "latest" alone, so a
+# pinned build fetches the pinned version's own artifact URL and verifies it
+# against the committed sha:
 # it never reads the mutable manifest, and a hotfix rebuild of an older tag
 # keeps working after upstream releases. A version bump without the matching
 # sha lines fails the sha check, closed. KIRO_CLI_VERSION overrides the file
@@ -1297,7 +1324,7 @@ print(p["sha256"])' "$cache/manifest.json" "$file")"
   elif [ "$OS" = "windows" ]; then
     # Administrative extraction lays out the MSI payload without installing it:
     # no PATH or registry writes, and no dependency on a pre-existing kiro-cli.
-    # The verified 2.27.1 MSI has no custom actions and carries one executable.
+    # The verified 2.37.1 MSI has no custom actions and carries one executable.
     local tmp archive_win tmp_win extracted
     tmp="$(mktemp -d)"
     archive_win="$(cygpath -w "$archive")"
@@ -1534,11 +1561,13 @@ fi
 # what an install would lay down and the backend reads it with the same reader.
 #
 # One root, backend-dist/kas/, on every build. It holds
-# <version>/{bundle,node,install.json} plus a BUNDLED-VERSION provenance file
-# beside it, which the Electron shell reads to know which version directory's
-# record to check (gateway-env.js, bundledKasEnvironment) before it exports
-# KIROCREW_BUNDLED_KAS_DIR. The backend ranks the data home's own install ahead
-# of this root, so `kirocrew kas install` keeps working in the app.
+# <version>/{bundle,node,install.json} and the engine's notices
+# (<version>/THIRD-PARTY-NOTICES.txt, packaging/kas_notices.py), plus a
+# BUNDLED-VERSION provenance file beside them, which the Electron shell reads to
+# know which version directory's record to check (gateway-env.js,
+# bundledKasEnvironment) before it exports KIROCREW_BUNDLED_KAS_DIR. The backend
+# ranks the data home's own install ahead of this root, so `kirocrew kas install`
+# keeps working in the app.
 #
 # A universal macOS build stages the engine ONCE: the engine tarball is already
 # darwin-universal, and make_universal_node `lipo -create`s the arm64 and x64
@@ -1559,7 +1588,7 @@ fi
 #   $3 = platform.system() name   $4 = platform.machine() name
 #   $5 = "universal" to lipo both Mac Node builds into one binary (Darwin only)
 stage_kas_bundle() {
-  local tree="$1" dest="$2" system="$3" machine="$4" universal="${5:-}" py links
+  local tree="$1" dest="$2" system="$3" machine="$4" universal="${5:-}" py links kas_version
   if [ -x "$tree/bin/python3.12" ]; then
     py="$tree/bin/python3.12"
   elif [ -x "$tree/python.exe" ]; then
@@ -1604,6 +1633,14 @@ assert again.node_bin == installed.node_bin, "staged Node does not read back"
 print(f"    engine: {installed.acp_server.relative_to(dest)}")
 print(f"    node:   {installed.node_bin.relative_to(dest)} (v{installed.node_version})")
 PY
+  # After the staging (and a universal build's trim), so the notices name only
+  # files that ship: Node's license and every npm package's license files. A
+  # package with no license text fails the build.
+  kas_version="$(cat "$dest/BUNDLED-VERSION")"
+  # Native Windows Python writes CRLF; command substitution removes only LF.
+  kas_version="${kas_version%$'\r'}"
+  "$py" -B -I "$ROOT/packaging/kas_notices.py" --extra-licenses "$ROOT/packaging/kas-licenses" \
+    --output "$dest/$kas_version/THIRD-PARTY-NOTICES.txt"
   kiro_cli_layout_gate "$dest"
   if [ "$universal" = "universal" ]; then
     # Only regular files and directories: a symlink or a hardlinked file inside
@@ -1788,6 +1825,8 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
   # and transient network/TLS failures in electron-builder's own mid-build
   # fetches are all retried.
   if [ "$OS" = "darwin" ]; then
+    # Creates node_modules/electron/dist for mac.extraResources; npm ci does not.
+    node node_modules/electron/install.js
     EB_ARGS+=( --mac )
     if [ "$UNIVERSAL" = "1" ]; then
       EB_ARGS+=( --universal )
@@ -1808,8 +1847,8 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
       # process.arch cannot tell a single-arch app from the universal one
       # (both answer "arm64" on Apple Silicon), and the feed the app must
       # follow differs -- website/electron/auto-update.js reads this field
-      # and, when set, resolves feed/<channel>/<arch>/latest-mac.yml instead
-      # of the universal channel file. Universal builds leave it unset.
+      # and, when set, resolves feed/<channel>/<arch>/latest-mac.yml. Universal
+      # builds leave it unset and follow their host's arch instead.
       EB_ARGS+=(
         "--${EB_ARCH}"
         '-c.mac.artifactName=${productName}-${version}-${arch}-mac.${ext}'

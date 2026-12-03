@@ -268,9 +268,10 @@ def resolve_remote_url(
     passes no ``env=`` and so inherits this process's environment, including
     the user's global and system config (``kirocrew update``, the dashboard
     update). The gateway's auto-update passes its :func:`git_command_env`
-    result, which reads neither, so a ``~/.gitconfig`` ``url.<x>.insteadOf`` an
-    agent planted cannot move what that fetch connects to and is not what the
-    pin judges there either. Each caller keeps one variable for both calls.
+    result, which reads no global config (and no system config outside
+    Windows), so a ``~/.gitconfig`` ``url.<x>.insteadOf`` an agent planted
+    cannot move what that fetch connects to and is not what the pin judges
+    there either. Each caller keeps one variable for both calls.
 
     Pass *remote* for a FIXED remote name: the CLI and gateway paths run
     ``git fetch origin <branch>``, so they must validate ``origin`` rather than
@@ -358,10 +359,10 @@ def _local_fetch_url(proj: str, url: str) -> str:
 #: all — there is no name to override — so those are refused instead, by
 #: :func:`repo_exec_config_reason`.
 #:
-#: Mirrors the neutralizer lists the app-side git callers already carry
-#: (``apps/builtins/md_notebook/git_ops.py``, ``papyrus/backend/gitops.py``,
-#: ``dev_fleet/server.py``). This copy exists because ``platform/`` must not
-#: import from ``apps/``, and the update seam needs it at the same chokepoint.
+#: Mirrors the neutralizer list the app-side git caller already carries
+#: (``dev_fleet/server.py``). This copy exists
+#: because ``platform/`` must not import from ``apps/``, and the update seam
+#: needs it at the same chokepoint.
 _GIT_EXEC_NEUTRALIZERS: tuple[tuple[str, str], ...] = (
     # `git status` and `git diff` consult core.fsmonitor and SPAWN it.
     ("core.fsmonitor", "false"),
@@ -449,7 +450,10 @@ _PROGRAM_VALUED_PINS = frozenset(
 #: entries included, and re-creating the user's list from outside git kept
 #: missing a case. The repository's own value of these keys is REFUSED instead
 #: (:func:`repo_exec_config_reason` with ``human_transport=True``); the per-URL
-#: and arbitrary-named forms already are.
+#: and arbitrary-named forms already are. The click's scratch-dir fetch matches
+#: no include scoped to the checkout, so ``update_fetch._scratch_credential_pairs``
+#: hands it the global and system ``credential.*`` list git resolves for the
+#: checkout; a ``core.sshCommand`` such an include selects still misses there.
 _HUMAN_TRANSPORT_KEYS = frozenset({"credential.helper", "core.sshcommand"})
 
 
@@ -621,7 +625,7 @@ def git_command_env(*, human_transport: bool = False) -> dict[str, str]:
     Combines the exec-vector pins from :func:`git_neutralizer_env` with the
     removal of every :data:`_GIT_LOCATION_VARS` entry, and with
     :func:`_git_home_config_isolation_env`, which stops git reading the user's
-    global and system config and attributes files.
+    global config and attributes files, and the system ones outside Windows.
 
     *human_transport* builds the env for the FETCH of an update a human started
     (``kirocrew update``, the dashboard button). Those fetches read the operator's
@@ -629,9 +633,10 @@ def git_command_env(*, human_transport: bool = False) -> dict[str, str]:
     the home-config isolation is not applied and :data:`_HUMAN_TRANSPORT_KEYS` are
     left unpinned; every other repo-level pin still applies. Such a caller MUST
     also probe with ``repo_exec_config_reason(..., human_transport=True)``, which
-    refuses the repository's own value of those keys, and pass this same env to
-    :func:`resolve_remote_url` so the URL judged is the URL fetched. Every other
-    git call of that update uses the default, isolated env.
+    refuses the repository's own value of those keys, and, when it fetches by
+    remote name, pass this same env to :func:`resolve_remote_url` so the URL judged
+    is the URL fetched (a fetch by URL through ``fetch_and_pin_upstream`` resolves
+    it isolated). Every other git call of that update uses the default, isolated env.
     """
     env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
     env.update(git_neutralizer_env(skip=_HUMAN_TRANSPORT_KEYS if human_transport else frozenset()))
@@ -704,7 +709,7 @@ def git_neutralizer_env(*, skip: frozenset[str] = frozenset()) -> dict[str, str]
 
 
 def _git_home_config_isolation_env(env: dict[str, str]) -> dict[str, str]:
-    """Entries that keep the user's global and system git files out of the call.
+    """Entries that keep global git files, and system ones outside Windows, out of the call.
 
     A sandboxed agent runs as the gateway's user and can write that user's home,
     so ``~/.gitconfig``, ``$XDG_CONFIG_HOME/git/config``, the default attributes
@@ -727,12 +732,17 @@ def _git_home_config_isolation_env(env: dict[str, str]) -> dict[str, str]:
       config does not drop it. ``GIT_ATTR_NOSYSTEM`` drops the system one.
 
     The system files are kept on Windows. Git for Windows stores settings it
-    needs there (``http.sslBackend``/``http.sslCAInfo``, ``core.autocrlf``,
-    ``core.longpaths``) in its system gitconfig under ``Program Files``, which a
-    standard install leaves admin-only. Dropping it would fail the update's TLS
-    fetch behind a store-only corporate CA and make a CRLF checkout read as
-    modified. A per-user Git for Windows install leaves that file user-writable;
-    that residual is accepted there.
+    needs there (``http.sslBackend``/``http.sslCAInfo``, ``core.autocrlf``) in
+    its system gitconfig under ``Program Files``, which a standard install leaves
+    admin-only. Dropping it would fail the update's TLS fetch behind a store-only
+    corporate CA and make a CRLF checkout read as modified. A per-user Git for
+    Windows install leaves that file user-writable; that residual is accepted
+    there.
+
+    ``core.longpaths`` is pinned to ``true`` on Windows. A user who sets it in
+    global config would lose it here, and without it a checkout path past 260
+    characters fails with "Filename too long". The pin outranks every config
+    file, so it also overrides a deliberate ``false``.
 
     Appended after *env*'s existing ``GIT_CONFIG_*`` entries so their indices do
     not move. ``safe.directory`` is carried over (see
@@ -745,6 +755,8 @@ def _git_home_config_isolation_env(env: dict[str, str]) -> dict[str, str]:
     """
     pins = [("core.attributesFile", os.devnull)]
     pins += [("safe.directory", value) for value in _protected_safe_directories()]
+    if platform_compat.IS_WINDOWS:
+        pins.append(("core.longpaths", "true"))
     count = int(env.get("GIT_CONFIG_COUNT") or 0)
     out = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": str(count + len(pins))}
     if not platform_compat.IS_WINDOWS:
@@ -1522,12 +1534,53 @@ def unattended_apply_allowed() -> bool:
     return active_update_pins().unattended_apply
 
 
+def manual_check_operator_transport() -> bool:
+    """Whether a person's update check fetches with the operator's own git config.
+
+    The fetch of a check someone started from the dashboard reads the operator's
+    global git config (credential helper, ssh command, proxy) on a standalone
+    install, as their Update already does, so a private remote that signs in
+    through a helper can be checked. A governed install always keeps that check
+    on the isolated env. Governed means a security policy is installed, an
+    enterprise profile is active, the build is the LTS edition, or the operator
+    turned ``agent.mcp_registry_mode`` on.
+    Every answer that cannot be read is ``False``: the isolated env is the
+    default this widens. The background check never calls this; it is always
+    isolated.
+    """
+    try:
+        from kiro_crew.edition import is_lts
+        from kiro_crew.platform.context import current_context
+
+        ctx = current_context()
+        governed = ctx.governance is not None or ctx.is_enterprise or is_lts()
+    except Exception:
+        logger.debug("governance unreadable; keeping the manual check isolated", exc_info=True)
+        return False
+    if not governed:
+        try:
+            # Function-local: the loader closes an import cycle through the config plane.
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            cfg = KiroCrewConfig.load()
+            if cfg._base_unreadable or cfg._overlay_unreadable or "agent" in cfg.degraded_sections:
+                return False
+            governed = cfg.agent.mcp_registry_mode is True
+        except Exception:
+            logger.debug(
+                "registry mode unreadable; keeping the manual check isolated", exc_info=True
+            )
+            return False
+    return not governed
+
+
 __all__ = [
     "PRIMARY_BRANCHES",
     "git_command_env",
     "git_neutralizer_env",
     "is_primary_branch",
     "commits_ahead",
+    "manual_check_operator_transport",
     "min_version",
     "repo_exec_config_reason",
     "nested_repo_exec_driver_reason",

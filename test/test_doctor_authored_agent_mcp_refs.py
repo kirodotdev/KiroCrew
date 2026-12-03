@@ -109,7 +109,7 @@ def test_a_server_the_global_settings_file_defines_counts_on_kiro_cli(capsys) ->
     states no key, or false (or the ``useLegacyMcpJson`` alias false), is reported."""
     from kiro_crew import agent as agent_mod
 
-    settings = agent_mod._KIRO_MCP_JSON
+    settings = agent_mod._kiro_mcp_json()
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(
         json.dumps({"mcpServers": {"github": {"command": "github-mcp"}}}), encoding="utf-8"
@@ -138,7 +138,7 @@ def test_a_disabled_global_server_does_not_serve_a_ref(capsys) -> None:
     runtime guard names; an enabled one under the same opt-in still serves it."""
     from kiro_crew import agent as agent_mod
 
-    settings = agent_mod._KIRO_MCP_JSON
+    settings = agent_mod._kiro_mcp_json()
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(
         json.dumps(
@@ -266,6 +266,30 @@ def test_modelling_the_default_servers_records_no_permission_decision(monkeypatc
     [(_backend, unresolved, _has_mirror)] = rows
     assert unresolved == ["@kc-repro-absent"]
     assert recorded == []
+
+
+def test_a_custom_conductor_is_judged_as_the_gateway_spawns_it(monkeypatch, capsys) -> None:
+    """A spawn gives the configured Crew Mode conductor no app server, so its app ref
+    is reported; doctor learns that conductor from the config it was handed."""
+    from kiro_crew import crew_mode
+
+    installed = {"mcpServers": {"pinger:ping": {"command": "python3", "args": ["server.py"]}}}
+    monkeypatch.setattr(
+        "kiro_crew.agent_materialization.worker_agent._installed_default_spec", lambda: installed
+    )
+    monkeypatch.setattr(
+        "kiro_crew.agent_materialization.mcp_sources._app_owned_mcp_keys",
+        lambda: {"pinger:ping": True},
+    )
+    monkeypatch.setattr(crew_mode, "_live_cfg", lambda: None)
+    # ``remember`` writes this module global: restored when the test ends.
+    monkeypatch.setattr(crew_mode, "_configured", crew_mode._configured)
+    _write("mine", {"mcpServers": {}, "tools": ["tool_search", "@pinger:ping"]})
+    cfg = SimpleNamespace(agent=SimpleNamespace(acp_backend="kas", crew_mode_agent="mine"))
+
+    mcp._doctor_authored_agent_mcp_refs(cfg)
+
+    assert "@pinger:ping" in capsys.readouterr().out
 
 
 #: An agent that relies on Crew's default servers whole (``@kirocrew-core``) and

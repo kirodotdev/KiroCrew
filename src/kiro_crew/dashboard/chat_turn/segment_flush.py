@@ -57,6 +57,7 @@ if TYPE_CHECKING:
         REDACTED_CREDENTIAL_TAG,
         STOP_REASON_CANCELLED,
         STOP_REASON_END_TURN,
+        STOP_REASON_MAX_TURN_REQUESTS,
         STOP_REASON_REFUSAL,
         SYNTHETIC_RECOVERY_KIND,
         DashboardState,
@@ -894,6 +895,9 @@ def _flush_segment(
     # attaches them only once the replace write commits.
     if slot._pending_variants and owned_regenerate_target(slot) is None:
         newest: dict = {"content": redacted, "ts": last_msg.get("ts", "")}
+        # Its row's id, as ``variant_from_row`` keeps it for every other version.
+        if mid := row_mid(last_msg):
+            newest["mid"] = mid
         if redactions:
             newest["redactions"] = redactions
         pending_list = _adopt_pending_variants(slot, newest)
@@ -1369,6 +1373,9 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             )
     elif (
         _stop_reason != STOP_REASON_CANCELLED
+        # A turn cut at the request cap gets its own card in
+        # _turn_ending_chain; an automatic continue would spend another cap.
+        and _stop_reason != STOP_REASON_MAX_TURN_REQUESTS
         and not turn._produced_visible_output
         and not turn._terminal_directive_applied
         and not _refusal_reasons

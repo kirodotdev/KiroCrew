@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         deny_app_session_control,
         deny_non_dashboard_caller,
         effective_session_key,
+        end_approve_for_me,
         grant_deadline,
         logger,
         native_resolution_target,
@@ -441,6 +442,10 @@ async def apply_approval_mode(
             mode=mode,
             resource=slot_key or "",
         )
+    # An explicit pick wins over a kept mode the boot restore has not applied yet.
+    from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
+
+    note_mode_pick(state, slot)
     #: Channels this request turned trusted, so a late refusal can undo just those.
     _granted_channels: list[object] = []
     # The safety override (YOLO) is PROCESS-GLOBAL while an approval mode is
@@ -748,8 +753,8 @@ async def apply_approval_mode(
             for aid in list(state._approval_futures):
                 fut = state._approval_futures[aid]
                 if (state._pending_approvals.get(aid) or {}).get("person_only"):
-                    # A request only a person may answer (``person_holds``): a
-                    # trust grant is not a person's answer to it.
+                    # A call only a person may approve (``person_ask``): a trust
+                    # grant is not a person's answer to it.
                     continue
                 if not fut.done():
                     state.resolve_approval(aid, True)
@@ -769,8 +774,8 @@ async def apply_approval_mode(
                     for agent in ch.members.values():
                         fut = agent._approval_future
                         if getattr(agent, "_pending_approval_person_only", False):
-                            # A request only a person may answer
-                            # (``person_holds``): not a trust grant's to answer.
+                            # A call only a person may approve (``person_ask``):
+                            # not a trust grant's to answer.
                             continue
                         if fut and not fut.done():
                             fut.set_result("approved")
@@ -786,6 +791,13 @@ async def apply_approval_mode(
                                     "SEL audit failed for channel bulk approval",
                                     exc_info=True,
                                 )
+
+    # Any mode set through here, from every entry point (the dashboard picker, a
+    # Slack code channel, a crewmate profile, a workflow), ends approve-for-me on
+    # the slots it names, every slot for YOLO or an unnamed request.
+    await end_approve_for_me(
+        state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
+    )
 
     # Propagate trust/yolo to session approval policies so subagents inherit.
     #
@@ -804,6 +816,12 @@ async def apply_approval_mode(
         policy = "auto" if trust_reaches_subagents(slot) or yolo else ""
         state.sessions.set_approval_policy(effective_session_key(slot), policy)
 
+    from kiro_crew import kept_grants
+
+    if not await kept_grants.settle():  # the answer waits for the disk
+        state.notify(
+            "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
+        )
     # A Kiro Workflows step that asked under a chat's previous mode follows the
     # new one, as its next step would.
     from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals

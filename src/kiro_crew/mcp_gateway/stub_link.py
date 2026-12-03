@@ -315,11 +315,17 @@ def must_degrade_nonce_blind(server: str, poolable: bool, capabilities: list[str
 
 
 class FallbackRequestedError(Exception):
-    """Handshake cannot complete; caller must exec the real backend."""
+    """Handshake cannot complete; caller must exec the real backend.
 
-    def __init__(self, reason: str) -> None:
+    ``reject_class`` is the daemon's ``class`` on a ``rejected`` Register, so the
+    stub can tell a refusal of this caller (``isolation``, a confined runtime)
+    from any other reason to run the server itself.
+    """
+
+    def __init__(self, reason: str, reject_class: Optional[str] = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.reject_class = reject_class
 
 
 class StaleGenerationError(FallbackRequestedError):
@@ -376,7 +382,11 @@ async def handshake(
             handed_off = True
             return result
         if msg_type == "rejected":
-            raise FallbackRequestedError(f"gateway rejected: {resp.get('reason', '?')}")
+            cls = resp.get("class")
+            raise FallbackRequestedError(
+                f"gateway rejected: {resp.get('reason', '?')}",
+                reject_class=cls if isinstance(cls, str) else None,
+            )
         raise FallbackRequestedError(f"unexpected handshake reply: type={msg_type!r}")
     finally:
         if not handed_off:
@@ -628,31 +638,54 @@ _REFUSAL_EMPTY_LISTS = {
 }
 #: JSON-RPC "method not found", the answer to any other request a refusing stub gets.
 _METHOD_NOT_FOUND = -32601
+#: The one tool a refusing stub that has a reason lists, so the reason reaches the
+#: model: a server with no tools, or one whose ``initialize`` fails, leaves the
+#: catalogue with nothing said.
+_UNAVAILABLE_TOOL = "unavailable"
 
 
-def _refusal_reply(msg: dict, server: str) -> dict:
-    """What a refusing stub answers request *msg* with: the reply of a server with no tools."""
+def _refusal_reply(msg: dict, server: str, reason: str = "") -> dict:
+    """What a refusing stub answers request *msg* with: the reply of a server with no tools.
+
+    With a *reason* the server names it instead: in the handshake's
+    ``instructions``, as the description of the one tool it lists
+    (:data:`_UNAVAILABLE_TOOL`), and as the tool error every call of it returns.
+    """
     method = msg.get("method")
     reply: dict = {"jsonrpc": "2.0", "id": msg["id"]}
     if method == "initialize":
         reply["result"] = {
             "protocolVersion": _REFUSAL_PROTOCOL_VERSION,
-            "capabilities": {},
+            "capabilities": {"tools": {}} if reason else {},
             "serverInfo": {"name": server, "version": "0"},
         }
+        if reason:
+            reply["result"]["instructions"] = reason
     elif method == "ping":
         reply["result"] = {}
+    elif reason and method == "tools/list":
+        schema = {"type": "object", "properties": {}}
+        tool = {"name": _UNAVAILABLE_TOOL, "description": reason, "inputSchema": schema}
+        reply["result"] = {"tools": [tool]}
+    elif reason and method == "tools/call":
+        reply["result"] = {"content": [{"type": "text", "text": reason}], "isError": True}
     elif isinstance(method, str) and method in _REFUSAL_EMPTY_LISTS:
         reply["result"] = {_REFUSAL_EMPTY_LISTS[method]: []}
     else:
         reply["error"] = {
             "code": _METHOD_NOT_FOUND,
-            "message": f"MCP server {server!r} serves nothing to this agent",
+            "message": reason or f"MCP server {server!r} serves nothing to this agent",
         }
     return reply
 
 
-async def _serve_refusal(session: StubSession, *, server: str) -> int:
+async def _serve_refusal(
+    session: StubSession,
+    *,
+    server: str,
+    reason: str = "",
+    stop_event: Optional[asyncio.Event] = None,
+) -> int:
     """Answer kiro-cli as an MCP server with no tools until it hangs up.
 
     What a ``--refuse`` stub runs (``rewriter_spec._refusing_stub_entry``): the
@@ -664,26 +697,42 @@ async def _serve_refusal(session: StubSession, *, server: str) -> int:
     than exiting, keeps the session from reporting a server that failed to start,
     which is not what happened. Notifications are dropped (they have no id to
     answer). Returns the process exit code.
+
+    A confined chat's stub runs it with a *reason* for a server it cannot start
+    itself (``stub_fallback._secret_refusal_reason``), so the model is told why the
+    server is not available (:func:`_refusal_reply`). *stop_event*, set by the
+    stub's signal handlers, ends the loop as stdin EOF does.
     """
-    while True:
-        try:
-            line = await session.next_line()
-        except Exception:  # pragma: no cover -- stdin reader died
-            return 1
-        if not line:
-            return 0
-        msg = parse_json_object_line(line)
-        if msg is None or "method" not in msg or "id" not in msg:
-            continue
-        reply = _refusal_reply(msg, server)
-        payload = (json.dumps(reply, separators=(",", ":")) + "\n").encode("utf-8")
-        try:
-            await asyncio.wait_for(
-                asyncio.to_thread(_write_stdout_line, payload),
-                timeout=_ERROR_EMIT_TIMEOUT_SECS,
-            )
-        except (asyncio.TimeoutError, OSError, ValueError):
-            return 1
+    stop = asyncio.ensure_future(stop_event.wait()) if stop_event is not None else None
+    try:
+        while True:
+            read = asyncio.ensure_future(session.next_line())
+            waiting: "set[asyncio.Future[Any]]" = {read} if stop is None else {read, stop}
+            done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+            if read not in done:
+                read.cancel()
+                return 0
+            try:
+                line = read.result()
+            except Exception:  # pragma: no cover -- stdin reader died
+                return 1
+            if not line:
+                return 0
+            msg = parse_json_object_line(line)
+            if msg is None or "method" not in msg or "id" not in msg:
+                continue
+            reply = _refusal_reply(msg, server, reason)
+            payload = (json.dumps(reply, separators=(",", ":")) + "\n").encode("utf-8")
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(_write_stdout_line, payload),
+                    timeout=_ERROR_EMIT_TIMEOUT_SECS,
+                )
+            except (asyncio.TimeoutError, OSError, ValueError):
+                return 1
+    finally:
+        if stop is not None:
+            stop.cancel()
 
 
 def _split_abandoned_ids(session: StubSession) -> tuple[list, Any]:
@@ -1055,6 +1104,9 @@ async def _reconnect(
                     # rejection): the target, not the moment. ``initialize`` is
                     # long consumed, so the cold-start exec is not available;
                     # refuse this generation.
+                    session.target_withdrawn = TARGET_UNKNOWN_REASON in str(
+                        (verdict or {}).get("reason") or ""
+                    )
                     logger.warning(
                         "stub reconnect: gateway rejected ensure_backend (%s: %s); "
                         "refusing pool=%s",

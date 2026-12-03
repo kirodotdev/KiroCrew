@@ -19,14 +19,13 @@ import type { ChatSlot } from '../../../types'
 import { dropPanelViews, panelStripOf, type ViewKind } from '../../../hooks/usePanelTabs'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { closeActivityPanel, hasSavedActivityOpen, openActivityPanel } from '../../../store/chatSlice'
-import { crewModeAgent, gatewayRunsCrewMode, isDefaultAgentName, memoryModeAllowsCrewMode, runsConductor, showsAsCrewMode } from '../../../lib/crewMode'
+import { BOARD_VIEWS, conductorDefaultPicker, crewModeAgent, gatewayRunsCrewMode, isDefaultAgentName, memoryModeAllowsCrewMode, runsConductor, showsAsCrewMode } from '../../../lib/crewMode'
 import { isRootSession } from '../command-center/model'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { confirmCrewModeMidChat } from './crewModeMidChatConfirm'
+import { searchScopeIsLimited } from '../pagination'
 
 const EMPTY: ReadonlySet<string> = new Set()
-// The tabs conductor mode puts on a chat's strip: Crew and Dashboard.
-const BOARD_VIEWS: readonly ViewKind[] = ['workers', 'command-center']
 const withKey = (set: ReadonlySet<string>, key: string): ReadonlySet<string> => (set.has(key) ? set : new Set(set).add(key))
 const withoutKey = (set: ReadonlySet<string>, key: string): ReadonlySet<string> => {
   if (!set.has(key)) return set
@@ -43,8 +42,10 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   hasUserMessage: boolean
   /** Resolves `false` when the switch was refused (it shows its own notice). */
   switchAgent: (agentName: string, kind?: 'member' | 'template') => Promise<boolean>
-  /** The side panel's view opener (`usePanelTabs().openView`). */
-  openView: (kind: ViewKind) => void
+  /** The side panel's view opener (`usePanelTabs().openView`). Absent in a
+   *  Split View pane: the side panel shows the main chat's session, so the
+   *  pane's switch opens no Board and offers no Board button. */
+  openView?: (kind: ViewKind) => void
   /** Auto-Open Board in Side Panel (`dashboard.auto_open_conductor_board`), or
    *  `undefined` while the dashboard config read is in flight. */
   autoOpenBoard: boolean | undefined
@@ -55,7 +56,8 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   // Incognito and Temporary chats are left out: such a session may not open
   // sessions, so a conductor there could not conduct. With the conductor itself
   // configured as the default agent there is nothing to switch back to, so the
-  // switch is not offered at all. A gateway whose agent catalog carries no Crew
+  // switch is not offered; a new root keeps its agent picker instead
+  // (`leaveCrewModeTo`). A gateway whose agent catalog carries no Crew
   // Mode fields (one that predates it) runs no conductor: nothing is offered
   // there, so a press can never switch a chat onto a template the gateway does
   // not treat as Crew Mode.
@@ -72,12 +74,12 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   const crewModeOn = plainChat && showsAsCrewMode(currentSlot)
   const crewModeEligible = plainChat && !runsConductor(defaultAgent, 'template')
     && (crewModeOn || (currentSlot?.agent_kind !== 'member' && isDefaultAgentName(currentSlot?.agent ?? '', defaultAgent)))
-  const taskBoardOffered = (crewModeEligible || crewModeOn) && isRootSession(currentSlot)
+  const taskBoardOffered = !!openView && (crewModeEligible || crewModeOn) && isRootSession(currentSlot)
   // The welcome page's Board button: the panel on the Board tab (`workers`), in
   // front. On a phone too, as the panel sheet: the person pressed it.
   const openTaskBoard = useCallback(() => {
     dispatch(openActivityPanel())
-    openView('workers')
+    openView?.('workers')
   }, [dispatch, openView])
   // The chats whose switch to the conductor is in flight, by slot key: a press in
   // another chat while one is in flight must not drop the first chat's hold. The
@@ -107,7 +109,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   // phone always lands on the chat.
   const isMobile = useIsMobile()
   const enteredKey = useRef<string | null>(null)
-  const rootKey = crewModeOn && isRootSession(currentSlot) ? currentSlot!.key : null
+  const rootKey = openView && crewModeOn && isRootSession(currentSlot) ? currentSlot!.key : null
   useEffect(() => {
     if (!rootKey || enteredKey.current === rootKey) { if (!rootKey) enteredKey.current = null; return }
     if (autoOpenBoard === undefined) return
@@ -118,7 +120,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
     // it off before the first message closes the panel again.
     if (!activityOpen) panelWasClosed.current.add(rootKey)
     dispatch(openActivityPanel())
-    openView('workers')
+    openView?.('workers')
   }, [rootKey, dispatch, openView, isMobile, activityOpen, autoOpenBoard])
   // The chats whose switch back to the default agent is in flight: their chips
   // come back the moment the mark is pressed, the same way they leave on turning on.
@@ -152,9 +154,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
       if (activityOpen) panelWasClosed.current.delete(key)
       else panelWasClosed.current.add(key)
       dispatch(openActivityPanel())
-      // The Dashboard tab still opens as before; Crew (pinned first) is in front.
-      openView('command-center')
-      openView('workers')
+      openView?.('workers')
     }
   }, [crewModeOn, currentSlot, switchAgent, taskBoardOffered, dispatch, openView, activityOpen, isMobile])
   // Once the chat has a user message the gateway locks it on the conductor
@@ -185,22 +185,30 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   // Until the first user message Crew Mode can be turned off again (the server
   // allows it only then): back to the default agent this chat had before, which
   // is the only agent the switch is offered on. After that it is locked.
-  // Never when the default agent is itself a conductor: there is nothing to go back to.
+  // Never when the default agent is itself a conductor: the agent picker,
+  // onto another template, is the way out then (`leaveCrewModeTo`).
   const crewModeCancellable = crewModeEligible && crewModeOn && !crewModeLeaving && !hasUserMessage && !currentSlot?.running
-  const turnOffCrewMode = useCallback(() => {
-    if (!crewModeCancellable || !currentSlot) return
+  // Older rows, or a cursor for another chat, stand in for the gateway's scan for a user message.
+  const olderRows = useAppSelector(s => searchScopeIsLimited({ slotHasMore: s.chat.slotHasMore, cursorIsForActiveSlot: s.chat.slotCursorKey === s.chat.activeSlot }))
+  const crewModeLeavable = conductorDefaultPicker(currentSlot, defaultAgent) && !crewModeLeaving && !hasUserMessage && !olderRows && !currentSlot?.running
+  const leaveCrewMode = useCallback((agentName: string) => {
+    if (!currentSlot) return Promise.resolve(false)
     const key = currentSlot.key
     setTurningOff(set => withKey(set, key))
-    // The Crew and Dashboard tabs go only once the switch has landed: a refused
+    // The Board tab goes only once the switch has landed: a refused
     // switch (shown as its own notice) leaves the chat in conductor mode, and it
-    // keeps its tabs. The panel closes only if this chat is still the one on
+    // keeps its tab. The panel closes only if this chat is still the one on
     // screen, since the panel is shared by every chat.
-    void switchAgent(defaultAgent || 'kirocrew', 'template').then(ok => {
-      if (!ok) return
+    return switchAgent(agentName, 'template').then(ok => {
+      if (!ok) return ok
       if (panelWasClosed.current.delete(key) && shownKey.current === key) dispatch(closeActivityPanel())
       dropPanelViews(key, BOARD_VIEWS)
+      return ok
     }).finally(() => setTurningOff(set => withoutKey(set, key)))
-  }, [crewModeCancellable, currentSlot, switchAgent, defaultAgent, dispatch])
+  }, [currentSlot, switchAgent, dispatch])
+  const turnOffCrewMode = useCallback(() => {
+    if (crewModeCancellable) void leaveCrewMode(defaultAgent || 'kirocrew')
+  }, [crewModeCancellable, leaveCrewMode, defaultAgent])
   // A plain ROOT chat that already has a message can still be turned into a
   // conductor mode chat (one way: the gateway then locks it on the conductor). A
   // crew member's chat is not a root, so it never offers this.
@@ -208,6 +216,9 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   return {
     crewModeEligible, crewModeOn, crewModeChosen, crewModeLeaving, crewModeSwitching, turnOnCrewMode, crewModeMidChat,
     turnOffCrewMode: crewModeCancellable ? turnOffCrewMode : undefined,
+    /** Set while the chat may move off its conductor onto another agent template
+     *  from the agent picker (`conductorDefaultPicker`). */
+    leaveCrewModeTo: crewModeLeavable ? leaveCrewMode : undefined,
     openTaskBoard: taskBoardOffered ? openTaskBoard : undefined,
   }
 }

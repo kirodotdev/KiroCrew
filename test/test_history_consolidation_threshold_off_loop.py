@@ -494,7 +494,7 @@ async def test_the_idle_sweep_never_parses_the_transcript_on_the_loop(tmp_path, 
         await _settle(c)
 
     assert counts.calls == [False]
-    run.assert_awaited_once_with(KEY, include_history=True)
+    run.assert_awaited_once_with(KEY, include_history=True, defer_unattended=True)
     assert KEY in c._history_consolidated
     assert not c._counting
 

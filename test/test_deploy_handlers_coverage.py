@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -117,6 +118,14 @@ def _aws_router(routes, default=(0, "", "")):
 _BASE_OUTPUTS = json.dumps([{"OutputKey": "BucketName", "OutputValue": "base-bucket"}])
 
 
+def _assert_ends_with_the_reaper_step(command: str) -> None:
+    """*command* ends with ``install-reaper.sh --profile p --region us-west-2``, read
+    the way the shell reads it: the script path is quoted when its folder needs it."""
+    words = shlex.split(command)
+    assert words[-5].endswith("install-reaper.sh"), command
+    assert words[-4:] == ["--profile", "p", "--region", "us-west-2"], command
+
+
 def _deny_stat(monkeypatch, filename: str) -> None:
     """Make ``Path.stat`` fail for one file while ``is_file`` still says True.
 
@@ -174,7 +183,8 @@ class TestHelpers:
     def test_reaper_remediation_omits_empty_flags(self):
         # Absolute path now, so the command is actually runnable; the flag
         # behaviour this pins is unchanged.
-        assert handlers._reaper_remediation("", "").endswith("install-reaper.sh")
+        (script,) = shlex.split(handlers._reaper_remediation("", ""))
+        assert script.endswith("install-reaper.sh")
         assert "--profile" not in handlers._reaper_remediation("", "")
         assert "--profile p" in handlers._reaper_remediation("p", "us-west-2")
 
@@ -618,7 +628,7 @@ class TestDoDeployRefusals:
         status, payload = await handlers._do_deploy(
             {"site_id": "s", "local_dir": str(_site), "confirm": True})
         assert status == 409
-        assert payload["remediation"].endswith("install-reaper.sh --profile p --region us-west-2")
+        _assert_ends_with_the_reaper_step(payload["remediation"])
 
     @pytest.mark.asyncio
     async def test_missing_base_stack_remediation_creates_base_before_reaper(
@@ -636,7 +646,7 @@ class TestDoDeployRefusals:
             "aws cloudformation deploy --stack-name kirocrew-deploy-base --template-file ")
         assert "base-stack.yaml" in base_step
         assert base_step.endswith("--profile p --region us-west-2")
-        assert reaper_step.endswith("install-reaper.sh --profile p --region us-west-2")
+        _assert_ends_with_the_reaper_step(reaper_step)
         assert "install-reaper.sh exits while the base is missing" in payload["details"]
 
     @pytest.mark.asyncio
@@ -650,7 +660,7 @@ class TestDoDeployRefusals:
             {"site_id": "s", "local_dir": str(_site), "confirm": True})
         assert status == 409 and payload["code"] == "reaper_required"
         assert "cloudformation deploy" not in payload["remediation"]
-        assert payload["remediation"].endswith("install-reaper.sh --profile p --region us-west-2")
+        _assert_ends_with_the_reaper_step(payload["remediation"])
 
     @pytest.mark.asyncio
     async def test_base_stack_parse_error_is_swallowed(self, _site, monkeypatch):
@@ -911,6 +921,44 @@ class TestDoList:
         _status, payload = await handlers._do_list()
         assert len(payload["sites"]) == 1
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("failing", "listed", "tail"),
+        [
+            (1, 1, None),
+            (10, 10, None),
+            (11, 11, "1 more failing profile is not listed"),
+            (25, 11, "15 more failing profiles are not listed"),
+        ],
+    )
+    async def test_profile_errors_past_the_tenth_are_counted(
+        self, monkeypatch, failing, listed, tail
+    ):
+        registry = {
+            "profiles": [{"name": f"p{i:02d}", "region": "us-west-2"} for i in range(failing)]
+        }
+        monkeypatch.setattr(profiles_mod, "load_registry", lambda: registry)
+
+        def _boom(profile, region):
+            raise engine.AWSError(f"denied for {profile}")
+
+        monkeypatch.setattr(engine, "list_sites", _boom)
+        status, payload = await handlers._do_list()
+        assert status == 200 and payload["sites"] == []
+        errors = payload["profile_errors"]
+        assert len(errors) == listed
+        named = errors[:10]
+        assert named == [f"p{i:02d}: denied for p{i:02d}" for i in range(min(failing, 10))]
+        assert errors[10:] == ([tail] if tail else [])
+
+    @pytest.mark.asyncio
+    async def test_no_failing_profile_sets_no_profile_errors(self, monkeypatch):
+        registry = {"profiles": [{"name": "p", "region": "us-west-2"}]}
+        monkeypatch.setattr(profiles_mod, "load_registry", lambda: registry)
+        monkeypatch.setattr(engine, "list_sites", lambda *a, **kw: [])
+        _status, payload = await handlers._do_list()
+        assert "profile_errors" not in payload
+
 
 # --- aiohttp adapters -------------------------------------------------------
 
@@ -1018,9 +1066,11 @@ class TestAdapters:
         assert payload["profile"] == "p"
         assert payload["region"] == "eu-west-1"
         assert payload["cloudDeploymentEnabled"] is True
-        # Absolute, so the command the guide prints is runnable as shown.
-        assert os.path.isabs(payload["reaperInstallScript"])
-        assert payload["reaperInstallScript"].endswith("install-reaper.sh")
+        # Absolute, so the command the guide prints is runnable as shown. It is a
+        # shell word: the page pastes it ahead of the flags.
+        (script,) = shlex.split(payload["reaperInstallScript"])
+        assert os.path.isabs(script)
+        assert script.endswith("install-reaper.sh")
 
     @pytest.mark.asyncio
     async def test_deny_restricted_without_app_context(self):

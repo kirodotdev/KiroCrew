@@ -17,6 +17,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import * as React from 'react'
 import type { RepoRef } from '../api'
+import { pressMouse } from '../../../test/mousePress'
 
 const mounts: string[] = []
 
@@ -80,7 +81,7 @@ describe('PipelineDashboardView — the repository is handed in, and a switch di
     // `mouseDown`, not `click`: Radix's tab trigger activates on mousedown (so a
     // drag off the rail cannot leave the selection half-applied), and
     // `fireEvent.click` does not synthesise the preceding mousedown.
-    fireEvent.mouseDown(screen.getByRole('tab', { name: /lanes/i }))
+    pressMouse(screen.getByRole('tab', { name: /lanes/i }))
   }
 
   it('keeps the two boards TABBED rather than stacking them', () => {
