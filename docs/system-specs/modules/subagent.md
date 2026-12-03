@@ -3856,6 +3856,16 @@ per-sub-agent completion note. Dashboard chat only.
   says the output is not a finished result. The dispatch is never refused and
   its reply carries no note: whether a task needs writes is not decidable from
   its prose, and the narration arrives in the completion, not the dispatch.
+- **A watchdog-ended turn** retains `end_turn` and the completed outcome for
+  compatibility. The completion's `stale_idle_secs` is carried on `SubagentInfo`;
+  `stale_turn_end_note` formats `STALE_TURN_END_NOTE` defined beside it in
+  `subagent_parts/run_record.py`.
+  The lone completion and each wave member warn how many seconds the run stopped
+  producing output, that the watchdog ended the turn, and that unfinished files
+  or steps require artifact verification. `GET /api/spawn/{id}` carries the note
+  as `stale_turn_end`; `spawn_sub_agents` and `spawn_status` preserve it outside
+  the result's truncation. Other completions carry no such warning. No retry is
+  started, since earlier tool calls may already have taken effect.
 - **A leaked final tool call** — a run can end on a normal `end_turn` with its
   last tool call written into its text instead of run. The run reads the text
   streamed after its last tool call (a `tool_call` frame or the run's own

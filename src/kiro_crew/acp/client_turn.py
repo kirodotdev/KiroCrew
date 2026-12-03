@@ -413,6 +413,7 @@ async def _prompt_loop(
         self._steers_awaiting_echo = {}
         self._compaction_failed_at = None
         self._compaction_failed_turn = False
+        self._stale_idle_secs = None
         self._reset_harness_compaction()
         self._codex_compaction_pending = False
         deadline = time.monotonic() + timeout
@@ -611,6 +612,7 @@ async def _prompt_loop(
                                 verdict,
                                 evidence,
                             )
+                            self._stale_idle_secs = _idle_secs
                             return
                 # Tool-stall watchdog: a tool was dispatched but NOTHING has
                 # come back (no result, no progress, no permission) for the
@@ -1690,6 +1692,7 @@ async def _dispatch_events(
                 kind=EVENT_COMPLETE,
                 stop_reason=STOP_REASON_END_TURN,
                 synthetic_completion=True,
+                stale_idle_secs=self._stale_idle_secs,
                 usage=self.last_prompt_stats.to_turn_usage(),
             )
             return

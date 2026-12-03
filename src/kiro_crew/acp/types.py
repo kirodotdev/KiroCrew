@@ -921,6 +921,8 @@ class AcpEvent:
     #: omitted its result frame. Consumers must not treat it as raw completion
     #: evidence even when compatibility requires ``stop_reason=end_turn``.
     synthetic_completion: bool = False
+    #: Idle seconds at the stale-turn watchdog cutoff; absent on other completions.
+    stale_idle_secs: float | None = None
     request_id: str | int = ""
     options: list[dict[str, str]] = field(default_factory=list)
     #: The offered allow ids by kind (``"once"``/``"always"``), as the builder classified them.
