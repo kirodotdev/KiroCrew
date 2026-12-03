@@ -87,8 +87,8 @@ const MASK = '••••••••'
  * the banner's own X emits it while the session is still broken, so resetting
  * on it erases a live "could not save" card the reader has not acted on and
  * nothing has fixed. `mc-auth-recovered` is emitted from `removeAuthBanner`
- * alone, every caller of which is gated on a 2xx or an accepted token
- * exchange, so it is the only one of the two that actually means authentication
+ * and the desktop app's accepted sign-in alone, each gated on a 2xx or an
+ * accepted token exchange, so it is the only one of the two that actually means authentication
  * succeeded.
  *
  * `isAuthExpiredError` is the second half of the guard. The event says auth

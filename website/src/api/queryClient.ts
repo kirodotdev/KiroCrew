@@ -193,6 +193,18 @@ export function invalidateAcrossQueryClients(
   for (const client of recoverableQueryClients()) void client.invalidateQueries(filters)
 }
 
+/**
+ * After a sign-in recovers the session, refetch only the queries that failed and
+ * never held data: the ones the lapse broke. A query that failed a refetch keeps
+ * its last good `data`, and refetching it would overwrite a draft a panel built
+ * from that data (the in-banner exchange in `api/client.ts` explains the case).
+ */
+export function refetchQueriesThatNeverLoaded(): void {
+  invalidateAcrossQueryClients({
+    predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
+  })
+}
+
 type DefaultMemoryMode = 'persistent' | 'incognito' | 'temporary'
 type DashboardConfigMemoryMode = { default_memory_mode?: unknown }
 
