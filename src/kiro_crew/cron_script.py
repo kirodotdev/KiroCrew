@@ -867,7 +867,10 @@ def _shell_is_posix_strict(shell: str) -> bool:
     A pass is cached for the life of the process. A failure is cached for
     ``_POSIX_STRICT_RETRY_SECS`` and then probed again, under the same lock, so
     a failure that passes on its own does not refuse command crons until a
-    gateway restart.
+    gateway restart. A sandbox backend ``detect_backend`` cached as ``none`` is
+    not such a failure: unless ``agent.sandbox_allow_unsandboxed_exec`` lets the
+    probe run unconfined, ``wrap_argv`` refuses every re-probe on it until a
+    restart, which is why ``_no_command_shell_message`` says so.
     """
 
     with _SHELL_PROBE_LOCK:
@@ -975,7 +978,11 @@ def _no_command_shell_message() -> str:
         "OS sandbox refused to start the probe. Use a script cron or an LLM "
         "`message` cron until that is fixed. A failed probe is believed for "
         f"{int(_POSIX_STRICT_RETRY_SECS // 60)} minutes and then run again by the "
-        "next command cron, so no gateway restart is needed once the shell works."
+        "next command cron, so a fixed shell or a probe that failed once (a "
+        "timeout on a busy host, a refused fork) needs no gateway restart. A "
+        "sandbox backend that failed its own check is different: that result is "
+        "kept until the gateway restarts, so once the sandbox works, restart Kiro "
+        "Crew (`kirocrew restart`, or quit and reopen the app)."
     )
 
 
