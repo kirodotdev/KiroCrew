@@ -200,6 +200,7 @@
     "app_job_failed": "이 앱의 예약된 작업이 실패했습니다 - 스케줄을 확인하세요",
     "app_job_running": "이 앱의 예약된 작업이 실행 중입니다",
     "app_job_succeeded": "이 앱의 예약된 작업이 방금 완료되었습니다",
+    "app_permissions_waiting": "권한이 승인을 기다리고 있습니다",
     "apps": "앱",
     "bonus_credits": "보너스 크레딧",
     "builder_id": "Builder ID",

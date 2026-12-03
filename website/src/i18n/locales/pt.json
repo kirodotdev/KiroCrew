@@ -220,6 +220,7 @@
     "app_job_failed": "Uma tarefa agendada deste aplicativo falhou - consulte Agendamento",
     "app_job_running": "Uma tarefa agendada deste aplicativo está em execução",
     "app_job_succeeded": "Uma tarefa agendada deste aplicativo acabou de ser concluída com êxito",
+    "app_permissions_waiting": "Permissões aguardando aprovação",
     "apps": "Apps",
     "bonus_credits": "Créditos bônus",
     "builder_id": "Builder ID",

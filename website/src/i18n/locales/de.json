@@ -210,6 +210,7 @@
     "app_job_failed": "Ein geplanter Job dieser App ist fehlgeschlagen - siehe Zeitplan",
     "app_job_running": "Ein geplanter Job dieser App läuft",
     "app_job_succeeded": "Ein geplanter Job dieser App war gerade erfolgreich",
+    "app_permissions_waiting": "Berechtigungen warten auf Genehmigung",
     "apps": "Apps",
     "bonus_credits": "Bonus-Credits",
     "builder_id": "Builder ID",

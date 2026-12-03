@@ -3505,6 +3505,12 @@ the one-time import first, so the import's lock is the only lock needed.
   confinement). `held_back_app_grants` supplies the entries; it reads the same
   approved set and lists nothing when none is stored.
   `get_app` is read-only, like `list_apps`.
+  Outside that page the waiting state is only signalled: `hasPermissionsWaiting`
+  (`website/src/components/appstore/stagedGrants.ts`, the banner's own condition)
+  puts a "Permissions waiting for approval" mark on the Library tile and the
+  sidebar row of an enabled app, read from the `list_apps` rows. The mark
+  approves nothing, is not a count and stays out of the tab title; leaving the
+  request unapproved keeps it, as it keeps the banner.
 - **Failure direction is closed.** An install without the file whose old
   manifest is unreadable gives an empty previous set on update; a stored set
   that cannot be read, or holds anything but a mapping

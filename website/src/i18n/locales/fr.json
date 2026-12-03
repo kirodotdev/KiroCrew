@@ -220,6 +220,7 @@
     "app_job_failed": "Une tâche planifiée de cette application a échoué - voir Planification",
     "app_job_running": "Une tâche planifiée de cette application est en cours",
     "app_job_succeeded": "Une tâche planifiée de cette application vient de réussir",
+    "app_permissions_waiting": "Autorisations en attente d’approbation",
     "apps": "Applications",
     "bonus_credits": "Crédits bonus",
     "builder_id": "Builder ID",

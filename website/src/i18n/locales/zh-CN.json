@@ -200,6 +200,7 @@
     "app_job_failed": "此应用的计划任务失败 - 请查看计划",
     "app_job_running": "此应用的计划任务正在运行",
     "app_job_succeeded": "此应用的计划任务刚刚成功",
+    "app_permissions_waiting": "有权限等待批准",
     "apps": "应用",
     "bonus_credits": "赠送额度",
     "builder_id": "Builder ID",
