@@ -100,6 +100,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
   sessions,
   activeSession,
   messageTs,
+  slotKey,
   disclosureKey,
   onOpenPanel,
 }: {
@@ -117,6 +118,10 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
    *  slot numbers are reused, so without a write time no short name resolves. */
   messageTs?: string
   activeSession?: string
+  /** The chat this row belongs to, as the assistant row passes it: a file link's
+   *  hover peek reads on its behalf, so a chat on a remote environment is
+   *  refused this machine's copy. Omitted by hosts with no slot. */
+  slotKey?: string
   disclosureKey?: string
   /** Opens the Subagents side panel. Omitted by hosts that have no side panel
    *  (the embed SDK), which then render the card without the button. */
@@ -144,6 +149,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
           sessions={sessions}
           activeSession={activeSession}
           messageTs={messageTs}
+          slotKey={slotKey}
           softBreaks
           // The row's blocked-link records: a link the server blocked is its chip
           // here too, never a live anchor.
