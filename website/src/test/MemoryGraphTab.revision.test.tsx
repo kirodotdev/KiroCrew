@@ -119,7 +119,7 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
-import MemoryGraphTab from '../pages/overview/MemoryGraphTab'
+import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
@@ -175,6 +175,7 @@ function cameraClock() {
 }
 
 beforeEach(() => {
+  dropKeptTiles()
   vi.clearAllMocks()
   cosmos.instances.length = 0
   motion.reduced = false
@@ -402,23 +403,23 @@ describe('the memory graph reads its memories again only when the store changed'
     act(() => { canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -60 * graph().view.k })) })
     // The frame that moved the camera also asked for tiles and ran the notice rule.
     await waitFor(() => expect(graph().transforms).toBeGreaterThan(moved))
-    // Everything back in view was cached: nothing was asked for.
-    expect(api.memoryGraphNodes).toHaveBeenCalledTimes(calls)
+    // Everything back in view was cached: only the failed tiles were asked for again.
+    expect(vi.mocked(api.memoryGraphNodes).mock.calls.slice(calls).every(([, box]) => (box as number[])[0] === 60)).toBe(true)
     if (searchFailed) expect(screen.getByText('search down')).toBeTruthy()
     else await waitFor(() => expect(screen.queryByTestId('memory-graph-read-error')).toBeNull())
   })
 
-  it.each([false, true])('drops the tile notice on a zoom out to clusters, unless a search failed since (%s)', async searchFailed => {
+  it('keeps the tile notice on a zoom out while the failed tile is still in view', async () => {
     const canvas = await zoomedLargeStore()
-    if (searchFailed) await failSearch()
+    const moved = graph().transforms
     fireEvent.keyDown(canvas, { key: '0' })
-    // The frame that drew the cluster also ran the notice rule.
-    await waitFor(() => expect(graph().positions.length).toBe(2))
-    if (searchFailed) expect(screen.getByText('search down')).toBeTruthy()
-    else await waitFor(() => expect(screen.queryByTestId('memory-graph-read-error')).toBeNull())
+    await waitFor(() => expect(graph().transforms).toBeGreaterThan(moved))
+    await act(async () => {})
+    // Zoomed out, memories are still what the view draws: a tile in view is still missing.
+    expect(screen.getByTestId('memory-graph-read-error')).toBeTruthy()
   })
 
-  it.each([['pan', false], ['pan', true], ['zoom', false], ['zoom', true]] as const)('drops the tile notice on a %s while a retry is in flight, unless a search failed since (%s)', async (move, searchFailed) => {
+  it.each([false, true])('drops the tile notice on a pan while a retry is in flight, unless a search failed since (%s)', async searchFailed => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
     const canvas = await zoomedLargeStore(client)
     if (searchFailed) await failSearch()
@@ -430,14 +431,9 @@ describe('the memory graph reads its memories again only when the store changed'
     await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
     await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(calls), LAZY_INIT)
     expect(screen.getByTestId('memory-graph-read-error')).toBeTruthy()
-    if (move === 'pan') {
-      const moved = graph().transforms
-      act(() => { canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -60 * graph().view.k })) })
-      await waitFor(() => expect(graph().transforms).toBeGreaterThan(moved))
-    } else {
-      fireEvent.keyDown(canvas, { key: '0' })
-      await waitFor(() => expect(graph().positions.length).toBe(2))
-    }
+    const moved = graph().transforms
+    act(() => { canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -60 * graph().view.k })) })
+    await waitFor(() => expect(graph().transforms).toBeGreaterThan(moved))
     if (searchFailed) expect(screen.getByText('search down')).toBeTruthy()
     else await waitFor(() => expect(screen.queryByTestId('memory-graph-read-error')).toBeNull())
   })
@@ -535,7 +531,7 @@ describe('the memory graph reads its memories again only when the store changed'
     }
   })
 
-  it('keeps the hold of a full read when a same-revision poll arrives while one tile is still out', async () => {
+  it('keeps every tile drawn through a write and a same-revision poll while one tile is still out, with no hold', async () => {
     motion.reduced = true
     let answer = { ...overview(3000), revision: 'R1' }
     vi.mocked(api.memoryGraphOverview).mockImplementation((() => Promise.resolve(answer)) as never)
@@ -561,7 +557,7 @@ describe('the memory graph reads its memories again only when the store changed'
         await clock.frame(0)
       }
       const holdTimers = () => timers.mock.calls.filter(c => c[1] === 15_050).length
-      // A write: R1 -> R2 starts a full read with a hold; the tile holding 'aa' stays out.
+      // A write: R1 -> R2 under one build re-reads every tile; the tile holding 'aa' stays out.
       hold = true
       answer = { ...overview(3000), revision: 'R2' }
       const before = [...g.positions]
@@ -569,15 +565,15 @@ describe('the memory graph reads its memories again only when the store changed'
       expect(heldBox).not.toBeNull()
       const secondRead = vi.mocked(api.memoryGraphNodes).mock.calls.length
       expect(secondRead).toBe(2 * firstRead)
-      expect(holdTimers()).toBe(1)
-      // A same-revision poll five seconds into the hold: no new hold, no cache cleared.
+      expect(holdTimers()).toBe(0)
+      // A same-revision poll five seconds later: nothing read again, nothing cleared.
       await clock.frame(5_000)
       await poll()
       expect(api.memoryGraphOverview).toHaveBeenCalledTimes(3)
       expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(secondRead)
-      expect(holdTimers()).toBe(1)
+      expect(holdTimers()).toBe(0)
       expect([...g.positions]).toEqual(before)
-      // The held tile answers: the picture is released and the marks drawn once.
+      // The tile that was out answers and is drawn once, in place.
       g.positionHistory.length = 0
       await act(async () => { releaseTile({ status: 'ready', layout: 'L1', nodes: inBox(heldBox!), cursor: null }); await heldTile })
       await framesUntil(clock, () => g.positionHistory.length > 0, 100)
@@ -585,7 +581,58 @@ describe('the memory graph reads its memories again only when the store changed'
       expect(g.positionHistory).toHaveLength(1)
       expect([...g.positions].length).toBe(NODES.length * 2)
       expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(secondRead)
-      expect(holdTimers()).toBe(1)
+      expect(holdTimers()).toBe(0)
+    } finally {
+      tab.unmount()
+      client.clear()
+    }
+  })
+  // A store gaining vectors places rows one by one: the layout moves from `B.1` to
+  // `B.2` (one build, `<built_at>.<placements>`), often faster than its tiles are read.
+  it('keeps every memory drawn while a placement re-reads its tiles, however long the reads take', async () => {
+    motion.reduced = true
+    let answer = { ...overview(), layout: 'B.1', revision: 'R1' }
+    vi.mocked(api.memoryGraphOverview).mockImplementation((() => Promise.resolve(answer)) as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B.1', nodes: NODES, cursor: null } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    try {
+      const g = await drawn()
+      const clock = cameraClock()
+      // Every read from now on stays out.
+      vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(() => {})) as never)
+      answer = { ...overview(), layout: 'B.2', revision: 'R2' }
+      await act(async () => { void client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      await framesUntil(clock, () => vi.mocked(api.memoryGraphNodes).mock.calls.length === 2)
+      g.drawnCounts.length = 0
+      await clock.frame(20_000)
+      expect(g.positions.length).toBe(NODES.length * 2)
+      expect(g.drawnCounts).toEqual([])
+      // A zoom picks the drawn set again from the cache: every memory is still in it.
+      fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: '+' })
+      fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: '+' })
+      for (let i = 0; i < 4; i++) await clock.frame(250)
+      expect(g.positions.length).toBe(NODES.length * 2)
+    } finally {
+      tab.unmount()
+      client.clear()
+    }
+  })
+
+  it('takes a tile read under a later placement of the same build, and re-reads nothing for it', async () => {
+    motion.reduced = true
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B.1', revision: 'R1' } as never)
+    const moved = NODES.map(n => (n.id === 'cc' ? { ...n, x: 10, y: -30 } : n))
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B.2', nodes: moved, cursor: null } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    try {
+      const g = await drawn()
+      await act(async () => {})
+      expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1)
+      expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
+      const i = 2 * NODES.findIndex(n => n.id === 'cc')
+      expect([g.positions[i], g.positions[i + 1]]).toEqual([10, -30])
     } finally {
       tab.unmount()
       client.clear()
