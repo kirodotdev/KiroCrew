@@ -4379,6 +4379,29 @@ or one made with the field already on, does not name it, since the field cannot 
 it there. Because it widens the host it is in the authority-only class: a lower tier
 cannot supply it, and the authority's value stands.
 
+**`mcp_registry_mode` (policy top level, policy-only).** A JSON boolean, `false`
+when absent; any other value fails the load, and a profile carrying it is rejected.
+`true` puts every host that reads the policy in MCP registry mode whatever its own
+`agent.mcp_registry_mode` says, so an admin turns the mode on for a fleet once
+instead of on each machine. It is read through `registry_mode_set_by_policy()`, and
+every reader of the mode takes `agent.mcp_registry_mode is True or
+registry_mode_set_by_policy()`: the agent spec's registry marker and withheld servers
+(`managed_mcp._read_mcp_registry_mode`, both its branches), the session readiness
+wait (`runtime_session_load._declared_governed`), the registry loopback site
+(`registry_loopback_boot.start_if_declared`) and `kirocrew doctor`. A ceiling that
+cannot be read answers `False`, so the local value decides, as before the field
+existed. The local value is never rewritten: `kirocrew config get` (keyed or whole)
+and the `GET /api/config/kirocrew` body show the mode on while the policy sets it, and
+`config get` says on stderr that the policy sets it; `config set
+agent.mcp_registry_mode false` still writes the local value and changes nothing
+while the field is on; taking the field out gives each host its own value back. The
+per-session registry notice on KAS, the KAS start warning and `kirocrew doctor`'s
+remedies name the policy instead of the local command.
+The loopback site binds only when the gateway starts, so the field takes full effect
+at the next start. It is in the authority-only class: registry mode also binds that
+loopback site and loosens the readiness wait, so it is not a pure narrowing, and a
+host's own config can turn it on anyway.
+
 **LTS values under local tiers.** In an LTS build
 `tiers._with_lts_value_floors` fills the authority's `updates.channel`
 (`stable`), `yolo_max_seconds` (1800) and, when `slack` is a permitted member, an
