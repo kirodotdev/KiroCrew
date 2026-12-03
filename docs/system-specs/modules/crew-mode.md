@@ -4136,6 +4136,9 @@ reads the change-card store, and the settle runs on the serving loop, so each
 settle first awaits `CardStore.warm()` (the file and vault-key read in a worker
 thread); when warming fails nothing is recorded, so the last complete list stands
 rather than one missing the store's pending cards, and the cold store is never read on the loop (`test/test_crewmate_feed_cold_store.py`).
+One settle asks the store for the thread's cards once: the list and the expiry
+timer read the same answer (`waiting_list(..., read=...)`); a list that did not
+read the store leaves the timer to read it itself (`test/test_crewmate_feed.py`).
 A goal
 write before the feed knows the thread's session (no turn logged yet, or a
 restart still restoring the tabs) is held in `crewmate_feed._held_goals`, newest wins, and
