@@ -381,34 +381,31 @@ class HybridRetriever:
         agent_sids = [sid for sid in sid_list if sid in meta
                       and meta[sid]["source_type"] == "agent"]
 
+        result_ids = json.dumps([r["id"] for r in results])
+        use_json1 = _has_json1(self.store.db)
+
         item_to_file: dict[str, str] = {}
         for sid in folder_sids:
-            for row in self.store.db.execute(
-                "SELECT file_path, item_ids FROM folder_file_state WHERE source_id = ?",
-                (sid,),
-            ).fetchall():
-                for item_id in _stored_item_ids(row["item_ids"]):
-                    item_to_file[item_id] = row["file_path"]
+            for row, item_id in self._citation_state_rows(
+                "folder_file_state", "file_path", sid, result_ids, use_json1,
+            ):
+                item_to_file[item_id] = row["file_path"]
 
         item_to_artifact: dict[str, tuple] = {}
         for sid in artifact_sids:
-            for row in self.store.db.execute(
-                "SELECT slug, name, item_ids FROM artifact_item_state WHERE source_id = ?",
-                (sid,),
-            ).fetchall():
-                for item_id in _stored_item_ids(row["item_ids"]):
-                    item_to_artifact[item_id] = (row["slug"], row["name"])
+            for row, item_id in self._citation_state_rows(
+                "artifact_item_state", "slug, name", sid, result_ids, use_json1,
+            ):
+                item_to_artifact[item_id] = (row["slug"], row["name"])
 
         item_to_agent_uri: dict[str, str] = {}
         for sid in agent_sids:
-            for row in self.store.db.execute(
-                "SELECT source_uri, item_ids FROM agent_item_state WHERE source_id = ?",
-                (sid,),
-            ).fetchall():
+            for row, item_id in self._citation_state_rows(
+                "agent_item_state", "source_uri", sid, result_ids, use_json1,
+            ):
                 if not row["source_uri"]:
                     continue  # legacy row: the aggregate uri stands
-                for item_id in _stored_item_ids(row["item_ids"]):
-                    item_to_agent_uri[item_id] = row["source_uri"]
+                item_to_agent_uri[item_id] = row["source_uri"]
 
         for result in results:
             sid = result.get("source")
@@ -426,6 +423,44 @@ class HybridRetriever:
             agent_uri = item_to_agent_uri.get(result["id"])
             if agent_uri:
                 result["source_uri"] = agent_uri
+
+    def _citation_state_rows(
+        self,
+        table: str,
+        columns: str,
+        source_id: str,
+        result_ids: str,
+        use_json1: bool,
+    ) -> list[tuple[sqlite3.Row, Any]]:
+        """``(state row, item id)`` pairs of one source's state table, in table order.
+
+        With JSON1 the rows are matched against ``result_ids`` (a JSON array) in
+        SQL, so the cost follows the number of results rather than the number of
+        documents in the source, and no ``item_ids`` column is decoded in Python.
+        A column that is not a valid JSON array names no item. Without JSON1
+        every row of the source is read and decoded, and the caller's lookup by
+        result id drops the rest. ``table`` and ``columns`` are internal
+        literals, never caller input.
+        """
+        db = self.store.db
+        if use_json1:
+            rows = db.execute(
+                f"SELECT {columns}, j.value AS item_id FROM {table} AS s, "  # noqa: S608
+                "json_each(CASE WHEN json_valid(s.item_ids) THEN "
+                "CASE WHEN json_type(s.item_ids) = 'array' THEN s.item_ids ELSE '[]' END "
+                "ELSE '[]' END) AS j "
+                "WHERE s.source_id = ? AND j.value IN (SELECT value FROM json_each(?))",
+                (source_id, result_ids),
+            ).fetchall()
+            return [(row, row["item_id"]) for row in rows]
+        return [
+            (row, item_id)
+            for row in db.execute(
+                f"SELECT {columns}, item_ids FROM {table} WHERE source_id = ?",  # noqa: S608
+                (source_id,),
+            ).fetchall()
+            for item_id in _stored_item_ids(row["item_ids"])
+        ]
 
     def _keyword_search(
         self,
