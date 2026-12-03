@@ -118,8 +118,10 @@ const REWRITES = [
   // asks for a hover pick, whose GPU read holds the next frames until it returns (on a
   // 3x phone canvas, several frames: the marks and names stand still mid-pan). A tap
   // still picks its mark, at its click, through the blocking pick above. A finger that
-  // enters drops what a mouse or pen left hovered (ring, the tab's hover state): a tap
-  // whose pick cannot run then clicks the background, never that older mark.
+  // enters drops what a mouse or pen left hovered (ring, the tab's hover state): an
+  // uninterrupted tap whose pick cannot run then clicks the background, not that older
+  // mark. A mouse that moves between the finger's entry and its click stores a hover
+  // again, and that click goes to the mark under the mouse.
   ['this._isPointerOnCanvas = !0, this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, this.requestRender()', TOUCH_ENTER],
   ['if (this._isPointerOnCanvas = !0, this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, this.currentEvent = i,', TOUCH_MOVE],
   // A finger resting mid-pan fires the long press: with no context-menu handler its
