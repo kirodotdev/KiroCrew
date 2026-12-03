@@ -3276,6 +3276,7 @@ Shared attributes (`metrics/usage_attrs.py`):
 | `kirocrew.tips.feedback` | counter | `action`: `shown` / `ack` / `dismiss` / `snooze` / `helpful` / `optout` / `optin` / `other`; `source`: `curated` / `catalog` / `generated` / `exploratory` / `other`; `feature`: a curated tip's id when the tip ships in `data/tips_curated.json` or is listed in the edition pool's `TipsPool.metric_tip_ids`, an exploratory tip's id when it ships in `data/tips_exploratory.json`, else the tip's doc when it is in `TIP_DOC_ALLOWLIST`, else `other` | `POST /api/tips/feedback`, after the tips state is saved (`tips_metrics.record_tip_feedback_metric`) |
 | `kirocrew.feature_video.status` | counter | `status`: `seen` / `dismissed` / `other`; `feature`: the video's feature key when it is an Explore feature id, an allowlisted doc or the stem of one, else `other` | `feature_videos.record_status`, after the status is saved |
 | `kirocrew.milestone.*` (`panel_opened`, `starter_clicked`, `reached`, `skipped`, `mark_all_done`, `notice_shown`, `features_completed`) | counter | `group`, `milestone` (catalog keys, tier keys, `all`), `surface`, `send`, `via`; `reached` adds `recommended_by` | the Explore panel and the milestone hooks (`milestones.py`); every value is checked by `milestones.closed_attrs` at the emit site |
+| `kirocrew.feature.used` | counter, **held from export** | `feature`: `install` or one of 20 counted features (`feature_days.COUNTED_FEATURES`), else `other`; `use`: `first` (the first day this home counted the feature) / `again`; `age`: the home's age at the use, `lt_15m` / `15m_1h` / `1h_1d` / `1d_2d` / `2d_7d` / `7d_30d` / `30d_90d` / `gt_90d` / `unknown`; `days_28`: local days of use in the 28 ending today, `1` / `2_3` / `4_7` / `8_14` / `15_28` / `unknown` | at most once per home, per feature, per local day, from hooks inside existing record helpers, counters and milestone operations (`feature_days.py`); in neither `PRODUCT_METRICS` nor `BEHAVIORAL_METRICS`, so the local sink records it and no product destination sends it. See [Feature days](#feature-days-held-from-export) |
 
 Recording is an in-memory add after the measured action commits, and a recording
 failure never changes that action's result.
@@ -3318,3 +3319,82 @@ reads `none`. A temporary session shows no tip and no feature video, and an
 incognito session shows no feature video, so neither records those counters or
 stamps for them. Tips in an incognito session are counted like any other
 session's: incognito stops memory writes, and a counter is not memory.
+
+### Feature days (held from export)
+
+`kirocrew.feature.used` (`feature_days.py`) says how often each feature is used
+and how soon after a home first started: at most one point per home, per
+feature, per local day of use. Every other feature counter counts events, so a
+thousand uses on one install read like one use on a thousand installs.
+
+**Held.** The name is on no export list. The build's Kiro destination sends only
+`PRODUCT_METRICS`, so the counter stays in the local sink (an operator's own
+`telemetry.otlp_endpoint*` collector that takes every metric receives it like
+any other). It joins `PRODUCT_METRICS`, and `BEHAVIORAL_METRICS` if allowed, only
+in a reviewed change after a privacy sign-off on what the points add up to: a
+per-home calendar of feature use. `product_metrics.py` lists it under PENDING,
+and `test_product_metrics.py` keeps it out.
+
+**What it counts.** The 20 values of `COUNTED_FEATURES`, each recorded by a
+hook in an existing record helper, counter or milestone operation: `chat`,
+`bot_chat` and `crew_mode` (`milestones.record_user_turn`); `artifact_create`,
+`schedule_create`, `parallel_chats` and `monitor_loop` (the `widgets`,
+`scheduled-task`, `parallel-chats` and `pr-watch` milestones);
+`own_harness` (a person's finished turn on a harness in
+`ACP_BACKENDS_INDEPENDENT_SETUP` or Claude Code, inside `emit_turn_completed`);
+`skill_custom` (a loaded skill labelled `custom`); `memory_recall` (an explicit
+recall that returned memory); `lesson` (a turn composed with a lesson);
+`schedule_run` (a job run starts); `subagent` (a spawn); `app_install` and
+`app_open`; `workflow_run`; `channel_message` (an admitted message that is not
+automation); `followup_card` (a click on a known agent-rendered control);
+`voice_dictation` (a dictation session); `webhook` (a recorded run that reached
+the agent). `install` is sent once, when a new home is first counted. A value
+joins the list only in the change that sends it.
+
+**State.** `first_start`, `tracking_since` and `feature_days` in the owner-only
+`milestones.json`, written in the milestones transaction, so two processes on one
+home add one point a day per feature between them. `feature_days` keeps, per
+feature, the local date first counted and the dates of use in the last 28 days
+(a date one day ahead is kept for a time-zone step; a later one is dropped).
+
+**Consent.** The three keys and every point are written only while usage data is
+on, read when the queued operation is applied (the recorder's `enabled`, failing
+closed, as for the recommendation stamp). An operation queued before an opt-out
+writes and sends nothing, and a day with usage data off reads as a day without
+use.
+
+**Cost.** `record_feature` keeps a process-local set of the features already
+counted today, so a feature queues at most one milestones write per local day per
+process, however hot its path.
+
+**Which home is new.** `first_start` is known only when, at the start of the
+process that first counts a feature on the home (its first milestones read or
+its first recorder build, before the install id is minted), the install id file,
+`milestones.json` and any dashboard chat transcript were all absent, and usage
+data is on. Every other home reads `age=unknown` for good and sends no `install`
+point. The install id file's modification time is not used to date an older
+home: it would tell a collector an install date it does not otherwise see.
+
+**Reading the sums.**
+
+- `Σ{feature=X}` over one UTC day counts install-local-days, not distinct
+  installs; over a week it is install-days.
+- The `days_28` mix read on one day describes that day's users, weighted toward
+  frequent ones. Read it per day, never summed over days.
+- `Σ{feature=install}` counts only homes with a known start: use it as a
+  denominator only against points whose `age` is not `unknown`.
+- **A first-use timing read must leave out `age=unknown`.** A home that existed
+  before the counter sends `use=first` on the first day it counts each feature,
+  and `days_28=unknown` until it has counted for 28 days.
+- A `use=first` point lost before an export is never resent, so first-use sums
+  are a lower bound.
+
+**Limits.** A home copied to a second machine shares its install id, so that
+machine hash can send two points a day per feature. Deleting `milestones.json`
+makes every feature `first` again, with `age=unknown`. A clock moved back reads
+`age=unknown` while it is before the start, and a clock moved forward and back
+can count a later date twice. A time-zone change can skip a local day. With
+recording on and no product destination (an LTS build, a CI runner) the state is
+written and nothing is sent. A process with no installed platform context (the
+CLI) counts nothing. A home whose install id another process minted before the
+counting process started reads as not new.

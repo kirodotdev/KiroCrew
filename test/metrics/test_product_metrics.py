@@ -22,6 +22,7 @@ import importlib
 from kiro_crew.metrics import chat_runtime_share as crs
 from kiro_crew.metrics import inventory_gauges as ig
 from kiro_crew.metrics import process_gauges as pg
+from kiro_crew.metrics.behavioral_metrics import BEHAVIORAL_METRICS
 from kiro_crew.metrics.product_metrics import PRODUCT_METRICS
 from kiro_crew.metrics.provider import histogram_bounds
 
@@ -49,6 +50,8 @@ _DECLARING_MODULES = (
     "kiro_crew.metrics.chat_runtime_share",
     # The Explore panel's counters are declared beside the state they count.
     "kiro_crew.milestones",
+    # So is the feature-day counter, held out of the allowlist (below).
+    "kiro_crew.feature_days",
 )
 
 #: Up/down counter instrument names. EMPTY, and that is a fact about the tree
@@ -194,15 +197,42 @@ def test_names_held_on_an_open_attribute_stay_out():
     )
 
 
+#: Names held OUT of every export list until a privacy review signs off what they
+#: describe. Every attribute value is closed, so the guards above would let them
+#: in; the reason is what the points add up to, which no kind check can see.
+_HELD_ON_PRIVACY_SIGN_OFF = {
+    "kirocrew.feature.used": (
+        "each point says which feature one home used on which local day, the "
+        "home's age and its days of use in 28: a per-home calendar of use"
+    ),
+}
+
+
+def test_names_held_on_a_privacy_sign_off_are_on_no_export_list():
+    """Not in ``PRODUCT_METRICS``, so no product destination sends it, and not in
+    ``BEHAVIORAL_METRICS``, so no collector admits it by scope."""
+    present = {
+        name: reason
+        for name, reason in _HELD_ON_PRIVACY_SIGN_OFF.items()
+        if name in PRODUCT_METRICS or name in BEHAVIORAL_METRICS
+    }
+    assert not present, (
+        f"held for a privacy sign-off but on an export list: {present}. Add it only "
+        "in the reviewed change that records the sign-off, and remove the entry here "
+        "in the same change."
+    )
+
+
 def test_the_held_names_are_real_instruments_so_this_guard_is_not_vacuous():
     """Selftest: a typo here would assert the absence of a name nobody has.
 
-    The guard above passes trivially if its keys are misspelled, so each one is
+    The guards above pass trivially if their keys are misspelled, so each one is
     resolved against a declaring constant. That also keeps the entry honest: it
     names something that genuinely could be exported today.
     """
     declared = _declared_instrument_names()
-    unknown = sorted(name for name in _HELD_ON_OPEN_ATTRIBUTES if name not in declared)
+    held = {**_HELD_ON_OPEN_ATTRIBUTES, **_HELD_ON_PRIVACY_SIGN_OFF}
+    unknown = sorted(name for name in held if name not in declared)
     assert not unknown, f"held names with no declaring instrument constant: {unknown}"
 
 

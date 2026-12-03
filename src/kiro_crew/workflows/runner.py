@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
+from kiro_crew.feature_days import record_feature
 from kiro_crew.metrics.events import WORKFLOW_RUNS, emit_counter
 from kiro_crew.tracing import provider as trace_provider
 from kiro_crew.tracing import surfaces as trace_surfaces
@@ -1245,6 +1246,7 @@ class WorkflowRunner:
             WORKFLOW_RUNS,
             {"authored": bool(intent and not source), "replay": bool(replay_results)},
         )
+        record_feature("workflow_run")
 
         # 0. Author-in-run: if we were handed an intent and no source, turn
         # the intent into a validated script HERE, as a visible "Authoring" phase.

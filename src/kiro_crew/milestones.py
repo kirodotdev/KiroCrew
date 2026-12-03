@@ -7,8 +7,10 @@ This module owns three things:
   manifest and never model output, because a starter task is text the dashboard
   may send to a model on the user's behalf;
 * the local STATE FILE (``milestones.json`` in :func:`config_dir`): ids, counts,
-  timestamps, source labels and recommendation sources (tip / explore / video)
-  only -- never chat content, file names, links or messaging channel names;
+  timestamps, source labels and recommendation sources (tip / explore / video),
+  plus the feature-day record :mod:`kiro_crew.feature_days` keeps (closed feature
+  ids and local dates) -- never chat content, file names, links or messaging
+  channel names;
 * the COUNTING HELPERS the hook sites call (:func:`record`,
   :func:`record_user_turn`, :func:`record_when`).
 
@@ -43,6 +45,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any, Literal
 
+from kiro_crew import feature_days
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from kiro_crew.metrics.events import emit_counter
@@ -358,6 +361,7 @@ def _empty() -> dict[str, Any]:
         "backfilled": False,
         "starter_clicked": {},
         "recommended": {},
+        **feature_days.empty_state(),
     }
 
 
@@ -375,6 +379,7 @@ def load(*, strict: bool = False) -> dict[str, Any]:
     Writers use ``strict`` to reject unreadable files and non-object roots;
     only a missing file may start a new state.
     """
+    feature_days.take_home_snapshot()
     st = _empty()
     try:
         raw = loads_user_json(_path().read_text(encoding="utf-8"))
@@ -431,6 +436,7 @@ def load(*, strict: bool = False) -> dict[str, Any]:
             channels = {c: _num(row.get(c)) for c in RECOMMENDATION_CHANNELS if _num(row.get(c))}
             if channels:
                 st["recommended"][key] = channels
+    feature_days.load_state(st, raw)
     return st
 
 
@@ -684,6 +690,9 @@ def _emit(name: str, attrs: dict[str, Any]) -> None:
         if name == _FIRST_MESSAGE:
             record_onboarding_step("first_message", "done")
             return
+        if name == feature_days.FEATURE_USED:
+            feature_days.emit_point(attrs)
+            return
         emit_counter(name, closed_attrs(attrs))
     except Exception:
         logger.debug("milestone metric %s failed", name, exc_info=True)
@@ -817,9 +826,23 @@ def apply_now(op: Op) -> None:
 # ── Hook-site helpers (never raise) ──
 
 
+#: The feature-day value each counted milestone also records (``feature_days``).
+_FEATURE_OF_MILESTONE: dict[str, str] = {
+    "widgets": "artifact_create",
+    "scheduled-task": "schedule_create",
+    "parallel-chats": "parallel_chats",
+    "pr-watch": "monitor_loop",
+    "mate": "bot_chat",
+    "crew-mode": "crew_mode",
+}
+
+
 def record(milestone_id: str) -> None:
     """Count one event for *milestone_id*. Call only after the action succeeded."""
     _submit(_op_count(milestone_id))
+    feature = _FEATURE_OF_MILESTONE.get(milestone_id)
+    if feature is not None:
+        feature_days.record_feature(feature)
 
 
 def record_recommended(channel: str, feature_key: object) -> None:
@@ -853,6 +876,7 @@ def record_active_day() -> None:
 def record_user_turn(*, mate_thread: bool, crew_mode: bool) -> None:
     """Count one user-sent turn: messages, the streak, and the Mate / Crew Mode rows."""
     record("turns-sent")
+    feature_days.record_feature("chat")
     record_active_day()
     if mate_thread:
         record("mate")

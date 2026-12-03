@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlsplit
 
-from kiro_crew import __version__, beacon, edition
+from kiro_crew import __version__, beacon, edition, feature_days
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir, data_home, run_with_data_home
 from kiro_crew.metrics import consent_pins, destination_filter
@@ -872,8 +872,9 @@ def _build_recorder() -> _Build:
     # disabled build returns earlier and creates nothing. Its cost is noise
     # beside this path's config load and ~57ms SDK import
     # (docs/system-specs/modules/metrics.md); a failed mint loses only the
-    # attribute, never the recorder.
+    # attribute, never the recorder. First, read whether the home is new (``feature_days``).
     try:
+        feature_days.take_home_snapshot()
         beacon.install_id(create=True)
     except Exception:
         logger.debug("install id mint failed", exc_info=True)

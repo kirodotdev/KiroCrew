@@ -230,6 +230,15 @@ PRODUCT_METRICS: "frozenset[str]" = (
 # nothing while reading as if it did:
 #   kirocrew.knowledge.searched
 #
+# Held on a privacy sign-off:
+#   kirocrew.feature.used -- every attribute is closed (``feature_days``), but each
+#     point says which feature one home used on which local day, how old the home
+#     is and how many of the last 28 days it used it: a per-home calendar of use no
+#     other exported series makes. It stays in the local sink until a privacy
+#     review signs that profile off, then joins here, and BEHAVIORAL_METRICS if the
+#     review allows the behavioral scope, each in its own reviewed change. A
+#     negative guard in test_product_metrics.py keeps it out until then.
+#
 # Held on the kind oracle:
 #   kirocrew.crew.session.tree.roots -- an observable gauge declared outside
 #     inventory_gauges / process_gauges, so the kind check would read it as a

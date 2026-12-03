@@ -497,7 +497,9 @@ Three things to take from this if you operate a collector:
 `"allow": "PRODUCT_METRICS"` sends only the reviewed names below, from
 `src/kiro_crew/metrics/product_metrics.py`. Each is a counter or a gauge, and
 every attribute value on it comes from a closed set. Histograms,
-`kirocrew.process.*` and `kirocrew.turn.tokens` are not in it.
+`kirocrew.process.*`, `kirocrew.turn.tokens` and `kirocrew.feature.used` are not in
+it; the last, a once-a-day count per feature, waits for a privacy sign-off
+([metrics spec](../system-specs/modules/metrics.md#feature-days-held-from-export)).
 
 | Group | Metrics (`kirocrew.` prefix omitted) |
 |---|---|
