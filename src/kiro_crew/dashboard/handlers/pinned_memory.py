@@ -31,7 +31,6 @@ logger = logging.getLogger(__name__)
 
 _OPS = ("list", "pin", "unpin", "remember_and_pin")
 #: Ops an older caller may still send, and the op that replaced each.
-_REMOVED_OPS = {"add": "remember_and_pin", "remove": "unpin"}
 #: Characters of a memory the visible row and a listing quote.
 _SHORT_TEXT = 80
 _LIST_TEXT = 300
@@ -132,8 +131,6 @@ async def api_pinned_memory(request: web.Request) -> web.Response:
         return error
     assert body is not None
     op = body.get("op")
-    if op in _REMOVED_OPS:
-        return _bad(f"op={op} was removed; use op={_REMOVED_OPS[op]}", "op_removed")
     if op not in _OPS:
         return _bad(f"op must be one of {', '.join(_OPS)}", "op_invalid")
     if await asyncio.to_thread(pm.configured_mode) == pm.MODE_OFF:

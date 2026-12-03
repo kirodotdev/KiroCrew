@@ -331,7 +331,7 @@ def _begin_life(db: sqlite3.Connection, record_id: str, token: str) -> None:
         # still lands, and a pin on this record reads it as a token-less life.
         if "no such table" not in str(exc):
             raise
-        logger.warning("memory metadata: no incarnation table; token not kept for %s", record_id)
+        logger.warning("memory metadata: no incarnation table; life id not kept for %s", record_id)
 
 
 def incarnation_of(db: sqlite3.Connection, record_id: str) -> str:

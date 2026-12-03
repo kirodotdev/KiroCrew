@@ -424,7 +424,7 @@ def entry_text(kind: str, record_id: str, stored: object) -> str:
 #: dashboard registers one that appends through the chat's live window; without one,
 #: or when it gives nothing, the row is appended to the transcript.
 NoticeSink = Callable[[str, str, dict[str, Any]], bool]
-_notice_sink: NoticeSink | None = None
+_notice_sink: NoticeSink | None = None  # process-cache-ok: reset per test by _reset_pinned_memory
 
 
 def set_notice_sink(sink: NoticeSink | None) -> None:
@@ -499,7 +499,11 @@ def _settle(pins: Pins, vectors: Any, *, now: float, kinds: frozenset[str]) -> _
             # A lesson rewritten as a new one, perhaps more than once: followed to the
             # live lesson that replaced it, and said once.
             key, successor = live
-            moved = Pin("directive", key, successor.incarnation, now)
+            life = successor.incarnation or life_for_pin(vectors, "directive", key)
+            if not life:
+                out.after = out.after.with_pin(pin)
+                continue
+            moved = Pin("directive", key, life, now)
             taken.add(moved.ref)
             out.after = out.after.with_pin(moved)
             out.said.append((SAID_REPLACED, moved))
@@ -589,7 +593,7 @@ class Binding:
 #: Facts only the dashboard knows about a chat it holds: ``(mode or None, connected
 #: to a channel)``. Registered by the dashboard; without one, the transcript says.
 LiveSource = Callable[[str], "tuple[str | None, bool]"]
-_live_source: LiveSource | None = None
+_live_source: LiveSource | None = None  # process-cache-ok: reset per test by _reset_pinned_memory
 
 
 def set_live_source(source: LiveSource | None) -> None:

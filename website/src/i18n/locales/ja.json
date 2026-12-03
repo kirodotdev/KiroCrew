@@ -16220,7 +16220,7 @@
         "settings_save_failed": "メモリ設定を保存できませんでした",
         "settings_load_failed": "メモリ設定を読み込めませんでした",
         "pinned_memory": "ピン留めメモリ",
-        "pinned_memory_help": "コンパクトのたびにエージェントへ再送されます。",
+        "pinned_memory_help": "チャットに固定した記憶を、そのチャットの間ずっとエージェントの前に置いておきます。チャットでエージェントに固定を頼んでください。",
         "pinned_memory_preview": "プレビュー",
         "lessons": "レッスン",
         "lessons_empty_subtitle": "エージェントを教えるとき、修正と優先設定がここに保存されます。",

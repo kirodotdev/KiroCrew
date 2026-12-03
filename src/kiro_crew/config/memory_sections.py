@@ -689,9 +689,8 @@ class MemoryConfig:
         default="off",
         metadata=_meta(
             "Pinned Memory",
-            "Whether each session keeps pinned memory: memories of its own store the "
-            "agent pins and unpins with the pinned_memory tool, all sent again, as "
-            "they read now, after every compaction of that session. 'off' (default) "
+            "Keeps the memories pinned to a chat in front of its agent for the "
+            "whole chat; ask the agent in a chat to pin one. 'off' (default) "
             "sends and changes none; the pins already kept in each chat stay. "
             "'enforce' keeps and sends them.",
             enum=list(PINNED_MEMORY_MODES),

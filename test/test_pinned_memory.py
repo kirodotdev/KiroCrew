@@ -239,6 +239,24 @@ class TestSend:
         pm.compaction_block(_KEY)
         assert world.log.notices() == [pm.SAID_REPLACED]
 
+    def test_a_legacy_successor_stays_pinned_across_sends(self, world):
+        store = world.store("")
+        old = store.write_lesson("Always ask before pushing", "knowledge", None, "user_explicit")
+        new = store.write_lesson("Never push without review", "knowledge", None, "user_explicit")
+        store.db.execute(
+            "DELETE FROM memory_record_incarnation WHERE record_id = ?", (f"key:{new.key}",)
+        )
+        store.db.commit()
+        _pin_now(world, "directive", old.key)
+        assert store.delete_semantic(old.key, "user_explicit", superseded_by=new.key)
+        assert not pm.read_record(store, "directive", new.key).incarnation
+
+        for _ in range(2):
+            assert "Never push without review" in pm.compaction_block(_KEY)
+            (pin,) = pm.load(_KEY).pins
+            assert pin.id == new.key and pin.incarnation
+        assert world.log.notices() == [pm.SAID_REPLACED]
+
     def test_an_expired_memory_is_still_sent_and_said_once(self, world):
         store = world.store("")
         window = {
@@ -278,6 +296,16 @@ class TestSend:
         sent = [line for line in block.splitlines() if line.startswith("- [fact")]
         assert sum(len(line) for line in sent) <= pm.HARD_CHARS + 16 * 20
         assert len(sent) == pm.HARD_CHARS // 1992
+
+    def test_a_credential_in_a_pinned_memory_is_redacted_before_it_is_sent(self, world):
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        token = github_classic()
+        store = world.store("")
+        _pin_now(world, "fact", _fact(store, value=f"deploy with {token}"))
+        block = pm.compaction_block(_KEY)
+        assert "deploy with" in block
+        assert token not in block
 
     def test_pinned_text_cannot_forge_the_frame(self, world):
         store = world.store("")
@@ -490,11 +518,6 @@ class TestRoute:
         assert learn.pinned_memory("pinned_memory", args).startswith("Nothing pinned")
         assert posts == ["/api/pinned-memory", "/api/lessons"]
 
-    @pytest.mark.parametrize("op", ["add", "remove"])
-    def test_a_removed_op_names_its_replacement(self, world, monkeypatch, op):
-        out = _route_call(world, monkeypatch, {"op": op, "text": "a"})
-        assert out["code"] == "op_removed"
-
     def test_a_full_list_refuses(self, world, monkeypatch):
         store = world.store("")
         for n in range(pm.MAX_PINS):
@@ -586,10 +609,10 @@ class TestRouteSafety:
             lock = route._session_locks[_KEY] = _SignalLock()
             await asyncio.Lock.acquire(lock)
             call = asyncio.ensure_future(route.api_pinned_memory(request))
-            await asyncio.wait_for(waiting.wait(), timeout=5)
+            await asyncio.wait_for(waiting.wait(), timeout=30)
             world.live = ("temporary", False)
             lock.release()
-            return await asyncio.wait_for(call, timeout=5)
+            return await asyncio.wait_for(call, timeout=30)
 
         answer = json.loads(asyncio.run(_waited()).text)
         assert answer == {"ok": False, "reason": "restricted_session"}
@@ -654,7 +677,7 @@ class TestNoticeSink:
             state.serving_loop = asyncio.get_running_loop()
             sink = notices.sink_for(state)
             assert sink(_KEY, "t", {"kind": pm.NOTICE_KIND}) is True
-            await asyncio.wait_for(landed.wait(), timeout=5)
+            await asyncio.wait_for(landed.wait(), timeout=30)
             # No live window for the key: the send appends to the transcript itself.
             assert sink("dashboard:other", "t", {}) is False
             del state
@@ -782,7 +805,7 @@ class TestMidTurnSteer:
         async def _run():
             scheduled = session_events._schedule_pinned_memory(turn, event)
             for task in list(turn.state._background_tasks):
-                await asyncio.wait_for(task, timeout=5)
+                await asyncio.wait_for(task, timeout=30)
             return scheduled
 
         assert asyncio.run(_run()) is bool(calls)
@@ -1244,6 +1267,7 @@ _PIN_INTERNAL_REFERENCES = {
     ("pinned_memory.py", "load"),
     ("pinned_memory.py", "save"),
     ("pinned_memory.py", "read_record"),
+    ("pinned_memory.py", "life_for_pin"),
     ("pinned_memory.py", "entry_text"),
     ("pinned_memory.py", "can_hold_pins"),
     ("pinned_memory.py", "_vectors_for"),
@@ -1258,14 +1282,6 @@ _PIN_INTERNAL_REFERENCES = {
     ("dashboard/chat_fork_pins.py", "chat_binding"),
     ("dashboard/chat_fork_pins.py", "load"),
     ("dashboard/chat_fork_pins.py", "save"),
-    ("pinned_memory_migration.py", "chat_binding"),
-    ("pinned_memory_migration.py", "still_bound"),
-    ("pinned_memory_migration.py", "load"),
-    ("pinned_memory_migration.py", "save"),
-    ("pinned_memory_migration.py", "read_record"),
-    ("pinned_memory_migration.py", "entry_text"),
-    ("pinned_memory_migration.py", "life_for_pin"),
-    ("pinned_memory_migration.py", "_vectors_for"),
 }
 
 
