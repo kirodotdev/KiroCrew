@@ -282,7 +282,10 @@ read. A bot store that nothing has opened since boot is built from its database
 path without being opened, and its first graph read reconciles the adopted file.
 The loop adopts a finished build itself for an open store, and for a store not open
 only while no graph read has reconciled it in this process; otherwise the next read
-adopts it. A failed build is finished by the loop at once.
+adopts it; that choice is made under the store's lock from one look at the child.
+A failed build is recorded on the loop's next pass over its store. Write times are
+compared among the stores still to ask, so an older bot store goes first once Global
+has a usable layout; a store with no rows when it is asked waits for its first open.
 That costs one core for one build at a time at such a boot: 9-11 s for a
 23,015-memory store of short texts, 16-19 s at 600 characters a memory, 37-40 s at
 2,500, and 67-83 s for 92,060 memories at 600 characters (a synthetic 534 MB bot

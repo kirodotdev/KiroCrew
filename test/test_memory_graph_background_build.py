@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import struct
 import types
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -185,7 +186,7 @@ async def test_the_size_cap_counts_the_wal_and_a_store_at_the_cap_is_built(env, 
 
 
 @pytest.mark.asyncio
-async def test_a_store_already_asked_costs_no_stat_and_a_refused_one_is_stated_each_pass(
+async def test_a_store_already_asked_costs_no_stat_and_a_refused_one_is_stamped_each_pass(
     env, monkeypatch
 ):
     for name in ("member-alice", "member-bob"):
@@ -273,17 +274,19 @@ def _due_layout(env, name) -> None:
     db.close()
 
 
-async def _build_running_after_a_read(env, monkeypatch, name, stores, rc):
+async def _build_running_after_a_read(env, monkeypatch, name, stores, rc, writes=True):
     """The pass starts *name*'s build (a gated child that exits *rc*), then a
-    graph read reconciles the store while it runs. Returns the child, the list of
-    started builds and the graph."""
+    graph read reconciles the store while it runs. *writes* False: the child
+    writes no file. Returns the child, the list of started builds and the graph."""
     _seed(_tier(env, name), 30)
     _due_layout(env, name)
     built = await _built_copy(env, name, 1.0)
     children: list[_GatedBuild] = []
 
     def spawn(_db_path, out):
-        if rc == 0:
+        if not writes:
+            pass
+        elif rc == 0:
             shutil.copy(built, out)
         else:
             Path(out).write_bytes(b"half a build")
@@ -300,13 +303,16 @@ async def _build_running_after_a_read(env, monkeypatch, name, stores, rc):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rc", "writes"), [(1, True), (0, False)], ids=["exit-1", "exit-0-no-file"]
+)
 async def test_a_failed_build_left_after_a_read_is_finished_by_the_pass_at_once(
-    env, monkeypatch, caplog
+    env, monkeypatch, caplog, rc, writes
 ):
     name = "member-alice"
     caplog.set_level("INFO", logger=memory_graph_service.logger.name)
     children, started, graph = await _build_running_after_a_read(
-        env, monkeypatch, name, _closed(env, name), rc=1
+        env, monkeypatch, name, _closed(env, name), rc=rc, writes=writes
     )
     out = graph._build.out
     children[0].done = True
@@ -314,14 +320,16 @@ async def test_a_failed_build_left_after_a_read_is_finished_by_the_pass_at_once(
     assert memory_graph_service.start_due_build(_closed(env, name)) is False
     assert graph._build is None and graph._failed_at > 0
     assert not out.exists()
-    assert any("exited 1" in r.getMessage() for r in caplog.records)
-    # The retry delay runs from the failure: a read 61 s later starts a build.
+    assert any(f"exited {rc}" in r.getMessage() for r in caplog.records)
+    # The retry delay runs from the failure: a read 59 s later starts no build,
+    # a read 61 s later does.
     failed_at = graph._failed_at
-    clock = types.SimpleNamespace(monotonic=lambda: failed_at + 61)
-    monkeypatch.setattr(memory_graph_service, "time", clock)
-    body = await _get(env, api.api_memory_graph_overview, name)
-    assert body["status"] == memory_graph_service.STATUS_READY
-    assert len(started) == 2
+    for after, builds in ((59, 1), (61, 2)):
+        clock = types.SimpleNamespace(monotonic=lambda after=after: failed_at + after)
+        monkeypatch.setattr(memory_graph_service, "time", clock)
+        body = await _get(env, api.api_memory_graph_overview, name)
+        assert body["status"] == memory_graph_service.STATUS_READY
+        assert len(started) == builds
 
 
 @pytest.mark.asyncio
@@ -383,3 +391,65 @@ async def test_a_store_whose_database_appears_later_is_built_by_a_later_pass(env
     dst.close()
     assert memory_graph_service.start_due_build(entry, admitted=admitted) is True
     assert started == [late]
+
+
+class _SeenOnce:
+    """A child seen running at its first poll and exited 0 at every later one."""
+
+    def __init__(self):
+        self.polls = 0
+
+    def poll(self):
+        self.polls += 1
+        return None if self.polls == 1 else 0
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout=None):
+        return 0
+
+
+@pytest.mark.asyncio
+async def test_a_child_that_exits_between_two_looks_is_not_adopted_without_a_tier(env, monkeypatch):
+    name = "member-alice"
+    _children, _started, graph = await _build_running_after_a_read(
+        env, monkeypatch, name, _closed(env, name), rc=0
+    )
+    graph._build.proc = _SeenOnce()
+
+    # One lock hold, held by path: the child is still running at the one look.
+    assert graph.finish_if_exited(None, datetime.now(tz=timezone.utc)) is False
+    assert graph._build is not None and graph._build.proc.polls == 1
+    # A later hold by path sees it exited 0 and holds it for the read.
+    assert graph.finish_if_exited(None, datetime.now(tz=timezone.utc)) is False
+    assert graph._build is not None
+    # The next read adopts and reconciles it.
+    await _get(env, api.api_memory_graph_overview, name)
+    assert graph._build is None
+    assert memory_graph_service.gl.FORGET_CLEARS_NAMES in graph.sidecar.meta()
+
+
+@pytest.mark.asyncio
+async def test_each_listed_spelling_of_one_database_keeps_its_own_stamp(env, monkeypatch, tmp_path):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    db = _db(env, name)
+    link = tmp_path / "elsewhere" / "memory.db"
+    link.parent.mkdir()
+    try:
+        link.symlink_to(db)
+    except OSError:
+        pytest.skip("this platform makes no symlink here")
+    wal = _wal(env, name)
+    assert wal.exists() and wal.stat().st_size > 0
+    # The link has no WAL beside it: its stamp counts the database alone, and its
+    # database was written after the real path's WAL, so it is asked first.
+    _set_times(wal, 1)
+    _set_times(db, 2)
+    limit = db.stat().st_size + wal.stat().st_size - 1
+    monkeypatch.setattr(memory_graph_service, "BACKGROUND_BUILD_MAX_BYTES", limit)
+    started = _spawned(monkeypatch)
+
+    assert memory_graph_service.start_due_build([("via-link", link), (name, db)]) is True
+    assert started == [link]

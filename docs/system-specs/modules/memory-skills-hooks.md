@@ -2462,8 +2462,10 @@ it has not asked yet newest last write first (the later modification time of
 `memory.db` and its WAL; ties keep Global, then the open stores, then the rest, each
 by name), because nothing records which store a person opened last. The times and
 sizes are the ones read when the pass looks. Global's database is written at every
-start, so Global usually takes the first slot; a bot store goes first only when its
-own database or WAL was written later (by a turn or a recall after the start). An
+start, so Global usually takes the first slot among the stores still to ask; a bot
+store goes first when its own database or WAL was written later (by a turn or a
+recall after the start), and an older bot store goes first when Global already has a
+usable layout (Global is then asked and out of the comparison). An
 open in the first minute after a start then gains nothing for a large bot store (at
 60 s its build has just begun). It starts at most `BACKGROUND_BUILD_CAP` (8) builds per
 process and none for a store whose `memory.db` and WAL together are over
@@ -2486,16 +2488,20 @@ while no graph read has reconciled that store in this process; the store then ke
 no file stamp, so its first graph read reconciles it, as the first read after a
 restart does. Once a read has reconciled it, the pass leaves a build that exited 0
 to the next read, which adopts and reconciles it with its open store, so an answer
-in flight is not built from a file nobody reconciled; until that read comes or the
+in flight is not built from a file nobody reconciled. That hold-or-adopt choice is
+made under the store's lock from the one exit status the hold reads. Until that read comes or the
 gateway stops, the build keeps its work file (43 MB for the 92,060-memory store) and
 the child's pipe, and the pass spends no admission check on it. A failed exit is
-finished by the pass at once: the failure is logged, its output removed, and the
-retry delay runs from then. Each store is asked at most once per process. On a start
+recorded on the next pass that admits its store, not at the instant the child
+exits: the failure is logged, its output removed, and the retry delay runs from
+then. Each store is asked at most once per process; a store whose database holds no
+rows when the pass asks it is not asked again in this process, so its first graph
+open builds it. On a start
 with every layout present, each store costs two stats (the database and its WAL),
 its admission (the config, and for a bot store one read of its database's identity)
 and two reads of its layout file's metadata. After that, a store already asked costs
-no stat of its database or WAL; the loop still resolves every store's name on each
-pass, and a store the admission refuses, or one whose database does not exist yet,
+no stamp of its database or WAL (an idle pass takes none); the loop still resolves
+every store's name and path on each pass, and a store the admission refuses, or one whose database does not exist yet,
 is looked at again on each pass (two stats, and for a refused store its admission
 check), so a database made later is built by a later pass. A store removed or
 renamed while its child runs keeps that child to its exit. If the pass still lists

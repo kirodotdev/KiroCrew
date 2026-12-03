@@ -343,21 +343,21 @@ class StoreGraph:
         store not open in this process, whose first graph read reconciles it.
 
         With no *tier*, a build that would be adopted is left to the next graph
-        read once a read has reconciled this store in this process
-        (:meth:`left_for_read`): that read's answer may still be in flight,
-        outside this lock, and must not be handed a file nobody reconciled. The
-        next read adopts and reconciles it, with its tier. A failed exit is
-        finished here at once, so its retry delay runs from the failure."""
+        read once a read has reconciled this store in this process: that read's
+        answer may still be in flight, outside this lock, and must not be handed
+        a file nobody reconciled. :meth:`_finish_build` decides that from the one
+        exit status it reads. The next read adopts and reconciles it, with its
+        tier. A failed exit is finished here at once."""
         with self._lock:
-            if self.left_for_read(opened=tier is not None):
-                return False
             return self._build is not None and self._finish_build(tier, now)
 
     def left_for_read(self, opened: bool) -> bool:
-        """Whether a pass holding this store only by path (*opened* False) leaves
-        its exited build to the next graph read: the build exited 0 with its
-        file, so it would be adopted, and a read has already reconciled this
-        store in this process."""
+        """Whether a pass holding this store only by path (*opened* False) would
+        leave its exited build to the next graph read: the build exited 0 with
+        its file, and a read has already reconciled this store in this process.
+        Read outside the store's lock, it decides nothing: the pass uses it only
+        to skip the admission check for such a build; :meth:`_finish_build`
+        decides, under the lock, from the exit status it reads itself."""
         build = self._build
         return (
             not opened
@@ -426,8 +426,13 @@ class StoreGraph:
     def _finish_build(self, tier: Any, now: datetime) -> bool:
         """True once no build is running (adopting a finished one first)."""
         assert self._build is not None
+        # The one read of the child's state in this lock hold: every decision
+        # below uses this value.
         rc = self._build.proc.poll()
         if rc is None:
+            return False
+        if tier is None and self._stamp is not None and rc == 0 and self._build.out.exists():
+            # Held for the next read, which adopts and reconciles it with its tier.
             return False
         build, self._build = self._build, None
         _close_pipe(build.proc)
@@ -764,11 +769,10 @@ def start_due_build(
     # Only the stores still to ask are stat'ed and sorted: a store already asked
     # costs no stat. A store refused below, and one with no database yet, stay
     # to ask, so they are stat'ed again on the next pass.
-    due = [entry for entry in entries if _due(entry[3])]
-    stamps = {entry[3]: _files_stamp(entry[2]) for entry in due}
-    due.sort(key=lambda entry: _last_write(stamps[entry[3]]), reverse=True)
-    for name, tier, db_path, key in due:
-        stamp = stamps[key]
+    # Each stamp stays with the entry (the path spelling) it was taken for.
+    due = [(*entry, _files_stamp(entry[2])) for entry in entries if _due(entry[3])]
+    due.sort(key=lambda entry: _last_write(entry[4]), reverse=True)
+    for name, tier, db_path, key, stamp in due:
         # No database yet: not asked, so a database made later is built.
         if stamp[0] is None or not admitted(name):
             continue
