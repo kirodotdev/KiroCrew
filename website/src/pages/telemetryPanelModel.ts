@@ -161,6 +161,12 @@ export type CostConvo = {
   // Present only while the conversation is still open — titles are not persisted.
   title?: string
   credits: number
+  /**
+   * What the session's sub-agents spent over the whole session, read from its
+   * own log and never inside `credits`. `null` is "Not reported", never 0;
+   * absent from an older gateway.
+   */
+  credits_subagents?: number | null
   turns: number
   peak_pct: number
   span_days: number
@@ -184,6 +190,8 @@ export type Cost = {
    */
   usd?: Cost | null
   credits: number
+  /** The sessions' `credits_subagents` summed, beside `credits` and never inside it. */
+  credits_subagents?: number | null
   turns: number
   per_turn: number
   prior_credits: number
