@@ -2241,7 +2241,13 @@ with 30% of its rows embedded, the no-topic disc held 7,739 rows and sat beside
 the topics (86% of them farther out than the topics' 98th-percentile radius) on
 layout version 14, and sits inside it on version 15. A row placed later that has
 neither a vector nor a token goes onto the no-topic disc, or into the topic
-nearest the middle when the file has none. The file holds positions, the
+nearest the middle when the file has none. A row placed later, or placed again
+(a row that gets its vector moves from where its tags put it), then takes the
+free slot of its topic's sunflower nearest that place (`LayoutSidecar.place`,
+the build's count per topic kept as `slots` in the file's meta), so the slot a
+moved row leaves is filled by its topic's next placement and a topic keeps one
+filled round between builds; once a topic's slots are all taken, a row keeps
+the place its map gave it. The file holds positions, the
 per-cluster maps and each node's redacted id and label (`redacted`, below), never
 unredacted memory text.
 Snapshot staging excludes the layout, unfinished builds and their SQLite sidecars
