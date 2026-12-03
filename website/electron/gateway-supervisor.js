@@ -36,7 +36,9 @@ const {
   TOKEN_MINT_MAX_RETRIES,
 } = require("./token-acquire");
 const {
+  askGatewayIdle,
   classifyPortOwner,
+  postShutdown,
   probePortBinding,
 } = require("./gateway-stop");
 const {
@@ -462,6 +464,16 @@ function createGatewaySupervisor({
     probeGatewayPortOwner, snapshotGatewayPortPids, psCommand, psPpid, unverifiedIncumbent, waitForIncumbentExit,
     sameHomeGatewayPid, runGatewayStop, runPortStop, probeLockHolderPid, fetchHealthInfo, fetchGatewayReadiness,
     resolveFamilyConflict, getRunLocalGateway, setGatewayOwnership,
+    // Both send only the secret the gateway published for the listener
+    // BACKEND_URL dials, never the home-wide `.local_secret`.
+    askGatewayIdle: (options) => askGatewayIdle({
+      backendUrl: BACKEND_URL, kirocrewHome: KIROCREW_HOME,
+      httpMod: http, fsMod: fs, pathMod: path, ...options,
+    }),
+    postShutdown: () => postShutdown({
+      backendUrl: BACKEND_URL, kirocrewHome: KIROCREW_HOME,
+      httpMod: http, fsMod: fs, pathMod: path,
+    }),
     isLaunchdJob: IS_MAC ? isLaunchdJob : null,
     windowsCommand: IS_WIN ? (pid) => windowsProcessCommand(pid, { execFileFn: execFile }) : null,
     windowsStopPid: IS_WIN

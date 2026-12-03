@@ -156,12 +156,12 @@ const IDENTITY_SITES = [
     times: 1,
   },
   {
-    what: "stale-gateway dialog: when no orphan holds the port, a plain local holder of this data folder's lock is also offered the stop",
-    code: 'const homePid = !orphanPid && localOwner === "kirocrew" ? await homeLockHolderPid() : 0;',
+    what: "older-gateway replacement: only a plain local holder of this data folder's lock may be replaced",
+    code: 'const plainLocal = localOwner === "kirocrew";',
     times: 1,
   },
   {
-    what: "existing-gateway dialog: a service manager needs the extra recovery step",
+    what: "stuck-gateway dialog: a service manager needs the extra recovery step",
     code: 'const serviceNote = localOwner === "service"',
     times: 1,
   },

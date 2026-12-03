@@ -2,8 +2,9 @@
 
 // An older gateway for this data folder that runs from neither this app's
 // bundle nor its sibling version folder (another install tree, a runtime
-// copy). Off Windows it is proven this home's by its gateway.lock, then warned
-// about and offered a stop when no service restarts it.
+// copy). Off Windows it is proven this home's by its gateway.lock, then
+// replaced when no service restarts it: by itself when idle, after one dialog
+// when running work.
 
 const path = require("node:path");
 const { test } = require("node:test");
@@ -13,12 +14,16 @@ const { createHolderDecision } = require("../runtime/gateway/holder-decision");
 const { createHomeLock } = require("../runtime/gateway/home-lock");
 
 const OTHER_TREE_COMMAND = "/opt/kirocrew-runtime/0.13.1/bin/python3.12 -m kiro_crew gateway --no-open --port 5476";
-const STOP_BUTTONS = ["Stop and restart", "Continue with existing gateway", "Quit"];
 const TERMINAL_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/vte-spawn-1.scope\n";
 const USER_UNIT_CGROUP = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kirocrew.service\n";
+const BUSY = { state: "busy", turns: 1, background: 0 };
 
+// `choose` is "stop" (the dialog's default button) or "keep" (its cancel
+// button, also Escape). The gateway answers every idle ask with `idle`, and
+// refuses /api/shutdown, so a stop is always the lock-checked port stop.
 function homeHolder({
-  choose = "Continue with existing gateway",
+  choose = "keep",
+  idle = BUSY,
   lockPid = 4242,
   lockPidAfterDialog = null,
   localOwner = "kirocrew",
@@ -30,6 +35,7 @@ function homeHolder({
   const dialogs = [];
   const stops = [];
   const ownership = [];
+  const idleAsks = [];
   const port = { held: true };
   let dialogShown = false;
   const decision = createHolderDecision({
@@ -49,9 +55,8 @@ function homeHolder({
         dialogs.push(options);
         dialogShown = true;
         if (lockPidAfterDialog === 0) port.held = false;
-        const response = options.buttons.indexOf(choose);
-        assert.notStrictEqual(response, -1, `the dialog has no "${choose}" button`);
-        return { response };
+        assert.strictEqual(options.buttons.length, 2);
+        return { response: choose === "stop" ? options.defaultId : options.cancelId };
       },
     },
     path: path.posix,
@@ -71,8 +76,10 @@ function homeHolder({
     psCommand: async () => OTHER_TREE_COMMAND,
     psPpid: async () => "99",
     sameHomeGatewayPid: async () => (dialogShown && lockPidAfterDialog !== null ? lockPidAfterDialog : lockPid),
+    async askGatewayIdle(options = {}) { idleAsks.push(options); return idle; },
+    async postShutdown() { stops.push("shutdown"); return false; },
     async runPortStop() { stops.push("port"); port.held = false; return true; },
-    async runGatewayStop() { throw new Error("the stale stop runs the command the dialog names"); },
+    async runGatewayStop() { throw new Error("an older gateway is stopped through its port, not its pid"); },
     fetchHealthInfo: async () => health,
     fetchGatewayReadiness: async () => "ready",
     waitForPortFree: async () => !port.held,
@@ -80,49 +87,53 @@ function homeHolder({
     resolveFamilyConflict: async () => "family",
     isLaunchdJob: async () => true,
   });
-  return { decision, dialogs, stops, ownership };
+  return { decision, dialogs, stops, ownership, idleAsks };
 }
 
-test("an older gateway holding this home's lock from another tree is warned about and offered a stop", async () => {
-  const { decision, dialogs, stops, ownership } = homeHolder();
+test("an older gateway holding this home's lock from another tree is asked about while it runs work", async () => {
+  const { decision, dialogs, stops, ownership, idleAsks } = homeHolder();
   assert.strictEqual(await decision.resolveGatewayConflict(), "reuse");
   assert.strictEqual(dialogs.length, 1);
-  assert.strictEqual(dialogs[0].message, "The gateway is still running an older version.");
-  assert.deepStrictEqual(dialogs[0].buttons, STOP_BUTTONS);
-  assert.strictEqual(dialogs[0].cancelId, 1, "Escape continues; it never stops the gateway");
-  assert.match(dialogs[0].detail, /app is version 0\.14\.0\. The gateway is still running version 0\.13\.1/);
-  assert.deepStrictEqual(stops, [], "Continue stops nothing");
+  assert.strictEqual(dialogs[0].buttons.length, 2);
+  assert.strictEqual(dialogs[0].cancelId, 1, "Escape keeps the gateway; it never stops it");
+  assert.match(dialogs[0].message, /0\.14\.0/);
+  assert.match(dialogs[0].message, /0\.13\.1/);
+  assert.deepStrictEqual(idleAsks, [{}]);
+  assert.deepStrictEqual(stops, [], "Keep stops nothing");
   assert.deepStrictEqual(ownership, ["reused-local"]);
 });
 
-test("Stop and restart stops this home's older gateway and starts the bundled backend", async () => {
+test("Keep lasts while the app runs: the same decision reuses the kept gateway without asking", async () => {
+  const { decision, dialogs, idleAsks } = homeHolder();
+  assert.strictEqual(await decision.resolveGatewayConflict(), "reuse");
+  assert.strictEqual(await decision.resolveGatewayConflict(), "reuse");
+  assert.strictEqual(dialogs.length, 1);
+  assert.strictEqual(idleAsks.length, 1);
+});
+
+test("this home's idle older gateway is replaced on macOS and Linux with the port stop", async () => {
   for (const platform of ["darwin", "linux"]) {
-    const { decision, stops } = homeHolder({ choose: "Stop and restart", platform });
+    const { decision, dialogs, stops } = homeHolder({ idle: { state: "idle" }, platform });
     assert.strictEqual(await decision.resolveGatewayConflict(), "spawn", platform);
+    assert.strictEqual(dialogs.length, 0, platform);
     assert.deepStrictEqual(stops, ["port"], platform);
   }
 });
 
 test("a holder replaced while the dialog was open is not stopped on the first answer; the app asks again", async () => {
-  const { decision, dialogs, stops } = homeHolder({ choose: "Stop and restart", lockPidAfterDialog: 5151 });
+  const { decision, dialogs, stops } = homeHolder({ choose: "stop", lockPidAfterDialog: 5151 });
   assert.strictEqual(await decision.resolveGatewayConflict(), "spawn");
   assert.strictEqual(dialogs.length, 2, "the new holder gets its own dialog");
   assert.deepStrictEqual(stops, ["port"], "one stop, after the second answer");
 });
 
-test("Quit aborts and stops nothing", async () => {
-  const { decision, stops } = homeHolder({ choose: "Quit" });
-  assert.strictEqual(await decision.resolveGatewayConflict(), "abort");
-  assert.deepStrictEqual(stops, []);
-});
-
 test("a holder that left the port while the dialog was open is replaced without a stop", async () => {
-  const { decision, stops } = homeHolder({ choose: "Stop and restart", lockPidAfterDialog: 0 });
+  const { decision, stops } = homeHolder({ choose: "stop", lockPidAfterDialog: 0 });
   assert.strictEqual(await decision.resolveGatewayConflict(), "spawn");
   assert.deepStrictEqual(stops, []);
 });
 
-test("an unproven, service-owned, same-version or unpackaged holder keeps today's silent reuse", async () => {
+test("an unproven, service-owned, same-version or unpackaged holder is reused with no dialog", async () => {
   for (const options of [
     { lockPid: 0 },
     { localOwner: "service" },
@@ -134,16 +145,17 @@ test("an unproven, service-owned, same-version or unpackaged holder keeps today'
     { platform: "linux", cgroup: USER_UNIT_CGROUP },
     { platform: "linux", cgroup: null },
   ]) {
-    const { decision, dialogs, stops } = homeHolder({ choose: "Stop and restart", ...options });
+    const { decision, dialogs, stops, idleAsks } = homeHolder({ choose: "stop", idle: { state: "idle" }, ...options });
     assert.strictEqual(await decision.resolveGatewayConflict(), "reuse", JSON.stringify(options));
     assert.strictEqual(dialogs.length, 0, JSON.stringify(options));
+    assert.deepStrictEqual(idleAsks, [], JSON.stringify(options));
     assert.deepStrictEqual(stops, []);
   }
 });
 
 // --expect-pid is the owning app's stop: with it the CLI would not refuse a
 // gateway that another running desktop app supervises.
-test("the port stop is the command the dialog names, with no pid pin", async () => {
+test("the port stop is the lock-checked `kirocrew stop --port`, with no pid pin", async () => {
   const calls = [];
   const lock = createHomeLock({
     fs: {},
