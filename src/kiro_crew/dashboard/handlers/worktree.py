@@ -361,9 +361,9 @@ def _resolve_base_ref(root: str) -> str:
     to ``HEAD`` so a repo with no remote — or no fetched ``origin/HEAD`` — still
     works, at the cost of branching from whatever is currently checked out.
     """
-    probe = _run_git(["rev-parse", "--verify", "--quiet", "origin/HEAD"], root)
+    probe = _run_git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"], root)
     if probe.returncode == 0 and probe.stdout.strip():
-        return "origin/HEAD"
+        return "refs/remotes/origin/HEAD"
     return "HEAD"
 
 

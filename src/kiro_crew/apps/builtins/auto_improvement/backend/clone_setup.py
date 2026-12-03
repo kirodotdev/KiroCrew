@@ -1247,6 +1247,20 @@ def is_valid_branch_name(name: str) -> bool:
     )
 
 
+def _branch_choice(refname: str) -> str:
+    """The picker's name for a full ref: ``origin/<branch>``, or ``<branch>`` for a local one.
+
+    Built from the full name, never git's short form: beside a local branch called
+    ``origin/main``, git shortens the remote's ``refs/remotes/origin/main`` to
+    ``remotes/origin/main``, which ``normalize_branch`` and ``checkout_branch`` do not
+    map back to the remote's branch.
+    """
+    for prefix in ("refs/remotes/", "refs/heads/"):
+        if refname.startswith(prefix):
+            return refname[len(prefix) :]
+    return refname
+
+
 def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str], str]:
     """Enumerate an existing clone's branches, default/HEAD first. Read-only, no
     network fetch, operates only on the server-controlled clone dir."""
@@ -1268,7 +1282,7 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
             "-C",
             where,
             "for-each-ref",
-            "--format=%(refname:short)",
+            "--format=%(refname)",
             "refs/remotes/origin",
             "refs/heads",
         ],
@@ -1285,10 +1299,10 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
     names: list[str] = []
     seen: set[str] = set()
     for raw in (proc.stdout or "").splitlines():
-        b = raw.strip()
+        b = _branch_choice(raw.strip())
         if not b or b.endswith("/HEAD"):
             continue
-        # Skip the spine's own throwaway candidate branches and the bare origin ref.
+        # Skip the spine's own throwaway candidate branches and a local branch named `origin`.
         if b == "origin" or b.startswith("cand/") or "/cand/" in b:
             continue
         if b in seen or not is_valid_branch_name(b):
@@ -1298,7 +1312,7 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
     if not names:
         return [], "no branches found in the clone"
     head = subprocess.run(
-        ["git", "-C", where, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
+        ["git", "-C", where, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
         capture_output=True,
         timeout=timeout_s,
         shell=False,
@@ -1306,7 +1320,7 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
         cwd=where,
         **UTF8_TEXT,
     )
-    default = (head.stdout or "").strip()
+    default = _branch_choice((head.stdout or "").strip())
     ordered = ([default] if default in names else []) + sorted(n for n in names if n != default)
     return ordered, ""
 
@@ -1673,7 +1687,7 @@ def checkout_branch(clone: Path, branch: str, *, timeout_s: int = 120) -> tuple[
     finally:
         reap_stale_tmp_packs(str(clone))
     if fetched.returncode == 0:
-        co = _run("checkout", "-B", bare, f"origin/{bare}")
+        co = _run("checkout", "-B", bare, f"refs/remotes/origin/{bare}")
         if co.returncode == 0:
             return True, f"checked out {bare} @ origin/{bare}"
         detail = _git_stderr_summary(co.stderr)
@@ -1693,11 +1707,11 @@ def checkout_branch(clone: Path, branch: str, *, timeout_s: int = 120) -> tuple[
     # Same root cause as the one-click-commit fetch in `commit.py`: code inside a
     # deliberately push-disabled clone cannot
     # reach the remote for READS either.
-    remote_ref = f"origin/{bare}"
+    remote_ref = f"refs/remotes/origin/{bare}"
     if _run("rev-parse", "--verify", "--quiet", remote_ref, tmo=30).returncode == 0:
         co = _run("checkout", "-B", bare, remote_ref)
         if co.returncode == 0:
-            return True, f"checked out {bare} @ {remote_ref} (no fetch — origin is disabled)"
+            return True, f"checked out {bare} @ origin/{bare} (no fetch — origin is disabled)"
 
     # Then a local branch, so an already-fetched branch still runs offline.
     local = _run("rev-parse", "--verify", "--quiet", bare, tmo=30)

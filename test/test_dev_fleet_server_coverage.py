@@ -148,7 +148,7 @@ async def test_load_fallback_repos_collects_ancestor_remotes(monkeypatch):
         if cmd[-1] == "remote":
             return 0, "origin\nold\nstale\n", ""
         if "--is-ancestor" in cmd:
-            return (0 if "old/main" in cmd else 1), "", ""
+            return (0 if "refs/remotes/old/main" in cmd else 1), "", ""
         if "get-url" in cmd:
             remote = cmd[-1]
             # The ancestor remote is a genuinely different REPOSITORY — a

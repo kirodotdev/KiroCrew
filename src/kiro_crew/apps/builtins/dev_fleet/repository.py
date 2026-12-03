@@ -1045,8 +1045,8 @@ async def _load_fallback_repos() -> None:
                     repo,
                     "merge-base",
                     "--is-ancestor",
-                    f"{remote}/{BASE_BRANCH}",
-                    f"{upstream}/{BASE_BRANCH}",
+                    f"refs/remotes/{remote}/{BASE_BRANCH}",
+                    f"refs/remotes/{upstream}/{BASE_BRANCH}",
                 ],
                 timeout=10,
             )
@@ -1379,7 +1379,7 @@ async def _git_info(path: str) -> dict:
     if st is not None:
         info["dirty"] = len(st) > 0
     remote = await _upstream_remote()
-    behind = await _git(path, "rev-list", "--count", f"HEAD..{remote}/{BASE_BRANCH}")
+    behind = await _git(path, "rev-list", "--count", f"HEAD..refs/remotes/{remote}/{BASE_BRANCH}")
     if behind and behind.isdigit():
         info["behind"] = int(behind)
     ct = await _git(path, "log", "-1", "--format=%ct")
@@ -1391,16 +1391,16 @@ async def _git_info(path: str) -> dict:
 async def _git_ahead(path: str) -> int | None:
     """Patch-unique local commits via git cherry."""
     remote = await _upstream_remote()
-    ch = await _git(path, "cherry", f"{remote}/{BASE_BRANCH}", "HEAD", timeout=12)
+    ch = await _git(path, "cherry", f"refs/remotes/{remote}/{BASE_BRANCH}", "HEAD", timeout=12)
     if ch is not None:
         return sum(1 for ln in ch.splitlines() if ln.startswith("+"))
-    ar = await _git(path, "rev-list", "--count", f"{remote}/{BASE_BRANCH}..HEAD")
+    ar = await _git(path, "rev-list", "--count", f"refs/remotes/{remote}/{BASE_BRANCH}..HEAD")
     return int(ar) if ar and ar.isdigit() else None
 
 
 async def _own_commits_count(path: str) -> int | None:
     remote = await _upstream_remote()
-    out = await _git(path, "rev-list", "--count", f"{remote}/{BASE_BRANCH}..HEAD")
+    out = await _git(path, "rev-list", "--count", f"refs/remotes/{remote}/{BASE_BRANCH}..HEAD")
     return int(out) if out and out.isdigit() else None
 
 
