@@ -7050,6 +7050,7 @@
     },
     "markdownToc": {
       "contents": "Sommaire",
+      "current_section": "Section actuelle",
       "table_of_contents": "Table des matières"
     },
     "matesDock": {

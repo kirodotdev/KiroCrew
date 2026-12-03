@@ -6873,6 +6873,7 @@
     },
     "markdownToc": {
       "contents": "विषय-सूची",
+      "current_section": "वर्तमान अनुभाग",
       "table_of_contents": "विषय-सूची तालिका"
     },
     "matesDock": {

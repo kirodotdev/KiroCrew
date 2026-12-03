@@ -6696,6 +6696,7 @@
     },
     "markdownToc": {
       "contents": "目次",
+      "current_section": "現在のセクション",
       "table_of_contents": "目次"
     },
     "matesDock": {

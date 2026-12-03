@@ -6873,6 +6873,7 @@
     },
     "markdownToc": {
       "contents": "Inhalt",
+      "current_section": "Aktueller Abschnitt",
       "table_of_contents": "Inhaltsverzeichnis"
     },
     "matesDock": {

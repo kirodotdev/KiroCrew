@@ -6696,6 +6696,7 @@
     },
     "markdownToc": {
       "contents": "목차",
+      "current_section": "현재 섹션",
       "table_of_contents": "목차"
     },
     "matesDock": {

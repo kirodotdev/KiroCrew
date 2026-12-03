@@ -19,6 +19,7 @@ import {
 } from './config'
 import { activeWorkerPool, contentCacheKey, fenceLanguage, PierreShell, usePierreThemes, usePierreWorkerPool, useRegisterEditorSurface } from './PierreImpl'
 import { isPierreFilePairWithinBudget } from './renderBudget'
+import { lineRow } from './pierreRows'
 
 export interface EditorMarker {
   severity: 'error' | 'warning' | 'info'
@@ -44,16 +45,6 @@ export type JumpAlign = 'center' | 'top'
 
 /** Frames to wait for the target row to be built after Pierre's reveal. */
 const ALIGN_TOP_MAX_FRAMES = 10
-
-/** The rendered row of a one-based document line inside a Pierre surface. Rows
- *  live in each file's shadow root, keyed by `data-line`. */
-function lineRow(surface: HTMLElement, line: number): Element | null {
-  for (const host of surface.querySelectorAll('diffs-container')) {
-    const row = host.shadowRoot?.querySelector(`[data-line="${line}"]`)
-    if (row) return row
-  }
-  return null
-}
 
 /**
  * Scroll `line` to the top of the editor's scroll box. Pierre's own reveal
