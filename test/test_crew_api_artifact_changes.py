@@ -22,8 +22,8 @@ from test_crew_api_artifacts import _app_creates, _as_app, _request
 
 from kiro_crew import artifacts as artifacts_mod
 from kiro_crew.artifacts import ArtifactPublication
-from kiro_crew.dashboard.handlers import artifacts as dashboard_artifacts
 from kiro_crew.dashboard import crew_api_artifact_changes as changes
+from kiro_crew.dashboard.handlers import artifacts as dashboard_artifacts
 
 audit, clock, store = kit.audit, kit.clock, kit.store
 library = artifacts_kit.library
