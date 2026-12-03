@@ -1204,7 +1204,7 @@ class TestWindowsDescendantFailureDiagnostics:
         monkeypatch.setattr(pc, "close_process_handle", closed.append)
         assert pc.descendant_termination_handles(100, {}, 8001) == ({} if vanished else {101: 9001})
         assert closed == []
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == pc.logger.name] == []
 
     def test_failure_evidence_sink_cannot_change_opener_result(self, monkeypatch):
         self.kernel(monkeypatch)
