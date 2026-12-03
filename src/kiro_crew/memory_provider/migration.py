@@ -253,7 +253,7 @@ class MigrationJob:
             )
         except (KeyError, TypeError, ValueError):
             return None
-        if job.state not in STATES or not _JOB_ID.match(job.id):
+        if job.state not in STATES or not _JOB_ID.fullmatch(job.id):
             return None
         return job
 
@@ -347,7 +347,7 @@ def _append_ledger(job_id: str, lines: Iterable[dict[str, Any]]) -> None:
 def read_ledger(job_id: str) -> list[dict[str, Any]]:
     """The job's ledger. Only a missing file is empty: a damaged or unreadable one
     raises, so verify and undo never read "nothing written" from it."""
-    if not _JOB_ID.match(job_id):
+    if not _JOB_ID.fullmatch(job_id):
         return []
     try:
         raw = (_dir() / f"{job_id}.ledger.jsonl").read_text(encoding="utf-8")
@@ -383,7 +383,7 @@ def _load(job_id: str) -> MigrationJob | None:
 
 
 def get_job(job_id: str) -> MigrationJob | None:
-    if not _JOB_ID.match(job_id):
+    if not _JOB_ID.fullmatch(job_id):
         return None
     with _live_lock:
         live = _live.get(job_id)
@@ -399,7 +399,7 @@ def get_job(job_id: str) -> MigrationJob | None:
 def list_jobs() -> list[MigrationJob]:
     """Every kept job, newest first."""
     try:
-        names = [p.stem for p in _dir().glob("*.json") if _JOB_ID.match(p.stem)]
+        names = [p.stem for p in _dir().glob("*.json") if _JOB_ID.fullmatch(p.stem)]
     except OSError:
         return []
     jobs = [job for job in (get_job(name) for name in names) if job is not None]

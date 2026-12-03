@@ -90,7 +90,7 @@ class MemoryProvidersConfig:
             if unknown:
                 errors.append(f"{where} has unknown keys: {', '.join(unknown)}")
             pid = entry.get("id")
-            if not isinstance(pid, str) or not MEMORY_PROVIDER_ID_RE.match(pid):
+            if not isinstance(pid, str) or not MEMORY_PROVIDER_ID_RE.fullmatch(pid):
                 errors.append(f"{where}.id must match {MEMORY_PROVIDER_ID_RE.pattern}")
                 continue
             if pid in seen:
@@ -105,7 +105,7 @@ class MemoryProvidersConfig:
                 errors.append(f"{where}.displayName is longer than {MEMORY_PROVIDER_NAME_MAX}")
                 continue
             route = entry.get("route")
-            if not isinstance(route, str) or not MEMORY_PROVIDER_ROUTE_RE.match(route):
+            if not isinstance(route, str) or not MEMORY_PROVIDER_ROUTE_RE.fullmatch(route):
                 errors.append(f"{where}.route must be a plain path below the app's API")
                 continue
             description = entry.get("description", "")
@@ -118,7 +118,7 @@ class MemoryProvidersConfig:
                 )
                 continue
             page = entry.get("settingsPage", "")
-            if page and (not isinstance(page, str) or not MEMORY_PROVIDER_PAGE_RE.match(page)):
+            if page and (not isinstance(page, str) or not MEMORY_PROVIDER_PAGE_RE.fullmatch(page)):
                 errors.append(f"{where}.settingsPage must be a page path such as /settings")
                 continue
             providers.append(
