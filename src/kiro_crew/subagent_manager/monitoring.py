@@ -1117,10 +1117,10 @@ class OrphanStallMonitor(ManagerComponent):
             )
             if want_settled:
                 sample = _proc_subtree_sample(pid, pss=True)
+            elif pid in samples:
+                sample = samples[pid]
             else:
-                sample = samples.get(pid)
-                if sample is None:
-                    sample = samples[pid] = _proc_subtree_sample(pid)
+                sample = samples[pid] = _proc_subtree_sample(pid)
             if info._rss_generation != generation:
                 # The run was respawned while this off-loop read was in flight:
                 # the reading describes the dead process and must not settle
