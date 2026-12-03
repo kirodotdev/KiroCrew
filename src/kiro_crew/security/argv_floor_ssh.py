@@ -387,7 +387,7 @@ _EMPTY_EXPANSION_RE = re.compile(r"\$\(\s*\)|`\s*`")
 # ponytail: fan-out ceiling. Expansion stops at 256 generated words and the caller
 # DENIES (fail-closed) -- a wider product is pathological and enumerating it is DoS.
 # Set while the floors read a command value that names no literal self host
-# (``argv_floor_git_tar._reenter_floors``): every host is then read with no DNS.
+# (``argv_floor_git_tar_carried._reenter_floors``): every host is then read with no DNS.
 def _ssh_verb_basename(token: str) -> str:
     """*token*'s program basename as ``_ssh_family_verb`` reads it (``ssh.exe`` is ``ssh``)."""
     base = _program_basename(_strip_redirect(token.strip("\"'")))
