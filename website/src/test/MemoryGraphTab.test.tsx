@@ -1618,6 +1618,42 @@ describe('the memory graph over every memory', () => {
     expect(screen.getByTestId('memory-graph-labels').textContent).toBe('topic')
   })
 
+  it('stands each topic name on a drawn memory of that topic when no title fits, and keeps it there on a small pan', async () => {
+    // Topic 0's memories lie around its centre, none on it; topic 1's centre is on screen, its one memory far off.
+    const long = 'word '.repeat(80)
+    const nodes = [node('aa', 'episode', -50, 0), node('bb', 'episode', 50, 0), node('cc', 'episode', 0, 40), { ...node('dd', 'episode', 3000, 0), cluster: 1 }].map(n => ({ ...n, label: long }))
+    const summary = overview()
+    summary.clusters.push({ id: 1, x: 40, y: -40, r: 10, count: 1, label: 'far' })
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(summary as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes, cursor: null } as never)
+    renderTab()
+    const g = await drawn(4)
+    const layer = screen.getByTestId('memory-graph-labels')
+    await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)
+    const clock = cameraClock()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    // The one name's anchor (its box centre) is where one of its topic's memories is on screen.
+    const anchoredOn = () => {
+      const w = 800, h = 420, o = 2048, { k, x, y } = g.view
+      const cx = (w / 2 - x + k * o - (k * w) / 2) / k, cy = (y - h / 2 + k * o + (k * h) / 2) / k
+      const shown = [...layer.children].filter(el => Number((el as HTMLElement).style.opacity || 1) > 0.99) as HTMLElement[]
+      expect(shown).toHaveLength(1)
+      const ax = parseFloat(shown[0].style.left) + parseFloat(shown[0].style.width) / 2, ay = parseFloat(shown[0].style.top) + parseFloat(shown[0].style.height) / 2
+      const on = nodes.filter(n => n.cluster === 0).map(n => ({ x: w / 2 + (n.x - cx) * k, y: h / 2 - (n.y - cy) * k })).filter(p => Math.hypot(p.x - ax, p.y - ay) < 0.5)
+      expect(on).toHaveLength(1)
+      return on[0]
+    }
+    const first = anchoredOn()
+    finger('pointerdown', screen.getByTestId('memory-graph-canvas'), 400, 210)
+    for (let i = 1; i <= 6; i++) { finger('pointermove', window, 400 + 3 * i, 210 + 2 * i); await clock.frame(16) }
+    finger('pointerup', window, 418, 222)
+    await clock.settle()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    // The same memory, moved with the pan.
+    const after = anchoredOn()
+    expect([after.x - first.x, after.y - first.y].map(Math.round)).toEqual([18, 12])
+  })
+
   it('wraps hover labels inside the canvas and omits incomplete or oversized text', async () => {
     const nodes = [
       { ...node('edge', 'episode', 125, 0), label: 'After the ACP repair the graph is readable again after zooming' },
@@ -1663,6 +1699,8 @@ describe('the memory graph over every memory', () => {
     await waitFor(() => expect(g.view.k).toBeCloseTo(k0, 5))
   })
 
+  /** A memory with a title too long to fit at the topic's centre: zoomed in past the others, the topic is named on it. */
+  const underTopic = () => vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [...NODES, { ...node('dd', 'episode', 0, 0), label: 'word '.repeat(80) }], cursor: null } as never)
   const finger = (type: string, target: EventTarget, x: number, y: number) => {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y })
     Object.assign(event, { pointerId: 7, pointerType: 'touch' })
@@ -1670,8 +1708,9 @@ describe('the memory graph over every memory', () => {
   }
 
   it('keeps each name on its place in every frame of a one-finger pan, and keeps the same names', async () => {
+    underTopic()
     renderTab()
-    const g = await drawn()
+    const g = await drawn(4)
     await zoomIn(g, 3)
     const layer = screen.getByTestId('memory-graph-labels')
     await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)
@@ -1701,8 +1740,9 @@ describe('the memory graph over every memory', () => {
   })
 
   it('holds every name on its mark while a finger rests mid-pan, and places them again once it lifts', async () => {
+    underTopic()
     renderTab()
-    const g = await drawn()
+    const g = await drawn(4)
     await zoomIn(g, 3)
     const layer = screen.getByTestId('memory-graph-labels')
     await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)
@@ -1757,8 +1797,9 @@ describe('the memory graph over every memory', () => {
   })
 
   it('hides a name a pan carries past the canvas edge, and only that one, so no name shows cut', async () => {
+    underTopic()
     renderTab()
-    const g = await drawn()
+    const g = await drawn(4)
     await zoomIn(g, 3)
     const layer = screen.getByTestId('memory-graph-labels')
     await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)

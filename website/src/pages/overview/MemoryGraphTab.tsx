@@ -22,7 +22,7 @@ import { KindPills } from './memoryPage/KindPills'
 import type { KindTab } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
-  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, screenRectToBox, showsNodes, drawnInBox, DRAW_MARGIN, followOffset,
+  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, topicAnchors, screenRectToBox, showsNodes, drawnInBox, DRAW_MARGIN, followOffset,
   morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, PAGE_ROWS, gridStep, tilesFor } from './memoryGraph/nodeCache'
@@ -347,6 +347,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     }
     return w
   }, [])
+  /** The memory each topic name stood on in the last placement that anchored names on memories (topicAnchors). */
+  const topicAnchorRef = useRef(new Map<number, string>())
   const placeOverlay = useCallback((keepPrevious = false) => {
     const shown = shownRef.current, view = viewRef.current, size = sizeRef.current
     // A topic is named over its cluster in a deeper shade of the cluster's colour, as data maps do.
@@ -360,8 +362,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const lit = fadeRef.current.to
     // The names on screen now: a settle keeps them first and adds others only where there is room.
     const shownIds = new Set(labelsRef.current.map(l => l.id))
-    const topics = () => {
-      const named = clusters.filter(c => c.label && c.count > 0 && (!lit || lit.clusters.has(c.id)))
+    // `anchors` stands each name on a drawn memory of its topic instead of the topic's
+    // centre; `only` leaves out a topic with none on screen.
+    const topics = (anchors?: Map<number, { at: { x: number; y: number } }>, only = false) => {
+      const named = clusters.filter(c => c.label && c.count > 0 && (!lit || lit.clusters.has(c.id)) && (!only || anchors?.has(c.id)))
       const order = topicOrder(named, view, size, boundsRef.current, zoom)
       const px = topicPx(size.width)
       return named.map((c, i) => {
@@ -369,26 +373,29 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const lines = topicLinesFor(hits ? litTopic(c.label!, fmtNumber(hits)) : c.label!, line => widthOf(line, px, true), topicLinePx(size.width), 2 * c.r * view.k)
         // A name already shown keeps its place while its cluster stays in view and big enough.
         const keep = shownIds.has(`c${c.id}`) && 2 * c.r * view.k >= KEEP_TOPIC_PX
-        return { id: `c${c.id}`, at: toScreen(view, size, c), text: lines.join(' '), lines, rank: -order[i] + (keep ? KEEP_RANK : 0), kept: keep, px, color: tint.get(c.id), centred: true, room: 2 * c.r * view.k }
+        return { id: `c${c.id}`, at: anchors?.get(c.id)?.at ?? toScreen(view, size, c), text: lines.join(' '), lines, rank: -order[i] + (keep ? KEEP_RANK : 0), kept: keep, px, color: tint.get(c.id), centred: true, room: 2 * c.r * view.k }
       })
     }
     let cands: LabelCandidate[]
     let marks: ScreenMark[] = []
+    const seen: { n: GraphNodeRow; at: { x: number; y: number } }[] = []
+    // In the memories view a topic's name stands on one of its memories on screen:
+    // its centre may lie between them (a small topic's, or any zoomed in close).
+    let anchors: ReturnType<typeof topicAnchors> | undefined
+    const anchor = () => (anchors ??= topicAnchors(seen, new Map(clusters.map(c => [c.id, toScreen(view, size, c)])), topicAnchorRef.current))
     if (shown.mode === 'clusters') cands = topics()
     else {
       const markPx = dotPx(view, size, boundsRef.current)
       // Only what is on screen is counted and named: cutting a label for each of
       // tens of thousands of memories cost a settle hundreds of ms on a phone.
       // While a set is lit, only its hits are named.
-      const seen: { n: GraphNodeRow; at: { x: number; y: number } }[] = []
       for (const n of shown.items) {
         if (lit && !lit.glow.has(n.id)) continue
         const at = toScreen(view, size, n)
         if (at.x >= 0 && at.y >= 0 && at.x <= size.width && at.y <= size.height) seen.push({ n, at })
-        if (seen.length > DENSE_LABELS) break
       }
       // A dense view names its topics; single memories get names once few are on screen.
-      if (seen.length > DENSE_LABELS) cands = topics()
+      if (seen.length > DENSE_LABELS) cands = topics(anchor())
       else {
         // Each memory is named by its short title over at most two lines, never
         // cut: one that does not fit, or would cover others, is left unnamed.
@@ -407,10 +414,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const grid = labelGrid(size, topicLinePx(size.width), nameH)
     const placed = placeLabels(cands, size, budget, widthOf, marks, marks.length ? undefined : grid, avoid)
     // A sparse view can have no title that fits; keep naming its topics then.
-    const next = placed.length ? placed : placeLabels(topics(), size, MAX_LABELS, widthOf, [], grid, avoid)
+    const next = placed.length ? placed : placeLabels(topics(shown.mode === 'nodes' ? anchor() : undefined, shown.mode === 'nodes'), size, MAX_LABELS, widthOf, [], grid, avoid)
     // A camera move may leave every topic anchor off screen before any title
     // fits. Hold the last names until there is a replacement, not an empty set.
-    if (next.length || !keepPrevious) setLabels(next)
+    if (next.length || !keepPrevious) {
+      const used = anchors
+      topicAnchorRef.current = new Map(used ? next.flatMap(l => { const a = used.get(Number(l.id.slice(1))); return a ? [[Number(l.id.slice(1)), a.id] as const] : [] }) : [])
+      setLabels(next)
+    }
   }, [clusters, setLabels, widthOf])
 
   const linksRef = useRef<DrawnLink[]>([])

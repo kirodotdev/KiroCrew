@@ -284,6 +284,26 @@ export function topicLinesFor(text: string, widthOf: (line: string) => number, m
   return wrapped.join(' ') === lines.join(' ') && Math.max(...wrapped.map(widthOf)) <= narrow ? wrapped : lines
 }
 
+/**
+ * Where each topic's name stands in a memories view that names topics because
+ * no memory title fits: on a memory of that topic drawn on screen (`onScreen`),
+ * so the name sits on one of its own discs, never in the space between them.
+ * That is the memory nearest the topic's centre on screen (`centres`), or the
+ * one the name stood on last time (`last`) while it stays on screen, so a small
+ * pan does not move a name being read. A topic with no memory on screen is left out.
+ */
+export function topicAnchors(onScreen: { n: { id: string; cluster: number }; at: Point }[], centres: Map<number, Point>, last: Map<number, string>): Map<number, { id: string; at: Point; d: number }> {
+  const out = new Map<number, { id: string; at: Point; d: number }>()
+  for (const { n, at } of onScreen) {
+    const c = centres.get(n.cluster)
+    if (!c) continue
+    const d = last.get(n.cluster) === n.id ? -1 : Math.hypot(at.x - c.x, at.y - c.y)
+    const best = out.get(n.cluster)
+    if (!best || d < best.d) out.set(n.cluster, { id: n.id, at, d })
+  }
+  return out
+}
+
 /** Clear space kept around every label, so no two ever touch. */
 export const LABEL_GAP = 8
 /** Between two names that each sit inside their own disc: the discs already keep them apart. */

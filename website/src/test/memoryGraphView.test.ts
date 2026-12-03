@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, NODE_BUDGET, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, showsNodes, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor } from '../pages/overview/memoryGraph/graphView'
+import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, NODE_BUDGET, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, showsNodes, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor, topicAnchors } from '../pages/overview/memoryGraph/graphView'
 import { KIND_SIZE, oklchToRgb, topicColors } from '../pages/overview/memoryGraph/graphColors'
 
 const size = { width: 800, height: 600 }
@@ -16,6 +16,20 @@ describe('when the memory graph opens a cluster into memories', () => {
 })
 
 describe('memory graph labels', () => {
+  it('stands a topic name on its memory nearest the centre, keeps the one it stood on while it is on screen, and skips a topic with none', () => {
+    const at = (x: number, y: number) => ({ x, y })
+    const onScreen = [
+      { n: { id: 'a', cluster: 0 }, at: at(130, 100) }, { n: { id: 'b', cluster: 0 }, at: at(110, 100) },
+      { n: { id: 'c', cluster: 1 }, at: at(400, 300) },
+    ]
+    const centres = new Map([[0, at(100, 100)], [1, at(390, 300)], [2, at(600, 300)]])
+    const fresh = topicAnchors(onScreen, centres, new Map())
+    expect([...fresh.keys()].sort()).toEqual([0, 1])
+    expect(fresh.get(0)).toMatchObject({ id: 'b', at: at(110, 100) })
+    expect(topicAnchors(onScreen, centres, new Map([[0, 'a']])).get(0)).toMatchObject({ id: 'a', at: at(130, 100) })
+    expect(topicAnchors(onScreen.slice(1), centres, new Map([[0, 'a']])).get(0)).toMatchObject({ id: 'b' })
+  })
+
   const width = () => 120
   it('never draws two labels that touch, nor the same text twice', () => {
     const cands = [
