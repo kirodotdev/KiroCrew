@@ -22,6 +22,7 @@ from redaction_structured_cases import (
     benign_cases,
     github_classic,
     jwt,
+    link_token,
     secret_cases,
     session_token,
     synth,
@@ -786,6 +787,9 @@ def _adversarial() -> list[tuple[str, Callable[[int], str]]]:
         # whose every length could end where a second token starts.
         ("pypi_glued", fill("pypi-" + "x" * 8)),
         ("pair_long_first", fill(" pypi-" + "M" * 1024)),
+        # A token glued after every link token, and after every secret beside a key ID.
+        ("link_glued", fill(link_token() + "pypi-" + "x" * 8)),
+        ("key_id_pair_glued", fill(f"{aws_key_id()} {aws_secret()}pypi-" + "x" * 8 + " ")),
         ("b64_run", fill("A")),
         ("session_run", fill("A", lead="SessionToken=")),
         ("mask_run_lower", fill("x")),
