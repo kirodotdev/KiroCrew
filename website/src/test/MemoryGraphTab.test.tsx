@@ -1700,6 +1700,36 @@ describe('the memory graph over every memory', () => {
     finger('pointerup', window, 228, 232)
   })
 
+  it('places the names from the view the marks were drawn with when a draw comes before the move is applied', async () => {
+    renderTab()
+    const g = await drawn()
+    await zoomIn(g, 3)
+    const layer = screen.getByTestId('memory-graph-labels')
+    await waitFor(() => expect(layer.children.length).toBeGreaterThan(0), LAZY_INIT)
+    const clock = cameraClock()
+    for (let i = 0; i < 60; i++) await clock.frame(16)
+    await clock.settle()
+    for (let i = 0; i < 10; i++) await clock.frame(16)
+    const names = [...layer.children] as HTMLElement[]
+    expect(names.length).toBeGreaterThan(0)
+    const start = { ...g.view }
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    finger('pointerdown', canvas, 300, 200)
+    for (let i = 1; i <= 4; i++) {
+      finger('pointermove', window, 300 - 20 * i, 200)
+      // cosmos.gl draws with the transform it holds before the frame hands it this move.
+      act(() => g.drew())
+      for (const el of names) {
+        const [x, y] = el.style.translate.split(' ').map(parseFloat)
+        expect(x).toBeCloseTo(g.view.x - start.x, 5)
+        expect(y).toBeCloseTo(g.view.y - start.y, 5)
+      }
+      await clock.frame(16)
+    }
+    expect(g.view.x - start.x).toBeLessThan(-40)
+    finger('pointerup', window, 220, 200)
+  })
+
   it('holds every name on its mark while a finger rests mid-pan, and places them again once it lifts', async () => {
     renderTab()
     const g = await drawn()

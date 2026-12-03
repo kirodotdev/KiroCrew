@@ -145,6 +145,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cosmosRef = useRef<CosmosGraph | null>(null)
   const originRef = useRef<{ ox: number; oy: number } | null>(null)
   const viewRef = useRef<View>({ cx: 0, cy: 0, k: 1 })
+  /** The view last handed to cosmos.gl (applyView): the one its marks are drawn with,
+   *  which a pointer move can leave behind viewRef until the next frame applies it. */
+  const drawnViewRef = useRef<View | null>(null)
   const sizeRef = useRef<Size>({ width: 800, height: MIN_CANVAS })
   const shownRef = useRef<Shown>({ mode: 'clusters', items: [] })
   /** The marks' places before the store was read again, kept until the view's new tiles are in. */
@@ -220,8 +223,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const from = labelViews.current.get(l)
     if (!from) return
     // The name rides its point: a title beside its mark keeps its screen gap from it.
+    // It follows the view the marks were drawn with, not a newer one not yet applied.
     const size = sizeRef.current
-    const d = followOffset(from, viewRef.current, size, l.at)
+    const d = followOffset(from, drawnViewRef.current ?? viewRef.current, size, l.at)
     el.style.translate = `${d.x}px ${d.y}px`
     // A name the move carries past the canvas edge fades out instead of showing
     // cut; the settle places it whole again. A name the last placement dropped
@@ -327,6 +331,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const g = cosmosRef.current, o = originRef.current
     if (!g || !o) return
     const { cx, cy, k } = viewRef.current, { width: w, height: h } = sizeRef.current
+    drawnViewRef.current = { cx, cy, k }
     g.setViewTransform({ k, x: w / 2 - k * cx + k * o.ox - (k * w) / 2, y: h / 2 + k * cy - k * o.oy - (k * h) / 2 })
   }, [])
 
@@ -1064,7 +1069,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       setCanvasError(err)
       return
     }
-    cosmosRef.current = g
+    cosmosRef.current = g; drawnViewRef.current = null
     /** The motion ended: by cosmos.gl's signal, or at its deadline with `final`, its own
      *  places, put first so the memories end there. What waited runs in a task of its own,
      *  after any motion started in the same call, and waits again for that one. */

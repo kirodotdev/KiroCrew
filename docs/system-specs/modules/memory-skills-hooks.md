@@ -2603,7 +2603,9 @@ Per-frame JavaScript changes only uniforms and requests one draw, never iterates
 points. An idle graph has no motion of its own and asks for no animation frame;
 activation requests every animation frame until its last light has faded. After
 each frame cosmos.gl draws, and after an empty graph clears its canvas, the
-`kcAfterDraw` hook moves the names with the marks in that same frame. The same
+`kcAfterDraw` hook moves the names with the marks in that same frame, from the
+view last handed to cosmos.gl (the one the marks were drawn with), never a
+pointer move not yet applied, so names and marks share one camera. The same
 script adds `setLinkColorsNow(rgba)` to cosmos.gl's Graph: it uploads colours for
 the links already drawn and asks for one draw, with no `render()`, so a motion
 that is running keeps running. The next draw uses exactly those as the links'
