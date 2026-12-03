@@ -36,6 +36,8 @@ const OFF_STACK: Record<string, string> = {
     'its page-wide keydown listener only ends the folder-order hold; it never acts on Escape',
   'pages/chat-sidebar/rename.ts':
     'its page-wide keydown listener only records that the last input was a key; it never acts on Escape',
+  'components/CommandPalette.tsx':
+    'its page-wide keydown listener handles Tab, Backspace and Alt+Enter only; the palette closes on Escape through useListKeyboardNav',
 }
 
 /** Listeners that predate the stack. They move onto it when they collide
@@ -55,7 +57,6 @@ const PREDATES_STACK = [
   'components/AgentSelector.tsx',
   'components/AgentSkillsEditor.tsx',
   'components/ArtifactPanel.tsx',
-  'components/CommandPalette.tsx',
   'components/CommentThreadPopover.tsx',
   'components/DiagramLightbox.tsx',
   'components/FrameLinkChip.tsx',
@@ -81,13 +82,10 @@ const PREDATES_STACK = [
   'lib/quietFocusReturn.ts',
   'linkPreview/LinkPreviewLayer.tsx',
   'pages/ChannelPage.tsx',
-  'pages/chat/page/welcomeState.ts',
   'pages/connections/ConnectionsPageCard.tsx',
   'pages/knowledge/index.tsx',
   'pages/members/BotSessionsPanelTab.tsx',
-  'pages/members/CrewProfilePanel.tsx',
   'pages/useArtifactDetailPageEditor.ts',
-  'shell/appShell.tsx',
 ]
 
 function escapeListeners(): { file: string; onStack: boolean }[] {
