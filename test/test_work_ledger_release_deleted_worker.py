@@ -192,8 +192,7 @@ async def test_overlapping_deletes_of_one_worker_release_one_at_a_time(monkeypat
         return web.json_response({}, status=409)
 
     monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.work_ledger_conductor._record_conductor_write",
-        _release_that_fails_after_removing_the_binding,
+        routes, "_record_conductor_write", _release_that_fails_after_removing_the_binding
     )
 
     first = asyncio.create_task(release_deleted_worker(_state(), HISTORY_KEY))

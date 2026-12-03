@@ -92,6 +92,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         session_is_bound_worker,
     )
     from kiro_crew.dashboard.handlers.work_ledger_conductor import (  # noqa: F401
+        _RELEASE_LOCKS,
         CODE_WORKER_RELEASE_UNRECORDED,
         DISPATCH_FIELD,
         RECORD_ACTIONS,
@@ -111,6 +112,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_granted_bind_too_deep,
         _refuse_release,
         _refuse_unowned_worker,
+        _release_deleted_worker_locked,
         _set_pair_field,
         _widest_retired_bindings,
         _worker_slot,
