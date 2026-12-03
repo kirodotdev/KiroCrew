@@ -250,6 +250,10 @@ class TaskControls:
         "_max_credits",
         "_provider",
         "_stats_before",
+        "_stats_seen",
+        "_credits_seen",
+        "_credits_banked",
+        "_stats_stopped",
         "_seen",
         "steps",
         "credits",
@@ -271,6 +275,13 @@ class TaskControls:
         self._max_credits = max_credits
         self._provider: Any = None
         self._stats_before: Any = None
+        # The prompt stats last read, its credits, and every earlier prompt's: a
+        # continuation prompt installs fresh stats, so the task's spend is their sum.
+        self._stats_seen: Any = None
+        self._credits_seen = 0.0
+        self._credits_banked = 0.0
+        # The prompt a stop cancelled; a later prompt of the turn is cancelled too.
+        self._stats_stopped: Any = None
         self._seen: set[str] = set()
         self.steps = 0
         self.credits = 0.0
@@ -307,19 +318,26 @@ class TaskControls:
         """Whether every permission request is asked of :meth:`floor`."""
         return self.needs_spec or self._max_turns is not None or self._max_credits is not None
 
-    def spec_refusal(self, agent: str) -> str:
+    def spec_refusal(self, agent: str, launch: str = "") -> str:
         """Why the app's own *agent* cannot run under these controls, or ``""``. Blocking.
 
-        Reads the app's registered spec by its path (``agent_launch``'s reader, which
-        proves it declares *agent*), refuses one that approves any call itself
-        (:func:`preapproves`), and narrows the allowlist to its ``tools`` (:func:`narrow`),
-        refusing an empty result.
+        Reads the spec the task launches by its path: the launch copy *launch* kiro-cli
+        is asked for (``agent_launch.read_launch_copy``), else the app's registered
+        spec (``agent_launch``'s reader, which proves it declares *agent*), which KAS
+        reads. Refuses one that approves any call itself (:func:`preapproves`), and
+        narrows the allowlist to its ``tools`` (:func:`narrow`), refusing an empty
+        result. The pool asks it before the task waits for a place, and the turn asks
+        it again of the copy it launches, once it holds the key's claim lock, so the
+        spec judged is the spec that runs.
         """
         from kiro_crew.apps import bridges
-        from kiro_crew.apps.agent_launch import _read_registered_spec
+        from kiro_crew.apps.agent_launch import _read_registered_spec, read_launch_copy
 
         try:
-            spec = _read_registered_spec(self._app, agent, bridges._kiro_agents_dir())
+            if launch:
+                spec = read_launch_copy(launch)
+            else:
+                spec = _read_registered_spec(self._app, agent, bridges._kiro_agents_dir())
         except Exception:  # noqa: BLE001 - an unreadable spec cannot be narrowed
             logger.warning("an app agent's registered spec could not be read for its task")
             return "the agent's registered spec could not be read"
@@ -353,20 +371,32 @@ class TaskControls:
             self._seen.add(call_id)
         self.steps += 1
 
-    def _live_credits(self) -> float:
+    def _current_stats(self) -> Any:
         from kiro_crew.llm_helpers import _billing_stats
 
-        stats = _billing_stats(self._provider)
-        if stats is None or stats is self._stats_before:
-            return 0.0
-        try:
-            value = float(getattr(stats, "credits", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            return 0.0
-        return value if math.isfinite(value) else 0.0
+        return _billing_stats(self._provider)
+
+    def _live_credits(self) -> float:
+        """The credits the task has been billed so far, every prompt of it summed."""
+        stats = self._current_stats()
+        if stats is not self._stats_seen:
+            # A new prompt: the one read before it is finished, and its credits stand.
+            self._credits_banked += self._credits_seen
+            self._stats_seen, self._credits_seen = stats, 0.0
+        if stats is not None and stats is not self._stats_before:
+            try:
+                value = float(getattr(stats, "credits", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                value = 0.0
+            self._credits_seen = value if math.isfinite(value) and value > 0 else 0.0
+        return self._credits_banked + self._credits_seen
 
     def _check_budget(self) -> None:
         if self.stopped:
+            # A prompt the turn sends after the stop (a timed-out continuation) is
+            # cancelled as well.
+            if self._current_stats() is not self._stats_stopped:
+                self._cancel_turn()
             return
         if self._max_turns is not None and self.steps > self._max_turns:
             self._stop(STOP_MAX_TURNS)
@@ -375,9 +405,14 @@ class TaskControls:
 
     def _stop(self, why: str) -> None:
         self.stopped = why
+        self._cancel_turn()
+
+    def _cancel_turn(self) -> None:
+        """Ask the provider to cancel the prompt in flight, once per prompt."""
         provider = self._provider
-        if provider is None or self._cancel is not None:
+        if provider is None or (self._cancel is not None and not self._cancel.done()):
             return
+        self._stats_stopped = self._current_stats()
 
         async def _cancel() -> None:
             try:

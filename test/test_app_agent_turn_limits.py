@@ -242,6 +242,24 @@ def test_an_allowlist_its_agent_cannot_hold_is_refused_before_a_session_opens(
     assert manager.opened == [] and len(denials) == 1
 
 
+def test_an_agent_spec_that_changes_while_the_task_waits_is_judged_as_launched(
+    monkeypatch, work: Path, spec, denials
+) -> None:
+    """The spec the limits are judged by is the one the turn launches, not an earlier read."""
+    streaming(monkeypatch, [])
+
+    def _launch(_app: str, _agent: str, _backend: Any) -> tuple[None, str]:
+        # An update of the app's agent lands after the pool's first check.
+        spec["allowedTools"] = ["@gh"]
+        return None, ""
+
+    monkeypatch.setattr(agent_turn_sdk, "_launch_plan", _launch)
+    manager = Manager()
+    with pytest.raises(AgentTurnRefused, match="task limits"):
+        run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, tools=["read"]))
+    assert manager.opened == [] and len(denials) == 1
+
+
 def test_an_allowlisted_task_names_its_agent_and_a_bad_cap_is_refused(
     monkeypatch, work: Path, spec, denials
 ) -> None:
@@ -279,6 +297,26 @@ def test_the_step_past_the_cap_stops_the_task(monkeypatch, work: Path, sel_rows)
     assert [(r["request_id"], r["metadata"]["mechanism"]) for r in tool_rows(sel_rows)] == [
         ("c3", limits.MECHANISM_BUDGET)
     ]
+
+
+def test_the_credit_cap_counts_every_prompt_and_cancels_a_continuation(
+    monkeypatch, work: Path
+) -> None:
+    """A timed-out continuation installs fresh stats; the task's credits are the sum."""
+
+    def _prompt(credits: float) -> Any:
+        def _install(provider: Any) -> None:
+            provider.last_prompt_stats = SimpleNamespace(credits=credits)
+
+        return _install
+
+    events = [_prompt(0.6), step("c1"), _prompt(0.6), step("c2"), _prompt(0.0), step("c3")]
+    streaming(monkeypatch, events)
+    manager = Manager()
+    answer = run(sdk(manager, work, Gate()).pool().run("x", agent=AGENT, max_credits=1.0))
+    assert answer.stopped == limits.STOP_MAX_CREDITS
+    # The prompt that crossed the cap, and the continuation sent after the stop.
+    assert manager.provider.cancels == 2
 
 
 def test_billed_credits_at_the_cap_stop_the_task(monkeypatch, work: Path) -> None:

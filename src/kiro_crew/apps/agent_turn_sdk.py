@@ -710,6 +710,12 @@ class AgentTurnSDK:
 
         async with _claim_lock(key):
             launch = await self._require_launch(sessions, key, asked)
+            if controls is not None and controls.needs_spec:
+                # The spec a task's limits are judged by is the one this turn launches,
+                # read once its copy is published and while the key's claim is held.
+                over_limits = await asyncio.to_thread(controls.spec_refusal, asked, launch)
+                if over_limits:
+                    raise self._refuse(asked, over_limits, by="task limits")
             # On kiro-cli the process runs the app's launch copy, from the empty launch
             # directory, while the session works in its own cwd (``apps.agent_launch``).
             try:

@@ -164,6 +164,8 @@ def streaming(monkeypatch: pytest.MonkeyPatch, events: list[Any]) -> dict[str, A
                 event(provider)
                 continue
             await kwargs["on_event"](event)
+            # A real stream reads its next event off the pipe: other tasks run between.
+            await asyncio.sleep(0)
             if event.kind == EVENT_PERMISSION_REQUEST:
                 await llm_helpers._resolve_permission(
                     provider,

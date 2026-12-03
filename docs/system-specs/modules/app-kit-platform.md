@@ -9100,7 +9100,11 @@ calls, one per call id, from the turn's stream and its permission requests) and 
   `agent_launch._read_registered_spec` (`narrow`: `*` keeps every entry, `@builtin` every
   built-in, `@server` that server's entries, an allowlist `@server` against a spec naming
   some of its tools keeps those tools); a name the spec does not declare is dropped, and
-  an empty result refuses the call. A spec that cannot be read refuses it too. A
+  an empty result refuses the call. A spec that cannot be read refuses it too. The spec
+  is judged twice: before the task waits for a place, and again inside `_gated_turn`,
+  under the key's claim lock, of the copy the turn launches (`read_launch_copy` on
+  kiro-cli, the registered file KAS reads), so an update to the agent during the wait is
+  judged before any session starts, with one denial row ("refused by task limits"). A
   permission request is on the list only by the identity the host read from the frame
   (`mcp_identity_trusted` and the stamped `tool_name`: a built-in answers to
   `tool_names.builtin_names`, deny-only aliases left out, an MCP call to `@server` and
@@ -9116,10 +9120,12 @@ calls, one per call id, from the turn's stream and its permission requests) and 
   positive number) the billed credits. The step past the cap, or any event once the
   credits on the session's live stats reach their cap, stops the task: the provider is
   asked to cancel in a task of its own (so the stream keeps reading the backend's
-  cancelled end), every later permission request is refused (`turn_budget`), and the
-  cancel is settled, bounded, before the session is destroyed. Kiro and KAS report a
-  prompt's credits when the prompt closes, so the credit cap stops a call there and no
-  sooner.
+  cancelled end), every later permission request is refused (`turn_budget`), a prompt the
+  turn sends after the stop (a timed-out continuation) is cancelled too, and the cancel
+  is settled, bounded, before the session is destroyed. The credits are the task's: each
+  prompt installs fresh stats, so a finished prompt's credits are kept when the next
+  prompt's stats appear and added to the live prompt's. Kiro and KAS report a prompt's
+  credits when the prompt closes, so the credit cap stops a call there and no sooner.
 * **The floor.** Every permission request of a task with an allowlist or a cap is asked
   first of `TaskControls.floor`, through `stream_and_collect`'s `turn_floor` into
   `_resolve_permission`, right after a reject-all policy and before the spec hooks, the
@@ -11037,15 +11043,6 @@ False. That is what lets an app tell a grant a person took away from a slot it n
 granted (a new slot after a restart), and not mint it again over the person's choice. It
 only reads: `scope_remaining_secs` neither expires a lapsed grant nor writes a row, and a
 malformed name raises `ValueError` as `hold` does.
-
-**A pooled task's grant** (level 44). `hold_turn_grant(app, name, *, ttl_secs, holds)` is
-the slot-less form of `hold`, for an unattended pooled task (§32a): no slot, a scope of its
-own namespace (`turn_scope`, `app:<app>:turn:<name>:autoapprove`, so no slot grant an app
-names can address it), *holds* the caller seam's own declaration reading (there
-`permissions.unattended`, never `workerAutoApprove`) asked before the mint and again once
-the scope is registered, the same `activate_scoped` ceiling, audit and cap, and the same
-`_held` registry, so `revoke_app` ends it with the app. `turn_grant_live` is the
-per-approval `is_scope_active` read and `release_turn_grant` ends it when the task does.
 
 **Seam level.** The seam itself adds no level; an app feature-detects it
 with `getattr(ctx, "auto_approve", None)`, which is `None` on an older host and for an app
