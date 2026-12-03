@@ -23,7 +23,8 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_tool_search_wire``.
 
 ``_with_mcp_sign_in_storage`` (a plain function handed the runtime) also writes
-``_mcp_secret_server`` and ``_mcp_prereg_sent``.
+``_mcp_secret_server`` and ``_mcp_prereg_sent``, and ``_with_mcp_apps`` writes
+``_mcp_apps_declared``.
 
 Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
 ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_tool_search``,
@@ -45,6 +46,7 @@ from kiro_crew import agent_scratch, build_reuse, member_essential_context, plat
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_cli_settings,
+    kas_mcp_apps,
     kas_memory,
     kas_secret_storage,
     kas_shared_model_picker,
@@ -1376,6 +1378,7 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     projected would turn deferral on for a session with no loader.
     An unreadable spec grants nothing (fail closed: ``enabled: false``).
     ``secretStorage`` is added first, when :func:`_with_mcp_sign_in_storage` says so,
+    then ``mcpApps``, when :func:`_with_mcp_apps` says so,
     and ``codeIntelligence`` carries kiro-cli's own ``chat.enableCodeIntelligence``.
     """
     base = self._harness.client_capabilities
@@ -1383,6 +1386,7 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
         base, getattr(self, "_acp_backend", ""), getattr(self, "_extra_env", None)
     )
     base = await _with_mcp_sign_in_storage(self, base)
+    base = await _with_mcp_apps(self, base)
     if self._harness.client_meta_settings:
         # KAS then lists every served model and states the account's hidden ones
         # as a row of the connection view; the chat picker hides them itself.
@@ -1549,6 +1553,26 @@ async def _with_mcp_sign_in_storage(runtime: AcpRuntime, base: dict[str, Any]) -
     runtime._mcp_secret_server = kas_secret_storage.SecretStorageServer()
     logger.info("AcpRuntime handshake: remote MCP sign-ins are kept in Crew's grant vault")
     return kas_secret_storage.with_secret_storage(base)
+
+
+async def _with_mcp_apps(runtime: AcpRuntime, base: dict[str, Any]) -> dict[str, Any]:
+    """*base*, plus ``_meta.kiro.mcpApps`` when this spawn renders MCP Apps.
+
+    The engine reads the declaration only at ``initialize`` and applies it to every
+    session of the process, so it is decided once per spawn and held on the runtime
+    as ``_mcp_apps_declared``, which the render and call paths check. On by default;
+    the gateway's two off switches (``KIROCREW_MCP_APPS`` and a stored
+    ``mcp_gateway.apps_enabled = false``) withhold it, read live at the spawn.
+    """
+    runtime._mcp_apps_declared = False
+    if getattr(runtime._harness, "renders_mcp_apps", False) is not True:
+        return base
+    from kiro_crew.mcp_gateway.backend_mcp_apps import _mcp_apps_enabled
+
+    if not await asyncio.to_thread(_mcp_apps_enabled):
+        return base
+    runtime._mcp_apps_declared = True
+    return kas_mcp_apps.with_mcp_apps(base)
 
 
 def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
