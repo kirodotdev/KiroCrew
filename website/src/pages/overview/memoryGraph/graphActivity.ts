@@ -67,7 +67,7 @@ export function flash(hit: number, now: number): Spread {
   return { lights: new Map([[hit, l]]), end: lightEnd(l) }
 }
 export class HitQueue {
-  private waiting: { id: string; kind: string; cluster?: number }[] = []
+  private waiting: { id: string; kind: string }[] = []
   private tokens: number
   private last: number | null = null
   constructor(readonly rate = 20, readonly cap = 20) { this.tokens = rate }
@@ -75,16 +75,15 @@ export class HitQueue {
     if (this.last !== null) this.tokens = Math.min(this.rate, this.tokens + ((now - this.last) / 1000) * this.rate)
     this.last = now
   }
-  push(ids: readonly string[], kind: string, now: number, clusters?: Record<string, number>) {
+  push(ids: readonly string[], kind: string, now: number) {
     this.refill(now)
     for (const id of ids) {
       if (this.waiting.some(w => w.id === id)) continue
-      const cluster = clusters?.[id]
-      this.waiting.push({ id, kind, cluster: Number.isInteger(cluster) ? cluster : undefined })
+      this.waiting.push({ id, kind })
       if (this.waiting.length > this.cap) this.waiting.shift()
     }
   }
-  take(now: number): { id: string; kind: string; cluster?: number }[] {
+  take(now: number): { id: string; kind: string }[] {
     this.refill(now)
     const n = Math.min(Math.floor(this.tokens), this.waiting.length)
     this.tokens -= n
