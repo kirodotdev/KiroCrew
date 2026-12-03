@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDown, Check, ChevronLeft, ChevronRight, Loader, Loader2, MessageCircleQuestionMark, MessageSquare, Pause, PencilLine, CircleStop, EyeOff, X } from 'lucide-react'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
-import { CREW_PANEL_VIEW_EVENT, takeCrewPanelView, type CrewPanelView } from './crewPanelView'
+import { CREW_PANEL_VIEW_EVENT, takeCrewPanelView, useCrewPanelView } from './crewPanelView'
 import { useCrewBack, type CrewBack } from '../../../components/crew/useCrewBack'
 import { api } from '../../../api/client'
 import type { CrewWorker, ConductorModeRun } from '../../../types'
@@ -891,7 +891,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
       onToggle={searching ? undefined : () => toggleRow(n, pathToViewing.has(n.w.key))} onOpen={n.w.remote_crew ? undefined : () => open(n.w)}
       pausedIn={pause?.stopped.includes(n.w.key) ? root : undefined} />
   )
-  const [view, setView] = useState<CrewPanelView>('status')
+  // Kept per root for this browser tab: opening a worker remounts the Board.
+  const [view, setView] = useCrewPanelView(root)
   // A request to show the Workers list (`requestCrewPanelList`): one left before
   // this panel mounted, taken in the effect (a state initializer runs twice under
   // StrictMode and would drop it), and one sent while the panel is on screen.
@@ -909,7 +910,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
     }
     window.addEventListener(CREW_PANEL_VIEW_EVENT, onRequest)
     return () => window.removeEventListener(CREW_PANEL_VIEW_EVENT, onRequest)
-  }, [root, viewing])
+  }, [root, viewing, setView])
   const [doneOpen, setDoneOpen] = useState(false)
   const [droppedOpen, setDroppedOpen] = useState(false)
   // The work ledger through the Crew page's own read (GET /api/crew-board), same key and cadence.
