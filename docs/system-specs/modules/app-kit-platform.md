@@ -7990,7 +7990,12 @@ issue 32727: approve once on the install card, ask again only on change, on by d
 once approved). Any other installed app is third party, and its block is read from its
 data-home `app.json` by `app_agent_tools.third_party_tools`, which keeps a tool only
 when the app's approved set holds the tool's entry in the `agentTools` grant family
-(`apps/agent_tool_grants.py`). An entry is `<tool name>@<digest>`, the digest the first
+(`apps/agent_tool_grants.py`). The shipped names are checked first
+(`app_agent_tools._third_party_names`): a shipped name (one the shipped roots hold, or
+the app of a tool `shipped_tools` returns) is never third party, so the first-party
+names, which read every built-in's install record, are read only when another name is
+asked, as for a third-party app's row in `list_apps`. An entry is
+`<tool name>@<digest>`, the digest the first
 12 hex characters of SHA-256 over the canonical JSON of the block's `route` and the
 tool's `title`, `description`, input schema, `timeoutSeconds`, `result`, `strictSession`
 and `maxResultChars`, so any change to those is a new entry. The family is a top-level
