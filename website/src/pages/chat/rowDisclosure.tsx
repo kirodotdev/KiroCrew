@@ -162,7 +162,7 @@ export function useRowScroll(key: string | undefined): {
 } {
   const store = useContext(RowDisclosureContext)
   const scope = useContext(RowScrollScopeContext)
-  const scoped = key ? `${scope}\u0000${key}` : undefined
+  const scoped = key ? JSON.stringify([scope, key]) : undefined
   const read = useCallback(() => (store && scoped ? store.getScroll(scoped) : undefined), [store, scoped])
   const write = useCallback((value: RowScroll | undefined) => {
     if (store && scoped) store.setScroll(scoped, value)
