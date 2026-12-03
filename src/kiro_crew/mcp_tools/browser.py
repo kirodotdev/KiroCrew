@@ -54,7 +54,8 @@ from kiro_crew.browser_harness import url_gate
 from kiro_crew.browser_harness.governance import DENIED_CODE, DENIED_TEXT
 from kiro_crew.browser_harness.op_classes import HARNESS_HELPER_OPS
 from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
-from kiro_crew.browser_harness.ops import SLOW_OPS
+from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
+from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
@@ -88,6 +89,12 @@ COMMAND_TIMEOUT_SECS = SLOW_COMMAND_TIMEOUT_SECS
 
 
 _RESULT_CAP = 20_000
+
+
+def _outline_cut(dropped: int) -> str:
+    """The line a snapshot ends with when its header pushed the outline past the cap."""
+    return f"\n(outline cut: {dropped} more elements after this line are not listed)"
+
 
 _NOT_INSTALLED_TEXT = (
     "Error: browsing is not set up on this host. Ask the user to install it from "
@@ -296,7 +303,8 @@ def _result_text(op: str, result: Any) -> str:
             return _redacted(f"Browser {op}: popup closed{_popup_note(result)}")[:_RESULT_CAP]
     if op == "screenshot":
         path = str(result.get("path", ""))
-        text = f"Browser screenshot saved: {path}\nShow it with ![screenshot]({path})"
+        markup = f"![screenshot]({_encode_destination(path, angle_wrapped=False)})"
+        text = f"Browser screenshot saved: {path}\nShow it with {markup}"
         # The gateway's own fixed text (ops.py) naming an option it left out.
         warning = result.get("warning")
         if isinstance(warning, str) and warning:
@@ -313,7 +321,14 @@ def _result_text(op: str, result: Any) -> str:
         # The gateway's own fixed text (ops.py), never page content.
         note = f"\n(note: {result['note']})" if isinstance(result.get("note"), str) else ""
         popup = _popup_note(result)
-        return _redacted(f"{head}{partial}{note}{popup}\n{outline}")[:_RESULT_CAP]
+        text = _redacted(f"{head}{partial}{note}{popup}\n{outline}")
+        if len(text) <= _RESULT_CAP:
+            return text
+        # A header longer than the room the gateway leaves for it (``SNAPSHOT_OUTLINE_CAP``)
+        # pushes the outline past the cap. Keep whole lines only, since a cut line can end
+        # inside a ref (`[ref=e7` for e712), and count the elements this cut leaves out.
+        kept, dropped = fit_outline(text, _RESULT_CAP - len(_outline_cut(text.count("\n") + 1)))
+        return kept + _outline_cut(dropped)
     if op == "read":
         return _read_text(result)
     if op in HARNESS_HELPER_OPS:

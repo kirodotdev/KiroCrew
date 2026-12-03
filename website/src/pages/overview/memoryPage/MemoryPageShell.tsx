@@ -4,12 +4,12 @@
  * the underline tabs and their panels. The global page and a bot's page each fill
  * the panels with their own cards; the Audit tab is the same on both.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { MemoryJumpContext, type MemoryJump } from './memoryJump'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Copy, ListChecks, MoreHorizontal, Plus, Settings, Sparkles, X } from 'lucide-react'
-import { Btn, IconButton } from '../../../components/ui'
+import { Btn, CardFrameContext, IconButton } from '../../../components/ui'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../../components/ui/tabs'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { useIsMobile } from '../../../hooks/useIsMobile'
@@ -24,13 +24,15 @@ import { uiLocation } from '../../../uiLocations/uiLocation'
 export type MemoryPageTab = 'memories' | 'graph' | 'profile' | 'recovery' | 'failures' | 'audit' | 'settings'
 export type MemoryListControls = { selecting: boolean; setSelecting: (on: boolean) => void; openTab: (tab: MemoryPageTab) => void
   /** The Graph tab's last hand-off to the list. */
-  jump: MemoryJump | null }
+  jump: MemoryJump | null
+  /** Open New memory on a lesson with this rule typed in; only where the page can create. */
+  newLesson?: (rule: string) => void }
 const TABS: [MemoryPageTab, string][] = [
   ['memories', 'memoryV2.tab_memories'], ['graph', 'memoryPage.tab_graph'], ['profile', 'memoryV2.tab_profile'], ['recovery', 'memoryV2.tab_recovery'],
   ['failures', 'memoryPage.tab_failures'], ['audit', 'memoryPage.tab_audit'], ['settings', 'memoryPage.tab_settings'],
 ]
 
-export default function MemoryPageShell({ id, label, botName, switcher, notices, embedded, initialTab = 'memories', mountAll = false, canCreate, canRecall, onCopy, copyDisabled, onCreated, onDraftChange, memories, panels }: {
+export default function MemoryPageShell({ id, label, botName, switcher, switcherLine, notices, embedded, initialTab = 'memories', mountAll = false, canCreate, canRecall, onCopy, copyDisabled, onCreated, onDraftChange, memories, panels }: {
   /** The store's id: Test recall reads it, and it keeps this store's tab underline apart from another store's as it slides. */
   id: string
   /** The store's name: the tab list's accessible name and the phone sheet's title. */
@@ -39,6 +41,8 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
   botName?: string
   /** The store switcher, at the left of the header row. */
   switcher: ReactNode
+  /** A phone's row under the header for what the switcher has no room for. */
+  switcherLine?: ReactNode
   /** Store notices (a refused store list, a missing database), under the header row. */
   notices?: ReactNode
   /** The embedded count line, shown while vector memory is on. */
@@ -65,11 +69,15 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
   const { t } = useTranslation()
   const client = useQueryClient()
   const phone = useIsMobile()
+  // Settings caps a group at its form width; this page's tables fill the pane,
+  // so its cards span the same width as the tab bar above them.
+  const frame = useContext(CardFrameContext)
   const [tab, setTab] = useState<MemoryPageTab>(initialTab)
   const [visited, setVisited] = useState<Set<MemoryPageTab>>(() => new Set([initialTab]))
   const [selecting, setSelecting] = useState(false)
   const [recallOpen, setRecallOpen] = useState(false)
-  const [creating, setCreating] = useState(false)
+  // Open, with the lesson rule it starts with ('' for a blank form).
+  const [creating, setCreating] = useState<false | { rule: string }>(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [saved, setSaved] = useState('')
   const open = (next: MemoryPageTab) => { setTab(next); setVisited(old => new Set([...old, next])) }
@@ -78,7 +86,7 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
   const [linkedTab, setLinkedTab] = useState(initialTab)
   if (linkedTab !== initialTab) { setLinkedTab(initialTab); open(initialTab) }
   const [jump, setJump] = useState<MemoryJump | null>(null)
-  const jumpTo = (refs: string[], record?: MemoryJump['open']) => { setJump(old => ({ refs, open: record, seq: (old?.seq || 0) + 1 })); open('memories') }
+  const jumpTo = (refs: string[], record?: MemoryJump['open'], box?: MemoryJump['box']) => { setJump(old => ({ refs, box, open: record, seq: (old?.seq || 0) + 1 })); open('memories') }
   const created = (message: string) => {
     setCreating(false); setSaved(message)
     void client.invalidateQueries({ queryKey: ['memory-records'] })
@@ -110,7 +118,10 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
       <div className="flex min-w-0 items-center justify-between gap-1.5 sm:gap-2">
         <div className="min-w-0">{switcher}</div>
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          {canCreate && <Btn primary className="min-h-11 sm:min-h-9" onClick={() => setCreating(true)}><Plus className="lucide-inline" />{t('memoryPage.new_memory')}</Btn>}
+          {/* A phone shows the icon only, as other phone headers do, so the store's name keeps the row's room. */}
+          {canCreate && (phone
+            ? <Btn primary aria-label={t('memoryPage.new_memory')} title={t('memoryPage.new_memory')} className="min-h-11 min-w-11 justify-center" onClick={() => setCreating({ rule: '' })}><Plus className="lucide-inline" aria-hidden="true" /></Btn>
+            : <Btn primary className="min-h-11 sm:min-h-9" onClick={() => setCreating({ rule: '' })}><Plus className="lucide-inline" />{t('memoryPage.new_memory')}</Btn>)}
           {more && (phone
             ? <IconButton aria-label={t('memoryPage.more_actions')} aria-haspopup="dialog" className={moreButtonClass} onClick={() => setSheetOpen(true)}><MoreHorizontal className="lucide-inline" aria-hidden="true" /></IconButton>
             : <DropdownMenu>
@@ -122,11 +133,13 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
             </DropdownMenu>)}
         </div>
       </div>
+      {switcherLine}
       {embedded}
       {notices}
     </header>
     {saved && <div role="status" className="flex items-center gap-2 rounded-lg bg-ok-subtle px-3 py-2 text-[13px] text-ok-text"><span className="min-w-0 flex-1 break-words">{saved}</span><IconButton aria-label={t('components.errorNotice.dismiss')} className="flex h-8 w-8 items-center justify-center" onClick={() => setSaved('')}><X className="lucide-inline" aria-hidden="true" /></IconButton></div>}
     <MemoryJumpContext.Provider value={jumpTo}>
+    <CardFrameContext.Provider value={frame === 'grouped' ? 'grouped-wide' : frame}>
     <Tabs variant="underline" layoutId={`memory-page-tabs-${id}`} value={shown} onValueChange={value => open(value as MemoryPageTab)}>
       {/* A phone scrolls the tab row sideways when the tabs do not fit. */}
       <div className="relative mb-4">
@@ -143,7 +156,7 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
       {phone && tabEdges.left && <div aria-hidden="true" className="pointer-events-none absolute bottom-px left-0 top-0 w-8 bg-gradient-to-r from-bg to-transparent" />}
       {phone && tabEdges.right && <div aria-hidden="true" className="pointer-events-none absolute bottom-px right-0 top-0 w-8 bg-gradient-to-l from-bg to-transparent" />}
       </div>
-      {panel('memories', memories({ selecting, setSelecting, openTab: open, jump }))}
+      {panel('memories', memories({ selecting, setSelecting, openTab: open, jump, newLesson: canCreate ? rule => setCreating({ rule }) : undefined }))}
       {panel('graph', panels.graph)}
       {!hidden('profile') && panel('profile', panels.profile)}
       {panel('recovery', panels.recovery)}
@@ -151,9 +164,10 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
       {panel('audit', <MemoryAudit store={id} botName={botName} />)}
       {panel('settings', panels.settings)}
     </Tabs>
+    </CardFrameContext.Provider>
     </MemoryJumpContext.Provider>
     {recallOpen && <MemoryRecallDialog store={id} onClose={() => setRecallOpen(false)} />}
     {sheetOpen && <MemoryActionSheet title={label} groups={[listActions, createActions]} onClose={() => setSheetOpen(false)} />}
-    {creating && <NewMemoryDialog onDirtyChange={onDraftChange} onClose={() => setCreating(false)} onSaved={key => created(t('memoryPage.saved_key', { key }))} onLessonSaved={() => created(t('pages.overview.memoryFailuresCard.lesson_saved'))} />}
+    {creating && <NewMemoryDialog initialRule={creating.rule} onDirtyChange={onDraftChange} onClose={() => setCreating(false)} onSaved={key => created(t('memoryPage.saved_key', { key }))} onLessonSaved={() => created(t('pages.overview.memoryFailuresCard.lesson_saved'))} />}
   </div>
 }

@@ -12,8 +12,8 @@ Instance fields written: ``_claude_inline_settings``, ``_claude_local_settings_e
 ``_claude_settings_shared``, ``_claude_settings_written``, ``_claude_tools_withheld_reason``,
 ``_permission_surface_share_validated``, ``claude_mode_pinned_notice``.
 
-Instance fields read: ``_agent``, ``_model``, ``_permission_mode``, ``_seed_owner``,
-``_session_key``, ``_work_dir``.
+Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_model``, ``_permission_mode``,
+``_seed_owner``, ``_session_key``, ``_work_dir``.
 """
 
 from __future__ import annotations
@@ -34,6 +34,10 @@ from kiro_crew.acp.claude_settings_sources import (
     other_sources_define_available_models,
     user_models_a_family_entry_covers,
 )
+from kiro_crew.acp.client_claude_session import (
+    _CLAUDE_SCHEDULER_ASK_RULES,
+    _prepare_claude_credential_asks,
+)
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
 from kiro_crew.acp.session_mcp import session_mcp_deny_rules
 from kiro_crew.acp.spec_tools_allowlists import claude_ask_rules, session_allowlist_spec
@@ -53,6 +57,14 @@ _CLAUDE_WITHHELD_LINK = (
     "the folder's .claude/settings.local.json is a link, or points at a protected file, "
     "so Crew leaves it alone",
     "Replace it with a regular file, or work in another folder, then start a new session.",
+)
+
+#: What a session runs without when Crew's seed does not apply to it, named by every
+#: log line that says so.
+_CLAUDE_NO_SEED_LOSSES = (
+    "Crew's availableModels allowlist, the permissions.deny rules from the agent spec, "
+    "or, on a claude-agent-acp too old to take Crew's session options, the ask rules "
+    "for Claude's own cron and wake-up tools"
 )
 
 
@@ -77,9 +89,11 @@ def _claude_settings_usable(path: Path) -> bool:
 
     The residual is stated in the caller's warning rather than papered over: a
     session on a refused path runs without Crew's seed, so it gets no
-    ``availableModels`` allowlist and no ``permissions.deny`` rules from
-    ``disabledTools``. Replacing the link instead would close that at the cost of
-    deleting a user's own configuration, which is not this seam's call to make.
+    ``availableModels`` allowlist, no ``permissions.deny`` rules from
+    ``disabledTools`` and, on an adapter too old to take the session options, no
+    ask rules for Claude's own cron and wake-up tools.
+    Replacing the link instead would close that at the cost of deleting a user's
+    own configuration, which is not this seam's call to make.
     """
     for candidate in (path, path.parent):
         try:
@@ -272,11 +286,10 @@ def _retract_reseed(
 def _log_declined_share(self: ClaudeAcpClient, local_settings: Path) -> None:
     """Log that an existing settings file was left authoritative."""
     logger.info(
-        "%s already exists and %s; leaving it as it is. This "
-        "session therefore runs without Crew's availableModels allowlist and without "
-        "the permissions.deny rules from the agent spec.",
+        "%s already exists and %s; leaving it as it is. This session therefore runs without %s.",
         local_settings,
         self._foreign_settings_owner(local_settings),
+        _CLAUDE_NO_SEED_LOSSES,
     )
 
 
@@ -312,12 +325,19 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     # The spec's `toolsSettings` shell and write allowlists are refused at Crew's
     # gate, which sees only a call claude asks about; these rules make the shell and
     # the file-write tools ask while either is set (`spec_tools_allowlists`).
+    ask_rules: list[str] = []
     if self.backend in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS and self._agent:
-        ask_rules = claude_ask_rules(session_allowlist_spec(self._agent, self._work_dir))
-        if ask_rules:
-            perms["ask"] = ask_rules
-    if perms:
-        data["permissions"] = perms
+        ask_rules = list(claude_ask_rules(session_allowlist_spec(self._agent, self._work_dir)))
+    # Every seed also makes Claude's own scheduler tools ask, after the toolsSettings
+    # rules so those keep their order.
+    ask_rules.extend(rule for rule in _CLAUDE_SCHEDULER_ASK_RULES if rule not in ask_rules)
+    # And the credential-path asks, built off the loop as the seed starts
+    # (_seed_session_settings): a file-tool call on one of those paths then reaches
+    # the sensitive-path floor at Crew's gate in every permission mode.
+    credential_asks = getattr(self, "_claude_credential_asks", ())
+    ask_rules.extend(rule for rule in credential_asks if rule not in ask_rules)
+    perms["ask"] = ask_rules
+    data["permissions"] = perms
     # Namespace-keyed (claude_code here), the registry index this backend's ids
     # live in — see _model_registry_namespace. Provider-ONLY: the ids the
     # backend actually advertised (cached from a prior session/new), so the seed
@@ -420,20 +440,28 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     adapter reads, and the only channel for the things Crew has to control:
 
     1. ``permissions.defaultMode`` (``self._permission_mode``). The adapter
-       short-circuits its ``canUseTool`` callback ONLY for
-       ``bypassPermissions``; every other mode keeps forwarding tool
-       decisions to the host as ``session/request_permission``, which is what
-       puts a claude session under the same gate kiro-cli sessions run under.
+       short-circuits its ``canUseTool`` callback for ``bypassPermissions``,
+       and in ``auto`` a call Claude's classifier approves asks nothing (it
+       gets an after-the-fact SEL row, ``_maybe_audit_unasked_tool_call``);
+       otherwise tool decisions reach the host as
+       ``session/request_permission``, which is what puts a claude session
+       under the same gate kiro-cli sessions run under.
        Omitted when no mode was requested: the user's own settings then name
        the starting mode. With ``KIROCREW_CC_PIN_INHERITED_MODE`` on,
        :meth:`_pin_claude_starting_mode` moves an ``auto`` or
        ``bypassPermissions`` start of a session that carries Crew's tools to
-       ``default``.
+       ``default``. An ``auto`` written here does not start the session in
+       ``auto``: the Claude Agent SDK drops it from this tier, and
+       :meth:`_apply_claude_requested_mode` applies it after the pin and the
+       startup model instead.
     2. ``permissions.deny``, from
        :func:`~kiro_crew.acp.session_mcp.session_mcp_deny_rules`: the agent
        spec's ``disabledTools`` cannot ride along in the ``mcpServers`` array,
        and silently dropping a restriction while forwarding the server it
-       narrows would widen the tool surface.
+       narrows would widen the tool surface. ``permissions.ask`` carries
+       :data:`_CLAUDE_SCHEDULER_ASK_RULES`, so Claude Code's own cron and
+       wake-up calls reach the host as ``session/request_permission``, and the
+       credential-path asks, so a file-tool call on a credential path does too.
     3. The resolved ``model`` once the backend has actually advertised a list,
        and ``availableModels`` only when, in addition, another settings source
        (user, project or managed) defines ``availableModels``. The adapter
@@ -479,9 +507,13 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     path.
 
     The cost is stated rather than hidden: a project that already carries its
-    own ``settings.local.json`` gets NO seed, so that session runs without the
-    ``availableModels`` allowlist and without the ``permissions.deny`` rules
-    derived from ``disabledTools``, and an inherited ``bypassPermissions``
+    own ``settings.local.json`` gets NO seed. When Crew cannot leave that file
+    out and carry its settings inline instead
+    (:meth:`_exclude_foreign_local_settings`), that session runs without the
+    ``availableModels`` allowlist, without the ``permissions.deny`` rules
+    derived from ``disabledTools`` and, on an adapter too old to take the
+    session options, without the ask rules for Claude's own cron and wake-up
+    tools, and an inherited ``bypassPermissions``
     there is not stripped. Those tool calls still reach the host gate unless
     the user's own file pre-approves them, which is the same disclosed
     boundary the inherited-``~/.claude`` gap already documents. Preserving
@@ -503,10 +535,10 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
         # rather than degrade quietly.
         logger.warning(
             "%s is a symlink or resolves to a sensitive path; leaving it untouched, so "
-            "this session runs without Crew's availableModels allowlist and without the "
-            "permissions.deny rules from the agent spec. Remove the link to restore the "
+            "this session runs without %s. Remove the link to restore the "
             "session-scoped settings.",
             local_settings,
+            _CLAUDE_NO_SEED_LOSSES,
         )
         self._claude_tools_withheld_reason = _CLAUDE_WITHHELD_LINK
         self._permission_surface_share_validated = False
@@ -527,10 +559,9 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
         # claim so reset never deletes it either.
         logger.info(
             "%s was replaced after Crew created it; leaving the replacement in place and "
-            "dropping Crew's claim on it. This session therefore runs without Crew's "
-            "availableModels allowlist and without the permissions.deny rules from the "
-            "agent spec.",
+            "dropping Crew's claim on it. This session therefore runs without %s.",
             local_settings,
+            _CLAUDE_NO_SEED_LOSSES,
         )
         # The file is now foreign; drop the projection unconditionally.
         self._invalidate_session_mcp_projection()
@@ -709,9 +740,9 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
                 logger.info(
                     "%s was replaced just before the re-seed; leaving it in place and "
                     "dropping Crew's claim rather than clobbering it. This session runs "
-                    "without Crew's availableModels allowlist and without the "
-                    "permissions.deny rules from the agent spec.",
+                    "without %s.",
                     local_settings,
+                    _CLAUDE_NO_SEED_LOSSES,
                 )
                 # Adopted this session -> only the live slot is ours to hand back;
                 # a file Crew already owned but that is now the user's -> forget the
@@ -761,9 +792,9 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
                     logger.info(
                         "%s gained a live sharer while this session was adopting it; "
                         "restoring the seed it validated and standing down. This session "
-                        "runs without Crew's availableModels allowlist and without the "
-                        "permissions.deny rules from the agent spec.",
+                        "runs without %s.",
                         local_settings,
+                        _CLAUDE_NO_SEED_LOSSES,
                     )
                     if not seed_provenance.release(local_settings, self._seed_owner):
                         logger.warning(
@@ -895,9 +926,9 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
         logger.warning(
             "could not durably record Crew's claim on %s; withdrawing the seed just "
             "written rather than leaving a permission mode no later session is allowed "
-            "to clean up. This session runs without Crew's availableModels allowlist "
-            "and without the permissions.deny rules from the agent spec.",
+            "to clean up. This session runs without %s.",
             local_settings,
+            _CLAUDE_NO_SEED_LOSSES,
         )
         if reseed_aside is not None:
             # A re-seed: the prior bytes are still the ones the durable record
@@ -1051,8 +1082,10 @@ async def _seed_session_settings(self: ClaudeAcpClient) -> None:
 
     A seed that cannot be written costs model/permission fidelity, not the
     session: the adapter falls back to its own settings sources, and tool calls
-    still route through the host gate.
+    still route through the host gate. The credential-path ask rules the payload
+    and the session envelope carry are built first, whatever becomes of the file.
     """
+    await _prepare_claude_credential_asks(self)
     try:
         await asyncio.to_thread(self._write_claude_local_settings)
     except (OSError, ValueError, TypeError):

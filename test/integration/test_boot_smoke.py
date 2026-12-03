@@ -581,6 +581,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.executors", "_governance_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_cron_gate_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_tool_gate_pool"): "lazy thread pool",
+    ("kiro_crew.hook_fire_timing", "_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_path_resolve_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_path_probe_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_path_transfer_pool"): "lazy thread pool",
@@ -590,7 +591,6 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.vector_memory_lifecycle", "_loop_lock_sites"): "log-once warning dedup",
     # Task handles of loops the harness reaps at teardown (docstring, item 4);
     # only the dead handle remains.
-    ("kiro_crew.apps.builtins.auto_research.handlers", "_watchdog_task"): "reaped task handle",
     ("kiro_crew.apps.builtins.code_review_sage.backend.routes", "_TASKS"): "reaped task handles",
     ("kiro_crew.dashboard.handlers.mcp_probe", "_mcp_probe_task"): "reaped task handle",
     ("kiro_crew.sandbox_wrap", "_warm_thread"): "finished probe thread handle",

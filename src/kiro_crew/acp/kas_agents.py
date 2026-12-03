@@ -184,6 +184,7 @@ from kiro_crew.acp.kas_prompt import (
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path as _is_unsafe_prompt_path
 from kiro_crew.acp.kas_settings_mcp import include_mcp_json
 from kiro_crew.acp.kas_shell_grant_lift import kas_shell_allowlist
+from kiro_crew.acp.kas_shell_refused import shell_refused_mark
 from kiro_crew.acp.kas_skill_scope import _skill_scope_summary
 from kiro_crew.acp.kas_spec_carry import projected_resources, user_tool_aliases, with_use_aws_denies
 from kiro_crew.acp.kas_spec_denies import commands_lifted_by_denies as _commands_lifted_by_denies
@@ -236,6 +237,7 @@ from kiro_crew.platform.governance import (
     may_skip_gate_for_session,
     may_skip_gate_now,
 )
+from kiro_crew.platform.operator_deny_grants import sibling_tool_grants, stand_in_note
 from kiro_crew.platform.tool_names import (
     canonical_kiro_cli_tool_name,
     expand_kiro_cli_allowed_tools,
@@ -349,11 +351,13 @@ def spec_keys_without_carrier(
     deny_keys = {f"{key}.deniedCommands" for key in SHELL_SETTINGS_KEYS}
     # JSON preserves structured facts across the existing list[str] notice API.
     # Only the final notice renderer formats the raw rule for a person.
+    refused = shell_refused_mark(authored)
     deny_notices = [
         json.dumps(
             {
                 "deniedCommand": {
                     **with_sent_as(item),
+                    **refused,
                     "key": f"toolsSettings.{as_authored(raw, item['key'])}",
                 }
             }
@@ -453,6 +457,18 @@ def _allowed_commands_withheld(
 
 class KasAgentTranslationError(ValueError):
     """A spec cannot be projected onto KAS's schema at all."""
+
+
+class AgentSpecFileError(KasAgentTranslationError):
+    """The spec file is there but could not be read (*unreadable*) or is not a spec.
+
+    Its own class so the session start can tell the person what to do about the
+    file (``acp.spec_read_remedy``) instead of only what went wrong.
+    """
+
+    def __init__(self, message: str, *, unreadable: bool) -> None:
+        super().__init__(message)
+        self.unreadable = unreadable
 
 
 class KasAgentSpecAbsent(KasAgentTranslationError):
@@ -681,15 +697,26 @@ def _ceiling_permitted(
             permitted.append(entry)
         else:
             withheld.append(entry)
+    # A server withheld only by an operator deny keeps its other tools' grants.
+    stand_ins = [
+        exact
+        for entry in withheld
+        for exact in sibling_tool_grants(entry, permits)
+        if exact not in permitted
+    ]
+    permitted.extend(stand_ins)
     if withheld:
         names = ", ".join(sorted(withheld))
         logger.info(
             "agent %r: the governance ceiling withholds auto-approval for %s; "
-            "projecting no rule for them, so they keep prompting",
+            "projecting no rule for them, so they keep prompting%s",
             agent_id,
             names,
+            stand_in_note(stand_ins),
         )
-        _audit_permission_decision(names, "withheld", "governance ceiling", agent_id)
+        _audit_permission_decision(
+            names + stand_in_note(stand_ins), "withheld", "governance ceiling", agent_id
+        )
     return permitted
 
 
@@ -990,6 +1017,11 @@ def to_client_custom_agent(
     except Exception:  # noqa: BLE001 - the guard never refuses more
         logger.debug("batch guard projection step failed for %s", agent_id, exc_info=True)
         guard_answered = []
+    # The AWS access tool always comes back as a request, whatever the spec allows:
+    # only a person answers it (``acp.kas_aws_ask``).
+    from kiro_crew.acp import kas_aws_ask
+
+    permissions = kas_aws_ask.with_access_ask(permissions)
     unhooked = permissions
     permissions = withhold_hook_gated_auto_approval(
         permissions,
@@ -1328,6 +1360,7 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
     except AmbiguousAgentSpecError as exc:
         raise KasAgentTranslationError(str(exc)) from exc
     except OSError as exc:
+        # The directory scan, not this file: no file remedy applies.
         raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
     if declared is not None:
         # An iterative copy, not ``copy.deepcopy``: the reader admits a spec
@@ -1357,10 +1390,12 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
                 "so it is a plain markdown document, not an agent spec"
             ) from None
         if isinstance(exc, OSError):
-            raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
-        raise KasAgentTranslationError(f"agent spec {path} is not a valid spec: {exc}") from exc
+            msg = f"agent spec {path} is unreadable: {exc}"
+            raise AgentSpecFileError(msg, unreadable=True) from exc
+        msg = f"agent spec {path} is not a valid spec: {exc}"
+        raise AgentSpecFileError(msg, unreadable=False) from exc
     if not isinstance(raw, dict):
-        raise KasAgentTranslationError(f"agent spec {path} is not an object")
+        raise AgentSpecFileError(f"agent spec {path} is not an object", unreadable=False)
     return raw
 
 

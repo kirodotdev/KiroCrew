@@ -221,12 +221,19 @@ it cannot be presented to the gateway as the session.
 
 The label is set when the server starts and is per session: on the shared
 kiro-cli runtime it rides the session's own `mcpServers` element, and on KAS the
-session's injected agent. It is ABSENT, never stale, in these cases, and the
-server should treat a missing label as "unknown session":
+session's injected agent. An opted-in server is not pooled through the MCP
+gateway, since a backend shared across sessions could carry no session's label:
+the gateway start's sharing pass leaves it per chat, the MCP Servers page shows
+it as not shareable, and a share recorded for the name before the opt-in was
+declared stops wrapping it at the next gateway start. The label is ABSENT, never
+stale, in these cases, and the server should treat a missing label as "unknown
+session":
 
 - a warm-pool session, which starts its servers before a chat claims it;
-- a server pooled through the MCP gateway (`mcp_gateway.stub_servers`), which is
-  shared across sessions;
+- a server name that any declaration (this one, another agent's, the global
+  `mcp.json`) gives a `secret://` env reference: that name keeps its gateway
+  routing, since only the gateway resolves the reference, and such an entry is
+  never labelled;
 - an entry the per-session element cannot reproduce exactly, which then starts
   natively as declared: one with `disabledTools`, `disabled`, `timeout`, `cwd`,
   `autoApprove`, a non-stdio transport, or an `env` value holding `${NAME}` or a
@@ -246,16 +253,26 @@ your schema, and posts the call to your route. Your code runs where it already r
 MCP server. Needs App Kit seam level 2 (`ctx.sdk_level >= 2`); an older host ignores
 the block and installs the app without the tools.
 
-Today the gateway lists the tools of first-party apps only (the apps that ship with
-Kiro Crew, including one that moved to its own repository, up to the tools its shipped
-copy declares). `kirocrew-core` is auto-approved as a whole server, and a third-party
-app's tools do not get that approval, so an installed or registry app's block
-validates and installs but lists nothing yet. Until it does, ship an MCP server of your
-own (`mcpServers`); the user approves each of its calls.
+A first-party app's tools (the apps that ship with Kiro Crew, including one that moved
+to its own repository, up to the tools its shipped copy declares) are listed with no
+approval step. A third-party app's tools are listed once the owner approved them:
+the install card lists each tool by name and description, and installing from that
+card approves exactly the tools it listed. An install that showed no such card (the
+registry row lists no tools, the repository was already trusted, or a CLI install)
+approves none, and the owner approves them on the app's page. `kirocrew-core` is auto-approved as a whole server, so an approved tool is then
+called with no card per call. An update that adds a tool, or changes one (its route,
+title, description, input schema, `timeoutSeconds`, `result` or `maxResultChars`), holds
+that tool back: it is not listed until the owner approves the change on the app's page,
+and the other tools keep working. The app's page has a switch for each approved tool:
+turning one off stops listing it and refuses its calls at once, and it stays off across
+updates, even ones that change it, until the owner turns it on again. A third-party block that states another app's
+`namespace` or declares a `strictSession` tool lists nothing, and a call from a session
+another app owns is refused (`cross_app`).
 
-A listed tool is also called without an approval card by the app's own agents (the
-ones its `agents` declare), in the app's chats and in its cron jobs. An agent of
-another app, and any other tool your agent calls, asks as usual.
+A first-party app's listed tool is also called without an approval card by the app's
+own agents (the ones its `agents` declare), in the app's chats and in its cron jobs. A
+third-party app's own agents ask for each call, like an agent of another app and any
+other tool your agent calls.
 
 ```json
 "agentTools": {
@@ -286,7 +303,7 @@ another app, and any other tool your agent calls, asks as usual.
 | `tools[].name` | string | A lowercase identifier (`[a-z][a-z0-9_]{0,63}`) that must begin with your namespace, or by default your app's name with `-` read as `_`, then `_` (app `my-app`: `my_app_...`). A name a built-in core tool already has is never yours |
 | `tools[].description` | string | What the model reads, up to 4,000 characters |
 | `tools[].title` | string | Optional one-line display title, up to 80 characters |
-| `tools[].inputSchema` | object | An object schema of at most 32 arguments using only `string` (`enum`, `maxLength`), `integer` and `number` (`minimum`, `maximum`), `boolean`, and arrays of strings or integers (`maxItems`, item `maxLength`). A string with no `maxLength` is capped at 65,536 characters and an array with no `maxItems` at 256 items; a bool is refused where an integer is declared; `additionalProperties` may only be `false` |
+| `tools[].inputSchema` | object | An object schema of at most 32 arguments using only `string` (`enum`, `maxLength`), `integer` and `number` (`minimum`, `maximum`), `boolean`, and arrays of strings or integers (`maxItems`, item `maxLength`). Each `type` is one type name; a list such as `["string", "null"]` is refused. A string with no `maxLength` is capped at 65,536 characters and an array with no `maxItems` at 256 items; a bool is refused where an integer is declared; `additionalProperties` may only be `false` |
 | `tools[].maxResultChars` | number | Where your answer is cut after redaction, 1 to 60,000; default 20,000 |
 | `tools[].timeoutSeconds` | integer | How long the core waits for your answer, 1 to 600; default 30 |
 | `tools[].result` | string | `json` (default): any JSON object, serialized and redacted by the core. `text`: model-facing text you formatted, redacted and relayed as text |
@@ -307,7 +324,8 @@ refused.
     {
       "name": "ticket-refresh",
       "every": 300,
-      "message": "Check for new high-severity tickets"
+      "message": "Check for new high-severity tickets",
+      "agent": "ticket-analyst"
     },
     {
       "name": "daily-digest",
@@ -319,6 +337,7 @@ refused.
       "name": "market-open",
       "cron_expr": "30 9 * * 1-5",
       "message": "Summarise the overnight tape",
+      "agent": "digest-agent",
       "timezone": "America/New_York",
       "skip_dates": ["2026-12-25"]
     }
@@ -332,7 +351,7 @@ refused.
 | `every` | number | Interval in seconds (mutually exclusive with `cron_expr`) |
 | `cron_expr` | string | Cron expression (mutually exclusive with `every`) |
 | `message` | string | Prompt sent to the agent on each run |
-| `agent` | string | Agent template to run (optional, uses default if omitted). Name a template, never a Bot: an app cron is never bound to a Bot, so naming one runs that Bot's agent and workspace on the default memory store, not the Bot's own. Only the owner can give a Bot a schedule: `kirocrew cron add NAME MESSAGE --every SECONDS --agent <bot-key>`, or **New schedule** on the Bot's **Schedules** tab |
+| `agent` | string | Agent template to run. Required for a job that runs a model turn (one with no `command`, `script` or multi-step `agent_sequence`, whose steps must each name an agent instead): name an agent other than `kirocrew` (the template a job with no agent runs on); the app's own agents, declared under `agents`, are the ones to name. A job that names none would run on the owner's default agent with all of the owner's tools, so it is not registered, and the gateway log names it. Name a template, never a Bot: an app cron is never bound to a Bot, so naming one runs that Bot's agent and workspace on the default memory store, not the Bot's own. Only the owner can give a Bot a schedule: `kirocrew cron add NAME MESSAGE --every SECONDS --agent <bot-key>`, or **New schedule** on the Bot's **Schedules** tab |
 | `agent_sequence` | string[] | Ordered agents to run |
 | `command` | string | Shell command executed without a model call; mutually exclusive with `script`. A present non-string value is rejected rather than treated as absent |
 | `script` | string | Synchronous Python callable (`file.py:function`) executed without a model call; mutually exclusive with `command`. A present non-string value is rejected rather than treated as absent. The path resolves against the app's own bundle, must stay inside it, must name a `.py` file, and is stored as an absolute path; re-enable the app after its bundle moves |
@@ -428,6 +447,7 @@ each replaced field with its old and new value (a WARNING line ending in
 | `ui.pages[].iconInactiveUrl` | string | | Optional sidebar icon for when the app is not selected (relative to ui/). Read from the first page. The sidebar row shows this file while another page is open, and the app's normal icon when its own page is open or the row is hovered. Use it for a greyed-out variant, the way built-in icons go grey. If the file fails to load, the row keeps the normal icon |
 | `ui.pages[].entryPoint` | string | | Per-page ESM bundle path, relative to ui/ (overrides `ui.entry`) |
 | `ui.pages[].mountFunction` | string | `"mount"` | Exported function name in the ESM bundle |
+| `ui.pages[].opensPathParam` | string | | The query parameter your page reads a file's absolute path from (1 to 64 of `A-Z a-z 0-9 _ -`). Read from the first page. The file viewer's ⋯ menu then offers "Open in <your app>" and opens your page at `<route>?<param>=<encoded path>`: `/apps/<name>`, or an adopted former built-in's legacy route. A built-in's page that qualifies comes first, then a former built-in the Gateway adopted from its pin, then the first enabled app in the apps list. The path is one the person chose; your backend still gates every path it reads. App Kit seam level 21 |
 | `ui.sidebar.section` | string | `"Apps"` | Sidebar section name |
 | `ui.sidebar.order` | number | `10` | Sort order within section |
 | `ui.overlays[].id` | string | | Overlay id; must match a bundled overlay component (see below) |
@@ -1153,7 +1173,7 @@ No app code runs until a link on one of the provider's `hosts` is hovered.
 |-------|------|-------------|
 | `id` | string | Storage-safe slug, unique within the app |
 | `entry` | string | ESM module, relative to `ui/` (same base as `ui.entry`) |
-| `hosts` | string[] | At least one hostname, with no upper limit; a leading dot means the domain and every subdomain. Only `https:` links match. Stored lowercased, in IDNA (punycode) form and without a trailing dot. A public suffix (`co.uk`, `.github.io`) or a bare TLD (`com`) is refused |
+| `hosts` | string[] | At least one hostname unless `textPatterns` is set (a text-only provider lists none), with no upper limit; a leading dot means the domain and every subdomain. Only `https:` links match. Stored lowercased, in IDNA (punycode) form and without a trailing dot. A public suffix (`co.uk`, `.github.io`) or a bare TLD (`com`) is refused |
 | `textPatterns` | object[] | Optional. Plain text in chat messages that also opens a card; see below |
 | `fullUrl` | boolean | Optional. `show` gets the URL without its query and fragment unless this is `true` and the owner approved it |
 
@@ -1953,6 +1973,14 @@ An item whose `method` is not one of those five, whose `path` is not a string of
 most 512 characters, or whose `handler` is not callable is skipped with a warning.
 The built-ins' `AppRoute` class is still accepted.
 
+The gateway serves its own routes under some first segments of your namespace, for
+example `config`, `enable`, `update`, `token`, `frames` and, from level 12, `kiro`. Its
+route answers first, so a route of yours that one of them also matches is not reached at
+`/api/apps/<app>/...` for that method. When it wires your app up, the gateway logs one
+warning per such route, naming the gateway route that answers it. Keep your routes out
+of those segments. An app that served its own `/kiro/...` routes moves those calls to
+`permissions.kiroOperations` ([Kiro calls](api-reference.md#kiro-calls)).
+
 `hooks.routes` handlers are wired up when the app is enabled **through the
 Gateway** -- the dashboard's enable action (`on_app_enable`), also re-run at
 gateway startup (`on_gateway_startup`) -- so on that path they go live without
@@ -2129,6 +2157,8 @@ packages at all.
     "proposeCrewmate": false,
     "agentTurns": false,
     "chatSlots": false,
+    "sandboxedChildren": false,
+    "githubCli": [],
     "hiddenSessions": false,
     "chatLaunch": {
       "keyPrefix": "my-app-chat-",
@@ -2144,6 +2174,10 @@ packages at all.
     "browserRecipes": [],
     "browser": [],
     "webhookSource": false,
+    "mcpInventory": false,
+    "awsCli": [],
+    "members": false,
+    "hostData": [],
     "bots": [],
     "exposeToApps": []
   }
@@ -2152,7 +2186,7 @@ packages at all.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `permissions.api` | string[] | Allowed API path prefixes. An entry that starts with `=` names that one path and no child (`=/api/apps` admits `GET /api/apps` and refuses `/api/apps/install`; seam level 7, and an older host matches it to nothing). `/api/member-records/*` is the one that lets the app put a value on a Dashboard page of ANY Bot it names by slug; there is no per-crewmate form of the grant ([api-reference](api-reference.md#member-records)). `/api/project-scaffold` also turns on the two folder-scaffold host routes while the owner has turned your app on and the entry is approved; a broad entry such as `/api` does not ([api-reference](api-reference.md#permission-refusals)) |
+| `permissions.api` | string[] | Allowed API path prefixes. An entry that starts with `=` names that one path and no child (`=/api/apps` admits `GET /api/apps` and refuses `/api/apps/install`; seam level 7, and an older host matches it to nothing). A `*` part before an entry's last part stands for exactly one segment of the path, and the rest of the entry keeps its own rule: `/api/crons/*/enable` admits `POST /api/crons/<id>/enable` (which pauses and resumes the job) for any of your jobs and refuses `DELETE /api/crons/<id>`, `POST /api/crons/<id>/run` and every other cron route (seam level 23; an older host matches the entry to no job, so the call is refused there). The trust prompt and the app page's approval box say in words what such a `*` stands for. `/api/member-records/*` is the one that lets the app put a value on a Dashboard page of ANY Bot it names by slug; there is no per-crewmate form of the grant ([api-reference](api-reference.md#member-records)). `/api/project-scaffold` also turns on the two folder-scaffold host routes while the owner has turned your app on and the entry is approved; a broad entry such as `/api` does not ([api-reference](api-reference.md#permission-refusals)) |
 | `permissions.events` | string[] | Allowed WebSocket event types |
 | `permissions.mcpTools` | string[] | Allowed MCP tool names. A host tool may be written bare (`memory_recall`) or as `@kirocrew-core/memory_recall` |
 | `permissions.storage` | boolean | Can use app-scoped storage |
@@ -2167,8 +2201,11 @@ packages at all.
 | `permissions.proposeCrewmate` | boolean | **Preview, switched off**: `ctx.crewmate` stays `None` until an owner view lists the cards. May propose one Bot from a `.crewmate` bundle through `ctx.crewmate`. Gates a real capability like `spawn`: `ctx.crewmate` is absent unless the value is literally `true`. Each proposal is an owner change card; only the owner's press creates the Bot ([api-reference](api-reference.md#bot-proposals-ctxcrewmate)) |
 | `permissions.agentTurns` | boolean | May run agent turns on sessions keyed `<app>-<id>` through `ctx.turns`: every tool goes through the host's tool gate under this app's identity, and every turn is admitted as Crew automation. Gates a real capability like `spawn`: `ctx.turns` is absent unless the value is literally `true` ([api-reference](api-reference.md#agent-turns-ctxturns)) |
 | `permissions.chatSlots` | boolean | May open and drive dashboard chat slots keyed `<app>-<id>` through `ctx.chat_slots`: turns through the host's own chat runner under this app's identity, the slot's queue, stop, archive, transcript and the AutoNudge loops on those slots (through `ctx.chat_slots` or, for a backend with no `ctx`, `/api/autonudge` with the app token), never another slot. Every such loop is time-bounded and stops when the app is disabled. Shown at the trust prompt. `ctx.chat_slots` is absent unless the value is literally `true` (App Kit seam level 7, [api-reference](api-reference.md#chat-slots-ctxchat_slots)) |
+| `permissions.sandboxedChildren` | boolean | May start long-lived sandboxed programs of its own through `ctx.start_sandboxed_child` or, in a spawned backend, the backend SDK's `start_sandboxed_child`: in the `standard` or `strict` sandbox, under the host's fixed resource limits, with redacted output read a bounded line at a time and a stop that ends only that program's own process tree, and no process id, signal or port. Read with the owner's enable on every start, and refused (with a Security Event Log row) otherwise. The programs stop when the app is disabled or removed, and when the process that started them exits. Shown at the trust prompt (App Kit seam level 29, [api-reference](api-reference.md#sandboxed-children-ctxstart_sandboxed_child)) |
+| `permissions.githubCli` | string[] | The `gh` commands the Gateway runs for the app with the person's `gh` login through `ctx.github_cli`: ids of the Gateway's frozen catalog, such as `GET repos/{owner}/{repo}/pulls/{number}` or `POST repos/{owner}/{repo}/issues/{number}/comments`. An id the catalog does not hold, and anything but a list, declares nothing. The app never receives the token, only the exit code and the redacted output, and every call is checked against the live list, the owner's approval and enable, and recorded in the Security Event Log. Shown at the trust prompt and in the install summary; an install approves the listed commands, and an update that adds one waits for the owner's approval on the app's page (App Kit seam level 32, [api-reference](api-reference.md#github-cli-ctxgithub_cli)) |
+| `permissions.workflows` | string[] | The Dynamic Workflows the app ships and may run as itself through `ctx.workflows`: ids, each the script `workflows/<id>.py` beside your `app.json` (1 to 64 of `a-z`, `0-9` and `-`, starting and ending with a letter or digit). The Gateway reads the script from your app's folder; your app never passes one. An invalid id, a repeat and anything but a list declare nothing. Every start is checked against the live list, the owner's approval and enable, runs under Shared Crew admission with its agents judged under your app's limits and given none of the Gateway's own tools, and is recorded in the Security Event Log; your app reads and cancels only its own runs. Shown at the trust prompt and in the install summary; an install approves the listed ids, and an update that adds one waits for the owner's approval on the app's page (App Kit seam level 35, [api-reference](api-reference.md#workflows-ctxworkflows)) |
 | `permissions.hiddenSessions` | boolean | Keeps the chats this app creates out of the session lists: the chat sidebar, the Sessions page, recently closed and Older sessions. The app creates such a chat with `mode` set to its own app id on `POST /api/chat/slots`, from its backend (app token, or `ctx.chat_slots.open(state, key, hidden=True)`) or its page (the SDK adds `embed_app`); any other mode is refused with `invalid_mode`, so it never hides another app's chat or yours, and an existing chat keeps its mode. A send to `POST /api/chat` that recreates such a chat (one that lived only in memory, after a gateway restart) keeps the mode on the same terms when it repeats `mode` from the same caller: your app token, or your page with `embed_app` set to your app id; otherwise the chat comes back plain and listed. Taken only while the app is installed, enabled and trusted, and only as the literal `true`; once that stops, its closed chats are listed in Older sessions again. Hides the list row only: the chat's approvals and questions still chime and notify like any chat's, and nothing is deleted. Open them from the app's page (an embedded `ChatPanel` shows its own bound chat). Shown at the trust prompt and on the app's detail page |
-| `permissions.chatLaunch` | object | The one shape of the person's chat your page may create or reopen through `useChatLauncher().createChat`, without declaring `/api/chat/slots`: `keyPrefix` (lowercase words joined and ended by `-`, never one the host uses for its own chats such as `chat-`, `cron-`, `workflow-`, `member-` or `task-review-`), `agents` (1 to 16 agent names), `folder` (optional; the name of the folder a chat may be filed in) and `memoryModes` (optional, from `persistent`, `incognito`, `temporary`; `["persistent"]` by default). Any malformed part declares nothing. A prefix is one installed app's: while another installed app, enabled or not, declares a prefix that overlaps yours (one starts with the other), neither app's `createChat` is admitted, so start yours with your app's name. The chat is the person's and follows their approval rules. Shown whole (agents, folder, key prefix and memory modes) at the trust prompt, on the app's page and in the install summary (App Kit seam level 10, [api-reference](api-reference.md#app-sdk-hooks-dashboard-ui)) |
+| `permissions.chatLaunch` | object | The one shape of the person's chat your page may create or reopen through `useChatLauncher().createChat`, without declaring `/api/chat/slots`: `keyPrefix` (lowercase words joined and ended by `-`, never one the host uses for its own chats such as `chat-`, `cron-`, `workflow-`, `member-` or `task-review-`), `agents` (1 to 16 agent names), `folder` (optional; the name of the folder a chat may be filed in) and `memoryModes` (optional, from `persistent`, `incognito`, `temporary`; `["persistent"]` by default). Any malformed part declares nothing. A prefix is one installed app's: while another installed app, enabled or not, declares a prefix that overlaps yours (one starts with the other), neither app's `createChat` is admitted, so start yours with your app's name. The chat is the person's and follows their approval rules. Shown whole (agents, folder, key prefix and memory modes) at the trust prompt, on the app's page and in the install summary (App Kit seam level 10, [api-reference](api-reference.md#app-sdk-hooks-dashboard-ui)). From level 40 it also gives your backend `ctx.chat_launch`, whose `prepare` readies such a chat and lets a new one start from a pooled turn the gateway recorded as your app's own ([api-reference](api-reference.md#chat-launch-ctxchat_launch)) |
 | `permissions.workerAutoApprove` | boolean | May hold a bounded, audited auto-approve grant on the app's OWN worker slots through `ctx.auto_approve`, so an unattended session's tool calls run without a prompt. Absent unless the value is literally `true`; shown at the trust prompt; an update that adds it waits for the owner's approval; never above the approval-mode policy; ended when the app is disabled or removed ([api-reference](api-reference.md#worker-auto-approve-ctxauto_approve)) |
 | `permissions.reachableByUserSessions` | string[] | What the owner's own chats may do, through the session tools, to the sessions this app owns: `"read"` (`session_read_message`, `session_summary`) and `"send"` (`session_send`). Empty by default, which keeps every app session refused as `app_scoped_target`. Other entries are ignored. Shown at the trust prompt; an update that adds a verb waits for the owner's approval on the app's page. Only a persistent chat the owner opened is admitted, never an incognito, scheduled, agent-created, channel-linked or Bot session, and stop, close and revive stay refused ([session control](../system-specs/modules/session-control.md#app-sessions-the-owners-chats-may-reach)) |
 | `permissions.desktopCapabilities` | string[] | What the app's [desktop windows](#desktop--windows-and-global-shortcuts-in-the-desktop-app) may ask the desktop app for: `"screenCapture"` (be granted a screen through `getDisplayMedia`), `"localFiles"` (reveal a local file in the system file manager, open a local image in the system viewer) and `"gatewayChoice"` (list the operator's gateways, remote ones over SSH or SSM included, and load the app's windows from the one picked). Empty by default, which refuses all three. Other entries are ignored. Shown at the trust prompt and on the app's page; an update that adds one waits for the owner's approval there. The desktop app serves a capability only to a window of an app that declares it and whose owner approved it, and to a window loaded from another gateway only what the app also holds there. An app switched off on this computer keeps them in the windows a gateway chosen with `gatewayChoice` still serves it, so `screenCapture` and `localFiles` still act on this computer there |
@@ -2177,6 +2214,10 @@ packages at all.
 | `permissions.kiroOperations` | string[] | The Kiro BFF operations the gateway may call for your app as the signed-in person, by exact name, at most 64: `["GetWidget", "ListWidgets"]`. A name is an upper-case letter then letters or digits, at most 64 characters; no wildcard or service name. Installing approves none: the trust prompt lists them and the owner approves them on the app's page; an update that adds one waits there too, and dropping one needs nothing. Your backend calls `POST /api/apps/<name>/kiro/<operation>` with its app token (no `permissions.api` entry needed), and an in-gateway hook calls `await ctx.kiro_call(operation, input)`. The gateway sends the call with the person's Kiro sign-in to the BFF of their profile's region and returns only the output; your app never sees the token. See [Kiro calls](api-reference.md#kiro-calls). Seam level 12. |
 | `permissions.browser` | string[] | What your app may do on the browser tabs of its own chat slots: `"view"` (show the live view of its own slot and draw over it), `"read"` (read that page) and `"act"` (open pages, click and type there). Empty by default; other entries are ignored. Shown at the trust prompt, but install approves no verb: the owner approves each on the app's page, and an update that adds one holds that one back while the others keep working. Has an effect only while **App browser access** (`dashboard.feature_previews.app_browser_sdk`) is on; off, the app still installs and [`ctx.browser`](api-reference.md#browser-ctxbrowser) is absent |
 | `permissions.webhookSource` | boolean | Takes inbound webhook deliveries on the app's own routes, governed by the security policy's `webhooks` scope as the source named by the app's name ([`ctx.webhook_source`](api-reference.md#webhook-source-ctxwebhook_source), seam level 7). Absent unless the value is literally `true`; shown, with the source id, at the trust prompt. Grants no route or authentication of its own |
+| `permissions.mcpInventory` | boolean | May see the names of the person's MCP servers and of their tools, never a server's command, arguments, environment, URL or headers, and may start a server the person turned on to list its tools, through [`ctx.mcp_inventory`](api-reference.md#mcp-inventory-ctxmcp_inventory). A server switched off in any MCP config, or whose config cannot be read, is never started. Shown at the trust prompt and in the CLI's install summary. `ctx.mcp_inventory` is absent unless the value is literally `true`. Seam level 25 |
+| `permissions.awsCli` | string[] | The AWS CLI operations the app runs with the person's AWS profiles through [`ctx.aws_cli`](api-reference.md#aws-cli-ctxaws_cli), each `"<service> <operation>"` from Kiro Crew's frozen table (for example `"s3api list-objects-v2"`, `"sts get-caller-identity"`, `"configure get"`, `"--version"`); an entry off the table fails validation. The Gateway runs each one in the standard sandbox with only that operation's own flags, sets the profile and region itself, reads and writes local files only in a staging folder it cuts for the app, and runs a call that costs money only under a consent ticket it issues against the person's recorded confirmation for that service and account. Read with the owner's enable on every call, and refused (with a Security Event Log row) otherwise. Each command is listed at the trust prompt and in the CLI's install summary. `ctx.aws_cli` is absent unless the list names one. Seam level 33 |
+| `permissions.members` | boolean | May create Bots of its own in the person's crew, made as the dashboard makes a Bot (its own file, a private memory store and workspace), run their turns and retire them, through [`ctx.members`](api-reference.md#bots-of-your-own-ctxmembers). Never changes, runs or removes a Bot the person or another app made, and a turn it runs starts no other work. Shown at the trust prompt and in the CLI's install summary; an install approves it, and an update that adds it waits until the owner approves it on the app's page. Read with that approval and the owner's enable on every call, and refused (with a Security Event Log row) otherwise. `ctx.members` is absent unless the value is literally `true`. Seam level 36 |
+| `permissions.hostData` | string[] | Records the Gateway keeps for the person that the app reads or edits through the Gateway, each an entry of Kiro Crew's frozen table: `"awsProfiles.read"` (the registered AWS profiles, the profile names the AWS CLI reports, and the drive-tier IAM policy text, through [`ctx.aws_profiles`](api-reference.md#profile-registry-ctxaws_profiles)), `"awsProfiles.edit"` (add and remove registered profiles, under the registry's own lock) and `"artifacts.read"` (list and read every artifact in the person's library, not only ones the app made, read-only, through [`ctx.artifact_library`](api-reference.md#artifact-library-ctxartifact_library)), and from seam level 41 `"export.snapshot"`, `"export.sessions"` and `"export.conversations"` (redacted copies of the data-home snapshot, the chat sessions and kiro-cli's conversations, made by the Gateway into the app's own folder, through [`ctx.host_exports`](api-reference.md#host-exports-ctxhost_exports)); an entry off the table fails validation. Each entry is listed at the trust prompt and in the CLI's install summary, an entry an update adds waits for the owner's approval on the app's page, and every call is checked against the declaration, the approval and the owner's enable, and refused (with a Security Event Log row) otherwise. Seam level 39 (41 for an `export.*` entry) |
 | `permissions.exposeToApps` | string[] | App names (or `"*"`) allowed to request cross-app visibility into this app's slots/subagents |
 
 #### `permissions.spawn` — Background Agents
@@ -2187,10 +2228,12 @@ did not ask cannot start an agent even by importing the SDK. Declared rather tha
 inferred so "which apps can start an agent" is answerable from the manifest
 instead of from an app's import graph.
 
+<!-- docs-lint: wrong-on-purpose activity_budget -->
 Spawns run through the HOST's subagent manager, which means they inherit the
 host's spawn accounting and approval mode rather than getting a private path.
 Cost is the app's to bound: an app that spawns on a timer needs its own budget
-(see the activity-budget pattern in `builtins/mochi/activity_budget.py`), because
+(see the activity-budget pattern in Mochi's `activity_budget.py`, in
+[its repository](https://github.com/KiroCrewCaptain/kirocrew-app-mochi)), because
 the platform does not rate-limit spawns per app. The one exception is Fair Admission
 (`shared_crew.admission_enabled`, off by default and behind the Shared Crew preview):
 with it on, each spawn is admitted as a child charged to the app's own system
@@ -2933,7 +2976,8 @@ before it runs your command, which is the same silent failure:
     {
       "name": "ticket-refresh",
       "every": 300,
-      "message": "Check for new high-severity tickets"
+      "message": "Check for new high-severity tickets",
+      "agent": "ticket-analyst"
     }
   ],
   "ui": {

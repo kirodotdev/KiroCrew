@@ -18,7 +18,7 @@ import { api, type PlanStepInput } from '../../../api/client'
 import { isPermissionRefusal } from '../../../api/apiError'
 import type { FileChangeEntry } from '../../../components/FileChangeChips'
 import CollapsibleToolGroup from '../CollapsibleToolGroup'
-import { isSystemNoticeRow } from '../CompactionCard'
+import { isSystemNoticeRow } from '../../../lib/systemNotice'
 import { replyShowsFooter, replyTurnStats } from '../replyFooter'
 import { CrewReplyStatus } from '../../../components/crew/CrewReplyStatus'
 import { decisionStripFieldOf } from '../decisionRecord'
@@ -40,7 +40,7 @@ import { stripAppEnvelope, REASONING_ROLES } from '../groupDisplayItems'
 import { parseOptions } from '../../../app-sdk/protocol'
 import { isNoteRow } from '../../../lib/noteContract'
 import type { ChatConfig } from '../ChatSettings'
-import type { ParsedSubagentCompletion } from '../subagentCompletion'
+import type { ParsedSubagentCompletion } from '../../../lib/subagentCompletion'
 import type { PrivateForkMemoryMode } from '../../../utils/forkMemoryModes'
 import TurnBlock from '../TurnBlock'
 import { i18nT } from '../../../i18n/t'
@@ -412,7 +412,7 @@ export function useTranscriptRendering({
     return (
       <MessageSearchScope key={key} messageIdx={i}>
       <div ref={quoteMark && isJumpTarget(m, highlightTs, jumpMid) && isJumpTarget(m, quoteMark.ts, quoteMark.mid) ? quoteMarkRef(quoteMark.quoted) : undefined} data-jump-target={isJumpTarget(m, landedTs, jumpMid) || isJumpTarget(m, highlightTs, jumpMid) ? m.ts : undefined} className={`group flex flex-col min-w-0 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''} ${isJumpTarget(m, landedTs, jumpMid) ? 'animate-msg-landed rounded-lg' : isJumpTarget(m, highlightTs, jumpMid) ? 'animate-msg-highlight rounded-lg' : ''}`}>
-        <div className={`chat-message-body flex flex-col gap-0.5 min-w-0 overflow-hidden max-w-full ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}`}>
+        <div className={`chat-message-body flex flex-col gap-0.5 min-w-0 overflow-clip max-w-full pb-1 -mb-1 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}`}>
           {isUser ? (
             <UserMessage
               content={m.content}

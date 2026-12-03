@@ -69,6 +69,19 @@ def test_the_mode_body_for_a_teammate_names_their_path_and_the_owner():
     body = _view(teammate, owner_label="Studio Mac")
     assert body["viewer_via"] == "kiro_login"
     assert body["owner_label"] == "Studio Mac"
+    assert body["owner_label_is_machine"] is False
+
+
+def test_the_mode_body_says_when_the_owner_label_is_only_the_machine_name():
+    body = _view(ALICE, owner_label="ip-10-0-0-1.ec2.internal", owner_label_is_machine=True)
+    assert body["owner_label_is_machine"] is True
+    # The owner's ids name who reads "Crew owner"; a teammate's id is not among them.
+    assert local_operator_principal("local-app").id in body["owner_ids"]
+    assert ALICE.id not in body["owner_ids"]
+
+
+def test_the_mode_body_lists_no_owner_ids_while_the_owner_has_a_name():
+    assert _view(ALICE, owner_label="bo@kiro.example")["owner_ids"] == []
 
 
 def test_the_mode_body_defaults_name_no_owner():

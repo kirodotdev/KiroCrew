@@ -75,6 +75,21 @@ class TestTheStoredPullRequestBaselineIsBoundOnLoad:
         loaded = self._bound({"digest": "a" * 16, "remarks": ["c1"], "prose": "x" * 9_000})
         assert set(loaded) == {"digest", "remarks"}, "a row that grew a field is not carried"
 
+    def test_the_settled_record_keeps_only_the_facts_github_computes_as_bounded_strings(self):
+        from kiro_crew import autonudge as _an
+
+        loaded = self._bound(
+            {
+                "digest": "a" * 16,
+                "remarks": [],
+                "settled": {"mergeability": 7, "merge_state": "B" * 9_000, "prose": "x"},
+            }
+        )
+        assert loaded["settled"] == {"merge_state": "B" * _an._JUDGE_MAX_TARGET_CHARS}
+        for raw in ("MERGEABLE", ["MERGEABLE"], {"mergeability": "  "}):
+            loaded = self._bound({"digest": "a" * 16, "remarks": [], "settled": raw})
+            assert "settled" not in loaded, f"{raw!r} keeps nothing to carry, which fires"
+
     def test_a_wrong_shape_loads_as_no_baseline(self):
         for raw in ("not a dict", 7, None, []):
             assert self._bound(raw) == {}, raw

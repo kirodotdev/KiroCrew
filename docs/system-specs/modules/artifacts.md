@@ -161,6 +161,14 @@ owner-only and denies app callers, like the member route. Root is
 `not_root_session`, and the panel drops the Overview segment for it (mirroring
 `created_by` and `parent`) and opens on Questions.
 
+Before any write, `instance._refuse_linked_session_dir` refuses a session page
+directory reached through a link or junction: the `lstat` walk of
+`refuse_linked_parent`, then the resolved directory must sit directly under the
+resolved `session-dashboards/` root with its own name. That compare folds Windows'
+`\\?\` prefix off both sides (`strip_extended_length_prefix`), since a resolve
+racing a concurrent first save can keep it on one side only; the fold is lexical,
+so a link to another folder still resolves elsewhere and is refused.
+
 The dashboard MCP tools (`/api/agent-panel/dashboard/*`) accept a caller bound to
 no crew when it is a root session writing its own page: `_resolve_publishing_crew`
 with `root_session=True` returns the caller's own session store key after every
@@ -569,6 +577,10 @@ kirocrew artifact delete <slug>
 `show --xlsx FILE` writes the pipe tables of a markdown or text artifact to a new workbook, one sheet per table, named after the heading above it (cut to 31 characters, the characters a sheet name cannot hold replaced by a space, `Table N` when there is none or the heading is `History`, a number added when the name is taken in any case). Every cell is stored as text, so a cell that starts with `=`, `+`, `-` or `@` is never a formula and `007` keeps its zeros; the rest of the artifact is not written. It shares the path, kind and create rules of `--docx`. An artifact with no table, over 50 tables, 65,536 cells or 1,000,000 characters, or with a cell over 32,767 characters, writes nothing.
 
 The CLI proxies through the gateway HTTP API (matches `kirocrew learn`).
+With neither `--content` nor `--content-file`, `save` and `update` read piped
+stdin as UTF-8 whatever the console code page, like `--content-file`: bytes that
+are not UTF-8 print one error line and exit 1 with nothing sent, and an empty
+pipe leaves an updated artifact's content untouched.
 `show --version N` takes N of 1 or more; a lower value or a non-number exits 2
 with a message before any request, and a given N always reads that version.
 
@@ -586,6 +598,7 @@ with a message before any request, and a given N always reads that version.
 | `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`. Registered before the `/{slug}` dynamic route |
 | `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes` (is_sensitive_path + `O_NOFOLLOW` + `MAX_FILE_BYTES` cap). Idempotent by `source_path` |
 | `GET` | `/api/artifacts/{slug}/versions` | `{slug, versions: [int]}` |
+| `GET` | `/api/artifacts/{slug}/docx` | A `markdown` or `text` artifact as a Word file attachment (`artifact_docx.build`), the live text or `?version=N`; the text is the detail route's redacted text. Coded errors: `bad_version` and `bad_slug` and `unsupported_kind` 400, `not_found` 404, `too_large` 413, `read_failed` 500. The redaction and the build run off the event loop. Same headers as `/api/artifact-downloads/{id}` |
 | `GET` | `/api/artifacts/{slug}/versions/{n}` | Specific version content |
 | `POST` | `/api/artifacts/{slug}/settle` | Resolve a just-created blank document the user is leaving, under the store's lock — body `{untitled_name, draft}`; returns `{outcome: "kept" \| "saved" \| "deleted"}` |
 | `GET` | `/api/artifacts/{slug}/events` | `{slug, events}`, the lifecycle event log |
@@ -880,7 +893,9 @@ reads it from where it lives:
   so it reuses that site rather than creating one in the default profile's
   account. No listing, `configured: false` or no match leaves the destination
   list as it is, and the lookup never holds the list back. A failed call, or
-  a listing that names accounts it could not read (`profile_errors`), keeps
+  a listing that names accounts it could not read (`profile_errors`: at most
+  ten `<profile>: <reason>` entries, and when more failed a last entry
+  saying how many more failing profiles are not listed), keeps
   the list usable and shows an error notice above it, with a Check again
   button that re-reads the listing in place, since an unpublished
   artifact's panel would otherwise look the same. The notice also shows
@@ -1644,8 +1659,20 @@ the redaction the tab's values cross, because a page chooses the text of its own
 Each error message and the browser's last line when it exits (read from the last 2,000
 bytes of its stderr; `MAX_MESSAGE_CHARS`, 300), and each refused URL a note or a picture's
 reason lists (120), is redacted whole before it is cut, since a cut first can keep part of
-a secret. A refused URL is stored with its query cut and redacted, so requests that differ
-only in their query are listed once.
+a secret. Whole means a bounded start: the first 64 KiB of an error message
+(`_SCAN_MESSAGE_CHARS`) and the first 4 KiB of a refused URL (`_SCAN_URL_CHARS`), since the
+page chooses their length and only a few hundred characters are shown. A longer one shows
+none of itself: a cut anywhere can split a secret or drop the context a redaction rule
+needs to know one, so the agent reads `(message of N characters, too long to show)`, after
+the `console.error: ` or `console.assert failed: ` label the check itself wrote, if any. A
+longer http(s) URL whose `?` or `#` starts inside the 4 KiB keeps its part before it,
+redacted whole: that is the text the redactor reads for a shorter URL with the same start,
+so a secret-shaped host is redacted with the same context either way. Any other refused URL
+is listed as `…`, after the frame's own CDN origin (`dashboard_frame.RESOURCE_ORIGINS`)
+when it was sent to one; a host the page names could itself hold a secret.
+A refused URL is
+stored with its query cut and redacted, so requests that differ only in their query are
+listed once.
 
 It runs in a Chrome or Chromium an administrator installed on the gateway host, started
 by a system Python (each root-owned, not a link, not writable by the gateway's account: a
@@ -1855,17 +1882,48 @@ A `canvas` artifact is a whiteboard: one [JSON Canvas 1.0](https://jsoncanvas.or
 document with Kiro's own fields added, `{"kirocanvas": 1, "nodes": [...], "edges": [...]}`,
 saved with the `.canvas` extension, drawn and edited on its detail page by the
 dashboard's canvas editor (`website/src/components/canvas/`). Shapes are
-stickies, rectangles, ellipses, diamonds, text and sections; connectors join
-two shapes by id. `jsonCanvas.ts` reads and writes the format:
+stickies, rectangles, ellipses, diamonds, text and sections. A connector is a
+line whose each end is on a shape, by id, or free at a point; a line with two
+free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 
 - Every shape is a JSON Canvas `text` node, and a section a `group` with its
   title in `label`, carrying the standard id, position, size (whole numbers),
   text and one resolved `color`, so any JSON Canvas reader (Obsidian) opens the
   board. What JSON Canvas has no field for rides along as added fields: `shape`,
   `swatch` (the named colour), `hex`, `fill`, `weight`, `border`, `borderColor`,
-  `borderHex`, `ink`, `inkHex`, `fontSize`, `bold`, `strike`, `align`, `locked`
+  `borderHex`, `ink`, `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `locked`
   on nodes, and `swatch`, `line`, `dashed`, `route` on edges. Array order is
   stacking order, back to front.
+- **Default styles** (`canvasDefaults.ts`) ride in one optional top-level
+  `defaultStyles` field, `{"shape": {...}, "sticky": {...}, "text": {...}}`: the
+  look a new object of that group starts with. `shape` covers rectangles,
+  ellipses and diamonds; a section has no default. Each group keeps only the
+  fields it draws, in model names (`color`, `hex`, `fill` for shapes and
+  stickies; `weight`, `border`, `borderColor`, `borderHex` for shapes; `ink`,
+  `inkHex` for text boxes; `bold`, `italic`, `underline`, `strike`, `fontSize`,
+  `align` for all three),
+  and drops any value that is invalid or the built-in one, so a default set from
+  an object in the built-in look is the same as no default. A canvas without the
+  field draws in the built-in look, and writing it adds none. **Set as default
+  style** on the right-click menu (not the selection toolbar) takes the
+  selection's look when every selected object shares one group and one look;
+  **Reset default style** removes that group. Each is one undo step and never
+  restyles objects already drawn. An imported file's field is written back
+  unchanged until its defaults change.
+- A line with a free end (an end on no shape) is not a valid JSON Canvas edge,
+  so it is written to an added top-level `freeLines` list rather than `edges`.
+  Each entry has an edge's fields; a free end carries `fromPoint` / `toPoint`
+  (`{x, y}`, whole numbers) in place of its node id, with no side. When both ends
+  are on shapes the line is written to `edges`, and an end freed again moves it
+  back; the entry's unknown fields go with it, and a changed end is written whole
+  (node, point and side). A canvas with no free line has no `freeLines` field, so
+  every existing board saves as before. An edge without both node ids, or a
+  `freeLines` entry with an end that is neither a drawn node nor a valid point,
+  is dropped on read; a `freeLines` value that is not a list makes the document
+  unreadable. The editor draws a free line from any point with the line tool,
+  leaves an end where it is dropped on empty canvas (an attached end dragged off
+  its shape included), attaches an end dropped on a shape, and snaps free ends
+  to the grid unless Ctrl is held. A line with both ends free moves by its body.
 - A document written elsewhere reads too: `color` wins over a stale `swatch`,
   presets `"1"`-`"6"` become red, orange, yellow, green, teal and violet, a
   text node without `shape` is a rectangle, a missing `toEnd` is an arrow, and a
@@ -1882,7 +1940,8 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
 - Source order supplies slots: foreign nodes (`file`, `link`) stay in their
   slots, surviving drawable slots take the current drawable sequence, deleted
   slots disappear, and new ids append after the last source slot. Edges use
-  the same rule; a deleted node also removes its edges, including foreign ones.
+  the same rule, and so do `freeLines` entries; a deleted node also removes its
+  edges and free lines, including foreign ones.
   Duplicate ids are the exception to exact preservation: each repeat gets a
   fresh id. Pasted shapes and connectors also receive fresh ids and are written
   from their model, not from the copied object's source.
@@ -1934,8 +1993,10 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   with the same chips and add field as the generic header
   (`components/ArtifactTagChips.tsx`). The agent chat, the comments, the
   activity log and the Publish panel each open as the one full-height column on the right, and the
-  canvas shrinks beside it; on a phone the open column takes the whole width and
-  the canvas is hidden (not unmounted) until it closes. Comments are on the whole
+  canvas shrinks beside it. On a phone, and wherever the page itself (the window
+  less the nav rail or a split) would leave the canvas under 400px beside the
+  column, the open column takes the whole width and the canvas is hidden (not
+  unmounted) until it closes. Comments are on the whole
   artifact, since a canvas has no text to anchor to. The comments column opens
   only from the menu: the generic page's auto-reveal of its comments panel does
   not apply. If an add, reply or edit draft is dirty, closing comments or
@@ -1993,7 +2054,9 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   none`). The tool dock scrolls sideways inside the canvas at every width,
   including a desktop split pane, and its tooltips render outside the scroll
   container. Zoom stays top right, off the dock's row. Below `md` the selection
-  toolbar sits across the top with its panels opening beneath it, their colour
+  toolbar sits across the top, under zoom (on the canvas page, 8px under the
+  page's floating controls and any notice they show), with its panels opening
+  beneath it, their colour
   rows wrapping to the canvas's width; colour panels stay within the space below
   the toolbar and scroll vertically without panning the canvas, including when
   Custom colour is open. On desktop the selection toolbar stays inside the canvas
@@ -2120,6 +2183,11 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   loaded companion's extra credential/cookie regexes apply to the audit trail.
 - **Atomic writes** — `_write_text()` writes to a `.tmp` sibling and renames,
   so a crash mid-write cannot corrupt `current.html` or `meta.json`.
+  The by-name (Windows) branch renames through `atomic_write.replace_with_retry`,
+  so a scanner or reader briefly holding the destination is waited out; a
+  `PermissionError` that outlasts the retry is raised as `ArtifactFileHeldError`
+  (an `ArtifactError` that is still a `PermissionError`, so `get`'s token
+  fallback on `OSError` keeps serving the artifact) and the staging file is removed. The pinned POSIX `dir_fd` branch renames once.
   Cleanup of a leftover legacy staging file is best-effort: an `OSError` is logged
   at debug level and does not fail a save whose replacement already published.
 - **Tolerant load** — `ArtifactStore._read_meta_file()` hands the parsed file to
@@ -2823,8 +2891,20 @@ hand-off asks about it before navigating. If the create then fails, the
 discarded draft is already gone. If the user starts editing while the create is
 in flight, the hand-off is abandoned. In a popout the guard is skipped: `sendNav` forwards the
 intent to a main window and the popout stays on the artifact, so no draft is
-lost. The sidebar check covers send-to-session only, not Back or the other
-`sendNav` exits. A failed create shows as an `ErrorNotice` on the
+lost. The exits wired to the shell's leave guard (the global sidebar, the
+command palette, in-app links, the browser's Back button, the other `sendNav`
+exits; opening another artifact is one of them) ask about the sidebar's and the
+popover's drafts the same way: the guard refuses the exit and shows the same
+prompt, and after a discard the user repeats it. A click outside the popover
+closes it first, so only an exit that leaves it open (the palette, a keyboard
+shortcut, Back) asks about its text. The page's own Back button does not ask
+the shell and still drops a sidebar draft without asking. The selection
+composer's draft is not asked about: it waits under its artifact's key. The
+comments sidebar on the generic, canvas and remote detail pages, and the
+generic page's thread popover, are keyed per artifact, so a box left open on
+one artifact never shows on, or posts to, the next one, even when that artifact
+is already cached and the page skips its loading state. The remote page only
+remounts its sidebar; it does not ask. A failed create shows as an `ErrorNotice` on the
 page, since the menu has already closed. From a popout, a hand-off to the session
 the main window already shows on `/chat` is appended to that live composer
 (the intent's `prefill.append`, staged by `applyNavIntentInMain` in
@@ -2902,7 +2982,14 @@ in `sessionStorage` (`utils/composerDraftStore.ts`) under
 discarding it. Posting shows a saving state; a failed post keeps the text in the
 box for a retry; a post refused after the composer closed shows a banner quoting
 the passage. Kinds that cannot anchor a comment (`json`, `svg`, images) get Copy
-only on a selection.
+only on a selection. In the file view's Markdown preview a selection also offers
+Copy as Markdown (`selectedMarkdownSource` in `components/markdownPanelSourcePos.ts`):
+beside Copy on the plain row, and in a row of its own under the comment box, whose
+group keeps Copy and close. It copies the source lines the selection covers; a
+code block it reaches into comes with its fences (the block's `data-source-lines`,
+or the `data-sourcepos` of a fence the block assembler leaves to react-markdown),
+while a diagram or diff block, which marks no source lines, adds none of its own
+at either end of the selection. Copy still copies the rendered text.
 
 ## Not built
 

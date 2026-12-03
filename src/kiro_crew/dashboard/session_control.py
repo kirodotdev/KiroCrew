@@ -77,6 +77,8 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.session_messaging",
     "kiro_crew.dashboard.session_control_parts.crew_filing",
     "kiro_crew.dashboard.session_control_parts.session_create_pins",
+    "kiro_crew.dashboard.session_control_parts.worker_skills",
+    "kiro_crew.dashboard.session_control_parts.session_create_folder",
     "kiro_crew.dashboard.session_control_parts.session_create",
     "kiro_crew.dashboard.session_control_parts.session_tree",
     "kiro_crew.dashboard.session_control_parts.session_handoff",
@@ -144,6 +146,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         caller_slot_key,
         code_channel_binding_of,
         code_channel_root,
+        helper_bot_thread_key,
         is_code_channel_slot,
         is_person_tab,
         load_code_channel_lineage,
@@ -154,13 +157,13 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         member_owns_slot,
         prewarm_enabled_check,
         refresh_manager_chain,
+        runs_as_bot_of,
         session_control_enabled,
     )
     from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (  # noqa: F401
         _ANGLE_BRACKETS,
         _BARE_PINGS,
         _CREDENTIAL_MARKERS,
-        _MAX_SENDERS,
         _MAX_SLOTS,
         _NOT_A_CODE_CHANNEL,
         AUDIENCE_UNREAD_REFUSAL,
@@ -275,6 +278,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _pending_pick_view,
         _pick_audit_fields,
         _pick_fields,
+        _picker_in_flight,
         _target_busy_error,
         apply_deferred_model_switch,
         apply_pending_model_pick,
@@ -296,21 +300,26 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _dispatching_crewmate,
         _hands_off_to_own_worker,
         _inherited_project_dir,
-        _model_pin_refusal,
         _record_spawn,
         _refuse_if_crew_paused,
         _register_spawn_pending_edge,
         _store_s_crewmate,
         create_session,
     )
+    from kiro_crew.dashboard.session_control_parts.session_create_folder import (  # noqa: F401
+        folder_project_for_create,
+        inherited_project_folder,
+    )
     from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
         _inherited_pin_foreign_to_child,
+        _model_pin_refusal,
     )
     from kiro_crew.dashboard.session_control_parts.session_handoff import (  # noqa: F401
         _HANDOFF_LOCK,
         _check_bind_move,
         _manages_up_the_line,
         _move_tree_edge,
+        hand_back_changes,
         hand_back_on_close,
         handoff_target,
     )
@@ -476,6 +485,9 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         reload_target,
         retry_target,
         stop_target,
+    )
+    from kiro_crew.dashboard.session_control_parts.worker_skills import (  # noqa: F401
+        trigger_skills_for_child,
     )
 
 

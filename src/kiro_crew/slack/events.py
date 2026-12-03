@@ -114,6 +114,7 @@ from kiro_crew.slack.blocks import (
 from kiro_crew.slack.channel_policy import SlackChannelRefused
 from kiro_crew.slack.code_channels import install as install_code_channels
 from kiro_crew.slack.code_channels import lifecycle as code_channel_lifecycle
+from kiro_crew.slack.code_channels import surface as code_channel_surface
 from kiro_crew.slack.code_channels.actions import EVENT as CODE_CHANNEL_ACTION_EVENT
 from kiro_crew.slack.code_channels.actions import dispatch as dispatch_code_channel_action
 from kiro_crew.slack.code_channels.creation import PERSON_SUBTYPES
@@ -167,6 +168,7 @@ from kiro_crew.slack.sessions_view import (
     _message_surface_limit,
     sessions_include_ended,
 )
+from kiro_crew.slack.shared_access import ADD_PEOPLE_TEXT, NOT_AUTHORIZED_TEXT
 from kiro_crew.slack.shared_access import install as install_shared_access
 from kiro_crew.slack.shared_access import prime_shared_user
 
@@ -174,6 +176,7 @@ from kiro_crew.slack.shared_access import prime_shared_user
 # module's patch surface for the Socket Mode client.
 from kiro_crew.slack.socket_mode_proxy import ProxySelectingSocketModeClient as WSSocketModeClient
 from kiro_crew.slack.stream_window import note_thread_message
+from kiro_crew.slack.thread_opener import leave_unanswered
 from kiro_crew.slack.transport_dispatch import flat_dm_session_key, handle_message_transport
 from kiro_crew.start_priority import person_priority
 from kiro_crew.stats import Stats
@@ -1033,8 +1036,7 @@ async def _route_message(
                 await orch.slack.post_ephemeral(
                     channel,
                     sender_id,
-                    "⛔ You are not authorized to use this bot. "
-                    "Ask the owner to add you to the allowlist.",
+                    NOT_AUTHORIZED_TEXT.format(owner=code_channel_surface.owner_name()),
                 )
             except Exception:
                 logger.debug("Failed to send ephemeral rejection", exc_info=True)
@@ -1043,6 +1045,9 @@ async def _route_message(
     # Dedup AFTER activation check — prevents the plain `message` event
     # from poisoning the cache before the `app_mention` event arrives.
     if seen.check_and_add(msg_ts):
+        return
+    # A top-level message ending with the thread icon only opens a thread: no turn, no reply.
+    if not thread_ts and leave_unanswered(channel, msg_ts, sender_id, _gate_text):
         return
     if thread_ts:
         # A turn running in this thread draws its next step below this message.
@@ -1276,8 +1281,11 @@ async def _route_message(
                 metadata={"user": sender_id, "channel": channel},
             )
             return
-        note_user_stop(
-            orch.sessions, orch.sessions.get_session_for_thread(session_key) or session_key
+        # The caller's waiting messages, not the thread's: the same token that
+        # scopes this Stop's queue drop below.
+        _owner = _entry_owner(sender_id, channel)
+        await note_user_stop(
+            orch.sessions, orch.sessions.get_session_for_thread(session_key) or session_key, _owner
         )
         has_session = orch.sessions.has_session(session_key)
         # READ, not popped: the task is removed only once the cancel is known
@@ -1433,7 +1441,6 @@ async def _route_message(
                         # Entries no Slack producer tagged (a dashboard-linked session's
                         # own queue) are nobody's to drop and go back too; the running
                         # turn is still stopped whoever it belongs to.
-                        _owner = _entry_owner(sender_id, channel)
                         _hold.dropping[_owner] = max(_hold.dropping.get(_owner, -1), _held_at)
                     if active_task and not active_task.done():
                         active_task.cancel()
@@ -1923,6 +1930,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 # isort: off
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew import restart_pending  # noqa: F401
     from kiro_crew.slack.events_block_text import _BoundedBlockText  # noqa: F401
     from kiro_crew.slack.events_block_text import _MAX_RECOVERED_TEXT_CHARS  # noqa: F401
     from kiro_crew.slack.events_block_text import _extract_blocks_text  # noqa: F401

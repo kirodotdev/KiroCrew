@@ -141,6 +141,25 @@ removes the Bot with its picture and goal check-ins, and keeps its memory and
 past chats. The default Bot has no Delete bot button, because it cannot be
 deleted.
 
+### Pause a Bot
+
+**Pause** in the Bot's profile card head (beside **Fresh start**) stops what it is
+doing now: its current turn and every worker it started. A turn waiting on you (an
+approval or a question card) is left as it is. Until you press **Resume** nothing
+it owns starts on its own: its Heartbeat and goal check-ins skip, every schedule
+that runs as this Bot alone skips (a schedule due only once is set aside, and
+you can run it again from **Schedule**), and messages you send and
+worker reports wait. The card head shows **Paused**, the Bots page row shows a
+**Paused** chip, and its **Schedules** tab says what skips and shows each schedule
+that skips as **Paused**. The pause survives a reload and a restart (a restart
+drops the worker reports that were waiting) and deletes nothing. **Resume**
+continues exactly what Pause stopped and sends what waited; skipped runs are not
+made up.
+
+A pause does not hold a scheduled run already going, a schedule that runs several
+agents in turn, or chats that run the Bot elsewhere (the agent picker, a folder
+default, a channel thread run as the Bot). The confirm says so before you pause.
+
 ## Creating and editing
 
 **New Bot** — the hero button on an empty roster, or the **+** menu in the
@@ -202,8 +221,21 @@ kirocrew agent update oncall --workspace incidents
 kirocrew agent update oncall --display-name "On-call"
 kirocrew agent update oncall --model <model-id>
 kirocrew agent update oncall --model=
+kirocrew agent update oncall --backend claude
+kirocrew agent update oncall --backend=
 kirocrew agent delete oncall
 ```
+
+`--backend` (on `create` and `update`) pins the agent harness the Bot's own
+chat and its workers run on (`agents.<name>.acp_backend`), and `--backend=`
+clears the pin so the Bot inherits the harness Settings names for Bots again.
+It applies the same rule as the Bot's harness picker and refuses any other
+harness. The command runs outside the gateway, so a harness the gateway has
+found it cannot start on this machine is refused when the Bot's next session
+starts, with the reason. Changing the harness re-checks the Bot's stored
+model and worker model against it with the same offline checks `--model`
+runs. A chat that is already running keeps its harness; the new pin applies
+from the Bot's next new session.
 
 `--model` (on `create` and `update`) sets the Bot's default model, and
 `--model=` or `--model auto` clears it so the Bot inherits again;
@@ -287,6 +319,19 @@ A Bot's **Goals** tab (Profile card) holds what it works toward:
   number. It reads **Not reported** when no session reported a charge,
   **At least** when part of the count was dropped, and **Still counting**
   while the count is being read.
+- **Usage.** What the Bot used over **Today**, **7 days** (the default) or
+  **30 days**: its own chat, with its heartbeat and check-ins, the sessions
+  doing its tasks, and its scheduled jobs' runs and the replies typed in their
+  chats. A schedule counts under the Bot it runs as, which is fixed when the
+  schedule is made. It shows credits (or the dollar cost, on an agent
+  that bills in dollars), model calls and input and output tokens. Credits
+  read 0.00 for a period with no charge, as on the Daily History; any other
+  figure no agent reported reads **Not reported**, never 0. **At least** means
+  some task sessions may be missing or the schedules could not be read, and
+  **Still counting** shows while the count is read the first time or another
+  period is being read. Not counted: a removed job's runs, workers its
+  scheduled runs start, channel threads and sub-agent turns. The count starts
+  again when the Bot's chat moves to a new memory store.
 - **Milestones.** Key results that show how far it is from its goals, one
   shared set, each showing the numbers of the goals it serves. The Bot
   works them out, links each to its goals, and proposes them on one card
@@ -391,7 +436,8 @@ instead of opening a new chat, so the bot keeps its worker there
 ([discord-integration.md](discord-integration.md)).
 
 In Slack, send `!bot <name>` as a thread's first message to run that thread as
-the Bot, as a channel bound to it does (`!bot off` goes back;
+the Bot, as a channel bound to it does (`!bot off` goes back, unless the Bot keeps
+its own memory;
 [slack-integration.md](slack-integration.md)). Slack's other per-thread command,
 `!ta <name>` (`!ta off` clears it), resolves the name against the agent spec
 files in `~/.kiro/agents/`, not against your roster, so it picks a **template**.

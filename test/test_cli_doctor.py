@@ -29,6 +29,9 @@ class TestManagedServicePolicyDoctor:
         _floor_monkeypatch.setattr(
             cli_doctor.service_controller, "restart_policy_notes", lambda: []
         )
+        _floor_monkeypatch.setattr(
+            cli_doctor.service_controller, "two_scope_unit_note", lambda: None
+        )
 
     def test_no_service_is_silent(self, monkeypatch, capsys):
         monkeypatch.setattr(
@@ -92,6 +95,26 @@ class TestManagedServicePolicyDoctor:
         cli_doctor._doctor_managed_service_policy(issues)
         assert f"restart:     ⚠️  {note}" in capsys.readouterr().out
         assert issues == []
+
+    def test_a_unit_in_both_systemd_scopes_is_an_issue_with_the_cleanup(self, monkeypatch, capsys):
+        note = (
+            "kirocrew.service is installed in both systemd scopes ...:\n"
+            "systemctl --user stop kirocrew.service\n"
+            "systemctl --user disable kirocrew.service\n"
+            "mv -i /home/t/.config/systemd/user/kirocrew.service /home/t/kirocrew.service.user-unit.bak\n"
+            "systemctl --user daemon-reload"
+        )
+        monkeypatch.setattr(
+            cli_doctor.service_controller, "installed_service_has_managed_marker", lambda: True
+        )
+        monkeypatch.setattr(cli_doctor.service_controller, "two_scope_unit_note", lambda: note)
+        issues: list[str] = []
+        cli_doctor._doctor_managed_service_policy(issues)
+        out = capsys.readouterr().out
+        assert "scopes:      ⚠️  kirocrew.service is installed in both systemd scopes" in out
+        assert "               systemctl --user stop kirocrew.service\n" in out
+        assert "               systemctl --user daemon-reload\n" in out
+        assert issues == ["managed service unit is installed in both systemd scopes"]
 
 
 class TestFixHint:
@@ -590,9 +613,10 @@ class TestUnresolvedMcpRefs:
         out = " ".join(capsys.readouterr().out.split())
         assert "pi needs a live session to check: '@review'" in out
         assert (
-            "directly from the agent spec only in crewmate DMs and crewmate worker sessions on Pi"
-            in out
+            "agent spec's own MCP servers directly only in crewmate DMs and crewmate worker "
+            "sessions on Pi" in out
         )
+        assert "Other Pi sessions get only Kiro Crew's own core and cron servers" in out
         assert "pooled broker stubs and Crew-owned Connections" in out
         assert "A switched-off tool can withhold its entire server" in out
         assert "Pi may load the same name from its own mcp.json" in out

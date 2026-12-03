@@ -31,7 +31,7 @@ The `spawn_run` tool accepts:
 - `task` — single task description
 - `tasks` — array of tasks for parallel execution
 - `agent` / `agents` — optional agent name(s) for each task
-- `include_memory` / `include_lessons` / `include_project` — booleans (default `true`) switching off a context group the sub-agent would otherwise inherit
+- `include_memory` / `include_lessons` / `include_project` — booleans (default `true`) switching off a context group the sub-agent would otherwise inherit. An unset `include_memory` follows `agent.subagent_memory`: `full` (default) keeps memory, `shadow` keeps it and logs what `withhold` would drop, `withhold` drops it. The same setting covers a workflow `ctx.agent()` node (`memory=True` always keeps memory) and a `task_run` step; a spawn or task a person starts and a crew delegation are not changed
 - `max_turns` — per-spawn tool-call budget override (0 = unset, max 1000)
 - `model` — model override for this spawn (e.g. `deepseek-3.2`)
 - `reasoning_effort` — `low` / `medium` / `high` / `xhigh` / `max`, batch-wide

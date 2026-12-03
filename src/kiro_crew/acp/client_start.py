@@ -128,7 +128,9 @@ from kiro_crew.config.paths import data_home, kiro_sessions_dir
 from kiro_crew.constants import KIROCREW_SPAWN_HOME_ENV, KIROCREW_SPAWN_INSTANCE_ENV
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.owner_only_files import ensure_directory
+from kiro_crew.platform.interfaces import SpawnIdentity
 from kiro_crew.sandbox import (
     _CLIENT_SCOPE_UNIT_PREFIX,
     assert_voice_runtime_outside_agent_workspace,
@@ -519,11 +521,14 @@ async def _spawn(self: AcpClient) -> None:
             agent_env=self._agent_env_snapshot,
             extra_hidden_dirs=plan.extra_hidden_dirs,
             extra_expose_files=plan.extra_expose_files,
+            wrap_child=plan.wrap_child,
             internal_sandbox=self.backend in ACP_BACKENDS_INTERNAL_SANDBOX,
             pod_home_remap=self.backend in ACP_BACKENDS_POD_HOME_REMAP,
+            identity=SpawnIdentity(session_key=self._session_key or ""),
         ),
         _launch_tools(),
     )
+    self._start_time = None
     self._process = launched.process
     self._spawned = True
     self._pid = self._process.pid
@@ -750,6 +755,7 @@ async def _new_session_following_substitution(self: AcpClient) -> dict:
     self._last_substitution_model = None
     if self._is_pi:
         await self._republish_pi_mcp_handoff()
+    await self._claim_stubs_before_session()
     session_id = await self._send_request(METHOD_SESSION_NEW, new_params)
     session_resp = await self._wait_for_response(
         session_id,
@@ -866,9 +872,11 @@ async def _start_exit_error(client: AcpClient, exc: AcpError, stage: str) -> Acp
     detail = f" — {tail}" if tail else ""
     code = process.returncode
     origin = _exit_origin(code, client._kill_sent)
-    return AcpError(
+    error = AcpError(
         f"the agent exited during {stage} (code={code}{origin}){detail}", transient=False
     )
+    error.startup_process_exit = True
+    return error
 
 
 @client_session_start
@@ -1036,6 +1044,7 @@ async def _initialize_session(self: AcpClient) -> None:
                 self._guard_unresolved_mcp_refs(_roster_of(self, load_params.get("mcpServers")))
                 if self._is_pi:
                     await self._republish_pi_mcp_handoff()
+                await self._claim_stubs_before_session()
                 load_id = await self._send_request(restore_method, load_params)
                 load_resp = await self._wait_for_response(
                     load_id,
@@ -1321,7 +1330,7 @@ async def ensure_ready(self: AcpClient) -> None:
         # A stalled child stopped reading stdin with a frame possibly
         # buffered: it is killed BEFORE a replacement starts, so it cannot
         # act on that frame while the new turn runs.
-        await self._kill_process(force=True)
+        await self._kill_process_ending_leftovers(force=True)
         if (
             getattr(self, "_stdin_stalled", False)
             and self._process is not None
@@ -1493,12 +1502,33 @@ async def ensure_ready(self: AcpClient) -> None:
                         _startup_outcome = "registration_rate_limited"
                     else:
                         _startup_outcome = "error"
+                    # Read before the cleanup. On a release outside the tested range the
+                    # way back comes first in the error, and the harness's own text
+                    # follows as its details: a surface that joins lines still shows two.
+                    # Only for a harness failure (an error frame, a death, a timeout)
+                    # after a handshake: a claude spawn clears the flag, and a refusal
+                    # Crew raised itself carries no code and names its own fix. Lazy: this
+                    # module and client_turn_control are both loaded by the client facade.
+                    from kiro_crew.acp.client_turn_control import untested_startup_hint
+
+                    _key = str(getattr(self, "_session_key", None) or "")
+                    _hint = ""
+                    if getattr(self, "_agent_version_read", False) and (
+                        getattr(exc, "code", None) is not None
+                        or isinstance(exc, (AcpProcessDied, AcpTimeoutError))
+                        or (isinstance(exc, AcpError) and exc.startup_process_exit)
+                    ):
+                        _scheduled = _key.startswith(("cron:", "cron_"))
+                        _hint = untested_startup_hint(self, scheduled=_scheduled)
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
                     if _throttled is not None and not isinstance(exc, AcpAuthRequired):
                         raise registration_rate_limited_error(
                             "ACP session startup failed", _throttled
                         ) from exc
+                    if _hint and isinstance(exc, AcpError) and exc.args:
+                        if not isinstance(exc, AcpAuthRequired):
+                            exc.args = (f"{_hint}\n\nDetails: {exc.args[0]}", *exc.args[1:])
                     raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired
@@ -1515,11 +1545,19 @@ async def ensure_ready(self: AcpClient) -> None:
             # provider is never loaded during config.loader's import chain.
             from kiro_crew.metrics.provider import get_recorder
 
+            # ``channel`` and ``backend`` as the kiro path labels them, so a
+            # slow start here names the surface that paid it and the harness.
             get_recorder().histogram(
                 "kirocrew.session.startup.duration",
                 (time.monotonic() - _startup_t0) * 1000.0,
                 unit="ms",
-                attrs={"outcome": _startup_outcome, "spawned": _startup_spawned},
+                attrs={
+                    "outcome": _startup_outcome,
+                    "spawned": _startup_spawned,
+                    "channel": telemetry_channel_of(self._session_key),
+                    # Kiro CLI's id is the empty string, so it files as "kiro".
+                    "backend": self.backend or "kiro",
+                },
             )
         except Exception:  # never let telemetry break session startup
             logger.debug("session startup metric emit failed", exc_info=True)

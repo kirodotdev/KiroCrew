@@ -534,6 +534,8 @@ export default function WorkflowsRuns({ embedded = false }: { embedded?: boolean
 
         {detail && viewMode === 'tree' && (
           <WorkflowRunTree
+            key={detail.run_id}
+            runId={detail.run_id}
             events={events}
             status={detail.status}
             result={detail.result}

@@ -567,9 +567,15 @@ def _run_playwright(
 
 def _node_major(node_bin: str) -> int | None:
     """Return the major version of ``node_bin``, or None if it can't run."""
+    from kiro_crew.testing.wait import default_timeout
+
     try:
         out = subprocess.check_output(
-            [node_bin, "--version"], text=True, encoding="utf-8", stderr=subprocess.DEVNULL
+            [node_bin, "--version"],
+            text=True,
+            encoding="utf-8",
+            stderr=subprocess.DEVNULL,
+            timeout=default_timeout(),
         ).strip()
     except (OSError, subprocess.CalledProcessError):
         return None

@@ -4,6 +4,8 @@ import PastedChip from '../components/PastedChip'
 import { PASTE_MARKDOWN_MAX_CHARS } from '../components/pastePreviewConstants'
 import { i18next } from '../i18n/all'
 import type { PasteBlock } from '../utils/pasteTokens'
+import { fenceCodePaste } from '../components/composerCodePaste'
+import { PYTHON_PASTE } from './codePasteSamples'
 
 // Mock isTouchDevice — mirror ChatInput.test.tsx pattern.
 const touchEnv = vi.hoisted(() => ({ touch: false }))
@@ -48,6 +50,12 @@ describe('PastedChip', () => {
     expect(container.querySelectorAll('li')).toHaveLength(2)
     expect(screen.getByText('const x = 1')).toBeInTheDocument()
     expect(screen.queryByText(/\| Step \|/)).not.toBeInTheDocument()
+  })
+
+  it('renders an expanded code paste as a code block labelled with its language', async () => {
+    render(<PastedChip block={{ ...block, lines: 14, content: fenceCodePaste(PYTHON_PASTE) ?? '' }} />)
+    fireEvent.click(screen.getByRole('button'))
+    expect(await screen.findByRole('region', { name: 'python code' })).toBeInTheDocument()
   })
 
   it('keeps a paste past the markdown cap as plain text', () => {

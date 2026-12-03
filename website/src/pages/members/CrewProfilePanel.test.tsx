@@ -39,6 +39,7 @@ vi.mock('./CrewExportView', () => ({
 
 import { useContext, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { i18nT } from '../../i18n/t'
 import CrewProfilePanel, { PROFILE_TABS, ProfilePagePushContext } from './CrewProfilePanel'
 
 /** The export view is `React.lazy`: the first open waits on its import. */
@@ -338,6 +339,13 @@ describe('CrewProfilePanel Profile tab', () => {
     expect(stub).toHaveAttribute('data-name', 'On-call desk')
     expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Make a copy')
     expect(document.activeElement).toBe(screen.getByTestId('crew-profile-back'))
+  })
+
+  it('hands the copy view the first Bot by the name the roster shows, not its key', async () => {
+    setup({ canCopy: true, member: member({ name: 'mate', slug: 'mate', slot_key: 'member-mate' }) })
+    fireEvent.click(screen.getByTestId('crew-profile-copy'))
+    const stub = await screen.findByTestId('export-view-stub', {}, { timeout: EXPORT_VIEW_WAIT_MS })
+    expect(stub).toHaveAttribute('data-name', i18nT('components.assistantWelcome.default_name'))
   })
 
   it('shows Make a copy only where the host passes the copy door', () => {
@@ -697,5 +705,24 @@ describe('CrewProfilePanel tab pages', () => {
     expect(h.onRequestBack).toHaveBeenCalledTimes(1)
     expect(onPop).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.queryByTestId('crew-profile-pushed-title')).toBeNull())
+  })
+})
+
+describe('CrewProfilePanel pause control', () => {
+  afterEach(() => cleanup())
+
+  it("puts the Bot's Pause control in the head beside Fresh start", () => {
+    setup({ onFreshStart: vi.fn(), pauseControl: <button type="button" data-testid="host-pause">Pause</button> })
+    const pills = screen.getByTestId('crew-profile-head-pills')
+    expect(within(pills).getByTestId('crew-profile-fresh-start')).toBeTruthy()
+    expect(within(pills).getByTestId('host-pause')).toBeTruthy()
+  })
+
+  it('shows the Schedules notice above the lists on the Schedules tab only', () => {
+    setup({ initialTab: 'schedule', schedulesNotice: <p data-testid="host-paused-line">paused</p> })
+    expect(screen.getByTestId('host-paused-line')).toBeTruthy()
+    cleanup()
+    setup({ initialTab: 'profile', schedulesNotice: <p data-testid="host-paused-line">paused</p> })
+    expect(screen.queryByTestId('host-paused-line')).toBeNull()
   })
 })

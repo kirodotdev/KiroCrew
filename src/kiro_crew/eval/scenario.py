@@ -7,13 +7,14 @@ the first session.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
+
+from kiro_crew.user_json import loads_user_json
 
 
 class AssertionType(Enum):
@@ -209,8 +210,12 @@ SCENARIO_SUFFIXES = (".yaml", ".yml", ".json")
 
 
 def parse_scenario_text(text: str, suffix: str) -> Scenario:
-    """A scenario from the text of a YAML or JSON file whose name ends in *suffix*."""
-    data = _load_yaml(text) if suffix in (".yaml", ".yml") else json.loads(text)
+    """A scenario from the text of a YAML or JSON file whose name ends in *suffix*.
+
+    A file saved "UTF-8 with BOM" starts with U+FEFF: ``loads_user_json`` drops that
+    one mark, as PyYAML already does.
+    """
+    data = _load_yaml(text) if suffix in (".yaml", ".yml") else loads_user_json(text)
     return _parse_scenario(data)
 
 

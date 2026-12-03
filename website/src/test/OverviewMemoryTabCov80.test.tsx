@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, waitFor, act, fireEvent, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import userEvent from '@testing-library/user-event'
+import { pressMouse } from './mousePress'
 
 /**
  * Companion to integration/MemoryTab.integration.test.tsx (which drives the tab
@@ -104,7 +105,7 @@ afterEach(() => {
 
 /** Open one of the page's tabs. Radix selects a tab on a primary-button mousedown. */
 function openTab(name: 'Memories' | 'Profile' | 'Recovery' | 'Failures' | 'Settings') {
-  fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false })
+  pressMouse(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false })
 }
 
 /** The Save button inside the card whose heading contains `heading`.
@@ -1036,6 +1037,21 @@ describe('MemoryTab — manual consolidation', () => {
     expect(notice.textContent).toContain('1/3 sessions (2 failed)')
     expect(within(notice).getByTestId('consolidate-failed-session').textContent).toBe('2 failed sessions, the first: Untitled session')
     expect(within(notice).getByTestId('consolidate-failed-detail').textContent).toBe('zzq-first-failure')
+  })
+
+  it('shows a tag- or placeholder-shaped session title and reply verbatim (#22834)', async () => {
+    const title = '<i>x</i> <session>y</session> {{count}}'
+    const reply = '<i>boom</i> <reply>z</reply> {{reply}}'
+    api.sessions.mockResolvedValue({ sessions: [{ key: 'zzq-s1', title }] })
+    api.consolidateMemory.mockRejectedValueOnce(new Error(reply))
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    openTab('Settings')
+    await userEvent.click(await screen.findByRole('button', { name: /Summarize now/i }))
+
+    const notice = await screen.findByRole('alert')
+    expect(notice.querySelector('i')).toBeNull()
+    expect(within(notice).getByTestId('consolidate-failed-session-link').textContent).toBe(title)
+    expect(within(notice).getByTestId('consolidate-failed-detail').textContent).toBe(reply)
   })
 
   it('says what the button does, under it, before it is ever pressed', async () => {

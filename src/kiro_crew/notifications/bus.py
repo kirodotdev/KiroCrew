@@ -45,7 +45,8 @@ SYSTEM_CHANNELS: dict[str, str] = {
     "system.taskrunner": _DEFAULT_PRIORITY,
     # A staged skill candidate is invisible until a human approves it, so the
     # note is the ONLY surface that says it exists -- but it blocks no agent
-    # turn, so it is default, not critical.
+    # turn, so it is default, not critical. Its producer marks it ``no_sound``:
+    # it waits for the user without interrupting them.
     "system.skills": _DEFAULT_PRIORITY,
     # Auto-approve lifecycle: notably an expiry that lands while an unattended
     # loop is running, where the note is the only trace that the run stopped being
@@ -79,6 +80,11 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # write for a human decision. Default priority -- nothing is blocked, the
     # app keeps working on the version it has.
     "system.apps": _DEFAULT_PRIORITY,
+    # The gateway's own update notices (legacy kind "update"): an update that
+    # needs a step from the user, and an agent asking to update the app. Its own
+    # channel so muting them leaves system.agent alone; its settings start as a
+    # copy of system.agent's (notifications/settings.py). Default priority.
+    "system.update": _DEFAULT_PRIORITY,
     # A chat turn that DIED with an error the user must act on -- a provider
     # 5xx / throttle, a content-filter refusal, or a terminal transport death
     # ("start a new chat" / "please retry"). Without it the only trace of a
@@ -105,6 +111,9 @@ SYSTEM_CHANNELS: dict[str, str] = {
 # ``kind`` stays "agent" so the feed badge, stat cards and per-kind sound are
 # unchanged; only the mute/priority channel moves.
 MONITOR_CHANNEL = "system.monitor"
+
+# The channel legacy kind "update" maps to; named for the settings seed.
+UPDATE_CHANNEL = "system.update"
 
 # Fallback channel for legacy kinds that have no dedicated system channel
 # (defensive: nothing emits unknown kinds today, but old JSONL rows might).
@@ -158,6 +167,9 @@ _RESERVED_NOTE_KEYS = frozenset(
         # language. Only gateway producers set it, so an app or agent cannot
         # make its note read as one of the gateway's own.
         "i18n",
+        # Whether the note plays a sound; written only when set, so meta could
+        # otherwise supply it. Only gateway producers set it.
+        "no_sound",
         # Sink/frontend-owned status fields: a caller must not be able to
         # pre-suppress or pre-acknowledge a note it is pushing.
         "silenced",
@@ -251,6 +263,12 @@ class NotificationPayload:
     # the dashboard reads a malformed one as no copy and shows the English, and
     # dropping the note over it would lose the alert itself.
     i18n: dict[str, Any] | None = None
+    # True for a note the user need not HEAR, such as a repeat of a failure already
+    # told. It keeps its priority, so its bell row, unread count, in-app banner, OS
+    # toast and Web Push banner are unchanged, but the dashboard plays no sound for
+    # it and the Web Push banner is shown silently. Unlike ``silenced`` (a muted
+    # channel or session) it hides nothing. Set only by gateway producers.
+    no_sound: bool = False
 
     def validate(self) -> None:
         """Raise :class:`NotificationValidationError` on any schema violation."""
@@ -270,6 +288,8 @@ class NotificationPayload:
             raise NotificationValidationError(
                 f"priority must be one of {PRIORITIES}, got {self.priority!r}"
             )
+        if not isinstance(self.no_sound, bool):
+            raise NotificationValidationError("no_sound must be a boolean")
         if self.ttl is not None and (
             not isinstance(self.ttl, int)
             # bool is an int subclass: the sweeper deliberately excludes it,
@@ -558,6 +578,8 @@ class NotificationBus:
         ):
             if value is not None:
                 note[key] = value
+        if payload.no_sound:
+            note["no_sound"] = True
         if payload.meta:
             # Meta keys merge flat into the note (legacy behavior — the
             # frontend reads note.job_id / note.slot / note.session_key

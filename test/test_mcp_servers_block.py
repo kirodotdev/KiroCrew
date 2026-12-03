@@ -71,6 +71,15 @@ class TestRender:
         assert first == "<<<BEGIN_MCP_SERVER_STATES_0a1b2c3d>>>"
         assert second == "<<<BEGIN_MCP_SERVER_STATES_4e5f6a7b>>>"
 
+    def test_a_deferred_wait_tool_is_loaded_before_it_is_called(self):
+        """kiro-cli's Tool Search can defer Kiro Crew's own servers, so ``mcp_server_wait``
+        may be missing from the tool list. The rule names the load, or the model reads
+        "before any other tool" as a ban on it and reports that it has no wait tool."""
+        rule = render({"connecting": ("github",)}).splitlines()[4]
+
+        assert "tool_search" in rule
+        assert rule.index("tool_search") > rule.index("mcp_server_wait")
+
     def test_the_wait_is_offered_only_for_a_server_that_is_still_starting(self):
         settled = render({"failed": ("broken",), "needs_sign_in": ("locked",)})
 
@@ -106,6 +115,36 @@ class TestRender:
             "switched off: off",
             "left out by the organization's MCP registry: banned",
         ]
+
+    def test_a_server_held_back_for_a_secret_reference_names_that_cause_and_its_fix(self):
+        block = render({"secret_withheld": ("secsrv",), "disabled": ("off",)})
+
+        assert "on, but held back for a secret:// reference in its env: secsrv" in block
+        assert "never say it is switched off or tell the user to switch it on" in block
+        assert "turn on Share for it in MCP Servers, Sharing tab" in block
+        assert "secret://" not in render({"disabled": ("off",)})
+
+    def test_under_registry_mode_the_secret_rule_does_not_point_at_share(self, monkeypatch):
+        monkeypatch.setattr(mcp_servers, "_registry_mode", lambda: True)
+
+        block = render({"secret_withheld": ("secsrv",)})
+
+        assert "on, but held back for a secret:// reference in its env: secsrv" in block
+        assert "MCP registry-governed" in block
+        assert "no secret:// reference is resolved for their own servers" in block
+        assert "Share" not in block
+
+    def test_registry_mode_reads_the_agent_plane_and_an_unreadable_one_is_off(self, monkeypatch):
+        import kiro_crew.agent as agent
+
+        monkeypatch.setattr(agent, "_mcp_registry_mode", lambda: True)
+        assert mcp_servers._registry_mode() is True
+
+        def _broken() -> bool:
+            raise RuntimeError("config unreadable")
+
+        monkeypatch.setattr(agent, "_mcp_registry_mode", _broken)
+        assert mcp_servers._registry_mode() is False
 
     def test_a_long_settled_row_names_twelve_and_counts_the_rest(self):
         row = render({"failed": tuple(f"s{i:02d}" for i in range(30))}).splitlines()[2]

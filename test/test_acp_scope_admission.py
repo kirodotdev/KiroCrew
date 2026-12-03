@@ -206,9 +206,11 @@ async def test_a_real_spawn_outside_its_scope_is_not_admitted(
     systemd-run, and a check on the name would admit the spawn at its first read.
     The spawn's failed-start guard must then reap the process.
     """
-    from kiro_crew.sandbox_rlimit import RLIMIT_PROFILE_SESSION_HOST, spawn_shim_argv
+    from kiro_crew import sandbox_rlimit
 
-    assert spawn_shim_argv(RLIMIT_PROFILE_SESSION_HOST), "the spawn must start in the shim"
+    # The stub scope below carries no CPUWeight, so the spawn takes that profile.
+    profile = sandbox_rlimit.RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
+    assert sandbox_rlimit.spawn_shim_argv(profile), "the spawn must start in the shim"
     monkeypatch.setattr(rt_launch, "_SCOPE_ADMISSION_TIMEOUT", 0.3)
     rt = AcpRuntime(
         work_dir=tmp_path / "wd",

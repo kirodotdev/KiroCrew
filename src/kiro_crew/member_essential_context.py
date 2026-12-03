@@ -115,6 +115,28 @@ def _declared_document_count(resources: list[ResourceDeclaration]) -> int:
     return sum(1 for r in resources if isinstance(r, str) and r.startswith("file://"))
 
 
+def _resources_by_scheme(resources: object) -> dict[str, int]:
+    """How many resources a spec declares, counted by URI scheme.
+
+    The context-settings document is core, so it describes the declarations
+    instead of carrying them: hundreds of ``skill://`` paths would fill the
+    essentials envelope on their own, while the skills reach the agent through
+    the skill index and ``file://`` guides are essential documents of their own.
+    Only the schemes this reader knows are named, so the document stays bounded
+    whatever a spec spells: object-form declarations count as ``object`` and
+    every other string as ``other``.
+    """
+    counts: dict[str, int] = {}
+    for entry in resources if isinstance(resources, list) else ():
+        if isinstance(entry, str):
+            scheme = entry.partition("://")[0]
+            key = scheme if scheme in ("file", "skill") else "other"
+        else:
+            key = "object"
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
 class _ManagedEssentialSourceError(MemberEssentialContextError):
     """A managed source is excluded from wildcard discovery, never readable.
 
@@ -1456,7 +1478,7 @@ def documents_for_member(
                 "Template context settings (descriptive, not authorization):\n"
                 + json.dumps(
                     {
-                        key: spec[key]
+                        key: (_resources_by_scheme(spec[key]) if key == "resources" else spec[key])
                         for key in (
                             "name",
                             "description",
@@ -1696,6 +1718,7 @@ def _declared_files_fit(definition: dict, cwd: str) -> bool:
         return False
 
 
+@_managed_roots_scope()
 def projected_launch_paths(definition: dict, cwd: str) -> list[str]:
     """Paths of the markdown documents the definition's ``file://`` resources match.
 
@@ -1713,6 +1736,7 @@ def projected_launch_paths(definition: dict, cwd: str) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
+@_managed_roots_scope()
 def projected_resource_documents(definition: dict, cwd: str) -> dict[str, str]:
     """Snapshot only file resources present in the actual native wire definition.
 
@@ -1763,6 +1787,7 @@ def projected_resource_documents(definition: dict, cwd: str) -> dict[str, str]:
     return documents
 
 
+@_managed_roots_scope()
 def kiro_launch_documents(template: str, project: str | None) -> list[tuple[str, str]]:
     """Selected resources plus Kiro's implicit AGENTS/always-steering scan.
 
@@ -1790,18 +1815,53 @@ def kiro_launch_documents(template: str, project: str | None) -> list[tuple[str,
     return list(declared.items())
 
 
+@_managed_roots_scope()
 def global_always_steering_documents() -> dict[str, str]:
     """The operator's global ``~/.kiro/steering`` always-included documents.
 
     The engine loads this tree itself, so a member snapshot blanks these bodies.
     """
-    # A link here is left out, as in the snapshot: kiro-cli follows it natively.
+    return _always_steering_documents(Path.home())
+
+
+@_managed_roots_scope()
+def workspace_native_documents(cwd: str) -> dict[str, str]:
+    """The workspace guides the KAS engine loads itself from a session's *cwd*.
+
+    Its ``AGENTS.md`` and the always-included documents of its ``.kiro/steering``
+    tree, keyed the way the member snapshot keys them, so the snapshot blanks these
+    bodies instead of sending them beside the engine's own copy. KAS has no switch
+    for this load (``kas_steering.inheritance_off_notice``), so neither does this
+    record. A guide the snapshot would name as not loaded is not recorded: the
+    snapshot sends that note, not a body.
+    """
+    documents: dict[str, str] = {}
+    try:
+        root = _admitted_project_root(cwd)
+        if root is None:
+            return documents
+        agents = root / "AGENTS.md"
+        if agents.exists() or agents.is_symlink():
+            body = _read_implicit_guide(agents, root)
+            if body is not None:
+                documents[str(agents)] = body
+        documents.update(_always_steering_documents(root))
+    except MemberEssentialContextError as exc:
+        # A cwd the snapshot would refuse too: nothing to blank, and a record
+        # that cannot be taken must not stop the session.
+        logger.warning("Workspace guides of %s not recorded: %s", cwd, exc)
+    return documents
+
+
+def _always_steering_documents(root: Path) -> dict[str, str]:
+    """The always-included documents of *root*'s ``.kiro/steering`` tree."""
+    # A link here is left out, as in the snapshot: the engine follows it natively.
     # Steering past the document cap is left out too, as in the snapshot: only the
     # always-included files kept here count against it.
     documents: dict[str, str] = {}
-    for path in _matches(Path.home(), ".kiro/steering/**/*.md", linked=[], over_cap=[]):
+    for path in _matches(root, ".kiro/steering/**/*.md", linked=[], over_cap=[]):
         try:
-            body = _read(path, Path.home())
+            body = _read(path, root)
         except _UnreadableEssentialSourceError as exc:
             logger.warning("Steering %s not loaded: %s", path, exc)
             continue

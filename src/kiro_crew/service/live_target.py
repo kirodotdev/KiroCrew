@@ -52,6 +52,7 @@ from pathlib import Path
 import kiro_crew
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.config import loader
+from kiro_crew.inherited_signal_ignores import kept_across_exec
 
 #: Set in the environment of the exec'd image. Its presence means "this process
 #: is already the result of a live-target exec", which terminates the chain even
@@ -434,7 +435,7 @@ def _current_image() -> str:
         return ""
 
 
-def maybe_reexec(argv: list[str], *, log: object = None) -> None:
+def maybe_reexec(argv: list[str], *, log: object = None) -> bool:
     """Exec into the stored live target, or return so the caller boots normally.
 
     Called from the gateway's startup path before the gateway lock is acquired
@@ -445,16 +446,20 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> None:
     unusable pointer, the pointer naming the image already running, or a
     previous exec having already happened in this chain. Only a successful
     ``execve`` does not return.
+
+    True only when this process is the image a live-target exec started (the
+    marker was set): this runs before logging is configured, so the caller logs
+    the hand-over once it is.
     """
     # Popped, not read: anything this gateway later starts (the replacement a
     # restart spawns) is a new boot and must follow the pointer again.
     if os.environ.pop(EXEC_MARKER, None):
-        return
+        return True
     target, reason = read_target_reason()
     if target is None:
         if reason:
             _warn(log, f"ignoring the live target and starting the installed build: {reason}")
-        return
+        return False
     kcbin = target_bin(target)
     # The loop guard proper: if the pointer names the image already executing,
     # exec'ing would replace this process with itself, forever. Compare resolved
@@ -464,7 +469,7 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> None:
     except OSError:
         same_image = False
     if same_image:
-        return
+        return False
     env = {
         **os.environ,
         EXEC_MARKER: "1",
@@ -500,11 +505,12 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> None:
         # the inherited environment plus three keys computed here. The rule fires
         # on passing an environment through at all, which is inherent to handing a
         # gateway its own env across the exec.
-        os.execve(  # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
-            str(kcbin),
-            [str(kcbin), *argv],
-            env,
-        )
+        with kept_across_exec():
+            os.execve(  # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
+                str(kcbin),
+                [str(kcbin), *argv],
+                env,
+            )
     except OSError as exc:
         # Fail SAFE: an exec that could not even start leaves this process
         # intact, so continue booting the installed build rather than dying with
@@ -516,6 +522,7 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> None:
                 os.chdir(start_dir)
             except OSError as back:
                 _warn(log, f"could not return to the start directory {start_dir}: {back}")
+    return False
 
 
 def _warn(log: object, message: str) -> None:

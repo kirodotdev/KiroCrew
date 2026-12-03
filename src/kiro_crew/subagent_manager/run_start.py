@@ -16,12 +16,12 @@ rebound onto ``kiro_crew.subagent``'s globals by ``bind_component_globals``, so 
 they read unqualified are that module's, imported here for typing only; the others run on
 this module's own globals.
 
-The manager fields this module uses. Writes: none. Reads: ``_admission``, ``_agents``,
+The manager fields this module uses. Writes: ``_shared_tenants``. Reads: ``_admission``, ``_agents``,
 ``_bind_shared_handle``, ``_claim_prices``, ``_dedicated_topup_lock``, ``_fire_event``,
 ``_gate_exit_reset``, ``_gate_wait_mark``, ``_get_parent_runtime``, ``_learned_settled_gb``,
 ``_memory_pressure_hold``, ``_note_startup_progress``, ``_provider_label_of``,
-``_running_count``, ``_sessions``, ``_should_use_session_sharing``, ``_shutting_down``,
-``_write_state_off_loop``.
+``_running_count``, ``_sessions``, ``_shared_claims``, ``_shared_tenants``,
+``_should_use_session_sharing``, ``_shutting_down``, ``_write_state_off_loop``.
 """
 
 from __future__ import annotations
@@ -141,24 +141,60 @@ def _kas_shared_slot_taken(self: RunEventCoordinator, info: SubagentInfo) -> boo
     exists, until it is done or falls back to a dedicated process. Returns True
     when the cap is reached, False after reserving (or on a parent that is not KAS).
     """
+    left = self._kas_shared_places_left(info, admitted=False)
+    if left is None:
+        return False
+    if left <= 0:
+        return True
+    info._shared_slot_reserved = True
+    return False
+
+
+def _kas_shared_places_left(
+    self: RunEventCoordinator, info: SubagentInfo, *, admitted: bool
+) -> int | None:
+    """How many places on *info*'s KAS parent's process its live siblings leave free.
+
+    None when the parent's runtime is not KAS, which has no per-parent bound. A
+    sibling holds a place while it shares the runtime or has reserved a place on
+    it (``_kas_shared_slot_taken``); with *admitted*, also while admission has
+    let it in as a shared start that has not yet placed itself
+    (``_admitted_shared``, or a pending claim in ``_shared_claims``), so a burst
+    admitted in one pass is counted before any of its runs reserves.
+    """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
     host = self._manager._get_parent_runtime(info.parent_session_key) or getattr(
         self._manager._sessions, "_subagent_runtimes", {}
     ).get(info.parent_session_key)
     if getattr(host, "acp_backend", None) == ACP_BACKEND_KAS:
-        placed = sum(
-            1
-            for other in list(self._manager._agents.values())
-            if other is not info
-            and other.parent_session_key == info.parent_session_key
-            and (other._session_sharing or getattr(other, "_shared_slot_reserved", False))
-            and not other.done
+        # A claim admitted shared and not yet registered has no row to flag.
+        pending = (
+            sum(
+                1
+                for run_id, parent in self._manager._shared_claims.items()
+                if run_id != info.id and parent == info.parent_session_key
+            )
+            if admitted
+            else 0
         )
-        if placed >= KAS_SHARED_CHILDREN_PER_PARENT:
-            return True
-        info._shared_slot_reserved = True
-    return False
+        return (
+            KAS_SHARED_CHILDREN_PER_PARENT
+            - pending
+            - sum(
+                1
+                for other in list(self._manager._agents.values())
+                if other.id != info.id
+                and other.parent_session_key == info.parent_session_key
+                and (
+                    other._session_sharing
+                    or getattr(other, "_shared_slot_reserved", False)
+                    or (admitted and getattr(other, "_admitted_shared", False))
+                )
+                and not other.done
+            )
+        )
+    return None
 
 
 def _sharing_plan_impl(
@@ -239,6 +275,14 @@ def _sharing_plan_impl(
         except Exception:
             shared = False
             reason = "the parent's runtime unreadable"
+    if shared:
+        # Admission reads this plan before any run of a burst reserves its place,
+        # so the siblings it already let in count: past the bound the start is
+        # dedicated, priced and spaced as one.
+        left = self._kas_shared_places_left(info, admitted=True)
+        if left is not None and left <= 0:
+            shared = False
+            reason = "the KAS parent's process is full"
     return _SharingPlan(eff_model, eff_effort, shared, reason)
 
 
@@ -728,9 +772,15 @@ async def _bind_shared_handle_impl(
     provider.child_fidelity_aware = True
     info._session_sharing = True
     info._shared_provider = provider
+    # Published first, so the shutdown that releases this hold always finds it.
+    provider.hold_shared_session()
     # Capture cleanup identity before persistence or later setup can fail,
     # otherwise the live handle becomes an untracked ghost.
     cleanup_session_id = str(handle.session_id or "")
+    # A tenant of the runtime's pid mapping from here, before any cancellable
+    # await: a run cancelled during setup may still leave this session resident.
+    if cleanup_session_id:
+        self._manager._shared_tenants[cleanup_session_id] = (runtime, session_key)
     # The backend that actually served this session (the parent's, whichever it
     # is), never a fixed kiro label. ``_run_inner_impl`` re-captures it right
     # after session acquisition; this write covers a run cancelled before that.
@@ -790,6 +840,24 @@ async def _bind_shared_handle_impl(
                 info.id,
                 exc_info=True,
             )
+    # The parent's pid mapping must name this session as a co-tenant before
+    # its first prompt: its process tree inherits the parent's host pid, so a
+    # caller with no token of its own would otherwise resolve as the parent.
+    from kiro_crew.messaging.identity import publish_pid_tenants
+
+    if not await publish_pid_tenants(self._manager._sessions, info.parent_session_key):
+        # The old mapping still names the parent alone. Running anyway would
+        # let this session's tokenless callers act as the parent. The session is
+        # closed here, because the caller may answer the error by clearing the
+        # run's shared ownership and starting a dedicated process instead.
+        try:
+            await provider.shutdown()
+        except Exception:
+            logger.debug("Shared session close after a failed publish: %s", info.id, exc_info=True)
+        raise RuntimeError(
+            f"shared session for {info.id}: the parent's pid mapping could not be "
+            "updated to name it as a co-tenant"
+        )
     # After ownership is published, so a run cancelled inside the model write
     # is still found and its handle destroyed.
     await _apply_shared_start_model(info, handle, runtime)

@@ -398,10 +398,10 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             {"error": "an edit keeps its row's repo_scope", "code": "replaces_scope_mismatch"},
             status=400,
         )
-    # Who this write is attributed to, derived by the server (never the body):
-    # a person's own dashboard request, else the author of the session's latest
-    # user turn. Stored on the row as ``written_by`` and named in the
-    # memory-change notice and audit record when this write replaces lessons.
+    # Who this write is attributed to, derived by the server (never the body): a
+    # person's own dashboard request, else whoever started the session's running
+    # turn (``decisions.running_turn_initiator``). Stored on the row as ``written_by``
+    # and named in the memory-change notice and audit record when it replaces lessons.
     from kiro_crew.shared_crew import memory_changes
 
     writer = memory_changes.writer_principal(request, state, sk)

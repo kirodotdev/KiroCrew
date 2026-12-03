@@ -41,6 +41,11 @@ token only once; treat it like a password.
 
 Kiro Crew requests the guild/message-content Gateway intents when either `allowed_thread_ids` or `allowed_channel_ids` is configured, so DM-only installs keep the narrower intent set.
 
+Once a token is saved, **Settings → Messaging Channels → Discord** asks Discord whether Message
+Content Intent is on and shows the answer under the setup guide. When a server
+thread or channel is allowed and the intent is off, it says so and links to the
+app's **Bot** page. The check runs again when you return to the tab.
+
 ### 3. Install the bot
 
 On **Installation**, enable **Guild Install** and select the **`bot`** and

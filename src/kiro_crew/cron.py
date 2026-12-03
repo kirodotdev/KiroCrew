@@ -114,6 +114,7 @@ from kiro_crew.cron_service.identity import (  # noqa: F401 -- re-exported
     agent_sequence_dispatches,
     bind_cron_memory,
     build_cron_session_context,
+    cron_sequence_step_keys,
     cron_session_key_is_stable,
     resolve_cron_memory,
 )
@@ -158,6 +159,7 @@ from kiro_crew.cron_service.schedule import (  # noqa: F401 -- re-exported
     is_valid_timezone,
     job_follows_host,
     job_zone_name,
+    never_fires,
     never_fires_warning,
     next_wake_secs,
     parse_time_string,
@@ -307,31 +309,33 @@ def unhealthy_jobs_from_disk() -> tuple[list[tuple[str, str]], list[tuple[str, s
     unreadable or malformed store, or a malformed record, reports "nothing
     found", because a host with a corrupt store most needs the other diagnostics.
 
-    The buckets are disjoint. An auto-paused job almost always has
-    ``last_status="error"`` too; auto-pause wins, since re-triggering a paused job
-    does not un-pause it. A user-paused job is in NEITHER bucket: a deliberate
-    pause is not a health signal. Both pause flags can be set at once (enabling
-    is what clears ``auto_paused``), and the user pause wins. A one-shot its own
-    run parked is not a user pause (``_record_parked_by_run``) and is scanned.
+    The buckets are disjoint, and :meth:`CronJob.health` decides them: an
+    auto-paused job almost always has ``last_status="error"`` too; auto-pause
+    wins, since re-triggering a paused job does not un-pause it. A user-paused
+    job is in NEITHER bucket: a deliberate pause is not a health signal. Both
+    pause flags can be set at once (enabling is what clears ``auto_paused``), and
+    the user pause wins. A one-shot its own run parked is not a user pause
+    (:func:`~kiro_crew.cron_service.model.parked_by_its_run`) and is scanned.
     """
     auto_paused: list[tuple[str, str]] = []
     errored: list[tuple[str, str]] = []
     records, loadable = _read_job_records(config_dir() / _CRONS_FILE)
     for j in records:
-        if not _is_loadable_record(j):
+        try:
+            # The job as the scheduler would load it, so `kirocrew cron list`,
+            # which reads loaded jobs, asks the very same `CronJob.health` of the
+            # very same fields and the two commands name the same failing jobs.
+            job = _job_from_record(j, warn_on_coercion=False)
+        except Exception:
             # A record the scheduler cannot build would get a hint for a job that
             # never runs, and a non-empty bucket would hide the unloadable-store
             # report behind it. The predicate that clears `loadable` decides here.
             continue
         entry = (str(j.get("id") or "no-id"), str(j.get("name") or "(unnamed)"))
-        if _record_user_paused(j) and not _record_parked_by_run(j):
-            # A fired one-shot is parked with the user-pause flags, but its run
-            # stamped `last_run_ts`: that park is the run's, so its error counts.
-            continue
-        if j.get("auto_paused", False):
+        health = job.health()
+        if health == "auto_paused":
             auto_paused.append(entry)
-        elif j.get("last_status") == "error":
-            # Neither pause flag is set here: still-scheduled failures only.
+        elif health == "error":
             errored.append(entry)
     return (auto_paused, errored, loadable)
 
@@ -668,6 +672,9 @@ class CronService:
         # and the alerts in flight: the loop keeps only weak references to tasks.
         self._timeout_alert: Callable[[CronJob, str], Coroutine[Any, Any, None]] | None = None
         self._timeout_alerts: set[asyncio.Task[None]] = set()
+        # The gateway's tab row for a run its deadline ended (set_run_ending_alert),
+        # handed a copy of the run's job taken when the deadline ended it.
+        self._run_ending_alert: Callable[[CronJob, str], None] | None = None
         # The gateway's notice for a run stop() cut short (set_interrupt_alert),
         # and the notices in flight, which stop() waits for before it returns.
         self._interrupt_alert: Callable[[CronJob, str], Coroutine[Any, Any, None]] | None = None
@@ -783,9 +790,12 @@ class CronService:
     attach_run_task = _run_registry.attach_run_task
     discard_finished_run = _run_registry.discard_finished_run
     running_since = _run_registry.running_since
+    run_waiting_until = _run_registry.run_waiting_until
     run_trigger = _run_registry.run_trigger
+    run_teardown = _run_registry.run_teardown
     set_refresh_callback = _run_registry.set_refresh_callback
     set_timeout_alert = _run_registry.set_timeout_alert
+    set_run_ending_alert = _run_registry.set_run_ending_alert
     set_interrupt_alert = _run_registry.set_interrupt_alert
     trigger_run = _run_registry.trigger_run
     run_job = _run_registry.run_job
@@ -1027,8 +1037,11 @@ class CronService:
                 try:
                     self._save()
                 except BaseException:
-                    for child, previous_owner in restore:
-                        child.session_key = previous_owner
+                    for child, previous_owner, previous_origin in restore:
+                        child.session_key, child.released_app_origin = (
+                            previous_owner,
+                            previous_origin,
+                        )
                     # Only a reload can put the removed rows back, so drop the
                     # fingerprint to force one; otherwise the next _save() would
                     # persist the removal this caller was told had failed.
@@ -1066,8 +1079,8 @@ class CronService:
             try:
                 self._save()
             except BaseException:
-                for child, previous_owner in restore:
-                    child.session_key = previous_owner
+                for child, previous_owner, previous_origin in restore:
+                    child.session_key, child.released_app_origin = previous_owner, previous_origin
                 self._reset_fingerprint()
                 raise
             logger.info("Removed cron job %s", job_id)

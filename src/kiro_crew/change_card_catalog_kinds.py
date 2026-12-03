@@ -323,10 +323,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # its own allowlist before it runs anything.
         "dashboard.sso_login_flags",
         "dashboard.terminal.completion.enabled",
-        # An allowlist id, not a command: it names which allowlisted terminal
-        # app the Files tab's "Open in <app>" row starts, and only the owner's
-        # own click in the desktop app, approved by the gateway's launch grant,
-        # ever starts it. No value lets an agent launch anything.
+        # An allowlist id, not a command: it names which allowlisted terminal app the Files tab's
+        # "Open in <app>" row starts, and only the owner's own click in the desktop app, approved
+        # by the gateway's launch grant, ever starts it. No value lets an agent launch anything.
         "dashboard.terminal.external_app",
         "dashboard.terminal.reuse_current",
         "dashboard.title_refresh_every_turns",
@@ -336,6 +335,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "dashboard.user_role_other",
         "dashboard.user_technical_level",
         "dashboard.warm_task_brief",
+        "dashboard.warm_task_brief_away_minutes",
         "decisions.bucket",
         "decisions.model_route.complex",
         "decisions.model_route.medium",
@@ -361,6 +361,10 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "power.on_battery",
         "session.autocompact_pct",
         "session.compact_wait_secs",
+        # Idle compaction only decides whether an idle chat is summarised before
+        # its prompt cache expires; it spends credits but grants nothing.
+        "session.idle_compaction",
+        "session.idle_compaction_min_context_pct",
         "session.pool_size",
         "session.pool_ttl_secs",
         "session.timeout_secs",
@@ -736,8 +740,8 @@ KINDS: dict[str, KindDef] = {
         ),
         KindDef(
             KIND_CREWMATE_MEMORY,
-            "Delete or edit some of one Bot's own facts and experiences. Raised only by "
-            "that Bot's propose_memory_changes.",
+            "Delete or edit some of one Bot's own facts, experiences and lessons. Raised "
+            "only by that Bot's propose_memory_changes.",
             _memory_kind.params_schema(),
             _memory_kind.EDITABLE,
         ),

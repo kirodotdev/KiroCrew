@@ -82,6 +82,7 @@ READONLY_REASONS: dict[str, str] = {
     # Sign-ins, credentials and governance.
     # The browser spec keeps the live view's password cover on, with no control.
     "browser.live.mask_passwords": WHY_SIGN_IN,
+    "agent.kas_api_key_sign_in": WHY_SIGN_IN,
     "agent.kas_refuse_plain_http_mcp_headers": WHY_SIGN_IN,
     # Which credential Crew's engine runs on (machine mode reads a host token file).
     "agent.kas_auth": WHY_SIGN_IN,
@@ -145,6 +146,9 @@ READONLY_REASONS: dict[str, str] = {
     # environment names (tracing/otlp.py:206-237); this route refuses the same
     # for telemetry.enabled (core_config_patch.py:664-690).
     "telemetry.traces_enabled": WHY_SHARE,
+    # On, a build destination that lists ``personal`` gets each personal app's
+    # random id (metrics/personal_app_ids.py); the config file turns it off.
+    "telemetry.personal_app_ids": WHY_SHARE,
     # On, a webhook caller that sends wait gets the agent's answer back
     # (dashboard/handlers/hooks.py _answer_fields): agent output leaves to an
     # outside system.

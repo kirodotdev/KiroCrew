@@ -12,6 +12,7 @@ from kiro_crew.dashboard.chat_delivery import (
     attachment_meta,
     find_written_steer_row,
     knowledge_meta,
+    queue_author_meta,
     queued_text_for_display,
     quote_meta,
 )
@@ -32,6 +33,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_WIRE_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
+    TEXT_INJECTED_META_KEY,
 )
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
@@ -472,6 +474,8 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         _wake = _steered_wake(_nudge)
         if _nudge is not None:
             _meta[AUTOMATION_STEER_META] = {k: v for k, v in _nudge.items() if k != WAKE_GENERATION}
+            # Automation wake text is context, not the owner's words, on its own turn too.
+            _meta[TEXT_INJECTED_META_KEY] = True
         # The text already has a row: the RPC accepted it, the persisting tail
         # wrote it, and the patch above just marked it `requeued` ("runs as its
         # own message"). Name that row on the entry so the drain, after it appends
@@ -604,6 +608,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
                 # the human's own words stay as typed, anyone else's are redacted.
                 **quote_meta(_meta, user_origin=_requeue_user_origin and not _channel),
                 **knowledge_meta(_meta),
+                **queue_author_meta(_meta),
             }
             from kiro_crew.dashboard.chat_delivery import normalize_send_id
 

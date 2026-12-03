@@ -38,7 +38,7 @@ from kiro_crew.dashboard.origin import (
     is_proxied_request,
     mark_audit_claimed,
 )
-from kiro_crew.dashboard.refresh_tokens import (
+from kiro_crew.dashboard.refresh_tokens import (  # noqa: F401  # REFRESH_COOKIE_PATH: re-export
     MAX_REFRESH_TTL_SECS,
     REFRESH_COOKIE_PATH,
     bind_chain_peer,
@@ -46,6 +46,7 @@ from kiro_crew.dashboard.refresh_tokens import (
     foreign_port_cookies,
     generate_refresh_token,
     refresh_cookie_name,
+    refresh_cookie_path,
 )
 
 # Canonical revocation-generation definitions live in revocation_gen so the
@@ -98,6 +99,7 @@ from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401  # re-export t
     APP_IAT_CLAIM,
     FAMILY_CLAIM,
     FAMILY_STATE_UNAVAILABLE,
+    INVALID_SIGNATURE_REASON,
     LINK_NOT_A_SESSION,
     MAX_SESSION_TTL_SECS,
     OWNER_MINT_CLAIM,
@@ -1178,7 +1180,17 @@ def token_auth_middleware(
                 )
                 return await spa_shell_handler(request)  # type: ignore[operator]
             _log_auth(request, "", "denied", reason)
-            return _deny(request, reason)
+            # A sign-in link whose signature this gateway's key cannot verify may
+            # come from another install reached through this address (a forwarded
+            # port) or be cut short, and minting another link here cannot fix
+            # either, so its code tells the banner it is not an expired link. A
+            # cookie or bearer (``from_cookie``) and an app token keep their codes.
+            unverified_link = (
+                not from_cookie
+                and reason == INVALID_SIGNATURE_REASON
+                and not claims_an_app_unverified(token)
+            )
+            return _deny(request, reason, "invalid_signature" if unverified_link else "")
 
         # The session pin key (RFC §3): the daemon-verified peer identity when
         # one resolved, else the immediate address — byte-for-byte today's pin.
@@ -1478,10 +1490,12 @@ def token_auth_middleware(
             # co-existing gateways keep their sessions until accumulation
             # genuinely threatens overflow. This page request only carries
             # other-port ACCESS cookies (path "/"); other-port refresh cookies
-            # (path "/api/auth") are trimmed on the next refresh call.
+            # (path "<prefix>/api/auth") are trimmed on the next refresh call.
             if cookie_jar_needs_pruning(request.cookies):
                 for _stale_name, _stale_path in foreign_port_cookies(
-                    request.cookies, _cookie_port_from_host(request, port)
+                    request.cookies,
+                    _cookie_port_from_host(request, port),
+                    refresh_cookie_path(request),
                 ):
                     resp.set_cookie(_stale_name, "", max_age=0, path=_stale_path)
 
@@ -1526,7 +1540,7 @@ def token_auth_middleware(
                     refresh_cookie_name(_cookie_port_from_host(request, port)),
                     "",
                     max_age=0,
-                    path=REFRESH_COOKIE_PATH,
+                    path=refresh_cookie_path(request),
                 )
             elif not app_name and not credential_family_refusal(_family, _ancestors):
                 # An app session gets no chain either: a rotation mints a plain
@@ -1602,7 +1616,7 @@ def token_auth_middleware(
                             httponly=True,
                             samesite="Lax",
                             secure=is_https_request(request),
-                            path=REFRESH_COOKIE_PATH,
+                            path=refresh_cookie_path(request),
                             max_age=min(refresh_remaining, MAX_REFRESH_TTL_SECS),
                         )
                         # Audit the initial-mint event so forensics can trace any
@@ -1640,9 +1654,11 @@ def token_auth_middleware(
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.token_auth_app_scope import (  # noqa: F401
+        _APP_ID_PREFIXES,
         _APP_PERMS_PRIME_MARGIN,
         _APP_PERMS_TTL,
         _APP_TOKEN_IMPLICIT_ALLOW,
+        _URL_PATH_SEP,
         EXACT_API_ENTRY_MARK,
         RESERVED_APP_PATH_SEGMENTS,
         _api_pattern_matches,
@@ -1653,6 +1669,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_perms_denied,
         _app_perms_lock,
         _disabled_facts_locked,
+        _path_names_one_app,
         _read_grant_facts,
         _scope_refusal,
         app_token_path_allowed,
@@ -1674,6 +1691,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _subagent_caller_record,
         _subagent_owner,
         _subagent_record_exists,
+        _workflow_runs,
+        _workflow_step_owner,
         _would_refuse_log_last,
         app_owner_of_session_key,
         app_owns_transcript,
@@ -1713,15 +1732,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         register_app_window_paths,
     )
     from kiro_crew.dashboard.token_auth_sessionless import (  # noqa: F401
+        _MAX_LOG_LOOKUPS_IN_FLIGHT,
         _MAX_TRACKED,
         _NO_SESSION_KEYS,
         _SESSIONLESS_COUNTS,
+        _SESSIONLESS_UNCHECKED,
         LOG_WINDOW_SECS,
         SESSIONLESS_INTERNAL_CALL_MODES,
+        _audit,
         _caller_on_host,
+        _log_lookups_in_flight,
         _names_no_session,
         _platform_has_sandbox,
+        _row_due,
         _sessionless_log_last,
+        _sessionless_unchecked_last,
         sessionless_internal_call_mode,
     )
     from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401
@@ -1784,12 +1809,17 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         scope_refusal,
     )
     from kiro_crew.dashboard.boot_id import current_boot_id  # noqa: F401
+    from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim  # noqa: F401
     from kiro_crew.dashboard.origin import request_is_unix_socket  # noqa: F401
     from kiro_crew.dashboard.revocation_gen import (  # noqa: F401
         persist_next_revocation_gen,
         publish_revocation_gen,
     )
-    from kiro_crew.executors import local_auth_executor, subprocess_executor  # noqa: F401
+    from kiro_crew.executors import subprocess_executor  # noqa: F401
+    from kiro_crew.internal_caller_pool import (  # noqa: F401
+        MAX_INTERNAL_CALLER_WORKERS,
+        internal_caller_executor,
+    )
     from kiro_crew.mcp_gateway.socketsec import (  # noqa: F401
         PeerCredResult,
         check_peer_is_self,

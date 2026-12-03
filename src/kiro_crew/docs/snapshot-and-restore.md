@@ -24,8 +24,14 @@ kirocrew restore --list-components                    # show component names
 
 Stop the gateway before restoring. `kirocrew restore` refuses to run while a
 gateway is listening, because a live gateway holds the memory database open and
-would write over what was just restored. Pass `--force` only if you know the
-gateway on that port is not this instance.
+would write over what was just restored. The port it checks is the one every
+client command talks to: `KIROCREW_PORT` if set, else `KIROCREW_BOUND_PORT`, else
+the port written in `dashboard.url`, else, on Linux and macOS, the running
+gateway's verified run marker, else 5476; so a gateway on the port your config
+names is seen without exporting `KIROCREW_PORT`. When that port is not the
+default, the guard also checks the default (5476, or `KIROCREW_PORT` as read when
+the command started), so a gateway still on the default port is seen too. Pass
+`--force` only if you know the gateway on those ports is not this instance.
 
 Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
 
@@ -106,10 +112,14 @@ No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
 Restoring `config` prints a warning that chats from the source machine will not
 appear.
 
-Crew agent templates in `<kiro home>/agents` (`~/.kiro/agents`) are not carried
-either, by `kirocrew snapshot` or by the dashboard export. The dashboard names
-the templates your crews use that the export leaves out, and on import names the
-ones this machine is missing.
+`kirocrew snapshot` does not carry the crew agent templates in `<kiro home>/agents`
+(`~/.kiro/agents`) either. The dashboard export carries the ones your crews use when
+its "Include agent templates" box is on. Keys and passwords in their tool settings
+(environment values, headers, sign-in secrets) are blanked out, so fill them in after
+you import; anything inside a command or web address is copied as is. After an
+export the dashboard names the templates your crews use that it left out (all of
+them with the box off), and on import it names the ones this machine is missing.
+A memory-only export carries none and names none.
 
 The servers you add on the MCP Servers page are kept in `mcp.json` in the data
 home, which rides in `config`. The dashboard export does not carry that file, and

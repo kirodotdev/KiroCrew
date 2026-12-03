@@ -200,6 +200,17 @@ export interface LegacyGoalLoop {
   judge_last_verdict?: { outcome?: string; evidence_items?: number; at?: number }
 }
 
+/** One extra pull request a watch also wakes on (`also_wake_on`), with the
+ *  record the backend keeps for it (`also_wake_state`). */
+export interface AlsoWakeExtra {
+  target: string
+  /** `open`, `merged`, `closed` or `unreadable`. */
+  state: string
+  /** Epoch seconds the end state was seen; 0 while open. */
+  at: number
+  wakeClaimed: boolean
+}
+
 export interface StructuredMonitor {
   kind: 'structured_monitor'
   id: string
@@ -245,6 +256,9 @@ export interface StructuredMonitor {
     reason: string
     stoppedAt: number
   }
+  /** Present only when the watch lists extras, so a record without them keeps
+   *  today's shape. */
+  alsoWakeOn?: AlsoWakeExtra[]
 }
 
 export type AutomationRecord = LegacyGoalLoop | StructuredMonitor
@@ -363,6 +377,28 @@ function judgeFields(loop: JsonObject): Partial<LegacyGoalLoop> {
   return fields
 }
 
+const ALSO_WAKE_STATES: ReadonlySet<string> = new Set(['open', 'merged', 'closed', 'unreadable'])
+
+/** The extras a watch lists, in configured order. Display only, so a malformed
+ * field reads as no extras and never joins the `supported` gate. */
+function alsoWakeFields(monitor: JsonObject | null): Pick<StructuredMonitor, 'alsoWakeOn'> {
+  const listed = Array.isArray(monitor?.also_wake_on) ? monitor.also_wake_on : []
+  const records = object(monitor?.also_wake_state)
+  const extras = listed
+    .filter((target): target is string => typeof target === 'string' && !!target)
+    .map((target): AlsoWakeExtra => {
+      const record = records && owns(records, target) ? object(records[target]) : null
+      const state = text(record?.state)
+      return {
+        target,
+        state: ALSO_WAKE_STATES.has(state) ? state : 'open',
+        at: finite(record?.at),
+        wakeClaimed: record?.wake_claimed === true,
+      }
+    })
+  return extras.length ? { alsoWakeOn: extras } : {}
+}
+
 /** The legacy compatibility feed also projects structured monitors, but
  * deliberately withholds both the prompt and structured payload. Only rows
  * carrying their own message are complete legacy records. */
@@ -425,6 +461,7 @@ function structuredFallback(
       reason: text(monitor?.stopped_reason, text(loop.stopped_reason)),
       stoppedAt: finite(monitor?.stopped_at),
     } : null,
+    ...alsoWakeFields(monitor),
   }
 }
 
@@ -599,6 +636,7 @@ export function normalizeAutomationRecord(raw: unknown): AutomationRecord | null
       reason: text(monitor.stopped_reason, text(loop.stopped_reason)),
       stoppedAt: finite(monitor.stopped_at),
     } : null,
+    ...alsoWakeFields(monitor),
   }
 }
 

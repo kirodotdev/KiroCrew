@@ -119,7 +119,10 @@ def _reset_thread_board():
     keyed by room, and tests reuse channel and anchor ids, so one left over would
     coalesce the next test's refresh into a finished one. The publisher's rooms whose
     old board Slack would not delete (``_move_refused``) are keyed the same way, and
-    one left over would keep the next test's board from moving. Looked up in
+    one left over would keep the next test's board from moving. The canvas of a
+    channel's Conductor work (``board.canvas``) is keyed by channel: a pointer, a
+    refusal or a section left over would make the next test edit an old canvas, or
+    none. Looked up in
     ``sys.modules`` so a run that never imported them pays nothing.
     """
 
@@ -131,12 +134,37 @@ def _reset_thread_board():
         refused = getattr(publisher, "_move_refused", None)
         if refused is not None:
             refused.clear()
+        canvas = sys.modules.get("kiro_crew.slack.code_channels.board.canvas")
+        if canvas is not None:
+            canvas.reset_for_tests()
 
     clear()
     try:
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _no_board_host_name_lookup(_floor_monkeypatch) -> None:
+    """Pin the board scrubber's host names for every test, so none asks DNS for them.
+
+    ``board.model._host_names`` reads this machine's names once per process, to take
+    them out of every code-channel and Conductor-thread board row, and its
+    ``socket.getfqdn`` is a reverse DNS lookup. Unpinned, the first test on a worker
+    to render a row waits on the host's resolver, and later ones read the names it
+    cached, a stubbed lookup's names too. The pinned names are made up (``.invalid``
+    is a reserved name) and no test's text holds them, so a row reads as it does on a
+    machine whose names are not in it. Patched by dotted name rather than looked up
+    in ``sys.modules``: a test can reach the board through a lazy import. A test about
+    particular names pins its own on top of this one; the lookup's own test captures
+    the real function at import and patches it back.
+    """
+    _floor_monkeypatch.setattr(
+        "kiro_crew.slack.code_channels.board.model._host_names",
+        lambda: ("suite-host.invalid", "suite-host"),
+        raising=True,
+    )
 
 
 @per_test_guard
@@ -176,6 +204,28 @@ def _reset_thread_messages():
         module = sys.modules.get("kiro_crew.slack.stream_window")
         if module is not None:
             module._thread_message_no.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_thread_openers():
+    """Forget the thread openers left unanswered.
+
+    ``kiro_crew.slack.thread_opener`` keeps them process-global, keyed by
+    ``(channel, ts)``, and thread-follow admits a reply in a remembered thread.
+    Tests reuse those ids, so each starts with none. Looked up in ``sys.modules``
+    so a run that never imported it pays nothing.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.slack.thread_opener")
+        if module is not None:
+            module._openers.clear()
 
     clear()
     try:

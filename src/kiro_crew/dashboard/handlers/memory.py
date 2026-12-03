@@ -67,6 +67,10 @@ _HISTORY_IDLE_HOURS_MIN = 0.5
 _HISTORY_IDLE_HOURS_MAX = 24.0
 _HISTORY_MAX_DAYS_MIN = 7
 _HISTORY_MAX_DAYS_MAX = 365
+#: How long Test recall's session-start preview may take before it answers 504:
+#: past the embedding model's cold-load wait, so the first preview after an idle
+#: unload still loads the model and answers.
+_SESSION_START_PREVIEW_TIMEOUT_SECS = 60.0
 
 
 def memory_recall_deadline(
@@ -1184,8 +1188,8 @@ async def api_memory_migrate(request: web.Request) -> web.Response:
     if store_name:
         return web.json_response(
             {
-                "error": "Legacy Markdown migration is only available for Global Memory V1. "
-                "Use Choose starting knowledge to copy selected records into a member's memory.",
+                "error": "Markdown import is only available for Global memory. "
+                "To give a bot some records, use Copy from another memory on its memory page.",
                 "code": "migration_requires_global_memory",
             },
             status=400,
@@ -1282,7 +1286,19 @@ async def api_memory_context_preview(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     query = request.query.get("q", "")[:500]
-    session_start = await _session_start_preview(state, _store_name, request.query.get("q", ""))
+    # Bounded so a busy embed pool cannot hold the request open. Not a recall
+    # deadline: that one also cuts the cold model load short, and the build a
+    # real session start runs waits for it.
+    try:
+        session_start = await asyncio.wait_for(
+            _session_start_preview(state, _store_name, request.query.get("q", "")),
+            timeout=_SESSION_START_PREVIEW_TIMEOUT_SECS,
+        )
+    except asyncio.TimeoutError:
+        return web.json_response(
+            {"error": "Memory recall timed out.", "code": "memory_recall_timeout"},
+            status=504,
+        )
     if store.algorithm_version == "v2":
         preview = await run_in_embed_pool(store.get_context_preview, query_text=query)
         return web.json_response(
@@ -1382,7 +1398,7 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
         target_store = await asyncio.to_thread(store_of_session, state.conversation_log, key)
     except (ValueError, OSError):
         return web.json_response(
-            {"error": "The member memory binding is unavailable.", "code": "store_unavailable"},
+            {"error": "This conversation's memory is unavailable.", "code": "store_unavailable"},
             status=503,
         )
     refusal = await require_private_memory_session(
@@ -1513,6 +1529,9 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
                 },
                 status=429,
             )
+        # A press is a person asking now, so it ends the process-wide wait a refused
+        # start of the shared consolidation session began.
+        state.consolidator._shared_session_wait_until = 0.0
         task = asyncio.create_task(state.consolidator._consolidate(key, include_history))
         dispatched = True
         state.consolidator._tasks.add(task)
@@ -1568,8 +1587,8 @@ async def api_memory_promote(request: web.Request) -> web.Response:
     if store.algorithm_version == "v2":
         return web.json_response(
             {
-                "error": "Automatic episode promotion is not available for member memory. "
-                "Review and edit the member's records explicitly.",
+                "error": "Automatic episode promotion is not available for a bot's memory. "
+                "Review and edit the bot's records yourself.",
                 "code": "promotion_unavailable_for_member_memory",
             },
             status=400,

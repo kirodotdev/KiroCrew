@@ -387,9 +387,16 @@ class TestCommandCronShellResolution:
         assert "/bin/sh" in output and "/usr/bin/sh" in output
         assert "+B" in output
         assert "script cron" in output
-        # The failed probe is cached for the gateway's lifetime, so fixing the
-        # shell alone is not enough: the refusal must name the restart.
-        assert "restart the gateway" in output
+        # A failed probe is believed for a fixed interval and then run again, so
+        # for the causes a re-probe clears the refusal names that interval.
+        assert "5 minutes" in output
+        assert "run again by the next command cron" in output
+        # A sandbox backend that failed its own check is cached for the process
+        # life (sandbox_wrap.detect_backend), so the probe keeps failing until a
+        # restart: the refusal must not promise that no restart is needed.
+        assert "no gateway restart is needed once the shell works" not in output
+        assert "kept until the gateway restarts" in output
+        assert "kirocrew restart" in output
 
     def test_windows_refusal_keeps_its_by_design_reason(self, monkeypatch):
         """The Windows wording is unchanged: there the refusal IS the platform."""
@@ -460,6 +467,60 @@ class TestCommandCronShellResolution:
             "-c",
             "echo p.{q,q}",
         ]
+
+    def test_a_failed_probe_is_retried_after_the_interval_and_a_pass_is_kept(self, monkeypatch):
+        """A failure is believed for ``_POSIX_STRICT_RETRY_SECS``, then the shell is probed again.
+
+        The probe fails for reasons that pass on their own (its timeout on a busy host,
+        a fork refused with EAGAIN, a sandbox launch that fails once), and a failure kept
+        for the process life refused every later command cron until a restart. Inside
+        the interval the cached failure answers without a probe; past it one more round
+        runs (the negative control: a cache that never re-probes passes the first half
+        alone); and a round that passes is kept for good, as a pass always was.
+        """
+        from kiro_crew import cron_script
+
+        monkeypatch.setattr(cron_script, "_POSIX_STRICT_CACHE", {})
+        monkeypatch.setattr(cron_script, "_BRACE_OFF_SHELLS", {})
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(cron_script, "_now", lambda: clock["now"])
+        probe = {"passes": False, "calls": []}
+
+        def _probe(shell: str, brace_off: bool) -> bool:
+            probe["calls"].append(brace_off)
+            return probe["passes"] and brace_off
+
+        monkeypatch.setattr(cron_script, "_probe_one_form", _probe)
+        interval = cron_script._POSIX_STRICT_RETRY_SECS
+
+        assert cron_script._shell_is_posix_strict("/bin/sh") is False
+        assert cron_script._POSIX_STRICT_CACHE == {"/bin/sh": 1000.0}
+        clock["now"] += interval / 2
+        assert cron_script._shell_is_posix_strict("/bin/sh") is False
+        assert probe["calls"] == [False, True], "a cached failure inside the interval ran a probe"
+
+        clock["now"] += interval
+        assert cron_script._shell_is_posix_strict("/bin/sh") is False
+        assert (
+            probe["calls"] == [False, True] * 2
+        ), "a cached failure past the interval was not re-probed"
+        # The second failure renews the failure time, so the next interval runs
+        # from it; a cache that kept the first failure time would re-probe at once.
+        assert cron_script._POSIX_STRICT_CACHE == {"/bin/sh": clock["now"]}
+
+        probe["passes"] = True
+        clock["now"] += interval
+        assert cron_script._shell_is_posix_strict("/bin/sh") is True
+        assert cron_script._command_argv("/bin/sh", "echo p.{q,q}") == [
+            "/bin/sh",
+            "+B",
+            "-c",
+            "echo p.{q,q}",
+        ]
+        clock["now"] += interval * 10
+        assert cron_script._shell_is_posix_strict("/bin/sh") is True
+        assert probe["calls"] == [False, True] * 3, "a cached True was probed again"
+        assert cron_script._POSIX_STRICT_CACHE == {"/bin/sh": True}
 
     @pytest.mark.skipif(pc.IS_WINDOWS, reason="POSIX shell semantics")
     @pytest.mark.parametrize("source", ["bash-linked-as-sh", "host-bin-sh"])
@@ -602,7 +663,7 @@ class TestRunScriptSandboxed:
             result = run_script_sandboxed(script_path + ":run", "test-job-id")
 
         assert result["status"] == "error"
-        assert result["error"] == "exit 3"
+        assert result["error"].startswith("Script exited with code 3.")
 
     def test_a_credential_in_the_terminal_stderr_is_redacted(self, tmp_path):
         """The reported text still leaves the box, so redaction still applies.
@@ -632,17 +693,18 @@ class TestRunScriptSandboxed:
         so it would reach logs and ``last_error`` unmasked.
 
         Byte layout (written verbatim, ``os._exit`` so no traceback shifts
-        it): 300 noise + a 40-char token + 461 trailing chars = 801 total.
-        The -500 cut lands ONE character into the token, so slice-then-redact
-        leaks its 39-char tail; redact-then-slice replaces the whole token
-        with the tag, whose tail stays in the report.
+        it): a 300-char noise line, the 40-char token on a line of its own,
+        then 100 trailing chars. The reason's cut severs the noise line, which
+        it drops, and keeps the token's whole line, so the token's mask is
+        shown and no part of the token. A token the cut itself severs is on a
+        line the reason drops whole.
         """
         script_path = self._write_script(
             tmp_path,
             "import os, sys\n"
-            'sys.stderr.write("W" * 300)\n'
-            f'sys.stderr.write("{_SECRET}")\n'
-            'sys.stderr.write("X" * 461)\n'
+            'sys.stderr.write("W" * 300 + "\\n")\n'
+            f'sys.stderr.write("{_SECRET}\\n")\n'
+            'sys.stderr.write("X" * 100)\n'
             "sys.stderr.flush()\n"
             "os._exit(2)\n",
         )
@@ -651,10 +713,8 @@ class TestRunScriptSandboxed:
 
         assert result["status"] == "error"
         assert _SECRET not in result["error"]
-        # The discriminator: the exact fragment the slice-then-redact order
-        # leaves behind. Absent under redact-then-slice; present under the bug.
         assert _SECRET[1:] not in result["error"]
-        assert "credential]" in result["error"]
+        assert "credential]\nXXXX" in result["error"]
 
     def test_ok_status(self, tmp_path):
         script_path = self._write_script(

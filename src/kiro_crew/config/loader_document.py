@@ -1237,7 +1237,9 @@ def refresh_config_meta_stamp() -> bool:
     ``lastTouchedAt`` bump). Nor is it rewritten while the one-shot legacy
     ``skills.lazy_load`` rewrite is still due
     (``migration.legacy_lazy_load_rewrite_due``): the old stamp is that
-    rewrite's proof, and a degraded first load leaves it pending.
+    rewrite's proof, and a degraded first load leaves it pending. A rewrite
+    logs one INFO line naming the version it replaced and the running one,
+    because the file keeps no record of the build it replaced.
 
     The read-modify-write goes through :func:`update_config_locked` — the
     required path for new ``config.json`` mutations — so the refresh holds
@@ -1258,9 +1260,10 @@ def refresh_config_meta_stamp() -> bool:
         return False
 
     wrote = False
+    replaced = None
 
     def _stamp_if_stale(data: dict) -> dict | None:
-        nonlocal wrote
+        nonlocal wrote, replaced
         if not data:
             # Absent or emptied between the exists() check and the lock hold:
             # there is nothing to refresh, and writing would CREATE a config
@@ -1280,7 +1283,7 @@ def refresh_config_meta_stamp() -> bool:
             # load that could not write (a degraded section) has not used it yet.
             # It is still the build that wrote these bytes, so keeping it is true.
             return None
-        wrote = True
+        wrote, replaced = True, stored
         return data  # update_config_locked stamps the meta block itself
 
     try:
@@ -1300,6 +1303,7 @@ def refresh_config_meta_stamp() -> bool:
         )
         return False
     if wrote:
+        logger.info("config.json meta stamp refreshed: %r -> %r", replaced, __version__)
         _invalidate_config_cache()
         _notify_live_watch()
     return wrote

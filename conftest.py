@@ -184,6 +184,7 @@ def _floor_monkeypatch():
             "KIROCREW_SANDBOX_LEVEL",
             "PYTHONUTF8",
             "PYTHONIOENCODING",
+            "NoDefaultCurrentDirectoryInExePath",
         )
     }
     try:
@@ -193,6 +194,9 @@ def _floor_monkeypatch():
         for name, value in cli_process_environment.items():
             if value is None:
                 os.environ.pop(name, None)
+                if name == "NoDefaultCurrentDirectoryInExePath":
+                    # ensure_utf8_console() sets it with putenv, which os.environ cannot see.
+                    os.unsetenv(name)
             elif os.environ.get(name) != value:
                 os.environ[name] = value
 
@@ -236,6 +240,7 @@ _FLOOR_PARTS = (
     "conftest_floor_reporting",
     "conftest_floor_git",
     "conftest_floor_read_budget",
+    "conftest_floor_facades",
 )
 
 
@@ -385,8 +390,10 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _EXECUTOR_JOIN_SECS,
     _TELEMETRY_CONSENT_THREAD,
     _cancel_session_tree_checkpoints,
+    _clear_adoption_pin_caches,
     _close_skills_loaders_the_test_opened,
     _drain_windows_proactor_finalizers,
+    _forget_crew_log_slot_index,
     _join_install_receipt_workers,
     _join_node_compile_prewarm,
     _join_test_loop_executor,
@@ -471,6 +478,11 @@ from conftest_floor_read_budget import (  # noqa: E402,F401 -- bound for pytest 
 
 if _READ_BUDGET_RAISE:
     from conftest_floor_read_budget import _crew_log_read_budget_check  # noqa: E402,F401
+
+# Every mirrored facade imported once per worker, before any test can patch a source name.
+from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
+    _preimport_mirrored_facades,
+)
 
 
 @floor_guard
@@ -1157,26 +1169,6 @@ def pytest_runtest_teardown(item, nextitem):
         raise refused_network
 
 
-def _forget_crew_log_slot_index() -> None:
-    """Drop the crew-log slot index once this test's ``tmp_path`` is gone.
-
-    The index reuses a header it proved for a unit name under a root it knows by
-    (path, device, inode) (``store_units._PROVED_ROWS``). A passing test's ``tmp_path``
-    is removed at its teardown, and pytest cuts the directory name to 30 characters, so
-    the next case of a parametrized test gets the same numbered path, and ext4 hands the
-    freed inodes back. A unit of the same id in the next test's home would then be filed
-    under the slot the earlier test's header named. Clearing ``_slot_index`` alone would
-    do, since both other caches are checked against it by identity; all three are
-    cleared so neither depends on that.
-    """
-    store_units = sys.modules.get("kiro_crew.crew_log.store_units")
-    if store_units is None:
-        return
-    store_units._slot_index = None
-    store_units._SLOT_INDEX_TRUST[0] = None
-    store_units._PROVED_ROWS[0] = None
-
-
 def _restore_session_cwd() -> None:
     if _SESSION_CWD is None:  # pragma: no cover - configure always runs first
         return
@@ -1691,12 +1683,12 @@ def _isolate_tempfile_base(tmp_path_factory):
         # Removed even when it is empty, and even when the report below raises:
         # leaving the root behind would itself be the accumulation this guards.
         _remove_tree(base)
-        if not leaked:
-            return
-        report = _tmp_residue_report(base, leaked, per_test=per_test, creators=creators)
-        if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
-            raise AssertionError(report)
-        warnings.warn(report, stacklevel=1)
+        # No `return` here: inside `finally` it is a SyntaxWarning from Python 3.14.
+        if leaked:
+            report = _tmp_residue_report(base, leaked, per_test=per_test, creators=creators)
+            if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
+                raise AssertionError(report)
+            warnings.warn(report, stacklevel=1)
 
 
 # ── the repository checkout is host state too ─────────────────────────
@@ -1755,16 +1747,20 @@ def _not_ignored(names: set[str]) -> list[str] | None:
     the question is unanswerable. A guard that cries wolf gets deleted, and then
     it protects nothing -- so the caller reports that it could not check and
     leaves the verdict alone.
+
+    NUL-delimited bytes (``-z``) rather than text lines: in line mode git quotes
+    a path with a byte outside printable ASCII (``core.quotePath``), so an ignored
+    ``測試.scratch`` never matched the name ``iterdir`` gave and was reported as
+    residue. ``os.fsencode``/``os.fsdecode`` round-trip the name byte for byte.
     """
     if not names:
         return []
     try:
         proc = subprocess.run(
-            ["git", "check-ignore", "--stdin"],
+            ["git", "check-ignore", "--stdin", "-z"],
             cwd=str(_REPO_ROOT),
-            input="\n".join(sorted(names)),
+            input=b"\0".join(os.fsencode(name) for name in sorted(names)),
             capture_output=True,
-            text=True,
             timeout=30,
             check=False,
         )
@@ -1772,7 +1768,7 @@ def _not_ignored(names: set[str]) -> list[str] | None:
         return None
     if proc.returncode not in (0, 1):
         return None
-    ignored = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+    ignored = {os.fsdecode(entry) for entry in proc.stdout.split(b"\0") if entry}
     return [name for name in sorted(names) if name not in ignored]
 
 
@@ -1900,8 +1896,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     # INTERNAL_ERROR (3) tell a caller the run did not complete, and overwriting
     # either with TESTS_FAILED would report a finished, failing suite instead.
     # The residue is reported either way, since it is real regardless of how the
-    # run ended.
-    if exitstatus == pytest.ExitCode.OK:
+    # run ended. Read from the session, not the argument: a plugin's earlier
+    # hook (scripts/ci_shard_retry.py, after a green retry) can clear a failure.
+    if session.exitstatus == pytest.ExitCode.OK:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     if reporter is None:
         return

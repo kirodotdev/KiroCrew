@@ -68,6 +68,7 @@ from kiro_crew.config.memory_sections import (
     STARTUP_RECALL_TIMEOUT_MAX_SECS,
     KnowledgeConfig,
     MemoryConfig,
+    MemoryIndexConfig,
     MemoryProviderConfig,
     SessionSummaryConfig,
     SkillsConfig,
@@ -76,10 +77,12 @@ from kiro_crew.config.memory_sections import (
     dream_mode_from,
     extraction_instructions_from,
     fact_origin_gate_mode_from,
+    inject_lessons_per_turn_mode_from,
     kind_routing_mode_from,
     lesson_fold_mode_from,
     lesson_origin_gate_mode_from,
     lesson_tier_policy_mode_from,
+    lesson_topic_index_mode_from,
     member_lesson_dedup_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
@@ -416,22 +419,27 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
             section.get("extraction_instructions")
         ),
         lesson_fold=lesson_fold_mode_from(section.get("lesson_fold")),
+        lesson_topic_index=lesson_topic_index_mode_from(section.get("lesson_topic_index")),
         lesson_origin_gate=lesson_origin_gate_mode_from(section.get("lesson_origin_gate")),
         lesson_tier_policy=lesson_tier_policy_mode_from(section.get("lesson_tier_policy")),
         fact_origin_gate=fact_origin_gate_mode_from(section.get("fact_origin_gate")),
+        defer_unattended_consolidation=section.read("defer_unattended_consolidation", _safe_bool),
         rule_authority_order=rule_authority_order_mode_from(section.get("rule_authority_order")),
         member_lesson_dedup=member_lesson_dedup_mode_from(section.get("member_lesson_dedup")),
         relevance_rule=relevance_rule_mode_from(section.get("relevance_rule")),
         dream=dream_mode_from(section.get("dream")),
         inject_memory=section.read("inject_memory", _safe_bool),
         inject_lessons=section.read("inject_lessons", _safe_bool),
-        inject_lessons_per_turn=section.read("inject_lessons_per_turn", _safe_bool),
+        inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
+            section.get("inject_lessons_per_turn")
+        ),
         inject_activity=section.read("inject_activity", _safe_bool),
         startup_recall_timeout_secs=section.read(
             "startup_recall_timeout_secs", _safe_float, 0.0, STARTUP_RECALL_TIMEOUT_MAX_SECS
         ),
         migrated=section.get("migrated"),
         provider=MemoryProviderConfig.from_raw(memory_data.get("provider")),
+        index=MemoryIndexConfig.from_raw(memory_data.get("index")),
     )
 
 
@@ -558,6 +566,14 @@ def _name_list(value: Any) -> list[str]:
     return [s.strip() for s in value if isinstance(s, str) and s.strip()]
 
 
+def _entry_list(value: Any) -> list[str]:
+    """Every entry of *value* when it is a list, stripped, a non-string as ``""``; else
+    ``[]``. Nothing is dropped, so the reader's own check sees a bad entry."""
+    if not isinstance(value, list):
+        return []
+    return [s.strip() if isinstance(s, str) else "" for s in value]
+
+
 def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
     section = SectionReader(McpGatewayConfig, mcp_gateway_data)
     # An unreadable resource_subscriptions value takes every default; the cap never drops below 0.
@@ -568,7 +584,7 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
     _spawn_min = section.read("spawn_concurrency_min", _safe_int, 1)
     _spawn_max = section.read("spawn_concurrency_max", _safe_int, _spawn_min)
     return McpGatewayConfig(
-        enabled=bool(section.get("enabled")),
+        enabled=section.read("enabled", _safe_bool),
         # Absent -> True so installs that never configured this keep
         # rendering. A malformed value cannot be distinguished here: the
         # schema validator REMOVES an invalid value before the loader
@@ -674,6 +690,7 @@ def _build_instances_config(
         managed_env_endpoint=section.read("managed_env_endpoint", _safe_str),
         managed_env_start_url=section.read("managed_env_start_url", _safe_str),
         managed_env_profile_arn=section.read("managed_env_profile_arn", _safe_str),
+        managed_env_scopes=_entry_list(section.get("managed_env_scopes")),
         managed_env_ssh_region=section.read("managed_env_ssh_region", _safe_str),
         managed_env_kas_endpoint=section.read("managed_env_kas_endpoint", _safe_str),
         managed_env_kas_control_plane_endpoint=section.read(
@@ -881,6 +898,9 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         thread_conductor_public_channels=section.read(
             "thread_conductor_public_channels", _safe_bool
         ),
+        # Only a real boolean is a choice: anything else reads as unset, which opens
+        # no Conductor thread and leaves new code channels to the earlier key.
+        conductor_mode=mode if isinstance(mode := section.get("conductor_mode"), bool) else None,
         # Default False: an unparseable value must never add user scopes or PKCE.
         slack_mcp=section.read("slack_mcp", _safe_bool),
         code_channel_defaults=_build_code_channel_defaults(slack_data.get("code_channel_defaults")),

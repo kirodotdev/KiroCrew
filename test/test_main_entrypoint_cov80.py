@@ -22,7 +22,6 @@ this checkout, and coverage then attributes the executed lines elsewhere.
 
 from __future__ import annotations
 
-import importlib
 import sys
 from pathlib import Path
 from typing import Any, Dict
@@ -41,6 +40,7 @@ import kiro_crew.__main__  # noqa: F401
 # the fixture would record a spurious first "ssl" and hide the ordering this
 # file exists to pin.
 from kiro_crew import cli as cli_mod
+from kiro_crew.testing.module_table import load_private_copy
 
 _ENTRYPOINT = Path(cli_mod.__file__).with_name("__main__.py")
 
@@ -76,9 +76,13 @@ def order(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def test_importing_the_module_applies_both_fixes_in_order(
     order: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A plain import runs the console + SSL fixes and stops at the guard."""
-    monkeypatch.delitem(sys.modules, "kiro_crew.__main__", raising=False)
-    module = importlib.import_module("kiro_crew.__main__")
+    """A plain import runs the console + SSL fixes and stops at the guard.
+
+    The import goes through the source loader into a private module: evicting the
+    shared ``kiro_crew.__main__`` and importing it again would leave the package
+    bound to a copy that holds this test's stand-ins (D11).
+    """
+    module = load_private_copy("kiro_crew.__main__", "_main_import_probe", monkeypatch)
     assert order == ["utf8", "ssl"]
     # The guard was evaluated and declined: no CLI entry point was bound.
     assert not hasattr(module, "main")

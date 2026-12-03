@@ -10,7 +10,7 @@ Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` me
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_settings_authored``,
+Instance fields written: ``_claude_project_memory_loaded``, ``_claude_settings_authored``,
 ``_claude_settings_claim_unrevoked``, ``_claude_settings_shared``,
 ``_claude_settings_written``, ``_claude_worker_builtin_tools``,
 ``_permission_surface_share_validated``.
@@ -98,7 +98,7 @@ def _settings_path_bytes(path: Path, expectation: tuple[int, str] | None) -> byt
             return None
         # ONE byte past the recorded length, so a file that grew between the
         # fstat and the read is rejected on length rather than matching on a
-        # prefix hash. Bounded either way: a few hundred bytes, never the file.
+        # prefix hash. Bounded either way: the recorded length, never the file.
         chunk = bounded_read_fd(fd, size + 1)
         if len(chunk) == size and hashlib.sha256(chunk).hexdigest() == sha:
             return chunk
@@ -733,6 +733,8 @@ def _reset_settings_seed_state(self: ClaudeAcpClient) -> None:
     self._claude_settings_shared = False
     self._permission_surface_share_validated = False
     self._claude_worker_builtin_tools = None
+    # The project memory the last envelope let load died with the process.
+    self._claude_project_memory_loaded = False
 
 
 async def _discard_settings_seed(self: ClaudeAcpClient) -> None:

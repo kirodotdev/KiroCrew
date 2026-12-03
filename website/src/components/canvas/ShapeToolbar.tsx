@@ -3,12 +3,13 @@
  * with the shape type, the fill and colour, the outline and its weight, and delete.
  */
 
-import { AlignCenter, AlignLeft, AlignRight, Ban, ChevronDown, Circle, Diamond, Ellipsis, Menu as LinesIcon, Slash, Square, SquareDashed, SquareSlash, StickyNote, Trash2 } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, Ban, Bold, ChevronDown, Circle, Diamond, Ellipsis, Menu as LinesIcon, Slash, Square, SquareDashed, SquareSlash, StickyNote, Strikethrough, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { defaultAlign, defaultFontSize, type BorderStyle, type FillMode, type Shape, type ShapeKind, type StrokeWeight, type Swatch, type TextAlign } from './canvasModel'
+import { defaultAlign, defaultFontSize, type BorderStyle, type EmphasisStyle, type FillMode, type Shape, type ShapeKind, type StrokeWeight, type Swatch, type TextAlign } from './canvasModel'
 import { STROKE_WIDTH } from './shapeLook'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { FLOAT_SHADOW, TOOLBAR_PANEL } from './canvasPaint'
 import SwatchPicker, { type PickerMode } from './SwatchPicker'
 import TextSizeMenu from './TextSizeMenu'
@@ -23,13 +24,18 @@ export const picked = (on: boolean) => (on ? 'bg-accent text-accent-fg' : 'hover
 export function Menu({ label, icon, children }: { label: string; icon: ReactNode; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
+  // Escape closes the menu through the page-wide Escape stack (#25202), above
+  // the canvas: one press closes the menu and keeps the selection.
+  useEscapeLayer(open, e => {
+    if (e.isComposing) return 'yield'
+    setOpen(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
   useEffect(() => {
     if (!open) return
     const away = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false) }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
     document.addEventListener('pointerdown', away, true)
-    document.addEventListener('keydown', esc)
-    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc) }
+    return () => document.removeEventListener('pointerdown', away, true)
   }, [open])
   return (
     <div ref={root} className="static md:relative">
@@ -56,6 +62,39 @@ export function Item({ label, selected, onClick, children }: { label: string; se
   )
 }
 
+/** A toggle; `'mixed'` is a selection where only some elements have the style. */
+function Toggle({ on, label, onClick, children }: { on: boolean | 'mixed'; label: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" aria-label={label} title={label} aria-pressed={on} onClick={onClick}
+      className={`relative rounded-lg p-1.5 ${on === 'mixed' ? 'bg-accent-subtle text-accent' : picked(on)}`}>
+      {children}
+      {on === 'mixed' && <span aria-hidden="true" data-testid="toggle-mixed-dot" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-accent" />}
+    </button>
+  )
+}
+
+/**
+ * Bold and strikethrough toggles; a style reads on when every shape has it and
+ * mixed when only some do, and a click on mixed turns it on for all of them.
+ * Italic and underline have no button and are reached by their chords.
+ */
+export function EmphasisToggles({ shapes, onEmphasis }: { shapes: Shape[]; onEmphasis: (style: EmphasisStyle, on: boolean) => void }) {
+  const { t } = useTranslation()
+  const styles: { style: EmphasisStyle; label: string; icon: ReactNode }[] = [
+    { style: 'bold', label: t('components.canvas.bold'), icon: <Bold size={16} /> },
+    { style: 'strike', label: t('components.canvas.strikethrough'), icon: <Strikethrough size={16} /> },
+  ]
+  return (
+    <>
+      {styles.map(({ style, label, icon }) => {
+        const all = shapes.length > 0 && shapes.every(s => s[style])
+        const state = all ? true : shapes.some(s => s[style]) ? 'mixed' : false
+        return <Toggle key={style} on={state} label={label} onClick={() => onEmphasis(style, !all)}>{icon}</Toggle>
+      })}
+    </>
+  )
+}
+
 interface Props {
   shapes: Shape[]
   onColor: (c: Swatch) => void
@@ -69,10 +108,11 @@ interface Props {
   onBorderHex: (hex: string, final: boolean, fresh: boolean) => void
   onAlign: (a: TextAlign) => void
   onSize: (px: number) => void
+  onEmphasis: (style: EmphasisStyle, on: boolean) => void
   onDelete: () => void
 }
 
-export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight, onBorder, onBorderColor, onHex, onBorderHex, onAlign, onSize, onDelete }: Props) {
+export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight, onBorder, onBorderColor, onHex, onBorderHex, onAlign, onSize, onEmphasis, onDelete }: Props) {
   const { t } = useTranslation()
   const kinds: { kind: ShapeKind; label: string; icon: ReactNode }[] = [
     { kind: 'rect', label: t('components.canvas.tool_rect'), icon: <Square size={16} /> },
@@ -169,6 +209,9 @@ export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight
             ))}
           </Menu>
           <TextSizeMenu size={size} onSize={onSize} />
+          {rule}
+          {/* Judged over every styled shape, the set a click and a chord both change. */}
+          <EmphasisToggles shapes={shapes.filter(s => s.kind !== 'section')} onEmphasis={onEmphasis} />
           {rule}
         </>
       )}

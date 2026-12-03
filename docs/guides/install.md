@@ -252,9 +252,13 @@ gateway's automatic update) build each new version as its own tree beside it,
 tree, the previous one (a recovery target), and any tree a running `kirocrew`
 process still uses; older ones are removed. A direct installer run still
 rebuilds the fixed `crew-venv` in place (and a pipx install reinstalls into its
-own venv). A systemd service installed from the fixed `crew-venv` names that
-tree's launcher in `ExecStart`, so after an update it keeps starting the version
-the installer put there. `kirocrew service status` and `kirocrew doctor` then
+own venv). `kirocrew service install` run from the fixed `crew-venv` names its
+launcher through `crew-venv-current` in `ExecStart`, so the next service start
+after an update runs the version the update installed; it keeps the venv's own
+launcher only where the sandbox profile below cannot cover the update trees too.
+A unit an earlier build installed from the fixed `crew-venv` names that tree's
+launcher, so after an update it keeps starting the version the installer put
+there. `kirocrew service status` and `kirocrew doctor` then
 print one line that names the loaded program and the fix: for the system unit,
 run the `crew-venv-current/bin/kirocrew service install` it names (without
 `sudo`; it asks for sudo itself); for the per-user unit, point `ExecStart=` in
@@ -743,8 +747,8 @@ same account store.
 
 The built-in KAS engine is an alternative that needs no Kiro CLI. A packaged
 install (the desktop app or the one-line install) prefers it once you are
-signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli and the
-chat asks you to sign in once. The one-line install (`cli.sh`) and `bash install.sh` download
+signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli, and
+Settings > Kiro account says that a sign-in there moves new chats to the engine. The one-line install (`cli.sh`) and `bash install.sh` download
 the engine version this release pins by default, by running `kirocrew kas
 install` once Kiro Crew is installed, unless the platform wheel already carries
 it. `--no-kas` skips that download and saves the Kiro CLI choice
@@ -1154,12 +1158,15 @@ writes `/etc/apparmor.d/kirocrew-userns` and loads it. The profile grants
 exactly one permission (`userns`) and is **attached** to the kirocrew launcher
 script the unit's `ExecStart` resolves to, the same approach stock Ubuntu
 already uses for `chrome` and `brave`. For the managed install the attachment
-is `~/.kiro/crew-venv-*/bin/kirocrew`: an update installs each version as its
-own `crew-venv-<version>` tree, and the `*`, which never matches a `/`, covers
-each tree's launcher, so the profile keeps applying after an update. That form
+is `~/.kiro/crew-venv{,-*}/bin/kirocrew`: an update installs each version as its
+own `crew-venv-<version>` tree, and the group covers the installer's
+`crew-venv` and each tree's launcher (the `*` never matches a `/`), so the
+profile keeps applying after an update and after an installer re-run. That form
 is used only when the directory holding those trees is owned by the service's
-account and writable by no other; anywhere else the profile is attached to the
-one resolved launcher path. The unit carries no
+account and writable by no other (it is `~/.kiro/crew-venv-*/bin/kirocrew`,
+without the installer's `crew-venv`, when that venv's launcher does not pass the
+same check); anywhere else the profile is attached to the one resolved launcher
+path. The unit carries no
 `AppArmorProfile=` directive: that directive labels only the unit's own
 top-level process, and the gateway's sandbox probe runs in a child reached
 through a fork the directive's labelling never reaches.

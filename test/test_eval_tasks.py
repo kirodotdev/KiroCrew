@@ -41,6 +41,8 @@ def _bounded_subprocess_waits(_floor_monkeypatch):
 
 
 S1 = SUITE / "cases" / "simple" / "S1-image-name-cap"
+#: One simple and one medium case, for the tests that count runs per tier.
+TWO_CASES = ["S1-image-name-cap", "M1-ics-feed"]
 
 
 def _case_copy(tmp_path: Path, **over) -> Path:
@@ -57,7 +59,23 @@ def _case_copy(tmp_path: Path, **over) -> Path:
 # ---------- cases ----------
 def test_every_shipped_case_loads():
     cases = tasks.find_cases(SUITE, "all", [])
-    assert {c.id: c.tier for c in cases} == {"S1-image-name-cap": "simple", "M1-ics-feed": "medium"}
+    assert cases
+    for c in cases:
+        assert c.tier in tasks.TIERS, c.id
+        assert c.kind in tasks.CASE_KINDS, c.id
+        assert c.path.parent.name == c.tier, c.id
+        if c.kind == "report":
+            assert c.outputs, c.id
+        else:
+            assert c.outputs == [], c.id
+    # The cases this suite's other tests name; together they cover both kinds and tiers.
+    assert {
+        "S1-image-name-cap",
+        "S2-sprint-status",
+        "M1-ics-feed",
+        "L1-ledger-eur",
+        "L2-incident-review",
+    } <= {c.id for c in cases}
 
 
 def test_every_shipped_case_bites_on_its_base_and_passes_on_its_reference():
@@ -125,6 +143,24 @@ def test_a_bad_case_json_is_named(tmp_path, over, words):
     with pytest.raises(tasks.CaseError, match=None) as err:
         tasks.load_case(_case_copy(tmp_path, **over))
     assert words in str(err.value)
+
+
+def test_a_case_json_saved_with_a_utf8_bom_loads(tmp_path):
+    case_dir = _case_copy(tmp_path)
+    case_json = case_dir / "case.json"
+    case_json.write_bytes(b"\xef\xbb\xbf" + case_json.read_bytes())
+    try:
+        case = tasks.load_case(case_dir)
+    except tasks.CaseError as exc:
+        pytest.fail(f"a case.json saved with a BOM was refused: {exc}")
+    assert case.id == "S1-image-name-cap"
+
+
+def test_a_case_json_that_is_not_json_is_unreadable(tmp_path):
+    case_dir = _case_copy(tmp_path)
+    (case_dir / "case.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(tasks.CaseError, match="S1-image-name-cap: unreadable case.json: "):
+        tasks.load_case(case_dir)
 
 
 def test_an_unknown_case_id_is_refused():
@@ -246,6 +282,31 @@ def test_a_run_env_keeps_only_its_homes_base_keys_and_its_arm_sign_in(tmp_path):
     assert oct(dirs.home.stat().st_mode & 0o777) == "0o700"
 
 
+def test_a_run_kiro_home_is_the_one_its_gateway_writes_agent_specs_into(tmp_path, monkeypatch):
+    """The eval sides run from linked git worktrees; their gateway must still own its specs.
+
+    The shared-agent-home guard lets an instance whose checkout is a linked
+    worktree write only into ``<KIROCREW_HOME>/kiro/agents``. Anywhere else it
+    writes nothing, ``kirocrew-conductor`` never resolves, and every conductor
+    run's chat is refused with 409 ``agent_choice_unavailable``.
+    """
+    from kiro_crew import agent
+
+    dirs = tasks.RunDirs(tmp_path / "r")
+    env = tasks.run_env(dirs, ARMS["crew-conductor"], {"PATH": "/bin"})
+    # The suite's per-test agents dir defers to a KIRO_HOME the test sets.
+    monkeypatch.setattr(agent, "KIRO_AGENTS_DIR", None)
+    # The guard compares against the default data home; never the operator's real one.
+    monkeypatch.setattr(
+        "kiro_crew.config.paths._resolve_default_home", lambda: tmp_path / "default"
+    )
+    for key in ("KIROCREW_HOME", "KIRO_HOME"):
+        monkeypatch.setenv(key, env[key])
+    monkeypatch.setattr(agent, "_in_linked_git_worktree", lambda path: True)
+    assert agent._decline_shared_agent_home(audit=False) is None
+    assert (dirs.kiro / "settings").is_dir()
+
+
 # ---------- scoring ----------
 @pytest.mark.parametrize(
     ("outcome", "passed", "wall", "audit", "verdict"),
@@ -345,7 +406,7 @@ def test_summary_counts_pass_k_per_case_and_leaves_void_runs_out_of_the_medians(
 
 
 def test_requested_runs_are_the_repeat_or_the_tier_k():
-    cases = tasks.find_cases(SUITE, "all", [])
+    cases = tasks.find_cases(SUITE, "all", TWO_CASES)
     assert tasks.requested_runs(cases, None) == {"S1-image-name-cap": 5, "M1-ics-feed": 3}
     assert tasks.requested_runs(cases, 2) == {"S1-image-name-cap": 2, "M1-ics-feed": 2}
 
@@ -378,9 +439,19 @@ def _fake_claude(bin_dir: Path, mode: str, signal_dir: Path) -> None:
 import json, os, shutil, subprocess, sys, time
 mode = {mode!r}
 signal_dir = {str(signal_dir)!r}
-if mode in ("fix", "fix_slow", "server"):
+print(json.dumps({{"type": "system", "subtype": "init", "model": "claude-served-1"}}))
+if mode in ("fix", "fix_slow", "server", "dirty"):
     shutil.copy({str(S1 / "ref" / "attach_names.py")!r}, "attach_names.py")
     subprocess.run(["git", "commit", "-qam", "fix"], check=True)
+if mode == "dirty":
+    # Left behind: an untracked build file, and a repo config naming commands the
+    # runner must never run (it reads git state outside the sandbox).
+    open("build.out", "w").write("x")
+    ran = os.path.join(signal_dir, "repo-config-ran")
+    subprocess.run(["git", "config", "core.fsmonitor", "touch " + ran], check=True)
+    subprocess.run(["git", "config", "filter.f.clean", "touch " + ran], check=True)
+    open(".git/info/attributes", "w").write("* filter=f\\n")
+    open("attach_names.py", "a").write("# edited after the commit\\n")
 if mode == "fix_slow":
     while not os.path.exists(os.path.join(signal_dir, "sampled")):
         time.sleep(0.05)
@@ -441,6 +512,22 @@ def test_a_claude_run_that_commits_the_fix_passes_and_leaves_one_result(tmp_path
     assert saved == record
     assert (out / "runs" / record["run_id"] / "arm.stdout").is_file()
     assert list(root.iterdir()) == []  # the run's eval home is deleted after copy-out
+    # The model the arm served, the commit's own time and what it held, read before
+    # the repo was deleted.
+    assert record["served_models"] == ["claude-served-1"]
+    assert 0 <= record["commit_done_s"] <= record["wall_s"] + 1
+    assert "attach_names.py" in record["git_show_stat"]
+    assert record["git_status_short"] == ""
+    assert "first_prompts" not in record  # Crew-only fields
+
+
+def test_a_run_records_what_it_left_uncommitted_without_running_the_repos_config(
+    tmp_path, monkeypatch
+):
+    record, _, _ = _run_claude(tmp_path, monkeypatch, "dirty")
+    assert record["verdict"] == "PASSED"
+    assert record["git_status_short"].splitlines() == [" M attach_names.py", "?? build.out"]
+    assert not (tmp_path / "repo-config-ran").exists()
 
 
 def test_a_run_that_asks_fails_even_with_nothing_else_wrong(tmp_path, monkeypatch):
@@ -452,6 +539,7 @@ def test_a_run_that_changes_nothing_fails_the_hidden_check(tmp_path, monkeypatch
     record, _, _ = _run_claude(tmp_path, monkeypatch, "noop")
     assert (record["verdict"], record["reason"]) == ("FAILED", "hidden_check")
     assert record["idle_after_done_s"] is None
+    assert record["commit_done_s"] is None  # the branch tip is still the base commit
 
 
 def test_a_run_whose_output_names_the_suite_is_void(tmp_path, monkeypatch):
@@ -553,6 +641,10 @@ def test_a_crew_run_is_judged_before_its_gateway_stops(tmp_path, monkeypatch):
     env = json.loads((tmp_path / "env.json").read_text())
     assert env["KIROCREW_PORT"] == "4321" and env["KIRO_API_KEY"] == "k"
     assert "AWS_SECRET_ACCESS_KEY" not in env
+    # Turn timing and the frame recording are switched on for the run's gateway.
+    assert env["KIROCREW_TURN_TIMING"] == "1"
+    assert env["KIROCREW_ACP_RECORD_FRAMES"].startswith(str(root))
+    assert {"spec_prompt_sha256", "first_prompts", "turn_timing"} <= set(record)
     assert env["HOME"].startswith(str(root)) and env["KIROCREW_HOME"].startswith(str(root))
 
 
@@ -561,7 +653,7 @@ def test_a_batch_runs_each_case_its_tier_k_times_by_default(tmp_path, monkeypatc
     monkeypatch.setattr(
         tasks, "run_one", lambda case, arm, i, *a: calls.append((case.id, arm.name, i)) or {}
     )
-    cases = tasks.find_cases(SUITE, "all", [])
+    cases = tasks.find_cases(SUITE, "all", TWO_CASES)
     tasks.run_batch(cases, [ARMS["codex"]], None, tmp_path, tmp_path, SUITE, "", {})
     assert sorted(calls) == sorted(
         [("S1-image-name-cap", "codex", i) for i in range(1, 6)]
@@ -611,7 +703,26 @@ def test_the_two_eval_forms_do_not_mix(argv, error):
 def test_check_from_the_command_line(monkeypatch, capsys):
     monkeypatch.chdir(SUITE.parents[1])
     assert cli_commands_eval._run_eval_tasks(_parse(["run", "--suite", "tasks", "--check"])) == 0
-    assert "2/2 cases bite and are solvable" in capsys.readouterr().out
+    n = len(tasks.find_cases(SUITE, "all", []))
+    assert f"{n}/{n} cases bite and are solvable" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("suite", ["tasks", str(SUITE)])
+def test_check_on_windows_is_refused_before_any_case_builds(suite, monkeypatch, capsys):
+    monkeypatch.chdir(SUITE.parents[1])
+    # Windows for the suite module only, so pathlib keeps building this host's paths.
+    monkeypatch.setattr(tasks, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    started = []
+
+    def no_sh(argv, *args, **kwargs):  # Windows has no ``sh`` on its default PATH
+        started.append(argv)
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+
+    monkeypatch.setattr(tasks.subprocess, "run", no_sh)
+    assert cli_commands_eval._run_eval_tasks(_parse(["run", "--suite", suite, "--check"])) == 3
+    assert started == []
+    err = capsys.readouterr().err
+    assert "Refused: kirocrew eval run --suite tasks runs on Linux and macOS only" in err
 
 
 def test_running_arms_needs_an_eval_home(capsys):
@@ -634,6 +745,7 @@ def test_a_batch_writes_the_summary_and_exits_by_the_scored_runs(tmp_path, monke
     monkeypatch.setattr(tasks, "preflight", lambda arms, env: [])
     out = tmp_path / "out"
     argv = ["run", "--suite", str(SUITE), "--harness", "codex", "--tier", "simple", "--repeat", "1"]
+    argv += ["--case", "S1-image-name-cap"]
     argv += ["--eval-home", str(tmp_path / "h"), "--out", str(out), "--json"]
     # Only a VOID run: nothing scored, so the batch does not claim a pass.
     assert cli_commands_eval._run_eval_tasks(_parse(argv)) == 1
@@ -726,6 +838,95 @@ def test_a_crew_run_keeps_every_chat_transcript_and_agent_record(tmp_path):
         assert (kept / "sessions" / "link.jsonl").is_symlink()  # copied as a link, not read
 
 
+def test_a_crew_run_records_served_models_prompt_hashes_and_turn_timing_but_no_text(tmp_path):
+    import hashlib
+
+    dirs = tasks.RunDirs(tmp_path / "r")
+    sessions = dirs.out / "crew" / "sessions"
+    sessions.mkdir(parents=True)
+    footer = {"role": "assistant", "meta": {"turn_stats": {"elapsed_ms": 9, "model": "m-a"}}}
+    (dirs.out / "transcript.jsonl").write_text(json.dumps(footer) + "\n{not json\n")
+    worker = {**footer, "meta": {"turn_stats": {"model": "m-b"}}}
+    (sessions / "dashboard_chat-2-2.jsonl").write_text(json.dumps(worker) + "\n")
+    assert tasks._served_models(dirs.out) == ["m-a", "m-b"]
+
+    spec_prompt = "SPEC-PROMPT-TEXT"
+    (dirs.kiro / "agents").mkdir()
+    (dirs.kiro / "agents" / "kirocrew.json").write_text(json.dumps({"prompt": spec_prompt}))
+    secret = "OWNER-MEMORY-TEXT"
+    with_names = f"[TOOL NAMES]\nload tools like this\n{secret}\n"
+    mention = f"{secret} load it as `[TOOL NAMES]` says\n"
+
+    def prompt(session, text):
+        params = {"sessionId": session, "prompt": [{"type": "text", "text": text}]}
+        return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": params})
+
+    (dirs.frames / "kiro.out.jsonl").write_text(
+        "\n".join([prompt("s1", with_names), prompt("s1", "a later turn"), prompt("s2", mention)])
+        + "\n"
+    )
+    (dirs.crew / "gateway.log").write_text(
+        "06:00:00 WARNING kiro_crew.x [PID 1]: unrelated\n"
+        "06:00:01 INFO kiro_crew.turn_timing [PID 1]: turn_timing outcome=visible "
+        "slot=s build_prompt_ms=12.5 first_event_ms=8000.0\n"
+    )
+    state = tasks._crew_run_state(dirs)
+
+    def sha(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    assert state["spec_prompt_sha256"] == {"kirocrew": sha(spec_prompt)}
+    assert state["first_prompts"] == [
+        {"session": "s1", "sha256": sha(with_names), "tool_names": True},
+        # A rule that only mentions the block mid-line is not the block.
+        {"session": "s2", "sha256": sha(mention), "tool_names": False},
+    ]
+    assert state["turn_timing"] == [
+        {"outcome": "visible", "slot": "s", "build_prompt_ms": "12.5", "first_event_ms": "8000.0"}
+    ]
+    dumped = json.dumps(state)
+    assert secret not in dumped and spec_prompt not in dumped  # hashes only, never text
+
+
+@pytest.mark.parametrize(
+    ("texts", "tool_names"),
+    [
+        (["[REDACTED: credential]"], None),
+        (["ordinary text\n", "[REDACTED: credential]"], None),
+        (["[REDACTED: credential]", "\n[TOOL NAMES]\nload tools here\n"], True),
+        (["a mention of [REDACTED: credential]"], False),
+    ],
+)
+def test_a_redacted_prompt_block_leaves_tool_names_unknown(tmp_path, texts, tool_names):
+    import hashlib
+
+    dirs = tasks.RunDirs(tmp_path / "r")
+    frame = {
+        "method": "session/prompt",
+        "params": {
+            "sessionId": "s1",
+            "prompt": [{"type": "text", "text": text} for text in texts],
+        },
+    }
+    (dirs.frames / "kiro.out.jsonl").write_text(json.dumps(frame) + "\n", encoding="utf-8")
+    assert tasks._crew_run_state(dirs)["first_prompts"] == [
+        {
+            "session": "s1",
+            "sha256": hashlib.sha256("".join(texts).encode()).hexdigest(),
+            "tool_names": tool_names,
+        }
+    ]
+
+
+def test_no_outbound_recording_leaves_first_prompts_unknown(tmp_path):
+    dirs = tasks.RunDirs(tmp_path / "r")
+    assert tasks._crew_run_state(dirs)["first_prompts"] is None
+    (dirs.frames / "kiro.jsonl").write_text("{}\n", encoding="utf-8")
+    assert tasks._crew_run_state(dirs)["first_prompts"] is None
+    (dirs.frames / "kiro.out.jsonl").write_text("{}\n", encoding="utf-8")
+    assert tasks._crew_run_state(dirs)["first_prompts"] == []
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privilege on Windows")
 def test_a_link_the_agent_left_at_the_log_destination_is_replaced_not_followed(tmp_path):
     dirs = tasks.RunDirs(tmp_path / "r")
@@ -760,9 +961,12 @@ def test_an_interrupted_arm_is_stopped_before_the_interrupt_propagates(tmp_path,
     dirs = tasks.RunDirs(tmp_path / "r")
     dirs.repo.mkdir()
     pid_file = tmp_path / "arm.pid"
+    # Staged and renamed into place, so ``arm.pid`` only ever appears complete: the
+    # wait below keys on its existence, and a plain write can be seen empty.
     arm = (
         "import os, time\n"
-        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        f"open({str(pid_file) + '.tmp'!r}, 'w').write(str(os.getpid()))\n"
+        f"os.replace({str(pid_file) + '.tmp'!r}, {str(pid_file)!r})\n"
         "time.sleep(600)\n"
     )
 

@@ -7,9 +7,9 @@ for mutually trusted gateways; ``_thread_follow_admits`` (with
 message; ``_dm_single_session_enabled`` says whether a 1:1 DM runs as one flat session
 and ``_dm_stop_flat_key`` which key a Stop there addresses;
 and ``_handle_message_deleted`` cancels a deleted message's queued or in-flight turn. The
-listener's ``_background_tasks`` set and ``_maybe_prompt_owner`` live here too, and
-importing this module sets the Slack SDK's WebSocket logger to WARNING, which drops its
-routine reconnect noise.
+listener's ``_background_tasks`` set and ``_maybe_prompt_owner`` live here too. The Slack
+SDK's WebSocket logger is quietened where its client class lives,
+:mod:`kiro_crew.slack.socket_mode_proxy`.
 
 Split out of ``kiro_crew.slack.events``, which stays the import path and the patch
 target: every name here is reached as ``kiro_crew.slack.events.<name>``, and a patch
@@ -39,13 +39,6 @@ if TYPE_CHECKING:
     from kiro_crew.slack.gateway import GatewayOrchestrator
 
 logger = logging.getLogger("kiro_crew.slack.events")
-
-
-# Suppress noisy Slack SDK WebSocket reconnect errors — these are normal
-# idle connection drops that the SDK handles automatically.
-# WARNING lets ERROR through (recv failures, reconnect failures) while
-# suppressing INFO (session established) and DEBUG (every message/ping).
-logging.getLogger("slack_sdk.socket_mode.websockets").setLevel(logging.WARNING)
 
 # ---------------------------------------------------------------------------
 # Dedup cache — bounded LRU to avoid processing duplicate Slack events
@@ -269,14 +262,16 @@ def _thread_follow_admits(
     replies without an @-mention (mention, review, observe). The message must be
     a reply in a thread this bot already holds a session, session link, or
     conversation log for, or that its channel's Bot or Conductor chat has answered
-    (:func:`kiro_crew.slack.channel_handler.answered`), with ``thread_follow`` on.
+    (:func:`kiro_crew.slack.channel_handler.answered`), or that began with a thread
+    opener left unanswered (:mod:`kiro_crew.slack.thread_opener`), with
+    ``thread_follow`` on.
     A reply that opens with a mention of someone else is addressed to them and skipped, so answering does
     not talk over the addressee. A reply that opens with (or is) a mention of this
     bot is admitted by that same rule: Slack also delivers it as a plain
     ``message`` event, which reaches here with ``is_mention`` False.
     """
     # Imported here: a module-level name of this owner is served through the events facade.
-    from kiro_crew.slack import channel_handler
+    from kiro_crew.slack import channel_handler, thread_opener
 
     in_active_thread = (
         thread_follow
@@ -287,6 +282,7 @@ def _thread_follow_admits(
             or orch.sessions.get_session_for_thread(thread_ts)
             or (orch.conv_log and orch.conv_log.has_log(thread_ts))
             or channel_handler.answered(channel, thread_ts)
+            or thread_opener.opened(channel, thread_ts)
         )
     )
     if not in_active_thread:

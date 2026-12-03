@@ -289,7 +289,13 @@ def to_whatsapp_text(content: str) -> str:
         if not prose:
             return
         for line in flatten_pipe_tables("\n".join(prose)).split("\n"):
-            out.append(_convert_line(line))
+            converted = _convert_line(line)
+            # A run of blank prose lines shows as one. The entry before a prose
+            # line is never a code line, because a block always ends in its
+            # closing delimiter, so a block's own blank lines are not capped.
+            if not converted and out and not out[-1]:
+                continue
+            out.append(converted)
         prose.clear()
 
     def flush_fence() -> None:
@@ -325,7 +331,7 @@ def to_whatsapp_text(content: str) -> str:
     flush_prose()
     if open_fence:
         flush_fence()  # an unterminated fence would swallow the rest
-    text = re.sub(r"\n{3,}", "\n\n", "\n".join(out))
+    text = "\n".join(out)
     # THE screen. Every reduction above deletes a span, and deleting a span joins
     # what sat on either side of it, so this is the only scan whose result does not
     # depend on which reductions ran -- and it reads the form the client renders.

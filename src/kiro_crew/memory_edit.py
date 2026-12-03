@@ -18,9 +18,10 @@ import threading
 import time
 import unicodedata
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
-from kiro_crew import memory_record_facets, memory_record_meaning, memory_schema
+from kiro_crew import memory_decay, memory_record_facets, memory_record_meaning, memory_schema
 
 MAX_BATCH_ROWS = 10000
 MAX_BATCH_BYTES = 32 * 1024 * 1024
@@ -83,6 +84,9 @@ _FILTER_KEYS = {
     "since",
     "until",
     "date_field",
+    "box",
+    "box_layout",
+    "box_kinds",
 }
 
 
@@ -113,6 +117,29 @@ def _query(raw: Any) -> dict:
     if filters:
         result["filters"] = filters
     return result
+
+
+def _with_box(store: Any, filters: dict) -> dict:
+    """*filters* with a memory graph ``box`` resolved against *store*'s layout."""
+    if "box" not in filters:
+        return filters
+    from kiro_crew.memory_graph_service import graph_for
+
+    graph = graph_for(Path(store._db_path))
+    # Adoption and box resolution must use the same build.
+    with graph._lock:
+        if filters.get("box_layout") != graph.sidecar.revision():
+            raise MemoryEditError(
+                "The graph changed since this box was drawn. Draw it again.",
+                "stale_memory_box",
+                409,
+            )
+        return memory_record_facets.resolve_box(
+            filters,
+            lambda box, kinds: graph.sidecar.ids_in_box(
+                (box[0], box[1], box[2], box[3]), kinds or None
+            ),
+        )
 
 
 def _identity(item: Any, *, revision: bool = False) -> tuple[str, str]:
@@ -200,9 +227,10 @@ def _operation(raw: Any) -> dict:
     raise MemoryEditError("Unsupported editing operation.")
 
 
-def _record(row: Any) -> dict:
+def _record(row: Any, facets: dict | None = None) -> dict:
+    """*row* with its revision hash, which also covers *facets*, axes the record does not carry."""
     value = dict(row)
-    value["revision"] = hashlib.sha256(_json(value).encode()).hexdigest()
+    value["revision"] = hashlib.sha256(_json({**value, **(facets or {})}).encode()).hexdigest()
     return value
 
 
@@ -213,8 +241,12 @@ def _rows(
     *,
     page: range | set[int] | None = None,
     summaries: bool = False,
+    now: datetime | None = None,
 ):
     """Yield every record *query* matches, in ``kind, id`` order.
+
+    *now* is the clock strength is read on; a caller that also refreshes cached
+    summaries passes its own, so the list and its rows agree.
 
     With *summaries*, each match is yielded as a light summary instead (kind, id,
     facets, dates, confidence, importance and the search match score) and no
@@ -240,6 +272,9 @@ def _rows(
         return f" AND {column} IN ({','.join('?' for _ in values)})" if values else " AND 0"
 
     tokens = _normalized(query["q"]).split()
+    # One clock for the pass, so every row's strength is read on the same day.
+    now = now or datetime.now(timezone.utc)
+    decays = memory_decay.applies(store)
     sql = (
         "SELECT CASE WHEN key LIKE 'lesson.%' THEN 'directive' ELSE 'fact' END AS kind, "
         "key AS id, key, value_json, value_json AS text, source, created_at, updated_at, '' AS tags, "
@@ -265,14 +300,15 @@ def _rows(
     if store._lineage == memory_schema.LINEAGE_CREW:
         sql = (
             f"SELECT b.*, p.derived_from, p.source AS _source, p.updated_at AS _updated, "
-            f"p.surface AS _surface, p.crew AS _crew{search_meta} "
+            f"p.surface AS _surface, p.crew AS _crew, p.scope AS _scope, "
+            f"p.session_key AS _session_key{search_meta} "
             f"FROM ({sql}) b JOIN memory_items p ON p.id = "
             f"CASE WHEN b.kind='episode' THEN b.id ELSE 'key:' || b.id END{search_join} ORDER BY b.kind,b.id"
         )
     else:
         sql = f"SELECT b.*, '' AS derived_from{search_meta} FROM ({sql}) b{search_join} ORDER BY b.kind,b.id"
-    cursor = store.db.execute(sql, sem_ids + epi_ids)
-    filters: dict = query.get("filters") or {}
+    cursor = _scan(store, sql, sem_ids + epi_ids, packable=identities is None)
+    filters: dict = _with_box(store, query.get("filters") or {})
     matched = -1
     try:
         for row in cursor:
@@ -294,7 +330,7 @@ def _rows(
                 if tokens and not all(token in folded for token in tokens):
                     continue
             if summaries or filters:
-                summary = _summary(store, row, tokens, folded)
+                summary = _summary(store, row, tokens, folded, now if decays else None)
                 if summaries:
                     yield summary
                     continue
@@ -314,10 +350,15 @@ def _rows(
                 "_m_revision",
                 "_m_updated",
                 "_m_source_ref",
-                "_surface",
-                "_crew",
             ):
                 record.pop(column, None)
+            # A facet stamp can change these without touching the value or updated_at,
+            # so the revision covers them; the record itself does not carry them.
+            facets = {
+                column: record.pop(column)
+                for column in ("_surface", "_crew", "_scope", "_session_key")
+                if column in record
+            }
             record["source"] = record.pop("_source", record["source"] or meta.get("source_ref", ""))
             record["updated_at"] = record.pop("_updated", record["updated_at"])
             if (
@@ -328,13 +369,135 @@ def _rows(
                 record["updated_at"] = meta.get("updated_at", record["updated_at"])
             record["metadata"] = meta
             record["email_addresses"] = meta.get("email_addresses", [])
-            yield _record(record)
+            assembled = _record(record, facets)
+            # After the revision hash: strength moves with the day, the record does not.
+            if decays and row["kind"] == "episode":
+                assembled["decay"] = memory_decay.record_decay(store, row, now)
+            yield assembled
     finally:
         cursor.close()
 
 
-def _summary(store: Any, row: Any, tokens: list[str], folded: str) -> dict:
-    """The light form of one row that the record list sorts, filters and counts."""
+#: Packing rows needs ``ORDER BY`` inside an aggregate (3.44); 3.44's aggregate
+#: ``ORDER BY`` could also drop a JSON value's subtype, fixed in 3.45.
+_PACKED_ROWS_MIN_SQLITE = (3, 45, 0)
+#: Rows per SQLite step when packed.
+_PACKED_ROWS_CHUNK = 2000
+#: A scan where any _SCAN_PROBE_ROWS rows in a row took _SCAN_SLOW_SECS or longer
+#: reads the rest packed. Unloaded, those rows take under 10 ms with the caller's
+#: work; while other threads hold the GIL they take over half a second.
+_SCAN_PROBE_ROWS = 256
+_SCAN_SLOW_SECS = 0.1
+
+
+def _scan(store: Any, sql: str, params: list, *, packable: bool):
+    """The rows of *sql*, from a cursor, or packed once the cursor proves slow.
+
+    A cursor gives the GIL away and takes it back for every row. While other threads
+    keep the GIL busy, as during a gateway's first minutes, each take waits out the
+    interpreter's switch interval: 23,000 rows took 57 s instead of 0.9 s. When a
+    block of rows shows that wait, the rest come packed (:func:`_packed_rows`), which
+    pays it once per chunk. Every block is timed, not only the first, because the
+    other threads can start mid-scan. An unloaded scan stays on the cursor, which is
+    faster.
+    It switches only inside the caller's open transaction (``_read_snapshot``): a
+    cursor's own implicit snapshot can end with its last row, and the packed rows
+    must be numbered in the snapshot the cursor read.
+    """
+    cursor = store.db.execute(sql, params)
+    try:
+        started = time.monotonic()
+        for read, row in enumerate(cursor, 1):
+            yield row
+            if not packable or read % _SCAN_PROBE_ROWS:
+                continue
+            now = time.monotonic()
+            if store.db.in_transaction and now - started >= _SCAN_SLOW_SECS:
+                rest = _packed_rows(store, sql, params, skip=read)
+                if rest is not None:
+                    cursor.close()
+                    yield from rest
+                    return
+                # This SQLite or these rows cannot be packed; do not ask again.
+                packable = False
+            started = now
+    finally:
+        cursor.close()
+
+
+def _packed_rows(store: Any, sql: str, params: list, *, skip: int = 0) -> Any:
+    """The rows of *sql* after the first *skip*, as dicts, _PACKED_ROWS_CHUNK rows per
+    SQLite step, or ``None`` when this SQLite cannot pack them.
+
+    Each step returns a chunk of rows as one JSON array. A REAL travels as
+    ``%!.17g`` text, which round-trips exactly where SQLite's JSON and plain
+    ``%.17g`` may round (``importance`` is the only REAL column the query reads); a
+    ``text`` equal to ``value_json`` is sent once. Every chunk is fetched before the
+    first row is yielded, so any SQLite error (an older library, a BLOB, which JSON
+    cannot hold, in any chunk) returns ``None`` instead of escaping mid-scan.
+    """
+    from kiro_crew import _sqlite_compat
+
+    if _sqlite_compat.sqlite3.sqlite_version_info < _PACKED_ROWS_MIN_SQLITE:
+        return None
+    # The window numbers the rows in the cursor's own order, so the outer sort goes.
+    unordered = sql.removesuffix(" ORDER BY b.kind,b.id")
+    try:
+        shape = store.db.execute(f"SELECT * FROM ({unordered}) LIMIT 0", params)
+        columns = [d[0] for d in shape.description]
+        shape.close()
+        values = []
+        for column in columns:
+            value = f'"{column}"'
+            if column == "text":
+                value = (
+                    'CASE WHEN "value_json" IS NULL OR "text" IS NOT "value_json" '
+                    'THEN "text" END'
+                )
+            elif column == "importance":
+                value = (
+                    "CASE WHEN typeof(importance) = 'real' "
+                    "THEN printf('%!.17g', importance) ELSE importance END"
+                )
+            values.append(value)
+        cursor = store.db.execute(
+            # Plain text joined into one array: no step depends on a JSON subtype.
+            f"SELECT '[' || group_concat(json_array({', '.join(values)}), ',' ORDER BY n) || ']'"
+            " FROM ("
+            f"SELECT *, row_number() OVER (ORDER BY kind, id) - 1 AS n FROM ({unordered})"
+            f") WHERE n >= ? GROUP BY n / {_PACKED_ROWS_CHUNK} ORDER BY n / {_PACKED_ROWS_CHUNK}",
+            [*params, skip],
+        )
+        try:
+            chunks = [chunk for (chunk,) in cursor.fetchall()]
+        finally:
+            cursor.close()
+    except _sqlite_compat.sqlite3.Error:
+        return None
+    return _unpack_rows(chunks, columns)
+
+
+def _unpack_rows(chunks: list[str], columns: list[str]):
+    real_at = columns.index("importance") if "importance" in columns else None
+    text_at = columns.index("text") if "text" in columns else None
+    value_at = columns.index("value_json") if "value_json" in columns else None
+    while chunks:
+        for row in json.loads(chunks.pop(0)):
+            if real_at is not None and isinstance(row[real_at], str):
+                row[real_at] = float(row[real_at])
+            if text_at is not None and value_at is not None and row[text_at] is None:
+                row[text_at] = row[value_at]
+            yield dict(zip(columns, row))
+
+
+def _summary(
+    store: Any, row: Any, tokens: list[str], folded: str, now: datetime | None = None
+) -> dict:
+    """The light form of one row that the record list sorts, filters and counts.
+
+    With *now*, a V1 store's experience also carries its strength on that day, and
+    the terms ``memory_decay.refresh`` recomputes it from on a later day.
+    """
     kind = row["kind"]
     # The same source the assembled record reports: the item's on the crew lineage,
     # else the row's own, else the metadata's source reference.
@@ -350,7 +513,7 @@ def _summary(store: Any, row: Any, tokens: list[str], folded: str) -> dict:
     ):
         updated = row["_m_updated"] or updated
     score = row["importance"]
-    return {
+    summary = {
         "kind": kind,
         "id": row["id"],
         "key": row["key"] or "",
@@ -358,6 +521,7 @@ def _summary(store: Any, row: Any, tokens: list[str], folded: str) -> dict:
         "updated_at": updated or "",
         "confidence": score if kind != "episode" and score is not None else None,
         "importance": score if kind == "episode" and score is not None else None,
+        "strength": None,
         "match": memory_record_facets.match_score(tokens, _normalized(row["key"] or ""), folded),
         "ref": memory_record_facets.record_ref(kind, row["id"]),
         "facets": memory_record_facets.summary_facets(
@@ -370,6 +534,10 @@ def _summary(store: Any, row: Any, tokens: list[str], folded: str) -> dict:
             crew=row["_crew"] if "_crew" in row.keys() else None,
         ),
     }
+    if now is not None and kind == "episode":
+        summary[memory_decay.TERMS] = memory_decay.summary_terms(store, row)
+        memory_decay.refresh([summary], now)
+    return summary
 
 
 @contextlib.contextmanager
@@ -403,8 +571,16 @@ _FACET_CACHE: dict[tuple, tuple[list[dict], dict]] = {}
 _FACET_CACHE_SIZE = 32
 
 
-def _cached_facets(everything: list[dict], filters: dict, kind: str) -> dict:
-    key = (id(everything), kind, json.dumps(filters, sort_keys=True))
+def _cached_facets(everything: list[dict], filters: dict, kind: str, bands: int = 0) -> dict:
+    """Facet counts over *everything*, reused while the list, its strength *bands*
+    (``memory_decay.refresh``'s digest) and the ids a box resolved to are unchanged."""
+    shown = {k: v for k, v in filters.items() if k != memory_record_facets.BOX_IDS}
+    # A rebuilt layout can move rows across the same box with no store write.
+    boxed = filters.get(memory_record_facets.BOX_IDS)
+    box_digest = (
+        hashlib.sha256("\0".join(sorted(boxed)).encode()).hexdigest() if boxed is not None else ""
+    )
+    key = (id(everything), kind, json.dumps(shown, sort_keys=True), bands, box_digest)
     with _CACHE_LOCK:
         hit = _FACET_CACHE.get(key)
         if hit is not None and hit[0] is everything:
@@ -442,6 +618,10 @@ def _cached_summaries(store: Any, base: dict) -> list[dict]:
         except OSError:
             files.append(None)
     fingerprint = (
+        # The fade rates a summary's strength terms were read with: a rate
+        # reloaded from config is a miss. (Age is not: list_records refreshes it.)
+        getattr(store, "_decay_default", None),
+        tuple(sorted(getattr(store, "_decay_by_tag", {}).items())),
         store.db.total_changes,
         store.db.execute("PRAGMA data_version").fetchone()[0],
         *files,
@@ -467,6 +647,33 @@ def _cached_summaries(store: Any, base: dict) -> list[dict]:
             _SUMMARY_CACHE.pop(next(iter(_SUMMARY_CACHE)))
         _SUMMARY_CACHE[key] = (fingerprint, everything, size)
     return everything
+
+
+def matching_scores(store: Any, query: dict) -> tuple[dict[str, float], bool]:
+    """The list's word-search matches, each fully lit on the memory graph.
+
+    Use the same query, row matcher and filters as :func:`list_records` across
+    all pages. The graph has no meaning-mode control, so it must not add the
+    matches from the list's separate meaning search. Scores describe brightness
+    only; every word match scores 1 and the bool reports that meaning did not run.
+    Reads the cached light summaries, so no full record is built under the lock.
+    """
+    query = _query(query)
+    if not query["q"]:
+        raise MemoryEditError("Search needs search words.")
+    filters = _with_box(store, query.get("filters", {}))
+    with store._db_lock, _read_snapshot(store):
+        everything = _cached_summaries(store, {"q": query["q"], "kind": "all"})
+        # The strength filter reads today's band, as the list does.
+        memory_decay.refresh(everything, datetime.now(timezone.utc))
+        return {
+            summary["id"]: 1.0
+            for summary in everything
+            if (query["kind"] == "all" or summary["kind"] == query["kind"])
+            and memory_record_facets.matches(summary, filters)
+            and isinstance(summary["id"], str)
+            and summary["id"]
+        }, False
 
 
 def list_records(
@@ -497,7 +704,9 @@ def list_records(
     if isinstance(limit, bool) or isinstance(offset, bool) or not 1 <= limit <= 100 or offset < 0:
         raise MemoryEditError("Use a page size of 1–100 and a non-negative offset.")
     if sort is not None and sort not in memory_record_facets.SORTS:
-        raise MemoryEditError("Sort by updated, created, confidence, importance, key or match.")
+        raise MemoryEditError(
+            "Sort by updated, created, confidence, importance, strength, key or match."
+        )
     if (sort == "match" or meaning) and not query["q"]:
         raise MemoryEditError("Best match needs search words.")
     vector = None
@@ -514,20 +723,24 @@ def list_records(
             ) from None
     if sort is None and not facets:
         entries, total = [], 0
-        with store._db_lock:
+        # One snapshot, so a scan that switches to packed reads sees the rows it started on.
+        with store._db_lock, _read_snapshot(store):
             for row in _rows(store, query, page=range(offset, offset + limit)):
                 if row is not None:
                     _conflict_count(store, row)
                     entries.append(row)
                 total += 1
         return {"entries": entries, "total": total, "has_more": total > offset + limit}
-    filters = query.get("filters", {})
+    filters = _with_box(store, query.get("filters", {}))
     with store._db_lock, _read_snapshot(store):
         # One light pass over every search match, then only the page is assembled.
         # Both passes read one snapshot, so a position names the same row in each.
         base = {"q": "" if meaning else query["q"], "kind": "all"}
         # Numbered before the meaning cut-off drops rows, so a position still names the row.
         everything = _cached_summaries(store, base)
+        # A cached row ages without a write: its strength and band are read for now.
+        now = datetime.now(timezone.utc)
+        bands = memory_decay.refresh(everything, now)
         hidden = 0
         if vector is not None:
             # Copies: these match scores answer this question, not the cached pass.
@@ -561,11 +774,11 @@ def list_records(
         if window and all(isinstance(s["id"], str) and s["id"] for s in window):
             # Every row has an id, so the page is read by id, not by a pass over the store.
             at = {(s["kind"], s["id"]): s["position"] for s in window}
-            for row in _rows(store, base, list(at)):
+            for row in _rows(store, base, list(at), now=now):
                 _conflict_count(store, row)
                 assembled[at[(row["kind"], row["id"])]] = row
         elif positions:
-            rows = _rows(store, base, page=positions)
+            rows = _rows(store, base, page=positions, now=now)
             for position, row in enumerate(rows):
                 if row is not None:
                     _conflict_count(store, row)
@@ -584,10 +797,12 @@ def list_records(
     }
     if meaning:
         body["hidden"] = hidden
+    if facets and memory_decay.applies(store):
+        body["decay"] = memory_decay.store_decay(store)
     if facets:
         # A meaning search ranks a fresh copy each time: nothing to reuse.
         body["facets"] = (
-            _cached_facets(everything, filters, query["kind"])
+            _cached_facets(everything, filters, query["kind"], bands)
             if vector is None
             else memory_record_facets.count_facets(everything, filters, query["kind"])
         )

@@ -68,6 +68,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     slot_history_key,
     subagent_event_slot,
 )
+from kiro_crew.dashboard.crew_api_app_turn import message_target_refusal  # noqa: F401
 from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
     clear_cron_item_recorded,
     cron_note_transition,
@@ -150,6 +151,7 @@ from kiro_crew.dashboard.messaging_api.discord_settings import (  # noqa: F401
     _validate_discord_token,
     api_discord_config_get,
     api_discord_config_save,
+    api_discord_intents_get,
 )
 from kiro_crew.dashboard.messaging_api.feishu_settings import (  # noqa: F401
     _channel_sdk_status,
@@ -281,7 +283,6 @@ from kiro_crew.dashboard.messaging_api.spawn import (  # noqa: F401
     _inherited_backend_name,
     _kiro_cli_pick,
     _light_tier_pins,
-    _lts_kiro_successor,
     _parent_run_is_silent,
     _qualified_model_refusal,
     _requested_backend,
@@ -657,7 +658,8 @@ async def api_send_message(request: web.Request) -> web.Response:
     to that channel's configured owner. The Slack-only options are refused, not
     ignored, when combined with a channel session (see ``_SLACK_ONLY_BODY_FIELDS``).
 
-    ``_read_send_message`` reads and refuses the body (and delivers a configured
+    ``_read_send_message`` reads and refuses the body (including a local grant's
+    send to anywhere but the owner's notification, and delivers a configured
     ``channel_type`` + ``target_id`` itself), and the fallback legs, the audit row
     and the response are built in ``messaging_api.proactive_send``. The redaction and authorization of the
     Slack target and the origin-session injection stay here.

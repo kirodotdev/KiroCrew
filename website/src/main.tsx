@@ -42,6 +42,7 @@ import { desktopWindowBridge, desktopWindowTarget } from './desktopWindow/deskto
 import { ensureCatalog, i18next, initI18n, isCatalogChunkError } from './i18n/lazy'
 import { isSpeculativeTerminalChunkError } from './components/terminalSessions'
 import { isSpeculativeAppRegistryChunkError } from './components/appRegistryPrefetch'
+import { isKatexChunkError } from './components/markdown/lazyKatex'
 import { DEFAULT_LANGUAGE } from './i18n/languages'
 import { LanguageProvider } from './i18n/LanguageProvider'
 import { AppMotionConfig } from './AppMotionConfig'
@@ -62,7 +63,6 @@ import {
   reconcileNewDurableKeys,
   startUiPrefsSync,
 } from './lib/uiPrefs'
-import 'katex/dist/katex.min.css'
 import './index.css'
 import './styles/cli-mode.css'
 import './styles/message-font-size.css'
@@ -127,8 +127,11 @@ window.addEventListener('vite:preloadError', (event) => {
   if (isCatalogChunkError(preloadError)) return
   // A hover or idle preload of the terminal is not worth a reload over unsaved work.
   if (isSpeculativeTerminalChunkError(preloadError)) return
-  // Nor is a hover preload of the app registry (appRegistryPrefetch.ts).
-  if (isSpeculativeAppRegistryChunkError(preloadError)) return
+  // Nor is a hover or startup-mount load of the app registry (appRegistryPrefetch.ts).
+  // Cancelled so Vite does not rethrow it; the load sees the failure itself.
+  if (isSpeculativeAppRegistryChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is KaTeX: math stays TeX source and the next math block retries (lazyKatex.ts).
+  if (isKatexChunkError(preloadError)) { event.preventDefault(); return }
   const AT_KEY = 'vite-preload-reloaded-at'
   const N_KEY = 'vite-preload-reload-count'
   const COOLDOWN_MS = 10_000
@@ -197,8 +200,6 @@ if (!isEmbeddedPane()) {
   idle(() => { import('./pierre/PierreImpl').catch(() => { /* warmed on first use instead */ }) })
 }
 
-const WorldsPopout = lazy(() => import('./pages/WorldsPopout'))
-
 // Sample this renderer's memory trajectory so a V8 cage OOM has a before, not
 // just an after. Reports V8 external memory (backing stores + external strings),
 // which is where EVERY ArrayBuffer lands regardless of which API created it --
@@ -244,7 +245,6 @@ const appTree = (
                     <RouteHistoryTracker />
                     <StandaloneRouteRecorder />
                     <Routes>
-                      <Route path="/worlds-popout" element={<BrandingProvider><ProviderProvider><Suspense fallback={null}><WorldsPopout /></Suspense></ProviderProvider></BrandingProvider>} />
                       <Route
                         path="*"
                         element={(
@@ -349,6 +349,9 @@ function boot(startSync: boolean): void {
   // definition for how the language is reconciled first).
   void catalogReady.then(() => {
     announceBoot('render')
+    // The first render reads the display keys; index.html's early theme boot
+    // stops seeding them from here on (see its head script).
+    ;(window as Window & { __mcAppRendering?: boolean }).__mcAppRendering = true
     const rootEl = document.getElementById('root')!
     const root = createRoot(rootEl)
     // The first render of the whole app is one long task when it runs

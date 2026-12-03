@@ -526,8 +526,7 @@ _UNCARRIED_SETTINGS = {
             {"use_subagent": {"trustedAgents": ["reviewer"]}},
             "toolsSettings.use_subagent.trustedAgents",
         ),
-        ({"use_aws": {"allowedServices": ["s3"]}}, "toolsSettings.use_aws.allowedServices"),
-        ({"use_aws": {}}, "toolsSettings.use_aws"),
+        ({"use_aws": {"deniedServices": ["iam"]}}, "toolsSettings.use_aws.deniedServices"),
         ({"execute_bash": "deny"}, "toolsSettings.execute_bash"),
     ],
 }
@@ -554,6 +553,46 @@ def test_a_template_with_a_subagent_allowlist_and_trusted_agents_is_added(home):
     preview = mate_worker_kit.preview("pixel", {"template": "release-bot"})
     mate_worker_kit.apply("pixel", {"template": "release-bot", "revision": preview["revision"]})
     assert _file(mates)["toolsSettings"] == trusted
+
+
+@pytest.mark.parametrize(
+    "entry", [{"allowedServices": ["s3"], "autoAllowReadonly": True}, {}], ids=["grants", "empty"]
+)
+def test_the_aws_tool_grant_settings_are_carried_as_written(entry):
+    """No engine on a Bot's worker reads them, as an ordinary KAS session of the
+    agent does not; an empty entry carries nothing, like an empty ``subagent`` one."""
+    spec: dict = {}
+    mate_spec_policy.layer_policy(spec, {"toolsSettings": {"use_aws": entry}})
+    assert spec == {"toolsSettings": {"use_aws": entry}}
+
+
+#: An agent written for kiro-cli's AWS tool, with grant settings for it.
+_AWS_RULES = [
+    {"capability": "use_aws", "effect": "allow"},
+    {"capability": "shell", "match": ["rm -rf *"], "effect": "deny"},
+    {"capability": "fs_write", "effect": "ask"},
+]
+_AWS_SETTINGS = {"use_aws": {"allowedServices": ["s3"], "autoAllowReadonly": True}}
+
+
+def test_a_template_written_for_the_aws_tool_is_added(home):
+    user, mates = home
+    aws = {**TEMPLATE, "permissions": {"rules": _AWS_RULES}, "toolsSettings": _AWS_SETTINGS}
+    _use(user, aws)
+    preview = mate_worker_kit.preview("pixel", {"template": "release-bot"})
+    mate_worker_kit.apply("pixel", {"template": "release-bot", "revision": preview["revision"]})
+    assert _file(mates)["permissions"] == {"rules": _AWS_RULES}
+    assert _file(mates)["toolsSettings"] == _AWS_SETTINGS
+
+
+def test_a_template_with_aws_tool_denied_services_is_still_refused_by_name(home):
+    user, _ = home
+    settings = {"use_aws": {**_AWS_SETTINGS["use_aws"], "deniedServices": ["iam"]}}
+    _use(user, {**TEMPLATE, "permissions": {"rules": _AWS_RULES}, "toolsSettings": settings})
+    with pytest.raises(WorkerKitError) as caught:
+        mate_worker_kit.preview("pixel", {"template": "release-bot"})
+    assert caught.value.code == "template_restrictions_uncarried"
+    assert caught.value.detail == "toolsSettings.use_aws.deniedServices"
 
 
 def test_the_kit_copy_carries_a_deny_kas_cannot_enforce_and_names_it(home):

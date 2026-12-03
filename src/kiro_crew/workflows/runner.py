@@ -60,6 +60,7 @@ from .registry import (
     start_background_run,
 )
 from .schema import run_with_schema
+from .step_transcripts import StepTranscript
 from .validate import CORE_CTX_SURFACE, check_ctx_surface, validate
 
 # Optional dependency (gate F1): the SEL security event log lives in the app
@@ -608,6 +609,7 @@ class _RunContext:
         session: Optional[str] = None,
         nudge: Optional[dict] = None,
         backend: Optional[str] = None,
+        memory: bool = False,
     ) -> Any:
         # B6 cap + A4 ceiling are checked BEFORE the call so a script cannot run
         # past either limit. would_exceed lets us stop at the boundary cleanly.
@@ -665,13 +667,21 @@ class _RunContext:
         # Only when named, so a call that names no backend keeps its fingerprint.
         if backend:
             opts["backend"] = backend
+        # Same rule for memory: only an asking call names it.
+        if memory is True:
+            opts["memory"] = True
         fingerprint = _call_fingerprint(prompt, opts, position)
         replay_index = self._replay_indices.pop(fingerprint, None) if fingerprint else None
         # The executor reports each tool call the step starts through
-        # ``_on_progress``. Added after the fingerprint, so a replay still matches;
-        # a replayed call reports none.
+        # ``_on_progress`` and hands every event to the call's ``_transcript``
+        # (the run page's read-only step view), settled with the call. Added
+        # after the fingerprint, so a replay still matches; a replayed call reports
+        # and keeps none.
         report_progress, stop_progress = self._progress_reporter(agent_id)
-        opts = {**opts, "_on_progress": report_progress}
+        transcript = StepTranscript(
+            self._run_id, agent_id, lambda t: _redact_then_cut(t, PROGRESS_MAX_TOOL_CHARS)
+        )
+        opts = {**opts, "_on_progress": report_progress, "_transcript": transcript}
         error = ""
         # A live call is one turn under its phase in the run's trace; a replayed one
         # streams nothing, so it emits nothing. Named by the script's own label or
@@ -734,6 +744,7 @@ class _RunContext:
             if isinstance(exc, WorkflowStepInterrupted) and not self.interrupted_error:
                 self.interrupted_error = error
         finally:
+            transcript.settle()
             stop_progress()
             trace_workflows.release_agent(trace_root)
         # Settled: drop it from the in-flight set (only calls still running when
@@ -895,7 +906,10 @@ class _RunContext:
             tool = shown
             if timer is not None:
                 return  # the pending send carries this call
-            wait = 0.0 if sent_at is None else sent_at + PROGRESS_EVERY_SECS - time.monotonic()
+            wait = 0.0
+            if sent_at is not None:
+                # Capped: on a clock that did not tick since the send, the sum rounds past it.
+                wait = min(sent_at + PROGRESS_EVERY_SECS - time.monotonic(), PROGRESS_EVERY_SECS)
             if wait <= 0:
                 send()
             else:

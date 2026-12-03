@@ -30,6 +30,7 @@
  *   never arrives within PANE_LOAD_TIMEOUT_MS the error panel surfaces with
  *   Retry, which force-reloads the iframe even for an identical re-minted src.
  */
+import { openRemoteCrewsWindow } from './remoteCrewsWindowStore'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react'
@@ -40,6 +41,7 @@ import {
   CHAINED_CREW_REFUSED_MESSAGE,
   chainAdoptionPlan,
   chainRefusalCode,
+  isChainCycleRefusal,
   readChainedCrewNotice,
 } from '../lib/chainAnnounce'
 import { tokenTtlTotalSeconds } from '../lib/tokenTtl'
@@ -48,6 +50,7 @@ import { SettingsLink } from './SettingsLink'
 import { useAppDispatch, useAppSelector, useAppStore } from '../store'
 import { clearPaneReady, removeWarm, setActiveId, setPaneReady, setUnread, setWarm, type RelayTab, type WarmConn } from '../store/instancesSlice'
 import InstanceTabBar, { visibleInstanceTabs, chainRows, useCrewPins, toggleCrewPin, useCrewSwitcherStableOrder, setStableOrder } from './InstanceTabBar'
+import { crewIconOf, useCrewIcons } from './crewIcons'
 import { isEmbeddableLoopbackOrigin, parseLoopbackOriginPort, resolveTunnelOrigin } from '../lib/tunnelOrigin'
 import {
   CURSOR_AWAY_CANCEL_TYPE,
@@ -83,12 +86,13 @@ import { useSearchParams } from 'react-router-dom'
 import { useRelayViewerCrews } from '../hooks/useRelayViewerCrews'
 import { OPEN_RELAY_CREW_PARAM, paneRelayCrews, pickRelayFromPane } from '../lib/paneRelayCrews'
 import { relayPaneBridge } from '../lib/relayCrewPanes'
-import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_INSET_PX, WIN_CAPTION_OVERLAY_WIDTH } from '../lib/electron'
+import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_INSET_PX, winDragReservePx } from '../lib/electron'
 import { isEmbeddedPane } from '../lib/embedded'
 import { PANE_ACTIVE_SLOT_TYPE, PANE_SLOT_HINT_PARAM, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
 import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
+import { instancesPollInterval } from '../utils/instancesDisabled'
 import { canProbePanePort, panePortUrl, probePanePort, sshForwardCommand, type PanePortProbe } from '../utils/panePortProbe'
 import type { ErrorReport } from '../utils/errorReport'
 import { isElectron, isLinuxFramelessElectron, isWinElectron } from '../lib/electron'
@@ -159,25 +163,26 @@ const NO_RELAY_TABS: RelayTab[] = []
 
 
 /**
- * The live `--mc-win-caption-reserve` the main process sets inline on this
- * document's <html> (pushWinCaptionReserve in electron/runtime/window/chrome.js),
- * followed across every rewrite (zoom step, reload) so it can be relayed into
- * embedded panes, which are separate documents and never inherit it. Empty when
- * there is no Windows inset or the main process has not pushed a value yet.
+ * A live reserve the main process sets inline on this document's <html>
+ * (pushWinCaptionReserve in electron/runtime/window/chrome.js), followed across
+ * every rewrite (zoom step, reload): `--mc-win-caption-reserve` is relayed into
+ * embedded panes, which are separate documents and never inherit it, and
+ * `--mc-win-drag-reserve` re-clips the host drag strips. Empty when there is no
+ * Windows inset or the main process has not pushed a value yet.
  */
-function useWinCaptionReserve(enabled: boolean): string {
-  const read = () => document.documentElement.style.getPropertyValue('--mc-win-caption-reserve').trim()
-  const [value, setValue] = useState(() => (enabled ? read() : ''))
+function useWinRootReserve(enabled: boolean, name: string): string {
+  const [value, setValue] = useState(() => (enabled ? document.documentElement.style.getPropertyValue(name).trim() : ''))
   useEffect(() => {
     if (!enabled) {
       setValue('')
       return
     }
+    const read = () => document.documentElement.style.getPropertyValue(name).trim()
     setValue(read())
     const observer = new MutationObserver(() => setValue(read()))
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
     return () => observer.disconnect()
-  }, [enabled])
+  }, [enabled, name])
   return value
 }
 
@@ -207,7 +212,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         ...(winInset ? { paddingRight: 'var(--mc-win-caption-reserve)' } : null),
       }
     : undefined
-  const winCaptionReserve = useWinCaptionReserve(winInset)
+  const winCaptionReserve = useWinRootReserve(winInset, '--mc-win-caption-reserve')
+  // Where Windows drag strips stop: the caption buttons' zoom-aware width.
+  const winDragReserve = winDragReservePx(useWinRootReserve(winInset, '--mc-win-drag-reserve'))
   const dispatch = useAppDispatch()
   const queryClient = useQueryClient()
   const warm = useAppSelector(s => s.instances.warm)
@@ -233,6 +240,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // bar does. Reactive like the pins: a change re-broadcasts the model, and an
   // embedded toggle routes back here via `mc-set-stable-order`.
   const [stableOrder] = useCrewSwitcherStableOrder()
+  // Each crew's icon, relayed per tab for the same reason: a pane cannot read this realm's store.
+  const crewIcons = useCrewIcons()
   // Relayed in the host model (`HostModel.chatCompleteNotify`).
   const chatCompleteNotify = useChatCompleteNotify()
   // Focus mode is a property of the WINDOW, not of one pane: a remote crew shown
@@ -251,11 +260,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const embedded = isEmbeddedPane()
 
   // Poll so token_ttl_remaining (and connection dots) stay current; this also
-  // drives the proactive token-refresh effect below.
+  // drives the proactive token-refresh effect below. Not while the feature is
+  // off: that answer holds until the key is invalidated.
   const instancesQuery = useQuery({
     queryKey: ['instances'],
     queryFn: () => api.listInstances(),
-    refetchInterval: 60_000,
+    refetchInterval: instancesPollInterval,
     enabled: !embedded,
   })
   const warmCap = instancesQuery.data?.warm_set_cap || WARM_SET_CAP_AUTO_CEILING
@@ -281,8 +291,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   }, [dispatch, setSearchParams])
   const openFromTopBarRef = useRef(openFromTopBar)
   openFromTopBarRef.current = openFromTopBar
-  const relayRef = useRef({ crews: relayCrews, tabs: relayTabs })
-  relayRef.current = { crews: relayCrews, tabs: relayTabs }
+  const relayRef = useRef({ crews: relayCrews, tabs: relayTabs, refreshOnOpen: relayViewer.refreshOnOpen })
+  relayRef.current = { crews: relayCrews, tabs: relayTabs, refreshOnOpen: relayViewer.refreshOnOpen }
   const warmSet = useCrewWarmSet()
 
   // Current warm map in a ref so the refresh callback (used by the long-lived
@@ -491,7 +501,18 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           // promised top-level tab missing and the crew reachable only from the
           // Remote Crew list. The announcing pane's user connected it there; this
           // is the same intent arriving here.
-          await api.connectInstance(added.id)
+          await api.connectInstance(added.id).catch(async (err: unknown) => {
+            if (isChainCycleRefusal(err)) {
+              // A loop does not clear on a retry, so a kept row is a crew in Remote
+              // Crew that can never connect. Take it back out; the catch below
+              // tells the pane why.
+              await api.removeInstance(added.id).catch((removeErr: unknown) =>
+                paneLog('chain-loop-remove-failed', { id: added.id, error: (removeErr as Error)?.message || 'unknown' }),
+              )
+              void queryClient.invalidateQueries({ queryKey: ['instances'] })
+            }
+            throw err
+          })
         }
         void queryClient.invalidateQueries({ queryKey: ['instances'] })
       } catch (err) {
@@ -737,6 +758,14 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // panes) via the module store, keeping the set one shared value.
         const id = (data as { id?: unknown }).id
         if (typeof id === 'string' && id) toggleCrewPin(id)
+      } else if (data.type === 'mc-relay-crews-watched') {
+        // The pane's switcher opened, and it lists this window's Remote Crews rows:
+        // the person is looking at them, so re-read the list as the top bar's own
+        // open does. Only from the pane in front: the only one sent the rows.
+        if (relayPaneBridge() && id === activeIdRef.current) relayRef.current.refreshOnOpen()
+      } else if (data.type === 'mc-open-remote-crews') {
+        // The pane's Add remote crew / Settings: this window owns the Remote Crews window.
+        openRemoteCrewsWindow((data as { add?: unknown }).add === true)
       } else if (data.type === 'mc-set-stable-order') {
         // The "keep tab order fixed" toggle was flipped inside an embedded pane.
         // Like the pin, it has no access to the parent's preference store from
@@ -1423,6 +1452,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           pathParent: parentName,
           brokenAt,
           transport: i.connection_method === 'fargate' ? 'fargate' as const : usesSsmTransport(i) ? 'ssm' as const : 'ssh' as const,
+          icon: crewIconOf(crewIcons, i.id),
         }),
       )
       const selfInst = insts.find(i => i.id === id)
@@ -1447,6 +1477,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // Its switcher says so too: the top bar's notice is hidden behind the pane.
         relayCrewsFailed: !!relayPaneBridge() && id === activeId && relayCrewsFailed,
         stableOrder,
+        crewActions: true,
         chatCompleteNotify,
         // This host performs image copies for the pane (mc-clipboard-image).
         // Advertised so a pane relays only to a host that will answer.
@@ -1455,7 +1486,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         crewPopout: CREW_POPOUT_VERSION,
       }
     },
-    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify],
+    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify],
   )
 
   // Post the model into one embedded pane, addressed to its exact loopback
@@ -1512,7 +1543,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // to a loopback frame.
   useEffect(() => {
     for (const id of Object.keys(warm)) postModelTo(id)
-  }, [warm, activeId, unread, macInset, winInset, linuxInset, winCaptionReserve, instancesQuery.data, postModelTo, pinnedCrews, stableOrder, chatCompleteNotify])
+  }, [warm, activeId, unread, macInset, winInset, linuxInset, winCaptionReserve, instancesQuery.data, postModelTo, pinnedCrews, crewIcons, stableOrder, chatCompleteNotify])
 
   // Keep warm iframes mounted across Local<->remote switches (hide-not-unmount).
   // Also render when the active tab is a remote instance with no warm iframe
@@ -1627,7 +1658,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const overlayDragStrip = isElectron
     ? (() => {
         const rightBound = isWinElectron
-          ? Math.max(0, window.innerWidth - WIN_CAPTION_OVERLAY_WIDTH)
+          ? Math.max(0, window.innerWidth - winDragReserve)
           : isLinuxFramelessElectron
             ? Math.max(0, window.innerWidth - LINUX_CAPTION_CONTROLS_WIDTH)
             : Number.POSITIVE_INFINITY
@@ -1742,7 +1773,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           // platform, so clip here — otherwise a drag strip overlays Close and
           // a click there drags the window instead.
           const rightBound = isWinElectron
-            ? Math.max(0, window.innerWidth - WIN_CAPTION_OVERLAY_WIDTH)
+            ? Math.max(0, window.innerWidth - winDragReserve)
             : isLinuxFramelessElectron
               ? Math.max(0, window.innerWidth - LINUX_CAPTION_CONTROLS_WIDTH)
               : Number.POSITIVE_INFINITY

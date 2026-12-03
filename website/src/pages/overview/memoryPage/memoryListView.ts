@@ -4,6 +4,7 @@
  * each facet value reads as.
  */
 import { i18nT } from '../../../i18n/t'
+import { fmtNumber } from '../../../i18n/format'
 import { safeGetSessionItem, safeSetSessionItem } from '../../../utils/safeStorage'
 import { parseRange, type DateRange } from './memoryDateRanges'
 import type { MemoryRecord, MemoryRecordFacetGroup, MemoryRecordFilters, MemoryRecordKind, MemoryRecordQuery, MemoryRecordSort } from '../../../types/memoryEditing'
@@ -24,9 +25,11 @@ export type ListView = {
   range?: DateRange
 }
 export type SearchMode = 'words' | 'meaning'
+/** A 0–1 score with two decimals, in the reader's locale. */
+export const fmtScore = (value: number) => fmtNumber(value, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 export const DEFAULT_VIEW: ListView = { q: '', kind: 'all', sort: 'updated', order: 'desc', filters: {}, mode: 'words' }
-export const FACET_GROUPS: MemoryRecordFacetGroup[] = ['category', 'applies', 'scope', 'tag', 'source', 'surface', 'crew']
-const SORTS: MemoryRecordSort[] = ['updated', 'created', 'confidence', 'importance', 'key', 'match']
+export const FACET_GROUPS: MemoryRecordFacetGroup[] = ['category', 'applies', 'scope', 'tag', 'strength', 'source', 'surface', 'crew']
+const SORTS: MemoryRecordSort[] = ['updated', 'created', 'confidence', 'importance', 'strength', 'key', 'match']
 
 /** The sort a request sends: Best match needs search words, so it falls back to Updated without them. */
 export const effectiveSort = (view: ListView): MemoryRecordSort => byMeaning(view) ? 'match' : view.sort === 'match' && !view.q ? 'updated' : view.sort
@@ -35,7 +38,7 @@ export const byMeaning = (view: ListView) => view.mode === 'meaning' && !!view.q
 
 /** Which kinds a facet group or a score belongs to. */
 export const GROUP_KINDS: Record<MemoryRecordFacetGroup, MemoryRecordKind[]> = {
-  category: ['directive'], applies: ['directive'], scope: ['directive'], tag: ['episode'],
+  category: ['directive'], applies: ['directive'], scope: ['directive'], tag: ['episode'], strength: ['episode'],
   source: ['fact', 'directive', 'episode'], surface: ['fact', 'directive', 'episode'], crew: ['fact', 'directive', 'episode'],
 }
 
@@ -73,6 +76,7 @@ export const saveView = (store: string, view: ListView) => safeSetSessionItem(VI
 export function filtersForKind(filters: MemoryRecordFilters, kind: KindTab): MemoryRecordFilters {
   if (kind === 'all') return filters
   const out: MemoryRecordFilters = filters.ref?.length ? { ref: filters.ref } : {}
+  if (filters.box) Object.assign(out, { box: filters.box, box_layout: filters.box_layout, box_kinds: filters.box_kinds, box_count: filters.box_count })
   for (const group of FACET_GROUPS) if (filters[group]?.length && GROUP_KINDS[group].includes(kind)) out[group] = filters[group]
   if (kind !== 'episode') { out.conf_min = filters.conf_min; out.conf_max = filters.conf_max }
   if (out.conf_min === undefined) delete out.conf_min
@@ -80,7 +84,7 @@ export function filtersForKind(filters: MemoryRecordFilters, kind: KindTab): Mem
   return out
 }
 export const activeFilterCount = (filters: MemoryRecordFilters) =>
-  FACET_GROUPS.reduce((count, group) => count + (filters[group]?.length || 0), 0) + (filters.conf_min !== undefined || filters.conf_max !== undefined ? 1 : 0) + (filters.ref?.length ? 1 : 0)
+  FACET_GROUPS.reduce((count, group) => count + (filters[group]?.length || 0), 0) + (filters.conf_min !== undefined || filters.conf_max !== undefined ? 1 : 0) + (filters.ref?.length || filters.box ? 1 : 0)
 
 export function toggleFilter(filters: MemoryRecordFilters, group: MemoryRecordFacetGroup, value: string): MemoryRecordFilters {
   const current = filters[group] || []
@@ -92,9 +96,23 @@ export function toggleFilter(filters: MemoryRecordFilters, group: MemoryRecordFa
 }
 
 // The same value as memory_record_facets.SCOPE_UNUSABLE, which the facet counts carry.
+/** Set one bound of the confidence range, clamped to the other bound as it is
+ *  now, so two sliders settling in either order never leave min above max.
+ *  A bound at its end of the scale (0 or 1) is no filter and is removed. */
+export function setConfidenceBound(filters: MemoryRecordFilters, bound: 'conf_min' | 'conf_max', value: number | undefined): MemoryRecordFilters {
+  const out = { ...filters }
+  const next = value === undefined ? undefined : bound === 'conf_min' ? Math.min(value, filters.conf_max ?? 1) : Math.max(value, filters.conf_min ?? 0)
+  if (next === undefined || (bound === 'conf_min' ? next <= 0 : next >= 1)) delete out[bound]
+  else out[bound] = next
+  return out
+}
+
 export const SCOPE_UNUSABLE = ':unusable'
 const CATEGORY_KEYS: Record<string, string> = { knowledge: 'memoryPage.category_knowledge', tool: 'memoryPage.category_tool', preference: 'memoryPage.category_preference' }
 const APPLIES_KEYS: Record<string, string> = { always: 'memoryPage.applies_always', on_topic: 'memoryPage.applies_on_topic', unstated: 'memoryPage.applies_unstated' }
+// `memory_decay.STATES`, in the order the rail lists them.
+export const STRENGTH_STATES = ['strong', 'fading', 'faded'] as const
+const STRENGTH_KEYS: Record<string, string> = { strong: 'memoryPage.strength_strong', fading: 'memoryPage.strength_fading', faded: 'memoryPage.strength_faded' }
 const SOURCE_KEYS: Record<string, string> = {
   user_explicit: 'pages.overview.memoryTab.source_user_explicit',
   consolidation: 'pages.overview.memoryTab.source_consolidation',
@@ -123,6 +141,7 @@ export function facetLabel(group: MemoryRecordFacetGroup, value: string): string
   if (group === 'source') return SOURCE_KEYS[value] !== undefined ? i18nT(SOURCE_KEYS[value]) : value
   // The channel and the crew are stamped on a bot's memory; an empty one was never recorded.
   if (group === 'surface' || group === 'crew') return value === '' ? i18nT('pages.overview.memoryCarveCard.not_recorded') : value
+  if (group === 'strength') return STRENGTH_KEYS[value] ? i18nT(STRENGTH_KEYS[value]) : value
   return `#${value}`
 }
 

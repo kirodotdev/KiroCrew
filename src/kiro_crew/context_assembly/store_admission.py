@@ -107,12 +107,20 @@ def turn_lessons_block(
     `_ShownLessons` for its bounds). Each lesson line is scrubbed by
     `_scrub_turn_lesson`. The JSONL fallback store is not read. A store that
     cannot be read skips the block, never the turn.
+
+    In ``shadow`` mode the same choice is made against the mode's own shown-lesson
+    record (``_lessons_shadow_shown``), recorded there and in the turn's injection
+    receipt (ids, the block's size and each lesson's tier, source and creation
+    time, never its text), and ``""`` is returned: the prompt is what ``off``
+    builds, and the real record is never touched.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
     cfg = ctx.KiroCrewConfig.load()
-    if not cfg.memory.inject_lessons_per_turn:
+    mode = cfg.memory.inject_lessons_per_turn
+    if mode == "off":
         return ""
+    shadow = mode == "shadow"
     if not _inclusion._group_included(
         ctx._config_scoped_groups(context_groups, cfg), _inclusion.CONTEXT_GROUP_LESSONS
     ):
@@ -134,7 +142,8 @@ def turn_lessons_block(
         if store is None:
             return ""
     with builder._lessons_shown_lock:
-        snapshot = builder._live_shown_lessons(session_key).copy()
+        snapshot = builder._live_shown_lessons(session_key, shadow=shadow).copy()
+    facts: dict[str, dict[str, str]] = {}
     if route.replaces:
         chosen = _memory_provider.turn_rules(
             route,
@@ -155,24 +164,41 @@ def turn_lessons_block(
                 max_rows=_TURN_LESSONS_MAX,
                 max_chars=_TURN_LESSONS_CHARS,
                 render_lesson=_markers._scrub_turn_lesson,
+                facts=facts if shadow else None,
             )
         except (OSError, ValueError, RuntimeError, ctx.sqlite3.Error):
             logger.warning("Per-message lessons skipped: the lesson store could not be read")
             return ""
-    if not chosen:
-        return ""
-    with builder._lessons_shown_lock:
-        # Other sessions' builds, or a compaction, can drop or replace this
-        # record while the store is read, so the choice is checked against,
-        # and recorded in, the record in place now.
-        record = builder._live_shown_lessons(session_key)
-        chosen = [entry for entry in chosen if not record.shown(entry[1])]
-        record.add(lesson for _, lesson in chosen)
-    if not chosen:
-        return ""
+    if chosen:
+        with builder._lessons_shown_lock:
+            # Other sessions' builds, or a compaction, can drop or replace this
+            # record while the store is read, so the choice is checked against,
+            # and recorded in, the record in place now.
+            record = builder._live_shown_lessons(session_key, shadow=shadow)
+            chosen = [entry for entry in chosen if not record.shown(entry[1])]
+            record.add(lesson for _, lesson in chosen)
     from kiro_crew import injection_receipts
 
+    # A shadow turn records even when nothing matches, so the report can count
+    # the follow-up turns checked as well as the lessons chosen.
+    if shadow:
+        injection_receipts.record_stage(
+            injection_receipts.INJECT_LESSONS_PER_TURN,
+            mode="shadow",
+            policy=injection_receipts.INJECT_LESSONS_PER_TURN_POLICY,
+            would_add=[key for key, _ in chosen],
+            chars=len(_turn_lessons_text(chosen)) if chosen else 0,
+            lessons=[{"key": key, **facts.get(key, {})} for key, _ in chosen],
+        )
+        return ""
+    if not chosen:
+        return ""
     injection_receipts.record(injection_receipts.TURN_LESSONS, [{"key": key} for key, _ in chosen])
+    return _turn_lessons_text(chosen)
+
+
+def _turn_lessons_text(chosen: list[tuple[str, str]]) -> str:
+    """The per-message lessons block for the ``(key, text)`` lessons *chosen*."""
     lines = "\n".join(f"- {_markers._scrub_turn_lesson(lesson)}" for _, lesson in chosen)
     return (
         "[Learned corrections — relevant to this message, not shown earlier in this "
@@ -264,43 +290,19 @@ def session_memory_parts(
                 query=query_text,
                 inject_activity=inject_activity,
             ) or read_session_memory(memory, caps, query_text, inject_activity=inject_activity)
-            from kiro_crew import context_omissions, injection_receipts
+            from kiro_crew import context_omissions, injection_receipts, memory_usage
 
             context_omissions.replay(reads.omissions)
             injection_receipts.replay(reads.receipts)
+            memory_usage.replay(reads.uses)
             memory_ctx = reads.memory_ctx
             if memory_ctx:
-                # Preferences are read complete below the model-safe ceiling.
-                # The ceiling itself is the one bound they cannot cross: a
-                # preferences file the agent grew past it would otherwise
-                # overflow the window with no notice in the prompt.
                 protected_so_far = len(essentials) + sum(
                     len(parts[index]) for index in protected_parts
                 )
-                room = caps.protected_context - protected_so_far
-                if len(memory_ctx) > room:
-                    omitted_chars = len(memory_ctx) - max(0, room)
-                    notice = (
-                        f"\n[Context budget: omitted {omitted_chars} chars of "
-                        "preferences above the model-safe protected-content ceiling; "
-                        f"read {memory._preferences_file} for the complete file.]\n"
-                    )
-                    logger.warning(
-                        "Preferences exceed model-safe ceiling: chars=%d room=%d; "
-                        "keeping the head",
-                        len(memory_ctx),
-                        room,
-                    )
-                    # Imported at call time, like every Kiro Crew name an owner reads.
-                    from kiro_crew import context_omissions
-
-                    context_omissions.record(
-                        context_omissions.PREFERENCES_FILE,
-                        "cap",
-                        omitted_chars=omitted_chars,
-                        budget_chars=max(0, room),
-                    )
-                    memory_ctx = memory_ctx[: max(0, room - len(notice))] + notice
+                memory_ctx = _fit_preferences(
+                    memory_ctx, memory, caps.protected_context - protected_so_far
+                )
                 # Bounded by the model-safe ceiling (its ``pref.*`` rows by
                 # ``_PREFS_STARTUP_CAP``), not by the background pool the
                 # activity block below competes for, so it does not use that pool up.
@@ -413,6 +415,8 @@ class SessionMemoryReads:
     #: Injection-receipt records the reads made (a stage's shadow ids), replayed
     #: into the build's own collection like *omissions*.
     receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The memories the reads used (``memory_usage.collect``), replayed the same way.
+    uses: dict[int, Any] = field(default_factory=dict)
 
     def chars(self) -> int:
         """The text this result holds, for the size bound on a held prefetch."""
@@ -467,12 +471,17 @@ def read_session_memory(
     """
     from kiro_crew import context_omissions, injection_receipts
     from kiro_crew import memory_relevance_rule as _relevance_rule
+    from kiro_crew import memory_usage
 
     relevance = _relevance_rule.configured_mode()
     gated: dict[str, str] = (
         {} if relevance == _relevance_rule.MODE_OFF else {"relevance_rule": relevance}
     )
-    with context_omissions.collect() as omissions, injection_receipts.collect() as receipts:
+    with (
+        context_omissions.collect() as omissions,
+        injection_receipts.collect() as receipts,
+        memory_usage.collect() as uses,
+    ):
         memory_ctx = memory.get_context(
             prefs_cap=caps.prefs,
             projects_cap=caps.projects,
@@ -497,7 +506,13 @@ def read_session_memory(
             )
             activity_ranked = memory.ranks_activity_against(query)
     return SessionMemoryReads(
-        memory_ctx, activity, activity_ctx, activity_ranked, dict(omissions), dict(receipts)
+        memory_ctx,
+        activity,
+        activity_ctx,
+        activity_ranked,
+        dict(omissions),
+        dict(receipts),
+        dict(uses),
     )
 
 
@@ -781,6 +796,11 @@ def _lessons_renderer(
     relevance = _relevance_rule.configured_mode()
     if relevance != _relevance_rule.MODE_OFF:
         order["relevance_rule"] = relevance
+    from kiro_crew import memory_lesson_topic_index as _topic_index
+
+    topic_mode = _topic_index.configured_mode()
+    if topic_mode != _topic_index.MODE_OFF:
+        order["lesson_topic_index"] = topic_mode
     if member_vectors is not None:
         member_store = member_vectors
 
@@ -845,6 +865,90 @@ def _lessons_renderer(
             )
 
         return _render_default_jsonl_lessons
+
+
+def _fit_preferences(memory_ctx: str, memory: MemoryStore, room: int) -> str:
+    """The preferences block, cut to *room* with an in-prompt notice when it is over.
+
+    Preferences are read complete below the model-safe ceiling. The ceiling itself
+    is the one bound they cannot cross: a preferences file the agent grew past it
+    would otherwise overflow the window with no notice in the prompt.
+    """
+    if len(memory_ctx) <= room:
+        return memory_ctx
+    omitted_chars = len(memory_ctx) - max(0, room)
+    notice = (
+        f"\n[Context budget: omitted {omitted_chars} chars of "
+        "preferences above the model-safe protected-content ceiling; "
+        f"read {memory._preferences_file} for the complete file.]\n"
+    )
+    logger.warning(
+        "Preferences exceed model-safe ceiling: chars=%d room=%d; keeping the head",
+        len(memory_ctx),
+        room,
+    )
+    # Imported at call time, like every Kiro Crew name an owner reads.
+    from kiro_crew import context_omissions
+
+    context_omissions.record(
+        context_omissions.PREFERENCES_FILE,
+        "cap",
+        omitted_chars=omitted_chars,
+        budget_chars=max(0, room),
+    )
+    return memory_ctx[: max(0, room - len(notice))] + notice
+
+
+def compaction_preferences_block(
+    builder: ContextBuilder,
+    *,
+    private: bool,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+    workspace: str | None,
+    memory_store: str | None,
+    model_window: int | None,
+    essentials: str,
+    query_text: str,
+    session_key: str | None = None,
+) -> str:
+    """The session-start preferences block again, for the first turn after a compaction.
+
+    The same read as session start (:func:`read_session_memory`'s
+    ``get_context(include_activity=False)``): the whole preferences document and
+    the ``pref.*`` rows under the startup allowance, ranked against *query_text*,
+    with the same omission notice. The same gates too: nothing on a read-blocked
+    turn, when memory is withheld, for a private member (session start reads it
+    none) or on a provider route that replaces Crew's memory. A store that cannot
+    be read costs the block, never the turn.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    if blocks_reads or private:
+        return ""
+    if not _inclusion._group_included(
+        ctx._config_scoped_groups(context_groups), _inclusion.CONTEXT_GROUP_MEMORY
+    ):
+        return ""
+    from kiro_crew.memory_provider import chokepoints as _memory_provider
+
+    if _memory_provider.session_route(memory_store, session_key).replaces:
+        return ""
+    try:
+        memory = builder.get_memory_for(workspace, memory_store)
+        caps = ctx._resolve_caps(model_window)
+        memory_ctx = memory.get_context(
+            prefs_cap=caps.prefs,
+            query=query_text,
+            include_activity=False,
+            prefs_startup_cap=caps.prefs_startup,
+        )
+        if not memory_ctx:
+            return ""
+        return _fit_preferences(memory_ctx, memory, caps.protected_context - len(essentials))
+    except (OSError, ValueError, RuntimeError, ctx.sqlite3.Error, _stdlib_sqlite3.Error):
+        logger.warning("Post-compaction preferences skipped: the memory store could not be read")
+        return ""
 
 
 def compaction_lessons_block(

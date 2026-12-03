@@ -92,9 +92,10 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         from kiro_crew.dashboard.chat_runner import stop_eager_spawns
 
         eager_spawns = stop_eager_spawns(self.dashboard_state)
-    # The chats this stop cuts go to the last-stop record, which no boot reads:
-    # only `kirocrew resume` resumes them, so a stop never re-runs a turn on its
-    # own. Recorded before the memory stop below can fail a turn in flight, and
+    # The chats this stop cuts go to the last-stop record. `kirocrew resume`
+    # resumes them, and the next boot does only when an update ran in between,
+    # so a stop and start on one version never re-runs a turn on its own.
+    # Recorded before the memory stop below can fail a turn in flight, and
     # rewritten by every stop (removed when no chat runs).
     from kiro_crew.dashboard import restart_resume
 
@@ -356,8 +357,10 @@ async def _stop_services_and_sessions(
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so on a
     # clean Kiro Crew exit it and its pooled MCP subprocesses would
-    # otherwise leak orphaned until the next start's flock adoption.
-    await self._stop_mcp_broker()
+    # otherwise leak orphaned until the next start's flock adoption. The
+    # post-bind auto-share task goes first: a broker start it is inside would
+    # otherwise land after this stop.
+    await self._stop_mcp_broker_for_exit()
 
     # Kill all ACP processes and close connections
     cleanup_tasks: list = []

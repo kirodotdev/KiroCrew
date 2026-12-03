@@ -31,10 +31,11 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
     _app_owned_mcp_servers,
     _builtin_mcp_server_names,
 )
+from kiro_crew.dashboard.handlers.mcp_config_entries import _kirocrew_switched_off_names
 from kiro_crew.dashboard.handlers.mcp_config_files import (
-    _GLOBAL_MCP_JSON,
     _KIRO_GLOBAL_SURFACE,
     _config_entry_for,
+    _global_mcp_json,
     _kirocrew_mcp_json,
     _load_json_or_empty,
     _string_identifier,
@@ -327,7 +328,7 @@ def _read_global_mcps() -> Any:
     from kiro_crew.atomic_write import read_bytes_with_retry
 
     try:
-        raw = read_bytes_with_retry(_GLOBAL_MCP_JSON).decode("utf-8")
+        raw = read_bytes_with_retry(_global_mcp_json()).decode("utf-8")
         data = loads_mcp_config(raw, jsonc=True)
         return data.get("mcpServers", {})
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
@@ -340,6 +341,7 @@ def _stamp_config_state(
     kirocrew_mcps: Any,
     builtin_names: frozenset[str] = frozenset(),
     app_owned: Mapping[str, str] | None = None,
+    switched_off: frozenset[str] = frozenset(),
 ) -> None:
     """Stamp the config-derived fields onto one serialized server row.
 
@@ -366,6 +368,9 @@ def _stamp_config_state(
     the Kiro-global one; ``None`` otherwise, including a disable only the
     aggregate flag reports (a provider global), which the table words as "the
     shared MCP config".
+
+    ``switchedOffWhileOn`` marks a ``"kirocrew"`` row named in *switched_off*
+    (:func:`_kirocrew_switched_off_names`): one All on may switch back on.
 
     Both maps are read by the ONE key the row stands for
     (:func:`_config_entry_for`): its exact key, else the single raw key whose
@@ -428,16 +433,18 @@ def _stamp_config_state(
     d["disabledIn"] = None
     d["disabledInFile"] = None
     d["disabledReason"] = None
+    d["switchedOffWhileOn"] = False
     if not is_disabled:
         return
     d["status"] = "disabled"
     if store_off and not shared_off and not row_shared:
         d["disabledIn"] = "kirocrew"
+        d["switchedOffWhileOn"] = name in switched_off
         d["disabledReason"] = _invalid_flag_reason(kc_spec)
         return
     d["disabledIn"] = "shared"
     if shared_off:
-        # The constant, not ``display_path(_GLOBAL_MCP_JSON)``: this runs on the
+        # The constant, not ``display_path(_global_mcp_json())``: this runs on the
         # event loop for every row of every listing and probe response, and the
         # resolver stats the home directory (``Path.home().resolve()``) -- a slow
         # home mount would stall the gateway and its heartbeat. The file is the
@@ -517,6 +524,7 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
 
         global_mcps: dict[str, Any] = await asyncio.to_thread(_read_global_mcps)
         kirocrew_mcps = await asyncio.to_thread(_kirocrew_mcp_servers)
+        switched_off = await asyncio.to_thread(_kirocrew_switched_off_names)
         builtin = await asyncio.to_thread(_builtin_mcp_server_names)
         app_owned = await asyncio.to_thread(_app_owned_mcp_servers)
 
@@ -532,7 +540,7 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
         for s in probed:
             d = s.to_dict()
             spec = global_mcps.get(s.name, {})
-            _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned)
+            _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
             if isinstance(spec, dict) and spec.get("disabledTools"):
                 d["disabledTools"] = spec["disabledTools"]
             result.append(d)
@@ -545,10 +553,46 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
         logger.info("MCP probe complete: %d servers", len(result))
         if state is not None:
             state.push_refresh("mcp_servers")
+            if not overlapped_shutdown:
+                _start_first_sight_measure(state, probed)
     except Exception:
         logger.debug("Background MCP probe failed", exc_info=True)
     finally:
         _mcp_probe_in_progress = False
+
+
+def _start_first_sight_measure(state: DashboardState, probed: list[Any]) -> None:
+    """Measure, in the background, servers this probe round saw with no verdict yet.
+
+    Runs after the round at gateway start and after the round a newly added
+    server triggers, so the Sharing view's "Measure" press is needed only for
+    what a budgeted pass has not reached. Its own task, so the probe's waiters
+    (the boot path awaits the probe) never wait on the pre-flight.
+    """
+    task = asyncio.create_task(_measure_first_sight(state, list(probed)))
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+
+
+async def _measure_first_sight(state: DashboardState, probed: list[Any]) -> None:
+    """One budgeted pre-flight pass over :func:`evaluate.first_sight` of *probed*."""
+    # Deferred for the boot-path import cost named in ``_evaluate_shareability``.
+    from kiro_crew.mcp_gateway.evaluate import evaluate_new_servers, first_sight
+
+    try:
+        due = first_sight(probed)
+        if not due:
+            return
+        runtime = await asyncio.to_thread(
+            lambda: records_dir(KiroCrewConfig.load().mcp_gateway.socket_path)
+        )
+        measured: list[int] = []
+        await evaluate_new_servers(due, runtime, on_progress=lambda m, _a, _t: measured.append(m))
+        # Only a pass that stored a verdict changes what the page shows.
+        if measured and measured[-1]:
+            state.push_refresh("mcp_servers")
+    except Exception:
+        logger.debug("first-sight shareability pass failed", exc_info=True)
 
 
 async def api_mcp_servers(request: web.Request) -> web.Response:
@@ -622,6 +666,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
     # file I/O (``read_text`` + ``json.loads``), and this handler runs for every
     # page load -- a slow data-home mount would stall the loop and its heartbeat.
     kirocrew_mcps = await asyncio.to_thread(_kirocrew_mcp_servers)
+    switched_off = await asyncio.to_thread(_kirocrew_switched_off_names)
     builtin = await asyncio.to_thread(_builtin_mcp_server_names)
     app_owned = await asyncio.to_thread(_app_owned_mcp_servers)
     result: list[dict] = []
@@ -650,7 +695,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
             d["status"] = cached.get("status", d["status"])
             d["tools"] = cached.get("tools", d["tools"])
             d["error"] = cached.get("error", d["error"])
-        _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned)
+        _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
         err = d.get("error")
         if err:
             from kiro_crew.security import redact
@@ -670,6 +715,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await _annotate_kas_chat_sign_in(result)
+        await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
 
     # Decide AND arm the re-probe here, at the very end, all synchronously.
@@ -840,13 +886,14 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
     """
     global_mcps: dict[str, Any] = await asyncio.to_thread(_read_global_mcps)
     kirocrew_mcps = await asyncio.to_thread(_kirocrew_mcp_servers)
+    switched_off = await asyncio.to_thread(_kirocrew_switched_off_names)
     builtin = await asyncio.to_thread(_builtin_mcp_server_names)
     app_owned = await asyncio.to_thread(_app_owned_mcp_servers)
     result: list[dict[str, Any]] = []
     for s in servers:
         d = s.to_dict()
         spec = global_mcps.get(s.name, {})
-        _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned)
+        _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
         if isinstance(spec, dict) and spec.get("disabledTools"):
             d["disabledTools"] = spec["disabledTools"]
         result.append(d)
@@ -857,6 +904,7 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await _annotate_kas_chat_sign_in(result)
+        await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
     return result
 
@@ -1053,6 +1101,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await _annotate_kas_chat_sign_in(result)
+        await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
     # Decided and armed after the last await -- same three constraints as the
     # servers endpoint.
@@ -1221,6 +1270,104 @@ def _annotate_unconfigured_connection(rows: list[dict]) -> None:
             row["connectionNeedsCrewSignIn"] = True
 
 
+def _sign_in_rows(rows: list[dict]) -> list[dict]:
+    """The rows that asked for OAuth and whose sign-in Crew does not hold."""
+    return [
+        row
+        for row in rows
+        if row.get("authChallenge") is True
+        and not row.get("authCrewHeld")
+        and isinstance(row.get("name"), str)
+        and isinstance(row.get("url"), str)
+    ]
+
+
+def _harness_sign_in_unused(
+    bridgeable: bool = True, signed_in: bool = False
+) -> dict[str, Any] | None:
+    """The ``harnessSignInUnused`` value for ordinary chats, ``None`` for no claim. Blocking.
+
+    A value only while ``agent.acp_backend`` names a backend whose capability
+    record does not honour a remote MCP entry's OAuth and that is not KAS (KAS
+    rows carry ``kasChatSignIn``). ``crewSignIn`` is true when that backend
+    reaches Crew's own sign-in through the gateway bridge
+    (``crew_oauth.serves_backend``) and this build lets the owner turn the
+    ``crew_oauth`` preview on (not an LTS build). An unreadable config makes no
+    claim. With that preview on, a bridged row not yet *signed_in* gets none (its
+    Sign in runs through Crew); a *signed_in* one read a grant Crew does not hold,
+    so it keeps the plain line. A *bridgeable* false row (an entry the bridge never
+    serves) counts as unbridged, so it always gets the plain line.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.connections.crew_oauth import enabled, serves_backend
+    from kiro_crew.edition_locks import local_enable_locked
+
+    try:
+        backend = str(KiroCrewConfig.load().agent.acp_backend)
+    except Exception:  # noqa: BLE001 -- no proof, no claim
+        return None
+    if backend == ACP_BACKEND_KAS or capabilities_for(backend).honors_remote_mcp_oauth:
+        return None
+    bridged = bridgeable and serves_backend(backend)
+    if bridged and enabled():
+        return {"backend": backend, "crewSignIn": False} if signed_in else None
+    return {
+        "backend": backend,
+        "crewSignIn": bridged and not local_enable_locked("feature_previews"),
+    }
+
+
+async def _annotate_harness_sign_in(rows: list[dict], servers: list[McpServerInfo]) -> None:
+    """Stamp ``harnessSignInUnused`` on each sign-in row whose sign-in the chat harness skips.
+
+    The row's Sign in runs on kiro-cli, and the grant it reads as Signed in is
+    kiro-cli's or the KAS vault's, neither of which a chat on such a harness reads
+    (:func:`_harness_sign_in_unused` decides the value). It says nothing about
+    the chat's tools: a sign-in made inside the harness itself may still work.
+    A row whose entry is a legacy SSE server (from *servers*), sends its own
+    credential header, is one a Connections card claims under another name, or
+    has a name an owner-added sign-in cannot carry is one the bridge never serves
+    (``crew_oauth.bridge_serves_entry``), checked only on a backend that makes a
+    claim at all. Every other row carries no key, so a row served from a cache
+    never keeps a stale one.
+    """
+    from kiro_crew.connections.crew_oauth import bridge_serves_entry
+    from kiro_crew.connections.oauth_clients import provider_for_server
+
+    for row in rows:
+        row.pop("harnessSignInUnused", None)
+    candidates = _sign_in_rows(rows)
+    if not candidates:
+        return
+    unserved = await asyncio.to_thread(_harness_sign_in_unused, False)
+    if unserved is None:
+        return
+    types = {s.name: s.declared_type for s in servers}
+
+    def _entry(row: dict) -> dict[str, Any]:
+        headers = row.get("headers")
+        return {
+            "url": row["url"],
+            "headers": headers if isinstance(headers, dict) else {},
+            "type": types.get(row["name"], ""),
+        }
+
+    flags = await asyncio.to_thread(
+        lambda: [bridge_serves_entry(r["name"], _entry(r), provider_for_server) for r in candidates]
+    )
+    signed_in = [row.get("authGrantPresent") is True for row in candidates]
+    served = {
+        state: await asyncio.to_thread(_harness_sign_in_unused, True, state)
+        for state in {state for state, bridgeable in zip(signed_in, flags) if bridgeable}
+    }
+    for row, bridgeable, state in zip(candidates, flags, signed_in):
+        note = served[state] if bridgeable else unserved
+        if note is not None:
+            row["harnessSignInUnused"] = dict(note)
+
+
 async def _annotate_kas_chat_sign_in(rows: list[dict]) -> None:
     """Stamp ``kasChatSignIn`` on each sign-in row whose sign-in a KAS chat does not use.
 
@@ -1233,14 +1380,7 @@ async def _annotate_kas_chat_sign_in(rows: list[dict]) -> None:
     """
     for row in rows:
         row.pop("kasChatSignIn", None)
-    candidates = [
-        row
-        for row in rows
-        if row.get("authChallenge") is True
-        and not row.get("authCrewHeld")
-        and isinstance(row.get("name"), str)
-        and isinstance(row.get("url"), str)
-    ]
+    candidates = _sign_in_rows(rows)
     if not candidates:
         return
     from kiro_crew.connections import mint_kas

@@ -173,6 +173,25 @@ _spawn_impl: Any = None
 async def _disable_loaded(
     name: str, app_info: dict[str, Any] | None, *, keep_manifest_crons: bool = False
 ) -> bool:
+    """:func:`_disable_loaded_in_fence` inside the app's stop fence.
+
+    The fence (``bot_chat_app_tools.app_stop_fence``) spans the whole teardown and the
+    module unload, as it does for the dashboard's disable: a sandboxed child start
+    that read the fence before it opened is refused when it registers, so none
+    registers after this teardown swept the app's children. The CALLER holds
+    ``app_lifecycle_lock(name)``, taken before the fence as the disable route does.
+    """
+    from kiro_crew.bot_chat_app_tools import app_stop_fence
+
+    async with app_stop_fence(name):
+        return await _disable_loaded_in_fence(
+            name, app_info, keep_manifest_crons=keep_manifest_crons
+        )
+
+
+async def _disable_loaded_in_fence(
+    name: str, app_info: dict[str, Any] | None, *, keep_manifest_crons: bool = False
+) -> bool:
     """Drive the in-process teardown for an app whose hooks are currently loaded.
 
     ``keep_manifest_crons`` is passed through to ``on_app_disable`` by the reload
@@ -240,6 +259,12 @@ async def _disable_loaded(
     # accepting teardown and letting the worker survive disable/uninstall.
     if result.get("hooks_shutdown") == "failed":
         logger.info("hook reconcile: %s on_shutdown failed; retaining record for retry", name)
+        await record_loaded_hook_signature(name, {"name": name, "manifest": retained or {}})
+        return False
+    # A sandboxed child that did not confirm its stop is the app's code still running,
+    # so this teardown is UNSETTLED in the same way: retained, and retried next tick.
+    if str(result.get("sandboxed_children", "")).startswith("failed:"):
+        logger.info("hook reconcile: %s sandboxed children still running; will retry", name)
         await record_loaded_hook_signature(name, {"name": name, "manifest": retained or {}})
         return False
     # Settled teardown: unload the app's modules so a later reinstall

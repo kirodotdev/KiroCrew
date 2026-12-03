@@ -288,6 +288,12 @@ describe('uploadFiles', () => {
     expect(await pending).toMatchObject({ paths: [], error: 'Internal Server Error' })
   })
 
+  it('names the status when a proxy error page comes back with no status text', async () => {
+    const pending = api.uploadFiles([png('a.png')])
+    ;(await nextXhr()).respond(503, '<!DOCTYPE html><html><body>Service Unavailable</body></html>')
+    expect(await pending).toMatchObject({ paths: [], error: 'HTTP 503' })
+  })
+
   it('hands the start and each step of the bytes going out to onProgress', async () => {
     const onProgress = vi.fn()
     const pending = api.uploadFiles([png('a.png')], undefined, onProgress)
@@ -533,6 +539,20 @@ describe('publishToProvider', () => {
   it('reports the bare status when a failure carries no body', async () => {
     fetchMock.mockResolvedValue(res(502, '', { text: '' }))
     await expect(api.publishToProvider('s', 'aws')).rejects.toThrow('HTTP 502')
+  })
+})
+
+describe('artifactDocx', () => {
+  it('runs session-expiry recovery on a refused export, and a saved one clears the banner', async () => {
+    const banner = () => document.getElementById('mc-session-expired')
+    fetchMock.mockResolvedValueOnce(res(403, { error: 'auth' }, { headers: { 'X-Auth-Required': 'true' } }))
+    fetchMock.mockResolvedValue(res(401, 'revoked'))
+    await expect(api.artifactDocx('plan')).rejects.toBeInstanceOf(ApiError)
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/refresh', expect.anything())
+    fetchMock.mockResolvedValue(res(200, 'docx'))
+    await expect(api.artifactDocx('plan')).resolves.toBeInstanceOf(Blob)
+    expect(banner()).toBeNull()
   })
 })
 

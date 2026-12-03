@@ -28,7 +28,12 @@ from kiro_crew.metrics.usage_attrs import (
     set_current_trigger,
 )
 from kiro_crew.session import SessionManager
-from kiro_crew.session_idle_clock import idle_limit, turn_was_automated
+from kiro_crew.session_idle_clock import (
+    idle_limit,
+    release_ends_a_turn,
+    releasing_without_a_turn,
+    turn_was_automated,
+)
 
 AUTOMATED_KEY = "dashboard:chat-automated"
 PERSON_KEY = "dashboard:chat-person"
@@ -101,6 +106,46 @@ async def test_a_persons_turn_puts_the_session_back_on_the_ordinary_timeout() ->
 
     assert AUTOMATED_KEY in manager._sessions
     assert manager._sessions[AUTOMATED_KEY].last_turn_automated is False
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("turn_trigger", "release_trigger", "mark"),
+    [(TRIGGER_CRON, None, True), (TRIGGER_USER, TRIGGER_CRON, False), (None, TRIGGER_CRON, False)],
+)
+async def test_a_release_that_ends_no_turn_keeps_the_last_turns_mark(
+    turn_trigger: str | None, release_trigger: str | None, mark: bool
+) -> None:
+    """The eager start's release of a session it found created runs no turn."""
+    manager = _manager(AUTOMATED_TIMEOUT)
+    await _turn(manager, AUTOMATED_KEY, turn_trigger)
+    previous = _CURRENT_TRIGGER.get()
+    _CURRENT_TRIGGER.set(release_trigger)
+    try:
+        await manager.get_or_create(AUTOMATED_KEY)
+        with releasing_without_a_turn():
+            manager.release(AUTOMATED_KEY)
+    finally:
+        _CURRENT_TRIGGER.set(previous)
+
+    assert manager._sessions[AUTOMATED_KEY].last_turn_automated is mark
+    assert release_ends_a_turn() is True
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_the_work_a_no_turn_release_schedules_still_ends_turns() -> None:
+    """The observer and the drains it starts copy the context after the flag is spent."""
+    manager = _manager(AUTOMATED_TIMEOUT)
+    seen: list[bool] = []
+    manager.on_session_released = lambda key: seen.append(release_ends_a_turn())
+    await manager.get_or_create(AUTOMATED_KEY)
+    with releasing_without_a_turn():
+        manager.release(AUTOMATED_KEY)
+        assert release_ends_a_turn() is True
+
+    assert seen == [True]
     await manager.close_all()
 
 

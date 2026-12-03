@@ -1326,7 +1326,7 @@ export default function SttSettings({ cardIndex }: {
           <button
             type="button"
             onClick={grantMicAccess}
-            className="-mt-1 mb-1 text-[12px] text-accent hover:underline cursor-pointer bg-transparent border-none p-0 self-start"
+            className="-mt-1 mb-1 text-[12px] text-accent hover:underline cursor-pointer bg-transparent border-none p-0 self-start focus-visible:rounded-md"
           >
             {i18nT('pages.settings.sttSettings.allow_microphone_access_to_show_device_names')}
           </button>
@@ -1751,7 +1751,9 @@ export default function SttSettings({ cardIndex }: {
                 {stt.prereqs.some(c => c.includes('-m pip install')) && (
                   <div className="flex flex-wrap items-center gap-2 mt-2">
                     <p className="text-muted text-[13px]">{i18nT('pages.settings.sttSettings.then_restart_the_gateway_so_it_can_import_the_ne')}</p>
+                    {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
                     <RestartGatewayButton
+                      className="border-border-strong bg-bg-elevated"
                       pending={restartMut.isPending}
                       restarting={restarting}
                       onConfirm={() => restartMut.mutate()}

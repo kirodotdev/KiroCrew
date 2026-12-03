@@ -12,6 +12,9 @@ const SCHEDULE_STATE_KEYS = {
   on: 'pages.membersPage.schedule_state_on',
   paused: 'pages.membersPage.schedule_state_paused',
   running: 'pages.membersPage.schedule_state_running',
+  // The Schedule page's own badge for a cron that matches no calendar date
+  // (`0 0 31 2 *`): the gateway says so in the row's `never_runs`.
+  'never-runs': 'pages.schedulePage.never_runs',
 } as const
 
 /** `remaining` seconds as the largest two non-zero units, the goal chip's reading.
@@ -33,6 +36,13 @@ function lastRunFailed(job: CronJob): boolean {
     && job.last_status !== 'pending'
 }
 
+/** Whether a paused Bot skips *job*, one this list already attributes to it: it
+ *  runs as the Bot alone, unless a message job's sequence runs several agents in
+ *  turn; a script or command job ignores its sequence (`bot_pause.runs_as_bot_alone`). */
+function runsAsBotAlone(job: CronJob): boolean {
+  return !!job.script || !!job.command || (job.agent_sequence || []).length <= 1
+}
+
 
 /**
  * The profile card's Schedules tab: one readable row per schedule that wakes
@@ -42,7 +52,7 @@ function lastRunFailed(job: CronJob): boolean {
  * opens that job's detail on the Schedule page (`/schedule?job=<id>`), where it
  * is edited, paused or run; the footer opens the create form.
  */
-export default function CrewScheduleList({ jobs, loading, error = false, nowTs, onOpenAll, onOpenJob, onCreate, selfWaking = false, checkInsOn = false }: {
+export default function CrewScheduleList({ jobs, loading, error = false, nowTs, onOpenAll, onOpenJob, onCreate, selfWaking = false, checkInsOn = false, botPaused = false }: {
   jobs: CronJob[]
   loading: boolean
   error?: boolean
@@ -57,10 +67,13 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
   /** A goal check-in is on. It wakes the mate but is listed only on the Goals
    *  tab, so the empty line points there. */
   checkInsOn?: boolean
+  /** The Bot is paused: a schedule that runs as it alone skips, so it reads Paused. */
+  botPaused?: boolean
 }) {
   const { t } = useTranslation()
   const sorted = [...jobs].sort((a, b) => (a.next_run_ts ?? Infinity) - (b.next_run_ts ?? Infinity))
-  const next = sorted.find((j) => j.enabled && (j.next_run_ts ?? 0) > nowTs)
+  const skipped = (j: CronJob) => botPaused && runsAsBotAlone(j)
+  const next = sorted.find((j) => j.enabled && !skipped(j) && (j.next_run_ts ?? 0) > nowTs)
   // The notice follows the app health rule (`isHealthSignal`): a job the user
   // paused is not something to act on, but a job Kiro Crew paused after failing
   // is the worst case, so it is named first.
@@ -105,7 +118,7 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
       ) : (
         <ul className="list-none m-0 p-0 rounded-2xl border border-border bg-bg overflow-hidden">
           {sorted.map((j) => {
-            const state = j.is_running ? 'running' : j.enabled ? 'on' : autoPaused(j) ? 'auto-paused' : 'paused'
+            const state = j.is_running ? 'running' : j.enabled ? (j.never_runs ? 'never-runs' : skipped(j) ? 'paused' : 'on') : autoPaused(j) ? 'auto-paused' : 'paused'
             const last = j.last_run_ts ? timeAgo(j.last_run_ts) : null
             const failed = lastRunFailed(j)
             return (
@@ -125,9 +138,11 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
                           'ml-auto shrink-0 text-[10.5px] font-semibold px-2 py-0.5 rounded-full',
                           state === 'running' && 'bg-accent-subtle text-accent',
                           state === 'on' && 'bg-ok-subtle text-ok-text',
+                          state === 'never-runs' && 'bg-warn-subtle text-warn-text',
                           state === 'paused' && 'bg-bg-hover text-muted',
                           state === 'auto-paused' && 'bg-danger-subtle text-danger-text',
                         )}
+                        title={state === 'never-runs' ? t('pages.schedulePage.never_runs_hint') : undefined}
                         data-testid="crew-schedule-state"
                       >
                         {state === 'auto-paused'
@@ -143,10 +158,16 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
                           : t('pages.membersPage.schedule_never_ran')}
                         {last && failed && <span className="text-danger"> · {t('pages.membersPage.schedule_failed')}</span>}
                       </span>
-                      {j.enabled && (j.next_run_ts ?? 0) > nowTs && (
+                      {j.enabled && !skipped(j) && (j.next_run_ts ?? 0) > nowTs && (
                         <span title={fmtDateTimeNumeric(j.next_run_ts!)}>
                           {t('pages.membersPage.schedule_next_run', { time: inDuration(j.next_run_ts! - nowTs) })}
                         </span>
+                      )}
+                      {/* Where the next run would read: the Schedule page's own
+                          note, so the reason is in the row text, not only in the
+                          pill's tooltip. */}
+                      {state === 'never-runs' && (
+                        <span className="text-warn" data-testid="crew-schedule-never-runs-note">{t('pages.schedulePage.never_runs_note')}</span>
                       )}
                     </span>
                   </span>

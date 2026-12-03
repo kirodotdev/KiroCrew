@@ -53,6 +53,7 @@ option, config-entry source, URL scheme or remote shape goes in
 
 from __future__ import annotations
 
+import itertools
 import re
 import shlex
 from contextvars import ContextVar
@@ -66,9 +67,12 @@ from .argv_floor_git_grammar import (
     _config_parameter_entries,
     _git_alias_bodies,
     _git_ext_command,
+    _git_glued_short_values,
+    _git_grep_pagers,
     _git_may_dial,
     _git_remote_candidates,
     _git_remote_targets_self,
+    _git_shell_lines,
     _git_transport_modes,
     _git_verb_at,
     _is_transport_url_key,
@@ -87,12 +91,15 @@ from .argv_floor_git_tar_parallel import (  # noqa: F401
 )
 from .argv_floor_self import _SELF_FLOOR_MACHINERY_RE, _SELF_FLOOR_QUOTE_JUNK_RE
 from .argv_floor_ssh import (
+    _ECHO_WORDS_MET,
     _FUNCTION_BIND_CAP,
     _LITERAL_HOSTS,
+    _WHOLE_ECHO,
     _bind_positional_parameters,
     _command_value_names_self_endpoint,
     _dequoted,
     _env_assignment,
+    _exact_read_may_add_refusal,
     _executed_value_forms,
     _exported_environment,
     _FrameEnvironment,
@@ -140,7 +147,9 @@ if TYPE_CHECKING:
 #     (``-c``) or ``GIT_SSH`` / ``GIT_SSH_COMMAND`` / ``GIT_PROXY_COMMAND``
 #     environment override, ``tar --rsh-command=<command>``, an
 #     ``--upload-pack`` / ``--receive-pack`` / ``--exec`` (fetch-family ``-u``)
-#     program and an invoked ``!`` alias.  Every one goes through
+#     program, an invoked ``!`` alias, the editor, pager and external-diff
+#     command git reads from the environment on any verb
+#     (``_GIT_COMMAND_ENV_NAMES``) and a ``git grep -O`` pager.  Each goes through
 #     ``_command_value_dials_self``: a literal self host with no DNS, then the
 #     whole argv-floor dispatcher re-entered on the command
 #     (``_reenter_floors``).  An invoked ordinary alias is rebuilt into the
@@ -154,9 +163,21 @@ if TYPE_CHECKING:
 
 
 # The config key (lower-cased) that hands git an arbitrary ssh-replacement
-# command, and the environment variables that choose a transport command.
+# command, and the environment variables that choose a transport command
+# (``SVN_SSH`` is the one ``git svn`` runs for ``svn+ssh://``).
 _GIT_SSHCOMMAND_CONFIG_PREFIX = "core.sshcommand="
-_GIT_SSH_ENV_NAMES: frozenset[str] = frozenset({"git_proxy_command", "git_ssh", "git_ssh_command"})
+_GIT_SSH_ENV_NAMES: frozenset[str] = frozenset(
+    {"git_proxy_command", "git_ssh", "git_ssh_command", "svn_ssh"}
+)
+# The variables git runs through a shell in place of ``core.editor``, ``sequence.editor``,
+# ``core.pager`` and ``diff.external``, with its fallbacks ``VISUAL``, ``EDITOR`` and
+# ``PAGER``; apart from ``_GIT_SSH_ENV_NAMES``, whose names are also a substring signal.
+_GIT_COMMAND_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        *("editor", "git_editor", "git_external_diff", "git_pager"),
+        *("git_sequence_editor", "pager", "visual"),
+    }
+)
 
 
 def _frame_commands(source: str) -> "tuple[list[str], bool]":
@@ -321,6 +342,10 @@ _REENTRY_CHAIN: "ContextVar[tuple[int, frozenset[str], frozenset[str]]]" = Conte
 #: carried command, a double-quoted substitution body) inherits the pass's value.
 _GLUE_SPLIT: "ContextVar[bool]" = ContextVar("git_tar_floor_glue_split", default=False)
 
+#: True to match same-line variable names in their submitted case, False to match
+#: them lowercased as main does; judged both ways, so the exact read only ADDS.
+_EXACT_VARS: "ContextVar[bool]" = ContextVar("git_tar_floor_exact_vars", default=True)
+
 
 def _reenter_floors(command: str, *, alias: "str | None" = None, literal: bool = False) -> bool:
     """True if the argv-floor dispatcher refuses *command*, which this git/tar command runs.
@@ -378,7 +403,64 @@ def _reenter_floors(command: str, *, alias: "str | None" = None, literal: bool =
     return refused
 
 
-def _command_value_dials_self(value: str, *, alias: "str | None" = None) -> bool:
+def _env_for_reentry(env: "dict[str, list[str]]", *referencing: str) -> "dict[str, list[str]]":
+    """*env* cut to the names a re-entered command can actually read.
+
+    A rebuilt alias command or a carried command line re-enters the whole
+    dispatcher as text, so the environment leading it is re-parsed on every
+    re-entry.  Only a variable that STEERS a transport -- the ``GIT_SSH*``
+    commands, the editor and pager commands git runs, the numbered and
+    ``GIT_CONFIG_PARAMETERS`` git config, tar's ``TAR_OPTIONS``/``TAPE`` -- or a
+    variable the command NAMES (``$VAR`` or a ``--config-env`` target, found by
+    its lower-cased name in *referencing*) can change a self-dial verdict.  An
+    unreferenced ordinary export (a ``PATH``-like value) cannot, so dropping it
+    keeps every real self-dial while bounding the work: a large unrelated
+    ``export`` is not re-parsed once per alias (the ~27 s nine-alias worst case).
+    """
+    haystack = " ".join(referencing).lower()
+    return {
+        name: values
+        for name, values in env.items()
+        if name in _GIT_SSH_ENV_NAMES
+        or name in _GIT_COMMAND_ENV_NAMES
+        or name in ("git_config_parameters", "git_config_count", "tar_options", "tape")
+        or name.startswith(("git_config_key_", "git_config_value_"))
+        or name in haystack
+    }
+
+
+def _child_config_parameters(
+    overrides: "Iterable[tuple[str, str]]", env: "dict[str, list[str]]"
+) -> "tuple[str, ...]":
+    """The sq-quoted ``GIT_CONFIG_PARAMETERS`` entries git hands a child, one per value.
+
+    The values under each ``--config-env`` name are de-quoted once per call
+    (*values*), and within a read (``_READ_MEMO``) the entries are kept per
+    override list and those values, so the many git commands one exported
+    numbered config reaches build its keys-by-values product once, not once each.
+    """
+    overrides = tuple(overrides)
+    values: "dict[tuple[object, ...], Any]" = {}
+    entries = [_config_entries(option, config, env, values) for option, config in overrides]
+    memo = _READ_MEMO.get()
+    key = ("child-parameters", overrides, tuple((k, tuple(v)) for k, v in values.items()))
+    if memo is not None and key in memo:
+        kept: "tuple[str, ...]" = memo[key]
+        return kept
+    carried = tuple(
+        shlex.quote(entry[0] + "=" + value)
+        for entry in entries
+        if entry is not None
+        for value in entry[1]
+    )
+    if memo is not None:
+        memo[key] = carried
+    return carried
+
+
+def _command_value_dials_self(
+    value: str, *, alias: "str | None" = None, env: "dict[str, list[str]] | None" = None
+) -> bool:
     """True if a command *value* git or tar runs dials THIS host.
 
     Every command-carrying value comes here: ``GIT_SSH`` / ``GIT_SSH_COMMAND`` /
@@ -394,7 +476,11 @@ def _command_value_dials_self(value: str, *, alias: "str | None" = None) -> bool
     floor's DNS layer and is never pending-refused; one re-entered only because it
     runs git or tar (``ssh -l git -J bastion.example.com``) is read with no DNS.  A
     value too long for the literal read (``_GIT_TAR_WORD_CAP``) is refused unread
-    (fail closed).
+    (fail closed).  A carried value is re-entered with the *env* its caller
+    passes, the environment the command it runs inherits (a caller with no
+    environment passes none), cut by ``_env_for_reentry``: the numbered config
+    rides in ``GIT_CONFIG_PARAMETERS`` with ``-c`` and ``--config-env`` (the
+    caller folds it there), since carried as numbered it would re-supply itself.
 
     The value is read in every form git runs it (``_executed_value_forms``):
     as given, and -- when it begins with ``!`` -- with that character removed,
@@ -409,9 +495,17 @@ def _command_value_dials_self(value: str, *, alias: "str | None" = None) -> bool
             return True
         # A carried git or tar command is read even when it names no literal self
         # host: ``git -c url.<base>.insteadOf=`` can rewrite a remote to one.
-        if (names_self or _value_runs_git_or_tar(candidate)) and (
-            _reenter_floors(candidate, alias=alias, literal=not names_self)
-        ):
+        if not (names_self or _value_runs_git_or_tar(candidate)):
+            continue
+        # The caller folds it into GIT_CONFIG_PARAMETERS; carried as numbered it re-supplies itself.
+        kept = {
+            name: values
+            for name, values in (env or {}).items()
+            if name != "git_config_count"
+            and not name.startswith(("git_config_key_", "git_config_value_"))
+        }
+        inherited = _exported_environment(_env_for_reentry(kept, candidate))
+        if _reenter_floors(inherited + candidate, alias=alias, literal=not names_self):
             return True
     return False
 
@@ -434,14 +528,19 @@ def _value_runs_git_or_tar(value: str) -> bool:
     return False
 
 
-def _git_tokens_target_self(tokens: "list[str]") -> bool:
+def _git_tokens_target_self(
+    tokens: "list[str]", *, env: "dict[str, list[str]] | None" = None
+) -> bool:
     """True if any post-verb transport operand or executable targets self.
+
+    Each command value is read with *env*, the environment the command git runs inherits.
 
     An ``ext::`` operand is read with the operands after it up to the next
     ``ext::`` operand, and an option's ``ext::`` value (``--opt=ext::x``,
     ``-uext::x``) up to the next token carrying either, so each token is decoded
-    into at most two payloads and the read stays linear.  An argv of more than
-    ``_GIT_TAR_WORD_CAP`` words is refused unread (fail closed).
+    into at most two such payloads and the read stays linear; a short ``-u`` /
+    ``-x`` value glued behind other short options is decoded alone.  An argv of
+    more than ``_GIT_TAR_WORD_CAP`` words is refused unread (fail closed).
     """
     words: "list[str]" = []
     for tok in tokens:
@@ -463,12 +562,26 @@ def _git_tokens_target_self(tokens: "list[str]") -> bool:
     for idx, token_candidates in enumerate(candidates):
         for position, masked_candidate in enumerate(token_candidates):
             candidate = _unmasked(masked_candidate)
-            if _git_remote_targets_self(candidate) or _command_value_dials_self(candidate):
+            dials = _git_remote_targets_self(candidate, remote_word=True)
+            if dials or _command_value_dials_self(candidate, env=env):
                 return True
             # Position 0 is the whole token; the rest are an option's attached value.
             following = words[idx + 1 : payload_ends[idx][min(position, 1)]]
             ext_command = _git_ext_command(masked_candidate, following)
-            if ext_command is not None and _command_value_dials_self(_unmasked(ext_command)):
+            if ext_command is not None and _command_value_dials_self(
+                _unmasked(ext_command), env=env
+            ):
+                return True
+        # Read alone, so it never cuts short a payload an earlier option carries.
+        for masked_value in _git_glued_short_values(words[idx]):
+            value = _unmasked(masked_value)
+            dials = _git_remote_targets_self(value, remote_word=True)
+            if dials or _command_value_dials_self(value, env=env):
+                return True
+            ext_command = _git_ext_command(masked_value, [])
+            if ext_command is not None and _command_value_dials_self(
+                _unmasked(ext_command), env=env
+            ):
                 return True
     return False
 
@@ -515,10 +628,37 @@ def _git_command_targets_self(tokens: "list[str]", env: "dict[str, list[str]]") 
         for key in keys
     ]
     parameters = env.get("git_config_parameters", [])
+    overrides = (*global_overrides, *local_overrides, *numbered_overrides)
     cache: "dict[tuple[object, ...], Any]" = {}
+    # A command git runs for the verb inherits the -c, --config-env and numbered
+    # config, each entry folded as its own GIT_CONFIG_PARAMETERS value, so the child
+    # keeps every definition.  A post-verb ``clone -c`` goes to the repository's config.
+    carried = _child_config_parameters((*global_overrides, *numbered_overrides), env)
+    child_env = {**env, "git_config_parameters": [*parameters, *carried]} if carried else env
 
+    # ``GIT_SSH_COMMAND`` is read on every verb (a partial clone's local verb lazily fetches
+    # through it), ``GIT_SSH`` / ``GIT_PROXY_COMMAND`` on a transport verb, ``SVN_SSH`` on svn,
+    # and an editor, pager or external-diff command on every verb (git can page on any).
     opens_transport, inspect_remotes = _git_transport_modes(verb, command_tokens)
-    if not inspect_remotes or verb not in _GIT_NON_LOCAL_COMMANDS:
+    for name in (*_GIT_SSH_ENV_NAMES, *_GIT_COMMAND_ENV_NAMES):
+        gated = name in _GIT_SSH_ENV_NAMES and name != "git_ssh_command"
+        if gated and not (verb == "svn" if name == "svn_ssh" else opens_transport):
+            continue
+        # Not this name, which a nested git re-reads; git's ssh-variant probe gets the -c config.
+        sent = {**child_env, name: []}
+        if any(_command_value_dials_self(_unmasked(v), env=sent) for v in env.get(name, ())):
+            return True
+    # The lines ``bisect run`` / ``submodule foreach`` hand a shell, and a ``grep -O``
+    # pager, inherit the -c config.
+    for line in itertools.chain(
+        _git_shell_lines(verb, command_tokens), _git_grep_pagers(verb, command_tokens)
+    ):
+        if line and _command_value_dials_self(line, env=child_env):
+            return True
+
+    # ``rebase`` keeps a local verb's alias read: git runs a ``Rebase`` alias.
+    reads_alias = not inspect_remotes or verb not in _GIT_NON_LOCAL_COMMANDS
+    if reads_alias or (not opens_transport and verb == "rebase"):
         bodies = _git_alias_bodies(
             verb, global_overrides, local_overrides, numbered_overrides, parameters, env, cache
         )
@@ -538,46 +678,35 @@ def _git_command_targets_self(tokens: "list[str]", env: "dict[str, list[str]]") 
                 # invoked one is read by the alias block above.
                 if not alias_dials and (
                     any(
-                        _sshcommand_config_dials_self(config, env, option, cache, skip_alias=True)
-                        for option, config in (
-                            *global_overrides,
-                            *local_overrides,
-                            *numbered_overrides,
+                        _sshcommand_config_dials_self(
+                            config, child_env, option, cache, skip_alias=True
                         )
+                        for option, config in overrides
                     )
-                    or any(
-                        _config_parameters_dial_self(value, skip_alias=True) for value in parameters
-                    )
+                    or any(_config_parameters_dial_self(v, env, True, carried) for v in parameters)
                 ):
                     return True
                 return alias_dials
 
-    if opens_transport:
-        # A transport-command environment override matters only when this
-        # invocation can run a transport.  Local verbs merely store/read data.
-        for name in _GIT_SSH_ENV_NAMES:
-            if any(_command_value_dials_self(_unmasked(value)) for value in env.get(name, ())):
-                return True
-
     # A transport invocation inspects every invocation-local config value as a
     # command git could run (``_sshcommand_config_dials_self`` is key-agnostic),
     # including an unused ``alias.<name>`` value (an accepted over-refusal).
-    for option, config in (*global_overrides, *local_overrides, *numbered_overrides):
-        if _sshcommand_config_dials_self(config, env, option, cache):
+    for option, config in overrides:
+        if _sshcommand_config_dials_self(config, child_env, option, cache):
             return True
-    if any(_config_parameters_dial_self(value) for value in parameters):
+    if any(_config_parameters_dial_self(value, env, False, carried) for value in parameters):
         return True
 
     # Remote and command discovery is token-agnostic: no option grammar
     # decision can hide a self-targeting operand or executable override.
-    if _git_tokens_target_self(command_tokens):
+    if _git_tokens_target_self(command_tokens, env=child_env):
         return True
     return _git_rewritten_remotes_dial_self(
         verb == "push",
         command_tokens,
-        (*global_overrides, *local_overrides, *numbered_overrides),
+        overrides,
         parameters,
-        env,
+        child_env,
         cache,
     )
 
@@ -653,7 +782,7 @@ def _git_rewritten_remotes_dial_self(
                 bases = rules.get(remote[:length]) if length <= len(remote) else None
                 if bases is not None:
                     tail = remote[length:]
-                    return any(_url_rewrite_base_dials_self(base + tail) for base in bases)
+                    return any(_url_rewrite_base_dials_self(base + tail, env) for base in bases)
         return False
 
     operand_sets = (push_set, fetch_set) if push else (fetch_set,)
@@ -701,8 +830,8 @@ def _sshcommand_config_dials_self(
         # The command-value check is KEY-AGNOSTIC: any config value git runs as
         # a command (``core.sshCommand``, ``core.gitProxy`` and the rest) is read
         # as one.
-        verdict = any(_command_value_dials_self(value) for value in values) or (
-            remote and any(_git_remote_targets_self(value) for value in values)
+        verdict = any(_command_value_dials_self(value, env=env) for value in values) or (
+            remote and any(_git_remote_targets_self(value, remote_word=True) for value in values)
         )
         if cache is not None and name:
             cache[("dials", name, remote)] = verdict
@@ -711,46 +840,52 @@ def _sshcommand_config_dials_self(
     if not low_key.startswith("url."):
         return False
     return any(
-        low_key.endswith(suffix) and _url_rewrite_base_dials_self(key[len("url.") : -len(suffix)])
+        low_key.endswith(suffix)
+        and _url_rewrite_base_dials_self(key[len("url.") : -len(suffix)], env)
         for suffix in (".insteadof", ".pushinsteadof")
     )
 
 
-def _url_rewrite_base_dials_self(base: str) -> bool:
+def _url_rewrite_base_dials_self(base: str, env: "dict[str, list[str]]") -> bool:
     """True if a ``url.<base>.insteadOf`` / ``pushInsteadOf`` rewrite *base* dials THIS host.
 
     git rewrites a remote URL to BEGIN with *base*, so a base that names a
     transport to this host reaches it.  An ssh/scp base (``ssh://localhost/``,
     ``localhost:``) is read as a remote (``_git_remote_targets_self``); an
     ``ext::`` base is decoded to the command it runs and read as one
-    (``_command_value_dials_self``), the same reading an ``ext::`` operand gets,
+    (``_command_value_dials_self`` with *env*), the same reading an ``ext::`` operand gets,
     so ``url.ext::ssh localhost id.insteadOf`` is refused while an ``ext::`` base
     to a remote host stays allowed.  A base that is neither names no transport.
     """
-    if _git_remote_targets_self(base):
+    if _git_remote_targets_self(base, remote_word=True):
         return True
     ext_command = _git_ext_command(base, [])
-    return ext_command is not None and _command_value_dials_self(ext_command)
+    return ext_command is not None and _command_value_dials_self(ext_command, env=env)
 
 
-def _config_parameters_dial_self(parameters: str, skip_alias: bool = False) -> bool:
+def _config_parameters_dial_self(
+    parameters: str, env: "dict[str, list[str]]", skip_alias: bool, carried: "tuple[str, ...]"
+) -> bool:
     """True if a ``GIT_CONFIG_PARAMETERS`` value carries a config entry that dials this host.
 
-    Each entry is read as ``-c <entry>`` (``_sshcommand_config_dials_self``).
+    Each entry is read as ``-c <entry>`` (``_sshcommand_config_dials_self``); a command
+    it runs inherits *env*, the value's other entries and *carried*, never the entry itself.
     Within a read a refusal-free answer is kept per value and re-entry chain
     (``_READ_MEMO``), so a value exported to many git commands is read once; a
     refusal is read afresh, like ``_reenter_floors``'s.  *skip_alias* is passed
     through to ``_sshcommand_config_dials_self`` for the local-only path.
     """
     memo = _READ_MEMO.get()
-    key = ("parameters-dial", parameters, _REENTRY_CHAIN.get(), skip_alias)
+    inherited = tuple((name, tuple(v)) for name, v in _env_for_reentry(env, parameters).items())
+    key = ("parameters-dial", parameters, _REENTRY_CHAIN.get(), skip_alias, carried, inherited)
     if memo is not None and key in memo:
         return False
     entries = _config_parameter_entries(parameters)
-    if any(
-        _sshcommand_config_dials_self(entry, {}, "-c", skip_alias=skip_alias) for entry in entries
-    ):
-        return True
+    quoted = [shlex.quote(entry) for entry in entries]
+    for index, entry in enumerate(entries):
+        child = {**env, "git_config_parameters": [*quoted[:index], *quoted[index + 1 :], *carried]}
+        if _sshcommand_config_dials_self(entry, child, "-c", skip_alias=skip_alias):
+            return True
     if memo is not None:
         memo[key] = False
     return False
@@ -788,49 +923,21 @@ def _git_alias_dials_self(
     operands_text = " ".join(operands)
     override_text = " ".join(config for _option, config in global_overrides)
 
-    def _env_for_reentry(*referencing: str) -> "dict[str, list[str]]":
-        """*env* cut to the names a rebuilt command can actually read.
-
-        A rebuilt alias command re-enters the whole dispatcher as text, so the
-        environment leading it is re-parsed on every re-entry.  Only a variable
-        that STEERS a transport -- the ``GIT_SSH*`` commands, the numbered and
-        ``GIT_CONFIG_PARAMETERS`` git config, tar's ``TAR_OPTIONS``/``TAPE`` --
-        or a variable the rebuilt command NAMES (``$VAR`` or a ``--config-env``
-        target, found by its lower-cased name in *referencing*) can change a
-        self-dial verdict.  An unreferenced ordinary export (a ``PATH``-like
-        value) cannot, so dropping it keeps every real self-dial while bounding
-        the work: a large unrelated ``export`` is not re-parsed once per
-        alias (the ~27 s nine-alias worst case).
-        """
-        haystack = " ".join(referencing).lower()
-        return {
-            name: values
-            for name, values in env.items()
-            if name in _GIT_SSH_ENV_NAMES
-            or name in ("git_config_parameters", "git_config_count", "tar_options", "tape")
-            or name.startswith(("git_config_key_", "git_config_value_"))
-            or name in haystack
-        }
-
     environment = _exported_environment(
-        _env_for_reentry(prefix_text, override_text, operands_text, " ".join(bodies))
+        _env_for_reentry(env, prefix_text, override_text, operands_text, " ".join(bodies))
     )
     for body in bodies:
         if body.startswith("!"):
-            entries = [_config_entries(option, config, env) for option, config in global_overrides]
-            child_parameters = " ".join(
-                shlex.quote(entry[0] + "=" + value)
-                for entry in entries
-                if entry is not None
-                for value in entry[1]
-            )
+            child_parameters = " ".join(_child_config_parameters(global_overrides, env))
             extra = (
                 ["git_config_parameters=" + shlex.quote(child_parameters)]
                 if child_parameters
                 else []
             )
             shell_environment = _exported_environment(
-                _env_for_reentry(prefix_text, override_text, operands_text, body, child_parameters),
+                _env_for_reentry(
+                    env, prefix_text, override_text, operands_text, body, child_parameters
+                ),
                 extra,
             )
             command = shell_environment + " ".join(
@@ -1035,13 +1142,13 @@ def _tar_words_target_self(
 def _is_git_tar_to_self(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* starts a git/tar network transport to THIS host.
 
-    The ssh pre-walk and payload reader expose hidden transports and inherited environments.
-    FAIL-CLOSED: an unparseable transport is refused. If payload discovery raises,
-    analysis degrades to the top-level frame; a carried command that names a literal
-    self host is still re-entered (``_command_value_dials_self``) and refused when
-    a floor refuses it or cannot read it.  The outermost read opens the memo every
-    read nested in it shares (``_READ_MEMO``) and keeps *raw_text*, the command as
-    submitted (*text_lower* when not given), for them all (``_RAW_COMMAND``).
+    The ssh pre-walk and payload reader expose hidden transports and inherited
+    environments. FAIL-CLOSED: an unparseable transport is refused. If payload
+    discovery raises, analysis degrades to the top-level frame; a carried command
+    that names a literal self host is still re-entered (``_command_value_dials_self``)
+    and refused when a floor refuses it or cannot read it. The outermost read opens
+    the memo every nested read shares (``_READ_MEMO``) and keeps *raw_text*, the
+    command as submitted (*text_lower* when not given), for them all (``_RAW_COMMAND``).
 
     The outermost read runs the as-written command under both command-boundary
     splits -- the exact boundaries (``_GLUE_SPLIT`` False), so no refusal reachable
@@ -1051,31 +1158,79 @@ def _is_git_tar_to_self(text_lower: str, *, raw_text: "str | None" = None) -> bo
     is present it then runs one more reading with every here-document body and its
     closing line removed (``_heredoc_body_quotes_literal``, found on the words as
     written when *raw_text* is that command), again under both splits, so a quote
-    inside a body cannot pair across its closing line with the text after it. Every
-    reading only ADDS refusals: a newly over-refused shape is the worst case, never
-    a newly allowed one.
+    inside a body cannot pair across its closing line with the text after it. Last,
+    when a flat ``echo`` substitution prints more than one word, those readings run
+    once more with every word it prints spliced (``_WHOLE_ECHO``), where the others
+    keep one operand; a line naming ``IFS`` skips it, since it splits as the default
+    ``IFS`` does. Every reading only ADDS refusals: a newly over-refused shape is
+    the worst case, never a newly allowed one.
     """
     if _READ_MEMO.get() is not None:
         return _git_tar_read(text_lower)
+    met: "list[bool]" = []
+    token = _ECHO_WORDS_MET.set(met)
+    try:
+        if _git_tar_readings(text_lower, raw_text):
+            return True
+    finally:
+        _ECHO_WORDS_MET.reset(token)
+    if not met or ("IFS" in raw_text if raw_text is not None else "ifs" in text_lower):
+        return False
+    whole = _WHOLE_ECHO.set(True)
+    try:
+        return _git_tar_readings(text_lower, raw_text)
+    finally:
+        _WHOLE_ECHO.reset(whole)
+
+
+def _git_tar_readings(text_lower: str, raw_text: "str | None") -> bool:
+    """The outermost readings of ``_is_git_tar_to_self`` (its docstring), each with its own memo."""
     raw = _RAW_COMMAND.set(text_lower if raw_text is None else raw_text)
     try:
-        for glue in (False, True):
-            memo = _READ_MEMO.set({})
-            split = _GLUE_SPLIT.set(glue)
+        # Union of two readings, refuse on either: main's lowered-variable read
+        # and the exact-case read (which can only ADD a refusal). The exact read
+        # differs only where a ``$`` reference resolves against a same-line
+        # assignment whose NAME carries upper case; with none it repeats main.
+        exact_can_differ = (
+            raw_text is not None
+            and raw_text != text_lower
+            and "$" in text_lower
+            and _exact_read_may_add_refusal(text_lower, raw_text)
+        )
+        passes = (False, True) if exact_can_differ else (False,)
+        for exact in passes:
+            token = _EXACT_VARS.set(exact)
             try:
-                if _git_tar_read(text_lower, typed=True):
+                if _git_tar_read_passes(text_lower, raw_text):
                     return True
             finally:
-                _GLUE_SPLIT.reset(split)
-                _READ_MEMO.reset(memo)
-        if "<<" not in text_lower:
-            return False
-        cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
-        reset_raw = _shell_normalizer._heredoc_body_quotes_literal(cased or text_lower)
-        reset = reset_raw.lower()
-        if reset == text_lower:
-            return False
-        _RAW_COMMAND.set(reset_raw)
+                _EXACT_VARS.reset(token)
+        return False
+    finally:
+        _RAW_COMMAND.reset(raw)
+
+
+def _git_tar_read_passes(text_lower: str, raw_text: "str | None") -> bool:
+    """Every command-boundary and here-document reading for the current
+    ``_EXACT_VARS`` setting; True if any refuses (each reading only ADDS one)."""
+    for glue in (False, True):
+        memo = _READ_MEMO.set({})
+        split = _GLUE_SPLIT.set(glue)
+        try:
+            if _git_tar_read(text_lower, typed=True):
+                return True
+        finally:
+            _GLUE_SPLIT.reset(split)
+            _READ_MEMO.reset(memo)
+    if "<<" not in text_lower:
+        return False
+    cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
+    reset_raw = _shell_normalizer._heredoc_body_quotes_literal(cased or text_lower)
+    reset = reset_raw.lower()
+    if reset == text_lower:
+        return False
+    restore = _RAW_COMMAND.set(reset_raw)
+    try:
         for glue in (False, True):
             memo = _READ_MEMO.set({})
             split = _GLUE_SPLIT.set(glue)
@@ -1087,7 +1242,7 @@ def _is_git_tar_to_self(text_lower: str, *, raw_text: "str | None" = None) -> bo
                 _READ_MEMO.reset(memo)
         return False
     finally:
-        _RAW_COMMAND.reset(raw)
+        _RAW_COMMAND.reset(restore)
 
 
 def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
@@ -1099,15 +1254,16 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
     from .shell_commands import _double_quoted_substitution_bodies, read_commands
 
     raw = _RAW_COMMAND.get()
-    unmasked = _ssh_floor_unmasked_text(text_lower)
+    # Pass the submitted command (original case) so same-line variable names
+    # resolve case-sensitively. An all-lowercase line reads as on main.
+    unmasked = _ssh_floor_unmasked_text(text_lower, raw if _EXACT_VARS.get() else None)
     text_lower = _mask_quoted_separators(unmasked)
-    # A quick gate that is a SUPERSET of every spelling the walk below can read
-    # as git/tar: a literal ``git``/``tar`` once quote and backslash splices are
-    # removed (``gi''t``, ``"git"``, ``g\it``), or any expansion machinery that
-    # lets the shell build the verb from other text -- globs and braces
-    # (``g*t``, ``/usr/bin/g?t``), ``$`` and backticks.  A quote alone names no
-    # verb, so prose with an apostrophe stops here.  The character classes are
-    # the self floor's own (``argv_floor_self``), so nothing new is matched here.
+    # A quick gate that is a SUPERSET of every spelling the walk below can read as
+    # git/tar: a literal ``git``/``tar`` once quote and backslash splices are removed
+    # (``gi''t``, ``"git"``, ``g\it``), or any expansion machinery that builds the
+    # verb from other text -- globs and braces (``g*t``, ``/usr/bin/g?t``), ``$`` and
+    # backticks. A quote alone names no verb, so prose with an apostrophe stops here.
+    # The character classes are the self floor's own, so nothing new is matched here.
     unquoted = _SELF_FLOOR_QUOTE_JUNK_RE.sub("", _shell_join_continuations(text_lower))
     if (
         "git" not in unquoted
@@ -1115,13 +1271,12 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         and not _SELF_FLOOR_MACHINERY_RE.search(text_lower)
     ):
         return False
-    # The mask above keeps double-quoted text as data, but bash runs a ``$(...)``
-    # there, so each such body is judged as a command line of its own, as the
-    # ssh floor judges it.
+    # The mask keeps double-quoted text as data, but bash runs a ``$(...)`` there,
+    # so each such body is judged as its own command line, as the ssh floor does.
     if any(map(_is_git_tar_to_self, _double_quoted_substitution_bodies(unmasked))):
         return True
-    # A shell function is not followed into its body: call arguments are not
-    # bound, as on main.  A literal self dial in a body is read like a plain command.
+    # A shell function is not followed into its body: call arguments are not bound,
+    # as on main. A literal self dial in a body is read like a plain command.
 
     def _payload_key(source: str) -> "tuple[tuple[str, ...], ...]":
         return tuple(
@@ -1135,16 +1290,16 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         It tells ordinary prose from a real potential self-dial for the two
         callers that fail closed on an input they cannot fully read: the capped
         main loop and the open-quote backstop below.  The signal is any of:
-        (1) a literal self host the floor already knows -- loopback, this host's
-        own cached names and the self addresses, and the ``$(hostname`` /
-        `` `hostname `` / ``$hostname`` self-hostname forms
-        (``_value_names_literal_self``); (2) an ``ext::`` / ``ssh://`` /
+        (1) a literal self host the floor already knows -- loopback, this host's own
+        cached names and the self addresses, and the ``$(hostname`` / `` `hostname ``
+        / ``$hostname`` forms (``_value_names_literal_self``); (2) an ``ext::`` / ``ssh://`` /
         ``core.sshCommand`` / ``GIT_SSH`` override shape that can redirect the
         transport to this host; (3) a ``$`` expansion the shell could build a
         host from at run time, read from the command as submitted
         (``_RAW_COMMAND``), since the normalizer can drop the ``$`` marker.
 
-        The open-quote backstop passes *expansions* False.  An unclosed quote
+        The open-quote backstop, and every read of the extra echo reading, pass
+        *expansions* False.  An unclosed quote
         cannot make a self host appear that the text does not already carry, and
         kinds 1 and 2 already read every self host and override the floor can
         recognise (the ``$(hostname`` / `` `hostname `` self forms among them),
@@ -1180,10 +1335,14 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         # Redirection-free argv comes from the shared quote-aware shell reader,
         # so only live redirects and their detached targets disappear. Scan it
         # before the original frame; the latter preserves every existing
-        # expansion, separator and nested-payload reading.
+        # expansion, separator and nested-payload reading. In the extra echo reading
+        # a payload frame's masked ``(`` may open a substitution it runs, so the
+        # reader reads that frame unmasked there.
         redirect_free_sources = [
             " ".join(source[word.start : word.end] for word in shell_command.argv)
-            for shell_command in read_commands(source, nested=False)
+            for shell_command in read_commands(
+                _unmask_separators(source) if _WHOLE_ECHO.get() else source, nested=False
+            )
             if shell_command.redirects
             and shell_command.argv
             and shell_command.argv[-1].start > shell_command.redirects[0][0].end
@@ -1258,9 +1417,11 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
     signals: "list[bool]" = []
 
     def _signal() -> bool:
-        """``_carries_self_dial_signal()`` (kinds 1-3), read once per input."""
+        """``_carries_self_dial_signal()`` (kinds 1-3), read once per input.  Every read
+        of the extra echo reading (``_WHOLE_ECHO``) uses kinds 1-2 only, so a line this
+        signal would refuse only for a ``$`` keeps the first readings' answer."""
         if not signals:
-            signals.append(_carries_self_dial_signal())
+            signals.append(_carries_self_dial_signal(expansions=not _WHOLE_ECHO.get()))
         return signals[0]
 
     reads: "list[tuple[int, str, str | None]]" = [

@@ -20,9 +20,10 @@ logger = logging.getLogger("kiro_crew.agent_sdk.spec_hooks")
 def _live_bot_owns(agent_id: str) -> bool:
     """Whether a live Bot's own crewmate file answers *agent_id* before the checkout.
 
-    The rule the KAS projection applies (``acp.harness.kas._bot_owns_mate_file``):
-    a file a deleted Bot left behind yields to a checkout spec of the same name, so
-    its presence alone must not withhold that folder agent's hooks.
+    The rule the KAS projection applies
+    (``acp.harness.kas_spec_projection._bot_owns_mate_file``): a file a deleted Bot
+    left behind yields to a checkout spec of the same name, so its presence alone
+    must not withhold that folder agent's hooks.
     """
     from kiro_crew.acp.kas_agents import agent_spec_absent
     from kiro_crew.config.paths import mate_agents_dir

@@ -36,6 +36,10 @@ import { sessionMemoryTag } from '../../../lib/agentMemorySource'
 import { dismissFollowupItem, type FollowupItem } from '../../../store/chatSlice'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { FOLLOWUP_START_SENDS_KEY } from '../followupStartSends'
+import type { OfferedAction } from '../../../app-sdk/protocol/optionActionTag'
+import { closeAskFor, closeSessionAsking } from '../../../hooks/useSessionActions'
+import { useNoteChips } from '../../../components/chat/noteChips'
+import { useShownFollowUps } from '../../../app-sdk/chatPanelHideContext'
 import { Input } from '../../../components/ui'
 import { KnowledgeBubbleChip } from '../ChatPageMessageContent'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
@@ -75,12 +79,25 @@ import { KnowledgePicker } from '../KnowledgePicker'
 import { JumpToBottomButton } from '../../../app-sdk/ChatScrollChrome'
 import WorkflowProgressBar from '../WorkflowProgressBar'
 import { tryQuickSend } from '../../../lib/quickSend'
+import { THEME_MUTE_SLOT_Z, registerThemeMuteSlot } from '../../../lib/themeDecorLayer'
 import { i18nT } from '../../../i18n/t'
 import { acpBackendName } from '../../../api/acpBackend'
 import { fmtDateFields, fmtNumber } from '../../../i18n/format'
 import { useSlotRunsHere } from '../../../components/sessionEnvironmentHooks'
 import { stagedProjectTurnKey } from '../../../components/chat-input/stagedProject'
 import type { QueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
+import { lazyRetry } from '../../../components/lazyRetry'
+
+// The running-turn clock and its toast offer, loaded after the first paint so
+// they stay out of the dashboard's first load; it renders nothing while no turn
+// runs, so nothing stands in. No hand-off: this sits above the chat composer,
+// whose draft is unsaved local state the hand-off's navigation would discard.
+const TurnClock = lazyRetry(() => import('../TurnClock'), {
+  layout: 'inline',
+  title: () => i18nT('pages.chat.turnClock.load_failed'),
+  scope: 'turn-clock',
+  askAgent: false,
+})
 
 /**
  * The main composer, with its callback props held at stable identities. This
@@ -97,6 +114,8 @@ function StableChatInput(props: React.ComponentProps<typeof ChatInput>) {
 
 /** The `/` menu of a composer that refuses `/fork` leaves it out. */
 const FORK_HIDDEN: readonly string[] = ['/fork']
+/** What a spent offer shows: nothing, with one identity across renders. */
+const NO_OPTIONS: readonly string[] = Object.freeze([])
 
 interface ComposerDockViewProps {
   embedded?: boolean
@@ -204,6 +223,10 @@ interface ComposerDockViewProps {
   followUpPicked: Set<string>
   followUpPickedRef: MutableRefObject<Set<string>>
   followUpSourceKey: string | null
+  /** The zero-turn action the newest reply offers, or `null`. */
+  followUpAction: OfferedAction | null
+  /** The labels the newest reply's note tags offer. */
+  followUpNotes: readonly string[]
   toggleFollowUpOption: (o: string) => void
   dashCfg: ReturnType<typeof usePageFlags>['dashCfg']
   jevAutoConsented: boolean
@@ -234,6 +257,7 @@ interface ComposerDockViewProps {
   mentionEditRange: ReturnType<typeof useFileMentionActions>['mentionEditRange']
   removeDirChip: (rel: string) => void
   removeFileChip: (p: string) => void
+  replacePendingFiles: (files: string[]) => void
   selectPickedFile: ReturnType<typeof useFileMentionActions>['selectPickedFile']
   followupAddToSession: (item: FollowupItem, index: number) => void
   followupStartInNewChat: (item: FollowupItem, index: number, mode: FollowupStartMode) => Promise<void>
@@ -246,6 +270,8 @@ interface ComposerDockViewProps {
   _slotProject: string
   defaultEffort: string
   effectiveEffort: string
+  /** The slot's level when this model does not offer it (`''` otherwise). */
+  effortNotOffered: string
   effortLevelsOverride: string[] | undefined
   effortSupported: boolean
   /** The picker says effort does not apply on `auto` (#11546). */
@@ -256,9 +282,11 @@ interface ComposerDockViewProps {
   fastMode?: boolean
   /** Why that switch cannot be turned on (the read's `fast_unavailable` field). */
   fastUnavailable?: string
+  /** The active slot's Auto mode switch (the read's `auto_mode` field). */
+  autoMode?: boolean
   /** The active slot's KAS approve-for-me (the read's `approve_for_me` field). */
   approveForMe?: boolean
-  modelMarker: 'auto' | 'default' | null
+  modelMarker: 'auto' | 'default' | 'agent' | null
   pinModelToAgentMut: ReturnType<typeof useComposerChips>['pinModelToAgentMut']
   projectBranch: string
   projectGit: ReturnType<typeof useComposerChips>['projectGit']
@@ -351,11 +379,11 @@ export default function ComposerDockView({
   automationSnapshotFailed, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
   projectPickerOpen, setProjectPickerOpen, anchorProjectBtn, projectBtnRect, pendingDirs, composerRef, composerVoiceOptions, isMac, composerUploadFiles, dropTargetProps, handleCapture,
   handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, composerBandRef, scrollBottom, handleResumeSession, composerRootChange, composerUserEdit, followUpMulti,
-  followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
+  followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpAction, followUpNotes, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
   currentSlot, activeFolderName, anchorSessionControl, openSessionControl, refreshSessionControlStatuses, sessionControlKey, sessionControlRect, sessionControls, setOpenSessionControl,
-  activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, selectPickedFile, followupAddToSession,
-  followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortLevelsOverride,
-  effortSupported, effortAutoNote = false, ultracode, fastMode, fastUnavailable, approveForMe, modelMarker, pinModelToAgentMut, projectBranch, projectGit, projectGitError, shownModel, cardOwnsRecovery, resumeAfterSignIn, continuable, continuing, handleContinue, interrupted, dockGutter, dockRef,
+  activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
+  followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortNotOffered, effortLevelsOverride,
+  effortSupported, effortAutoNote = false, ultracode, fastMode, fastUnavailable, autoMode, approveForMe, modelMarker, pinModelToAgentMut, projectBranch, projectGit, projectGitError, shownModel, cardOwnsRecovery, resumeAfterSignIn, continuable, continuing, handleContinue, interrupted, dockGutter, dockRef,
   endQuoteFlight, flyingQuote, inputAreaRef, isAtBottom, answerQuestionCard, handleCancelQueued, handleCancelAllQueued, handleEditQueued, handleEditOpenQueued, handleInterruptQueued, handleReorderQueued, keepQuestionAnswer, queuedMessages,
   queuePendingIds, steer, stopTurn, systemDeliveryCount, handleEditLastRequest, composerOptimizing, handleOptimizingChange, memorySwitching, showComposerMemoryChip, switchMemoryMode, composerAbove, typingLock, composerPresence,
   composerSessionControls, crewModeOffered, crewModeMidChatOffered = false, turnOnCrewMode, turnOffCrewMode, crewModeSwitching = null, agentPickerHidden = false, agentPickerKept = false, crewChipPressed = false, agentSwitchLocked = false, steerWorker, steerWorkerRoot = '',
@@ -363,6 +391,10 @@ export default function ComposerDockView({
   // A chat on a Session Environment runs in its workspace; see ChatPane.
   const runsHere = useSlotRunsHere(currentSlot && currentSlot.executor !== 'remote' ? currentSlot.key : null)
   const crewModeNoteId = useId()
+  // A note chip's pick spends the whole offer, as a sent reply does.
+  const noteChips = useNoteChips(activeSlot, followUpSourceKey)
+  const shownFollowUpOptions = useShownFollowUps(noteChips.spent ? NO_OPTIONS : followUpOptions)
+  const shownFollowUpNotes = useShownFollowUps(noteChips.spent ? NO_OPTIONS : followUpNotes)
   // "Send follow-ups with one click": browser-local, off unless stored as '1'
   // (followupStartSends.ts). The card renders its footer and its Start mode
   // from this one value.
@@ -429,6 +461,13 @@ export default function ComposerDockView({
                 `right: dockGutter` keeps the scrollbar column clear (above). */}
             <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root" {...{ [SELECTION_INERT_ATTR]: '' }} data-scroll-peek-stop="">
               <JumpToBottomButton visible={!isAtBottom && messages.length > 0} onClick={() => scrollBottom(true)} />
+              {/* On a phone ThemeExperienceLayer portals its sound mute toggle
+                  here: right of the centred jump button, above the dock's top
+                  edge, so it rises with the dock and never lands on send/stop.
+                  Like the wave chip above, its z-index (THEME_MUTE_SLOT_Z)
+                  competes in the shell's stacking context, above a pointer-
+                  interactive theme overlay, so the toggle stays tappable. */}
+              <div ref={registerThemeMuteSlot} className="absolute -top-12 right-4 pointer-events-none" style={{ zIndex: THEME_MUTE_SLOT_Z }} data-testid="theme-mute-slot" />
               {/* Status chrome never claims more than half the pane. The dock
                   is anchored to the pane's bottom edge and grows upward, so an
                   opening keyboard — which shrinks the layout viewport — would
@@ -463,6 +502,8 @@ export default function ComposerDockView({
               {/* Not gated on activityOpen (unlike the two bars below): the
                   activity sidebar has no TODO view, so hiding it there would
                   lose the information rather than de-duplicate it. */}
+              {/* How long the running turn has taken, beside the step pill below it. */}
+              <TurnClock slot={activeSlot} />
               <TaskProgressBar slot={activeSlot} />
               {/* De-duplicate ONLY against the matching sidebar tab (#728): each
                   bar is redundant when the activity sidebar is actually SHOWING
@@ -475,7 +516,7 @@ export default function ComposerDockView({
               {!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'subagents') && <SubagentProgressBar slot={activeSlot} />}
               {!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'workflows') && <WorkflowProgressBar slot={activeSlot} />}
               <SubagentDeliveryProgress count={systemDeliveryCount} />
-              <QueueStack key={activeSlot} messages={queuedMessages} onCancel={handleCancelQueued} onCancelAll={handleCancelAllQueued} onInterrupt={handleInterruptQueued} onEdit={handleEditQueued} onEditOpen={handleEditOpenQueued} onReorder={handleReorderQueued} pendingIds={queuePendingIds} fuseBelow={followUpOptions.length === 0 && !knowledgeFetch.pendingKnowledge} />
+              <QueueStack key={activeSlot} messages={queuedMessages} onCancel={handleCancelQueued} onCancelAll={handleCancelAllQueued} onInterrupt={handleInterruptQueued} onEdit={handleEditQueued} onEditOpen={handleEditOpenQueued} onReorder={handleReorderQueued} pendingIds={queuePendingIds} fuseBelow={shownFollowUpOptions.length === 0 && !knowledgeFetch.pendingKnowledge} />
               </div>
               {flyingQuote && <FlyingQuote text={flyingQuote.text} from={flyingQuote.from} targetRef={inputAreaRef} onComplete={endQuoteFlight} />}
               <div ref={inputAreaRef} className="relative z-10 dock-inert">
@@ -712,6 +753,7 @@ export default function ComposerDockView({
               pendingDirs={pendingDirs}
               resizedInfo={resizedInfo}
               onRemoveFile={removeFileChip}
+              onPendingFilesChange={replacePendingFiles}
               onRemoveDir={removeDirChip}
               attachmentAnnouncement={attachmentAnnouncement}
               pendingSessions={pendingSessions}
@@ -751,6 +793,7 @@ export default function ComposerDockView({
               modelName={shownModel}
               modelIsInheritedDefault={modelMarker === 'default'}
               modelIsAutoChosen={modelMarker === 'auto'}
+              modelIsAgentSet={modelMarker === 'agent'}
               // The turn's model is Jev's to pick exactly when the routing gate
               // says so: the slot names no model, and the preview is on. Reads the
               // slot's RAW model, not `shownModel` -- that one substitutes the
@@ -848,6 +891,7 @@ export default function ComposerDockView({
                 : undefined}
               providerId={provider.id}
               reasoningEffort={effectiveEffort}
+              effortNotOffered={effortNotOffered}
               effortIsDefault={!currentSlot?.reasoning_effort && !legacyCodexEffort(currentSlot?.model || '', '', codexPairModels) && !!defaultEffort}
               // Effort is edited INSIDE the model picker (one control, see
               // docs/decisions/2026-06-14-chat-composer-model-and-effort-are-one-control.md);
@@ -865,12 +909,21 @@ export default function ComposerDockView({
               memoryMode={currentSlot?.memory_mode ?? 'persistent'}
               sentMessages={sentMessages}
               onEditLastRequest={handleEditLastRequest}
-              followUpOptions={followUpOptions}
+              followUpOptions={shownFollowUpOptions}
               followUpPicked={followUpPicked}
               quickSend={dashCfg?.quick_send}
               followUpLayout={chatConfig.followUpLayout}
               followUpSourceKey={followUpSourceKey}
               followUpMulti={followUpMulti}
+              // Only the main chat page offers the close; an embedded panel's host owns its lifetime.
+              followUpAction={embedded || noteChips.spent ? null : followUpAction}
+              // An embedded panel offers notes too: a note leaves the panel's host in charge.
+              followUpNotes={shownFollowUpNotes}
+              onFollowUpNote={noteChips.postNote}
+              // The close's own final check decides: where it would ask nothing, the chip arms.
+              onFollowUpAction={(_action, armInstead) => closeSessionAsking(dispatch, activeSlot, armInstead)}
+              // Click twice only where the shared close would not ask on its own.
+              followUpActionNeedsSecondClick={() => closeAskFor(activeSlot) === null}
               onFollowUpSelect={(o: string, e: React.MouseEvent, _key: string | null | undefined, sendNow: (text: string) => void) => {
                 // One-click: enabled + no shift + not busy + not already in multi-select.
                 // `sendNow` is the composer's chip send: it steers or queues per the slot's busy-send mode.
@@ -939,6 +992,7 @@ export default function ComposerDockView({
                 ultracode={ultracode}
                 fastMode={fastMode}
                 fastUnavailable={fastUnavailable}
+                autoMode={autoMode}
                 onManageModels={modelPickerConfigured ? undefined : () => {
                   setModelDropdown(false)
                   navigate(settingsPath({ tab: 'chat', sub: 'models', highlight: 'key:dashboard.model_picker_hidden_models' }))

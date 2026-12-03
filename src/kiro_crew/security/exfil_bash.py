@@ -46,8 +46,8 @@ from .shell_commands import read_commands as _read_commands
 # that does NOT interpret a leading `@` as a file reference, so `--data-raw @x`
 # posts the literal string `@x` (never reads a file) — including it would only
 # add false positives. Multipart uploads use a glob (`-F *=@`) so ANY field name
-# matches, not just a field literally named `file` (`curl -F x=@secret` exfils
-# just as well).
+# matches (`curl -F x=@secret` exfils just as well). A glob holding a capital
+# keeps its case: `-f` is curl's `--fail` and gh's plain-text field.
 _BASH_EXFIL_PATTERNS: list[str] = [
     "-d @",  # curl POST body read from a local file (space + `=` separators)
     "-d@",
@@ -395,7 +395,7 @@ def audit_bash_exfiltration(
         pat = pattern.lower()
         reason = f"Blocked: command matches data-exfiltration pattern '{pattern}'"
         if "*" in pat:
-            if fnmatch.fnmatch(lower, f"*{pat}*"):
+            if fnmatch.fnmatchcase(lower if pattern.islower() else command, f"*{pattern}*"):
                 return _exfil_denial(reason, rule_id, command, None)
         elif pat in lower:
             # Fail-closed denial, except an inert `date`/`grep` command (computed

@@ -357,7 +357,16 @@ The one name shown for the owner is `owner.owner_name`, read from caches only
 
 It labels the owner's local principals (`identity.local_operator_principal`, the
 owner's subjects only) and the mode route's `owner_label`, so the Sessions creator
-filter and the host sandbox line show the same name. `owner.machine_name` is macOS `ComputerName` read once through the fixed path
+filter and the host sandbox line show the same name. A host name such as an EC2
+private DNS name names no one, so while the label is only step 4 the mode route
+says so (`owner_label_is_machine`) with the owner's principal ids (`owner_ids`,
+`owner.owner_principal_ids`, sent only then), and the browser reads the owner as
+"Crew owner" everywhere it names a principal (`sharedCrewUi.principalName`, from the
+cached mode): message bylines, session creators and their initials, the Started by
+filter and People. The match is by principal id with no login, never by name, since
+a teammate chooses their own display name; old rows stamped with the host name carry
+the owner's id and match too. The host sandbox card then says "the Crew's owner"; People keeps
+the machine name as the owner row's detail line. `owner.machine_name` is macOS `ComputerName` read once through the fixed path
 `/usr/sbin/scutil` (never `PATH`), else the Tailscale daemon's `Self.HostName`
 (`SelfNode.host_name`, published when the owner is learned), else the OS host
 name, else the token subject. It never raises. The `scutil` lookup never runs on an
@@ -478,8 +487,11 @@ the owner's are `owner.owner_principal_ids`, anyone else's is their own), `team_
 `reason`, `capability`, `cause`), `console` (always `not_offered`), `adapters` (the
 setup paths), `sources` (above) and `workload_identity_ref` (always `unavailable`). It also carries
 `viewer_via` (the viewer's path, `crew_mode.viewer_via`: `kiro_login`,
-`tailscale`, `ssm`, `local` or `unknown`) and `owner_label` (`owner.owner_name`). Display only: none of them
-grants or refuses anything.
+`tailscale`, `ssm`, `local` or `unknown`), `owner_label` (`owner.owner_name`) and
+`owner_label_is_machine` (`owner.owner_named_by_machine`: true when that label is
+only step 4, this machine's name) with `owner_ids` (the owner's principal ids, empty
+otherwise). Display only: none of them grants or refuses
+anything.
 The Tailscale link
 is a fixed public documentation page.
 Identity is never inferred from the OS user or a typed label, and loopback alone
@@ -612,7 +624,10 @@ live on the serve path, and closes their open dashboard sockets and any forwarde
 socket nobody could name (`routes_invites.close_revoked_sockets`). Crew stops no
 work itself. Revoking and `tailscale_invites.sync` commit one at a time
 (`_commit_lock`): `sync` reads the invite state again under the lock, and an invite
-Crew made that was revoked after the list was read admits nobody. Every revoked id
+Crew made that was revoked after the list was read admits nobody. Create, revoke and
+`sync` read the connection (`_api`) under that lock too, so the read never overlaps
+another commit's write of the state file; `sync` drops the lock for its list call
+and takes it again to commit. Every revoked id
 is also kept in the store (`revoked_invite_ids`, the newest 512), so a sync that
 holds a reusable link as accepted by someone new admits nobody by it, even while a
 removed member's row still names that link. A refused read on these owner-only
@@ -667,7 +682,10 @@ registered outside those prefixes.
 
 `/api/managed-environments/*` is owner-only for teammates through
 `teammate_access.is_owner_only_for_teammates`; `/api/cloud/*` refuses a teammate on a
-`kiro_managed_env` job.
+`kiro_managed_env` job. So is the live-target cutover, `POST
+/api/gateway/live-target/cutover` (`GATEWAY_CUTOVER_PATHS`): it repoints the gateway
+at another checkout and restarts it there, choosing the code every person on the
+Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same code.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts
@@ -705,7 +723,20 @@ is hidden or replaced by an "Only the Crew's owner can …" notice
 Turn off, remote crew management, Channels' connection forms and `/terminal` show
 the notice; Connect your phone is not offered; Voice drops the host install command;
 Privacy says the data stays on the Crew's computer; People reads "Shared with your
-team" and names an owner known only by machine name "Crew owner".
+team" and names an owner known only by machine name "Crew owner". The Kiro account
+the Crew runs on is the same for every viewer, so wherever Settings > Kiro account or
+the account popup names it (the sign-in header and `AccountIdentity`), a teammate
+reads that the Crew runs on this account for everyone who uses it
+(`CrewAccountNote`); it does not say whose, since a teammate may sign the Crew in too.
+Once `/api/auth/me` says the tab is not the owner's, the nav's account circle
+(`AccountAvatar`) draws the teammate's own initials from its principal, or an empty
+person circle while it names no one. When that owner check fails, those places say
+so with Try again, and the account circle draws the empty person circle. The
+principal is read only for a tab the owner check says is not the owner's
+(`useTeammatePrincipal`), so the owner's view never reads it. When that read fails
+with no answer yet, the account circle stays empty, never falling back to the Crew
+account's initials, and those places keep the note and add a notice that the
+teammate's name could not be loaded, with Try again, which reads the principal again.
 
 The managed-environment lane never removes Remote Crew rows; a gone environment's row
 is removed with Remove.
@@ -1061,12 +1092,37 @@ Sender in the prompt. The agent is told who sent a message with one line before
 its text, `[from: <display name> (<login>)]` (`attribution.sender_line`, added in
 `prompt_assembly._turn_build_prompt`). It is added when the turn's user row is by a
 person other than this machine's owner (the local operator's subjects and the
-owner's tailnet login), or when more than one person has written in the session,
-in which case the owner's rows read `[from: owner (<owner login>)]`. It reads the
+owner's tailnet login), when more than one person has written in the session, or
+when others can write in this Crew (`memory_changes.crew_is_shared`, the answer
+`TURN_NOTE` uses), in which case the owner's rows read
+`[from: owner (<owner login>)]`, so an unnamed message never passes for the
+owner's. It reads the
 server-stamped author already on the row; a merged queue row whose entries name
 different people names no one and gets no line. Brackets, parentheses and control
-characters are stripped from the label. Only the prompt carries it: the stored row,
-the transcript the UI shows, the channel mirror and the system prompt are unchanged.
+characters are stripped from the label. On a Crew others can write in
+(`crew_is_shared`), on a turn that carries a sender line, or in a session where a
+person other than the owner wrote (`attribution.others_wrote`, read off the stored
+authors, so it holds after a restart), a line of the tag's shape in text a person wrote (`[from:`
+where a line opens, after markdown marks, in any case, spacing or compatibility
+form) is rewritten to `[marker-removed]` (`markers.neutralize_sender_tag`): by
+`turn.user_turn` when `build_message` is passed `sender_tags=True`, over everything
+from the start of the user's range to the end of the turn (so a quick prompt's
+argument and an `@prompt` turn's `Additional context from user:` text are covered),
+or the whole turn when there is no range or a hook rewrote it; and in the text put
+before the typed text (a cancelled turn's request, queued notices) before the line
+is added, so only the line Crew stamps reads as a tag. `[from:` mid-line is left as
+written. A retry of a person's request (`_queue_recovery`, a requeue before any
+output) keeps the stamped line out of the requeued text and carries it on the queue
+entry; the retry stamps it again before the text, so it reads one intact line. An
+edit that changes the queued retry's text drops the carried line
+(`slot_queue_repository.queue_edit_by_id`): the new words are the editor's. The
+same rewrite covers every other block the prompt puts before the request that can
+hold a person's words: queued context (notes, merge cards), the interrupted request
+a Resume restores, prompt hook output, the cold-start history replay and a linked
+Slack thread's opening post (`turn._sender_tags`, `build_message`'s `sender_tags`). A Crew one person uses, in a session nobody else wrote in, gets no rewrite: its typed text and the text put
+before it reach the prompt as written. Only the prompt carries the line and the
+rewrite: the stored row, the transcript the UI shows, the channel mirror and the
+system prompt are unchanged.
 
 Trigger attribution. A session a schedule, a webhook or the Crew started names
 that trigger instead of a person (`trigger.trigger_of`): `created_by` of
@@ -1200,8 +1256,8 @@ around that write.
 
 Writer. `writer_principal` derives who the write is attributed to, never from the
 request body: the verified actor of a person's own dashboard request; for an agent
-write (`learn_add` posts through the internal caller), the author of the latest
-user turn in the calling session (`decisions.turn_initiator`); else Unknown. A
+write (`learn_add` posts through the internal caller), whoever started the turn
+running in the calling session (`decisions.running_turn_initiator`); else Unknown. A
 known writer is stored on the row as `written_by` `{id, kind, name}` in both lesson
 stores. A row without one (every lesson written before this) loads unchanged.
 
@@ -1222,7 +1278,8 @@ Everyone is told. When `superseded` is not empty, `announce_replacement`:
    characters, at most `OLD_MAX` (5) old ones. No full lesson body, prompt text or
    secret.
 2. In a shared Crew only (`crew_is_shared`: the writer came over a network path, a
-   sharing path is on, or anyone but the operator has been seen), appends a system
+   sharing path is on, the Crew is a team Crew on the Kiro relay, or anyone but the
+   operator has been seen), appends a system
    notice to the session the write came from and sends a `shared_crew.memory_change`
    frame `{type, schema_version, change}` to the owner and every collaborator
    (`broadcast_to_collaborators`). The notice is an assistant row with
@@ -1235,6 +1292,63 @@ Everyone is told. When `superseded` is not empty, `announce_replacement`:
 A personal Crew has one person: the newer lesson still replaces the older one and
 the audit record is still written, but no "changed by" notice or frame is sent. A
 notice or audit failure never fails the write.
+
+### Who is typing
+
+One store means a stored fact about a person (`user.name`, `user.email`,
+`user.role`) may be about someone other than the person typing. `speaker`
+(`shared_crew/speaker.py`) says so in two prompts, on a Shared Crew only.
+
+Shared. Both prompts ask `memory_changes.crew_is_shared`, the answer memory notices
+use: a sharing path is on, the Crew is a team Crew on the Kiro relay, or a person has
+come in over a network path since the gateway started. No writer is passed, because
+a stored author is the public label and carries no provenance. Unreadable state
+answers false. Consolidation asks its span first (below),
+because the gateway forgets who came in when it restarts and a span is consolidated
+later than it was written.
+
+The turn. A dashboard turn's speaker is named by the `[from: ...]` line put before
+its message (`attribution.sender_line`), when the stamped author is a person other
+than the owner, for any writer once more than one person has written in the
+session, and for the owner on a Shared Crew. On a Shared Crew, a dashboard turn a person typed
+(`dashboard/chat_turn/prompt_assembly.py`) also hands `build_message`
+`shared_crew=True`, so the message carries `TURN_NOTE` before the request: a stored
+fact about a person may be about someone else, apply it to the person typing only
+when it names them, and ask when it matters and cannot be told. A turn the owner
+types alone in a session carries the note and no name. A turn no person sent carries
+no note: a synthetic wake, a turn the dispatch does not mark as the person's own (a
+monitor or autonudge wake), and any turn with a turn actor (`app`, `cron`, `crew`,
+`subagent`, the gateway's own), whose latest stamped row can be the person who armed
+the job.
+
+Consolidation. `extraction_block` adds one block to the history consolidation prompt,
+just before the conversation, when the span holds a turn a person typed
+(`memory_origin_gate.classify_turn` is `human`) with an author. `writers` reads only
+those turns, so a cron prompt or a subagent result names nobody, and tells people apart
+by principal id, with the owner one writer under every id they write with. A span in which anyone but the owner typed a turn
+(`owner.is_owner_principal`, which folds every id the owner writes under) gets the
+block whatever `crew_is_shared` says now; a span the owner alone typed gets it only
+when `crew_is_shared` is true. The block says "every turn a person typed was written by" one name
+only when one person wrote all of them and each carries an author. Otherwise (several
+writers, or a typed turn with no author) it lists the known writers, says the rows do
+not say who wrote each, and asks for a fact about a person only when the text itself
+says whose it is. Either way it asks for the person to be named in every fact about a
+person, and for such a fact to be left out when its person cannot be told. Crew's own
+pass (`history_consolidation_pass.py`) also gets the key rule: the person goes in the
+key of a `user.*` fact (`user.<person>.<fact>`, lowercase with underscores), and a `user.*` fact about someone
+else or about nobody is not updated or deleted. The pass that feeds a memory provider
+(`memory_provider/consolidation.py`) has no keys and gets the block without that rule.
+
+A personal Crew gets neither: its turn message and its consolidation prompt are
+unchanged.
+
+Channels are not covered. A reply typed in a channel thread that is linked to a
+dashboard session runs as that session's dashboard turn and carries the note. A
+channel's own turn (Slack, Telegram, WeCom) carries
+`[CURRENT USER]` and no `TURN_NOTE`, and a channel row carries no stamped author, so
+`writers` finds nobody in a channel-only span and the block is empty: several people in
+one channel can still end up sharing one `user.name` with no person on it. That side
+needs channel senders to be attributed first.
 
 ## 4. Admission and accepted work
 
@@ -1464,7 +1578,20 @@ cannot steer into it (`admission_entry.admission_pending`) and queues instead, s
 queued prompt is never delivered as a steer. A dashboard Stop or Interrupt pressed
 while a send waits there, before its runner starts, cancels the work
 (`admission_entry.cancel_waiting_send`), and the turn ends unstarted through its own
-hand-off.
+hand-off. A person's channel message waiting in `turn_gate.run_channel_turn` is
+cancelled the same way, at once, when its SENDER's channel Stop names its
+conversation during the wait (`turn_gate.cancel_waiting_channel_turns`, awaited by
+`messaging.commands.note_user_stop` and WhatsApp's `_handle_stop`): the session
+manager records a Stop only for a key with a live session, and a chat's first message
+has none yet. `run_admitted` registers such a wait (`admission_entry.hold_waiting_channel_turn`)
+under its canonical session key with the sender's owner token once the submission was
+not rejected, and drops it in the revalidation (before `running`) and on every way
+out, so a Stop never cancels started work. The Stop cancels only entries carrying the
+caller's token, the one their channel's queue clear uses: on a shared key (a unified
+DM, a group) another person's waiting message still runs, and an empty token cancels
+nothing. The work then ends `cancelled_by_user` through `AdmissionEnded`, leaves the
+queue at once, and gets no capacity note. A monitor wake is left out: a refused wake
+retries.
 
 Disabling admission affects new submissions immediately. Maintenance keeps running
 until accepted live work settles: queued work (including parked messages) ends
@@ -1525,6 +1652,8 @@ Notes wait until the startup restore has built its slots
 (`host_hooks.mark_sessions_restored`). A session no slot holds is opened from disk,
 so a session the crash left without an open-tab record can be opened; when it never
 saved the accepted prompt, the prompt is put back as its user row ahead of the note.
+That row keeps every mark the live row had, because the payload also carries the
+row's meta (`CHAT_ROW_META_PAYLOAD_KEY`).
 The prompt is only shown, never run again.
 
 ### Containment
@@ -1658,9 +1787,15 @@ already shows (`approval:<len>:<slot>:<request id>`, `approval-state:<id>`,
 `question:<ask id>`), so every tab computes it without a lookup. A decision opens
 the moment its card shows: a slot permission prompt in `chat_runner` (unless it was
 declined at its append), a background approval in `ApprovalCoordinator.request`, and
-a blocking or agent question in `QuestionCoordinator`. The initiator is the
-author of the turn that asked (the latest user message's `author` stamp) or, for a
-background approval, the `Principal.system` of its source; the responder is the
+a blocking or agent question in `QuestionCoordinator`. The initiator is whoever
+started the asking turn (`decisions.running_turn_initiator`): for a turn opened by a
+person's own `user` row, that row's `author` stamp (the slot's `_turn_row`, frozen
+when the turn started; a message queued behind the turn writes its row on arrival, so
+the newest user row can be a person still waiting). A dashboard send and the queue
+drain hand the turn the row they wrote (`_current_message`), so a row another person
+writes before the turn starts never becomes its `_turn_row`; for any other turn (a recovery
+replay, a nudge, a sub-agent completion) the newest user row's stamp. For a
+background approval it is the `Principal.system` of its source; the responder is the
 request's verified actor. Every existing gate on the approve and answer routes runs
 before the registry sees a response. A client that sends `response_id` gets 409
 `already_resolved` with the decision on a lost race; a client that sends none keeps
@@ -1715,7 +1850,10 @@ read it, never presence or a permission. The slot projection and the owner's
 `participants_dropped`; the roster reads the live slot only, never a transcript.
 The session row draws up to three initials chips after the
 creator byline under the byline's rule, then "+N" counting the rest and the
-dropped; the Bots roster draws the same chips after the Bot's name on a team
+dropped; where that line floats beside the title (agent name off) and is too
+narrow, whole chips drop from
+the end ("+N" first) and at least one stays, while the group's accessible name
+still gives the full count; the Bots roster draws the same chips after the Bot's name on a team
 Crew (`ParticipantChips`). A session written before this field draws none until
 someone writes in it again.
 
@@ -1735,16 +1873,38 @@ SDK `ChatMessageList` that split panes, embeds and the crew window draw
 through). The sides are logical, so a right-to-left locale mirrors them. The name
 is shown once per run of one person's consecutive messages
 (`sharedCrewUi.continuesAuthorRun`): a different author, a steer, or any drawn row
-between them, such as an agent reply, starts a new run. A queued send reaches open
-tabs only as the drain's `queue_pop` frame, which the client rebuilds the row
-from, so that frame carries the entry's server-stamped author too
+between them, such as an agent reply, starts a new run. A queued send's row
+reaches open tabs as the drain's `queue_pop` frame, which the client rebuilds the
+row from, so that frame carries the entry's server-stamped author too
 (`chat_turn.queue_drain`); without it a teammate's queued message showed no name
 until a reload. A send steered into a running turn carries the author the same way:
 on its row, on its `steer_push` frame and on the entry a requeue drains
-(`chat_delivery.steer_into_running_turn`'s `author`, set by `chat_send` for a
-person's send). Until the viewer read lands, the session's recorded creator stands in
-for the viewer (`sharedCrewUi.bylineSelfId`); with neither known nothing is
-labelled. A single-operator transcript is unchanged, and a personal Crew, one with
+(`chat_delivery.steer_into_running_turn`'s `author`, set for a person's send by
+`chat_send` and by a crewmate chat's steer-first send, `responsive_chat._steer_first`). A send still waiting in the queue carries it as well: the
+`queue_push` frame and the queue listing name the entry's server-stamped author,
+so a teammate's waiting message is not drawn as the reader's own before it drains.
+Nobody stands in for the viewer (`sharedCrewUi.bylineSelfId`): the reader is
+whoever the server names, by the viewer read (`/api/auth/me`) or by the mode
+read's `viewer` (`MessageByline.useReader`). A message stamped with any id the
+mode read lists for that same known reader (`viewer_ids`) is the reader's own,
+as the list's You is: the owner writes under each local and tailnet id, so the
+owner reading over Tailscale sees what they sent under a local id as their own.
+That includes the crew window's sends, which a connected crew stamps with its
+local owner id (only the hub's owner reaches a crew window, holding that crew's
+owner credential). A Crew is known to attribute only
+once its mode has answered, so its reader is then known too and the reader's own
+message never moves across; if neither read names the reader, every stamped
+message is named, the session creator's included. While it is not yet known whether the Crew
+attributes (capabilities, mode or People has no answer), a stamped message is
+drawn apart, unnamed, once the reader is known not to be its sender
+(`MessageByline.otherSender`). With the reader not known either, a stamped
+message is held: outlined rather than filled, left on the end side every user
+row starts on, unnamed, and spoken by its stamp's name, never "You". It is then
+neither claimed as the reader's own nor moved across as a teammate's, until the
+reader is named or the Crew is known to attribute or not. The bubble, the
+pinned card, the byline, the offscreen heading, the live-region speaker and the
+find panel's sender label all read that one rule. A message with no stamp is
+unchanged, and a personal Crew, one with
 the preview off or one nobody else has joined shows no bylines at all. An Unknown author reads as Unknown.
 A message an app sent is the exception: in every mode, and on a steered row too,
 it reads "Sent by the <app> app" (`MessageByline.AppSenderByline`, the
@@ -2040,7 +2200,8 @@ error row: the full diagnostic, with Resume. For anyone else
 (`useViewerIsNotOwner`, the host-owner split of §2, never the owner gate) the row
 is one line, "This Crew's computer can't start chats right now. Ask <owner> to
 check it.", where <owner> is "<name> (Crew owner)" with the mode route's
-`owner_label`, or "the Crew's owner" when the route is unavailable, and a Copy
+`owner_label`, or "the Crew's owner" when the route is unavailable or that label is
+only this machine's name (`owner_label_is_machine`), and a Copy
 details button that copies only the code and the failure time
 (`host_sandbox_unavailable <ISO time>`). The row offers Resume to a teammate only
 when the refusal was momentary (`meta.retryable`); otherwise the next start meets
@@ -2098,7 +2259,13 @@ window that relays none shows the host alone. Each relay row's second line reads
 "<type> · <status>": a `TEAM` Crew is "Shared" with a group icon (lucide `Users`),
 a `PERSONAL` Crew is "Private" with a lock icon (lucide `Lock`), and any other type
 shows its raw value with no icon. The "Shared with me" section on Remote Crew reads the
-same two type strings. The signed-in account line ("Signed in with ...") sits
+same two type strings. The relay rows leave out the personal Crew this gateway
+itself hosts: `GET /api/relay-viewer/crews` drops the `PERSONAL` entry whose
+endpoint ID is the one this Crew's lease named
+(`RelayTunnelProvider.own_endpoint_id`, kept while the host connection is down,
+empty until the first lease answer of a run). It is matched by endpoint ID alone,
+so a second machine of the same name stays, and the list read on another machine
+still names it. A `TEAM` Crew's own row stays. The signed-in account line ("Signed in with ...") sits
 under the heading. When the dev relay domain setting
 (`tunnel.relay_viewer_relay_domain`) alone left listed Crews out
 (`relay_viewer.cps.CrewList.off_domain`), `GET /api/relay-viewer/crews` sends
@@ -2121,6 +2288,107 @@ The gateway's shared relay session keeps no cookie jar, so no upstream cookie
 reaches another Crew, app or account.
 Only a click connects one: nothing connects when the list loads, when the menu
 opens or when the dashboard reloads.
+
+In the desktop app a relay Crew's window or pane does not keep sending a token
+the relay refused. A main-frame 401 or 403 mints a new token once and reloads; a
+second one within 30 s stops renewal (`SIGN_IN_FAILED`,
+`electron/relay-crew-renewal.js`).
+The window reports that status from the network hook or, for a reload the page's
+service worker answers, from `did-navigate`, once per load either way
+(`electron/relay-crew-window.js`).
+A renewal stop with a notice (`NOTICE_FOR_CODE`, `electron/relay-crew-notice.js`)
+replaces the page with it: "currently unavailable" for `CREW_OFFLINE`, "no
+longer have access" for `CREW_ACCESS_NOT_GRANTED` and `ACCESS_DENIED`, "remote
+access ... is turned off for this account" with Check again for
+`REMOTE_ACCESS_DISABLED` (the organization does not allow remote access), and
+"refused access to this window" with Check again for `SIGN_IN_FAILED`. A page
+that lands on a 401 or 403 after its renewal stopped with no notice up mints
+again, as choosing its row does; a refused mint for a page still on the relay's
+error page shows the unavailable notice (`electron/relay-crew-open.js`).
+
+### A relay Crew tab's top bar (desktop app)
+
+With a relay Crew tab in front, the window shows that Crew's own bell, credit
+and resource readouts, search and navigation, drawn by the Crew's page inside
+its pane. The window's own bar above it keeps to the tab strip. Two rows, and
+three parts that ship apart (the desktop shell, the local dashboard the gateway
+serves into it, and the remote Crew's page), so each is safe beside an older
+copy of the others. Whenever one of the three is older, the window is the one
+from before this section: the local bar whole, and no header in the pane.
+
+| Desktop shell | Local dashboard | Remote Crew's page | What the window shows |
+| --- | --- | --- | --- |
+| new | new | new | the tab strip row, then the Crew's own header |
+| new | new | older | as before |
+| new | older (asks for no header) | new | as before: the shell sends no header token |
+| older (no header token) | new | new | as before |
+
+- **Who asks.** The local dashboard asks on each pane open:
+  `relayCrewAPI.openPane` and `prewarmPane` take a fourth argument, `ownHeader`,
+  and the dashboard always passes `true` (`PANE_OWN_HEADER`,
+  `lib/relayCrewPanes.ts`). The preload and the IPC handler each keep only
+  whether it was the literal `true` (`electron/preload.js`,
+  `electron/ipc-registrar.js`). A dashboard from before this passes nothing, so
+  its panes are never asked for a header and never read for one.
+- **The page's half.** For a dashboard that asked, the shell appends the whole
+  user-agent token `kiroCrewRelayPaneHeader` after `kiroCrewRelayPane` on the
+  pane's page (`electron/relay-crew-window.js`). A page that reads both
+  (`isRelayCrewPaneHeader`, `utils/offlineReason.ts`) draws `ShellHeader` in the
+  pane form: everything its header has in a window of its own except the Crew
+  switcher, since the window's tab strip sits one row above. It marks that header
+  `data-relay-pane-header`, and the header is never a window drag region
+  (`styles/shell-chrome.css`). With the pane token alone the page leaves its
+  header out and its header row takes no height. Both tokens are layout only:
+  any page can claim them, and they decide nothing the page trusts. Each is a
+  fixed string, the same for every user, and the remote host receives it in the
+  `User-Agent` header of every request the pane's page makes. Nothing else is
+  sent to that page or its host: no Crew list, address, notification or figure.
+- **The shell's read.** The pane's page has no preload and is another Crew's, so
+  it is not trusted. Main reads one expression from it with `executeJavaScript`
+  (`PANE_HEADER_READ`: is there a `header[data-relay-pane-header]`) and keeps
+  only whether the answer was the literal `true`; an error, a rejected read or
+  any other value is `false`. It reads after every load (every 100 ms for up to
+  3 s, until true), after an in-page navigation, when the page is first drawn,
+  and once a second while the pane is the tab in front; reads are at least
+  100 ms apart whatever the page does. A new document (`did-navigate`), a failed
+  main-frame load and a lost renderer set it back to `false` at once. One
+  document may take its header back three times; after that the answer stays
+  `false` until the next document, so a page cannot make the local bar's
+  controls come and go. A change goes to the dashboard that opened the pane as
+  `{ type: "header", endpointId, header }`, where `header` is a boolean, and
+  the current answer is sent again each time the pane comes to the front
+  (`relay-crew-open.js`; `preload.js` reads `header` from that event type only).
+  No text and no other value crosses from the pane to the shell or the dashboard.
+- **The local bar's half.** `RelayCrewPaneHost` records the event in
+  `instances.relayHeaders`; `relayHeaderInFront` is true only while the relay tab
+  in front is on that list. Until then, and for Local, an SSH Crew, a relay Crew
+  whose page is older, and a pane that reloaded and has not been read again, the
+  local bar is whole. While it is true `ShellHeader` keeps an allowlist: the Crew
+  tab strip, the window's own application menu (Windows and frameless Linux) and
+  window-controls clearance, the theme's backdrop, and the update pill. The
+  history arrows, search and command bar, focus-mode toggle, readout capsule
+  (connection, resource chip, metrics, Kiro usage and sign-in), offline and
+  metrics notices, Explore, extension widgets, the feedback pill and the phone
+  bar's menu button and chat title slot are left out. The local gateway's state
+  is still spoken, by a visually hidden status region. The flag decides that and
+  nothing else: not which tab is in front, not what a pane may load, no trust.
+  A page that claims a header and draws none costs that tab the local bell's
+  button, and nothing more.
+- **The local bell.** Its button is left out; the rest stays mounted, so the
+  notification sheet's hook, the banner the sheet portals and the dock badge
+  effect keep working for the local Crew. A local note still raises a banner
+  over the relay tab as before (a critical card hides the pane; any other card
+  does not), and a tap on it still brings the local Crew forward and opens its
+  sheet on that note. The update pill does the same before it opens Settings,
+  above any relay tab.
+- **Not covered.** The local side panel that stays open beside a relay tab, and
+  the local nav rail under the pane, are unchanged. While a local menu or dialog
+  hides the pane, the bar stays as it was.
+
+Changing the layout: what the pane form leaves out is `paneForm` and what the
+local bar keeps is `tabStripOnly`, both at the top of `ShellHeader`
+(`shell/topbar/shellHeader.tsx`); the pane header's row is the shell grid's
+ordinary 42 px header row (`App.tsx`).
 
 ## 8. Capabilities
 

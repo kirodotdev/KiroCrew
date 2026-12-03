@@ -307,7 +307,25 @@ export default function SidePanel({
   viewTitles, onOpenHistorySearch,
 }: SidePanelProps) {
   const { tabs, activeId: storedActiveId, openView, openPanelTab, openTerminal, openFolder, setActive, closeTab, patchTab, setOrder } = tabsCtl
-  const hiddenViews = hostHiddenViews
+  // Whether this build offers conductor mode, subscribed so the edition lock redraws
+  // the strip and the + menu. Off (LTS), a stored Crew (`workers`) tab is withheld (`visibleTabs`), its state kept.
+  const crewModeOffered = useCrewMode()
+  // A Crew Mode root or one of its workers: its panel offers Workers, and the
+  // tab is put on its strip whenever the session is shown (a fresh browser, a
+  // reload, a reopened browser tab). It is the tab the panel opens on until the
+  // user picks another; a picked tab keeps focus. Closing it holds until the
+  // next visit; the + menu brings it back at any time.
+  const crewMode = useAppSelector(st => {
+    const row = slot ? st.dashboard.slots.find(r => r.key === slot) : undefined
+    return crewModeRoot(row) || !!crewRootOf(row)
+  })
+  const [hasDashboardDraft, setHasDashboardDraft] = useState(false)
+  // A conductor mode chat withholds the Dashboard unless it holds an unsent
+  // answer. A stored tab stays stored for when the chat leaves conductor mode.
+  const hiddenViews = useMemo<ReadonlySet<SidePanelWithholdable> | undefined>(
+    () => (crewMode && !hasDashboardDraft ? new Set<SidePanelWithholdable>([...(hostHiddenViews ?? []), 'command-center']) : hostHiddenViews),
+    [crewMode, hasDashboardDraft, hostHiddenViews],
+  )
   // A permanent panel has no close control and answers Escape with nothing —
   // the views' `onToggle` still needs a function, so it gets a no-op.
   const closable = !!onClose
@@ -367,18 +385,6 @@ export default function SidePanel({
   // disabled server-side, and never list the pinned views (Changes / Files /
   // Artifacts, and Summary while Pin Summary holds it) — those are always
   // present in the strip.
-  // Whether this build offers conductor mode, subscribed so the edition lock redraws
-  // the strip and the + menu. Off (LTS), a stored Crew (`workers`) tab is withheld (`visibleTabs`), its state kept.
-  const crewModeOffered = useCrewMode()
-  // A Crew Mode root or one of its workers: its panel offers Workers, and the
-  // tab is put on its strip whenever the session is shown (a fresh browser, a
-  // reload, a reopened browser tab). It is the tab the panel opens on until the
-  // user picks another; a picked tab keeps focus. Closing it holds until the
-  // next visit; the + menu brings it back at any time.
-  const crewMode = useAppSelector(st => {
-    const row = slot ? st.dashboard.slots.find(r => r.key === slot) : undefined
-    return crewModeRoot(row) || !!crewRootOf(row)
-  })
   // while a new chat's conductor mode switch lands (no root stamp yet),
   // a Crew tab already on its strip is pinned first too.
   const freshChat = useAppSelector(st => {
@@ -1108,9 +1114,10 @@ export default function SidePanel({
           // tab's `AppHost` are equally destroyed by a key change on chat switch.
           if (t.kind === 'app' || isPanelTabKind(t.kind)) return null
           // Keep the authored document and per-question drafts alive on tab switches.
-          if (t.kind === 'command-center') return (
+          // A conductor mode chat keeps the body only while it holds an unsent answer.
+          if (t.kind === 'command-center') return crewMode && !hasDashboardDraft ? null : (
             <div key={`${t.id}:${slot}`} className="absolute inset-0" hidden={!isActive}>
-              <CommandCenterPanel slot={slot ?? null} active={isActive && !panelHidden} onAct={onComposerInsert} />
+              <CommandCenterPanel slot={slot ?? null} active={isActive && !panelHidden} onAct={onComposerInsert} onDraftStateChange={setHasDashboardDraft} />
             </div>
           )
           if (remoteEnvironment === undefined && (

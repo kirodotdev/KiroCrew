@@ -154,7 +154,9 @@ def engine_subagents_on(
     on: a person's dashboard chat (``dashboard:`` / ``dashboard_`` keys, a crew
     member's, a member dispatch and a Crew panel included), a cron run (``cron:`` /
     ``cron_``) and a messaging channel's chat. Never a conductor's chat, a Bot's own
-    thread among them (:func:`hands_work_to_sessions`), never a Kiro Crew sub-agent
+    thread among them (:func:`hands_work_to_sessions`), never an app's turn for one
+    of its own Bots (``members.is_member_app_turn_key``), which starts no other work
+    (``mate_worker_app_turns``), never a Kiro Crew sub-agent
     run, a workflow, a task runner or a heartbeat session, and never while the
     chat-runtime-sharing preview is on: a chat whose agent can start native
     sub-agents keeps its own process
@@ -163,6 +165,7 @@ def engine_subagents_on(
     *member_dispatch* and *crew_panel* do not narrow it.
     """
     from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
+    from kiro_crew.members import is_member_app_turn_key
 
     del member_dispatch, crew_panel
     return (
@@ -170,6 +173,7 @@ def engine_subagents_on(
         and bool(agent)
         and not hands_work_to_sessions(agent)
         and _is_chat_key(session_key)
+        and not is_member_app_turn_key(session_key)
         and not chat_runtime_sharing_enabled(cfg)
     )
 

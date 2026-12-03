@@ -47,7 +47,7 @@ _EXTRACTION_PROMPT = (
     "At most 5.\n"
     '4. "lessons": array of {"rule": "...", "applies": "always" | "on_topic"} for '
     "corrections the user taught without asking to remember them. At most 5. "
-    "{lesson_rule}\n\n"
+    "{lesson_rule}{several_people}\n\n"
     "## Conversation to Process\n{conversation}\n\nRespond with ONLY valid JSON, no "
     "markdown fences."
 )
@@ -148,9 +148,14 @@ async def publish(
         # Crew's own path, so a slice that starts inside a code fence is not stripped again.
         conversation = "\n".join(_fmt_message(m, prestripped=prestripped) for m in rows)
         tier_mode = _tier_policy.configured_mode()
-        prompt = _EXTRACTION_PROMPT.replace(
-            "{lesson_rule}", _tier_policy.prompt_rule_for(tier_mode)
-        ).replace("{conversation}", conversation)
+        from kiro_crew.shared_crew.speaker import extraction_block
+
+        # The conversation goes in last, so text in it is never read as a placeholder.
+        prompt = (
+            _EXTRACTION_PROMPT.replace("{lesson_rule}", _tier_policy.prompt_rule_for(tier_mode))
+            .replace("{several_people}", extraction_block(rows, keyed=False))
+            .replace("{conversation}", conversation)
+        )
         failure = ""
         try:
             result = await consolidator._call_llm(prompt, session_key=key)

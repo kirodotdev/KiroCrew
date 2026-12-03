@@ -183,7 +183,7 @@ def _stream_progress(
                         " /var/log/kirocrew-setup.log on the instance)"
                     )
                 seen_log_lines.add(logln)
-                ui.detail(f"      [box] {logln[:180]}")
+                ui.detail(f"      [box] {logln.strip()[:180]}")
                 printed = True
         now = _now()
         if printed:
@@ -258,6 +258,7 @@ def _verify_operational(
     *,
     assume_yes: bool = False,
     login_target: Optional[KiroLoginTarget] = None,
+    relogin: bool = True,
 ) -> str:
     """Confirm the box is FULLY operational: kiro-cli signed in AS THE RIGHT IDENTITY so chats work.
 
@@ -273,6 +274,8 @@ def _verify_operational(
     launch must not report success), or ``"unsigned"`` (no session, or the
     check itself failed). The three are distinct because the caller's exit code
     depends on it: a mismatch is a failed launch, an unsigned box is a warning.
+    With ``relogin=False`` a signed-out box is reported ``"unsigned"`` without
+    starting a new device code.
     """
     target = login_target or KiroLoginTarget()
     ui.info(f"Verifying the Kiro backend is signed in as {target.describe()} (so new chats work)…")
@@ -301,6 +304,8 @@ def _verify_operational(
         return "unsigned"
 
     ui.warn("Kiro backend is NOT signed in — a new chat would error.")
+    if not relogin:
+        return "unsigned"
     if not assume_yes and not ui.confirm("Sign in to Kiro now?", default=True):
         return "unsigned"
 
@@ -345,6 +350,9 @@ def _verify_operational(
 def _fetch_bootstrap_log(instance_id: str, profile: str, region: str) -> list[str]:
     """Best-effort read of the bootstrap's phase lines over SSM (empty on any error).
 
+    The phase lines are the template's markers and install.sh's ``  [n/m] <step>``
+    headers, so the long install phase shows which step it is on.
+
     Selected on the box from the whole log, so a phase line that scrolled past
     between two polls under build output is still returned; carriage returns
     split first, so one written after a spinner frame still starts a line.
@@ -355,7 +363,7 @@ def _fetch_bootstrap_log(instance_id: str, profile: str, region: str) -> list[st
         res = ssm.run_command(
             instance_id,
             "tr '\\r' '\\n' 2>/dev/null < /var/log/kirocrew-setup.log "
-            "| grep -aE '^(=== |--- |BOOTSTRAP FAILED)' || true",
+            "| grep -aE '^(=== |--- |BOOTSTRAP FAILED|  \\[[0-9]+/[0-9]+\\] )' || true",
             profile,
             region,
             run_as="root",
@@ -719,6 +727,9 @@ def launch(
     # condition: it holds through the operational recheck below unless that
     # recheck positively confirms the right identity.
     mismatch_seen = False
+    # A code shown and left unapproved under -y: the launch has just pointed at
+    # `cloud login`, so the recheck below must not start a second code itself.
+    code_unapproved = False
     if skip_login:
         ui.note("Skipped (--no-login). Sign in later from the crew's Settings, or run:")
         ui.detail(target.login_command())
@@ -761,6 +772,7 @@ def launch(
             if signed:
                 ui.ok("Signed in.")
             else:
+                code_unapproved = True
                 ui.warn(f"Sign-in not approved within {login.signin_wait_limit()}.")
                 ui.detail(f"Sign in later with: {target.login_command()} (it shows a new code).")
         else:
@@ -791,7 +803,12 @@ def launch(
         "skipped"
         if skip_login
         else _verify_operational(
-            instance_id, profile, region, assume_yes=assume_yes, login_target=target
+            instance_id,
+            profile,
+            region,
+            assume_yes=assume_yes,
+            login_target=target,
+            relogin=not (assume_yes and code_unapproved),
         )
     )
     if mismatch_seen and signin_state != "ok":

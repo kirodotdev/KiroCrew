@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from test_gateway_subagent_wiring import (
@@ -32,6 +32,7 @@ from test_gateway_subagent_wiring import (
     recording_clock,
 )
 
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.slack import gateway as gw_mod
 
 
@@ -280,7 +281,10 @@ async def test_a_tab_still_busy_after_the_wait_queues_and_counts_one_turn(
     await done.done(info)
 
     assert [(kind, sorted(meta)) for _t, kind, meta in slot.queued] == [
-        (gw_mod.SUBAGENT_COMPLETION_KIND, [gw_mod.SUBAGENT_COMPLETION_META_KEY])
+        (
+            gw_mod.SUBAGENT_COMPLETION_KIND,
+            sorted([gw_mod.SUBAGENT_COMPLETION_META_KEY, TEXT_INJECTED_META_KEY]),
+        )
     ]
     assert slot._synthesis_completion_turns == 1
     assert [content for content, _ids in slot.owed] == [slot.queued[0][0]]
@@ -337,7 +341,7 @@ async def test_an_idle_tab_queues_the_completion_and_drains_it_at_once(done: _Do
 
     ((text, kind, meta),) = slot.queued
     assert kind == gw_mod.SUBAGENT_COMPLETION_KIND
-    assert sorted(meta) == [gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert sorted(meta) == sorted([gw_mod.SUBAGENT_COMPLETION_META_KEY, TEXT_INJECTED_META_KEY])
     assert text.startswith(gw_mod.SUBAGENT_COMPLETION_PREFIX)
     # The drain settles the delivery once the announce is consumed.
     assert [content for content, _ids in slot.owed] == [text]
@@ -349,7 +353,9 @@ async def test_an_idle_tab_queues_the_completion_and_drains_it_at_once(done: _Do
     assert slot._turn_admission_reserved is False
     assert slot._synthesis_completion_turns == 1
     assert slot._subagent_deliveries_inflight == 0
-    done.state.push_slots_update.assert_called_once_with()
+    # Two frames: the drain publishes the slot when its reservation ends, and
+    # the injection publishes the queued-or-started outcome. Both coalesce.
+    assert done.state.push_slots_update.call_args_list == [call(), call()]
 
 
 @pytest.mark.asyncio

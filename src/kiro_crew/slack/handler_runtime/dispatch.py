@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         is_allowed_user,
         is_owner,
         is_shared_listed,
+        linked_thread_row_pictures,
         logger,
         maybe_apply_privacy_modifiers,
         maybe_route_linked_thread,
@@ -341,6 +342,27 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
     ):
         return False
 
+    # ── "Always use conductor mode": a new thread opens as a Conductor thread ──
+    # Below every command above, so only a message about to start a normal chat is
+    # asked. A click's label and a pinned answer belong to a chat that exists.
+    if interpret_commands and not route_pinned:
+        from kiro_crew.slack import conductor_thread
+
+        if await conductor_thread.start_by_default(
+            slack,
+            sessions,
+            conversation_log,
+            channel,
+            reply_ts,
+            msg_ts,
+            user_id,
+            _cmd_text,
+            session_key,
+            team_id=turn.team_id,
+            had_voice_input=turn.had_voice_input,
+        ):
+            return False
+
     # A new turn supersedes whatever question the previous one ended on, so any
     # OPTIONS control still live in this thread stops being answerable.
     #
@@ -471,6 +493,7 @@ async def maybe_handle_keyword_command(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             return True
 
@@ -491,6 +514,7 @@ async def maybe_handle_keyword_command(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             return True
 
@@ -510,6 +534,7 @@ async def maybe_handle_keyword_command(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             return True
 
@@ -529,6 +554,10 @@ async def _handle_sessions_command(
 ) -> None:
     """Handle the ``sessions`` keyword in DMs.
 
+    Outside a 1:1 DM (a channel, a thread in one, a group DM) the answer is one
+    line that points to the DM and no list: the rows quote lines from every
+    chat, and a message posted there is read by everyone in the room.
+
     Delegates to
     :func:`kiro_crew.slack.sessions_view._collect_recent_sessions_off_loop`
     and :func:`kiro_crew.slack.sessions_view._build_sessions_blocks` so the
@@ -538,6 +567,9 @@ async def _handle_sessions_command(
     *cmd_text* is the message as typed; ``sessions all`` / ``sessions ended``
     asks for rows the user has dismissed with End, which are otherwise left out.
     """
+    if not channel.startswith("D"):
+        await slack.post_message(channel, "Type `sessions` in a DM with me.", reply_ts)
+        return
     include_ended = sessions_include_ended(cmd_text)
     # Wrap the collector so a transient OSError still produces a SEL audit
     # entry. Without this, an IO failure would skip the audit entirely and

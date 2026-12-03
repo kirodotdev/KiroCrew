@@ -416,6 +416,15 @@ def _update_task(store: csc.ChatSearchCache, log: Any, key: str) -> asyncio.Futu
     return task
 
 
+def _unmoved_layout(log: Any, key: str, snap: csc.Snapshot) -> str | None:
+    """*key*'s ``row_layout`` while the transcript is still at *snap*'s revision,
+    else None: a write since may have moved the rows the cached indexes name."""
+    layout = chs.row_layout(log, key)
+    if log.read_messages_chained_page(key, limit=0).revision != snap.revision:
+        return None
+    return layout
+
+
 async def cached_search(log: Any, key: str, **search: Any) -> dict[str, Any] | None:
     """The reply from *key*'s cache, brought up to date first (on the build
     thread only when it is behind the transcript).
@@ -423,7 +432,8 @@ async def cached_search(log: Any, key: str, **search: Any) -> dict[str, Any] | N
     None when the cache cannot answer: the log keeps no sessions directory, this
     SQLite has no FTS5, this process has not built the chat's cache yet (the
     caller answers from the paged scan, then calls :func:`start_build`), the
-    update failed, or it is still running after ``BUILD_WAIT_SECS``.
+    update failed, it is still running after ``BUILD_WAIT_SECS``, or, on a
+    read that lists hits, the transcript moved while the cache answered.
     """
     store = _store_of(log)
     if store is None or not store.holds(key):
@@ -439,7 +449,12 @@ async def cached_search(log: Any, key: str, **search: Any) -> dict[str, Any] | N
             if not finished:
                 return None
             snap = task.result()
-        return await asyncio.to_thread(search_cached, store, snap, **search)
+        reply = await asyncio.to_thread(search_cached, store, snap, **search)
+        if not search["limit"]:
+            # A count read (``history/counts``) lists no hit, so no layout to hold.
+            return reply
+        layout = await asyncio.to_thread(_unmoved_layout, log, key, snap)
+        return None if layout is None else {**reply, "row_layout": layout}
     except (
         OSError,
         ValueError,

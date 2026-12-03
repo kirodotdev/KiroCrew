@@ -137,6 +137,9 @@ export interface SelectionAction {
    *  action may return `copyToClipboard`'s promise so the toolbar shows its
    *  checkmark only once the clipboard actually took the text. */
   onClick: (text: string, rect: DOMRect) => void | Promise<boolean>
+  /** Another clipboard write beside `copy`: it gets the same checkmark and
+   *  refusal notice and leaves the box open. Copy on select runs `copy` only. */
+  copies?: boolean
 }
 
 /**
@@ -1025,8 +1028,8 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     // linter without changing the listener lifecycle.
   }, [checkSelection, containerRef])
 
-  const flashCopied = useCallback(() => {
-    setCopiedId('copy')
+  const flashCopied = useCallback((id: string) => {
+    setCopiedId(id)
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     copyTimerRef.current = setTimeout(() => {
       copyTimerRef.current = null
@@ -1048,7 +1051,7 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     if (!text) return
     const rect = selectionRectRef.current || new DOMRect(0, 0, 0, 0)
     const outcome = action.onClick(text, rect)
-    if (action.id === 'copy') {
+    if (action.id === 'copy' || action.copies) {
       setCopyFailed(false)
       // A copy action that reports its result gets a truthful checkmark: shown
       // only when the clipboard took the text, and a refusal is surfaced (the
@@ -1059,13 +1062,13 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
         // (which never rejects), so a rejection here is a failed action, not a
         // crash.
         void (outcome as Promise<boolean>).then(
-          ok => { if (ok) flashCopied(); else setCopyFailed(true) },
+          ok => { if (ok) flashCopied(action.id); else setCopyFailed(true) },
           () => setCopyFailed(true),
         )
       } else {
         // A void copy action gives no result to wait for. Every in-repo copy
         // action now returns the promise; this is the contract's floor.
-        flashCopied()
+        flashCopied(action.id)
       }
     } else {
       // In composer mode the host's remaining actions are secondary; the box
@@ -1295,7 +1298,7 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     if (!text.trim()) return false
     setCopyFailed(false)
     const ok = await copyToClipboard(text)
-    if (ok) flashCopied(); else setCopyFailed(true)
+    if (ok) flashCopied('copy'); else setCopyFailed(true)
     return ok
   }, [flashCopied])
 
@@ -1566,6 +1569,30 @@ export function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase
   const closeLabel = submitting ? i18nT('components.selectionToolbar.close_saving_continues') : i18nT('components.commentOverlay.close')
   const iconBtn = 'flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-accent hover:bg-bg-hover transition-colors cursor-pointer bg-transparent border-none'
 
+  // The first host action sits beside ✕; any further one gets a row of its own
+  // under the box, so that group keeps two controls (max-two-buttons-per-row).
+  const [groupAction, ...rowActions] = actions
+  const actionButton = (action: SelectionAction) => (
+    <Fragment key={action.id}>
+      <button
+        type="button"
+        className="flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-medium text-muted hover:text-accent hover:bg-bg-hover transition-colors cursor-pointer bg-transparent border-none whitespace-nowrap"
+        onMouseDown={e => e.preventDefault()}
+        onClick={() => onAction(action)}
+        aria-label={action.label}
+        aria-describedby={action.hint ? `${hintIdBase}-${action.id}` : undefined}
+        title={action.hint ?? action.label}
+      >
+        {copiedId === action.id ? <Check size={14} className="text-ok" /> : action.icon}
+        {/* The verb stays visible: an unlabelled two-squares glyph next to a
+            comment box reads as "copy the comment", and a first-time user
+            avoids it rather than guess. */}
+        {action.label}
+      </button>
+      {action.hint && <span id={`${hintIdBase}-${action.id}`} className="sr-only">{action.hint}</span>}
+    </Fragment>
+  )
+
   const controls = (
     // In a row the controls are as tall as a ONE-line input (1px border, 6px
     // padding, 20px line, top and bottom), so they center on it and stay
@@ -1602,26 +1629,7 @@ export function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase
         aria-label={i18nT('components.selectionToolbar.more_actions')}
         className="flex items-center gap-0.5 shrink-0 pl-1 border-l border-border"
       >
-        {actions.map(action => (
-          <Fragment key={action.id}>
-            <button
-              type="button"
-              className="flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-medium text-muted hover:text-accent hover:bg-bg-hover transition-colors cursor-pointer bg-transparent border-none whitespace-nowrap"
-              onMouseDown={e => e.preventDefault()}
-              onClick={() => onAction(action)}
-              aria-label={action.label}
-              aria-describedby={action.hint ? `${hintIdBase}-${action.id}` : undefined}
-              title={action.hint ?? action.label}
-            >
-              {copiedId === action.id ? <Check size={14} className="text-ok" /> : action.icon}
-              {/* The verb stays visible: an unlabelled two-squares glyph next to a
-                  comment box reads as "copy the comment", and a first-time user
-                  avoids it rather than guess. */}
-              {action.label}
-            </button>
-            {action.hint && <span id={`${hintIdBase}-${action.id}`} className="sr-only">{action.hint}</span>}
-          </Fragment>
-        ))}
+        {groupAction && actionButton(groupAction)}
         <button
           type="button"
           className={iconBtn}
@@ -1688,6 +1696,7 @@ export function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase
         className={`bg-bg border border-border rounded-md px-2.5 py-1.5 text-text text-[13px] font-body outline-hidden focus-ring resize-none leading-[20px] overflow-hidden placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis ${stacked ? 'w-full' : 'flex-1 min-w-[140px]'}`}
       />
       {controls}
+      {rowActions.length > 0 && <div className="basis-full w-full flex flex-wrap items-center gap-0.5 pt-1 border-t border-border">{rowActions.map(actionButton)}</div>}
       {/* No hand-off: the comment draft in this box's textarea is unsaved, and
           the agent hand-off navigates to the chat, which would discard it. A
           refused clipboard write is also recoverable in place (select and copy
@@ -1731,6 +1740,8 @@ export function useSelectionActions(
   onQuote?: (text: string, rect: DOMRect) => void,
   onAsk?: (text: string, rect: DOMRect) => void,
   copy: (text: string) => Promise<boolean> = copyToClipboard,
+  /** Quote's hint, for a host whose composer is not the main chat's. */
+  quoteHint?: string,
 ): SelectionAction[] {
   const actions: SelectionAction[] = []
 
@@ -1739,9 +1750,10 @@ export function useSelectionActions(
       id: 'quote',
       icon: <MessageSquareQuote size={12} />,
       label: i18nT('components.selectionToolbar.quote'),
-      // The pair's hints disambiguate each other: this one names the main
-      // conversation as the destination, Ask's names the Side Chat.
-      hint: i18nT('components.selectionToolbar.quote_hint'),
+      // The pair's hints disambiguate each other: by default this one names
+      // the main conversation as the destination, Ask's names the Side Chat.
+      // A host whose composer is not the main chat's passes its own.
+      hint: quoteHint ?? i18nT('components.selectionToolbar.quote_hint'),
       onClick: onQuote,
     })
   }

@@ -25,6 +25,7 @@ import pytest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
 from kiro_crew.messaging import auto_title
+from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import finished
 
@@ -1176,6 +1177,70 @@ class TestCleaning:
 
     def test_only_the_first_line_is_kept_and_quoting_is_trimmed(self):
         assert auto_title.clean_title('"Deploy the gateway".\nand more') == "Deploy the gateway"
+
+    @pytest.mark.parametrize(
+        "raw",
+        ["\nFix login bug", "\n\nFix login bug\n", "  \nFix login bug", "\r\nFix login bug"],
+    )
+    def test_a_reply_that_opens_with_a_blank_line_keeps_its_title(self, raw):
+        """The first line is read after the leading whitespace is dropped, as the
+        dashboard title cleaner does. Mutation: split before the ``lstrip`` -- red
+        with ``'' == 'Fix login bug'``, which the caller reads as "not nameable
+        yet" and leaves the conversation without a name."""
+        assert auto_title.clean_title(raw) == "Fix login bug"
+
+    def test_a_steering_marker_on_its_own_line_leaves_the_title(self):
+        """The real marker strip leaves ``"\\nFix login bug"`` when the
+        acknowledgement sat on its own line. Mutation: split before the
+        ``lstrip`` -- red."""
+        stripped = strip_steering_markers("[STEERING steer-abc123]\nFix login bug")
+        assert stripped.startswith("\n")
+        assert auto_title.clean_title(stripped) == "Fix login bug"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ('"Fix login bug"\r\nextra', "Fix login bug"),
+            ("Fix login bug\r\nextra", "Fix login bug"),
+            ("Fix login bug\r", "Fix login bug"),
+            ('"Fix login bug".\r\n', "Fix login bug"),
+        ],
+    )
+    def test_a_carriage_return_is_trimmed_with_the_quotes(self, raw, expected):
+        """A CRLF reply stored ``Fix login bug"\\r``: the closing quote stayed
+        because the ``\\r`` after it was not in the strip set. Mutation: drop
+        ``\\r`` from the strip set -- red."""
+        assert auto_title.clean_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("Fix login bug", "Fix login bug"),
+            ("   Fix login bug", "Fix login bug"),
+            ("\ufeffFix login bug", "\ufeffFix login bug"),
+            ("Fix login bug\u2028more", "Fix login bug\u2028more"),
+            ("\n\n", ""),
+            ("\nSKIP\n\nThe topic is unclear.", ""),
+        ],
+    )
+    def test_the_cases_the_blank_line_fix_does_not_touch(self, raw, expected):
+        """A byte-order mark is not stripped and a Unicode line separator inside
+        the reply does not end its first line; a blank-only reply is no title."""
+        assert auto_title.clean_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            "\nI cannot access that link",
+            "\r\nSorry, I can't see the linked document.\r\n",
+            "\n\nSKIP - the topic is not clear yet",
+        ],
+    )
+    def test_a_refusal_behind_a_blank_line_is_still_not_stored(self, reply):
+        """With the blank line dropped, these reach the verdict and prose checks
+        instead of reducing to an empty reply, and those must still discard them.
+        Mutation: drop the ``looks_like_prose`` branch -- red on the first two."""
+        assert auto_title.clean_title(reply) == ""
 
     def test_angle_brackets_are_dropped(self):
         """They open a link in Slack mrkdwn and a tag in Telegram HTML, and a

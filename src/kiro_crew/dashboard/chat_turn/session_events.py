@@ -4,7 +4,8 @@
 (``_on_todo_update``), a model fallback hop (``_on_model_fallback``, whose refusal hop
 drops the refused model's text, put back by the end-of-turn ``_restore_refused_text``)
 and a notice its harness reported (``_on_harness_notice``, with the end-of-turn
-``_finish_harness_notices``)."""
+``_finish_harness_notices``), or that its stream sent nothing for a minute after the
+prompt (``_arm_first_event_notice``)."""
 
 from __future__ import annotations
 
@@ -26,6 +27,9 @@ from kiro_crew.runtime_ownership import is_shared_chat_runtime
 from kiro_crew.security import redact
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from typing import Any
+
     from kiro_crew.dashboard.chat_runner import (
         STOP_REASON_REFUSAL,
         KiroCrewConfig,
@@ -678,6 +682,75 @@ def _finish_harness_notices(turn: _ChatTurn) -> None:
         _release_harness_notices(turn)
     except Exception:  # noqa: BLE001 - teardown must not raise
         logger.warning("harness notice rows failed for %s", turn.slot.key, exc_info=True)
+
+
+#: Seconds a prompt's stream may stay without any event before the turn says so.
+FIRST_EVENT_NOTICE_S = 60.0
+
+
+def _arm_first_event_notice(turn: _ChatTurn) -> None:
+    """Start the wait after which a turn whose stream sent nothing gets a notice row.
+
+    Armed when the prompt's stream opens, so admission, a cold start and the prompt
+    build, which come before it, never set it off. Any stream event disarms it
+    (``_disarm_first_event_notice``): a text or thinking chunk, a tool call, a
+    permission request, or a harness notice such as Claude Code's retry row, which
+    already tells the person the harness is alive. Every exit of the turn disarms it
+    too. It fires at most once and only says so: no retry, no cancel.
+    """
+    turn._first_event_wait = asyncio.get_running_loop().call_later(
+        FIRST_EVENT_NOTICE_S, _post_first_event_notice, turn
+    )
+
+
+async def _disarming_first_event_notice(
+    turn: _ChatTurn, events: AsyncIterator[Any]
+) -> AsyncIterator[Any]:
+    """*events*, with the first-event notice disarmed the moment the stream ends.
+
+    A stream that fails or ends before its first event leaves the loop for a
+    recovery arm that can wait for a backoff longer than the notice's wait. The
+    stream did not stay silent there, so the notice must not land in that wait:
+    this ``finally`` runs before the error or the end reaches the runner.
+    """
+    try:
+        async for event in events:
+            yield event
+    finally:
+        _disarm_first_event_notice(turn)
+
+
+def _disarm_first_event_notice(turn: _ChatTurn) -> None:
+    """Cancel a pending first-event notice; nothing when none is pending."""
+    wait = turn._first_event_wait
+    if wait is not None:
+        turn._first_event_wait = None
+        wait.cancel()
+
+
+def _post_first_event_notice(turn: _ChatTurn) -> None:
+    """The notice row for a stream that sent nothing for ``FIRST_EVENT_NOTICE_S``.
+
+    Held like a harness notice, so it never lands inside an open reply segment
+    (a recovery turn's slot can still end in one). Its sentence stays true after
+    the model answers, because the row stays in the transcript as the record of
+    the wait. Runs as a loop callback, so it never raises.
+    """
+    from kiro_crew.dashboard import gateway_notice as gn
+
+    turn._first_event_wait = None
+    seconds = int(FIRST_EVENT_NOTICE_S)
+    try:
+        turn._held_harness_notices.append(
+            (
+                f"ℹ️ The model sent nothing back for {seconds} s after the message was sent.",
+                gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FIRST_EVENT_WAIT, seconds=seconds),
+            )
+        )
+        if not _segment_open(turn):
+            _release_harness_notices(turn)
+    except Exception:  # noqa: BLE001 - a loop callback must not raise
+        logger.warning("first-event notice failed for %s", turn.slot.key, exc_info=True)
 
 
 def _announce_channel_pinned_veto(slot, new_agent: str, pinned: str, gn) -> None:

@@ -152,8 +152,8 @@ SPAWN_RUN_SCHEMA = ToolSchema(
         # Legacy solo-spawn fields: unadvertised and ignored, but accepted
         # so a skill or workflow that still sends them is not refused as
         # "unknown field".
-        FieldSpec("solo_reason", str, max_len=MAX_SHORT_STRING),
-        FieldSpec("solo_details", str, max_len=MAX_MEDIUM_STRING),
+        FieldSpec("solo_reason", str, max_len=MAX_SHORT_STRING, advertised=False),
+        FieldSpec("solo_details", str, max_len=MAX_MEDIUM_STRING, advertised=False),
         # Switchable context groups the sub-agent inherits. Explicit
         # ``default=True`` rather than the implicit ``None``: the semantic
         # default is "on", and without it an explicit JSON ``null`` cleans to
@@ -229,8 +229,8 @@ SPAWN_SUB_AGENTS_SCHEMA = ToolSchema(
         FieldSpec("include_lessons", bool, default=True),
         FieldSpec("include_project", bool, default=True),
         # Retired solo-spawn gate fields, accepted and ignored as on spawn_run.
-        FieldSpec("solo_reason", str, max_len=MAX_SHORT_STRING),
-        FieldSpec("solo_details", str, max_len=MAX_MEDIUM_STRING),
+        FieldSpec("solo_reason", str, max_len=MAX_SHORT_STRING, advertised=False),
+        FieldSpec("solo_details", str, max_len=MAX_MEDIUM_STRING, advertised=False),
     ],
 )
 
@@ -257,8 +257,10 @@ LEARN_ADD_SCHEMA = ToolSchema(
         # context builder gates injected lessons on repo_scope instead. The
         # "workspace required when scope='workspace'" rule is enforced in the
         # handler.
-        FieldSpec("scope", str, allowed=ALLOWED_LESSON_SCOPES, default="global"),
-        FieldSpec("workspace", str, max_len=MAX_SHORT_STRING, pattern=WORKSPACE_NAME_RE),
+        FieldSpec("scope", str, allowed=ALLOWED_LESSON_SCOPES, default="global", advertised=False),
+        FieldSpec(
+            "workspace", str, max_len=MAX_SHORT_STRING, pattern=WORKSPACE_NAME_RE, advertised=False
+        ),
     ],
 )
 
@@ -341,14 +343,19 @@ SESSION_LEDGER_RECORD_SCHEMA = ToolSchema(
 # arguments; the schema's job is to enforce exactly that.
 SESSION_LEDGER_READ_SCHEMA = ToolSchema(tool_name="session_ledger_read")
 
+#: Largest ``spawn_status`` ``offset`` (a 0-based transcript line).
+SPAWN_STATUS_OFFSET_MAX = 100_000_000
+#: Most transcript lines one ``spawn_status`` read returns; ``limit=0`` means no limit.
+SPAWN_STATUS_LIMIT_MAX = 2000
+
 SPAWN_STATUS_SCHEMA = ToolSchema(
     tool_name="spawn_status",
     fields=[
         FieldSpec("agent_id", str, required=True, max_len=64),
         # Paged / filtered reads of a running partial or retained full transcript
-        # (line-oriented in both states).
-        FieldSpec("offset", int, min_val=0, max_val=100_000_000),
-        FieldSpec("limit", int, min_val=0, max_val=2000),
+        # (line-oriented in both states). The tool list serves the same bounds.
+        FieldSpec("offset", int, min_val=0, max_val=SPAWN_STATUS_OFFSET_MAX),
+        FieldSpec("limit", int, min_val=0, max_val=SPAWN_STATUS_LIMIT_MAX),
         FieldSpec("grep", str, max_len=500),
     ],
 )
@@ -361,6 +368,8 @@ TASK_RUN_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("spec", str, required=True, max_len=MAX_LONG_STRING),
         FieldSpec("name", str, max_len=200),
+        # Unset: agent.subagent_memory decides whether the run's steps get memory.
+        FieldSpec("include_memory", bool),
     ],
 )
 

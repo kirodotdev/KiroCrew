@@ -156,6 +156,44 @@ def test_a_path_outside_any_repository_has_no_worktree(tmp_path, git_here):
     assert cw.repo_root("relative/path") is None
 
 
+def test_a_path_with_no_git_entry_above_it_runs_no_git(repo, tmp_path, monkeypatch):
+    """Each sandboxed git call costs several spawns; git cannot find a checkout without ``.git``."""
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    ran: list[str] = []
+    real_run_git = wt._run_git
+
+    def counting_run_git(args, cwd, **kw):
+        ran.append(cwd)
+        return real_run_git(args, cwd, **kw)
+
+    monkeypatch.setattr(wt, "_run_git", counting_run_git)
+    # The host may keep the test's temporary folder inside a checkout of its own.
+    real_lexists = os.path.lexists
+    inside = os.path.realpath(tmp_path)
+
+    def no_checkout_above(path):
+        if os.path.basename(path) == ".git" and not cw._contains(inside, path):
+            return False
+        return real_lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", no_checkout_above)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    plain = tmp_path / "plain" / "notes"
+    plain.mkdir(parents=True)
+    assert cw.repo_root(str(plain / "todo.md")) is None
+    assert cw.ensure("atlas", str(tmp_path / "ws"), str(plain)) is None
+    assert ran == []
+    # A checkout still answers through git, from a subfolder and from a new file alike.
+    assert cw.repo_root(os.path.join(repo, "docs", "new.md")) == os.path.realpath(repo)
+    assert ran == [os.path.realpath(os.path.join(repo, "docs"))]
+    # GIT_DIR names a repository without any ``.git`` entry, so git is asked.
+    monkeypatch.setenv("GIT_DIR", os.path.join(repo, ".git"))
+    ran.clear()
+    cw.repo_root(str(plain))
+    assert ran == [os.path.realpath(plain)]
+
+
 def test_a_repository_holding_the_crewmates_workspace_has_no_worktree(repo, tmp_path):
     """A home folder under git is not a repository the crewmate was handed."""
     ws = os.path.join(repo, "ws-atlas")
@@ -668,6 +706,13 @@ def test_paths_on_different_drives_are_not_contained(monkeypatch):
 
     monkeypatch.setattr(cw.os.path, "commonpath", other_drive)
     assert cw._contains("C:\\repo", "D:\\ws") is False
+
+
+def test_the_extended_spelling_of_a_folder_is_that_folder(tmp_path):
+    parent = str(tmp_path / "w" / "t")
+    assert cw._contains(parent, "\\\\?\\" + os.path.join(parent, "src")) is True
+    assert cw._contains("\\\\?\\" + parent, parent) is True
+    assert cw._contains(parent, "\\\\?\\" + str(tmp_path / "w" / "tx")) is False
 
 
 # ── job 3: removal with the crewmate ──

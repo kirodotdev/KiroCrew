@@ -45,7 +45,7 @@ from kiro_crew.session_allocation_parts.errors import (
     SessionClosingError,
     SessionEndingError,
 )
-from kiro_crew.session_idle_clock import turn_was_automated
+from kiro_crew.session_idle_clock import release_ends_a_turn, turn_was_automated
 from kiro_crew.session_lifecycle import adopt_parked_queue
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
 
@@ -224,6 +224,10 @@ class SessionRegistryState:
     #: request held at the door waits on. Created by ``begin_ending``, removed
     #: with the fence (waiters hold their own reference to it).
     ending_lifted: dict[str, asyncio.Event] = field(default_factory=dict)
+    #: Per fenced key whose holder also refuses a person's send while it holds it, the
+    #: refusal code a send is answered with (``begin_ending(refuse_sends=)``). Removed
+    #: with the fence.
+    send_refusals: dict[str, str] = field(default_factory=dict)
     #: Reservation tokens past the cold start's SPAWN DOOR (the pre-spawn fence
     #: check in ``get_or_create``) -- or holding a warm-pool claim, a live process
     #: from the claim on -- and not yet through registration: the span in
@@ -617,7 +621,7 @@ class SessionAllocationService:
             )
         return "; ".join(reasons) if reasons else None
 
-    def begin_ending(self, key: str) -> None:
+    def begin_ending(self, key: str, *, refuse_sends: str = "") -> None:
         """Raise the per-key ending fence: nothing lands under *key* until ``end_ending``.
 
         The run that owned the key is being ended by a caller that holds its
@@ -642,9 +646,12 @@ class SessionAllocationService:
         consistent, and the caller must be able to raise the fence before its
         first await. One fence per key, owned by the run claim's taker; a
         second ``begin_ending`` on a fenced key adds the reservations it now
-        sees.
+        sees. With *refuse_sends* the fence also turns a person's send to the key
+        away, answered with that code (:meth:`send_refusal`), until it lifts.
         """
         folded = self._owner._fold_key(key)
+        if refuse_sends:
+            self.state.send_refusals[folded] = refuse_sends
         pending = set(self._allocation_reservations.get(folded, ()))
         self.state.ending_keys.setdefault(folded, set()).update(pending)
         self.state.invalidated_reservations.update(pending)
@@ -663,10 +670,15 @@ class SessionAllocationService:
         """
         folded = self._owner._fold_key(key)
         self.state.ending_keys.pop(folded, None)
+        self.state.send_refusals.pop(folded, None)
         self.state.refused_spawns.pop(folded, None)
         lifted = self.state.ending_lifted.pop(folded, None)
         if lifted is not None:
             lifted.set()
+
+    def send_refusal(self, key: str) -> str:
+        """The code a person's send to *key* is refused with while its fence holds it, or ``""``."""
+        return self.state.send_refusals.get(self._owner._fold_key(key), "")
 
     async def wait_for_ending_fence(self, key: str, deadline: float | None) -> float | None:
         """Hold the caller until *key*'s ending fence lifts, bounded; return the wait's deadline.
@@ -778,6 +790,10 @@ class SessionAllocationService:
         if session is None or session.semaphore.locked():
             return False
         if session.retire_on_identity_change:
+            return False
+        registering = session.registering_task
+        if registering is not None and not registering.done():
+            # Registered, not yet claimed: the session is the starting turn's.
             return False
         # Idle Semaphore(1).acquire completes without suspending, keeping the
         # locked check and decrement atomic on the event loop.
@@ -967,6 +983,35 @@ class SessionAllocationService:
             runtime = await owner._get_or_bootstrap_run_runtime(
                 parent_session_key, agent=agent, cwd=cwd, start_priority=start_priority
             )
+            from kiro_crew.acp_backends import ACP_BACKEND_KAS
+            from kiro_crew.agent_sdk.chat_runtime_sharing import engine_shares_chats
+            from kiro_crew.kas_registry_loopback import host_is_registry_governed
+
+            if getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS:
+                harness = getattr(runtime, "_harness", None)
+                engine = getattr(harness, "bundle_engine_version", "") or getattr(
+                    harness, "relay_engine_version", ""
+                )
+                if host_is_registry_governed() or not engine_shares_chats(
+                    engine if isinstance(engine, str) else None
+                ):
+                    # One process per session below the floor every other KAS
+                    # multi-session path reads (``engine_shares_chats``), and where
+                    # this gateway serves the MCP registry loopback site, as in
+                    # ``kas_subagent_sharing.runtime_hosts_subagents``.
+                    self._deps.logger.info(
+                        "task-session: run engine %s does not take a second session "
+                        "here; %s keeps its own process",
+                        engine or "unknown",
+                        key,
+                    )
+                    return await owner.get_or_create(
+                        key,
+                        agent=agent,
+                        approval_policy=approval_policy,
+                        cwd=cwd,
+                        start_priority=start_priority,
+                    )
         # Reserve the key for the create-and-register window, as
         # ``get_or_create`` does, so ``has_allocation_reservation`` and
         # ``session_keys`` see a per-step session that is still being created.
@@ -1052,6 +1097,7 @@ class SessionAllocationService:
                     )
                     session.capability_member = prepared.member
                     self._install_work_dir_claim_probe(key, provider)
+                    session.registering_task = asyncio.current_task()
                     self._sessions[key] = session
                     self.advance_ownership_generation(key)
                     won_race_session = session
@@ -1107,6 +1153,7 @@ class SessionAllocationService:
         assert won_race_session is session
         await session.semaphore.acquire()
         session.turn_owner = asyncio.current_task()
+        session.registering_task = None
         try:
             # On KAS an unpinned step starts on kiro-cli's chat.defaultModel. Under
             # the turn semaphore, so no other claimant runs a turn before it lands.
@@ -1279,6 +1326,8 @@ class SessionAllocationService:
         entries are queued on the key are woken once the lease is free.
         """
         key = self._owner._fold_key(key)
+        # Read first, as reading clears it: the work this release schedules runs turns.
+        ends_a_turn = release_ends_a_turn()
         if self._owner.absorb_orphaned_release(key):
             # The permit this task held died with a session ``reset`` popped;
             # the occupant under the key now (if any) is a successor whose
@@ -1337,7 +1386,9 @@ class SessionAllocationService:
                 session.last_used = time.monotonic()
                 # Read in the releasing turn's own context, where its entry point
                 # declared who started it; the idle sweep picks the timeout from it.
-                session.last_turn_automated = turn_was_automated()
+                # A release that ends no turn keeps the mark the last turn left.
+                if ends_a_turn:
+                    session.last_turn_automated = turn_was_automated()
                 # Every surface ends a turn here, so this is the one point that
                 # sees a channel turn finish without knowing its transport
                 # (``on_session_released``). The observer only schedules work; a
@@ -1682,6 +1733,8 @@ _ALLOCATION_OWNERS: tuple[str, ...] = (
     "kiro_crew.session_allocation_parts.companions",
     "kiro_crew.session_allocation_parts.memory_policy",
     "kiro_crew.session_allocation_parts.eviction",
+    "kiro_crew.session_allocation_parts.pool_claim",
+    "kiro_crew.session_allocation_parts.scratch_cwd",
     "kiro_crew.session_allocation_parts.get_or_create",
 )
 #: Project names this module bound before the owners existed that only the owners read.

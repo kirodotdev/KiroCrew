@@ -353,15 +353,17 @@ concurrency group, and their version derivation.
 | `sign-and-notarize.yml` | reusable publish | Four chained jobs (`sign`, `notarize`, `blockmap`, `publish`) covering the whole macOS trust chain and the mac feed write. `blockmap` holds no credentials and builds the differential-update blockmap from the notarized zip with the pinned electron-builder; `publish` writes it beside the zip before the feed, only when it was built from the bytes the CDN serves, and goes on without it when it is missing (that version's updates are then full downloads). Called THREE TIMES by each trigger: once for the universal DMG (`feed/<channel>/latest-mac.yml`) and once per single-arch DMG with `mac_variant: arm64 \| x64` + `mac_artifact`, which suffixes every shared key, artifact and in-artifact zip name with the arch and writes `feed/<channel>/<arch>/latest-mac.yml`. All three are required lanes on `release.yml`, and the promotion bundle carries all three zip/DMG pairs (`mac_zip[_<arch>]` / `dmg[_<arch>]` roles). |
 | `publish-docker.yml` | reusable publish | Multi-arch (`linux/amd64,linux/arm64`) image built from the same wheel, pushed to `ghcr.io/<owner>/kirocrew`. A stable release also moves `:insider` when the insider guard advances. |
 | `publish-installer.yml` | independent publish | Publishes `cli.sh` to the distribution bucket root. Triggered by a push to `main` touching `cli.sh` (path-filtered), plus manual dispatch. **Not** part of a channel release. |
+| `publish-helm.yml` | independent publish | Packages `deploy/helm/kiro-crew` and pushes it to `oci://ghcr.io/<owner>/charts/kiro-crew` under its own `Chart.yaml` version, attests the digest and checks an anonymous pull. Manual dispatch from `main`, or a GitHub Release a person publishes. A chart version already in the registry is never pushed again. **Not** part of a channel release: the chart is versioned separately and pins its Kiro Crew image by digest. |
 
 Release-adjacent, deliberately outside the release path:
 
 | Workflow | Role |
 |---|---|
-| `ota-test.yml` | End-to-end macOS auto-update proof: builds two real app versions signed with one throwaway self-signed identity in a temp keychain, serves a local feed, drives consent over the Chrome DevTools Protocol, and asserts the on-disk bundle version flips and the app relaunches. A second leg pads the update ZIP past 1.1 GiB with incompressible bytes, the size at which the macOS updater once crashed mid-install. Nightly at `40 8 * * *` plus dispatch. Proves the **swap mechanism**, not Gatekeeper acceptance. Needs no secrets. |
+| `ota-test.yml` | End-to-end macOS auto-update proof: builds two real app versions signed with one throwaway self-signed identity in a temp keychain, serves a local feed, drives consent over the Chrome DevTools Protocol, and asserts the on-disk bundle version flips and the app relaunches. A second leg pads the update ZIP past 1.1 GiB with incompressible bytes, the size at which the macOS updater once crashed mid-install. Nightly at `40 8 * * *` plus dispatch. A `universal-to-arm64` leg installs the universal build and asserts the local feed log shows a `feed/<channel>/arm64/latest-mac.yml` request and none for the channel root, and the swapped binary is arm64. Proves the **swap mechanism**, not Gatekeeper acceptance. Needs no secrets. |
 | `docker-smoke.yml` | PR gate on the container contract (amd64, load-to-daemon, no push). |
 | `pages.yml` | Deploys the marketing site in `site/` to GitHub Pages on `main`, path-scoped to `site/**`. |
 | `ship-report.yml` | Daily (3am PDT) merged-PR summary to Slack. Not a release step. |
+| `kas-al2-build.yml` | Manual dispatch only. Builds the Amazon Linux 2 KAS pieces (`packaging/kas-al2/`: Node and onnxruntime, linux-x64 and linux-arm64), runs their `verify` checks on amazonlinux:2 and amazonlinux:2023, and uploads the outputs, sha256 files, provenance and wall times as run artifacts. No credentials and no upload. |
 | `build-ffmpeg-decoder.yml` | Builds the minimal audio-only ffmpeg decoder the desktop app ships, per platform; manual dispatch publishes it as its own GitHub release, which the desktop build pins by size and SHA-256. Cut once per ffmpeg bump, never on a schedule. |
 
 ## Where artifacts land
@@ -653,7 +655,9 @@ wheel and `kirocrew kas install`, which stays the fallback and migration path.
 - **Build.** `build-platform-wheels.yml` (after `build-wheel.yml` in the same run), one leg per tag on the host
   it is for: `scripts/kas_platform_wheel.py build` stages the engine with the
   backend's own installer (every byte against the pinned manifest, the staged Node
-  run once) and `trim_for_shipping`, then writes the wheel. Each leg is also its
+  run once) and `trim_for_shipping`, writes the engine's notices into the tree
+  (`packaging/kas_notices.py`, as the desktop staging does; a package with no
+  license text fails the leg), then writes the wheel. Each leg is also its
   wheel's gate: `verify` fails unless the wheel holds the pinned engine with the
   manifest's digests and a Node for its tag, and a clean install must report
   `(built into the wheel)` with nothing downloaded and pass the same
@@ -1000,12 +1004,34 @@ What each consumer does with it:
   is updated. The gateway itself keeps running, and every verification or
   parse failure degrades to the ordinary dismissible prompt: the floor fails
   toward freedom, never toward coercion.
+- **Desktop bundles and containers** take no update verdict from the CLI
+  feed, and read it for this one field. Neither has a channel file, so the
+  lane is the one the running build was cut from (an LTS desktop reads
+  `lts`; a promoted stable build with an rc stamp reads stable). The gateway
+  verifies that lane's `latest-cli.json` the same way and keeps the floor
+  only when it is below it. A desktop bundle's offer and bytes stay the
+  app's own feed's, which is published apart from the CLI's: while the build
+  the app offers is still below the floor, the prompt stays an ordinary one
+  that can be closed. That holds for this feed floor alone: when the policy
+  floor (`updates.min_version`) binds the install, the prompt stays locked. A
+  container keeps the floor only once the newer image can be pulled from
+  GHCR: the prompt then shows the `docker pull` command for that image.
+  Before the image is published the container shows nothing, because a floor
+  with nothing to pull asks for what nobody can do. The signature check runs
+  the system `openssl`, looked up in the system folders only. A plain Windows
+  host has none there, so a Windows desktop app drops the feed floor like any
+  unverified one; the policy floor does not depend on it.
 - **The installer** verifies the field's format and otherwise ignores it — it
   always installs the signed version, which is exactly how a floored install
   gets satisfied.
 - **The enterprise governance pin** (`updates.min_version` in
   `security_policy.json`) is independent and OR'd with the feed floor;
   either alone makes the update mandatory.
+- **The desktop app's "Update ready" dialog**, shown once the app has
+  downloaded a build, reads the same `update_required` verdict: for a build
+  that reaches the floor it cannot be closed until the person sets the build
+  to install on quit
+  ([governance.md](../system-specs/modules/governance.md#update-pins-updates--policy-only)).
 
 Rules for setting the floor:
 
@@ -1014,6 +1040,9 @@ Rules for setting the floor:
 - Never set it in the same release that introduces floor support: clients
   only learn to read the field after updating once, so a floor only moves
   clients that already run a floor-aware build.
+- The floor locks a desktop app's prompt only once the app's own feed offers
+  a build that reaches it. After a floored release, check that feed as in
+  [Verifying a release](#verifying-a-release).
 - Clear or lower it only to roll back a mistake; installs above the floor are
   never affected. `cli-manifest.py` refuses a floor above the manifest's own
   version and any non-bare-release value at publish time.

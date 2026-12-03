@@ -113,10 +113,11 @@ from kiro_crew.dashboard.token_auth import (
     generate_token,
     parse_duration,
 )
+from kiro_crew.dashboard.urls import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.executors import discovery_executor
 from kiro_crew.external_text import redact_external_text as _redact_external
-from kiro_crew.gateway_identity import gateway_id
+from kiro_crew.gateway_identity import cached_gateway_id, gateway_id
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self
 from kiro_crew.security_posture import build_posture_snapshot_async, posture_counts_async
 from kiro_crew.session_workspace import is_valid_id
@@ -177,10 +178,10 @@ _AGENT_STREAM_HOLD_MAX = 1 << 16
 # UNAUTHENTICATED on the cold-start path (see the SECURITY CONTRACT on index());
 # no server/user/session state may be injected.
 #
-# Marker phrase embedded in the fallback body. Exported so out-of-process
-# probes (e.g. `kirocrew token`'s stale-dashboard warning) can detect that
-# the gateway is serving the fallback without duplicating the wording.
-DASHBOARD_HTML_NOT_FOUND_MARKER = "Dashboard HTML not found"
+# The marker phrase embedded in the fallback body is defined in
+# `kiro_crew.dashboard.urls` (imported above) so out-of-process probes (e.g.
+# `kirocrew token`'s stale-dashboard warning) can detect that the gateway is
+# serving the fallback without importing this module or duplicating the wording.
 _DASHBOARD_HTML_NOT_FOUND = (
     f"<h1>{DASHBOARD_HTML_NOT_FOUND_MARKER}</h1>"
     "<p>The gateway is running but could not read the dashboard's"
@@ -362,11 +363,13 @@ async def _liveness_payload(request: web.Request) -> dict[str, object]:
     just opened, which IS a direct-local request, so the gate does not fence off
     the caller that needs it. It is minted on first read
     (:func:`kiro_crew.gateway_identity.gateway_id`) and reveals nothing about the
-    machine: a random id, not a derived one. It is read in a worker thread: the
-    first read on a fresh data home mints the file, and ``/api/health`` is the
-    most-polled route there is, so a stalled filesystem would otherwise stall the
-    loop that answers every other request. Later reads are served from the
-    module's cache and the hop costs only a thread round-trip.
+    machine: a random id, not a derived one. The first read is in a worker thread:
+    on a fresh data home it mints the file, and ``/api/health`` is the most-polled
+    route there is, so a stalled filesystem would otherwise stall the loop that
+    answers every other request. Later reads come from the module's cache on the
+    loop, with no thread hop: the desktop app kills a gateway that misses about a
+    minute of ``/api/live`` probes, and a probe queued behind a stalled default
+    executor would land that kill before the stall watchdog writes its stack dump.
     """
     payload: dict[str, object] = {"ok": True}
     if is_direct_local_request(request) and check_host(request):
@@ -380,7 +383,7 @@ async def _liveness_payload(request: web.Request) -> dict[str, object]:
                 "app": "kirocrew",
                 "version": kiro_crew.__version__,
                 "edition": edition.EDITION,
-                "gateway_id": await asyncio.to_thread(gateway_id),
+                "gateway_id": cached_gateway_id() or await asyncio.to_thread(gateway_id),
             }
         )
         # The off-loop watchdog's sustained-lag reading, for a local probe
@@ -764,6 +767,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _APP_MODEL_SPEC,
         _APP_MUTE_SESSIONS_SPEC,
         _EDITABLE_CONFIG,
+        _MODEL_PIN_MAX_LEN,
+        _MODEL_PIN_NAME_MAX_LEN,
         _MODEL_PIN_PATTERN,
         _acp_backend_patch_values,
         _agent_values,

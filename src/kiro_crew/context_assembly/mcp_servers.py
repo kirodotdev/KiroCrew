@@ -56,6 +56,7 @@ _STATE_LABELS = (
     ("needs_sign_in", "waiting for a person to sign in"),
     ("failed", "failed to start"),
     ("disabled", "switched off"),
+    ("secret_withheld", "on, but held back for a secret:// reference in its env"),
     ("registry_dropped", "left out by the organization's MCP registry"),
 )
 
@@ -66,11 +67,14 @@ _ROW_NAME_CAP = 12
 #: session past the bound is told its settled states once more, nothing else.
 _TOLD_SESSIONS = 512
 
+#: kiro-cli's Tool Search can defer Kiro Crew's own servers (``agent_sdk.tool_search``),
+#: so the wait tool may need a load first; the rule names that load as allowed.
 _CONNECTING_RULE = (
     "If this request needs a server that is still starting: tell the user so in "
     "one short natural sentence, in their language; call "
     f"{MCP_SERVER_WAIT_TOOL} with its name, once, before any other tool, and do "
-    "not use a different tool in its place; then load its tool, use it and "
+    "not use a different tool in its place (if your tool list lacks it, load it "
+    "with tool_search first); then load its tool, use it and "
     "finish the task in this turn. If the wait says it is still not ready, say "
     "so, do what you can without it, and say they can ask again shortly. "
 )
@@ -87,6 +91,22 @@ _FAILED_RULE = (
     "and that in a dashboard chat the chat menu's MCP servers list shows this "
     "session's error. "
 )
+#: Its switches read on, so switching it on is the one fix that does nothing.
+_SECRET_WITHHELD_RULE = (
+    "For one held back for a secret:// reference, never say it is switched off or "
+    "tell the user to switch it on: say its env holds a secret:// reference, which "
+    "only the MCP gateway resolves, and that to use it they turn on Share for it in "
+    "MCP Servers, Sharing tab, check that the secret it names is stored in the Crew "
+    "vault, then start a new chat. "
+)
+#: Under a registry the gateway serves none of the user's own servers, so Share
+#: cannot help there and the rule does not point at it.
+_SECRET_WITHHELD_REGISTRY_RULE = (
+    "For one held back for a secret:// reference, never say it is switched off or "
+    "tell the user to switch it on or share it: say its env holds a secret:// "
+    "reference, and that this install is MCP registry-governed, where no secret:// "
+    "reference is resolved for their own servers while that mode is on. "
+)
 #: The key the reader's answer carries the session's CONNECTED servers under,
 #: beside the not-ready states (``agent_sdk.mcp_problems.session_mcp_states``).
 CONNECTED = "connected"
@@ -98,6 +118,23 @@ _NOT_TRACKED_RULE = (
     "A server that is in no line may be one of those not tracked: look for its "
     "tools in your tool list, and do not wait for it. "
 )
+
+
+def _registry_mode() -> bool:
+    """True when this install declares MCP registry mode; False when that cannot be read."""
+    # Call time, as the composition contract holds every owner to.
+    from kiro_crew import agent as agent_mod
+
+    try:
+        return agent_mod._mcp_registry_mode()
+    except Exception:  # noqa: BLE001 - a block is never worth a failed turn
+        logger.debug("MCP registry mode unreadable", exc_info=True)
+        return False
+
+
+def _secret_withheld_rule() -> str:
+    """What a turn is told to say about a server held back for a ``secret://`` reference."""
+    return _SECRET_WITHHELD_REGISTRY_RULE if _registry_mode() else _SECRET_WITHHELD_RULE
 
 
 #: How every block's fence opens; the nonce and ``>>>`` follow.
@@ -213,6 +250,7 @@ def render(
         + (_CONNECTING_RULE if states.get("connecting") else "")
         + (_SETTLED_RULE if settled else "")
         + (_FAILED_RULE if states.get("failed") else "")
+        + (_secret_withheld_rule() if states.get("secret_withheld") else "")
         + (_NOT_TRACKED_RULE if not_tracked > 0 else "")
         + "Never say such a server or its tools do not exist.\n\n"
     )

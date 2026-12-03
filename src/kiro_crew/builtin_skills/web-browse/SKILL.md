@@ -50,8 +50,9 @@ server is the **web-preview** marker (the dashboard's Preview tab) unless the
 user told you its origin is listed; a refusal means it is not, so ask them to
 add it or to open it themselves.
 
-The gate does not resolve DNS: an internal hostname passes it, so a successful
-`navigate` is not proof the host is public.
+The gate looks a host name up and refuses it when it points at a private
+address, but a name whose answer changes after that lookup can still get
+through, so a successful `navigate` is not full proof the host is public.
 
 ## Not set up, or disabled
 

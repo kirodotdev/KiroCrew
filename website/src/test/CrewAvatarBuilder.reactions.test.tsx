@@ -15,6 +15,7 @@ import CrewAvatarBuilder from '../components/CrewAvatarBuilder'
 import type { CrewAvatarOverride } from '../components/CrewAvatar'
 import { AVATAR_STATES, type RetiredCue } from '../lib/crewAvatarState'
 import { playPreset } from '../hooks/useNotificationSound'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 vi.mock('../hooks/useNotificationSound', async importOriginal => {
   const actual = await importOriginal<typeof import('../hooks/useNotificationSound')>()
@@ -173,6 +174,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     const saved = lastSaved(onSave) as Ghost
     expect(saved.kind).toBe('ghost')
     expect(saved.motions).toEqual({ done: 'nod' })
+    await waitForMenuFocusRestore()
   })
 
   it('never normalizes a stored motion away for matching the default', async () => {
@@ -188,6 +190,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     const saved = lastSaved(onSave) as Ghost
     expect(saved.motions).toEqual({ done: 'bounce' })
     expect(saved.sounds).toEqual({ error: 'pop' })
+    await waitForMenuFocusRestore()
   })
 
   it('stores "Still" as the opt-out it is, not as an absence', async () => {
@@ -196,6 +199,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     await chooseMotion('error', 'Still')
     apply()
     expect((lastSaved(onSave) as Ghost).motions).toEqual({ error: 'none' })
+    await waitForMenuFocusRestore()
   })
 
   it('reactions alone are a complete override — no traits, so the seeded face stays', async () => {
@@ -208,6 +212,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     const saved = lastSaved(onSave) as Ghost
     expect(saved.traits).toBeUndefined()
     expect(saved.motions).toEqual({ done: 'sparkle' })
+    await waitForMenuFocusRestore()
   })
 
   it('carries a chosen sound through Apply', async () => {
@@ -216,6 +221,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     await chooseSound('done', 'Chime')
     apply()
     expect((lastSaved(onSave) as Ghost).sounds).toEqual({ done: 'chime' })
+    await waitForMenuFocusRestore()
   })
 
   it('the silent row clears a state back to no sound', async () => {
@@ -224,6 +230,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     await chooseSound('done', 'No sound')
     apply()
     expect(lastSaved(onSave)).toBeNull()
+    await waitForMenuFocusRestore()
   })
 
   it('previews a chosen sound through the shared synth, and cannot preview none', async () => {
@@ -234,6 +241,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     await chooseSound('working', 'Blip')
     fireEvent.click(screen.getByTestId('avatar-state-sound-preview-working'))
     expect(vi.mocked(playPreset)).toHaveBeenCalledWith('blip', 0.4)
+    await waitForMenuFocusRestore()
   })
 
   it('names the row on its reset link, so the two reset scopes are told apart', () => {
@@ -256,6 +264,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     const saved = lastSaved(onSave) as Ghost
     expect(saved.motions).toEqual({ error: 'droop' })
     expect(saved.sounds).toBeUndefined()
+    await waitForMenuFocusRestore()
   })
 
   it('pre-fills from the stored record', () => {
@@ -301,6 +310,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     expect(screen.getByTestId('avatar-state-motion-done')).toHaveTextContent('Nod')
     apply()
     expect((lastSaved(onSave) as Ghost).motions).toEqual({ done: 'nod' })
+    await waitForMenuFocusRestore()
   })
 
   it('names the key when the last motion is cleared, so the clear reaches the wire', async () => {
@@ -360,6 +370,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     const saved = lastSaved(onSave) as Ghost
     expect(saved.motions).toEqual({ done: 'nod' })
     expect('sounds' in saved).toBe(false)
+    await waitForMenuFocusRestore()
   })
 
   it('a reactions-only crew that clears its last reaction resets instead of sending empty maps', () => {
@@ -393,6 +404,7 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     const saved = lastSaved(onSave) as Ghost
     expect('traits' in saved).toBe(false)
     expect(saved.motions).toEqual({ done: 'nod' })
+    await waitForMenuFocusRestore()
   })
 
   it('reset to the default face clears the reactions too, and says so on the link', () => {
@@ -497,5 +509,6 @@ describe('CrewAvatarBuilder — Reactions pane', () => {
     const saved = lastSaved(onSave) as Ghost
     expect(saved.motions).toEqual({ done: 'nod', error: 'droop' })
     expect('expressions' in saved).toBe(false)
+    await waitForMenuFocusRestore()
   })
 })

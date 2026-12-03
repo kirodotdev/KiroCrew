@@ -70,7 +70,6 @@ from kiro_crew.apps.plugin_import import (
     read_manifest_name,
 )
 from kiro_crew.apps.scaffold import scaffold_app
-from kiro_crew.cli_server import _marker_port, resolve_client_port
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import (
     ConfigReadError,
@@ -155,7 +154,7 @@ from kiro_crew.memory_stores import (
     retire_unpublished_allocation,
 )
 from kiro_crew.platform import redact_log_via_context
-from kiro_crew.port_resolution import resolve_client_port_ex
+from kiro_crew.port_resolution import _marker_port, resolve_client_port, resolve_client_port_ex
 from kiro_crew.project_scope import scope_is_admissible, scope_selector_is_inadmissible
 from kiro_crew.secrets.migrate import (
     MigrationConflictError,
@@ -919,6 +918,7 @@ __all__ = sorted(
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.cli_commands_agent import (  # noqa: F401
         _LEFTOVER_FAILED,
+        _agent_backend_or_exit,
         _agent_list_label,
         _agent_list_model,
         _agent_model_or_exit,
@@ -956,12 +956,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _run_app_mcp_server,
         _set_app_config_value,
         _set_folded_app_switch,
-        _shell_quoted,
         _warn_backend_not_stopped,
         _warn_hooks_need_restart,
     )
     from kiro_crew.cli_commands_cron import (  # noqa: F401
         _CHANNEL_ID_HINT,
+        _CRON_LIST_ERROR_CHARS,
         _CRON_LIST_UNGROUPED,
         _cron,
         _cron_add,
@@ -970,6 +970,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cron_dispatch,
         _cron_folder_label,
         _cron_folder_ref,
+        _cron_list_cell,
+        _cron_list_clip,
+        _cron_list_health_note,
         _cron_model,
         _cron_preview,
         _cron_update_not_found,
@@ -1014,6 +1017,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.cli_commands_memory import (  # noqa: F401
         _EXPORT_EPISODIC_LIMIT,
         _EXPORT_EVENTS_LIMIT,
+        _FORGET_PREVIEW_CHARS,
         _IMPORT_EMBED_NOTE,
         _IMPORT_FACET_KEYS,
         _IMPORTED_COLLECTIONS,
@@ -1024,6 +1028,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SEARCH_MODEL_LOAD_TIMEOUT_SECS,
         _admitted_store_path,
         _finding_store_suffix,
+        _forget_shown_value,
+        _import_skip_hint,
         _interactive_terminal,
         _markdown_memory_store,
         _memory_backup_cmd,
@@ -1032,6 +1038,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _memory_create_store,
         _memory_dream,
         _memory_forget,
+        _memory_forget_file,
         _memory_search_embedding,
         _memory_search_history,
         _memory_shadow,

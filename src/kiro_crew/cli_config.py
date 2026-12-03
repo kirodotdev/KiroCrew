@@ -716,7 +716,7 @@ def _run_editor(editor: str, path: Path) -> int:
     Ctrl-C is the editor's to handle, but the terminal also sends it to this process
     while the editor runs a shell command, so SIGINT is ignored here until it exits.
     """
-    with subprocess.Popen([editor, str(path)]) as proc:
+    with subprocess.Popen([editor, str(path)], env=dict(os.environ)) as proc:
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
             return proc.wait()
@@ -1405,6 +1405,12 @@ def _declared_enum_value(key: str, value: object) -> object:
     entry = _declared_entry(key)
     if entry is None or not entry.enum_values:
         return value
+    if key == "memory.inject_lessons_per_turn" and isinstance(value, bool):
+        # Was a boolean before it had a shadow mode: `true` / `false` still
+        # write its mode, as a stored bool reads.
+        from kiro_crew.config.memory_sections import inject_lessons_per_turn_mode_from
+
+        return inject_lessons_per_turn_mode_from(value)
     if value in entry.enum_values:
         return value
     if key == "stt.provider" and isinstance(value, str):

@@ -3,6 +3,10 @@ import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Download, Loader2, X } from 'lucide-react'
 
 import { i18nT } from '../i18n/t'
+import { updateInfoQuery } from '../api/updateInfoQuery'
+import { useAppSelector } from '../store'
+import { foldStableStamp } from '../utils/displayVersion'
+import { compareVersions } from '../utils/releaseVersion'
 import type { UpdateState } from '../hooks/useUpdateSubscription'
 import { editionOwnsUpdatePrompts, gatewayStopCommand } from '../hooks/useUpdateSubscription'
 import { useInstallDispatch } from '../hooks/useInstallDispatch'
@@ -70,6 +74,10 @@ function UpdateReadyDialog({ label, children }: { label: string; children: React
  * this prompt before the reload, and a staged build re-offers itself through
  * the About card and nav dot. Only a LIVE 'downloaded' event interrupts.
  *
+ * Below the minimum version the dialog is `locked` (see there) until the
+ * build is set to install on quit: it cannot be closed, and a replayed state
+ * opens it too.
+ *
  * No-ops entirely in the browser (query cache never gets populated without
  * the Electron preload), so it's safe to mount unconditionally in App.
  */
@@ -109,22 +117,49 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
     armed, canArmOnQuit, canRestartNow, restartNow, restartNowPending, restartNowFailed,
   } = useInstallDispatch(update)
 
+  // Mandatory update: the gateway says this install is below the minimum
+  // version, and the downloaded build reaches it. The dialog is then locked
+  // (no close control; neither an earlier Later nor a reload keeps it shut)
+  // only until the person sets the build to install on quit, and only while
+  // that button can be pressed. Once set, it can be closed.
+  // Nothing restarts until the person presses the restart button.
+  const gwRequired = useAppSelector(s => s.dashboard.status?.update_required === true)
+  const gwMinVersion = useAppSelector(s => s.dashboard.status?.update_min_version) || ''
+  const downloaded = update?.state === 'downloaded'
+  // The followed channel: a promoted stable build keeps its candidate's stamp
+  // and is folded before the comparison, as the update-found prompt does. A
+  // read that fails leaves the stamp unfolded, so the dialog stays the ordinary
+  // one: like every other floor check, it fails toward the closable dialog.
+  const { data: info } = useQuery({ ...updateInfoQuery, enabled: downloaded && gwRequired })
+  // An unorderable version or floor never locks the dialog.
+  const required = downloaded && gwRequired && !!update.version
+    && (compareVersions(foldStableStamp(update.version, info?.channel), gwMinVersion) ?? -1) >= 0
+  const locked = required && !installMutation.isError && !armed && canArmOnQuit
+  // A dialog the lock opened stays until the person closes it: an arm that
+  // succeeds or fails drops the lock, and what it says must still show.
+  const [lockOpened, setLockOpened] = useState(false)
+  if (locked && !lockOpened) {
+    setLockOpened(true)
+    setDismissed(null)
+  }
+  if (!locked && lockOpened && dismissed !== null) setLockOpened(false)
+
   // An edition whose own update widget owns the prompts (editionOwnsUpdatePrompts)
   // gets no ready dialog: on its lane `downloaded` also answers an arm the widget
   // made, and the widget already says when that update installs.
-  const open = !!update && update.state === 'downloaded' && !update.replayed && dismissed === null && !held
-    && !editionOwnsUpdatePrompts(update)
+  const open = downloaded && !held && !editionOwnsUpdatePrompts(update)
+    && (locked || ((lockOpened || !update.replayed) && dismissed === null))
 
   // Escape dismisses the modal (unless an install is in flight), matching the
   // backdrop-click affordance and keeping the overlay keyboard-accessible.
   useEffect(() => {
-    if (!open) return
+    if (!open || locked) return
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !installing) setDismissed('ready')
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [open, installing])
+  }, [open, locked, installing])
 
   // A live 'installing' push takes over the whole screen: the gateway is
   // being stopped ON PURPOSE, so every surface underneath is about to look
@@ -219,13 +254,15 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
 
   const version = update!.version || ''
   const notes = (update!.notes || '').trim()
-  const dismiss = () => { if (!installing) setDismissed('ready') }
+  const dismiss = () => { if (!installing && !locked) setDismissed('ready') }
   // The header is the dialog's status claim, so it follows a rejected request:
   // "Update ready" above a failure notice would leave both standing. Each key
   // stays a literal argument so the i18n key gate can resolve it.
   const header = installMutation.isError
     ? i18nT('components.updateModal.install_failed')
-    : i18nT('components.updateModal.update_ready')
+    : required
+      ? i18nT('components.updateFoundModal.update_required')
+      : i18nT('components.updateModal.update_ready')
 
   return (
     // The dismissible "update ready" dialog is ordinary chrome, not the
@@ -239,11 +276,12 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
     // the body-level overlay root, a separate stacking context, while a z-[100] in THIS
     // context would tie the DOM-earlier takeover and win on document order,
     // painting a dismissible dialog over the surface meant to hide everything.
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- the scrim is a button unless the dialog is locked; a locked one dismisses nothing, so it is presentation, as in UpdateFoundModal
     <div
       className="fixed inset-0 z-[65] bg-bg/80 backdrop-blur-xs flex items-center justify-center animate-rise p-safe"
-      role="button"
+      role={locked ? 'presentation' : 'button'}
       tabIndex={-1}
-      aria-label={i18nT('components.updateModal.dismiss_update_dialog')}
+      aria-label={locked ? undefined : i18nT('components.updateModal.dismiss_update_dialog')}
       // Only dismiss when the click lands on the backdrop itself, not when it
       // bubbles up from the dialog — avoids needing a stopPropagation handler
       // (and its a11y warning) on the non-interactive dialog element.
@@ -256,15 +294,17 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
             <Download className="lucide-inline text-accent" size={16} />
             <span className="text-sm font-semibold text-text">{header}</span>
           </div>
-          <button
-            type="button"
-            className="text-muted hover:text-text cursor-pointer bg-transparent border-none disabled:opacity-50"
-            onClick={dismiss}
-            disabled={installing}
-            aria-label={i18nT('components.updateModal.dismiss')}
-          >
-            <X size={16} />
-          </button>
+          {!locked && (
+            <button
+              type="button"
+              className="text-muted hover:text-text cursor-pointer bg-transparent border-none disabled:opacity-50"
+              onClick={dismiss}
+              disabled={installing}
+              aria-label={i18nT('components.updateModal.dismiss')}
+            >
+              <X size={16} />
+            </button>
+          )}
         </div>
 
         <div className="px-4 py-3 text-sm text-text">
@@ -276,6 +316,12 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
           )}
           {armed && (
             <p data-testid="update-modal-armed">{i18nT('components.updateModal.armed_installs_on_quit', { version })}</p>
+          )}
+          {required && !installMutation.isError && (
+            // Why the update is required.
+            <p data-testid="update-modal-required-note" className="mt-2 text-[12px] text-danger">
+              {i18nT('components.updateFoundModal.this_version_is_below_minimum', { version: gwMinVersion })}
+            </p>
           )}
           {notes && (
             <p className="mt-2 text-[13px] text-muted whitespace-pre-wrap max-h-40 overflow-auto">{notes}</p>
@@ -324,14 +370,16 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
         </div>
 
         <div className="flex items-center justify-end gap-2 px-4 py-2.5 border-t border-border bg-bg-elevated">
-          <button
-            type="button"
-            className="px-3 py-1.5 text-sm text-muted hover:text-text bg-transparent border-none cursor-pointer disabled:opacity-50"
-            onClick={dismiss}
-            disabled={installing}
-          >
-            {i18nT('components.updateModal.later')}
-          </button>
+          {!locked && (
+            <button
+              type="button"
+              className="px-3 py-1.5 text-sm text-muted hover:text-text bg-transparent border-none cursor-pointer disabled:opacity-50"
+              onClick={dismiss}
+              disabled={installing}
+            >
+              {i18nT('components.updateModal.later')}
+            </button>
+          )}
           {armed ? (
             canRestartNow && (
               <button

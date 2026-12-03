@@ -18,8 +18,18 @@ import dashboardReducer from '../store/dashboardSlice'
 import ShortcutsModal from '../components/ShortcutsModal'
 import type { RootState } from '../store'
 import { stubAppConfirm } from './appConfirmStub'
+import { api } from '../api/client'
 
 beforeEach(() => localStorage.clear())
+
+// Tests here set navigator.platform as an OWN property, and some never undo it,
+// so a later test inherited Mac glyphs by order. Each test ends on the
+// platform the file started with: the exact prior descriptor, or none.
+const startPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+afterEach(() => {
+  if (startPlatform) Object.defineProperty(navigator, 'platform', startPlatform)
+  else Reflect.deleteProperty(navigator, 'platform')
+})
 
 describe('formatShortcut', () => {
   const setPlatform = (val: string) => Object.defineProperty(navigator, 'platform', { value: val, configurable: true })
@@ -51,8 +61,6 @@ describe('formatShortcut', () => {
   })
 
   it('shows Tab as ⇥ on macOS and as Tab elsewhere', () => {
-    const prev = navigator.platform
-    onTestFinished(() => setPlatform(prev))
     setPlatform('MacIntel')
     expect(formatShortcut({ id: 't', key: 'Tab', shift: true, group: 'actions' })).toBe('\u21e7\u21e5')
     setPlatform('Win32')
@@ -60,8 +68,6 @@ describe('formatShortcut', () => {
   })
 
   it('shows a bare Escape as Esc on every platform', () => {
-    const prev = navigator.platform
-    onTestFinished(() => setPlatform(prev))
     setPlatform('MacIntel')
     expect(formatShortcut({ id: 't', key: 'Escape', group: 'actions' })).toBe('Esc')
     setPlatform('Win32')
@@ -1898,6 +1904,30 @@ describe('useKeyboardShortcuts — registry chords (conventional defaults + alia
     setup({ activeSlot: 'slot-1' })
     press({ code: 'KeyW', ctrlKey: true })
     expect(confirmSpy).not.toHaveBeenCalled()
+  })
+
+  it('Alt+Shift+W on a conductor asks with the server\'s worker count, and a decline closes nothing (#31629)', async () => {
+    const read = vi.spyOn(api, 'chatSlotClosePreview').mockResolvedValue({ workers: 3 })
+    onTestFinished(() => { read.mockRestore() })
+    const ask = stubAppConfirm(false)
+    const spy = vi.spyOn(chatSlice, 'deleteSlot')
+    onTestFinished(() => { spy.mockRestore() })
+    const store = createTestStore({
+      dashboard: {
+        slots: [
+          { key: 'cond', title: 'Conductor', messages: 1, running: false, crew_mode_root: true },
+          { key: 'w1', title: 'W1', messages: 1, running: false, crew_root: 'cond' },
+        ],
+      } as unknown as RootState['dashboard'],
+      chat: { activeSlot: 'cond', slotHistory: [] } as unknown as RootState['chat'],
+    })
+    renderHookWithProviders(() => useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat }), { store })
+    press({ code: 'KeyW', altKey: true, shiftKey: true })
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1))
+    expect(read).toHaveBeenCalledWith('cond')
+    expect(ask.mock.calls[0][0].title).toBe('Close this session and its 3 workers?')
+    await act(async () => { await ask.mock.results[0].value })
+    expect(spy).not.toHaveBeenCalled()
   })
 
   it('Ctrl+W yields to an embedded terminal (Ctrl+W is kill-word in a shell)', () => {

@@ -61,6 +61,10 @@ MAX_POLL_TRANSPORT_FAILURES = 3
 # the user to pick one, capped by the approved token's own expiry.
 PROFILE_CHOICE_WAIT = timedelta(minutes=10)
 
+# The store slots whose Kiro profile is the user's company's own, so its Region and
+# AWS account say where Kiro was set up (``status``'s ``profile``).
+_COMPANY_IDENTITIES = frozenset({"identity_center", "external_idp"})
+
 
 def _load_relay_viewer_cps_url() -> str:
     """``tunnel.relay_viewer_cps_url`` while ``tunnel.relay_viewer_enabled`` is on, else "".
@@ -182,8 +186,10 @@ class InvalidStartUrlError(Exception):
 def _canonical_start_url(raw: str) -> str:
     """The start URL in the canonical form the cloud login target also stores.
 
-    Adds a missing ``https://`` and a missing ``/start`` (SSO-OIDC refuses
-    ``https://<org>.awsapps.com`` with "Invalid start url provided"), and drops
+    Adds a missing ``https://``, and a missing ``/start`` on an
+    ``<org>.awsapps.com`` or ``<org>.awsapps.cn`` host only (SSO-OIDC refuses
+    ``https://<org>.awsapps.com`` with "Invalid start url provided", and refuses
+    a ``ssoins-<id>`` portal host the same way once ``/start`` is added). Drops
     the ``#/...`` fragment the portal's own address bar shows: a fragment never
     leaves the browser, so it names the same portal. ``""`` for blank input.
     """
@@ -443,17 +449,23 @@ class KasLoginService:
         spawn-time owner decision and ``kirocrew doctor`` read, so the three cannot
         disagree. A rejected refresh does NOT flip ``usable``: that is a report for
         the user to act on, not a reason to hand the spawn back to kiro-cli's login.
+
+        ``profile`` is ``{"region", "account"}`` of the Kiro profile a company
+        sign-in (IAM Identity Center or External IdP) runs in, read from its profile
+        ARN, so the card can say where the company configured Kiro. ``None`` for
+        every other sign-in: a social or Builder ID profile belongs to Kiro, not
+        to the user, so its account says nothing about where they set Kiro up.
         """
 
-        def _read() -> tuple[KasToken | None, datetime | None]:
+        def _read() -> tuple[KasToken | None, datetime | None, Transport]:
             token = self._store.resolve()
             rejected = self._store.refresh_rejected(token.identity) if token else None
-            return token, rejected
+            return token, rejected, select_transport()
 
         # File reads happen off-loop: the store is tiny but sits on whatever disk the
-        # data home lives on, and status is polled by the dashboard.
-        token, rejected = await asyncio.to_thread(_read)
-        transport = select_transport()
+        # data home lives on, and status is polled by the dashboard. The transport
+        # too: its Session Manager check reads the process ancestry from /proc.
+        token, rejected, transport = await asyncio.to_thread(_read)
         return {
             "authenticated": token is not None,
             "provider": token.provider if token else "",
@@ -464,6 +476,11 @@ class KasLoginService:
             "has_refresh_token": bool(token.refresh_token) if token else False,
             "refresh_rejected": rejected is not None,
             "usable": token.is_usable() if token else False,
+            "profile": (
+                control_plane.profile_location(token.profile_arn)
+                if token and token.identity in _COMPANY_IDENTITIES
+                else None
+            ),
         }
 
     async def begin_device(
@@ -1041,7 +1058,7 @@ class KasLoginService:
         signout_gen = await asyncio.to_thread(self._store.signout_generation)
         replaces = _validate_replaces(replaces)
         provider = _parse_provider(provider_str)
-        if select_transport() is not Transport.LOOPBACK:
+        if await asyncio.to_thread(select_transport) is not Transport.LOOPBACK:
             raise LoopbackUnavailableError("loopback transport not available on this install")
         # A signed-in listener still answering late tabs is retired like an older
         # sign-in, so this one can take its port (a container maps only a few).

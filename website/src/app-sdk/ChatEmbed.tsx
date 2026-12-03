@@ -51,10 +51,11 @@
  */
 import { useRef, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient, focusManager } from '@tanstack/react-query'
-import { Loader2, Paperclip } from 'lucide-react'
+import { Info, Loader2, Paperclip } from 'lucide-react'
 import ChatMessageList, { type VirtualTranscriptHandle } from './ChatMessageList'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import { useUserRowSpeaker } from '../pages/chat/shared-crew/MessageByline'
+import { useEmbedPriorRows } from './embedPriorRows'
 import ErrorNotice from '../components/ErrorNotice'
 import { FilePreviewStrip } from '../components/chat-input/FilePreviewStrip'
 import { buildOutgoingTurn } from '../chat-core/composer/outgoingTurn'
@@ -132,7 +133,7 @@ export interface ChatEmbedProps {
   /**
    * Chrome-less rendering: drop the outer border/rounding/background and the
    * title strip, and make the input row transparent with no top border. Lets a
-   * host page (e.g. the Spec Builder builtin) embed the chat flush inside its
+   * host page (e.g. the Spec Builder app) embed the chat flush inside its
    * own card. Defaults to false — existing embeds are unchanged.
    */
   frameless?: boolean
@@ -283,6 +284,9 @@ interface ChatSlotData {
   cursor?: EmbedCursor
   /** Present when this read carried only the rows after the echoed cursor. */
   delta?: { from: number; since: number }
+  /** The session waits on something only the full chat shows or answers: a
+   *  change card, a guide offer or a browser ask (the slot list's flag). */
+  needs_full_chat?: boolean
   /** Messages waiting for the running turn: sent from this embed while busy,
    *  or from another surface. Rendered read-only above the composer. */
   queue?: unknown[]
@@ -479,15 +483,18 @@ function ChatEmbed({
   // An embed is as long-lived as a ChatPane, so a one-shot read would leave it
   // on the old size after the user changes the setting elsewhere (ChatPane.tsx
   // follows the same `mc-config-changed`/`focus` reload).
-  // "Show pasted text in full" follows the same reload, so a changed setting
-  // applies to the next paste without a remount.
+  // "Show pasted text in full" and "Paste code as a code block" follow the
+  // same reload, so a changed setting applies to the next paste without a
+  // remount.
   const [messageFontSize, setMessageFontSize] = useState(() => loadChatConfig().messageFontSize)
   const [showFullPastes, setShowFullPastes] = useState(() => loadChatConfig().showFullPastes)
+  const [fencePastedCode, setFencePastedCode] = useState(() => loadChatConfig().fencePastedCode)
   useEffect(() => {
     const reload = () => {
       const cfg = loadChatConfig()
       setMessageFontSize(cfg.messageFontSize)
       setShowFullPastes(cfg.showFullPastes)
+      setFencePastedCode(cfg.fencePastedCode)
     }
     window.addEventListener('focus', reload)
     window.addEventListener('mc-config-changed', reload)
@@ -504,7 +511,7 @@ function ChatEmbed({
   // only re-renders on a connection change, so the cadence moves at once then.
   const slotPush = useSlotPush()
   const [, setPushLive] = useState(() => slotPush?.connected(slotKey) ?? false)
-  const { data: slotData, refetch, isPlaceholderData, isError, isFetching, status, dataUpdatedAt, errorUpdatedAt } = useQuery({
+  const { data: slotData, refetch, isPlaceholderData, isError, isFetching, isFetchedAfterMount, status, dataUpdatedAt, errorUpdatedAt } = useQuery({
     queryKey: ['app-sdk-embed', slotKey, limit],
     // Incremental: the held page's cursor is echoed, and only the rows after
     // it come back while the rest still render the same (see
@@ -655,6 +662,10 @@ function ChatEmbed({
     if (!stalled || last?.role !== 'streaming') return serverMessages
     return [...serverMessages.slice(0, -1), { ...last, role: 'assistant' }]
   }, [serverMessages, stalled])
+  // A wait only Sessions can answer: the read's flag (nothing drawn here), or
+  // an MCP server's question still open, drawn read-only, while its turn runs.
+  const fullChatWait = !stalled && shown?.needs_full_chat === true
+  const questionWait = running && serverMessages.some(m => m.role === 'elicitation' && !m.meta?.resolved)
   const title = shown?.title ?? ''
   // No page yet for this slot and no failure: the title is still unknown.
   const titlePending = shown == null && !isError
@@ -827,7 +838,14 @@ function ChatEmbed({
   const embedStreaming = serverMessages[serverMessages.length - 1]?.role === 'streaming' || (shown?.running ?? false)
   const embedApprovals = useMemo(() => pendingApprovalsOf(messages), [messages])
   const embedUserSpeaker = useUserRowSpeaker(embedTail?.meta ?? undefined, slotKey, embedTail?.content)
-  const { announcement, announceSent } = useTranscriptAnnouncement(embedTail, embedStreaming, undefined, slotKey, embedApprovals, messages.length, embedUserSpeaker, shown != null)
+  // One poll can bring several rows; the messages and replies above the tail
+  // are judged too. They are passed only from a page this embed read for the
+  // key it shows since it mounted or switched slot, and not while its reads
+  // fail: a cached or placeholder page is older than that read, and a stalled
+  // poll relabels a half-written reply as settled.
+  const embedPriorRows = useEmbedPriorRows(messages, slotKey)
+  const embedRead = isFetchedAfterMount && !isError && !isPlaceholderData
+  const { announcement, announceSent } = useTranscriptAnnouncement(embedTail, embedStreaming, undefined, slotKey, embedApprovals, messages.length, embedUserSpeaker, shown != null, embedRead ? embedPriorRows.rows : undefined, embedPriorRows.tailSupersedes)
   /** Latest rendered draft, for the async send path to read at settle time
    *  instead of a value closed over at render. */
   const draftRef = useRef(draft)
@@ -844,7 +862,7 @@ function ChatEmbed({
   const noteCaret = useCallback(() => {}, [])
   const ime = useMemo(() => ({ isComposing }), [isComposing])
   const pasteEditor = usePasteTokens({
-    value: draft, onChange: setDraftFromUser, pasteBlocks: pastes.blocks, onPasteBlocksChange: pastes.set, showFullPastes,
+    value: draft, onChange: setDraftFromUser, pasteBlocks: pastes.blocks, onPasteBlocksChange: pastes.set, showFullPastes, fencePastedCode,
     inputRef: textareaRef as React.RefObject<HTMLTextAreaElement>, valueRef: draftRef, valueFromUserRef: draftFromUserRef,
     recordCaret: noteCaret, ime,
   })
@@ -1525,6 +1543,22 @@ function ChatEmbed({
           return false
         }}
       />
+
+      {/* Text only: a link would navigate away from the unsaved draft. */}
+      {(fullChatWait || questionWait) && (
+        <div
+          role="status"
+          data-testid="chat-embed-full-chat-notice"
+          className="shrink-0 mx-3 my-2 flex items-start gap-2 rounded-md border border-warn/40 bg-warn-subtle px-3 py-2 text-[12px] text-text-strong"
+        >
+          <Info size={14} className="shrink-0 mt-px text-warn-text" aria-hidden="true" />
+          <span>
+            {fullChatWait
+              ? i18nT('appSdk.chatEmbed.waits_on_full_chat', { page: i18nT('nav.sessions') })
+              : i18nT('appSdk.chatEmbed.question_waits_on_full_chat', { page: i18nT('nav.sessions') })}
+          </span>
+        </div>
+      )}
 
       {/* fuseBelow off: the embed's input row is a flat strip, not the
           dock's glass the front card slides under, so the stack stands as

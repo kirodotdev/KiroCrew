@@ -78,6 +78,11 @@ def _kas_signed_out(exc: BaseException) -> bool:
 
     if any(cls.__name__ == "AcpAuthRequired" for cls in type(exc).__mro__):
         return True
+    # A KAS model-gateway error keeps KAS's words (``acp/kas_gateway_errors.py``): an
+    # ``HTTP 401`` the gateway answered is not a Kiro sign-in.
+    error_type = getattr(exc, "kas_gateway_error", "")
+    if isinstance(error_type, str) and error_type:
+        return False
     return is_auth_failure_output(str(exc))
 
 

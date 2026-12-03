@@ -203,7 +203,8 @@ def _fit_member_guides_into_envelope(
 
     out: list[int] = []
     notice = None
-    for index in reversed([i for i, (source, _) in enumerate(documents) if source in guides]):
+    guide_indices = [i for i, (source, _) in enumerate(documents) if source in guides]
+    for index in reversed(guide_indices):
         out.insert(0, index)
         used -= costs[index]
         notice = _notice(out, used)
@@ -216,6 +217,15 @@ def _fit_member_guides_into_envelope(
         given_back = _notice(rest, used + costs[index]) if rest else None
         if given_back is not None:
             out, used, notice = rest, used + costs[index], given_back
+    from kiro_crew import context_omissions
+
+    context_omissions.record(
+        context_omissions.MEMBER_GUIDES,
+        "cap",
+        omitted=len(out),
+        total=len(guide_indices),
+        budget_chars=cap,
+    )
     logger.warning(
         "essential context for member %s is over its %d-character limit; %d guide(s) left out: %s",
         owner,
@@ -332,8 +342,12 @@ def build_member_section(
     include_briefing: bool = True,
     desk_withheld: bool = False,
     dispatch_mounted: bool | None = None,
+    briefing_out: list[str] | None = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
+
+    ``briefing_out``, when given, receives the layer-4 text exactly as it sits
+    in the section, so a delivery can acknowledge it apart from the rest.
 
     Layer ownership (precedence is the injection order — earlier outranks
     later — with ONE stated exception: layer 3's header explicitly claims
@@ -422,6 +436,13 @@ def build_member_section(
     _trig = getattr(crew, "triggers", "") if crew else ""
     description = _desc.strip() if isinstance(_desc, str) else ""
     triggers = _trig.strip() if isinstance(_trig, str) else ""
+    # The name the user typed and sees, which a rename changes; the key stays.
+    # A non-string ``display_name`` reads as none, so the label is the key.
+    from kiro_crew.agent_files import member_label
+
+    display = member_label(
+        crew_key, crew if isinstance(getattr(crew, "display_name", ""), str) else None
+    )
     # Rules are read OUTSIDE the total-degrade guard, deliberately: every
     # other failure degrades this section to an ordinary session, but for
     # the one safety-relevant layer that degrade IS the fail-open — a
@@ -462,13 +483,14 @@ def build_member_section(
     # minted around it — see _MEMBER_MARKER_RES for why this runs at
     # content time rather than in the structural-marker scan.
     member = _markers._scrub_member_payload(member)
+    display = _markers._scrub_member_payload(display)
     description = _markers._scrub_member_payload(description)
     triggers = _markers._scrub_member_payload(triggers)
     rules = _markers._scrub_member_payload(rules)
     briefing = _markers._scrub_member_payload(briefing)
     goals = _markers._scrub_member_payload(goals)
 
-    identity = [_fill("conductor.identity_head", member=member)]
+    identity = [_fill("conductor.identity_head", name=display, member=member)]
     if description:
         identity.append(_fill("conductor.identity_role", description=description))
     if triggers:
@@ -568,6 +590,8 @@ def build_member_section(
             _fill("conductor.assignment_head", briefing_path=str(briefing_path))
             + (briefing if briefing else _prompt("conductor.assignment_empty"))
         )
+        if briefing_out is not None:
+            briefing_out.append(parts[-1])
     elif briefing_ok:
         # Read, but not the member's to write, so the header says whose file it
         # is now: it names the file, so a member can point the user at a stale
@@ -578,6 +602,8 @@ def build_member_section(
             _fill("conductor.assignment_head_read_only", briefing_path=str(briefing_path))
             + (briefing if briefing else _prompt("conductor.assignment_empty_read_only"))
         )
+        if briefing_out is not None:
+            briefing_out.append(parts[-1])
     elif desk_withheld:
         # No layer 4 and no placeholder: placeholders speak to a member AT ITS
         # DESK, and a turn off the desk has no layer 4 to miss. Its memory scope
@@ -625,8 +651,12 @@ def build_v2_essentials(
     desk_withheld: bool,
     provider_type: str | None,
     dispatch_mounted: bool | None = None,
+    briefing_out: list[str] | None = None,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
+
+    ``briefing_out``, when given, receives the member's ``[CURRENT ASSIGNMENT]``
+    text as rendered inside the returned envelope.
 
     ``desk_withheld`` is :func:`_desk_withheld`'s verdict for the turn being
     built and is handed to the member-section builder unchanged: the
@@ -673,12 +703,14 @@ def build_v2_essentials(
     include_project = not blocks_reads and _inclusion._group_included(
         context_groups, _inclusion.CONTEXT_GROUP_PROJECT
     )
+    briefing: list[str] = []
     identity = builder._build_member_section(
         owner,
         strict=True,
         include_briefing=reads,
         desk_withheld=desk_withheld,
         dispatch_mounted=dispatch_mounted,
+        briefing_out=briefing,
     )
     # A validation pass measures the largest envelope any harness can build,
     # so it keeps inheritance and never reads kiro-cli's opt-out. On a normal
@@ -799,6 +831,9 @@ def build_v2_essentials(
         )
         documents[folder_insert_at:folder_insert_at] = fitted
     envelope = render_essentials(documents, identity=identity)
+    if briefing_out is not None and briefing:
+        # Neutralized as render_essentials neutralizes the identity around it.
+        briefing_out.append(ctx._neutralize_structural_markers(briefing[0]))
     if native_envelope_out is not None:
         native = native_documents or {}
         native_envelope_out.append(

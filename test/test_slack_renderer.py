@@ -18,6 +18,7 @@ from slack_handler_helpers import hide_slack_timing_footer
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
+    EVENT_STEER_CONSUMED,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
@@ -25,6 +26,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.messaging import APPROVAL_INTERACTIVE, TurnDriver
+from kiro_crew.slack import midturn
 from kiro_crew.slack.client import RealSlackClient
 from kiro_crew.slack.renderer import (
     _STATUS_WORKING,
@@ -39,6 +41,9 @@ from kiro_crew.slack.renderer import (
     split_approval_token,
 )
 from kiro_crew.testing.wait import async_wait_until
+
+#: The note the reply carries where a message a person sent during it landed.
+STEER_LANDED = "↪ _Your new message came in here._"
 
 
 class _RecSlack:
@@ -79,6 +84,10 @@ class _RecSlack:
 
     async def append_task(self, channel, ts, task_id, title, status, details="", output=""):
         self.calls.append(("append_task", {"title": title, "status": status, "details": details}))
+        return True
+
+    async def set_plan_title(self, channel, ts, title):
+        self.calls.append(("set_plan_title", {"title": title}))
         return True
 
     async def set_thread_status(self, channel, thread_ts, status):
@@ -319,6 +328,68 @@ class TestSlackRendererMapping:
         assert "Before" in visible and "after" in visible
         assert "STEERING" not in visible and "7e6a4a0d" not in visible
         assert "internal ack" not in visible
+
+    @staticmethod
+    def _appended(events, *, person_steers: int = 1) -> tuple[str, str]:
+        class _SteeredInto(_Provider):
+            async def stream(self, message):
+                # As ``midturn.steer_if_busy`` records a person's landed steer
+                # against the task the turn runs in.
+                for _ in range(person_steers):
+                    midturn.count_landed_steer(asyncio.current_task())
+                async for ev in super().stream(message):
+                    yield ev
+
+        rec = _RecSlack()
+        renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
+        asyncio.run(TurnDriver(_SteeredInto(events), renderer, approval_mode="auto").run("hi"))
+        sent = "".join(kw["text"] for m, kw in rec.calls if m == "append_stream")
+        return sent, renderer.delivered_text
+
+    def test_the_text_after_a_steered_message_opens_under_a_note(self):
+        """A message sent while the answer is written: the typed steer event comes
+        between the two drafts and the model's marker after the second. The drafts
+        do not join on one line; a note says where the message landed."""
+        appended, delivered = self._appended(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Small changes find your perfect "),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="cup."),
+                AcpEvent(kind=EVENT_STEER_CONSUMED, text="put water heat at the top"),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="**Water heat:** boiling for black tea."),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="[STEERING steer-7e6a4a0d94314d2db: done]"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ]
+        )
+        assert f"perfect cup.\n\n{STEER_LANDED}\n\n**Water heat:** boiling" in appended
+        assert appended.count(STEER_LANDED) == 1
+        # The note is the renderer's, so the ledger a rescue or a voice reply reads
+        # holds the answer as written.
+        assert STEER_LANDED not in delivered and "perfect cup.\n\n**Water heat:**" in delivered
+
+    @pytest.mark.parametrize(
+        ("before", "after", "person_steers"),
+        [
+            pytest.param("Done.", [], 1, id="no-text-after-it"),
+            pytest.param("```py\nx = 1\n", ["y = 2\n```"], 1, id="inside-a-code-block"),
+            pytest.param(
+                "Let me check.", ["That file is blocked."], 0, id="a-notice-the-driver-steered"
+            ),
+        ],
+    )
+    def test_no_note_where_no_new_message_shows_or_a_block_is_open(
+        self, before, after, person_steers
+    ):
+        appended, _ = self._appended(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text=before),
+                AcpEvent(kind=EVENT_STEER_CONSUMED),
+                *[AcpEvent(kind=EVENT_TEXT_CHUNK, text=t) for t in after],
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ],
+            person_steers=person_steers,
+        )
+        assert before.strip() in appended
+        assert STEER_LANDED not in appended
 
     def test_on_turn_start_is_idempotent(self):
         # The dispatcher fires on_turn_start early (before session acquisition)

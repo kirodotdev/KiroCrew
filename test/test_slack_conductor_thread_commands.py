@@ -1,9 +1,9 @@
 """``!conductor`` and ``/kirocrew conductor`` start a Conductor thread; its locks hold.
 
 The thread-conductor RFC's part B (``kiro_crew.slack.conductor_thread``): the owner turns
-a thread into a Conductor thread, one way; only the owner's messages reach it; the words
-that would change what it is are answered, never run; and all of it is inert while the
-feature is off. The identity and the dispatch verdict (part A) are pinned in
+a thread into a Conductor thread, one way; only the owner's and shared users' messages
+reach it; the words that would change what it is are answered, never run; and all of it
+is inert while the feature is off. The identity and the dispatch verdict (part A) are pinned in
 ``test_slack_thread_conductor_identity.py``.
 """
 
@@ -18,6 +18,7 @@ import pytest
 
 from kiro_crew.slack import conductor_thread as ct
 from kiro_crew.slack import events_slash
+from kiro_crew.slack import features as slack_features
 from kiro_crew.slack import handler as _handler
 from kiro_crew.slack.code_channels import binding as cc_binding
 from kiro_crew.slack.code_channels import surface as cc_surface
@@ -208,8 +209,20 @@ def test_everything_is_inert_while_the_feature_is_off(monkeypatch, dashboard):
     assert _refusal(_Slack())[0] == ct.OFF_TEXT
 
 
-def test_outside_a_thread_it_points_at_the_slash_command(dashboard):
-    assert _refusal(_Slack(), in_thread=False)[0] == ct.NOT_IN_THREAD_TEXT
+def test_the_off_text_names_the_switch_and_a_build_without_conductor_mode_does_not(
+    monkeypatch, dashboard
+):
+    assert "`kirocrew config set slack.thread_conductor true`" in ct.OFF_TEXT
+    monkeypatch.setattr(slack_features, "conductor_mode_offered", lambda: False)
+    assert _refusal(_Slack())[0] == "Conductor threads are not available here: " + (
+        "this build has no conductor mode."
+    )
+
+
+def test_outside_a_thread_it_says_to_send_it_again_as_a_reply(dashboard):
+    assert _refusal(_Slack(), in_thread=False)[0] == (
+        "`!conductor` works inside a thread. Send it again as a reply here."
+    )
 
 
 def test_a_code_channel_is_refused(dashboard):
@@ -309,13 +322,7 @@ def test_another_members_message_is_dropped_logged_and_told_once(_on):
     assert _gate(slack, "and Y", user=STRANGER) is True
     assert slack.posts == []
     assert slack.ephemerals == [(PRIVATE, STRANGER, ct.OWNER_ONLY_TEXT, THREAD)]
-    assert _on.log_api_access.call_args.kwargs["error"] == "conductor thread is owner-only"
-
-
-def test_a_shared_users_message_is_dropped_too(monkeypatch):
-    _bind()
-    monkeypatch.setattr(_handler, "is_shared_user", lambda user: user == "U0SHARED001")
-    assert _gate(_Slack(), "hi", user="U0SHARED001") is True
+    assert _on.log_api_access.call_args.kwargs["error"] == "not the owner or a shared user"
 
 
 SHARED = "U0SHARED001"
@@ -329,6 +336,12 @@ def _shared_confirmed(monkeypatch, confirmed: bool = True) -> None:
     monkeypatch.setattr(
         shared_access, "still_confirmed", lambda cfg, user, owner: confirmed and user == SHARED
     )
+
+
+def test_a_shared_users_message_reaches_the_owners_thread(monkeypatch):
+    _bind()
+    _shared_confirmed(monkeypatch)
+    assert _gate(_Slack(), "hi", user=SHARED) is False
 
 
 def test_a_confirmed_shared_user_may_start_one_and_is_its_opener(monkeypatch, dashboard):
@@ -365,7 +378,7 @@ def test_a_shared_starters_goal_is_never_one_of_the_owners_commands(monkeypatch,
     assert slack.posts == [] and slashed.posts == []
 
 
-def test_the_opener_and_the_owner_reach_their_thread_and_nobody_else(monkeypatch):
+def test_shared_users_and_the_owner_reach_the_thread_and_nobody_else(monkeypatch):
     from kiro_crew.slack.code_channels.shared_refusal import shared_user_refused_in
 
     _shared_confirmed(monkeypatch)
@@ -377,7 +390,7 @@ def test_the_opener_and_the_owner_reach_their_thread_and_nobody_else(monkeypatch
     assert shared_user_refused_in(PRIVATE, THREAD, sender="U0SHARED002") is True
 
 
-def test_an_opener_taken_off_the_list_is_cut_off(monkeypatch):
+def test_a_shared_user_taken_off_the_list_is_cut_off(monkeypatch):
     from kiro_crew.slack.code_channels.shared_refusal import shared_user_refused_in
 
     _shared_confirmed(monkeypatch, confirmed=False)
@@ -410,9 +423,11 @@ def _click(
     channel: str = PRIVATE,
     slot_key: str = "chat-conductor",
     confirmed: frozenset[str] = frozenset({SHARED, OTHER_SHARED}),
+    asker: str | None = None,
 ) -> tuple[str | None, MagicMock]:
     """*who* presses *action* on a linked card in the Conductor thread, asked by a turn
-    of *slot_key* that *who* opened; returns the answer and the dashboard state."""
+    of *slot_key* that *asker* (*who* unless given; ``""`` is the owner) opened; returns
+    the answer and the dashboard state."""
     from kiro_crew.slack import shared_access
     from kiro_crew.slack.handler import _linked_approvals, _LinkedApproval, handle_interaction
     from kiro_crew.slack.turn_requester import note_turn_requester
@@ -426,15 +441,16 @@ def _click(
     dstate = MagicMock()
     dstate.resolve_slot_approval = MagicMock(return_value=True)
     key = f"{channel}:{MSG}"
+    asked_by = who if asker is None else asker
 
     async def go() -> str | None:
         turn = asyncio.get_running_loop().create_future()
         dstate._slots = {slot_key: SimpleNamespace(key=slot_key, task=turn)}
-        note_turn_requester(turn, who)  # type: ignore[arg-type]
+        note_turn_requester(turn, asked_by)  # type: ignore[arg-type]
         # A waiting card that offers Trust: an answered one names no requester.
         waiting = asyncio.get_running_loop().create_future()
         _linked_approvals[key] = _LinkedApproval(
-            "7", f"dashboard:{slot_key}", True, slot_key, waiting, who
+            "7", f"dashboard:{slot_key}", True, slot_key, waiting, asked_by
         )
         return await handle_interaction(channel, MSG, action, user_id=who, thread_ts=THREAD)
 
@@ -457,7 +473,8 @@ def test_the_opener_answers_the_prompts_their_turns_post_in_their_thread(monkeyp
     "who, action, kw",
     [
         (SHARED, "trust_tool", {}),  # Trust stays the owner's
-        (OTHER_SHARED, "approve_tool", {}),  # not the thread's opener
+        (OTHER_SHARED, "approve_tool", {"asker": SHARED}),  # another person's turn
+        (SHARED, "approve_tool", {"asker": ""}),  # the owner's turn
         (SHARED, "approve_tool", {"confirmed": frozenset({OTHER_SHARED})}),  # removed
         (SHARED, "approve_tool", {"slot_key": "chat-worker"}),  # a worker's card
         (SHARED, "approve_tool", {"channel": PUBLIC}),  # the thread's session elsewhere
@@ -717,6 +734,17 @@ def test_slash_conductor_refusals_post_nothing(monkeypatch, args, user, on, repl
     monkeypatch.setattr(cc_binding, "live_config", lambda orch=None: _cfg(on=on))
     slack, replies = _slash(monkeypatch, args, user=user)
     assert replies == [reply] and slack.posts == []
+
+
+@pytest.mark.parametrize("args", ["goal", ""])
+def test_slash_conductor_on_a_build_without_conductor_mode_never_names_the_switch(
+    monkeypatch, args
+):
+    monkeypatch.setattr(cc_binding, "live_config", lambda orch=None: _cfg(on=False))
+    monkeypatch.setattr(slack_features, "conductor_mode_offered", lambda: False)
+    slack, replies = _slash(monkeypatch, args)
+    assert replies == [f"❌ {ct.NO_CONDUCTOR_MODE_TEXT}"] and slack.posts == []
+    assert "not available here: this build has no conductor mode." in replies[0]
 
 
 def test_slash_conductor_refused_room_posts_nothing(monkeypatch, dashboard):

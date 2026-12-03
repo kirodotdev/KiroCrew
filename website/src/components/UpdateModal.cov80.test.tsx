@@ -463,15 +463,22 @@ describe('armed update', () => {
 })
 
 describe('a shell that predates arming', () => {
-  it('never offers Install when I quit, because that shell installs at once', async () => {
+  beforeEach(() => {
+    install.mockReset()
+    install.mockResolvedValue(undefined)
     ;(window as unknown as { updateAPI?: unknown }).updateAPI = { install }
+  })
+  afterEach(() => {
+    delete (window as unknown as { updateAPI?: unknown }).updateAPI
+  })
+
+  it('never offers Install when I quit, because that shell installs at once', async () => {
     await mount(downloaded)
     expect(await screen.findByTestId('update-modal-app-too-old')).toHaveTextContent(
       i18nT('components.updateModal.armed_app_too_old'),
     )
     expect(screen.queryByRole('button', { name: i18nT('components.updateModal.install_on_quit') })).toBeNull()
     expect(install).not.toHaveBeenCalled()
-    delete (window as unknown as { updateAPI?: unknown }).updateAPI
   })
 })
 

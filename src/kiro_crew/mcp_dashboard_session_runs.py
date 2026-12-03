@@ -20,7 +20,9 @@ from kiro_crew.conductor_patrol import reply_line
 from kiro_crew.mcp_dashboard_caller_scope import (
     CREW_MODE_FOLDER_NOTE,
     _caller_app_scope,
+    _caller_folder_id,
     _caller_in_crew_tree,
+    _inherited_caller_folder,
     _refuse_tree_shaping_if_unverifiable,
 )
 from kiro_crew.mcp_dashboard_folder_tree import _chat_folder_paths
@@ -30,10 +32,11 @@ from kiro_crew.mcp_dashboard_references import (
     _resolve_chat_folder_id,
     _resolve_chat_folder_ref,
 )
+from kiro_crew.mcp_session_once import _post_once, lost_reply_error, possible_double
 from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation import (
+from kiro_crew.validation_parts.input_bounds import (
     BROADCAST_RESPONSE_MARGIN_SECS,
     BROADCAST_TARGET_ALLOWANCE_SECS,
     MAX_BROADCAST_TARGETS,
@@ -46,6 +49,7 @@ def _resolve_folder_for_new_session(
     verb: str,
     preflight: Callable[[str], str | None] | None = None,
     crew_project: bool = False,
+    inherit_caller_folder: bool = False,
 ) -> tuple[str, str, str, str | None]:
     """``(folder_id, folder_label, made_note, error)`` for filing a NEW session.
 
@@ -57,7 +61,12 @@ def _resolve_folder_for_new_session(
     reach the same write by naming the path here. The gate's verified key is what
     the segment creation writes under, per its own contract.
 
-    An empty reference resolves to ``("", "", "", None)``: nothing to file.
+    An empty reference resolves to ``("", "", "", None)``: nothing to file, unless
+    ``inherit_caller_folder`` (``session_create`` only: a fork already lands beside
+    its source and a revive keeps its own placement) files it in the caller's own
+    folder. On that same create path ``/`` is the top level and a reference starting
+    ``./`` is a path below the caller's own folder (the top level for an unfiled
+    caller); fork and revive resolve both like any other path, as before.
     ``made_note`` names any path segments the mkdir -p walk created, and it is
     reported on BOTH outcomes -- those segments persist even when the create
     itself is then refused, the same partial-report posture chat_folder_create
@@ -72,8 +81,16 @@ def _resolve_folder_for_new_session(
     between the preflight and the create (a race, or a folder-create rate limit
     hit part-way down the path) can still strand segments.
     """
+    folder_ref = folder_ref.strip()
     if not folder_ref:
+        if not inherit_caller_folder:
+            return "", "", "", None
+        return (*_inherited_caller_folder(ctx), "", None)
+    if folder_ref == "/" and inherit_caller_folder:
         return "", "", "", None
+    relative = inherit_caller_folder and (folder_ref == "." or folder_ref.startswith("./"))
+    if relative:
+        folder_ref = folder_ref[2:].strip()
     gate_key, _gate_app, gate = _refuse_tree_shaping_if_unverifiable(ctx, verb)
     if gate:
         return "", "", "", gate
@@ -86,6 +103,10 @@ def _resolve_folder_for_new_session(
     scope_rows, scope_err = _get_rows(ctx.client, "/api/chat/slots")
     if scope_err:
         return "", "", "", redact(f"Error: {scope_err}")
+    root = _caller_folder_id(gate_key, scope_rows) if relative else ""
+    if relative and not root and not folder_ref:
+        # `./` from an unfiled caller names the top level.
+        return "", "", "", None
     if _caller_in_crew_tree(gate_key, scope_rows):
         # A chat that turned Crew Mode on keeps its sessions out of the person's
         # folders: no path segment is created and the reply says so. With
@@ -103,7 +124,7 @@ def _resolve_folder_for_new_session(
         # unfiled and the note says so. An AMBIGUOUS reference is still refused: it
         # would pick a project directory nobody chose.
         crew_id, _created, crew_ref_err = _resolve_chat_folder_ref(
-            folder_ref, crew_folders, create_missing=False
+            folder_ref, crew_folders, create_missing=False, root=root
         )
         if crew_ref_err:
             if crew_ref_err.startswith("folder not found"):
@@ -126,7 +147,12 @@ def _resolve_folder_for_new_session(
     if folders_err:
         return "", "", "", redact(f"Error: {folders_err}")
     fld_id, created_segments, fld_err = _ensure_chat_folder_path(
-        folder_ref, chat_folders, client=ctx.client, session_key=gate_key, before_create=preflight
+        folder_ref,
+        chat_folders,
+        client=ctx.client,
+        session_key=gate_key,
+        before_create=preflight,
+        root=root,
     )
     made_note = ""
     if created_segments:
@@ -305,6 +331,8 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
     if args.get("message") is not None:
         # Also before the preflight: a message the route refuses creates no folder.
         payload["message"] = args["message"]
+    if args.get("skills") is not None:
+        payload["skills"] = args["skills"]
 
     def _refused(refused: DashboardError, suffix: str) -> str:
         return redact(
@@ -331,26 +359,44 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             return _refused(refused, " (no folder was created)")
         return None
 
+    folder_ref = str(args.get("folder") or "")
     fld_id, folder_label, made_note, fld_err = _resolve_folder_for_new_session(
         walk_ctx,
-        str(args.get("folder") or ""),
+        folder_ref,
         "filing a new session at creation",
         preflight=_preflight_create,
         crew_project=True,
+        inherit_caller_folder=True,
     )
     if fld_err:
         return _Created(None, "", made_note, fld_err, None, next(reversed(walk.refusals), None))
     if fld_id:
         payload["folder_id"] = fld_id
+        if not folder_ref.strip():
+            # Inherited from the caller: it files the child, and the route keeps
+            # the child's project the caller's instead of the folder's.
+            payload["folder_inherited"] = True
     try:
-        resp = ctx.client.post(
-            "/api/session-control/create",
-            payload,
-            session_key=ctx.caller_key,
-        )
+        created = _post_once(ctx, "/api/session-control/create", payload)
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            lost = redact(
+                lost_reply_error(
+                    "create",
+                    "session may still have been opened",
+                    "look for it with session_status",
+                    refused,
+                )
+                + made_note
+            )
+            return _Created(None, "", made_note, lost, refused)
         return _Created(None, "", made_note, f"Error: {_refused(refused, made_note)}", refused)
-    return _Created(resp, folder_label, made_note, "", None)
+    if created.resent_unprotected:
+        made_note += f" Warning: {possible_double('a second session may have been opened')}; check session_status."
+    if fld_id and str(created.resp.get("folder_id") or "") != fld_id:
+        # The route filed it elsewhere (a Bot's home) or nowhere: name no folder.
+        folder_label = ""
+    return _Created(created.resp, folder_label, made_note, "", None)
 
 
 def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -401,6 +447,8 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
         )
     if resp.get("autocompact_pct") is not None:
         on_model += f", auto-compacting at {resp['autocompact_pct']:g}%"
+    if resp.get("skills"):
+        on_model += f", triggering only {', '.join(f'`{k}`' for k in resp['skills'])}"
     opened = f"\U0001f195 Opened `{resp.get('target')}` ({resp.get('title')}){filed}{on_model}.{made_note} "
     guidance = str(resp.get("guidance") or "")
     if guidance:
@@ -869,17 +917,27 @@ def _run_session_send(args: dict[str, Any], ctx: ToolContext) -> str:
         return run_crew_send(args, ctx)
     steer = bool(args.get("steer"))
     try:
-        resp = ctx.client.post(
+        sent = _post_once(
+            ctx,
             "/api/session-control/send",
             # ``receipt``: this call's row draws the outgoing card from what the
             # gateway delivered (``dashboard.session_send_receipts``).
             {"target": args["target"], "message": args["message"], "steer": steer, "receipt": True},
-            session_key=ctx.caller_key,
         )
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            return lost_reply_error(
+                "send",
+                "message may still have been delivered",
+                "read the target with session_read_message",
+                refused,
+            )
         return f"Error: could not send to that session: {refused.error}"
+    resp = sent.resp
     target = resp.get("target", args["target"])
     caps = redact(_worker_capabilities_line(resp))
+    if sent.resent_unprotected:
+        caps += f"\nWarning: {possible_double('the message may have been delivered twice')}. Check the target with session_read_message."
     if resp.get("steered"):
         return (
             f"\U0001f4e8 Steered `{target}` — your message went into the turn it "
@@ -1464,11 +1522,18 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
                 for k in ("agent", "agent_kind", "folder", "model", "reasoning_effort", "backend")
                 if args.get(k)
             },
+            **({"skills": args["skills"]} if args.get("skills") is not None else {}),
         },
         ctx,
         keep_walk=True,
     )
     target = str((opened.resp or {}).get("target") or "")
+    # A created session's notes (a folder walk, a resend that may have opened a
+    # second session) reach the caller on every reply from here on; a refused
+    # create already carries them in ``opened.error``.
+    created_notes = (
+        [opened.made_note.strip()] if opened.resp is not None and opened.made_note else []
+    )
     if not target:
         outcome, code = ("outcome_unknown", "") if opened.resp is not None else ("refused", "")
         stopped = opened.refused or opened.walk_refused
@@ -1476,7 +1541,7 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
             outcome, code = _dispatch_outcome(stopped)
         error = opened.error.removeprefix("Error: ") or "the reply named no session key"
         cleanup = _dispatch_cleanup(ctx, "session_create", item_id, "")
-        tail = [look if outcome == "outcome_unknown" else not_sent, *cleanup]
+        tail = [look if outcome == "outcome_unknown" else not_sent, *created_notes, *cleanup]
         return _dispatch_failed("session_create", outcome, code, error, (item_id, ""), tail)
 
     # Step 3: bind the item to the key step 2 returned.
@@ -1486,16 +1551,16 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     except DashboardError as refused:
         outcome, code = _dispatch_outcome(refused)
         cleanup = _dispatch_cleanup(ctx, "bind", item_id, target)
-        tail = [not_sent, *cleanup]
+        tail = [not_sent, *created_notes, *cleanup]
         return _dispatch_failed("bind", outcome, code, refused.error, (item_id, target), tail)
 
     # Step 4: seed. Only reached once the bind succeeded.
     seed = {"target": target, "message": args["seed"], "steer": False}
     try:
-        sent = ctx.client.post("/api/session-control/send", seed, session_key=ctx.caller_key)
+        seeded = _post_once(ctx, "/api/session-control/send", seed)
     except DashboardError as refused:
         outcome, code = _dispatch_outcome(refused)
-        tail = ["The item is bound and the session exists; nothing was cleaned up."]
+        tail = ["The item is bound and the session exists; nothing was cleaned up.", *created_notes]
         if outcome == "outcome_unknown":
             tail.append(
                 "Check the session with session_read_message before resending: a blind "
@@ -1504,7 +1569,10 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         else:
             tail.append("Seed it with session_send once the refusal is resolved.")
         return _dispatch_failed("seed", outcome, code, refused.error, (item_id, target), tail)
+    sent = seeded.resp
     delivery = "started a turn" if sent.get("started") else "queued"
+    if seeded.resent_unprotected:
+        delivery += f"; {possible_double('the seed may have been delivered twice')}"
     created = opened.resp or {}
     crew_mode = bool(created.get("crew_mode") or created.get("folder_ignored"))
     filed = f" filed in `{opened.folder_label}`" if opened.folder_label and not crew_mode else ""

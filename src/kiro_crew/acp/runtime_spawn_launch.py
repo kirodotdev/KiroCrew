@@ -16,8 +16,8 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_launch_cwd_roots``, ``_launch_process_cwd``, ``_max_age_secs``,
 ``_max_rss_depth``, ``_max_rss_mb``, ``_native_launch_resources``,
 ``_native_launch_sources``, ``_native_launch_view_alias``, ``_native_skill_projection``,
-``_pid``, ``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``,
-``_prompt_capabilities``, ``_reader_task``, ``_sandbox_cleanup``, ``_scope_unit``,
+``_pid``, ``_private_state_dir``, ``_process``, ``_process_instance``,
+``_process_tree_confirmed_dead``, ``_prompt_capabilities``, ``_reader_task``, ``_sandbox_cleanup``, ``_scope_unit``,
 ``_skill_projection_generation``, ``_spawn_agent_env``, ``_spawn_monotonic``,
 ``_spawn_skill_projection``, ``_spawn_spec``, ``_kas_telemetry_sent``, ``_spawn_start_token``, ``_start_time``, ``_stderr_task``,
 ``_tool_search_wire``.
@@ -26,7 +26,7 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_mcp_secret_server`` and ``_mcp_prereg_sent``.
 
 Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
-``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_tool_search``,
+``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_tool_search``,
 ``_work_dir``.
 """
 
@@ -101,6 +101,7 @@ from kiro_crew.env import augmented_path, resolve_krb5_ccname
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.member_essential_context import MemberEssentialContextError
 from kiro_crew.owner_only_files import ensure_directory
+from kiro_crew.platform.interfaces import SpawnIdentity
 from kiro_crew.resource_status import inject_xdist_auto_cap
 from kiro_crew.sandbox import (
     _forward_ssh_auth_sock,
@@ -174,7 +175,7 @@ def _allocate_private_state() -> Path | None:
     Not the process's own scratch directory: when this process starts a session
     tree, that directory is the tree's work directory, and every process spawned
     for its sessions mounts it writable (``AcpRuntime.work_scratch_dir``). This
-    one is handed to this process alone and reclaimed once it is dead.
+    one goes to this process alone; its kill deletes it, else the sweep once it is dead.
     """
     try:
         return agent_scratch.allocate_scratch("private-state")
@@ -194,7 +195,7 @@ def _point_private_state_at_scratch(
     workflow ``extra_env``): they chose that location, and it reaches the child
     as set. Otherwise the variable names the directory :func:`_allocate_private_state`
     made: no other process is handed it, and it is reclaimed once this one is dead
-    (``agent_scratch.sweep_dead_scratch``). Without one the child gets the
+    (by its kill, else ``agent_scratch.sweep_dead_scratch``). Without one the child gets the
     host's shared default and a warning says so: a shared database home is
     better than a refused spawn.
     """
@@ -773,6 +774,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
     private_state_dir = None
     if plan.private_state_env is not None:
         private_state_dir = await asyncio.to_thread(_allocate_private_state)
+        self._private_state_dir = private_state_dir
 
     # The launch tail both drivers share (``acp.launch.launch``): the pod bundle
     # swap and the delegation verdict, this runtime's scratch window, the sandbox
@@ -904,11 +906,17 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
             # credential homes.
             extra_hidden_dirs=plan.extra_hidden_dirs,
             extra_expose_files=plan.extra_expose_files,
+            wrap_child=plan.wrap_child,
             extra_private_dirs=(str(private_state_dir),) if private_state_dir is not None else (),
             internal_sandbox=internal_sandbox,
             pod_home_remap=self._harness.pod_home_remap,
             guard_scratch_hops=True,
             forward_ssh_auth_sock_override=getattr(self, "_forward_ssh_auth_sock_override", None),
+            # The session this process is started for; a pooled or background
+            # runtime serves none yet. Sessions that join it later share its masks.
+            identity=SpawnIdentity(
+                session_key=(getattr(self, "_governance_scope", None) or ("",))[0],
+            ),
         ),
         _launch_tools(),
     )
@@ -1295,8 +1303,8 @@ async def _record_tree_before_failed_start_kill(self: AcpRuntime) -> dict[int, C
     runs it inside a shielded cleanup task, so the spawning task's
     cancellation never reaches it; a cancellation of the cleanup task itself
     (loop shutdown) is absorbed so the kill that follows still runs, leaving
-    the tree to the group kill alone. Where the walk cannot see a descendant
-    the scan is a no-op and this returns nothing.
+    the tree to the group kill alone. A scan that recorded nothing returns
+    nothing.
     """
     try:
         await self._snapshot_descendants()
@@ -1656,9 +1664,7 @@ async def _read_shared_model_picker(runtime: AcpRuntime) -> None:
     # Stamped first: a view the engine pushes while this read (vault, then
     # request) is in flight is newer, and keeps precedence over the answer.
     seq = kas_model_catalog.next_hidden_models_seq()
-    identity = await asyncio.to_thread(
-        kas_model_catalog.vault_identity, getattr(runtime._harness, "spawn_machine_auth", None)
-    )
+    identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, runtime._harness)
     try:
         response = await runtime._send_and_await(
             kas_shared_model_picker.GET_STATE_METHOD,

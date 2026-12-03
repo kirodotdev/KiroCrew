@@ -8,7 +8,10 @@ is the Slack side of it:
 
 * **The start** (:func:`start`): ``!conductor [goal]`` in a thread, or
   ``/kirocrew conductor <goal>`` in a channel or the app's DM, which posts a new parent
-  message first. The owner, or a shared user (``slack.shared_access``) Slack confirms,
+  message first, or, with "Always use conductor mode" on (``slack.conductor_mode``),
+  the first message of a new thread (:func:`start_by_default`), which starts a normal
+  chat instead wherever the start below would refuse it.
+  The owner, or a shared user (``slack.shared_access``) Slack confirms,
   who is then recorded as the thread's ``opener``. Refused, with one fixed line and one SEL row
   and nothing changed, while the feature is off
   (:func:`~kiro_crew.slack.code_channels.binding.thread_conductor_on`), outside a thread,
@@ -22,7 +25,8 @@ is the Slack side of it:
   author, and routes the goal as the owner's message.
 * **The locks** (:func:`gate_message`), asked by ``route_linked_thread`` for every
   message in a bound thread before it reaches the session: only the owner's messages
-  reach it, and its opener's (anyone else's is dropped, audited, and told once); an ended thread, or one
+  reach it, and a shared user's (``slack.shared_access``; anyone else's is dropped,
+  audited, and told once); an ended thread, or one
   whose session is gone, answers a fixed notice and runs nothing (it never falls back to
   a plain agent), except that a Channel Conductor's thread passes the owner's
   ``!channel`` commands on; and ``!conductor``, ``!bot``, ``!ta``, ``!agent``,
@@ -56,10 +60,11 @@ THREAD_SWITCH_COMMANDS: frozenset[str] = frozenset({"!bot", "!conductor"})
 #: The agent switches a Conductor thread refuses besides those.
 _AGENT_SWITCH_WORDS: frozenset[str] = frozenset({"!ta", "!agent"})
 
-OFF_TEXT = "Conductor threads are off."
-NOT_IN_THREAD_TEXT = (
-    "Use `!conductor` inside a thread, or `/kirocrew conductor <goal>` to start one."
+OFF_TEXT = (
+    "Conductor threads are off. The owner turns them on with "
+    "`kirocrew config set slack.thread_conductor true`."
 )
+NOT_IN_THREAD_TEXT = "`!conductor` works inside a thread. Send it again as a reply here."
 CODE_CHANNEL_TEXT = "This channel already runs a conductor."
 ALREADY_TEXT = "This thread is already a Conductor thread."
 LINKED_TEXT = "This thread is linked to a dashboard chat. Start a Conductor in a new thread."
@@ -67,11 +72,13 @@ BOT_THREAD_TEXT = "This thread runs a Bot. Start a Conductor in a new thread."
 LOCKED_TEXT = "This is a Conductor thread for good. Start a new thread for another agent or Bot."
 ENDED_TEXT = "This Conductor thread has ended. Start a new one."
 OWNER_ONLY_TEXT = (
-    "This thread is a Conductor thread; only its starter's and the owner's messages reach it."
+    "This thread is a Conductor thread; only the owner's and shared users' messages reach it."
 )
 NOT_HERE_TEXT = "Conductor threads are not available here: {why}."
+NO_CONDUCTOR_MODE_TEXT = NOT_HERE_TEXT.format(why="this build has no conductor mode")
 STARTED_TEXT = (
-    "This thread is now a Conductor thread. It stays one, and only your messages reach it."
+    "This thread is now a Conductor thread. It stays one, and only the owner's and "
+    "shared users' messages reach it."
 )
 CHANNEL_STARTED_TEXT = (
     "This channel now has a Conductor: it answers your messages in every thread here. "
@@ -179,10 +186,11 @@ async def gate_message(
 ) -> bool:
     """Whether a message in a Conductor thread was answered here (it must go no further).
 
-    False for a thread that is not a Conductor thread, and for an owner's message the
-    session should get (``!stop`` and the other control words included). True, with the
-    message dropped, for anyone else's message, an ended thread, and a word that would
-    change what the thread is. In a Channel Conductor's thread that is ended or has no
+    False for a thread that is not a Conductor thread, and for an owner's or a shared
+    user's message the session should get (``!stop`` and the other control words
+    included). True, with the message dropped, for anyone else's message, an ended
+    thread, and a word that would change what the thread is. A Channel Conductor's
+    thread admits the owner alone. In a Channel Conductor's thread that is ended or has no
     live slot, the owner's ``!channel`` command is False, so it reaches its handler; an
     ordinary Conductor thread answers it with the ended notice like any other message.
     """
@@ -203,7 +211,7 @@ async def gate_message(
     from kiro_crew.slack.code_channels.shared_refusal import opener_admitted
 
     if not (handler.is_owner(user_id) or opener_admitted(binding, user_id)):
-        _audit(user_id, "denied", resources, "conductor thread is owner-only")
+        _audit(user_id, "denied", resources, "not the owner or a shared user")
         if _first_telling(channel, reply_ts, user_id):
             try:
                 await slack.post_ephemeral(channel, user_id, OWNER_ONLY_TEXT, thread_ts=reply_ts)
@@ -352,7 +360,9 @@ async def refusal(
     if shared_command_refused(user_id, goal):
         return GOAL_OWNER_ONLY_TEXT, ""
     cfg = live_config()
-    if not thread_conductor_on(cfg) or not conductor_mode_offered():
+    if not conductor_mode_offered():
+        return NO_CONDUCTOR_MODE_TEXT, ""
+    if not thread_conductor_on(cfg):
         return OFF_TEXT, ""
     if channel_wide and channel.startswith("D"):
         return NOT_IN_DM_TEXT, ""
@@ -434,7 +444,7 @@ async def _seed(
         head = [
             "[Slack Conductor thread]",
             f"This session is a Conductor thread in <#{channel}>. Your replies are posted "
-            "in the thread; only the owner's and the thread starter's messages reach you. "
+            "in the thread; only the owner's and shared users' messages reach you. "
             "Workers' details stay out "
             "of the thread: name a worker by its dashboard_link.",
         ]
@@ -471,6 +481,8 @@ async def start(
     team_id: str = "",
     in_thread: bool = True,
     channel_wide: bool = False,
+    had_voice_input: bool | None = None,
+    quiet: bool = False,
 ) -> tuple[bool, str]:
     """Turn *thread_ts* in *channel* into a Conductor thread; ``(started, text)``.
 
@@ -479,6 +491,10 @@ async def start(
     the thread before it is what the conductor is shown. *channel_wide* starts a
     Channel Conductor instead (:mod:`kiro_crew.slack.channel_handler`), anchored at
     *thread_ts* until the owner writes in another thread; it has no first goal.
+    *had_voice_input* says whether the goal was a voice memo, so its answer is
+    spoken under the voice settings a normal chat's is; None keeps it text-only.
+    *quiet* is a start nobody asked for (:func:`start_by_default`): a refusal
+    writes no audit row, since the sender asked for a chat.
     """
     resources = f"channel={channel} thread={thread_ts}"
     why, room = await refusal(
@@ -492,14 +508,16 @@ async def start(
         channel_wide=channel_wide,
     )
     if why:
-        _audit(user_id, "denied", resources, why)
+        if not quiet:
+            _audit(user_id, "denied", resources, why)
         return False, why
     team = await _team_of(slack, channel, team_id)
     from kiro_crew.slack.code_channels import surface
 
     if not surface.workspace_admitted(team):
         why = NOT_HERE_TEXT.format(why="this Slack workspace is not admitted")
-        _audit(user_id, "denied", resources, why)
+        if not quiet:
+            _audit(user_id, "denied", resources, why)
         return False, why
     try:
         slot = await _bind(
@@ -528,11 +546,92 @@ async def start(
         from kiro_crew.slack import handler
 
         routed = await handler.route_linked_thread(
-            goal.strip(), slot.key, user_id, channel, slack, thread_ts
+            goal.strip(),
+            slot.key,
+            user_id,
+            channel,
+            slack,
+            thread_ts,
+            had_voice_input=had_voice_input,
         )
         if routed is not handler.LinkedRoute.ROUTED:
             logger.warning("conductor thread %s: goal not delivered (%s)", resources, routed.value)
     return True, STARTED_TEXT
+
+
+async def start_by_default(
+    slack: Any,
+    sessions: Any,
+    conversation_log: Any | None,
+    channel: str,
+    reply_ts: str,
+    msg_ts: str,
+    user_id: str,
+    goal: str,
+    session_key: str,
+    *,
+    team_id: str = "",
+    had_voice_input: bool | None = None,
+) -> bool:
+    """With "Always use conductor mode" on, open new thread *reply_ts* as a Conductor thread.
+
+    Asked for a message that is about to start a normal chat. True when the thread
+    was started as a Conductor thread with *goal* (that message) as its first turn,
+    as ``!conductor <goal>`` sent there does; the caller then starts no chat. False
+    leaves the message to the normal chat: the switch is off
+    (:func:`~kiro_crew.slack.features.conductor_threads_on`), the sender could not
+    run ``!conductor`` here now (:func:`start` refuses, with no audit row: the owner
+    or a confirmed shared user, ``slack.thread_conductor``, the room), the message
+    carries a file that is not a picture, or the thread is not new. A thread is not
+    new when it runs on another session (a flat DM, a dashboard chat's thread), has
+    its own agent or a private mode, sits in a channel with its own agent or in
+    review mode, or already has a session link (written when its chat's session is
+    first acquired) or a conversation log.
+    """
+    import asyncio
+
+    from kiro_crew.dashboard.slack_code_settings import conductor_overlay_unreadable
+    from kiro_crew.messaging.link import canonical_key
+    from kiro_crew.slack import channel_handler, features, handler, linked_thread_images
+    from kiro_crew.slack.code_channels.binding import live_config, thread_conductor_on
+
+    cfg = live_config()
+    if not goal or not features.conductor_threads_on(cfg) or not thread_conductor_on(cfg):
+        return False
+    if (
+        # The Conductor's turn runs after this handler deletes the message's temp
+        # files, and only pictures are copied into its session; the normal chat
+        # reads any other file inside this task.
+        linked_thread_images.carries_other_files()
+        or session_key != canonical_key(reply_ts)
+        or handler._thread_agents.get(session_key)
+        or handler._is_slack_restricted(session_key)
+        or handler.channel_pinned_agent(channel)
+        or channel_handler._activation(channel) == channel_handler.REVIEW
+        or sessions.get_session_for_thread(reply_ts)
+    ):
+        return False
+    if conversation_log is not None and await asyncio.to_thread(
+        conversation_log.has_log, session_key
+    ):
+        return False
+    # The one rule every reader of the switch applies: while config.local.json
+    # cannot be read, what it sets is unknown, so the switch counts as off.
+    if await asyncio.to_thread(conductor_overlay_unreadable):
+        return False
+    started, _text = await start(
+        slack,
+        channel,
+        reply_ts,
+        user_id,
+        goal,
+        session_key=session_key,
+        msg_ts=msg_ts,
+        team_id=team_id,
+        had_voice_input=had_voice_input,
+        quiet=True,
+    )
+    return started
 
 
 async def _bind(

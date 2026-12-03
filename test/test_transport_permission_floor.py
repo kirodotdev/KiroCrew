@@ -603,6 +603,96 @@ async def test_transport_refusal_log_redacts_reason(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_transport_keeps_the_floor_reason_for_one_take(monkeypatch, tmp_path, make_transport):
+    """``approve_tool`` answers a floor refusal with a bare ``False``; the caller
+    that tallies an unattended run reads the rule here, once."""
+    floor = _floor_module()
+    assert floor is not None, "kiro_crew.permission_floor is missing"
+    reason = "Blocked: the rule that matched"
+    monkeypatch.setattr(floor, "refusal_for", lambda event: reason)
+    transport = make_transport(tmp_path)
+    _record(transport, _shell_event(23, "ls"))
+
+    assert await transport.approve_tool(23) is False
+
+    assert transport.take_floor_refusal(23) == reason
+    assert transport.take_floor_refusal(23) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_an_approved_call_keeps_no_floor_reason(tmp_path, make_transport):
+    transport = make_transport(tmp_path)
+    _record(transport, _shell_event(24, "ls"))
+
+    assert await transport.approve_tool(24) is not False
+
+    assert transport.take_floor_refusal(24) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_a_floor_reason_is_never_read_as_a_batch_guard_refusal(
+    monkeypatch, tmp_path, make_transport
+):
+    """Consumers that settle requests by cause read the guard's store to tell a
+    guard refusal from a floor one, so the floor keeps its reasons apart."""
+    floor = _floor_module()
+    assert floor is not None, "kiro_crew.permission_floor is missing"
+    monkeypatch.setattr(floor, "refusal_for", lambda event: "Blocked: the rule that matched")
+    transport = make_transport(tmp_path)
+    _record(transport, _shell_event(25, "ls"))
+
+    assert await transport.approve_tool(25) is False
+
+    assert transport.take_batch_refusal(25) is None
+    assert transport.take_floor_refusal(25) == "Blocked: the rule that matched"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_a_kept_stall_reason_is_redacted_and_still_reads_as_a_stall(
+    monkeypatch, tmp_path, make_transport
+):
+    from kiro_crew.security import is_unverifiable_path_refusal
+    from kiro_crew.security.paths import UNVERIFIABLE_PATH_PREFIX
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    floor = _floor_module()
+    assert floor is not None, "kiro_crew.permission_floor is missing"
+    credential = github_classic()
+    stall = f"{UNVERIFIABLE_PATH_PREFIX} (symlink resolution did not complete in time). Path: '/w/{credential}'"
+    monkeypatch.setattr(floor, "refusal_for", lambda event: stall + " x" * 2000)
+    transport = make_transport(tmp_path)
+    _record(transport, _shell_event(26, "ls"))
+
+    assert await transport.approve_tool(26) is False
+
+    kept = transport.take_floor_refusal(26)
+    assert kept is not None
+    assert credential not in kept
+    assert len(kept) < len(stall) + 2000
+    assert is_unverifiable_path_refusal(kept)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "make_event", [lambda: _shell_event(21, DENIED_COMMAND), lambda: _config_write_event(21)]
 )
 async def test_handle_approve_rejects_what_the_floor_denies(make_event):
@@ -833,6 +923,36 @@ async def test_resolve_permission_counts_transport_rejection_as_refused(monkeypa
     assert mechanism.startswith("always_deny"), mechanism
 
 
+@pytest.mark.asyncio
+async def test_resolve_permission_reports_the_floor_rule(monkeypatch):
+    """The decision and the audit row carry the rule the floor refused with, so an
+    unattended run can name it and tell a resolver stall from a match."""
+    from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
+
+    rule = "Blocked: the rule that matched"
+    kept = {"req-rule": rule}
+    provider = SimpleNamespace(
+        approve_tool=AsyncMock(return_value=False),
+        reject_tool=AsyncMock(),
+        take_floor_refusal=kept.pop,
+    )
+    audit = MagicMock()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+    reasons: list[str] = []
+
+    await _resolve_permission(
+        provider,
+        _shell_event("req-rule", "ls -la"),
+        ToolApprovalPolicy.AUTO_APPROVE,
+        hooks=None,
+        session_key="test-session",
+        on_decision=lambda _outcome, _mech, why: reasons.append(why),
+    )
+
+    assert reasons == [rule]
+    assert audit.log_tool_invocation.call_args.kwargs.get("error") == rule
+
+
 _IDENTITY_GATED_APPROVAL_CALLERS = Counter(
     {
         ("acp/client_permissions.py", "_handle_permission"): 1,
@@ -855,7 +975,7 @@ _IDENTITY_GATED_APPROVAL_CALLERS = Counter(
 
 _TRANSPORT_ADAPTER_APPROVAL_CALLERS = Counter(
     {
-        ("acp/session_provider.py", "approve_tool"): 2,
+        ("acp/session_provider_permissions.py", "approve_tool"): 2,
         ("providers/acp.py", "approve_tool"): 2,
     }
 )

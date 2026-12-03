@@ -15,6 +15,7 @@ import logging
 import os
 import posixpath
 import re
+import shlex
 from collections.abc import Iterable
 from typing import Any, NamedTuple, cast
 
@@ -800,7 +801,12 @@ def _args_name_another_call(own: object, cached: object) -> bool:
     Equal arguments are one call, and so are two dicts that agree on every key they
     share: a harness streams its arguments in pieces, and some (copilot, mimocode)
     seed the cache with a rewritten form of them (``path`` for ``fileName``), so a
-    key the other side lacks is no evidence of another call.
+    key the other side lacks is no evidence of another call. Nor is a ``command``
+    that is the cached one as a single shell-quoted word: codex-acp strips the
+    ``bash -lc`` off the approval's command but leaves a script that needed mixed
+    quoting quoted, and that word is the very script ``bash -lc`` runs. On Windows
+    it leaves the PowerShell that runs the script on the approval's command
+    (:func:`_is_cached_command`).
     shortcut: a reused id whose arguments share no key with the cached ones is not
     caught here, nor is a non-string value (a seeded path list); closing those needs
     a gateway-minted call id.
@@ -810,9 +816,46 @@ def _args_name_another_call(own: object, cached: object) -> bool:
     if not (isinstance(own, dict) and isinstance(cached, dict)):
         return True
     return any(
-        isinstance(v, str) and isinstance(cached.get(k), str) and cached[k] != v
+        isinstance(v, str)
+        and isinstance(cached.get(k), str)
+        and cached[k] != v
+        and not (k == "command" and _is_cached_command(v, cached[k]))
         for k, v in own.items()
     )
+
+
+#: The flags codex puts between the PowerShell it starts and ``-Command``.
+_POWERSHELL_WRAPPER_FLAGS = frozenset({"-nologo", "-noprofile"})
+
+
+def _is_cached_command(own: str, cached: str) -> bool:
+    """Whether an approval's ``command`` is the *cached* script in the shell that runs it.
+
+    Two spellings, both the harness's own: the script as one shell-quoted word, and
+    on Windows the PowerShell codex starts for it, ``"<...>\\powershell.exe"
+    -Command "<script>"`` (measured on codex-acp 2.12.1, which strips ``bash -lc``
+    but not this). The last word must be the cached script itself, so a reused id
+    that names another script is still refused.
+    """
+    words = _shell_words(own)
+    if not words or words[-1] != cached:
+        return False
+    if len(words) == 1:
+        return True
+    shell = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return (
+        shell.removesuffix(".exe") in ("powershell", "pwsh")
+        and words[-2].lower() == "-command"
+        and all(flag.lower() in _POWERSHELL_WRAPPER_FLAGS for flag in words[1:-2])
+    )
+
+
+def _shell_words(line: str) -> list[str] | None:
+    """*line* split into shell words, or ``None`` when its quoting does not close."""
+    try:
+        return shlex.split(line)
+    except ValueError:
+        return None
 
 
 def build_permission_event(
@@ -1455,7 +1498,7 @@ def build_permission_event(
         _harness_builtin_tool = CLAUDE_READ_ONLY_BUILTINS.get(
             harness_tool_name_cache.get(_ck, ""), ""
         )
-        # claude states ``search`` for Grep and Glob (captured live, 0.94.0),
+        # claude states ``search`` for Grep and Glob (captured live, 0.107.0),
         # a kind the READ_ONLY gate does not take. The stamped name proves the
         # call is that search, so the kind is read as ``read`` for those two
         # alone; every other kind is kept as stated.

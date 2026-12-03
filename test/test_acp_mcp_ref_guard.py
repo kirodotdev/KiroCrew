@@ -24,6 +24,7 @@ import sys
 from typing import Any
 
 import pytest
+from acp_runtime_helpers import _answering_send_for_answer
 from redaction_structured_cases import github_classic
 
 from kiro_crew import agent as agent_mod
@@ -349,7 +350,11 @@ class TestTheWarning:
                 gateway_enabled=False,
             )
         assert found == ["@kirocrew-core"]
-        records = [r for r in caplog.records if r.levelno == logging.WARNING]
+        records = [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ]
         assert len(records) == 1
         text = records[0].getMessage()
         assert "codex" in text
@@ -407,7 +412,11 @@ class TestTheWarning:
                 )
                 == []
             )
-        assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+        assert [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ] == []
 
     def test_a_credential_shaped_ref_is_redacted_before_it_is_logged(self, caplog):
         """A ref is untrusted text, and this warning fires in normal operation.
@@ -435,7 +444,7 @@ class TestTheWarning:
                 spec, [], backend=ACP_BACKEND_CODEX, agent="a", gateway_enabled=False
             )
         assert "\n" not in found[0]
-        assert len(caplog.records) == 1
+        assert len([r for r in caplog.records if r.name == mcp_ref_guard.__name__]) == 1
 
     def test_the_agent_name_is_redacted_on_the_same_line(self, caplog):
         """The agent name reaches the same sink and is config-derived too.
@@ -451,8 +460,9 @@ class TestTheWarning:
             warn_unresolved_server_refs(
                 spec, [], backend=ACP_BACKEND_CODEX, agent=secret, gateway_enabled=False
             )
-        assert len(caplog.records) == 1
-        assert secret not in caplog.records[0].getMessage()
+        records = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        assert len(records) == 1
+        assert secret not in records[0].getMessage()
 
     def test_a_ref_is_length_bounded_in_the_line(self, caplog):
         spec = {"tools": ["@" + "x" * 5000], "mcpServers": {}}
@@ -488,7 +498,8 @@ class TestTheWarning:
             )
         # The parser already cut at the first slash, so no path segment is a ref.
         assert found == ["@host.example:8080", "@sneaky"]
-        line = caplog.records[0].getMessage()
+        (record,) = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        line = record.getMessage()
         assert "host.example8080" in line  # still identifiable
         assert ":8080" not in line
         assert "passwd" not in line
@@ -521,7 +532,8 @@ class TestTheWarning:
                 agent="crew:9100/x",
                 gateway_enabled=False,
             )
-        line = caplog.records[0].getMessage()
+        (record,) = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        line = record.getMessage()
         assert "crew9100" in line
         assert ":9100" not in line and "/x" not in line
 
@@ -719,16 +731,16 @@ class TestTheCompositionPath:
         """
         self._spec(
             agents_dir,
-            servers={"kirocrew-core": dict(_CORE), "kirocrew-work": dict(_CORE)},
-            tools=["@kirocrew-core", "@kirocrew-cron", "@kirocrew-work"],
+            servers={"kirocrew-core": dict(_CORE), "kirocrew-guide": dict(_CORE)},
+            tools=["@kirocrew-core", "@kirocrew-cron", "@kirocrew-guide"],
         )
         with caplog.at_level(logging.WARNING, logger=mcp_ref_guard.__name__):
             wire, report = self._codex_wire(tmp_path)
         names = {e["name"] for e in wire}
         assert {"kirocrew-core", "kirocrew-cron"} <= names
-        assert "kirocrew-work" not in names
-        assert report.unresolved_refs == ("@kirocrew-work",)
-        assert "@kirocrew-work" in caplog.text
+        assert "kirocrew-guide" not in names
+        assert report.unresolved_refs == ("@kirocrew-guide",)
+        assert "@kirocrew-guide" in caplog.text
 
     def test_a_claude_session_whose_mirror_projects_the_server_is_silent(
         self, tmp_path, agents_dir, caplog
@@ -935,6 +947,9 @@ class TestTheRuntimeCallSitesAreWired:
             stack.enter_context(patch.object(rt, "_send_and_await", _send_and_await))
             stack.enter_context(patch.object(rt, "send_request", _send_request))
             stack.enter_context(
+                patch.object(rt, "send_request_for_answer", _answering_send_for_answer())
+            )
+            stack.enter_context(
                 patch.object(AcpSessionHandle, "_wait_for_response", _wait_for_response)
             )
             # codex is a mirrored host, so its array and the guard's snapshot arrive
@@ -1085,7 +1100,7 @@ class TestTheRuntimeCallSitesAreWired:
             return ["s"]
 
         monkeypatch.setattr(runtime_mod, "pooled_session_servers", _pooled)
-        servers, spec, mcp_json = _pooled_session_servers_and_ref_spec(
+        servers, spec, mcp_json, _dropped = _pooled_session_servers_and_ref_spec(
             None, "kirocrew-worker", "kiro", "/tmp"
         )
         assert servers == ["s"]
@@ -1217,7 +1232,11 @@ class TestGateWithheldServers:
                 spec, [], backend=ACP_BACKEND_CODEX, agent="a", gateway_enabled=False
             )
         assert found == []
-        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ]
 
     def test_an_open_gate_ref_is_still_reported(self, monkeypatch):
         self._gate(monkeypatch, set())
@@ -1364,7 +1383,7 @@ class TestServersTheSpecMountsFromMcpJson:
         self._global(tmp_path, monkeypatch)
         monkeypatch.setattr(runtime_mod, "agent_spec_snapshot", lambda _a, **_k: dict(self._SPEC))
         monkeypatch.setattr(runtime_mod, "pooled_session_servers", lambda *_a, **_k: [])
-        servers, spec, mcp_json = runtime_mod._pooled_session_servers_and_ref_spec(
+        servers, spec, mcp_json, _dropped = runtime_mod._pooled_session_servers_and_ref_spec(
             None, "kirocrew", ACP_BACKEND_KIRO, tmp_path / "w"
         )
         rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KIRO, expect_mcp_reports=False)

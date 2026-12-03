@@ -365,17 +365,11 @@ New-Item -ItemType Directory -Path $gatewayHome -Force | Out-Null
 # so readiness needs no real model, no network and no sign-in. It must be a .cmd:
 # KIROCREW_KIRO_BIN names something CreateProcess can run, and a .py would rely
 # on a shebang, which Windows has no equivalent for. The shim runs the INSTALLED
-# interpreter, so nothing outside the artifact is involved. `-B`: the gateway
-# spawns its agent backend with the Python bytecode variables stripped
-# (`sandbox._PYTHON_ENV_PREFIXES`, by design, so a foreign interpreter never
-# inherits our cache settings), so the PYTHONDONTWRITEBYTECODE set below does
-# not reach this shim; without `-B` its interpreter writes `__pycache__` beside the
-# `kiro_crew.testing` sources, which ship without precompiled bytecode, and
-# those files survive the uninstall as residue this script created.
+# interpreter, so nothing outside the artifact is involved.
 $fakeBackend = Join-Path $evidence "kiro-backend.cmd"
 Set-Content -Encoding ascii -LiteralPath $fakeBackend -Value @(
   '@echo off',
-  "`"$bundledPython`" -s -B -m kiro_crew.testing.fake_acp_backend %*"
+  "`"$bundledPython`" -s -m kiro_crew.testing.fake_acp_backend %*"
 )
 
 $savedGatewayEnv = @{
@@ -386,7 +380,6 @@ $savedGatewayEnv = @{
   KIROCREW_FAKE_ACP_TEST_MODE = $env:KIROCREW_FAKE_ACP_TEST_MODE
   KIROCREW_SKIP_MODEL_DOWNLOAD = $env:KIROCREW_SKIP_MODEL_DOWNLOAD
   PYTHONPYCACHEPREFIX = $env:PYTHONPYCACHEPREFIX
-  PYTHONDONTWRITEBYTECODE = $env:PYTHONDONTWRITEBYTECODE
   PYTHONPATH = $env:PYTHONPATH
   PYTHONNOUSERSITE = $env:PYTHONNOUSERSITE
   PYTHONUTF8 = $env:PYTHONUTF8
@@ -414,12 +407,12 @@ try {
   # it empty; PowerShell cannot hold an empty variable, so it is removed). A set
   # prefix makes CPython ignore those caches and compile every module from
   # source, which measured 1.8x to 2.8x slower against the readiness ceiling.
-  # PYTHONDONTWRITEBYTECODE keeps this boot from writing new `__pycache__` files
-  # into the installed tree: NSIS removes only what its install log recorded, so
-  # such files would survive the uninstall and fail the "silent uninstall left
-  # the install directory behind" assertion below on residue this script made.
+  # Writes stay allowed, as in the app: modules outside the precompiled closure
+  # write their `__pycache__` beside the bundled sources, and the uninstaller
+  # removes the install directory recursively (`RMDir /r $INSTDIR` in
+  # electron-builder's uninstaller.nsh; installer.nsh defines no
+  # customRemoveFiles), so those files do not outlive the silent uninstall below.
   Remove-Item -Path Env:PYTHONPYCACHEPREFIX -ErrorAction SilentlyContinue
-  $env:PYTHONDONTWRITEBYTECODE = "1"
   $env:PYTHONPATH = $null
   $env:PYTHONNOUSERSITE = "1"
   $env:PYTHONUTF8 = "1"
@@ -985,6 +978,7 @@ if (-not $uninstaller) {
   throw "The installed application does not contain an uninstaller."
 }
 
+$runningAtUninstall = @(Get-InstallTreeProcesses)
 $uninstallProcess = Start-Process -FilePath $uninstaller.FullName -ArgumentList @("/S", "/currentuser") -PassThru
 if (-not $uninstallProcess.WaitForExit(60000)) {
   Stop-Process -Id $uninstallProcess.Id -Force -ErrorAction SilentlyContinue
@@ -1035,12 +1029,15 @@ if ($remainingRegistrations.Count -ne 0) {
 }
 if (Test-Path -LiteralPath $installLocation) {
   # NAME the residue. "The directory is still there" is not actionable: the
-  # uninstaller deletes what its install log recorded, so anything CREATED after
-  # install -- the `__pycache__` trees the measured gateway boot writes beside the
-  # bundled sources are the obvious candidate -- survives and keeps the directory
-  # non-empty. Which of those it is decides whether the fix belongs in the
-  # uninstaller, in this script's teardown, or in what the gateway is allowed to
-  # write into its own install tree, and the answer is one listing away.
+  # uninstaller removes the whole directory (`RMDir /r $INSTDIR`), so a survivor
+  # is a file it could not delete -- one still held by a process running from
+  # the tree, or one whose path NSIS's Win32 calls refuse -- and the
+  # `__pycache__` trees the measured gateway boot writes beside the bundled
+  # sources are the first place to look for the latter. Which it is decides
+  # whether the fix belongs in the uninstaller, in this script's teardown, or in
+  # what the gateway writes into its own install tree, and the answer is one
+  # listing away. What ran from the tree when the uninstall started, and whether
+  # each file can be deleted now, tell a live holder from a file held for a moment.
   $residue = @(
     Get-ChildItem -LiteralPath $installLocation -Recurse -Force -ErrorAction SilentlyContinue
   )
@@ -1059,6 +1056,24 @@ if (Test-Path -LiteralPath $installLocation) {
     Where-Object { $_.FullName -match '__pycache__' } |
     Select-Object -First 20 -ExpandProperty FullName |
     ForEach-Object { Write-Host "  left (bytecode): $_" }
+  if ($runningAtUninstall.Count -eq 0) {
+    Write-Host "  nothing ran from the install tree when the uninstall started"
+  }
+  foreach ($running in $runningAtUninstall) {
+    Write-Host "  running from the install tree when the uninstall started: pid $($running.ProcessId) $($running.ExecutablePath)"
+  }
+  $files |
+    Where-Object { $_.FullName -notmatch '__pycache__' } |
+    Select-Object -First 40 -ExpandProperty FullName |
+    ForEach-Object {
+      $leftFile = $_
+      try {
+        Remove-Item -LiteralPath $leftFile -Force -ErrorAction Stop
+        Write-Host "  deletable now: $leftFile"
+      } catch {
+        Write-Host "  still held: $leftFile ($($_.Exception.Message))"
+      }
+    }
   throw ("Silent uninstall left the install directory behind: $installLocation " +
     "($($files.Count) file(s): $summary)")
 }

@@ -303,7 +303,7 @@ class TestTheAddressDecisionItself:
     equivalent is how
     a later edit to the screen (say, dropping the ``is_private`` predicate, or turning
     the fail-closed ``except`` into fail-open) would land silently. Same split as the
-    ``public_dns`` precedent in ``test/test_meetings_providers.py``: the scheme tests
+    Meetings app's ``public_dns`` calendar fixture: the scheme tests
     stub resolution, and the address decision is tested on its own.
     """
 
@@ -537,6 +537,16 @@ class TestANonDefaultBranchIsActuallyCheckedOut:
         ok, _note = clone_setup.checkout_branch(clone, "feature")
         assert ok is True
         assert (clone / "ONLY_ON_FEATURE.md").is_file()
+
+    def test_a_local_branch_named_origin_feature_does_not_stand_in(self, tmp_path: Path) -> None:
+        """git reads a short `origin/feature` as a local branch of that name first."""
+        clone = self._disabled_clone(tmp_path, self._remote_with_two_branches(tmp_path))
+        self._git("branch", "origin/feature", "refs/remotes/origin/main", cwd=clone)
+
+        ok, note = clone_setup.checkout_branch(clone, "feature")
+
+        assert ok is True, note
+        assert (clone / "ONLY_ON_FEATURE.md").is_file(), "the local origin/feature was checked out"
 
     def test_a_branch_on_no_remote_and_no_local_ref_still_fails(self, tmp_path: Path) -> None:
         """The fix must not turn a genuinely missing branch into a false success — that

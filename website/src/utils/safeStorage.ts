@@ -244,3 +244,13 @@ export function safeSetSessionItem(key: string, value: string): boolean {
     return false
   }
 }
+
+/** Non-throwing sessionStorage delete — the per-tab mirror of `safeRemoveItem`. */
+export function safeRemoveSessionItem(key: string): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    sessionStorage.removeItem(key)
+  } catch {
+    // Storage being denied is not the caller's problem.
+  }
+}

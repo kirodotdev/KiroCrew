@@ -93,18 +93,31 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+# Each signal reads one field of every record in the change's name-status listing. A
+# "path" pattern is searched in each path a record names, both paths of a rename, so
+# ``^`` is where a path starts. A "status" pattern must match a record's whole status:
+# its letter and any similarity score.
 SIGNALS = [
     (
+        "path",
         r"(^|/)(package\.json|requirements.*\.txt|Cargo\.toml|go\.mod|pom\.xml|"
         r"build\.gradle|setup\.(py|cfg)|pyproject\.toml)",
         "dependency/manifest changed - call out added/removed deps",
     ),
-    (r"(^|/)(package-lock\.json|yarn\.lock|Cargo\.lock|poetry\.lock|go\.sum)", "lockfile changed"),
-    (r"(migrations?/|/migrate)", "database/migration change"),
-    (r"(^|/)\.github/workflows/", "CI workflow changed"),
-    (r"(?m)^D\t", "files DELETED - call out removals"),
-    (r"(?m)^R[0-9]*\t", "files RENAMED/moved"),
-    (r"(Dockerfile|\.tf$|\.ya?ml$|\.toml$|\.ini$|(^|/)config)", "config/infra file changed"),
+    (
+        "path",
+        r"(^|/)(package-lock\.json|yarn\.lock|Cargo\.lock|poetry\.lock|go\.sum)",
+        "lockfile changed",
+    ),
+    ("path", r"(migrations?/|(^|/)migrate)", "database/migration change"),
+    ("path", r"(^|/)\.github/workflows/", "CI workflow changed"),
+    ("status", r"D", "files DELETED - call out removals"),
+    ("status", r"R[0-9]*", "files RENAMED/moved"),
+    (
+        "path",
+        r"(Dockerfile|\.tf$|\.ya?ml$|\.toml$|\.ini$|(^|/)config)",
+        "config/infra file changed",
+    ),
 ]
 
 # Three short paragraphs at most, with room for a cross-cutting change; what it
@@ -184,6 +197,12 @@ def err(msg):
     sys.stderr.write(msg + "\n")
 
 
+def remote_ref(base):
+    """The ref the remote base lives at.  The short ``origin/<base>`` resolves a
+    local branch, tag or other ref of that name first, and git only warns."""
+    return _base_ref().ORIGIN_REFS + base
+
+
 def area_of(path):
     """The reviewer-sized unit a path belongs to; mirrors the PR Scope awk in pr-policy.yml.
 
@@ -255,6 +274,42 @@ def changed_paths(name_status):
             continue
         paths.extend(c for c in cols[1:] if c)
     return paths
+
+
+def name_status_records(listing):
+    """``(status, [path, ...])`` for each record of a ``git diff --name-status -z`` listing.
+
+    ``-z`` prints every name as it is, never C-quoted, so a name holding a TAB, a
+    newline or a non-ASCII byte arrives whole. A rename or copy record names its old
+    path and then its new one; every other record names one path.
+    """
+    fields = listing.split("\0")
+    records: list[tuple[str, list[str]]] = []
+    at = 0
+    while at < len(fields) and fields[at]:
+        width = 2 if fields[at].startswith(("R", "C")) else 1
+        records.append((fields[at], fields[at + 1 : at + 1 + width]))
+        at += 1 + width
+    return records
+
+
+def raised_signals(records):
+    """The message of each ``SIGNALS`` entry that a name-status record raises, in table order.
+
+    A path is searched on its own, without ``re.MULTILINE``: in a name that holds a
+    newline, ``^`` still means the start of the path.
+    """
+    raised: list[str] = []
+    for field, pattern, message in SIGNALS:
+        if field == "status":
+            hit = any(re.fullmatch(pattern, status) for status, _ in records)
+        else:
+            hit = any(
+                re.search(pattern, path, re.IGNORECASE) for _, paths in records for path in paths
+            )
+        if hit:
+            raised.append(message)
+    return raised
 
 
 def _named(needle, body):
@@ -342,6 +397,11 @@ def _review_contract():
 def _tool_argv():
     """The shared argv[0] resolver and batch-launcher guard, loaded once."""
     return _sibling("_tool_argv.py", "_prepare_pr_diff_signals_tool_argv")
+
+
+def _base_ref():
+    """How a base argument is read, the same in every prepare-pr script, loaded once."""
+    return _sibling("_base_ref.py", "_prepare_pr_diff_signals_base_ref")
 
 
 def _what_changed_unfenced(body):
@@ -485,7 +545,7 @@ def branch_title(base):
     refuses a cmd.exe metacharacter in any argument when git is a batch launcher. A
     failed read is an environment error to each check, never a pass.
     """
-    rng = "origin/{}..HEAD".format(base)
+    rng = remote_ref(base) + "..HEAD"
     rc, out, stderr = run(["git", "log", "--reverse", "--no-decorate", "--pretty=oneline", rng])
     if rc != 0:
         err("ERROR: cannot read the branch's first commit subject: " + stderr.strip())
@@ -523,7 +583,7 @@ def template_check(body, base):
 
     Absent on the base (another repo) is a silent skip.
     """
-    rc, script, _ = run(["git", "show", "origin/{}:{}".format(base, TEMPLATE_CHECK)])
+    rc, script, _ = run(["git", "show", "{}:{}".format(remote_ref(base), TEMPLATE_CHECK)])
     if rc != 0:
         return 0
     bash = shutil.which("bash")
@@ -584,7 +644,7 @@ def sibling_check(body, base):
     warn-mode finding is shown here and never stops the loop. Absent on the base
     (another repo, or before the check landed) is a silent skip.
     """
-    rc, script, _ = run(["git", "show", "origin/{}:{}".format(base, SIBLING_CHECK)])
+    rc, script, _ = run(["git", "show", "{}:{}".format(remote_ref(base), SIBLING_CHECK)])
     if rc != 0:
         return 0
     # The pull request title is the squash message of a one-commit branch; with the
@@ -592,7 +652,7 @@ def sibling_check(body, base):
     title = branch_title(base)
     if title is None:
         return 2
-    merge_base = run(["git", "merge-base", "origin/" + base, "HEAD"])[1].strip()
+    merge_base = run(["git", "merge-base", remote_ref(base), "HEAD"])[1].strip()
     head = run(["git", "rev-parse", "HEAD"])[1].strip()
     if not (title and merge_base and head):
         print("WARN: cannot resolve HEAD or the merge-base - sibling sweep check skipped")
@@ -634,7 +694,7 @@ def proof_check(body, base, gitdir):
     warn-mode finding is shown here and never stops the loop. Absent on the base
     (another repo, or before the check landed) is a silent skip.
     """
-    rc, script, _ = run(["git", "show", "origin/{}:{}".format(base, PROOF_CHECK)])
+    rc, script, _ = run(["git", "show", "{}:{}".format(remote_ref(base), PROOF_CHECK)])
     if rc != 0:
         return 0
     # The pull request title is the squash message of a one-commit branch; with the
@@ -698,16 +758,16 @@ def main(argv):
         err("ERROR: not inside a git repository (or git not found).")
         return 2
 
-    base = args.base
+    base = _base_ref().base_branch(args.base)
     if not base:
-        sym = run(["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])[
-            1
-        ].strip()
-        base = sym[len("origin/") :] if sym.startswith("origin/") else ""
+        # The full target: ``--short`` prints ``remotes/origin/<base>`` once
+        # another ref named ``origin/<base>`` makes the short name ambiguous.
+        sym = run(["git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])[1].strip()
+        base = sym[len(remote_ref("")) :] if sym.startswith(remote_ref("")) else ""
     if not base:
         base = "main"
 
-    if run(["git", "rev-parse", "--verify", "--quiet", "origin/" + base])[0] != 0:
+    if run(["git", "rev-parse", "--verify", "--quiet", remote_ref(base)])[0] != 0:
         remote, _, branch = base.partition("/")
         if (
             branch
@@ -737,7 +797,7 @@ def main(argv):
             err("ERROR: cannot read body file {}: {}".format(path, exc))
             return 2
 
-    rng = "origin/{}...HEAD".format(base)
+    rng = remote_ref(base) + "...HEAD"
     print("=== Change vs origin/{} ===".format(base))
     stat = run(["git", "diff", "--stat", rng])[1].rstrip().splitlines()
     print(stat[-1] if stat else "(no changes)")
@@ -748,10 +808,12 @@ def main(argv):
     print()
     print("=== Signals (verify the PR body accounts for each) ===")
     any_flag = False
-    for pat, msg in SIGNALS:
-        if re.search(pat, ns, re.IGNORECASE | re.MULTILINE):
-            print("! " + msg)
-            any_flag = True
+    # The listing above is printed as git prints it, an unusual name quoted for the
+    # screen; the signals read the same change with every name as it is.
+    records = name_status_records(run(["git", "diff", "--name-status", "-z", rng])[1])
+    for message in raised_signals(records):
+        print("! " + message)
+        any_flag = True
     # One name-status row per changed file (a rename is one row), the count GitHub
     # reports as changed_files and PR Size judges.
     size_line = size_signal(len([row for row in ns.splitlines() if row.strip()]))

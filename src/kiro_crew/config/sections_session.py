@@ -42,6 +42,11 @@ BOT_MAX_WORKERS_MIN = 0
 BOT_MAX_WORKERS_MAX = 32
 BOT_MAX_WORKERS_CONDUCTING = 4
 
+# ``session.claude_prompt_cache_ttl``: the two prompt-cache TTLs Claude Code takes
+# for its main conversation, and ``auto``, which leaves the choice to it.
+CLAUDE_PROMPT_CACHE_TTL_AUTO = "auto"
+CLAUDE_PROMPT_CACHE_TTL_CHOICES = ("1h", "5m", CLAUDE_PROMPT_CACHE_TTL_AUTO)
+
 
 def _archive_retention_days(session_data: dict) -> int:
     """Resolve session.archive_retention_days, normalizing the disable sentinel.
@@ -164,10 +169,13 @@ class SessionConfig:
             "backend's prompt-cache lifetime, compact it once so your next turn "
             "re-sends a summary instead of the full history. It saves credits only "
             "on large chats you come back to: each idle compaction is an extra "
-            "model call that costs credits even if you never return, if you return "
+            "model call that can cost about as much as one or two replies in that "
+            "chat, even if you never return, if you return "
             "just after it starts you wait for it to finish, up to the compaction "
             "wait limit plus about 20 seconds (5 minutes by default), "
-            "and the summary loses detail from earlier in the conversation. Only "
+            "and the summary loses detail from earlier in the conversation. The "
+            "dashboard shows the cost of a reply below it when that cost is known. "
+            "Only "
             "chats whose context is at least Idle Compaction Minimum Context full "
             "are compacted. Backends with an unknown cache lifetime are skipped.",
         ),
@@ -179,6 +187,23 @@ class SessionConfig:
             "Context usage percentage below which an idle chat is left alone. "
             "Below about 40% a compaction costs more than re-sending the history "
             "it replaces, so values below 40 are raised to 40 (40-90).",
+        ),
+    )
+    claude_prompt_cache_ttl: str = field(
+        default="1h",
+        metadata=_meta(
+            "Claude Chat Prompt Cache",
+            "How long the Claude Code backend keeps a dashboard chat's prompt "
+            "cached between turns. 1h (the default) keeps it through idle breaks "
+            "up to an hour, so a reply after a pause re-reads the history at the "
+            "cached rate; each cache write costs 2x the input price instead of "
+            "1.25x. 5m is cheaper for chats you answer within five minutes. auto "
+            "leaves the choice to Claude Code (one hour on a subscription within "
+            "plan usage, else five minutes). Scheduled jobs and other non-chat "
+            "sessions are left to Claude Code. A CLAUDE_CODE_PROMPT_CACHE_TTL "
+            "already in the environment, or a promptCacheTtl in a Claude Code "
+            "settings file, wins. Applies to chats started after the change.",
+            enum=list(CLAUDE_PROMPT_CACHE_TTL_CHOICES),
         ),
     )
     compact_wait_secs: float = field(
@@ -282,13 +307,16 @@ class SessionConfig:
         default=False,
         metadata=_meta(
             "Session Search by Meaning",
-            "Build a chunk store of session text in the background so session "
-            "search can later find a conversation by describing it. Off by "
-            "default. While on, the session index worker cuts each quiet session "
-            "into chunks with the embedding model's tokenizer, and the gateway embeds "
-            "them with the local embedding model at background priority (nothing is "
-            "embedded with the ollama_http provider); incognito and temporary "
-            "sessions are never read. Search does not read the store.",
+            "Let session search find a conversation by describing it, as well as "
+            "by its words. Off by default. While on, the session index worker cuts "
+            "each quiet session into chunks with the embedding model's tokenizer, "
+            "and the gateway embeds them with the local embedding model at "
+            "background priority. A search then also ranks sessions by meaning and "
+            "labels those rows; a long query that occurs whole in the best text "
+            "match keeps that session first. Nothing is embedded, and search stays "
+            "text only, with the ollama_http provider; incognito and temporary "
+            "sessions are never read. Read at each search, so a change needs no "
+            "restart.",
         ),
     )
     watchdog_rss_max_mb: int = field(

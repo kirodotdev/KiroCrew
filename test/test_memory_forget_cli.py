@@ -77,13 +77,21 @@ def _read(path, key: str) -> dict | None:
 
 @pytest.fixture
 def gateway(store_path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """A fake gateway that applies the route's delete to the real store."""
+    """A fake gateway that applies the route's delete to the real store and, like the
+    route, refuses a live row whose value changed (409) and reports a gone one (404)."""
     calls: list[dict[str, Any]] = []
 
-    def fake_forget(key: str, *, expect_value_json: str, superseded_by: str | None) -> None:
-        calls.append(
-            {"key": key, "expect_value_json": expect_value_json, "superseded_by": superseded_by}
-        )
+    def fake_forget(
+        key: str,
+        *,
+        expect_value_json: str,
+        superseded_by: str | None,
+        credential: str | None = None,
+    ) -> None:
+        call = {"key": key, "expect_value_json": expect_value_json, "superseded_by": superseded_by}
+        if credential is not None:
+            call["credential"] = credential
+        calls.append(call)
         store = VectorMemoryStore(db_path=store_path)
         store.init()
         try:
@@ -93,12 +101,24 @@ def gateway(store_path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]
                 expect_value_json=expect_value_json,
                 superseded_by=superseded_by,
             )
+            live = store.get_semantic(key) is not None
         finally:
             store.close()
+        if not ok and live:
+            raise client.ForgetRefused(
+                "the value changed after it was shown; nothing was forgotten."
+            )
         if not ok:
             raise client.AlreadyAbsent("already absent")
 
+    minted: list[str] = []
+
+    def fake_mint() -> str:
+        minted.append(f"cred-{len(minted) + 1}")
+        return minted[-1]
+
     monkeypatch.setattr(client, "forget_via_gateway", fake_forget)
+    monkeypatch.setattr(client, "mint_credential", fake_mint)
     return calls
 
 
@@ -111,6 +131,14 @@ def _owner_terminal(monkeypatch: pytest.MonkeyPatch, typed: str = _KEY) -> None:
 
 def _forget(key: str = _KEY, *, superseded_by: str | None = None) -> None:
     cc._memory_cmd(argparse.Namespace(mem_action="forget", key=key, superseded_by=superseded_by))
+
+
+def _forget_file(tmp_path, *lines: str) -> None:
+    path = tmp_path / "keys.txt"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cc._memory_cmd(
+        argparse.Namespace(mem_action="forget", key=None, key_file=str(path), superseded_by=None)
+    )
 
 
 @pytest.fixture
@@ -198,6 +226,55 @@ class TestOwnerTerminal:
         assert _read(store_path, _KEY) is not None
 
 
+@pytest.mark.usefixtures("unix_socket_platform")
+class TestForgetFile:
+    def test_one_confirmation_forgets_reports_absent_and_keeps_a_changed_value(
+        self, store_path, gateway, monkeypatch, capsys, tmp_path
+    ):
+        _owner_terminal(monkeypatch)
+        prompts: list[str] = []
+
+        def confirm(prompt: str = "") -> str:
+            prompts.append(prompt)
+            # A write that lands after the list was shown.
+            store = VectorMemoryStore(db_path=store_path)
+            store.init()
+            try:
+                assert store.set_semantic(_WINNER, "emacs", 0.9, "test") is None
+            finally:
+                store.close()
+            return "2"
+
+        monkeypatch.setattr("builtins.input", confirm)
+        with pytest.raises(SystemExit) as exc:
+            _forget_file(tmp_path, _KEY, "pref.missing", "", _WINNER, _KEY)
+        assert exc.value.code == 1
+        out = capsys.readouterr()
+        assert prompts == ["Type 2 to forget the 2 key(s) above: "]
+        assert f"{_KEY}: vim" in out.out
+        assert "not found: pref.missing" in out.out
+        assert f"failed: {_WINNER}: the value changed" in out.err
+        assert "Forgotten: 1. Not found: 1. Failed: 1." in out.out
+        # One credential serves the batch: a mint per key would push out unopened links.
+        assert [(c["key"], c["expect_value_json"], c["credential"]) for c in gateway] == [
+            (_KEY, json.dumps("vim"), "cred-1"),
+            (_WINNER, json.dumps("vim, with relative numbers"), "cred-1"),
+        ]
+        assert _read(store_path, _KEY) is None
+        assert _read(store_path, _WINNER) is not None
+
+    def test_a_wrong_count_forgets_nothing(
+        self, store_path, gateway, monkeypatch, capsys, tmp_path
+    ):
+        _owner_terminal(monkeypatch, typed="1")
+        with pytest.raises(SystemExit) as exc:
+            _forget_file(tmp_path, _KEY, _WINNER)
+        assert exc.value.code == 1
+        assert "Not confirmed" in capsys.readouterr().err
+        assert gateway == []
+        assert _read(store_path, _KEY) is not None
+
+
 def test_the_parser_routes_forget_with_its_flag(monkeypatch, tmp_path):
     """``kirocrew memory forget <key> --superseded-by <key>`` reaches the verb."""
     seen: list[argparse.Namespace] = []
@@ -213,6 +290,27 @@ def test_the_parser_routes_forget_with_its_flag(monkeypatch, tmp_path):
     except SystemExit as exc:
         assert exc.code in (0, None)
     assert [(a.mem_action, a.key, a.superseded_by) for a in seen] == [("forget", _KEY, _WINNER)]
+
+
+def test_the_parser_takes_a_key_or_a_file_never_both(monkeypatch, tmp_path, capsys):
+    """``--file`` reaches the verb in place of the key; both, or neither, is a usage error."""
+    seen: list[argparse.Namespace] = []
+    monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
+    monkeypatch.setattr(cc, "_memory_verb", seen.append)
+    from kiro_crew.cli import main
+
+    monkeypatch.setattr("sys.argv", ["kirocrew", "memory", "forget", "--file", "keys.txt"])
+    try:
+        main()
+    except SystemExit as exc:
+        assert exc.code in (0, None)
+    assert [(a.key, a.key_file) for a in seen] == [(None, "keys.txt")]
+    for argv in (["forget"], ["forget", _KEY, "--file", "keys.txt"]):
+        monkeypatch.setattr("sys.argv", ["kirocrew", "memory", *argv])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 2
+    assert len(seen) == 1
 
 
 @pytest.mark.usefixtures("unix_socket_platform")
@@ -370,6 +468,14 @@ class TestClient:
             "expect_value_json": '"vim"',
             "superseded_by": _WINNER,
         }
+
+    def test_a_given_credential_is_reused_without_a_mint(self, transport):
+        client.forget_via_gateway(
+            _KEY, expect_value_json='"vim"', superseded_by=None, credential="given"
+        )
+        (delete,) = transport["sent"]
+        assert delete.get_method() == "DELETE"
+        assert "token=given" in delete.full_url
 
     def test_a_rebound_socket_receives_nothing(self, transport):
         transport["peer"] = _GATEWAY_PID + 1

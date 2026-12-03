@@ -41,7 +41,7 @@ def _turns():
 
 
 def _refusing(monkeypatch):
-    async def run_channel_turn(*, session_key, text, automation, run, refused):
+    async def run_channel_turn(*, session_key, text, automation, run, refused, owner):
         return await refused("crew_queue_full")
 
     monkeypatch.setattr(turn_gate, "run_channel_turn", run_channel_turn)
@@ -49,13 +49,13 @@ def _refusing(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_an_admitted_turn_runs(monkeypatch):
-    async def run_channel_turn(*, session_key, text, automation, run, refused):
+    async def run_channel_turn(*, session_key, text, automation, run, refused, owner):
         assert session_key == "telegram:1" and automation is False
         return await run()
 
     monkeypatch.setattr(turn_gate, "run_channel_turn", run_channel_turn)
     turns = _turns()
-    asker = SimpleNamespace(session_key="telegram:1")
+    asker = SimpleNamespace(session_key="telegram:1", owner="")
     assert await cfa.run_admitted(turns, asker, "hi", _Renderer()) == "ran"
 
 
@@ -64,7 +64,7 @@ async def test_a_refused_inbound_turn_tells_the_sender(monkeypatch):
     _refusing(monkeypatch)
     renderer = _Renderer()
     outcome = await cfa.run_admitted(
-        _turns(), SimpleNamespace(session_key="telegram:1"), "hi", renderer
+        _turns(), SimpleNamespace(session_key="telegram:1", owner=""), "hi", renderer
     )
     assert outcome == (Verdict.BUSY, None)
     assert renderer.chunks and renderer.done
@@ -76,7 +76,11 @@ async def test_a_refused_wake_answers_busy_silently(monkeypatch):
     renderer = _Renderer()
     monitor = object()
     outcome = await cfa.run_admitted(
-        _turns(), SimpleNamespace(session_key="telegram:1"), "hi", renderer, monitor=monitor
+        _turns(),
+        SimpleNamespace(session_key="telegram:1", owner=""),
+        "hi",
+        renderer,
+        monitor=monitor,
     )
     assert outcome == (Verdict.BUSY, monitor) and renderer.chunks == []
 

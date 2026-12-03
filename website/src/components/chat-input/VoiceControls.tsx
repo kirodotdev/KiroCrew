@@ -19,11 +19,13 @@ const noopSelectDevice = () => {}
 
 /** Above the editor: the hold gesture's cancel cue while a press is live, then
  *  the dictation panel while recording, else the thin status bar. */
-export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false, sendZone = false, sendSteers = false, showDictation, value, voiceDeviceLabel, voiceDeviceId, onSelectVoiceDevice, voiceDeviceSwitchIsLive, voiceIsStreaming, voiceDownload, voiceRecording, voiceLevel, voiceError, voiceKeptRecording, onClearVoiceError, voiceDrainCancellable, cancelVoiceDrain, onVoiceToggle, micHeldElsewhere, micHeldElsewhereLabel, micHeldElsewhereAction, voiceHeldLanded, voiceMuted = false, onVoiceToggleMute }: {
+export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false, editedDuringCapture = false, sendZone = false, sendSteers = false, showDictation, value, voiceDeviceLabel, voiceDeviceId, onSelectVoiceDevice, voiceDeviceSwitchIsLive, voiceIsStreaming, voiceDownload, voiceRecording, voiceLevel, voiceError, voiceKeptRecording, onClearVoiceError, voiceDrainCancellable, cancelVoiceDrain, voiceTranscriptStarted = false, onVoiceToggle, micHeldElsewhere, micHeldElsewhereLabel, micHeldElsewhereAction, voiceHeldLanded, voiceMuted = false, onVoiceToggleMute }: {
   voiceHoldMode: boolean
   touchPtt: TouchPtt
   /** The hold gesture offers its sideways keep-as-draft zone (`stt.submit_on_release`). */
   draftZone?: boolean
+  /** The user edited during this capture, so finishing it keeps a draft. */
+  editedDuringCapture?: boolean
   /** The hold gesture offers its up-right send zone (`stt.slide_to_send`). */
   sendZone?: boolean
   /** The send zone's send would steer the running turn, so it says "steer". */
@@ -43,6 +45,8 @@ export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false,
   onClearVoiceError: VoiceInput['onClearVoiceError']
   voiceDrainCancellable: boolean
   cancelVoiceDrain?: () => void
+  /** This composer's dictation has produced words, so its drain is transcribing. */
+  voiceTranscriptStarted?: boolean
   onVoiceToggle: VoiceInput['onVoiceToggle']
   micHeldElsewhere: boolean
   micHeldElsewhereLabel: string
@@ -128,7 +132,7 @@ export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false,
            keyboard hint stays suppressed for exactly the drain the finger
            just committed — and stays SHOWN for a keyboard-binding capture,
            where Esc/Enter genuinely work. */
-        <VoiceDictationPanel key="dictation" sampleRef={showDictation} transcript={voiceHoldMode ? value : undefined} deviceLabel={voiceDeviceLabel} deviceId={voiceDeviceId} onSelectDevice={onSelectVoiceDevice || noopSelectDevice} deviceSwitchIsLive={voiceDeviceSwitchIsLive} streaming={voiceIsStreaming} gestureDriven={voiceHoldMode || touchPtt.bar === 'settling'} submitOnRelease={draftZone} download={voiceDownload} muted={voiceMuted} onToggleMute={onVoiceToggleMute} />
+        <VoiceDictationPanel key="dictation" sampleRef={showDictation} transcript={voiceHoldMode ? value : undefined} deviceLabel={voiceDeviceLabel} deviceId={voiceDeviceId} onSelectDevice={onSelectVoiceDevice || noopSelectDevice} deviceSwitchIsLive={voiceDeviceSwitchIsLive} streaming={voiceIsStreaming} gestureDriven={voiceHoldMode || touchPtt.bar === 'settling'} submitOnRelease={draftZone} edited={editedDuringCapture} download={voiceDownload} muted={voiceMuted} onToggleMute={onVoiceToggleMute} />
       ) : (
         <VoiceStatusBar
           key="status"
@@ -144,6 +148,7 @@ export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false,
              the discard for its OWN drain and never for a session another chat holds. */
           draining={voiceDrainCancellable}
           onCancelDrain={cancelVoiceDrain}
+          transcribing={voiceTranscriptStarted}
           /* Visible reasons, not tooltips: why the mic is blocked, or that a
              held dictation just arrived. Only while the mic is offered at all.
              Shown in hold mode too: one message, one shape, and the name

@@ -1,0 +1,6 @@
++4
+The read-only classifier's glob check, readonly_bash._glob_reaches, answers a pattern
+whose [ never closes without fnmatch when the word holds no [. fnmatch scans the rest
+of the pattern for a ] at every such [, so a long run of [ made the auto-approve
+decision quadratic. Such a [ is a literal, so every answer is unchanged. The lines are
+the early return and its two-line comment.

@@ -249,7 +249,7 @@ class TestSandboxEscapeGitTarSelf:
             "git request-pull HEAD git@github.com:o/r",
             "git fetch github.com:o/r",
             "GIT_SSH_COMMAND='ssh far.example.com' git maintenance run --task=prefetch",
-            "GIT_SSH_COMMAND='ssh localhost' git status",
+            "GIT_SSH_COMMAND='ssh -i key' git status",
         ],
     )
     def test_full_read_still_allows_local_work_and_other_hosts(self, cmd):
@@ -657,19 +657,17 @@ class TestSandboxEscapeGitTarSelf:
     def test_static_substitution_reads_like_its_output(self, substituted, literal):
         assert security._is_git_tar_to_self(substituted) == security._is_git_tar_to_self(literal)
 
-    # Only a static substitution's FIRST word is spliced, so one that prints
-    # SEVERAL words beside a git or tar command cannot be read exactly.  It is
-    # refused under the waivable unreadable row, whether or not its later words
-    # dial this host: ``ssh -i key`` dials nowhere new and is still refused.
+    # A static echo substitution that prints SEVERAL words beside a git or tar
+    # command is allowed when those words dial nowhere new (``ssh -i key``).
+    # One whose words dial this host is refused like the line written out, pinned
+    # in ``test_denied_commands_security_git_tar_echo_output.py``.
     @pytest.mark.parametrize(
         "cmd",
         [
-            'GIT_SSH_COMMAND="$(echo ssh localhost)" git fetch origin',
-            'git -c core.sshCommand="$(echo ssh localhost)" fetch o',
             'GIT_SSH_COMMAND="$(echo ssh -i key)" git fetch origin',
             'git -c core.sshCommand="$(echo ssh -i key)" fetch far',
         ],
-        ids=["env-command", "config-command", "env-command-far", "config-command-far"],
+        ids=["env-command-far", "config-command-far"],
     )
     def test_multi_word_static_substitution_is_read_as_on_main(self, cmd):
         assert _denied_by(cmd) is None, cmd
@@ -771,8 +769,8 @@ class TestSandboxEscapeGitTarSelf:
             "GIT_SSH_COMMAND='ssh localhost id #' true; git ls-remote far:x",
             # an export after the git command does not reach it
             "git ls-remote far:x; export GIT_SSH_COMMAND='ssh localhost id #'",
-            # a local verb runs no transport
-            "export GIT_SSH_COMMAND='ssh localhost id #'; git status",
+            # a local verb whose exported transport command dials no self host
+            "export GIT_SSH_COMMAND='ssh -i key'; git status",
             # an exported command that does not dial this host
             "export GIT_SSH_COMMAND='ssh -i key'; git ls-remote far:x",
             "GIT_SSH_COMMAND='ssh -i key' sh -c 'git ls-remote far:x'",
@@ -841,7 +839,7 @@ class TestSandboxEscapeGitTarSelf:
         'git commit -m "fix localhost:8080 bug"',
         'git commit -m "see ssh://localhost/x please"',
         "git status",
-        "GIT_SSH_COMMAND='ssh localhost' git status",
+        "GIT_SSH_COMMAND='ssh -i key' git status",
         "git log",
         "git log --grep=localhost:x",
         "git diff",
@@ -900,7 +898,7 @@ class TestSandboxEscapeGitTarSelf:
         "git config remote.origin.url localhost:x",
         "git remote -v",
         "git remote set-url --delete origin localhost:x",
-        "GIT_SSH_COMMAND='ssh localhost' git remote show -n origin",
+        "GIT_SSH_COMMAND='ssh -i key' git remote show -n origin",
         "git remote get-url localhost:x",
         "git remote remove localhost:x",
         "git remote rename localhost:x elsewhere",
@@ -1891,4 +1889,32 @@ class TestSandboxEscapeGitTarSelf:
         ],
     )
     def test_a_transport_sharing_a_line_with_a_heredoc_stays_refused(self, cmd, rule):
+        assert _denied_by(cmd) == rule, cmd
+
+    # Arithmetic in the path of a tar or scp-like git remote is part of a file name,
+    # as in an scp file operand, so a remote host stays allowed.  A self host,
+    # arithmetic in the host part, and the same shape inside a carried ssh command
+    # (an ``-R`` forward spec, not a remote) still refuse.
+    @pytest.mark.parametrize(
+        ("cmd", "rule"),
+        [
+            ("tar -cf backup.example.com:backup-$((1+1)).tar dir", None),
+            ("git clone git@github.com:org/repo-$((1+1)).git", None),
+            ("tar -cf localhost:backup-$((1+1)).tar dir", _RULE),
+            ("git clone localhost:repo-$((1+1)).git", _RULE),
+            ("tar -cf 127.0.0.$((0+1)):backup.tar dir", _RULE),
+            ("git clone user@[::$((0+1))]:x", _RULE),
+            ("GIT_SSH_COMMAND='ssh -R 2222:127.0.0.$((0+1)):22' git fetch origin", _SSH_RULE),
+        ],
+        ids=[
+            "tar-remote-path-allowed",
+            "git-remote-path-allowed",
+            "tar-self-host",
+            "git-self-host",
+            "tar-arithmetic-in-host",
+            "git-arithmetic-in-bracketed-host",
+            "carried-ssh-forward-to-self",
+        ],
+    )
+    def test_arithmetic_in_a_remote_path_names_no_host(self, cmd, rule):
         assert _denied_by(cmd) == rule, cmd
