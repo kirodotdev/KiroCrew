@@ -178,7 +178,3 @@
  2 voice_reply.py
  1 whatsapp/renderer.py
  5 widget_parse.py
- 2 work_ledger_purge.py
- 2 work_ledger_store.py
- 1 work_ledger_undelivered.py
- 1 work_ledger_writes.py
