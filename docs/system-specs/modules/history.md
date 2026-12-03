@@ -2658,7 +2658,13 @@ no longer destroy older turns.
   empty-window merge, which cannot delete a key, writes the cleared values (`0`
   and `null`). Every restore path calls
   `_reconcile_local_turn_marker` once its window is loaded: a copy with no row of
-  its identity anywhere on disk is re-appended, and unless the newest turn already
+  its identity anywhere on disk is re-appended, keeping the row's `mid` and
+  `sendId`, its attachment lists, its `injectKind` and the marks that say whose
+  text it is (`textInjected`, `cardOrigin`, `slackText`, `turnActor`, `appLabel`,
+  `author`), each re-checked, and never the person-typed `human` mark or a
+  directive flag. A Shared Crew restart note finds that row by its `sendId` and
+  adds no second user row, nor a second note when the reconcile's row already
+  follows it. Unless the newest turn already
   ends in an error row or in the user's own Stop card, one `error` row
   (`meta.kind = "gateway_restart_interruption"`) lands past the window boundary
   so the next save writes it. An unanswered opener gets the row too: it proves
