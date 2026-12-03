@@ -1,23 +1,24 @@
 /**
  * The canvas's right-click menu: copy and paste, delete, stacking order, lock,
- * and the canvas's default style.
+ * text styles and the canvas's default style.
  * A floating sticker in the app's own theme; the row under the pointer or the
  * keyboard is a purple sticker of its own.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { EmphasisStyle } from './canvasModel'
 import { FLOAT_SHADOW } from './canvasPaint'
+import { useShortcutLabels } from './canvasShortcuts'
 
 export type MenuAction =
   | 'copy' | 'paste' | 'delete'
   | 'front' | 'forward' | 'backward' | 'back'
   | 'lock' | 'unlockAll'
   | 'setDefault' | 'resetDefault'
+  | EmphasisStyle
 
 interface Item { action: MenuAction; label: string; keys?: string; needsSelection?: boolean }
-
-const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 interface Props {
   /** Where the menu opens, in the canvas's own px. */
@@ -43,12 +44,7 @@ export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit,
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x, y })
 
-  // A Mac shows the modifier symbols; elsewhere a shortcut is spelled in words,
-  // which some keyboards print differently (German "Strg" for Ctrl), so each
-  // whole shortcut is one catalog string with the key filled in.
-  const ctrl = (key: string) => (isMac ? `⌘${key}` : t('components.canvas.shortcut_ctrl', { key }))
-  const shiftCtrl = (key: string) => (isMac ? `⇧⌘${key}` : t('components.canvas.shortcut_shift_ctrl', { key }))
-  const altShiftCtrl = (key: string) => (isMac ? `⌥⇧⌘${key}` : t('components.canvas.shortcut_alt_shift_ctrl', { key }))
+  const { ctrl, shiftCtrl, altShiftCtrl } = useShortcutLabels()
 
   const groups: Item[][] = [
     [
@@ -65,6 +61,12 @@ export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit,
     [
       { action: 'lock', label: t('components.canvas.menu_lock_unlock'), keys: shiftCtrl('L'), needsSelection: true },
       { action: 'unlockAll', label: t('components.canvas.menu_unlock_all'), keys: altShiftCtrl('L') },
+    ],
+    [
+      { action: 'bold', label: t('components.canvas.bold'), keys: ctrl('B'), needsSelection: true },
+      { action: 'italic', label: t('components.canvas.italic'), keys: ctrl('I'), needsSelection: true },
+      { action: 'underline', label: t('components.canvas.underline'), keys: ctrl('U'), needsSelection: true },
+      { action: 'strike', label: t('components.canvas.strikethrough'), keys: shiftCtrl('X'), needsSelection: true },
     ],
     [
       { action: 'setDefault', label: t('components.canvas.set_default_style'), needsSelection: true },
