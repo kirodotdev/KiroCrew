@@ -15,7 +15,7 @@
  */
 import * as React from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -143,13 +143,13 @@ describe('ExportSessionItem', () => {
 
   it('defaults to the JSON bundle when no format is given', async () => {
     renderRow('persistent')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(mocks.exportSession).toHaveBeenCalledWith('slot-1', 'json'))
   })
 
   it('asks the endpoint for Markdown when that is the row clicked', async () => {
     renderRow('persistent', 'md')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(mocks.exportSession).toHaveBeenCalledWith('slot-1', 'md'))
     await waitFor(() => expect(screen.getByText('Exported')).toBeTruthy())
   })
@@ -159,7 +159,7 @@ describe('ExportSessionItem', () => {
     // row may offer a click that only ever 400s.
     renderRow('incognito', 'md')
     expect(row().disabled).toBe(true)
-    row().click()
+    fireEvent.click(row())
     expect(mocks.exportSession).not.toHaveBeenCalled()
   })
 
@@ -177,13 +177,13 @@ describe('ExportSessionItem', () => {
 
   it('does not call the endpoint for a session it will not export', () => {
     renderRow('incognito')
-    row().click()
+    fireEvent.click(row())
     expect(mocks.exportSession).not.toHaveBeenCalled()
   })
 
   it('exports the slot it was given and reports the outcome on the row', async () => {
     renderRow('persistent')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(mocks.exportSession).toHaveBeenCalledWith('slot-1', 'json'))
     await waitFor(() => expect(screen.getByText('Exported')).toBeTruthy())
   })
@@ -202,7 +202,7 @@ describe('ExportSessionItem', () => {
     expect(row().getAttribute('aria-disabled')).toBe('true')
   })
 
-  it('keeps the menu open on select, so the row can report at all', () => {
+  it('keeps the menu open on select, so the row can report at all', async () => {
     // preventDefault on the select event is what holds a Radix menu open. Without
     // it the menu closes and a refusal has nowhere left to render.
     const seen: Event[] = []
@@ -223,9 +223,11 @@ describe('ExportSessionItem', () => {
         </Provider>
       </QueryClientProvider>,
     )
-    row().click()
+    fireEvent.click(row())
     expect(seen).toHaveLength(1)
     expect(seen[0].defaultPrevented).toBe(true)
+    // The export the select started settles before the test ends.
+    await waitFor(() => expect(mocks.exportSession).toHaveBeenCalledWith('slot-1', 'json'))
   })
 
   it("surfaces the endpoint's own refusal message as readable text", async () => {
@@ -233,7 +235,7 @@ describe('ExportSessionItem', () => {
     // or touch user, which is what the shared ErrorNotice guarantees.
     mocks.exportSession.mockRejectedValue(new Error('this session has no messages to export'))
     renderRow('persistent')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(screen.getByText('Failed')).toBeTruthy())
     expect(screen.getByText('this session has no messages to export')).toBeTruthy()
     expect(screen.getByRole('alert')).toBeTruthy()
@@ -242,7 +244,7 @@ describe('ExportSessionItem', () => {
   it('falls back to a readable message when the failure carries none', async () => {
     mocks.exportSession.mockRejectedValue(new Error(''))
     renderRow('persistent')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(screen.getByText('The export failed')).toBeTruthy())
   })
 
@@ -251,11 +253,11 @@ describe('ExportSessionItem', () => {
     // to the item and activate it -- replacing the error with a fresh spinner.
     mocks.exportSession.mockRejectedValue(new Error('this session has no messages to export'))
     renderRow('persistent')
-    row().click()
+    fireEvent.click(row())
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
     expect(mocks.exportSession).toHaveBeenCalledTimes(1)
 
-    screen.getByRole('alert').click()
+    fireEvent.click(screen.getByRole('alert'))
     expect(mocks.exportSession).toHaveBeenCalledTimes(1)
   })
 
@@ -267,7 +269,7 @@ describe('ExportSessionItem', () => {
     mocks.exportSession.mockRejectedValue(new Error('this session has no messages to export'))
     renderMenu()
 
-    menuRow().focus()
+    act(() => menuRow().focus())
     await user.keyboard('{Enter}')
     await screen.findByRole('alert')
     expect(mocks.exportSession).toHaveBeenCalledTimes(1)
@@ -288,11 +290,11 @@ describe('ExportSessionItem', () => {
     mocks.exportSession.mockRejectedValue(new Error('this session has no messages to export'))
     renderMenu()
 
-    menuRow().focus()
+    act(() => menuRow().focus())
     await user.keyboard('{Enter}')
     await screen.findByRole('alert')
 
-    menuRow().focus()
+    act(() => menuRow().focus())
     await user.keyboard('{Enter}')
     await waitFor(() => expect(mocks.exportSession).toHaveBeenCalledTimes(2))
     await screen.findByRole('alert')
@@ -307,7 +309,7 @@ describe('ExportSessionItem', () => {
     mocks.exportSession.mockRejectedValue(new Error('this session has no messages to export'))
     renderMenu()
 
-    menuRow().focus()
+    act(() => menuRow().focus())
     await user.keyboard('{Enter}')
     await screen.findByRole('alert')
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
