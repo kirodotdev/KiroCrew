@@ -135,6 +135,9 @@ ROUTE_CASES = [
     ("POST", arts.PATH, "artifacts:write"),
     ("GET", arts.PATH, "artifacts:read"),
     ("GET", f"{arts.PATH}/app-0123456789abcdef", "artifacts:read"),
+    ("PATCH", f"{arts.PATH}/app-0123456789abcdef", "artifacts:write"),
+    ("DELETE", f"{arts.PATH}/app-0123456789abcdef", "artifacts:write"),
+    ("GET", f"{arts.PATH}/app-0123456789abcdef/versions", "artifacts:read"),
 ]
 
 
@@ -150,8 +153,16 @@ def test_each_route_serves_an_app_under_its_own_row() -> None:
         assert key in route_access.ROUTES
 
 
-def test_the_spec_marks_the_three_operations_served_to_the_owner_and_apps() -> None:
-    for method, path in [("post", arts.PATH), ("get", arts.PATH), ("get", arts.ITEM_PATH)]:
+def test_the_spec_marks_the_six_operations_served_to_the_owner_and_apps() -> None:
+    served = [
+        ("post", arts.PATH),
+        ("get", arts.PATH),
+        ("get", arts.ITEM_PATH),
+        ("patch", arts.ITEM_PATH),
+        ("delete", arts.ITEM_PATH),
+        ("get", f"{arts.ITEM_PATH}/versions"),
+    ]
+    for method, path in served:
         op = _PATHS[path][method]
         assert op["x-crew-status"] == "available"
         assert op["x-crew-available-to"] == ["owner", "app"]
