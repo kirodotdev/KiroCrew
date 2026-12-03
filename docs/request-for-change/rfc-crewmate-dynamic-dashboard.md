@@ -42,6 +42,7 @@ superseded-by: []
   page, and sets two rules for the catalog that hold only until the first one's
   retirement of it lands.
 - The amendment of 2026-10-15 drops the preview step. A `builtin` or `user` template and the owner's own `kind="dashboard"` package both go live on apply. Every apply writes a version, rollback is one call, `dashboard_write` keeps working on a bound package, and the frame's containment does not change. `RENDERABLE_SOURCES` and `AUTHORED_PAGE_REFUSAL` do not change, and a guard test holds that every renderable template writes values as text only.
+- The amendment of 2026-12-02, proposed for review on [issue #46304](https://github.com/kirodotdev/KiroCrew/issues/46304), answers the first 2026-10-12 amendment's Decision 2: a Bot's empty Dashboard tab lets the person browse the layouts, each over invented example data, before asking for one. Nothing is applied or loaded from the tab; every action is a prompt the person sends.
 - Author: written up by the crew that implements it.
 - Created: 2026-10-03
 - Related:
@@ -1036,3 +1037,37 @@ Nothing here is platform-specific. Instance versions stay under `data_home()`, p
 
 - A gateway-minted wrapper document around an authored page, an outer document whose own `frame-src 'none'` would stop the page navigating itself. Decision 2 rests on the author, not on a wrapper, so this amendment does not build one.
 - Pages over the `view.html` size cap, as #20354 says.
+
+## Amendment 2026-12-02 -- the empty Dashboard tab shows the layouts before the person asks
+
+**Proposed, for team review on [issue #46304](https://github.com/kirodotdev/KiroCrew/issues/46304).** Where this section and the first amendment of 2026-10-12 disagree, this section holds once it is accepted. The other amendments stand.
+
+### What it answers
+
+The first amendment of 2026-10-12, Decision 2, cancelled the template picker, because "the caller it existed for -- a person choosing one of our pages off a list -- is now a person asking the agent for the page they want." The amendment of 2026-10-15 then gave `dashboard_apply` its `template_id` back, so a Bot applies a shipped or operator page by id again. What neither amendment gives the person is a way to SEE those pages before asking for one: a Bot asked which layouts it can use answers with names and sentences.
+
+### Decision -- a browser the person reads before asking, with no apply path
+
+A Bot's empty Dashboard tab (the suggestions page, `website/src/pages/members/CrewDashboardEmpty.tsx`) gets a **Browse layouts** entry that opens a grid of the pages the catalog serves. This is not the cancelled picker, and the difference is the part this decision records:
+
+| | the cancelled picker | this browser |
+| --- | --- | --- |
+| who applies a page | the person, from the list | the Bot, with `dashboard_apply(template_id=...)`, when the person asks |
+| what a button does | applies the page | puts a prompt in the Bot's chat box through `onAct`; the person edits and sends it |
+| what is loaded from the tab | the chosen page, into the tab | nothing: no instance, no adopt, no staged page, no package |
+
+- **Nothing is applied or loaded from the tab.** "Use as-is" puts "Apply the `<id>` layout to my Dashboard tab." in the chat box; "Ask for one like it" puts a request for a page like it, for the person to edit. Both go through the `onAct` the suggestions page already uses.
+- **Every action is a prompt the person sends.** The Bot then applies a page, or composes one, exactly as it does today; no new route writes an instance, a version or a binding.
+- **A demo carries no one's values.** Each built-in page has an invented example read, `example.json` beside its `manifest.json`. The read-only route `GET /api/members/{slug}/dashboard/layouts/{template_id}/demo` composes the page over that read through `dashboard_frame.compose_body`, the builder the tab's own page uses, and reads no record. Its timestamps are moved to the time of the request so a page's "12m ago" stays 12 minutes. The tab frames it in the same sandbox (`allow-scripts`, `connect-src 'none'`, CDN scripts dropped), and no host listens to a demo frame, so a reply button inside one reaches no chat.
+- **The list is a read.** `GET /api/members/{slug}/dashboard/layouts` returns each page's id, title, a one-line question (the example's `question`, or for an operator page the first sentence of its description) and its source, behind the dashboard read's own gate (owner or relay teammate, app token refused). It carries no page markup and does not say which page the Bot runs, which the agents' strict-internal `dashboard_templates` listing still does.
+- **An operator page has no demo.** It has no example read, so its card shows its name and question only.
+- A demo frame mounts only when its card comes near the viewport.
+
+### Cost
+
+One example read per built-in page, kept in step with its manifest: `test/test_member_dashboard_layouts.py` fails when an example's fields are not exactly its manifest's fields, or a value is not the declared type. A new built-in page ships with an example.
+
+### Out of scope
+
+- A way back into the browser once a page is applied.
+- A demo for an operator page.

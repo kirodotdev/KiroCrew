@@ -1,0 +1,381 @@
+{
+ "question": "Why is it still red, and who clears it?",
+ "anchor": "2026-12-02T21:35:37Z",
+ "fields": {
+  "lanes": [
+   {
+    "name": "unit-tests",
+    "state": "fail",
+    "owner": "worker-2",
+    "pr": 1204
+   },
+   {
+    "name": "lint",
+    "state": "pass",
+    "owner": "",
+    "pr": 1204
+   },
+   {
+    "name": "e2e-chrome",
+    "state": "running",
+    "owner": "",
+    "pr": 1204
+   },
+   {
+    "name": "docs-build",
+    "state": "skipped",
+    "owner": "maintainer",
+    "pr": 1207
+   },
+   {
+    "name": "unit-tests",
+    "state": "pass",
+    "owner": "",
+    "pr": 1207
+   }
+  ],
+  "goal": "Ship the new export button for the reports app",
+  "round": 2,
+  "last_entry_at": "2026-12-02T21:35:37Z",
+  "items": [
+   {
+    "schema": 1,
+    "item_id": "it_a1b2c301",
+    "title": "Add CSV export endpoint",
+    "acceptance": {
+     "kind": "file"
+    },
+    "state": "accepted",
+    "verdict": "pass",
+    "decision": "",
+    "worker_session_key": "w1",
+    "round": 1,
+    "fails": 0,
+    "status": "done",
+    "reason": null,
+    "summary": "Endpoint returns CSV for any saved report.",
+    "artifacts": {
+     "branch": "feature/export"
+    },
+    "pr": 1201,
+    "last_report_at": "2026-12-02T15:15:37Z",
+    "created_at": "2026-12-02T11:35:37Z",
+    "closed_at": "2026-12-02T15:25:37Z",
+    "decided_at": null,
+    "pending_since": null,
+    "events": [
+     {
+      "id": "ev_8b54d55a",
+      "ts": "2026-12-02T11:35:37Z",
+      "item_id": "it_a1b2c301",
+      "kind": "create",
+      "status": null,
+      "text": "Add CSV export endpoint"
+     },
+     {
+      "id": "ev_a52a1cb8",
+      "ts": "2026-12-02T15:15:37Z",
+      "item_id": "it_a1b2c301",
+      "kind": "report",
+      "status": "done",
+      "text": "Endpoint returns CSV for any saved report."
+     },
+     {
+      "id": "ev_91233c1f",
+      "ts": "2026-12-02T15:25:37Z",
+      "item_id": "it_a1b2c301",
+      "kind": "close",
+      "status": null,
+      "text": "accepted"
+     }
+    ]
+   },
+   {
+    "schema": 1,
+    "item_id": "it_a1b2c302",
+    "title": "Write export button UI",
+    "acceptance": {
+     "kind": "file"
+    },
+    "state": "open",
+    "verdict": null,
+    "decision": "",
+    "worker_session_key": "w2",
+    "round": 2,
+    "fails": 0,
+    "status": "done",
+    "reason": null,
+    "summary": "Button added to the report toolbar; screenshots attached.",
+    "artifacts": {
+     "branch": "feature/export"
+    },
+    "pr": 1204,
+    "last_report_at": "2026-12-02T21:23:37Z",
+    "created_at": "2026-12-02T14:35:37Z",
+    "closed_at": null,
+    "decided_at": null,
+    "pending_since": null,
+    "events": [
+     {
+      "id": "ev_7c2be327",
+      "ts": "2026-12-02T14:35:37Z",
+      "item_id": "it_a1b2c302",
+      "kind": "create",
+      "status": null,
+      "text": "Write export button UI"
+     },
+     {
+      "id": "ev_6f1fcdef",
+      "ts": "2026-12-02T21:23:37Z",
+      "item_id": "it_a1b2c302",
+      "kind": "report",
+      "status": "done",
+      "text": "Button added to the report toolbar; screenshots attached."
+     }
+    ]
+   },
+   {
+    "schema": 1,
+    "item_id": "it_a1b2c303",
+    "title": "Update docs for export",
+    "acceptance": {
+     "kind": "file"
+    },
+    "state": "open",
+    "verdict": null,
+    "decision": "",
+    "worker_session_key": "w3",
+    "round": 2,
+    "fails": 0,
+    "status": "progress",
+    "reason": null,
+    "summary": "Drafting the how-to page.",
+    "artifacts": {},
+    "pr": 1207,
+    "last_report_at": "2026-12-02T21:10:37Z",
+    "created_at": "2026-12-02T16:35:37Z",
+    "closed_at": null,
+    "decided_at": null,
+    "pending_since": null,
+    "events": [
+     {
+      "id": "ev_293d0846",
+      "ts": "2026-12-02T16:35:37Z",
+      "item_id": "it_a1b2c303",
+      "kind": "create",
+      "status": null,
+      "text": "Update docs for export"
+     },
+     {
+      "id": "ev_577fd8e4",
+      "ts": "2026-12-02T21:10:37Z",
+      "item_id": "it_a1b2c303",
+      "kind": "report",
+      "status": "progress",
+      "text": "Drafting the how-to page."
+     }
+    ]
+   },
+   {
+    "schema": 1,
+    "item_id": "it_a1b2c304",
+    "title": "Fix date column time zone",
+    "acceptance": {
+     "kind": "file"
+    },
+    "state": "open",
+    "verdict": null,
+    "decision": "",
+    "worker_session_key": "w4",
+    "round": 2,
+    "fails": 0,
+    "status": "question",
+    "reason": "needs_human",
+    "summary": "Should dates use UTC or the viewer's own time zone?",
+    "artifacts": {},
+    "pr": null,
+    "last_report_at": "2026-12-02T20:55:37Z",
+    "created_at": "2026-12-02T17:15:37Z",
+    "closed_at": null,
+    "decided_at": null,
+    "pending_since": null,
+    "events": [
+     {
+      "id": "ev_5d10876a",
+      "ts": "2026-12-02T17:15:37Z",
+      "item_id": "it_a1b2c304",
+      "kind": "create",
+      "status": null,
+      "text": "Fix date column time zone"
+     },
+     {
+      "id": "ev_ed7d3ba1",
+      "ts": "2026-12-02T20:55:37Z",
+      "item_id": "it_a1b2c304",
+      "kind": "report",
+      "status": "question",
+      "text": "Should dates use UTC or the viewer's own time zone?"
+     }
+    ]
+   },
+   {
+    "schema": 1,
+    "item_id": "it_a1b2c305",
+    "title": "Load test export with 50k rows",
+    "acceptance": {
+     "kind": "file"
+    },
+    "state": "open",
+    "verdict": null,
+    "decision": "",
+    "worker_session_key": "w5",
+    "round": 2,
+    "fails": 0,
+    "status": "blocked",
+    "reason": null,
+    "summary": "Waiting for the staging database to come back.",
+    "artifacts": {},
+    "pr": null,
+    "last_report_at": "2026-12-02T20:40:37Z",
+    "created_at": "2026-12-02T18:15:37Z",
+    "closed_at": null,
+    "decided_at": null,
+    "pending_since": null,
+    "events": [
+     {
+      "id": "ev_6fec3e3c",
+      "ts": "2026-12-02T18:15:37Z",
+      "item_id": "it_a1b2c305",
+      "kind": "create",
+      "status": null,
+      "text": "Load test export with 50k rows"
+     },
+     {
+      "id": "ev_4ead9018",
+      "ts": "2026-12-02T20:40:37Z",
+      "item_id": "it_a1b2c305",
+      "kind": "report",
+      "status": "blocked",
+      "text": "Waiting for the staging database to come back."
+     }
+    ]
+   },
+   {
+    "schema": 1,
+    "item_id": "it_a1b2c306",
+    "title": "Add export to settings page",
+    "acceptance": {
+     "kind": "file"
+    },
+    "state": "open",
+    "verdict": null,
+    "decision": "",
+    "worker_session_key": "w6",
+    "round": 2,
+    "fails": 0,
+    "status": "progress",
+    "reason": null,
+    "summary": "Reading the settings layout.",
+    "artifacts": {},
+    "pr": null,
+    "last_report_at": "2026-12-02T21:27:37Z",
+    "created_at": "2026-12-02T20:05:37Z",
+    "closed_at": null,
+    "decided_at": null,
+    "pending_since": null,
+    "events": [
+     {
+      "id": "ev_d584570f",
+      "ts": "2026-12-02T20:05:37Z",
+      "item_id": "it_a1b2c306",
+      "kind": "create",
+      "status": null,
+      "text": "Add export to settings page"
+     },
+     {
+      "id": "ev_da579330",
+      "ts": "2026-12-02T21:27:37Z",
+      "item_id": "it_a1b2c306",
+      "kind": "report",
+      "status": "progress",
+      "text": "Reading the settings layout."
+     }
+    ]
+   },
+   {
+    "schema": 1,
+    "item_id": "it_a1b2c307",
+    "title": "Remove old export script",
+    "acceptance": {
+     "kind": "file"
+    },
+    "state": "abandoned",
+    "verdict": null,
+    "decision": "",
+    "worker_session_key": "w7",
+    "round": 1,
+    "fails": 0,
+    "status": "done",
+    "reason": null,
+    "summary": "Superseded by the new endpoint.",
+    "artifacts": {},
+    "pr": null,
+    "last_report_at": "2026-12-02T13:15:37Z",
+    "created_at": "2026-12-02T10:55:37Z",
+    "closed_at": "2026-12-02T13:25:37Z",
+    "decided_at": null,
+    "pending_since": null,
+    "events": [
+     {
+      "id": "ev_d9f4d53c",
+      "ts": "2026-12-02T10:55:37Z",
+      "item_id": "it_a1b2c307",
+      "kind": "create",
+      "status": null,
+      "text": "Remove old export script"
+     },
+     {
+      "id": "ev_12367f11",
+      "ts": "2026-12-02T13:15:37Z",
+      "item_id": "it_a1b2c307",
+      "kind": "report",
+      "status": "done",
+      "text": "Superseded by the new endpoint."
+     },
+     {
+      "id": "ev_215b36a3",
+      "ts": "2026-12-02T13:25:37Z",
+      "item_id": "it_a1b2c307",
+      "kind": "close",
+      "status": null,
+      "text": "abandoned"
+     }
+    ]
+   }
+  ],
+  "omitted": 0,
+  "forgotten": {
+   "created": 0,
+   "items": 0,
+   "accepted": 0,
+   "rejected": 0,
+   "abandoned": 0,
+   "in_round": 0
+  },
+  "approvals_pending": 1,
+  "approvals_requested": 7,
+  "pending_requests": [
+   {
+    "id": "ap_0",
+    "tool": "execute_bash",
+    "summary": "git push origin feature/export",
+    "requested_at": "2026-12-02T21:32:37Z"
+   }
+  ],
+  "lifecycle": "running"
+ },
+ "written_at": {
+  "lanes": "2026-12-02T21:34:37Z"
+ },
+ "last_user_at": "2026-12-02T21:05:37Z"
+}

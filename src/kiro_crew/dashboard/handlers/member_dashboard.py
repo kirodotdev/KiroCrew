@@ -37,6 +37,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import conditional_get
 from kiro_crew.dashboard.handlers import member_dashboard_fields
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.handlers.member_dashboard_layouts import register_layout_routes
 from kiro_crew.dashboard.handlers.member_dashboard_render import _render
 from kiro_crew.dashboard.handlers.members import (
     _deny_app_caller,
@@ -1220,8 +1221,8 @@ def register_member_dashboard_routes(app: web.Application) -> None:
     """Register the dynamic dashboard's read routes, the gap refetch and the person's
     Keep / Discard of a staged page.
 
-    Five routes: a crewmate's read, a root session's read, the member read's gap
-    refetch, and the preview's apply and discard. The refetch and preview paths are strict suffixes of the member read path, so
+    Seven routes: a crewmate's read, a root session's read, the member read's gap
+    refetch, the preview's apply and discard, and the layout list and its demos. The refetch and preview paths are strict suffixes of the member read path, so
     aiohttp's own resolver separates them by METHOD; the
     session read's path is not a prefix of another route's pattern, so there is no
     ordering question here either.
@@ -1231,6 +1232,7 @@ def register_member_dashboard_routes(app: web.Application) -> None:
     each other.
     """
     app.router.add_get("/api/members/{slug}/dashboard", api_member_dashboard)
+    register_layout_routes(app)  # the layout list and its demos, a module of their own
     app.router.add_get("/api/chat/slots/{slot}/dashboard", api_session_dashboard)
     app.router.add_post("/api/members/{slug}/dashboard/refetch", api_member_dashboard_refetch)
     app.router.add_post(

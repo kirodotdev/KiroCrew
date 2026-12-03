@@ -1,0 +1,969 @@
+{
+ "question": "What landed today, what waits on my eye, and what did the week cost?",
+ "anchor": "2026-12-02T21:35:37Z",
+ "fields": {
+  "items": [
+   {
+    "id": "board-export",
+    "goal": "Ship the new export button for the reports app",
+    "round": 2,
+    "parent": null,
+    "total": 7,
+    "accepted": 1,
+    "open": 5,
+    "needs_you": 2,
+    "credits": 10.9,
+    "credits_reported": true,
+    "last_activity_at": "2026-12-02T21:35:37Z",
+    "tasks": [
+     {
+      "item_id": "it_a1b2c301",
+      "title": "Add CSV export endpoint",
+      "state": "accepted",
+      "status": "done",
+      "awaits_person": false,
+      "summary": "Endpoint returns CSV for any saved report.",
+      "verdict": "pass",
+      "pr": 1201,
+      "round": 1,
+      "spender": "worker-1",
+      "credits": 4.2,
+      "credits_reported": true,
+      "duration_ms": 2100000,
+      "last_report_at": "2026-12-02T15:15:37Z",
+      "created_at": "2026-12-02T11:35:37Z",
+      "closed_at": "2026-12-02T15:25:37Z",
+      "decision": "",
+      "events": [
+       {
+        "at": "2026-12-02T11:35:37Z",
+        "kind": "create",
+        "status": null,
+        "text": "Add CSV export endpoint"
+       },
+       {
+        "at": "2026-12-02T15:15:37Z",
+        "kind": "report",
+        "status": "done",
+        "text": "Endpoint returns CSV for any saved report."
+       },
+       {
+        "at": "2026-12-02T15:25:37Z",
+        "kind": "close",
+        "status": null,
+        "text": "accepted"
+       }
+      ],
+      "events_seen": 3
+     },
+     {
+      "item_id": "it_a1b2c302",
+      "title": "Write export button UI",
+      "state": "open",
+      "status": "done",
+      "awaits_person": true,
+      "summary": "Button added to the report toolbar; screenshots attached.",
+      "verdict": null,
+      "pr": 1204,
+      "round": 2,
+      "spender": "worker-2",
+      "credits": 3.1,
+      "credits_reported": true,
+      "duration_ms": 2100000,
+      "last_report_at": "2026-12-02T21:23:37Z",
+      "created_at": "2026-12-02T14:35:37Z",
+      "closed_at": null,
+      "decision": "",
+      "events": [
+       {
+        "at": "2026-12-02T14:35:37Z",
+        "kind": "create",
+        "status": null,
+        "text": "Write export button UI"
+       },
+       {
+        "at": "2026-12-02T21:23:37Z",
+        "kind": "report",
+        "status": "done",
+        "text": "Button added to the report toolbar; screenshots attached."
+       }
+      ],
+      "events_seen": 2
+     },
+     {
+      "item_id": "it_a1b2c303",
+      "title": "Update docs for export",
+      "state": "open",
+      "status": "progress",
+      "awaits_person": false,
+      "summary": "Drafting the how-to page.",
+      "verdict": null,
+      "pr": null,
+      "round": 2,
+      "spender": "worker-3",
+      "credits": 1.4,
+      "credits_reported": true,
+      "duration_ms": 2100000,
+      "last_report_at": "2026-12-02T21:10:37Z",
+      "created_at": "2026-12-02T16:35:37Z",
+      "closed_at": null,
+      "decision": "",
+      "events": [
+       {
+        "at": "2026-12-02T16:35:37Z",
+        "kind": "create",
+        "status": null,
+        "text": "Update docs for export"
+       },
+       {
+        "at": "2026-12-02T21:10:37Z",
+        "kind": "report",
+        "status": "progress",
+        "text": "Drafting the how-to page."
+       }
+      ],
+      "events_seen": 2
+     },
+     {
+      "item_id": "it_a1b2c304",
+      "title": "Fix date column time zone",
+      "state": "open",
+      "status": "question",
+      "awaits_person": true,
+      "summary": "Should dates use UTC or the viewer's own time zone?",
+      "verdict": null,
+      "pr": null,
+      "round": 2,
+      "spender": "worker-4",
+      "credits": 0.9,
+      "credits_reported": true,
+      "duration_ms": 2100000,
+      "last_report_at": "2026-12-02T20:55:37Z",
+      "created_at": "2026-12-02T17:15:37Z",
+      "closed_at": null,
+      "decision": "",
+      "events": [
+       {
+        "at": "2026-12-02T17:15:37Z",
+        "kind": "create",
+        "status": null,
+        "text": "Fix date column time zone"
+       },
+       {
+        "at": "2026-12-02T20:55:37Z",
+        "kind": "report",
+        "status": "question",
+        "text": "Should dates use UTC or the viewer's own time zone?"
+       }
+      ],
+      "events_seen": 2
+     },
+     {
+      "item_id": "it_a1b2c305",
+      "title": "Load test export with 50k rows",
+      "state": "open",
+      "status": "blocked",
+      "awaits_person": false,
+      "summary": "Waiting for the staging database to come back.",
+      "verdict": null,
+      "pr": null,
+      "round": 2,
+      "spender": "worker-5",
+      "credits": 0.6,
+      "credits_reported": true,
+      "duration_ms": 2100000,
+      "last_report_at": "2026-12-02T20:40:37Z",
+      "created_at": "2026-12-02T18:15:37Z",
+      "closed_at": null,
+      "decision": "",
+      "events": [
+       {
+        "at": "2026-12-02T18:15:37Z",
+        "kind": "create",
+        "status": null,
+        "text": "Load test export with 50k rows"
+       },
+       {
+        "at": "2026-12-02T20:40:37Z",
+        "kind": "report",
+        "status": "blocked",
+        "text": "Waiting for the staging database to come back."
+       }
+      ],
+      "events_seen": 2
+     },
+     {
+      "item_id": "it_a1b2c306",
+      "title": "Add export to settings page",
+      "state": "open",
+      "status": "progress",
+      "awaits_person": false,
+      "summary": "Reading the settings layout.",
+      "verdict": null,
+      "pr": null,
+      "round": 2,
+      "spender": "worker-6",
+      "credits": 0.3,
+      "credits_reported": true,
+      "duration_ms": 2100000,
+      "last_report_at": "2026-12-02T21:27:37Z",
+      "created_at": "2026-12-02T20:05:37Z",
+      "closed_at": null,
+      "decision": "",
+      "events": [
+       {
+        "at": "2026-12-02T20:05:37Z",
+        "kind": "create",
+        "status": null,
+        "text": "Add export to settings page"
+       },
+       {
+        "at": "2026-12-02T21:27:37Z",
+        "kind": "report",
+        "status": "progress",
+        "text": "Reading the settings layout."
+       }
+      ],
+      "events_seen": 2
+     },
+     {
+      "item_id": "it_a1b2c307",
+      "title": "Remove old export script",
+      "state": "abandoned",
+      "status": "done",
+      "awaits_person": false,
+      "summary": "Superseded by the new endpoint.",
+      "verdict": null,
+      "pr": null,
+      "round": 1,
+      "spender": "worker-7",
+      "credits": 0.4,
+      "credits_reported": true,
+      "duration_ms": 2100000,
+      "last_report_at": "2026-12-02T13:15:37Z",
+      "created_at": "2026-12-02T10:55:37Z",
+      "closed_at": "2026-12-02T13:25:37Z",
+      "decision": "",
+      "events": [
+       {
+        "at": "2026-12-02T10:55:37Z",
+        "kind": "create",
+        "status": null,
+        "text": "Remove old export script"
+       },
+       {
+        "at": "2026-12-02T13:15:37Z",
+        "kind": "report",
+        "status": "done",
+        "text": "Superseded by the new endpoint."
+       },
+       {
+        "at": "2026-12-02T13:25:37Z",
+        "kind": "close",
+        "status": null,
+        "text": "abandoned"
+       }
+      ],
+      "events_seen": 3
+     }
+    ],
+    "tasks_omitted": 0,
+    "series": [
+     {
+      "hour": "2026-12-01T22:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-01T23:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T00:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T01:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T02:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T03:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T04:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T05:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T06:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T07:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T08:00:00Z",
+      "credits": 0.55,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T09:00:00Z",
+      "credits": 1.6,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T10:00:00Z",
+      "credits": 0.9,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T11:00:00Z",
+      "credits": 0.2,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T12:00:00Z",
+      "credits": 1.25,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T13:00:00Z",
+      "credits": 0.55,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T14:00:00Z",
+      "credits": 1.6,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T15:00:00Z",
+      "credits": 0.9,
+      "accepted": 1
+     },
+     {
+      "hour": "2026-12-02T16:00:00Z",
+      "credits": 0.2,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T17:00:00Z",
+      "credits": 1.25,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T18:00:00Z",
+      "credits": 0.55,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T19:00:00Z",
+      "credits": 1.6,
+      "accepted": 1
+     },
+     {
+      "hour": "2026-12-02T20:00:00Z",
+      "credits": 0.9,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T21:00:00Z",
+      "credits": 0.2,
+      "accepted": 0
+     }
+    ]
+   },
+   {
+    "id": "board-launch",
+    "goal": "Prepare the Q4 launch materials",
+    "round": 1,
+    "parent": null,
+    "total": 3,
+    "accepted": 1,
+    "open": 2,
+    "needs_you": 1,
+    "credits": 6.6,
+    "credits_reported": true,
+    "last_activity_at": "2026-12-02T21:30:37Z",
+    "tasks": [
+     {
+      "item_id": "it_d0c00000",
+      "title": "Draft the Q4 launch deck",
+      "state": "open",
+      "status": "done",
+      "awaits_person": true,
+      "summary": "12 slides drafted; speaker notes on each.",
+      "verdict": null,
+      "pr": null,
+      "round": 1,
+      "spender": "writer-1",
+      "credits": 1.2,
+      "credits_reported": true,
+      "duration_ms": 1200000,
+      "last_report_at": "2026-12-02T21:20:37Z",
+      "created_at": "2026-12-02T18:35:37Z",
+      "closed_at": null,
+      "decision": "",
+      "events": [
+       {
+        "at": "2026-12-02T18:35:37Z",
+        "kind": "create",
+        "status": null,
+        "text": "Draft the Q4 launch deck"
+       },
+       {
+        "at": "2026-12-02T21:20:37Z",
+        "kind": "report",
+        "status": "done",
+        "text": "12 slides drafted; speaker notes on each."
+       }
+      ],
+      "events_seen": 2
+     },
+     {
+      "item_id": "it_d0c00001",
+      "title": "Write the customer announcement email",
+      "state": "accepted",
+      "status": "done",
+      "awaits_person": false,
+      "summary": "Email approved and scheduled.",
+      "verdict": "pass",
+      "pr": null,
+      "round": 1,
+      "spender": "writer-2",
+      "credits": 2.2,
+      "credits_reported": true,
+      "duration_ms": 1740000,
+      "last_report_at": "2026-12-02T18:15:37Z",
+      "created_at": "2026-12-02T14:55:37Z",
+      "closed_at": "2026-12-02T19:05:37Z",
+      "decision": "",
+      "events": [
+       {
+        "at": "2026-12-02T14:55:37Z",
+        "kind": "create",
+        "status": null,
+        "text": "Write the customer announcement email"
+       },
+       {
+        "at": "2026-12-02T18:15:37Z",
+        "kind": "report",
+        "status": "done",
+        "text": "Email approved and scheduled."
+       }
+      ],
+      "events_seen": 2
+     },
+     {
+      "item_id": "it_d0c00002",
+      "title": "Build the pricing comparison sheet",
+      "state": "open",
+      "status": "progress",
+      "awaits_person": false,
+      "summary": "Filling in the third tier.",
+      "verdict": null,
+      "pr": null,
+      "round": 1,
+      "spender": "writer-3",
+      "credits": 3.2,
+      "credits_reported": true,
+      "duration_ms": 2280000,
+      "last_report_at": "2026-12-02T21:25:37Z",
+      "created_at": "2026-12-02T19:35:37Z",
+      "closed_at": null,
+      "decision": "",
+      "events": [
+       {
+        "at": "2026-12-02T19:35:37Z",
+        "kind": "create",
+        "status": null,
+        "text": "Build the pricing comparison sheet"
+       },
+       {
+        "at": "2026-12-02T21:25:37Z",
+        "kind": "report",
+        "status": "progress",
+        "text": "Filling in the third tier."
+       }
+      ],
+      "events_seen": 2
+     }
+    ],
+    "tasks_omitted": 0,
+    "series": [
+     {
+      "hour": "2026-12-01T22:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-01T23:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T00:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T01:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T02:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T03:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T04:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T05:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T06:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T07:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T08:00:00Z",
+      "credits": 1.25,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T09:00:00Z",
+      "credits": 0.55,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T10:00:00Z",
+      "credits": 1.6,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T11:00:00Z",
+      "credits": 0.9,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T12:00:00Z",
+      "credits": 0.2,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T13:00:00Z",
+      "credits": 1.25,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T14:00:00Z",
+      "credits": 0.55,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T15:00:00Z",
+      "credits": 1.6,
+      "accepted": 1
+     },
+     {
+      "hour": "2026-12-02T16:00:00Z",
+      "credits": 0.9,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T17:00:00Z",
+      "credits": 0.2,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T18:00:00Z",
+      "credits": 1.25,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T19:00:00Z",
+      "credits": 0.55,
+      "accepted": 1
+     },
+     {
+      "hour": "2026-12-02T20:00:00Z",
+      "credits": 1.6,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T21:00:00Z",
+      "credits": 0.9,
+      "accepted": 1
+     }
+    ]
+   },
+   {
+    "id": "board-loadtest",
+    "goal": "Load test the export",
+    "round": 1,
+    "parent": "it_a1b2c305",
+    "total": 2,
+    "accepted": 1,
+    "open": 1,
+    "needs_you": 0,
+    "credits": 0.7,
+    "credits_reported": true,
+    "last_activity_at": "2026-12-02T21:34:37Z",
+    "tasks": [
+     {
+      "item_id": "it_5ab00001",
+      "title": "Measure export time at 10k rows",
+      "state": "accepted",
+      "status": "done",
+      "awaits_person": false,
+      "summary": "1.2 s at 10k rows.",
+      "verdict": "pass",
+      "pr": null,
+      "round": 1,
+      "spender": "tester-1",
+      "credits": 0.4,
+      "credits_reported": true,
+      "duration_ms": 900000,
+      "last_report_at": "2026-12-02T20:25:37Z",
+      "created_at": "2026-12-02T19:05:37Z",
+      "closed_at": "2026-12-02T20:30:37Z",
+      "decision": "",
+      "events": [],
+      "events_seen": 0
+     },
+     {
+      "item_id": "it_5ab00002",
+      "title": "Measure export time at 50k rows",
+      "state": "open",
+      "status": "blocked",
+      "awaits_person": false,
+      "summary": "Running.",
+      "verdict": null,
+      "pr": null,
+      "round": 1,
+      "spender": "tester-2",
+      "credits": 0.3,
+      "credits_reported": true,
+      "duration_ms": 600000,
+      "last_report_at": "2026-12-02T21:05:37Z",
+      "created_at": "2026-12-02T19:15:37Z",
+      "closed_at": null,
+      "decision": "",
+      "events": [],
+      "events_seen": 0
+     }
+    ],
+    "tasks_omitted": 0,
+    "series": [
+     {
+      "hour": "2026-12-01T22:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-01T23:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T00:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T01:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T02:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T03:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T04:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T05:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T06:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T07:00:00Z",
+      "credits": 0,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T08:00:00Z",
+      "credits": 0.9,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T09:00:00Z",
+      "credits": 0.2,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T10:00:00Z",
+      "credits": 1.25,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T11:00:00Z",
+      "credits": 0.55,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T12:00:00Z",
+      "credits": 1.6,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T13:00:00Z",
+      "credits": 0.9,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T14:00:00Z",
+      "credits": 0.2,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T15:00:00Z",
+      "credits": 1.25,
+      "accepted": 1
+     },
+     {
+      "hour": "2026-12-02T16:00:00Z",
+      "credits": 0.55,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T17:00:00Z",
+      "credits": 1.6,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T18:00:00Z",
+      "credits": 0.9,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T19:00:00Z",
+      "credits": 0.2,
+      "accepted": 1
+     },
+     {
+      "hour": "2026-12-02T20:00:00Z",
+      "credits": 1.25,
+      "accepted": 0
+     },
+     {
+      "hour": "2026-12-02T21:00:00Z",
+      "credits": 0.55,
+      "accepted": 1
+     }
+    ]
+   }
+  ],
+  "series": [
+   {
+    "hour": "2026-12-01T22:00:00Z",
+    "credits": 0,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-01T23:00:00Z",
+    "credits": 0,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T00:00:00Z",
+    "credits": 0,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T01:00:00Z",
+    "credits": 0,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T02:00:00Z",
+    "credits": 0,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T03:00:00Z",
+    "credits": 0,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T04:00:00Z",
+    "credits": 0,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T05:00:00Z",
+    "credits": 0,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T06:00:00Z",
+    "credits": 0,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T07:00:00Z",
+    "credits": 0,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T08:00:00Z",
+    "credits": 0.55,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T09:00:00Z",
+    "credits": 1.6,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T10:00:00Z",
+    "credits": 0.9,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T11:00:00Z",
+    "credits": 0.2,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T12:00:00Z",
+    "credits": 1.25,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T13:00:00Z",
+    "credits": 0.55,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T14:00:00Z",
+    "credits": 1.6,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T15:00:00Z",
+    "credits": 0.9,
+    "accepted": 1
+   },
+   {
+    "hour": "2026-12-02T16:00:00Z",
+    "credits": 0.2,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T17:00:00Z",
+    "credits": 1.25,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T18:00:00Z",
+    "credits": 0.55,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T19:00:00Z",
+    "credits": 1.6,
+    "accepted": 1
+   },
+   {
+    "hour": "2026-12-02T20:00:00Z",
+    "credits": 0.9,
+    "accepted": 0
+   },
+   {
+    "hour": "2026-12-02T21:00:00Z",
+    "credits": 0.2,
+    "accepted": 0
+   }
+  ],
+  "omitted": 0,
+  "last_entry_at": "2026-12-02T21:32:37Z",
+  "drafts": {
+   "it_d0c00000": {
+    "type": "deck",
+    "file": "q4-launch.pptx",
+    "action": "Open the deck",
+    "meta": "12 slides, speaker notes on each"
+   },
+   "it_d0c00001": {
+    "type": "mail",
+    "file": "announcement.eml",
+    "action": "Read the email",
+    "meta": "Scheduled for Tuesday 9:00"
+   },
+   "it_d0c00002": {
+    "type": "sheet",
+    "file": "pricing.xlsx",
+    "action": "Open the sheet",
+    "meta": "Three tiers compared"
+   }
+  },
+  "steps": {
+   "board-launch": "Writing speaker notes",
+   "board-export": "Waiting on the load test"
+  }
+ },
+ "written_at": {
+  "drafts": "2026-12-02T21:34:37Z",
+  "steps": "2026-12-02T21:34:37Z"
+ },
+ "last_user_at": "2026-12-02T21:05:37Z"
+}

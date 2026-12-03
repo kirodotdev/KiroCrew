@@ -379,6 +379,20 @@ export interface DashboardFieldSpec {
   source: { agentic: true } | { fold: string; path: string }
 }
 
+/** One layout the empty Dashboard tab lists. Mirrors `list_layouts` in
+ *  `src/kiro_crew/dashboard/handlers/member_dashboard_layouts.py`. */
+export interface DashboardLayout {
+  id: string
+  title: string
+  /** One line for a reader: the example's `question`, or for a page with no example
+   *  the first sentence of its manifest's description. */
+  question: string
+  /** `builtin` (shipped) or `user` (the operator's own `panel-templates` page). */
+  source: string
+  /** Whether `memberDashboardLayoutDemo` has an example read to run it over. */
+  demo: boolean
+}
+
 /** One dynamic-dashboard read, as both dashboard routes answer it.
  *
  *  Declared once because the two routes serve the SAME body out of the same handler
@@ -605,6 +619,20 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
           + (locale ? '&locale=' + encodeURIComponent(locale) : '')
           + (preview ? '&preview=1' : ''),
       ).then(j) as Promise<DashboardRead | null>,
+    // The layouts the empty Dashboard tab browses: what each page is called, the one
+    // question it answers, and whether a demo over invented data exists. A read; the
+    // tab applies nothing from it.
+    memberDashboardLayouts: (slug: string, member: string) =>
+      fetch('/api/members/' + encodeURIComponent(slug) + '/dashboard/layouts?member=' + encodeURIComponent(member))
+        .then(j) as Promise<{ layouts: DashboardLayout[] }>,
+    // One built-in page composed over its own example read (no record is read), as the
+    // body the tab's frame wraps. 404 `no_demo` for an operator page or an unknown id.
+    memberDashboardLayoutDemo: (slug: string, member: string, templateId: string, locale = '') =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/dashboard/layouts/' + encodeURIComponent(templateId)
+          + '/demo?member=' + encodeURIComponent(member)
+          + (locale ? '&locale=' + encodeURIComponent(locale) : ''),
+      ).then(j) as Promise<{ template_id: string; html: string }>,
     // The person's Keep: install exactly the staged page the preview read named by
     // `staged_ms`. Owner-only, refused to an agent's internal-secret caller, 409
     // `preview_changed` when another page was staged since.

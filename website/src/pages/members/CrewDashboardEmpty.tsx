@@ -1,8 +1,9 @@
-import { useId } from 'react'
+import { useId, useState } from 'react'
 import { LayoutDashboard, Sparkles, Target } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import CrewAvatar from '../../components/CrewAvatar'
 import { Btn } from '../../components/ui'
+import CrewDashboardLayouts from './CrewDashboardLayouts'
 
 /**
  * The crewmate's Dashboard tab while no page is adopted: the SUGGESTIONS page.
@@ -18,15 +19,22 @@ import { Btn } from '../../components/ui'
  * are that ask, pre-written. Each only lands in the crewmate's chat box through
  * `onAct`, and the person sends it; nothing is applied from this surface.
  *
+ * The middle entry is the one that is not a prompt: "Browse layouts" opens
+ * `CrewDashboardLayouts` in this tab, every page the Bot could show running over
+ * invented example data, so the person sees a page before asking for one. Its two
+ * buttons fill the chat box through the same `onAct`, so the rule above holds there
+ * too.
+ *
  * First shipped in #18613 against the published-panel frame, and lost when
  * #19659 deleted that frame. Ported here onto the Dynamic Dashboard.
  */
 
-/** The prompts, by full catalog key (spelled out so the dead-key scan sees each one) and glyph. Order is the order shown. */
+/** The entries, by full catalog key (spelled out so the dead-key scan sees each one) and glyph. Order is the order shown.
+ *  `browse` opens the layout browser instead of filling the chat box. */
 const PROMPTS = [
-  { key: 'pages.membersPage.dashboard_empty_prompt_set_up', Icon: Sparkles },
-  { key: 'pages.membersPage.dashboard_empty_prompt_choose', Icon: LayoutDashboard },
-  { key: 'pages.membersPage.dashboard_empty_prompt_pick', Icon: Target },
+  { key: 'pages.membersPage.dashboard_empty_prompt_set_up', Icon: Sparkles, browse: false },
+  { key: 'pages.membersPage.dashboard_empty_browse', Icon: LayoutDashboard, browse: true },
+  { key: 'pages.membersPage.dashboard_empty_prompt_pick', Icon: Target, browse: false },
 ] as const
 
 /** Edge length of the crewmate's face. Large enough to be the scene's subject
@@ -34,7 +42,10 @@ const PROMPTS = [
  *  fold in a short panel. */
 const AVATAR_PX = 88
 
-export default function CrewDashboardEmpty({ member, displayName, avatar, onAct }: {
+export default function CrewDashboardEmpty({ slug, member, displayName, avatar, onAct }: {
+  /** The Bot's slug, for the layout browser's reads. Without it there is no browser,
+   *  and the browse entry is not shown. */
+  slug?: string
   /** The crewmate's exact name: the avatar's identity when no face is pinned. */
   member: string
   /** How the crewmate is named to the reader; the region is labelled with it so
@@ -50,6 +61,18 @@ export default function CrewDashboardEmpty({ member, displayName, avatar, onAct 
   // The lead line is the one statement that a prompt does NOT act; every prompt
   // button is described by it so a screen reader hears the caveat with the name.
   const leadId = useId()
+  const [browsing, setBrowsing] = useState(false)
+  if (browsing && onAct && slug && member) {
+    return (
+      <CrewDashboardLayouts
+        slug={slug}
+        member={member}
+        displayName={displayName}
+        onAct={onAct}
+        onBack={() => setBrowsing(false)}
+      />
+    )
+  }
   return (
     <section
       className="h-full min-h-0 overflow-y-auto flex items-start justify-center p-6"
@@ -102,16 +125,17 @@ export default function CrewDashboardEmpty({ member, displayName, avatar, onAct 
               {t('pages.membersPage.dashboard_empty_prompts_lead')}
             </p>
             <ul className="m-0 flex list-none flex-col items-center gap-2 p-0">
-              {PROMPTS.map(({ key, Icon }) => {
+              {PROMPTS.filter(({ browse }) => !browse || (slug && member)).map(({ key, Icon, browse }) => {
                 const text = t(key)
                 return (
                   <li key={key} className="w-[92%]">
                     <Btn
                       type="button"
                       className="user-bubble w-full items-start gap-2.5 rounded-xl border-border-strong bg-card px-3 py-2.5 text-left leading-relaxed text-card-fg hover:border-accent hover:bg-card focus-visible:outline-2 focus-visible:outline-accent"
-                      onClick={() => onAct(text)}
-                      aria-describedby={leadId}
-                      data-testid="crew-dashboard-suggestion"
+                      onClick={() => (browse ? setBrowsing(true) : onAct(text))}
+                      // The lead says a prompt goes into the chat box; the browse entry does not.
+                      aria-describedby={browse ? undefined : leadId}
+                      data-testid={browse ? 'crew-dashboard-browse-layouts' : 'crew-dashboard-suggestion'}
                     >
                       <Icon className="lucide-inline mt-0.5 shrink-0 text-accent" aria-hidden="true" />
                       {/* No trailing glyph: the whole card is the one control, and a
