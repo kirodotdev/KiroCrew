@@ -3703,6 +3703,7 @@
         "dock_needs_you_other": "{{count}}টি তোমার অপেক্ষায়",
         "dock_progress": "ওয়ার্কফ্লোর অগ্রগতি",
         "dock_steps": "{{done}}/{{total}} ধাপ",
+        "rail_progress": "{{done}}/{{total}}",
         "dock_workflows_one": "{{count}}টি ওয়ার্কফ্লো",
         "dock_workflows_other": "{{count}}টি ওয়ার্কফ্লো",
         "effort_high": "বেশি",

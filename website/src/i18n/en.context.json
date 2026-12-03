@@ -1721,6 +1721,7 @@
     "apps.workflows.kas.launch_large_tasks": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the value that lets Kiro start workflows on its own for large tasks. Shown under the title and as a choice.",
     "apps.workflows.kas.launch_large_tasks_desc": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the line under the \"Only for large tasks\" choice. Kiro is the agent.",
     "apps.workflows.kas.launch_delegate_all": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the value that hands as much work as possible to workflows. Shown under the title and as a choice.",
-    "apps.workflows.kas.launch_delegate_all_desc": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the line under the \"As much as possible\" choice. Kiro is the agent; route means hand a task to a workflow run."
+    "apps.workflows.kas.launch_delegate_all_desc": "The chat composer's + menu, the \"Use workflows\" row while Kiro Workflows is on: the line under the \"As much as possible\" choice. Kiro is the agent; route means hand a task to a workflow run.",
+    "apps.workflows.kas.rail_progress": "The Task Runner's run rail, a workflow run's row: how many of the run's steps are done out of all of them, before the run's status word. Only the two numbers and the slash."
   }
 }

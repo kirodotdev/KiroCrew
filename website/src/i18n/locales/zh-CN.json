@@ -3577,6 +3577,7 @@
         "dock_needs_you_other": "{{count}} 个需要你处理",
         "dock_progress": "工作流进度",
         "dock_steps": "{{done}}/{{total}} 个步骤",
+        "rail_progress": "{{done}}/{{total}}",
         "dock_workflows_other": "{{count}} 个工作流",
         "effort_high": "高",
         "effort_low": "低",

@@ -3659,6 +3659,7 @@
         "dock_needs_you_other": "{{count}} 件が対応待ち",
         "dock_progress": "ワークフローの進行状況",
         "dock_steps": "{{done}}/{{total}} ステップ",
+        "rail_progress": "{{done}}/{{total}}",
         "dock_workflows_other": "{{count}} 件のワークフロー",
         "effort_high": "高",
         "effort_low": "低",

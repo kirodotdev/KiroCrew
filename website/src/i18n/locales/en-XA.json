@@ -3231,6 +3231,7 @@
         "dock_needs_you_other": "[{{count}} ñèèð ýøù ··············]",
         "dock_progress": "[Ẁøŕķƒĺøẁ þŕøğŕèşş ···············]",
         "dock_steps": "[{{done}}/{{total}} şţèþş ···········]",
+        "rail_progress": "[{{done}}/{{total}} ··]",
         "dock_workflows_one": "[{{count}} ẁøŕķƒĺøẁ ··············]",
         "dock_workflows_other": "[{{count}} ẁøŕķƒĺøẁş ···············]",
         "effort_high": "[Ĥìğĥ ······]",

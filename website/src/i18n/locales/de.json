@@ -3786,6 +3786,7 @@
         "dock_needs_you_other": "{{count}} brauchen deine Aktion",
         "dock_progress": "Workflow-Fortschritt",
         "dock_steps": "{{done}}/{{total}} Schritte",
+        "rail_progress": "{{done}}/{{total}}",
         "dock_workflows_one": "{{count}} Workflow",
         "dock_workflows_other": "{{count}} Workflows",
         "effort_high": "Hoch",

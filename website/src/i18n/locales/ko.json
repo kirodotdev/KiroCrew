@@ -3659,6 +3659,7 @@
         "dock_needs_you_other": "{{count}}개 확인 필요",
         "dock_progress": "워크플로 진행률",
         "dock_steps": "{{done}}/{{total}}단계",
+        "rail_progress": "{{done}}/{{total}}",
         "dock_workflows_other": "워크플로 {{count}}개",
         "effort_high": "높음",
         "effort_low": "낮음",

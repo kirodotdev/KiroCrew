@@ -334,7 +334,7 @@ export function KasTaskRunnerRailRow({ row, active, onSelect }: { row: KasRunRow
         <div className="flex items-center gap-1 min-w-0 text-[11px] text-muted">
           <Workflow className="lucide-inline shrink-0" aria-hidden="true" />
           <span className="truncate min-w-0">
-            {progress ? `${progress.done}/${progress.total} ·\u00a0` : null}
+            {progress ? <>{i18nT('apps.workflows.kas.rail_progress', progress)}{' ·\u00a0'}</> : null}
             <span className={needsYou ? 'text-warn-text' : undefined}>{railStatusWord(row)}</span>
           </span>
         </div>

@@ -3955,6 +3955,7 @@
         "dock_needs_you_other": "{{count}} ждут тебя",
         "dock_progress": "Ход рабочего процесса",
         "dock_steps": "Шаги: {{done}}/{{total}}",
+        "rail_progress": "{{done}}/{{total}}",
         "dock_workflows_few": "{{count}} рабочих процесса",
         "dock_workflows_many": "{{count}} рабочих процессов",
         "dock_workflows_one": "{{count}} рабочий процесс",

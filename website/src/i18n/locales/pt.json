@@ -3829,6 +3829,7 @@
         "dock_needs_you_other": "{{count}} precisam de você",
         "dock_progress": "Progresso do fluxo de trabalho",
         "dock_steps": "{{done}}/{{total}} etapas",
+        "rail_progress": "{{done}}/{{total}}",
         "dock_workflows_many": "{{count}} fluxos de trabalho",
         "dock_workflows_one": "{{count}} fluxo de trabalho",
         "dock_workflows_other": "{{count}} fluxos de trabalho",

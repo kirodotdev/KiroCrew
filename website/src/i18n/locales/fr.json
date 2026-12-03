@@ -3913,6 +3913,7 @@
         "dock_needs_you_other": "{{count}} attendent ton action",
         "dock_progress": "Progression du workflow",
         "dock_steps": "{{done}}/{{total}} étapes",
+        "rail_progress": "{{done}}/{{total}}",
         "dock_workflows_many": "{{count}} workflows",
         "dock_workflows_one": "{{count}} workflow",
         "dock_workflows_other": "{{count}} workflows",
