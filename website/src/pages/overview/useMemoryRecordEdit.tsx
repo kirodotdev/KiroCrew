@@ -69,7 +69,8 @@ export function useMemoryRecordEdit({ store, selection, refresh, onApplied, onBe
   store: string
   selection: MemoryEditSelection
   refresh: () => void
-  onApplied: (changedCount: number) => void
+  /** `operation` is the kind of edit that was applied (a forget, a set, ...). */
+  onApplied: (changedCount: number, operation?: MemoryEditIntent['type']) => void
   onBegin?: () => void
 }) {
   const { t } = useTranslation()
@@ -105,7 +106,8 @@ export function useMemoryRecordEdit({ store, selection, refresh, onApplied, onBe
     if (!namedRow) selection.onMatchedCount(result.matched_count)
   } })
   const apply = useMutation({ mutationFn: () => api.memoryEditApply(store, preview.data!.preview_id), onSuccess: result => {
-    setIntent(null); selection.clear(); preview.reset(); previewPage.reset(); setReviewedPreview(null); onApplied(result.changed_count)
+    const applied = intent?.type
+    setIntent(null); selection.clear(); preview.reset(); previewPage.reset(); setReviewedPreview(null); onApplied(result.changed_count, applied)
   } })
   const refreshSelection = useMutation({ mutationFn: async () => {
     const chosen = current()
