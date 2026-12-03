@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Iterator
 
 from kiro_crew import member_memory_backup
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.sqlite_uri import read_only_uri
 
 if TYPE_CHECKING:
     from kiro_crew.vector_memory import VectorMemoryStore
@@ -92,8 +93,7 @@ def merge_missing_rows(
         raise ValueError("Merging rows back needs a private V2 member store")
     report = MergeReport(applied=apply)
     fresh: dict[str, list[str]] = {}
-    uri = source_db.absolute().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as src:
+    with closing(sqlite3.connect(read_only_uri(source_db), uri=True)) as src:
         src.row_factory = sqlite3.Row
         same_space = _space(src)
         with store._db_lock:
@@ -211,8 +211,11 @@ def _copy_row(
             f"VALUES ({','.join('?' for _ in rev_cols)})",
             tuple(revision),
         )
-    db.execute("DELETE FROM memory_fts WHERE path=?", (rid,))
-    indexed = src.execute("SELECT content FROM memory_fts WHERE path=?", (rid,)).fetchall()
+    # By rowid through memory_schema.MEMBER_FTS_PATH_INDEX_SQL: `path` is UNINDEXED.
+    # The source is only read; one made before the index scans, as it did before.
+    by_path = "rowid IN (SELECT id FROM memory_fts_content WHERE c0=?)"
+    db.execute(f"DELETE FROM memory_fts WHERE {by_path}", (rid,))
+    indexed = src.execute(f"SELECT content FROM memory_fts WHERE {by_path}", (rid,)).fetchall()
     for (content,) in indexed:
         db.execute("INSERT INTO memory_fts (path, content) VALUES (?, ?)", (rid, content))
 

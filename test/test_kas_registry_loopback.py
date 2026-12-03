@@ -507,14 +507,20 @@ def test_engine_pid_never_names_a_process_the_engine_started(tmp_path):
 
 @_LINUX_ONLY
 def test_engine_pid_keeps_the_recorded_pid_unless_exactly_one_engine_is_below(tmp_path):
+    from kiro_crew import platform_compat
+
     node = _node_stand_in(tmp_path)
     # No node process below this one.
     assert loopback_peer.engine_pid(os.getpid()) == os.getpid()
-    # Two side by side: neither is named.
-    one = f"'{node}' -c '{_SAY_PID_AND_WAIT}' <&0 &"
-    with _tree(["/bin/sh", "-c", f"{one} {one} wait"], tmp_path) as proc:
-        assert int(proc.stdout.readline()) != int(proc.stdout.readline())
+    # Two side by side: neither is named. A POSIX shell (dash) gives a background
+    # job /dev/null as stdin even under `<&0`, so each stand-in reads the pipe on
+    # fd 3 and stays alive until the pipe closes.
+    one = f"'{node}' -c 'echo $$; read line <&3' &"
+    with _tree(["/bin/sh", "-c", f"exec 3<&0; {one} {one} wait"], tmp_path) as proc:
+        both = sorted(int(proc.stdout.readline()) for _ in range(2))
+        assert both[0] != both[1]
         assert loopback_peer.engine_pid(proc.pid) == proc.pid
+        assert platform_compat._direct_child_pids_for_identity_walk(proc.pid, None) == both
 
 
 def test_engine_pid_keeps_the_recorded_pid_where_the_host_cannot_look_below(monkeypatch):

@@ -20,7 +20,6 @@ src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_checks.py
 src/kiro_crew/apps/builtins/auto_improvement/tests/test_profile_capture.py
 src/kiro_crew/apps/builtins/auto_improvement/tests/test_runner.py
 src/kiro_crew/apps/builtins/auto_improvement/tests/test_spine_scope_cov80.py
-src/kiro_crew/apps/builtins/auto_research/subquestion_queue.py
 src/kiro_crew/apps/builtins/code_review_sage/backend/routes.py
 src/kiro_crew/apps/builtins/code_review_sage/sage_lib/adapters.py
 src/kiro_crew/apps/builtins/code_review_sage/sage_lib/blast_radius.py
@@ -61,17 +60,6 @@ src/kiro_crew/apps/builtins/code_review_sage/tests/test_run_endpoints.py
 src/kiro_crew/apps/builtins/code_review_sage/tests/test_run_scoping.py
 src/kiro_crew/apps/builtins/code_review_sage/tests/test_store_selfheal.py
 src/kiro_crew/apps/builtins/code_review_sage/tests/test_user_repos.py
-src/kiro_crew/apps/builtins/crew_companion/backend/routes.py
-src/kiro_crew/apps/builtins/crew_companion/reminders.py
-src/kiro_crew/apps/builtins/crew_companion/store.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_break_not_postponed.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_fire_at_validation.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_manifest.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_routes.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_store.py
-src/kiro_crew/apps/builtins/crew_companion/tests/test_write_failures.py
-src/kiro_crew/apps/builtins/design_critique/tests/test_manifest.py
-src/kiro_crew/apps/builtins/dev_fleet/gateway_service.py
 src/kiro_crew/apps/builtins/dev_fleet/skills/pod-e2e/scripts/pod-playwright.py
 src/kiro_crew/apps/builtins/issue_radar/backend/crew_routes.py
 src/kiro_crew/apps/builtins/issue_radar/backend/gitlab_client.py
@@ -87,7 +75,6 @@ src/kiro_crew/apps/builtins/issue_radar/tests/test_pulls_first_page.py
 src/kiro_crew/apps/builtins/issue_radar/tests/test_store_settings.py
 src/kiro_crew/apps/builtins/issue_radar/tests/test_watch.py
 src/kiro_crew/apps/builtins/issue_radar/tests/test_write_and_ai.py
-src/kiro_crew/apps/builtins/mochi/backend/routes.py
 src/kiro_crew/apps/builtins/ops_mission_control/backend/ledger_sync.py
 src/kiro_crew/apps/builtins/ops_mission_control/backend/notify_out.py
 src/kiro_crew/apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py
@@ -96,9 +83,6 @@ src/kiro_crew/apps/builtins/ops_mission_control/tests/test_providers_datadog_cov
 src/kiro_crew/apps/builtins/ops_mission_control/tests/test_schedule_file.py
 src/kiro_crew/apps/builtins/ops_mission_control/tests/test_slack_out.py
 src/kiro_crew/apps/builtins/ops_mission_control/tests/test_webhook.py
-src/kiro_crew/apps/builtins/papyrus/backend/latex.py
-src/kiro_crew/apps/builtins/papyrus/backend/routes.py
-src/kiro_crew/apps/builtins/papyrus/backend/store.py
 src/kiro_crew/apps/builtins/workflows/server.py
 src/kiro_crew/apps/cron_sdk.py
 src/kiro_crew/apps/dependencies.py
@@ -127,7 +111,6 @@ src/kiro_crew/dashboard/handlers/terminal.py
 src/kiro_crew/dashboard/handlers/themes.py
 src/kiro_crew/dashboard/handlers/webapp_preview.py
 src/kiro_crew/dashboard/port_reclaim.py
-src/kiro_crew/dashboard/routes/skills.py
 src/kiro_crew/dashboard/slowloris.py
 src/kiro_crew/dashboard/tailnet_serve.py
 src/kiro_crew/dashboard/terminal_commands.py
@@ -242,9 +225,6 @@ test/test_artifacts.py
 test/test_artifacts_handlers_coverage.py
 test/test_ask_user_question_validation.py
 test/test_auto_approve.py
-test/test_auto_research.py
-test/test_auto_research_handlers_coverage.py
-test/test_auto_research_onloop_db.py
 test/test_bang_command_catchall.py
 test/test_beacon_status_endpoint.py
 test/test_bench_cli.py
@@ -327,7 +307,6 @@ test/test_dashboard_no_legacy.py
 test/test_dashboard_sessions_memory.py
 test/test_dashboard_sessions_search.py
 test/test_dashboard_themes_coverage.py
-test/test_dashboard_worktree_coverage.py
 test/test_dashboard_ws_offloop_fanout.py
 test/test_dashboard_yolo_startup.py
 test/test_delete_message.py
@@ -375,12 +354,6 @@ test/test_deploy_web_iam.py
 test/test_deploy_web_lifecycle.py
 test/test_deploy_web_profiles.py
 test/test_deploy_web_render_scan.py
-test/test_design_tweak_backend.py
-test/test_design_tweak_devproc.py
-test/test_design_tweak_discovery.py
-test/test_design_tweak_project_routes.py
-test/test_design_tweak_queue_routes.py
-test/test_design_tweak_relay_paths.py
 test/test_dev_fleet_node_toolchain.py
 test/test_dev_fleet_server_more_coverage.py
 test/test_display_time_redaction.py
@@ -499,10 +472,6 @@ test/test_merge_queued_messages.py
 test/test_message_provenance.py
 test/test_message_queue.py
 test/test_messaging_link.py
-test/test_mochi_activity.py
-test/test_mochi_agent_policy.py
-test/test_mochi_mcp_server.py
-test/test_mochi_routes.py
 test/test_model_registry_parity.py
 test/test_module_loader.py
 test/test_native_subagent_spawn.py
@@ -518,11 +487,6 @@ test/test_onboarding_import.py
 test/test_one_conversation_one_session.py
 test/test_open_dm_retry.py
 test/test_override_expiry_notice.py
-test/test_papyrus_gitops.py
-test/test_papyrus_latex.py
-test/test_papyrus_routes.py
-test/test_papyrus_store.py
-test/test_papyrus_tectonic.py
 test/test_parse_options.py
 test/test_pending_skill_notification_content.py
 test/test_perf_memory_quickwins.py
@@ -609,7 +573,6 @@ test/test_streaming_meta_redaction.py
 test/test_stt_config_atomic.py
 test/test_subagent_cost.py
 test/test_subagent_stall.py
-test/test_subquestion_queue.py
 test/test_sweep_stale_permissions.py
 test/test_system_metrics_coalescing.py
 test/test_tail_fork_config.py

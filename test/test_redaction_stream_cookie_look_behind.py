@@ -595,16 +595,13 @@ def test_the_lane_separator_gap_shape_streams_as_whole_text() -> None:
     assert TAG in out and out.endswith("\nafter\n")
 
 
+@pytest.mark.parametrize("gap", range(1000, 1101))
 @pytest.mark.parametrize("chunk", [1, 7, 47])
-def test_no_separator_gap_lets_the_cookie_name_leave_the_look_behind(chunk: int) -> None:
+def test_no_separator_gap_lets_the_cookie_name_leave_the_look_behind(chunk: int, gap: int) -> None:
     # The separator hold fails closed before the name can leave the look-behind, at
-    # every gap around CONTEXT.
-    leaks = [
-        gap
-        for gap in range(1000, 1101)
-        if _SET_COOKIE_TOKEN in _feed_chunks(_separator_gap_text(gap), chunk)
-    ]
-    assert leaks == []
+    # every gap around CONTEXT. One gap per test: a 1-character feed reads the held
+    # window once per character, so the whole range in one test nears the timeout.
+    assert _SET_COOKIE_TOKEN not in _feed_chunks(_separator_gap_text(gap), chunk)
 
 
 def test_a_separator_gap_under_the_bound_still_streams_as_whole_text() -> None:

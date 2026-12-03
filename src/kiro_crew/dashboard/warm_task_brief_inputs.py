@@ -505,7 +505,8 @@ async def _observe(unit: str, entries: Sequence[Mapping[str, Any]]) -> None:
 
 def language_of(text: str) -> str:
     """The fixed-line language for *text*, judged only by its script."""
-    counts = {"zh": 0, "ja": 0, "ko": 0, "ru": 0, "hi": 0, "bn": 0}
+    counts = {"zh": 0, "ja": 0, "ko": 0, "cyrillic": 0, "hi": 0, "bn": 0}
+    cyrillic_letters: set[str] = set()
     for char in text:
         point = ord(char)
         if 0x3040 <= point <= 0x30FF:
@@ -515,7 +516,9 @@ def language_of(text: str) -> str:
         elif 0xAC00 <= point <= 0xD7AF or 0x1100 <= point <= 0x11FF:
             counts["ko"] += 1
         elif 0x0400 <= point <= 0x04FF:
-            counts["ru"] += 1
+            counts["cyrillic"] += 1
+            if char.isalpha():
+                cyrillic_letters.add(char.lower())
         elif 0x0900 <= point <= 0x097F:
             counts["hi"] += 1
         elif 0x0980 <= point <= 0x09FF:
@@ -524,7 +527,36 @@ def language_of(text: str) -> str:
     if counts["ja"]:
         return "ja"
     best = max(counts, key=lambda lang: counts[lang])
-    return best if counts[best] else "en"
+    if not counts[best]:
+        return "en"
+    return _cyrillic_language(cyrillic_letters) if best == "cyrillic" else best
+
+
+# Letters the Russian alphabet has and the Ukrainian one lacks, and the reverse.
+_RUSSIAN_ONLY = frozenset("ёъыэ")
+_UKRAINIAN_ONLY = frozenset("ґєії")
+# Every lower-case letter of either alphabet.
+_RUSSIAN_OR_UKRAINIAN = frozenset("абвгдежзийклмнопрстуфхцчшщьюя") | _RUSSIAN_ONLY | _UKRAINIAN_ONLY
+
+
+def _cyrillic_language(letters: set[str]) -> str:
+    """``ru``, ``uk`` or ``en`` for text whose most-used script is Cyrillic, from the
+    lower-case Cyrillic *letters* it holds.
+
+    A letter neither alphabet has (Belarusian ``ў``, Serbian ``ј``, Kazakh ``ә``), or
+    a letter only Russian has beside one only Ukrainian has (Belarusian writes ``ы``
+    and ``і``), is a language with no fixed lines, so English. Text with only shared
+    letters stays Russian: a short Russian line often has none of ``ё ъ ы э``.
+    """
+    russian = not letters.isdisjoint(_RUSSIAN_ONLY)
+    ukrainian = not letters.isdisjoint(_UKRAINIAN_ONLY)
+    if not letters <= _RUSSIAN_OR_UKRAINIAN or (russian and ukrainian):
+        return "en"
+    # shortcut: shared letters alone read as Russian, so a terse Ukrainian sample
+    # with none of ґ є і ї ("Так, дякую") and Bulgarian, whose letters all sit in
+    # the Russian alphabet, still get Russian. If owners report it, send such text
+    # to English instead, at the cost of short Russian lines.
+    return "uk" if ukrainian else "ru"
 
 
 def redact(text: str) -> str:

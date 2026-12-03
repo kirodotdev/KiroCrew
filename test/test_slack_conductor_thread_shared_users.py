@@ -52,6 +52,7 @@ def _slot(key: str = "chat-conductor", *, running: bool = False) -> MagicMock:
     slot = MagicMock()
     type(slot).running = PropertyMock(return_value=running)
     slot.key = key
+    slot.linked_session_key = "slack:t"
     slot._queue = []
     slot.queue_append = MagicMock(return_value="q1")
     return slot

@@ -63,6 +63,58 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(/^Archived 1 session idle past the 7-day mark/)).toBeInTheDocument()
   })
 
+  // The conductor mode migration notes: chats that did not move, and an unusable agent name.
+  it.each([
+    ['crew_mode_chats_not_moved', { target: 'better-conductor', names: 'r1 (agent_choice_unavailable)' }],
+    ['crew_mode_agent_unusable', { configured: 'typo-conductr', why: 'agent_not_found', fallback: 'kirocrew-conductor' }],
+  ] as const)('renders the %s copy in the dashboard language', async (id, params) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id, params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = Object.entries(params).reduce((text, [k, v]) => text.replace(`{{${k}}}`, v), copy[`${id}_body`])
+      .replace('{{productName}}', 'Kiro Crew')
+    expect(screen.getByText(copy[`${id}_title`])).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
+  // A heartbeat result: the title is the copy; the body, the task and its result, is shown as stored.
+  it('renders the heartbeat_result title in the dashboard language and keeps its body', async () => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'heartbeat', title: 'Heartbeat', body: 'check the deploy\n\nAll green', i18n: { id: 'heartbeat_result' } })} />)
+    expect(screen.getByText(zh.components.notifications.systemNote.heartbeat_result_title)).toBeInTheDocument()
+    expect(screen.getByText('check the deploy · All green')).toBeInTheDocument()
+  })
+
+  // A damaged knowledge library was moved aside: the body names the file it was kept as.
+  it('renders the knowledge_reset copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    const file = 'knowledge.db.corrupt-20261202T040000.123456Z-4242'
+    renderWithProviders(<NotificationCard n={note({ title: 'Knowledge library was reset', body: 'English body', i18n: { id: 'knowledge_reset', params: { file } } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy.knowledge_reset_title)).toBeInTheDocument()
+    expect(screen.getByText(copy.knowledge_reset_body.replace('{{file}}', file))).toBeInTheDocument()
+  })
+
+  // A user's skill that lost its name to a built-in: the copy names the skill and the folder it moved to.
+  it('renders the skill_set_aside copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    const params = { name: 'web-verify', path: '/srv/crew/skills/.web-verify.user-backup' }
+    renderWithProviders(<NotificationCard n={note({ kind: 'skills', title: 'English title', body: 'English body', i18n: { id: 'skill_set_aside', params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy.skill_set_aside_body.replace('{{name}}', params.name).replace('{{path}}', params.path)
+    expect(screen.getByText(copy.skill_set_aside_title.replace('{{name}}', params.name))).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
+  // The KAS telemetry opt-out the engine does not confirm: fixed copy, no params.
+  it('renders the kas_telemetry_unconfirmed copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id: 'kas_telemetry_unconfirmed' } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy.kas_telemetry_unconfirmed_title.replace('{{productName}}', 'Kiro Crew'))).toBeInTheDocument()
+    expect(screen.getByText(copy.kas_telemetry_unconfirmed_body.replaceAll('{{productName}}', 'Kiro Crew').slice(0, 140))).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

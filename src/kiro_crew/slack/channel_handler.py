@@ -993,9 +993,15 @@ async def set_conductor(
                 dropped = await asyncio.to_thread(
                     store().drop_channel_conductor, channel, binding.anchor_ts
                 )
-            except Exception as e:
+            except Exception:
+                # The error text can name a host path; it goes to the log, not the channel.
                 logger.warning("!channel conductor off: not saved", exc_info=True)
-                await _say(slack, channel, f"❌ Could not end the Conductor: {e}", reply_ts)
+                await _say(
+                    slack,
+                    channel,
+                    "❌ Could not end the Conductor. Try `!channel conductor off` again.",
+                    reply_ts,
+                )
                 return ""
         if dropped is None:
             await _say(slack, channel, "❌ Could not end the Conductor. Try again.", reply_ts)

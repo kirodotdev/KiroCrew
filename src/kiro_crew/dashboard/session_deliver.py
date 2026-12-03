@@ -264,6 +264,9 @@ async def _deliver_idle(
         finally:
             slot._turn_admission_reserved = False
             _STARTED_QUEUE_IDS.reset(collecting)
+            # The slot list read the reservation as running; a drain that
+            # started nothing has no task to publish the idle slot.
+            state.push_slots_update()
         own_entry_dropped = own_ids.isdisjoint(started_ids) and own_ids.isdisjoint(
             item["id"] for item in slot._queue
         )

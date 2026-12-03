@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import { experiencePack, readExperience, saveExperienceChoice } from '../utils/themeConsent'
 import { registerThemeBranding } from '../themeBranding'
 import type { ThemeSchedule } from '../utils/themeSchedule'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // The rail mounts one item at a time; each describe sets the item it exercises
 // in its beforeEach and renders through this helper.
@@ -321,6 +322,7 @@ describe('DisplayPanel – theme install', () => {
       renderPanel()
       await chooseLocalFolder()
       expect(screen.queryByRole('button', { name: 'Browse…' })).toBeNull()
+      await waitForMenuFocusRestore()
     })
 
     it('is absent for a GitHub source even when the shell can pick', async () => {

@@ -32,7 +32,7 @@ the child-origin loss counters or `_child_liveness` belongs in `emit_runtime`, b
 | `crew_log/emit_session.py` | `on_session_opened`, `on_session_adopted`, `on_session_released`, `on_session_spawned`, `on_class_observed` and `on_open_tab_unrestored` |
 | `crew_log/emit_turn.py` | a turn's start and end; messages, request configuration, the composed context, steps, tool calls, approvals, the plan, model selection and compaction; `close_open_tool_calls`; `background/completed` |
 | `crew_log/emit_children.py` | `subagent/*` entries on the dispatching session's log, and `dismiss_child` |
-| `crew_log/emit_surfaces.py` | ledger, radar, object, work, panel and dashboard entries, change cards and guides, and their `*_entry_fits` checks |
+| `crew_log/emit_surfaces.py` | ledger, radar, object, work, panel and dashboard entries, change cards and guides, an app's own guest entries (`on_app_recorded`, `app_entry_fits`), and their `*_entry_fits` checks |
 | `crew_log/emit_crew.py` | the crew kind: `on_crew_dispatch` and `on_crew_report` |
 
 Both collaborators are built on first use and never at import, for the boot-path rule
@@ -1275,13 +1275,9 @@ the finding: an unnamed site records `user`.
 | `chat_turn/agent_started._on_agent_turn` | a turn the backend agent started on its own | `agent` |
 | `chat_turn/slash_commands` prompt expansion | the expanded `@prompt` re-entry | the carrying turn's actor |
 
-One shared helper passes no actor on purpose: the `spec_builder` app's `runtime._dispatch_turn`
-takes both the message and its origin as parameters, so its actor is its CALLER's fact and
-hardcoding one here would record a guess; it inherits `user` until the caller supplies one,
-which is the same default every unaudited path has. `api_chat` serves an app backend as
-well as a person and can tell them apart without asking its caller, because the auth
-middleware has already stamped the token's app on the request -- so it names the actor
-itself. A site that holds the fact and stays silent does not record a missing detail; the
+`api_chat` serves an app backend as well as a person and can tell them apart without
+asking its caller, because the auth middleware has already stamped the token's app on the
+request -- so it names the actor itself. A site that holds the fact and stays silent does not record a missing detail; the
 fallback fills it in, and the log states a person typed a message no person touched.
 
 `approval/requested` and `approval/decided` ARE emitted, and no plumbing was needed for

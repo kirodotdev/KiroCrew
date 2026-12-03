@@ -906,6 +906,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
             # credential homes.
             extra_hidden_dirs=plan.extra_hidden_dirs,
             extra_expose_files=plan.extra_expose_files,
+            wrap_child=plan.wrap_child,
             extra_private_dirs=(str(private_state_dir),) if private_state_dir is not None else (),
             internal_sandbox=internal_sandbox,
             pod_home_remap=self._harness.pod_home_remap,
@@ -1302,8 +1303,8 @@ async def _record_tree_before_failed_start_kill(self: AcpRuntime) -> dict[int, C
     runs it inside a shielded cleanup task, so the spawning task's
     cancellation never reaches it; a cancellation of the cleanup task itself
     (loop shutdown) is absorbed so the kill that follows still runs, leaving
-    the tree to the group kill alone. Where the walk cannot see a descendant
-    the scan is a no-op and this returns nothing.
+    the tree to the group kill alone. A scan that recorded nothing returns
+    nothing.
     """
     try:
         await self._snapshot_descendants()
@@ -1663,9 +1664,7 @@ async def _read_shared_model_picker(runtime: AcpRuntime) -> None:
     # Stamped first: a view the engine pushes while this read (vault, then
     # request) is in flight is newer, and keeps precedence over the answer.
     seq = kas_model_catalog.next_hidden_models_seq()
-    identity = await asyncio.to_thread(
-        kas_model_catalog.vault_identity, getattr(runtime._harness, "spawn_machine_auth", None)
-    )
+    identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, runtime._harness)
     try:
         response = await runtime._send_and_await(
             kas_shared_model_picker.GET_STATE_METHOD,

@@ -12,6 +12,7 @@ Commands:
     kirocrew spawn run "task"     Spawn a background subagent
     kirocrew spawn list           List subagents that no session started
     kirocrew learn add|list|remove Save and manage learned corrections
+    kirocrew skills list|show        Inspect skills without changing them
     kirocrew setup                Interactive setup wizard
     kirocrew doctor               Verify setup
 """
@@ -130,11 +131,6 @@ def _is_sign_in_command(args: argparse.Namespace) -> bool:
     )
 
 
-def _headless_ssh_skips_browser_here() -> bool:
-    """Whether an SSH session with no display skips the browser here (not on macOS)."""
-    return not platform_compat.IS_MACOS
-
-
 def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
     """Gateway boot failed for *exc*: show the sign-in screen if nobody is signed in.
 
@@ -161,16 +157,9 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
     # exits 2 with its usual message here too, before anything binds.
     gw = _resolve_gateway_args(args)
     cfg = KiroCrewConfig.load()
-    # Open a browser only when the normal gateway would: not with `--no-open` or
-    # `dashboard.auto_open_browser` off, and not on a headless SSH session, where
-    # a console browser would take over the terminal (service_boot.py).
-    is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
-    has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-    no_open = (
-        bool(gw["no_open"])
-        or not cfg.dashboard.auto_open_browser
-        or (is_ssh and not has_display and _headless_ssh_skips_browser_here())
-    )
+    # Not with `--no-open` or `dashboard.auto_open_browser` off; the sign-in app
+    # also skips a headless remote shell when it opens the browser.
+    no_open = bool(gw["no_open"]) or not cfg.dashboard.auto_open_browser
     _host, port = parse_dashboard_url(cfg.dashboard.url)
     override = gw["port_override"]
     if override is not None:
@@ -675,6 +664,7 @@ def main() -> None:
     cli_parser_agent.register_computer_parser(sub)
     cli_parser_agent.register_trace_parser(sub)
     cli_parser_agent.register_learn_parser(sub)
+    cli_parser_agent.register_skills_parser(sub)
     cli_parser_agent.register_artifact_parser(sub)
     cli_parser_agent.register_memory_parser(sub)
     cli_parser_agent.register_agent_parser(sub)
@@ -771,6 +761,15 @@ def main() -> None:
     if args.command == "gateway":
         _refuse_unpersistable_data_home()
         live_target_exec = maybe_reexec(sys.argv[1:])
+        # numpy sizes its BLAS pool when it loads: one thread per core, each
+        # spinning after every product the gateway's vector scoring runs. Load
+        # it here with a one-thread pool, in the image that will serve, before
+        # the dispatch below imports it and before this process has a second
+        # thread or a child. Not an environment default like the mcp-* one
+        # above: the gateway's children would inherit it.
+        from kiro_crew.numpy_blas_pool import load_numpy_single_threaded
+
+        load_numpy_single_threaded()
 
     # ``gateway --seed <fixture>`` runs BEFORE ``KiroCrewConfig.load()`` and the
     # file-log handler: both call ``config_dir()``, which ``mkdir``s $KIROCREW_HOME
@@ -1110,6 +1109,10 @@ def main() -> None:
         from kiro_crew.tracing.render import trace_show
 
         trace_show(args)
+    elif args.command == "skills":
+        from kiro_crew.cli_skills import _skills
+
+        _skills(args)
     elif args.command == "artifact":
         from kiro_crew.cli_commands import _artifact
 
@@ -1472,7 +1475,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_argv,
         _refuse_unjailed,
     )
-    from kiro_crew.cli_knowledge import _knowledge_stats  # noqa: F401
+    from kiro_crew.cli_knowledge import _PEER_LEASE_POLL_SECS, _knowledge_stats  # noqa: F401
     from kiro_crew.cli_logging import (  # noqa: F401
         _CONSOLE_DRAIN_TIMEOUT,
         _CONSOLE_OFF_LOOP_COMMANDS,
@@ -1506,4 +1509,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         drain_log_queue_before_hard_exit,
     )
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
+    from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401
     from kiro_crew.messaging.tables import display_width  # noqa: F401

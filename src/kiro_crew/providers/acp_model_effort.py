@@ -2,7 +2,8 @@
 
 The advertised-model revalidation the picker reads, the live model switch, the
 reasoning-effort vocabulary, resolution, live push, rollback and clear, and the
-claude harness's per-session ``ultracode`` and ``fast`` (Fast mode) switches beside it.
+claude harness's per-session ``ultracode`` and ``fast`` (Fast mode) switches beside it,
+with its one-way Auto mode switch out of Claude's ``auto`` mode.
 
 Each function here whose first parameter is ``self`` is an ``AcpProvider`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -27,6 +28,7 @@ from kiro_crew.acp.client import (
     DEFAULT_MODEL,
     AcpClient,
     AcpError,
+    ClaudeAcpClient,
     _is_config_value_rejection,
     advertised_model_ids,
     catalog_row_would_drop,
@@ -456,8 +458,43 @@ async def set_fast_mode(self: AcpProvider, enabled: bool) -> bool | None:
     return self.fast_mode_enabled()
 
 
-def _resolve_effort(self: AcpProvider) -> str | None:
+def auto_mode_enabled(self: AcpProvider) -> bool | None:
+    """The claude session's Auto mode switch: on, off, or not offered.
+
+    ``True`` while the session is confirmed in Claude's ``auto`` mode
+    (``ClaudeAcpClient.claude_auto_mode_confirmed``); ``False`` once the user turned it
+    off in this session, until the session starts again
+    (``ClaudeAcpClient.claude_auto_mode_turned_off``); ``None`` otherwise: another
+    harness, or a session never in ``auto``.
+    """
+    client = self._client
+    if not isinstance(client, ClaudeAcpClient):
+        return None
+    if client.claude_auto_mode_confirmed():
+        return True
+    return False if client.claude_auto_mode_turned_off() else None
+
+
+async def leave_auto_mode(self: AcpProvider) -> bool | None:
+    """Move a session in Claude's ``auto`` mode to ``default`` and read the switch back.
+
+    Answers :func:`auto_mode_enabled` read back: ``False`` once the move is answered,
+    and the same, with nothing sent, for a session the user already turned off;
+    ``None``, with nothing sent, for one never in ``auto``. Never asks for ``auto`` or
+    any other mode that approves calls on its own.
+    """
+    client = self._client
+    if isinstance(client, ClaudeAcpClient) and client.claude_auto_mode_confirmed():
+        await client.leave_claude_auto_mode()
+    return self.auto_mode_enabled()
+
+
+def _resolve_effort(self: AcpProvider, *, model: str = "") -> str | None:
     """Resolve effort for the current model via the shared priority chain.
+
+    *model* names the model to key on when it is not the client's yet: a start
+    that pushes effort before the session replaces the placeholder client
+    (``_apply_initial_effort``'s *client*) passes the model the session runs.
 
     Both the slot overrides and the workspace defaults key on the model id as
     RECORDED, which on an ``ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS`` harness is the
@@ -482,7 +519,7 @@ def _resolve_effort(self: AcpProvider) -> str | None:
         # steps a level the model lacks down onto one it offers.
         levels = list(EFFORT_LEVELS) if self.supports_effort() else []
     return resolve_effort_for_model(
-        self._effort_model,
+        model or self._effort_model,
         slot_overrides=self._effort_per_model,
         defaults=self._effort_defaults,
         levels=levels,
@@ -492,9 +529,12 @@ def _resolve_effort(self: AcpProvider) -> str | None:
     )
 
 
-async def _set_effort_config_option(self: AcpProvider, level: str) -> None:
+async def _set_effort_config_option(self: AcpProvider, level: str, *, client: Any = None) -> bool:
     """Push an effort level over ``session/set_config_option``, stepping down
     on reject.
+
+    *client* is the session to push to when it is not ``self._client`` yet (see
+    :func:`_apply_initial_effort`).
 
     Serves every member of ``ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION``.
 
@@ -514,11 +554,14 @@ async def _set_effort_config_option(self: AcpProvider, level: str) -> None:
 
     A session that advertises no effort option skips the push: the adapter would
     answer ``Unknown config option`` (-32603) and reset the session every turn.
+
+    Returns True when a level was written, False when the push was skipped.
     """
+    session = self._client if client is None else client
     effort_option = effort_config_option_id(self._client.backend)
-    if not self._client.supports_config_option(effort_option):
+    if not session.supports_config_option(effort_option):
         logger.debug("adapter exposes no %r config option; skipping effort push", effort_option)
-        return
+        return False
     advertised = self._advertised_effort_levels()
     target = effort_config_option_value(self._client.backend, level, advertised)
     if target != level:
@@ -537,33 +580,33 @@ async def _set_effort_config_option(self: AcpProvider, level: str) -> None:
             level,
             self._client.backend,
         )
-        return
+        return False
     try:
         start = EFFORT_LEVELS.index(target)
     except ValueError:
-        await self._client.set_config_option(effort_option, target)
-        return
+        await session.set_config_option(effort_option, target)
+        return True
     ladder = [lvl for lvl in reversed(EFFORT_LEVELS[: start + 1])]
     if advertised:
         ladder = [lvl for lvl in ladder if lvl in advertised]
     last_exc: Exception | None = None
     for candidate in ladder:
         try:
-            await self._client.set_config_option(effort_option, candidate)
+            await session.set_config_option(effort_option, candidate)
             if candidate != target:
                 logger.info(
                     "CC effort %r unsupported by model %s — applied %r instead",
                     level,
-                    self._client._model,
+                    session._model,
                     candidate,
                 )
-            return
+            return True
         except AcpError as exc:
             if "unknown config option" in str(exc).lower():
                 # Adapter has no effort option at all (older build) —
                 # nothing to set; skip silently rather than reset.
                 logger.debug("adapter rejected %r as unknown; skipping", effort_option)
-                return
+                return False
             if not _is_config_value_rejection(exc, effort_option):
                 raise  # not a value-rejection — a real failure
             last_exc = exc
@@ -571,6 +614,7 @@ async def _set_effort_config_option(self: AcpProvider, level: str) -> None:
     # Every candidate rejected (unexpected) — surface the last error.
     if last_exc is not None:
         raise last_exc
+    return False
 
 
 async def change_effort(self: AcpProvider, level: str) -> bool:
@@ -1009,8 +1053,13 @@ async def _clear_launch_effort(provider: AcpProvider, model: str) -> bool:
     return True
 
 
-async def _apply_initial_effort(self: AcpProvider) -> None:
+async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> None:
     """Apply the resolved effort to a fresh session on the config-option channel.
+
+    *client* is the session handle a KAS start pushes to right after its model
+    write is answered, while ``self._client`` is still the placeholder the start
+    replaces (``kas_start_pin``); the level is then keyed on the model that
+    session runs. ``None`` pushes to ``self._client``, as every later push does.
 
     claude-agent-acp does NOT read ``CLAUDE_CODE_EFFORT_LEVEL`` from the
     environment — effort only takes hold via settings.json files or a live
@@ -1027,8 +1076,16 @@ async def _apply_initial_effort(self: AcpProvider) -> None:
     """
     if not self.capabilities.effort_via_config_option:
         return
-    level = self._resolve_effort()
-    stored = self._effort_per_model.get(self._effort_model)
+    session = self._client if client is None else client
+    level = (
+        self._resolve_effort()
+        if client is None
+        else self._resolve_effort(model=client.served_model)
+    )
+    # Keyed on the model the level resolves for: the session's own on a KAS start.
+    stored = self._effort_per_model.get(
+        self._effort_model if client is None else (client.served_model or self._effort_model)
+    )
     if stored and (not level or not self.accepts_effort_level(stored)):
         # The slot keeps the level for a model that offers it (``reapply_live_effort``),
         # so this start runs another one. Where the harness advertises its
@@ -1037,25 +1094,39 @@ async def _apply_initial_effort(self: AcpProvider) -> None:
             "ACP stored effort not applied: backend=%s model=%s effort=%s runs=%s "
             "(this model does not offer it)",
             self._client.backend,
-            self._client._model,
+            session._model,
             stored,
             level or "the model's own",
         )
     if not level:
         return
     try:
-        await self._set_effort_config_option(level)
-        logger.info(
-            "ACP initial effort applied: backend=%s model=%s effort=%s",
-            self._client.backend,
-            self._client._model,
-            level,
-        )
+        if client is None:
+            written = await self._set_effort_config_option(level)
+        else:
+            written = await self._set_effort_config_option(level, client=client)
     except Exception:
         logger.warning(
             "ACP initial effort apply failed (backend=%s model=%s effort=%s)",
             self._client.backend,
-            self._client._model,
+            session._model,
             level,
             exc_info=True,
+        )
+        return
+    if written:
+        logger.info(
+            "ACP initial effort applied: backend=%s model=%s effort=%s",
+            self._client.backend,
+            session._model,
+            level,
+        )
+    else:
+        # The session runs at the model's default while the slot keeps the level.
+        logger.warning(
+            "ACP initial effort not applied: backend=%s model=%s effort=%s "
+            "(the session offers no effort option that takes it)",
+            self._client.backend,
+            session._model,
+            level,
         )

@@ -138,6 +138,31 @@ class TestMinVersion:
         assert pins.meets_min_version("0.2.0+build.7")
         assert not pins.meets_min_version("0.1.9-nightly.20260728t184500")
 
+    @pytest.mark.parametrize(
+        "current,floor,expected",
+        [
+            ("0.12.3rc2", "0.12.0", True),
+            ("0.12.3rc2", "0.12.3", True),
+            ("0.12.3rc2", "0.12.4", False),
+            ("0.11.9rc1", "0.12.0", False),
+            ("0.12.3.dev20261201123456", "0.12.3", True),
+            # A prerelease floor reads as its release too.
+            ("0.12.2", "0.12.3rc13", False),
+            ("0.12.3rc2", "0.12.3rc13", True),
+            # A label the wheel fold does not know still splits at the dash.
+            ("0.3.0-preview.7", "0.3.0", True),
+            # A stamp with trailing text stays unparseable, so below the floor.
+            ("0.12.3rc2junk", "0.12.0", False),
+        ],
+    )
+    def test_wheel_prerelease_stamp_reads_as_its_release(self, current, floor, expected):
+        """The wheel spelling folds like the semver one above.
+
+        An unparsed ``0.12.3rc2`` would read as below every floor, an update
+        prompt that cannot be closed on a build already past the floor.
+        """
+        assert UpdatePins(min_version=floor).meets_min_version(current) is expected
+
     def test_unparseable_floor_imposes_none(self):
         """A typo must not brick a fleet."""
         assert UpdatePins(min_version="not-a-version").meets_min_version("0.0.1")

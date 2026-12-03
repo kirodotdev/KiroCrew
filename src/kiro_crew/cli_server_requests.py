@@ -28,7 +28,6 @@ from kiro_crew.cli_server_peer import (
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.dashboard import tailnet_serve
-from kiro_crew.dashboard.handlers.core import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.dashboard.origin import dashboard_origin, resolve_dashboard_host
 from kiro_crew.dashboard.tailnet import (
     POLICY_OFF_DETAIL,
@@ -37,6 +36,7 @@ from kiro_crew.dashboard.tailnet import (
     tailnet_origin,
 )
 from kiro_crew.dashboard.token_auth import parse_duration
+from kiro_crew.dashboard.urls import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.port_resolution import resolve_client_port
 from kiro_crew.preflight import run_preflight_checks
@@ -204,8 +204,15 @@ def _token(args: argparse.Namespace) -> None:
         url += "&kind=session"
     req = urllib.request.Request(url, headers={"X-Local-Secret": secret})
     try:
+        # A socket file a crashed gateway left behind must not cost the sign-in
+        # when the gateway serves TCP, so this one send opts in to the
+        # peer-verified TCP arm after a stale socket.
         with _owner_verified_secret_urlopen(
-            req, port, timeout=_TOKEN_REQUEST_TIMEOUT, operation="gateway_token"
+            req,
+            port,
+            timeout=_TOKEN_REQUEST_TIMEOUT,
+            operation="gateway_token",
+            tcp_after_stale_socket=True,
         ) as resp:
             data = json.loads(resp.read())
             token = data.get("token", "")

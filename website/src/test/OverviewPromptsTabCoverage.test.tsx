@@ -30,6 +30,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import PromptsTab from '../pages/overview/PromptsTab'
+import { pressMouse } from './mousePress'
 
 interface Prompt {
   name: string
@@ -238,6 +239,9 @@ describe('PromptsTab detail pane', () => {
     await ready()
     fireEvent.click(option('review'))
     await waitFor(() => expect(option('review')).toHaveAttribute('aria-selected', 'true'))
+    // Selected is not settled: every check below also passes on the loading
+    // frame, so wait for the read's own answer to render first.
+    await waitFor(() => expect(screen.queryByText('Loading prompt…')).not.toBeInTheDocument())
     expect(screen.queryByText('PROMPT BODY')).not.toBeInTheDocument()
     // The pane still renders, and a body-less response is not a failed fetch,
     // so it must not claim the prompt could not be loaded.
@@ -417,7 +421,7 @@ describe('PromptsTab slot picker', () => {
     fireEvent.mouseDown(screen.getByText('Send to…'))
     expect(screen.getByText('Send to…')).toBeInTheDocument()
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByText('Send to…')).not.toBeInTheDocument())
   })
 

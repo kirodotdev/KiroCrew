@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict, deque
+from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 
 from kiro_crew.context_assembly import budget as _budgets
@@ -387,13 +388,97 @@ def _merge_replay_rows(
     return rows
 
 
+def _merge_candidates(
+    rows: Iterable[dict],
+    live: list[dict],
+    *,
+    conv_max: int,
+    inject_max: int,
+) -> list[dict]:
+    """The disk rows, oldest first, that decide a replay merged with the live window.
+
+    *rows* are the disk rows oldest first; *live* is every row the merge matches
+    them against (the window, the current message, the excluded rows). The replay's
+    merge, filters, ``/clear`` cut and quotas give the same rows over this subset as
+    over all of *rows*, while only a few hundred rows are held. The subset keeps,
+    for both orders the merge can produce (by timestamp when every row has one,
+    else by position): the newest rows each quota can admit and the newest
+    ``/clear`` row. It also keeps every row a *live* row can match by delivery
+    identity, and one row with no timestamp if any has none, so the merge picks
+    the same order.
+    """
+    import heapq
+    import itertools
+
+    from kiro_crew.clear_command import is_clear_command_row
+    from kiro_crew.history import transcript_sort_key
+    from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
+
+    live_ids = {i for i in map(_replay_identity, live) if i is not None}
+    limits = {"conv": conv_max, "inject": inject_max}
+    newest_by_pos: dict[str, deque[tuple]] = {
+        kind: deque(maxlen=limit) for kind, limit in limits.items()
+    }
+    newest_by_ts: dict[str, list[tuple]] = {"conv": [], "inject": []}
+    keep: dict[int, dict] = {}
+    clear_by_ts: tuple | None = None
+    clear_by_pos: tuple | None = None
+    untimed = False
+    for pos, row in enumerate(rows):
+        if _replay_identity(row) in live_ids:
+            keep[pos] = row
+            continue
+        ts = row.get("ts")
+        if not ts and not untimed:
+            untimed = True
+            keep[pos] = row
+        if is_warm_task_brief_message(row) or is_context_cap_notice(row):
+            continue
+        order = (transcript_sort_key(ts), pos, row) if ts else None
+        if is_clear_command_row(row):
+            clear_by_pos = (None, pos, row)
+            if order is not None and (clear_by_ts is None or order[:2] > clear_by_ts[:2]):
+                clear_by_ts = order
+            continue
+        if _is_steer_row(row) and row["meta"].get("steerState") == _STEER_STATE_RETRACTED:
+            continue
+        role = row.get("role")
+        if role == "inject":
+            kind = "inject"
+        elif role in RECALL_ROLES:
+            kind = "conv"
+        else:
+            continue
+        if not limits[kind]:
+            continue
+        newest_by_pos[kind].append((None, pos, row))
+        if order is not None:
+            heap = newest_by_ts[kind]
+            if len(heap) < limits[kind]:
+                heapq.heappush(heap, order)
+            else:
+                heapq.heappushpop(heap, order)
+    newest_clear = [clear for clear in (clear_by_ts, clear_by_pos) if clear is not None]
+    held = itertools.chain(*newest_by_pos.values(), *newest_by_ts.values(), newest_clear)
+    for _key, pos, row in held:
+        keep[pos] = row
+    return [keep[pos] for pos in sorted(keep)]
+
+
 # Conversation rows admitted by the bounded recall sites. Mirrors ``recent()``'s
 # own ``max_messages`` default so the fallback keeps the window it always had.
 _RECALL_FALLBACK_MAX_ROWS = 20
 
 
 def _quota_tail(messages: list[dict], *, conv_max: int, inject_max: int) -> list[dict]:
+    """:func:`_quota_tail_newest_first` over *messages*, which are oldest first."""
+    return _quota_tail_newest_first(reversed(messages), conv_max=conv_max, inject_max=inject_max)
+
+
+def _quota_tail_newest_first(rows: Iterable[dict], *, conv_max: int, inject_max: int) -> list[dict]:
     """The newest rows under separate conversation and ``inject`` row quotas, oldest first.
+
+    *rows* run newest first, and are read only until both quotas are full.
 
     A steer the person took back (``steerState: retracted``) is left out.
 
@@ -413,7 +498,9 @@ def _quota_tail(messages: list[dict], *, conv_max: int, inject_max: int) -> list
 
     kept: list[dict] = []
     conv = inj = 0
-    for m in reversed(messages):
+    for m in rows:
+        if conv >= conv_max and inj >= inject_max:
+            break  # no older row can be kept
         # `.get`, not `[...]`: the transcript is a file anyone can hand-edit, and
         # one row with no `role` or `content` would otherwise raise out of every
         # context build for the chat. A row with no role is not a turn either way.
@@ -705,9 +792,9 @@ def cancelled_turn_preamble(
         stop_idx = -1
     # Find the most recent user message. If a stop_event was found, the user
     # message must precede it; otherwise just take the latest user entry.
-    search_end = stop_idx if stop_idx >= 0 else len(recent)
+    boundary = stop_idx if stop_idx >= 0 else len(recent)
     user_idx = -1
-    for i in range(search_end - 1, -1, -1):
+    for i in range(boundary - 1, -1, -1):
         row = recent[i]
         if row.get("role") != "user":
             continue
@@ -741,7 +828,6 @@ def cancelled_turn_preamble(
         return ""
     # Collect the partial output between user_idx and the boundary: the assistant
     # text and the steers the turn took, by the same rule as the Resume restore.
-    boundary = stop_idx if stop_idx >= 0 else len(recent)
     user_text = (recent[user_idx].get("content") or "").strip()
     assistant_text = _partial_turn_output(
         recent[user_idx + 1 : boundary], user_cap=user_cap, assist_cap=assist_cap

@@ -1211,6 +1211,13 @@ def _build_session_config(session_data: dict) -> SessionConfig:
             lo=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
             hi=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX,
         ),
+        # An unknown tier loads as the declared default.
+        claude_prompt_cache_ttl=(
+            ttl
+            if (ttl := str(section.get("claude_prompt_cache_ttl")).strip().lower())
+            in _sections.CLAUDE_PROMPT_CACHE_TTL_CHOICES
+            else section.default("claude_prompt_cache_ttl")
+        ),
         worker_context_cap=bool(section.get("worker_context_cap")),
         # Clamped on the read, like the sibling floats: 0 is the sentinel for
         # "use the built-in budget" and any positive value is the wait, so a
@@ -1328,6 +1335,7 @@ def _build_telemetry_config(telemetry_data: dict) -> TelemetryConfig:
         export_interval_seconds=section.read("export_interval_seconds", _safe_int),
         retention_days=section.read("retention_days", _safe_int),
         max_total_mb=section.read("max_total_mb", _safe_int),
+        personal_app_ids=bool(section.get("personal_app_ids")),
         otlp_endpoint=str(section.get("otlp_endpoint")),
         # Shape only: a list of objects, else the field default. Each entry is
         # checked where destinations are resolved (metrics/otlp_endpoints.py),
@@ -1535,6 +1543,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         default_session_folder=_default_session_folder_or_empty(
             section.get("default_session_folder")
         ),
+        new_chat_previous_project=section.read("new_chat_previous_project", _safe_bool),
         theme_mode=section.get("theme_mode"),
         theme_schedule_light=section.get("theme_schedule_light"),
         theme_schedule_dark=section.get("theme_schedule_dark"),

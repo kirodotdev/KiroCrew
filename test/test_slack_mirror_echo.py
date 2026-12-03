@@ -37,6 +37,7 @@ Defects a linked thread showed on mirrored turns:
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import json
 from types import SimpleNamespace
@@ -50,10 +51,11 @@ from slot_ownership_checkpoint_helpers import (  # noqa: F401 -- fixtures are re
     chat_run_fixture,
     state_fixture,
 )
-from turn_harness import Do, Raise, ScriptedProvider, TurnContext, TurnScript, run_turn
+from turn_harness import Do, Raise, ScriptedProvider, TurnContext, TurnScript, Wait, run_turn
 
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
     EVENT_TOOL_CALL_UPDATE,
@@ -66,7 +68,11 @@ from kiro_crew.crew_log import emit_turn as crew_log_emit
 from kiro_crew.dashboard.chat_runner import _prepare_mirror_msg
 from kiro_crew.slack.client import SlackClientOps
 from kiro_crew.slack.format import escape_mrkdwn_keep_links, mirror_prompt_echo
-from kiro_crew.slack.stream_window import note_thread_message
+from kiro_crew.slack.stream_window import (
+    CONTINUES_BELOW,
+    STREAM_RENEW_AFTER_S,
+    note_thread_message,
+)
 from kiro_crew.testing.wait import async_wait_until
 from kiro_crew.tool_call_title import derive_tool_call_title
 
@@ -477,6 +483,258 @@ async def test_a_stream_slack_refuses_after_a_move_ends_the_step_list() -> None:
     assert [a["ts"] for n, a in slack.calls if n == "stop_stream"] == [first]
     assert len(_streams(slack)) == 2
     assert [a["text"] for n, a in slack.calls if n == "post_message"][-1] == "the reply"
+
+
+# ── Renewal before Slack's 10-minute stream limit ──────────────────────────
+#
+# Slack ends a stream 10 minutes after it opens and turns the step still running
+# into an error. The mirror draws a card only when a tool call starts, so one long
+# tool gets no append: the mirror renews on a timer, on the turn's virtual clock.
+
+
+def _titled_cards(slack: _SlackRecorder) -> list[tuple[str, str, str, str]]:
+    """``(stream ts, task id, title, status)`` of every task card, in order."""
+    return [
+        (a["ts"], a["task_id"], a["title"], a["status"])
+        for n, a in slack.calls
+        if n == "append_task"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_running_past_slacks_limit_goes_on_in_a_fresh_stream() -> None:
+    slack = await _linked_turn([_TOOL, Wait(700), _ANSWER, _DONE], owner_id="U0OWNER")
+    streams = _streams(slack)
+    assert len(streams) == 2
+    first, second = streams
+    # The running step is closed "continues below" on the old message and opened
+    # again on the new one, never left for Slack to turn into an error.
+    assert _titled_cards(slack) == [
+        (first, "tool_1", "read_1", "in_progress"),
+        (first, "tool_1", "read_1" + CONTINUES_BELOW, "complete"),
+        (second, "tool_1", "read_1", "in_progress"),
+        (second, "tool_1", "read_1", "complete"),
+    ]
+    assert [a["ts"] for n, a in slack.calls if n == "stop_stream"] == [first, second]
+    renewed = [a for n, a in slack.calls if n == "start_stream"][1]
+    assert (renewed["channel"], renewed["thread_ts"], renewed["user_id"]) == (
+        "C-1",
+        "thread-1",
+        "U0OWNER",
+    )
+    assert [a["text"] for n, a in slack.calls if n == "post_message"][-1] == "the reply"
+
+
+@pytest.mark.asyncio
+async def test_each_renewed_stream_is_renewed_again_at_its_own_age() -> None:
+    slack = await _linked_turn([_TOOL, Wait(2 * STREAM_RENEW_AFTER_S + 60), _ANSWER, _DONE])
+    streams = _streams(slack)
+    assert len(streams) == 3
+    assert [a["ts"] for n, a in slack.calls if n == "stop_stream"] == streams
+
+
+@pytest.mark.asyncio
+async def test_a_stream_moved_by_a_tool_call_is_renewed_from_its_own_opening() -> None:
+    # The move at the second tool call opens a younger stream; the timer waits on
+    # it rather than on the first stream's age.
+    slack = await _linked_turn(
+        [
+            _TOOL,
+            Wait(STREAM_RENEW_AFTER_S - 100),
+            _a_person_writes(),
+            _SECOND_TOOL,
+            Wait(STREAM_RENEW_AFTER_S - 100),
+            _ANSWER,
+            _DONE,
+        ]
+    )
+    assert len(_streams(slack)) == 2
+    assert all(CONTINUES_BELOW not in title for _, _, title, _ in _titled_cards(slack))
+
+
+@pytest.mark.asyncio
+async def test_a_turn_ending_before_the_limit_stops_its_renewal() -> None:
+    def _work_left_behind(ctx: TurnContext) -> None:
+        # Background work the harness lets run on after the turn ends, past the
+        # renewal age: a timer the turn left armed would fire meanwhile.
+        ctx.state._background_tasks.add(asyncio.ensure_future(asyncio.sleep(50)))
+
+    slack = await _linked_turn(
+        [_TOOL, Wait(STREAM_RENEW_AFTER_S - 10), Do(_work_left_behind), _ANSWER, _DONE]
+    )
+    first = _streams(slack)
+    assert len(first) == 1
+    assert [a["ts"] for n, a in slack.calls if n == "stop_stream"] == first
+
+
+@pytest.mark.asyncio
+async def test_a_teardown_cancelled_before_the_timers_stop_still_cancels_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.dashboard import chat_runner
+
+    async def _cancelled_here(turn: Any) -> None:
+        # A cancellation delivered to teardown before it reaches the timer's stop.
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(chat_runner, "_stop_mirror_stream_renewal", _cancelled_here)
+
+    def _work_left_behind(ctx: TurnContext) -> None:
+        ctx.state._background_tasks.add(asyncio.ensure_future(asyncio.sleep(50)))
+
+    # No answer: one that posts stops the timer itself, before teardown.
+    slack = await _linked_turn(
+        [_TOOL, Wait(STREAM_RENEW_AFTER_S - 10), Do(_work_left_behind), _DONE]
+    )
+    # No timer outlives the turn to renew its stream past the age it was due at.
+    assert len(_streams(slack)) == 1
+    assert all(CONTINUES_BELOW not in title for _, _, title, _ in _titled_cards(slack))
+
+
+class _SlowSecondStream(_SlackRecorder):
+    """Slack takes 30 virtual seconds to open every stream after the first."""
+
+    def __getattr__(self, name: str) -> Any:
+        call = super().__getattr__(name)
+        if name != "start_stream":
+            return call
+
+        async def _start(*args: Any, **kwargs: Any) -> str:
+            if "start_stream" in [n for n, _ in self.calls]:
+                await asyncio.sleep(30)  # the turn goes on while Slack answers
+            return await call(*args, **kwargs)
+
+        return _start
+
+
+def _stop_pressed(ctx: TurnContext) -> None:
+    ctx.slot._stopping = True
+    ctx.slot.task.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", [_ANSWER, Do(_stop_pressed)], ids=["answer", "stop"])
+async def test_a_turn_ending_during_a_renewal_closes_the_stream_it_opened(ending: Any) -> None:
+    slack = _SlowSecondStream()
+    await _linked_turn([_TOOL, Wait(STREAM_RENEW_AFTER_S + 5), ending, _DONE], slack=slack)
+    streams = _streams(slack)
+    assert len(streams) == 2
+    first, second = streams
+    assert _step_cards(slack) == [
+        (first, "tool_1", "in_progress"),
+        (first, "tool_1", "complete"),
+        (second, "tool_1", "in_progress"),
+        (second, "tool_1", "complete"),
+    ]
+    assert [a["ts"] for n, a in slack.calls if n == "stop_stream"] == [first, second]
+
+
+class _SlowAnswer(_SlackRecorder):
+    """Slack takes 30 virtual seconds to accept the turn's answer."""
+
+    def __getattr__(self, name: str) -> Any:
+        call = super().__getattr__(name)
+        if name != "post_message":
+            return call
+
+        async def _post(*args: Any, **kwargs: Any) -> str:
+            ts = await call(*args, **kwargs)
+            if self.calls[-1][1]["text"] == "the reply":
+                await asyncio.sleep(30)  # the stream reaches its renewal age meanwhile
+            return ts
+
+        return _post
+
+
+@pytest.mark.asyncio
+async def test_a_stream_that_comes_due_while_the_answer_posts_stays_above_it() -> None:
+    slack = _SlowAnswer()
+    await _linked_turn([_TOOL, Wait(STREAM_RENEW_AFTER_S - 10), _ANSWER, _DONE], slack=slack)
+    # A stream opened now would sit under the answer, with the step running in it.
+    first = _streams(slack)
+    assert len(first) == 1
+    assert _step_cards(slack) == [
+        (first[0], "tool_1", "in_progress"),
+        (first[0], "tool_1", "complete"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_answer_waits_on_a_renewal_closes_the_new_stream() -> None:
+    slack = _SlowSecondStream()
+    await _linked_turn(
+        [
+            _TOOL,
+            Wait(STREAM_RENEW_AFTER_S + 5),
+            # Stop at age 550, while the answer waits for Slack's renewal at 570.
+            Do(lambda ctx: asyncio.get_running_loop().call_later(5, _stop_pressed, ctx)),
+            _ANSWER,
+            _DONE,
+        ],
+        slack=slack,
+    )
+    streams = _streams(slack)
+    assert len(streams) == 2
+    assert [a["ts"] for n, a in slack.calls if n == "stop_stream"] == streams
+    assert _step_cards(slack)[-1] == (streams[-1], "tool_1", "complete")
+
+
+@pytest.mark.asyncio
+async def test_a_step_parked_on_an_approval_past_slacks_limit_is_renewed() -> None:
+    # Nobody answers, so the step waits out the approval window, past Slack's limit.
+    parked = AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id="req-1",
+        tool_call_id="t1",
+        title="read_1",
+        tool_kind="read",
+    )
+    slack = await _linked_turn([_TOOL, parked, _ANSWER, _DONE])
+    first, second = _streams(slack)
+    assert _titled_cards(slack) == [
+        (first, "tool_1", "read_1", "in_progress"),
+        (first, "tool_1", "read_1" + CONTINUES_BELOW, "complete"),
+        (second, "tool_1", "read_1", "in_progress"),
+        (second, "tool_1", "read_1", "complete"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_renewed_stream_slack_refuses_ends_the_step_list() -> None:
+    class _RefusesTheRenewal(_SlackRecorder):
+        def __getattr__(self, name: str) -> Any:
+            call = super().__getattr__(name)
+            if name != "start_stream":
+                return call
+
+            async def _start(*args: Any, **kwargs: Any) -> str | None:
+                ts = await call(*args, **kwargs)
+                return ts if [n for n, _ in self.calls].count("start_stream") == 1 else None
+
+            return _start
+
+    slack = _RefusesTheRenewal()
+    await _linked_turn([_TOOL, Wait(700), _SECOND_TOOL, _ANSWER, _DONE], slack=slack)
+    first = _streams(slack)[0]
+    assert _step_cards(slack) == [(first, "tool_1", "in_progress"), (first, "tool_1", "complete")]
+    assert [a["ts"] for n, a in slack.calls if n == "stop_stream"] == [first]
+    assert len(_streams(slack)) == 2
+    assert [a["text"] for n, a in slack.calls if n == "post_message"][-1] == "the reply"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_withheld_after_its_stream_opened_is_not_renewed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.dashboard import chat_runner
+
+    def _withhold(ctx: TurnContext) -> None:
+        monkeypatch.setattr(chat_runner, "cross_surface_withheld", lambda state, slot: True)
+
+    slack = await _linked_turn([_TOOL, Do(_withhold), Wait(700), _ANSWER, _DONE])
+    # Renewing would re-post the step's title to a thread the turn may not publish to.
+    assert len(_streams(slack)) == 1
+    assert _step_cards(slack) == [(_streams(slack)[0], "tool_1", "in_progress")]
 
 
 @pytest.mark.asyncio
@@ -1047,9 +1305,11 @@ class _Kiro(ScriptedProvider):
 
 
 async def _claude_turn(
-    events: list[Any], provider: type[ScriptedProvider] = _Claude
+    events: list[Any],
+    provider: type[ScriptedProvider] = _Claude,
+    slack: _SlackRecorder | None = None,
 ) -> _SlackRecorder:
-    slack = _SlackRecorder()
+    slack = slack or _SlackRecorder()
 
     def _linked(ctx: TurnContext) -> None:
         ctx.state.slack_client = slack
@@ -1078,6 +1338,26 @@ async def test_a_refined_title_renames_the_open_step_under_the_same_task_id() ->
         ("tool_1", "Terminal", "in_progress"),
         ("tool_1", refined, "in_progress"),
         ("tool_1", refined, "complete"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_refinement_during_a_renewal_renames_the_step_on_the_fresh_stream() -> None:
+    slack = await _claude_turn(
+        [_STUB, Wait(STREAM_RENEW_AFTER_S + 5), _REFINED, Wait(60), _ANSWER, _DONE],
+        slack=_SlowSecondStream(),
+    )
+    refined = derive_tool_call_title(
+        title="touch made.txt", raw_input='{"command": "touch made.txt"}', is_shell=True
+    ).title
+    first, second = _streams(slack)
+    # The rename waits for the renewal and follows the step, not the closed stream.
+    assert _titled_cards(slack) == [
+        (first, "tool_1", "Terminal", "in_progress"),
+        (first, "tool_1", "Terminal" + CONTINUES_BELOW, "complete"),
+        (second, "tool_1", "Terminal", "in_progress"),
+        (second, "tool_1", refined, "in_progress"),
+        (second, "tool_1", refined, "complete"),
     ]
 
 

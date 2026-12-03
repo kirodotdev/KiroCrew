@@ -438,7 +438,9 @@ def test_a_read_back_that_misses_the_written_entry_warns_with_seq_unit_and_path(
         since, landed = cs._landed_since(_Projection(), "unit-x", 5, data)
     assert landed is False
     assert since is not None and [e.seq for e in since] == [6]
-    (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    (record,) = [
+        r for r in caplog.records if r.name == cs.logger.name and r.levelno == logging.WARNING
+    ]
     text = record.getMessage()
     assert "seq 5" in text and "unit-x" in text and "unit-x.jsonl" in text
 
@@ -452,4 +454,6 @@ def test_a_read_back_that_misses_the_written_entry_warns_with_seq_unit_and_path(
     _Projection.open_session_log = staticmethod(lambda session_id: _Whole())
     with caplog.at_level(logging.WARNING, logger=cs.logger.name):
         assert cs._landed_since(_Projection(), "unit-x", 5, data)[1] is True
-    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert not [
+        r for r in caplog.records if r.name == cs.logger.name and r.levelno == logging.WARNING
+    ]

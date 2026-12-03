@@ -239,11 +239,48 @@ def _crew_get_session(crew: str, key: str, max_messages: int, session_key: str) 
 _MATCH_KINDS = {"text": "text match", "meaning": "meaning match (may not contain your words)"}
 
 
+#: What a conversation tool answers when the gateway did not confirm the read.
+_HISTORY_UNCONFIRMED = (
+    "Error: the gateway did not confirm that this session may read chat history, "
+    "so nothing was read; try again."
+)
+
+
+def _owner_history_refusal(session_key: str) -> str:
+    """Why the transcript read for *session_key* must not go on, or ``""``.
+
+    These tools read the transcripts in this process, so the gateway cannot refuse
+    the read itself; it refuses this question instead, for a session a Slack shared
+    user drives (``dashboard/shared_turn.py``). The read goes on only when the
+    gateway answered ``{"ok": true}``, or when no gateway answered at all (the
+    connection was refused) and the session key is the attended CLI's own (its use
+    case is ``cli``). Any other answer stops it: the refusal, a timeout, an error
+    status, an unexpected body, or a refused connection for any other session (a
+    gateway-minted key whose gateway is down).
+    """
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
+    from kiro_crew.validation_parts.input_bounds import infer_use_case
+
+    answer = mcp_core._post("/api/sessions/history-access", {}, session_key=session_key)
+    if not isinstance(answer, dict):
+        return _HISTORY_UNCONFIRMED
+    if answer.get("refused") is True:
+        return "" if infer_use_case(session_key) == "cli" else _HISTORY_UNCONFIRMED
+    if answer.get("ok") is True and "error" not in answer:
+        return ""
+    if answer.get("code") == SHARED_TURN_REFUSED_CODE:
+        return str(answer.get("error") or SHARED_TURN_REFUSAL)
+    return _HISTORY_UNCONFIRMED
+
+
 def search_chat_history(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, SEARCH_CHAT_HISTORY_SCHEMA)
     session_key, refusal = mcp_core.require_strict_session_key(
         "Error: chat history requires an established session."
     )
+    if refusal:
+        return refusal
+    refusal = _owner_history_refusal(session_key)
     if refusal:
         return refusal
     query = args["query"]
@@ -400,6 +437,9 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
     session_key, refusal = mcp_core.require_strict_session_key(
         "Error: chat history requires an established session."
     )
+    if refusal:
+        return refusal
+    refusal = _owner_history_refusal(session_key)
     if refusal:
         return refusal
     key = args["session_key"]
@@ -596,6 +636,9 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
     session_key, refusal = mcp_core.require_strict_session_key(
         "Error: session listing requires an established session."
     )
+    if refusal:
+        return refusal
+    refusal = _owner_history_refusal(session_key)
     if refusal:
         return refusal
     limit = args.get("limit", 20)

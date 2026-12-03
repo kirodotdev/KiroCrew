@@ -315,7 +315,8 @@ so the panel's effects keep one order.
 | `useChatPaneDraft.ts` | the pane-local composer draft, parked and restored per slot |
 | `useChatPaneUploads.ts` | uploads, drops, and their per-slot notices |
 | `useChatPanePickers.ts`, `ChatPanePickerMenus.tsx` | the agent and model pickers' data and actions, and their two portaled menus |
-| `ChatPaneCrewModeChip.tsx` | the Conductor Mode chip row above the composer on a new session, run through the main chat's `pages/chat/page/crewModeSwitch.ts` (the one module outside `pages/ChatPage.tsx` that imports a page owner) and the pane's own agent switch |
+| `ChatPaneCrewModeChip.tsx` | the Memory mode and Conductor Mode chip row above the composer on a new session; the Conductor Mode chip runs through the main chat's `pages/chat/page/crewModeSwitch.ts` (the one module outside `pages/ChatPage.tsx` that imports a page owner) and the pane's own agent switch |
+| `useChatPaneMemorySwitch.ts` | the Memory mode chip's switch, held and bounded as on the main chat; `pages/chat/memoryModeSwitch.ts` (`runPaneMemorySwitch`, loaded on demand) creates the replacement, which the host puts in the pane's place (`onReplaceSession`) |
 | `useChatPaneSend.ts` | send, steer, the slash commands the pane intercepts, the message quote, the question card's one-click answer (its 404 fallback, `onFallbackSend`, stays in `ChatPane.tsx`) |
 | `useChatPaneTurnControl.ts` | the Stop press protocol and the run-state reconciliation |
 | `useChatPaneContinue.ts` | the pane's side of Resume: the composer's and the newest error row's offer for the pane's own slot, and the notice when the gateway refuses it. The press and its spinner are `hooks/useContinuePress.ts`, the one ChatPage's `useTurnRecovery` uses too |
@@ -488,7 +489,22 @@ Rules:
   rows, so `aria-live` on the scroller would announce old messages again. New
   messages are spoken through the one stable, offscreen polite live region in
   `TranscriptLiveRegion`, with `useTranscriptAnnouncement` deciding when its
-  text changes. Small status regions that update in place still use
+  text changes. It judges the newest row; a polling host (the app embed,
+  `app-sdk/embedPriorRows.ts`) also passes every row above it that the
+  transcript draws, each with its heading's speaker (`useUserRowSpeakers`). Each new message among them
+  (another sender's, a notice, an error) and each turn's last reply, after the
+  rows already seen, is spoken in order ahead of the newest; the reader's own
+  rows, older history a wider window adds, and a turn's other rows are recorded
+  silently. A turn is spoken by its last reply, as on the chat page: a reply
+  above the newest row is its turn's last when the next turn (`opensRunTurn`; a
+  steer opens none, and a send parked behind the turn opens one at the turn's
+  stamped reply, `isTurnEnd`, that no error or stop follows) follows it before
+  more of its own turn (text, a tool call, an approval, an error, a stop) does,
+  or when nothing more of its turn follows it and the turn has ended. The embed
+  passes those rows only from a page it read since it mounted or switched
+  session, and the first page it passes is
+  their baseline, so the first read after a return to a cached page speaks
+  only the newest row it adds, as before. Small status regions that update in place still use
   `aria-live="polite"`.
 - A navigation rail (a column of buttons that each open a section or page) gives the
   row of the open destination `aria-current="page"` and no other row. A class or an
@@ -660,9 +676,9 @@ card, which counts the replaced text from 1.
 How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
 the label as inert text with **no anchor** — never `<a href="">`, whose empty
-href resolves to the current page — matching `md-notebook/Preview.tsx`'s
-`href ? <a …> : <span>` trade. A test that pins an anchor existing for a
-destination the transform rejects is pinning a defect.
+href resolves to the current page — the `href ? <a …> : <span>` trade. A test
+that pins an anchor existing for a destination the transform rejects is pinning
+a defect.
 
 The inert label is not silent in the chat renderers (`MdAnchor` and Mochi's
 `ChatPanelMarkdown`): it wears a muted dotted underline built from existing
@@ -678,8 +694,7 @@ cue covers every input that reaches the guard: the `''` sentinel, an href the
 sanitizer deleted (`javascript:`, `data:`), and a raw `<a>` with no href, which
 arrives in the same absent shape. A named in-page anchor (`name` or `id`) and
 an anchor with no content are targets, not links, and keep the plain span
-(`components/markdown/refusedLinkCue.ts`). `md-notebook/Preview.tsx` is not a chat
-renderer and keeps the plain span.
+(`components/markdown/refusedLinkCue.ts`).
 
 One deliberate, key-scoped exception exists: a Windows absolute path
 (`WINDOWS_ABS_PATH_RE` — a drive-letter path) is passed through **for image

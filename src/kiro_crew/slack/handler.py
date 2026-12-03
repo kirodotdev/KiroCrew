@@ -273,6 +273,7 @@ from kiro_crew.slack.format import (  # noqa: F401 - read by the owners
     escape_mrkdwn,
     extract_options,
     is_wait_identity,
+    markdown_table_parts,
     render_one_for_slack,
     split_message,
     strip_thinking_tags,
@@ -464,8 +465,12 @@ from kiro_crew.slack.handler_runtime.voice import (  # noqa: F401
     load_voice_reply_config,
 )
 from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the owners
+    pictures_for_row as linked_thread_row_pictures,
+)
+from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the owners
     store_for_slot as store_linked_thread_images,
 )
+from kiro_crew.slack.no_stream_reply import edit_into_markdown  # noqa: F401 - read by the owners
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.slack.sessions_view import (  # noqa: F401 - read by the owners
     SESSIONS_INCLUDE_ENDED_ARGS,
@@ -503,6 +508,7 @@ from kiro_crew.stats import Stats
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.task import Task
 from kiro_crew.taskrunner import TaskRunner
+from kiro_crew.tool_call_title import format_raw_command  # noqa: F401 - read by the owners
 from kiro_crew.tool_gate_busy import hook_gate_busy
 from kiro_crew.voice_reply import (  # noqa: F401 - read by the owners
     DEFAULT_PROVIDER,

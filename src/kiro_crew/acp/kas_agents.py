@@ -184,6 +184,7 @@ from kiro_crew.acp.kas_prompt import (
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path as _is_unsafe_prompt_path
 from kiro_crew.acp.kas_settings_mcp import include_mcp_json
 from kiro_crew.acp.kas_shell_grant_lift import kas_shell_allowlist
+from kiro_crew.acp.kas_shell_refused import shell_refused_mark
 from kiro_crew.acp.kas_skill_scope import _skill_scope_summary
 from kiro_crew.acp.kas_spec_carry import projected_resources, user_tool_aliases, with_use_aws_denies
 from kiro_crew.acp.kas_spec_denies import commands_lifted_by_denies as _commands_lifted_by_denies
@@ -350,11 +351,13 @@ def spec_keys_without_carrier(
     deny_keys = {f"{key}.deniedCommands" for key in SHELL_SETTINGS_KEYS}
     # JSON preserves structured facts across the existing list[str] notice API.
     # Only the final notice renderer formats the raw rule for a person.
+    refused = shell_refused_mark(authored)
     deny_notices = [
         json.dumps(
             {
                 "deniedCommand": {
                     **with_sent_as(item),
+                    **refused,
                     "key": f"toolsSettings.{as_authored(raw, item['key'])}",
                 }
             }
@@ -454,6 +457,18 @@ def _allowed_commands_withheld(
 
 class KasAgentTranslationError(ValueError):
     """A spec cannot be projected onto KAS's schema at all."""
+
+
+class AgentSpecFileError(KasAgentTranslationError):
+    """The spec file is there but could not be read (*unreadable*) or is not a spec.
+
+    Its own class so the session start can tell the person what to do about the
+    file (``acp.spec_read_remedy``) instead of only what went wrong.
+    """
+
+    def __init__(self, message: str, *, unreadable: bool) -> None:
+        super().__init__(message)
+        self.unreadable = unreadable
 
 
 class KasAgentSpecAbsent(KasAgentTranslationError):
@@ -1345,6 +1360,7 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
     except AmbiguousAgentSpecError as exc:
         raise KasAgentTranslationError(str(exc)) from exc
     except OSError as exc:
+        # The directory scan, not this file: no file remedy applies.
         raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
     if declared is not None:
         # An iterative copy, not ``copy.deepcopy``: the reader admits a spec
@@ -1374,10 +1390,12 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
                 "so it is a plain markdown document, not an agent spec"
             ) from None
         if isinstance(exc, OSError):
-            raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
-        raise KasAgentTranslationError(f"agent spec {path} is not a valid spec: {exc}") from exc
+            msg = f"agent spec {path} is unreadable: {exc}"
+            raise AgentSpecFileError(msg, unreadable=True) from exc
+        msg = f"agent spec {path} is not a valid spec: {exc}"
+        raise AgentSpecFileError(msg, unreadable=False) from exc
     if not isinstance(raw, dict):
-        raise KasAgentTranslationError(f"agent spec {path} is not an object")
+        raise AgentSpecFileError(f"agent spec {path} is not an object", unreadable=False)
     return raw
 
 

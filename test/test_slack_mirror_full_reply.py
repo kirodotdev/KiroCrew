@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from image_destination_helpers import md_image_dest
 from turn_harness import Do, ScriptedProvider, TurnContext, TurnRecord, TurnScript, run_turn
 
 from kiro_crew.acp.types import (
@@ -582,17 +583,23 @@ class TestMirrorSendsThePictureTheAgentWrote:
 
         slack, record = await _run_linked_reply_from(
             work,
-            f"Both:\n\n![chart]({work / 'chart.png'})\n\n![other]({elsewhere})",
+            f"Both:\n\n![chart]({md_image_dest(work / 'chart.png')})\n\n![other]({md_image_dest(elsewhere)})",
             channel=channel,
             typed=typed,
         )
 
         # The save ran: the stored row names the session's copy of both pictures.
         stored = _stored_reply(record)
-        assert stored.count(".attachments/") == 2 and str(work) not in stored
+        assert (
+            stored.count(".attachments/") == 2
+            and md_image_dest(work, angle_wrapped=True) not in stored
+        )
         # The working-folder picture reached the thread, with the bytes the agent wrote.
         assert slack.uploads == [("chart.png", _PNG)]
         # The other is named and refused, and no path on this host is posted.
         posted = "\n".join(_reply_posts(slack))
         assert "elsewhere.png not sent: outside the approved workspace" in posted
-        assert str(tmp_path) not in posted and ".attachments" not in posted
+        assert (
+            md_image_dest(tmp_path, angle_wrapped=True) not in posted
+            and ".attachments" not in posted
+        )

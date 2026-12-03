@@ -11,7 +11,9 @@ vi.mock('../pages/chat/page/ChatSidePanels', async (importOriginal) => {
   return {
     ...actual,
     default: (props: ComponentProps<typeof ChatSidePanels>) => {
-      panels = props
+      // React's dev build also calls a component with no props, to build the
+      // component stack of a warning it prints: keep the last real props.
+      if (props) panels = props
       return <actual.default {...props} />
     },
   }

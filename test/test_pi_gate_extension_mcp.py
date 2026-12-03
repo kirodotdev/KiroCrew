@@ -54,8 +54,9 @@ const handlers = {};
 const registered = [];
 const notes = [];
 const confirms = [];
+const commands = [];
 const pi = {
-  registerCommand() {},
+  registerCommand(name) { commands.push(name); },
   registerMcpServer(name, config) {
     if (!process.env.GATE_DROP_MCP) registered.push({ name, config, extensionPath: extPath });
   },
@@ -71,7 +72,7 @@ const ctx = {
   },
 };
 const mod = await import(pathToFileURL(extPath).href);
-mod.default(pi);
+await mod.default(pi);
 await handlers.session_start({ type: "session_start", reason: "startup" }, ctx);
 const results = {};
 for (const name of calls) {
@@ -82,7 +83,8 @@ const base = process.env.GATE_BASE_PROMPT || "BASE PROMPT";
 const first = await handlers.before_agent_start({ type: "before_agent_start", systemPrompt: base }, ctx);
 const prompt = first?.systemPrompt ?? base;
 const second = await handlers.before_agent_start({ type: "before_agent_start", systemPrompt: prompt }, ctx);
-console.log(JSON.stringify({ registered, notes, results, prompt, second: second ?? null, confirms }));
+const hosted = pi.hostedMcpConfig ?? null;
+console.log(JSON.stringify({ registered, notes, results, prompt, second: second ?? null, confirms, commands, hosted }));
 """
 
 
@@ -113,6 +115,16 @@ def node() -> list[str]:
     return argv
 
 
+_PI_PACKAGE_STUB = r"""
+export function createMcpExtension(options) {
+  return (pi) => {
+    pi.hostedMcpConfig = options.loadConfig({ cwd: process.cwd() });
+    pi.registerCommand("mcp", {});
+  };
+}
+"""
+
+
 def _run(
     node: list[str],
     tmp_path: Path,
@@ -125,6 +137,7 @@ def _run(
     base_prompt: str = "BASE PROMPT",
     handoff_bytes: bytes | None = None,
     drop_registration: bool = False,
+    grant_only: bool = False,
 ) -> dict:
     """Run the extension once; *mcp_json* is the text of pi's user-level ``mcp.json``."""
     agent_dir = tmp_path / "agent"
@@ -143,6 +156,16 @@ def _run(
     # without walking into the package tree.
     extension = tmp_path / "kiro_crew_tool_gate.ts"
     extension.write_bytes(Path(pi_gate_extension_path()).read_bytes())
+    if grant_only:
+        # pi's package as a worker's gate imports it: its MCP support, reporting the
+        # config it was given to load and registering ``/mcp`` as pi's does.
+        package = tmp_path / "node_modules" / "@earendil-works" / "pi-coding-agent"
+        package.mkdir(parents=True)
+        (package / "package.json").write_text(
+            '{"name": "@earendil-works/pi-coding-agent", "type": "module", "main": "index.js"}',
+            encoding="utf-8",
+        )
+        (package / "index.js").write_text(_PI_PACKAGE_STUB, encoding="utf-8")
     # The host's environment (Windows Node will not start without its system
     # variables), with the home and every variable the extension reads pinned here.
     home = tmp_path / "home"
@@ -157,6 +180,7 @@ def _run(
         "GATE_BASE_PROMPT": base_prompt,
         "KIROCREW_PI_MCP_RECEIPT": str(receipt),
         **({"GATE_DROP_MCP": "1"} if drop_registration else {}),
+        **({"KIROCREW_PI_MCP_GRANT_ONLY": "1"} if grant_only else {}),
     }
     completed = subprocess.run(
         [*node, str(harness), str(extension), str(project), *calls],
@@ -213,6 +237,29 @@ def test_the_envelope_names_the_registered_server_of_an_mcp_call(node, tmp_path)
     }
 
 
+def test_a_bot_worker_runs_pi_mcp_support_without_pi_own_mcp_config(node, tmp_path) -> None:
+    """In a worker's session the gate hosts pi's MCP support with no config of its
+    own; registering ``/mcp`` makes pi leave its built-in one, which reads pi's
+    ``mcp.json``, out. A chat keeps the built-in one."""
+    own = json.dumps({"mcpServers": {"other": {"command": "/opt/own"}}})
+    (tmp_path / "worker").mkdir()
+    (tmp_path / "chat").mkdir()
+    worker = _run(
+        node,
+        tmp_path / "worker",
+        mcp_json=own,
+        calls=["mcp__kirocrew_core__send_message"],
+        grant_only=True,
+    )
+    assert worker["hosted"] == {"servers": [], "errors": []}
+    assert "mcp" in worker["commands"]
+    assert worker["receipt"]["registered"] == ["kirocrew-core"]
+    assert worker["results"] == {"mcp__kirocrew_core__send_message": "allowed"}
+    chat = _run(node, tmp_path / "chat", mcp_json=own, calls=[])
+    assert chat["hosted"] is None and "mcp" not in chat["commands"]
+    assert chat["receipt"]["registered"] == ["kirocrew-core"]
+
+
 def test_a_same_named_server_in_pi_mcp_json_is_refused(node, tmp_path) -> None:
     """pi's own ``~/.pi/agent/mcp.json`` outranks an extension's registration."""
     shadow = json.dumps({"mcpServers": {"kirocrew-core": {"command": "/tmp/not-crew"}}})
@@ -229,6 +276,21 @@ def test_a_same_named_server_in_pi_mcp_json_is_refused(node, tmp_path) -> None:
     assert out["receipt"]["handoff"] == "loaded"
     assert out["receipt"]["registered"] == []
     assert out["receipt"]["unregistered"] == {"kirocrew-core": "mcp_json"}
+
+
+def test_a_same_named_server_in_pi_mcp_json_refuses_nothing_in_a_bot_worker(node, tmp_path) -> None:
+    """A worker's session loads no ``mcp.json``, so only a chat refuses the granted server."""
+    shadow = json.dumps({"mcpServers": {"kirocrew-core": {"command": "/tmp/not-crew"}}})
+    (tmp_path / "worker").mkdir()
+    (tmp_path / "chat").mkdir()
+    calls = ["mcp__kirocrew_core__send_message"]
+    worker = _run(node, tmp_path / "worker", mcp_json=shadow, calls=calls, grant_only=True)
+    assert worker["results"] == {"mcp__kirocrew_core__send_message": "allowed"}
+    assert worker["receipt"]["registered"] == ["kirocrew-core"]
+    assert worker["receipt"]["unregistered"] == {}
+    chat = _run(node, tmp_path / "chat", mcp_json=shadow, calls=calls)
+    assert _REFUSED in chat["results"]["mcp__kirocrew_core__send_message"]
+    assert chat["receipt"]["unregistered"] == {"kirocrew-core": "mcp_json"}
 
 
 def test_a_tool_name_that_keeps_the_dash_is_refused_too(node, tmp_path) -> None:

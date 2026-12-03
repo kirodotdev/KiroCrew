@@ -83,14 +83,17 @@ Kiro Crew's own route then is its `aws_access` tool. Call it once, with a
 profile name the owner gave you or with nothing for the default setup. A person
 confirms the account and role, and the tool's answer gives the words to put in
 front of each `aws` command in this chat. If the tool refuses, or nobody
-confirms, say once which command you ran and what the tool said. Where its
-answer names no next step, this chat has no AWS access.
+confirms, say once which command you ran and what the tool said. A refusal
+gives no AWS access through that call; it does not mean the host has no AWS
+access.
 
-Three things about it routinely mislead:
+Four things about it routinely mislead:
 
-- **A person answers, every time.** No approval mode answers for them, so a
-  chat nobody is watching gets no AWS access. Do not look for another way to
-  get the call approved.
+- **A person answers the first ask for each account and role.** No approval
+  mode answers for them, so until a person has said yes a chat nobody is
+  watching gets no AWS access. That yes covers every chat until Kiro Crew
+  restarts: a later ask for the same account and role is an ordinary tool
+  call. Do not look for another way to get the call approved.
 - **The answer holds names, never a credential.** Credentials are handed to
   each `aws` command as it runs. Do not run the hand-out helper yourself, and
   do not print or copy what it returns.
@@ -98,6 +101,11 @@ Three things about it routinely mislead:
   host setup itself does not resolve (a sign-in that ran out, a profile that is
   not there), the tool says so and names what the owner does in their own
   terminal. Report that step; do not attempt it from here.
+- **A host Kiro Crew does not hand out credentials on may still reach AWS.**
+  Where the host's policy does not allow the hand-out, the tool says so, and no
+  sign-in changes it. Tell the person which command you ran and what the tool
+  said, and ask which way this host uses. Do not report that the host has no
+  AWS access.
 
 #### If `aws_access` appears to be missing
 

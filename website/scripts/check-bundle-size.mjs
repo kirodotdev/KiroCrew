@@ -133,7 +133,7 @@ export const CHUNK_BUDGETS = {
   // the two hash-named chunks are its font-subsetting payload for PNG/SVG
   // export (the large one is embedded font data) plus internals shared with
   // the subsetting worker. Canvas DISPLAY fonts are separate emitted assets
-  // (dist/vendor/excalidraw/fonts/**, ~14MB, self-hosted by vite.config's
+  // (dist/vendor/ex/fonts/**, ~14MB, self-hosted by vite.config's
   // excalidrawFontsPlugin with EXCALIDRAW_ASSET_PATH pointed at them) — they
   // are not JS chunks, so this gate never sees them; without that plugin the
   // library fetches them from a third-party CDN at text-tool time.
@@ -152,6 +152,10 @@ export const CHUNK_BUDGETS = {
   // Graph/network visualization stack (vis-network, sigma, graphology,
   // cytoscape) -- one deliberate `codeSplitting` group, see vite.config.ts.
   'vendor-graph': 606 * KB, // measured 577 KB
+  // The memory graph's WebGL renderer (cosmos.gl 3.6 + luma.gl 9.3), its own
+  // group in vite.config.ts, loaded only when the Graph tab opens. The size is
+  // the libraries': nothing of ours is in it.
+  'vendor-graph-gl': 722 * KB, // measured 704,017 B
 
   // The first load, bundled by the `firstLoadGroups(...)` call in vite.config.ts
   // (cut rules: scripts/lib/firstLoadGroup.mjs). They replace the App, `t` and
@@ -187,14 +191,20 @@ export const CHUNK_BUDGETS = {
   // `first-load-0` re-measured on an analyze build of main @ 25d043f993, same
   // 5% rule (#41880): it was 232 B over its 1053 KB ceiling, its headroom spent
   // by first-load growth across many features since 666d93c742.
-  'first-load-0': 1106 * KB, // measured 1,078,504 B
+  // Re-measured over main @ 3e6036b8c1 with 2% headroom, not 5%: opening a workflow step's
+  // transcript from its run-tree row shifted the size cut, +6,453 B here while the four
+  // parts grew 767 B together.
+  'first-load-0': 1129 * KB, // measured 1,132,670 B
   //
   // `first-load-2` re-measured on an analyze build of main @ c71731b56d, same
   // 5% rule (#39726): it was 1,940 B over its 1179 KB ceiling after first-load
   // growth spread across many features; the other parts were still under.
   // Re-measured over main @ 5bfaa5f4a9 with 2% headroom, not 5%: moving the status-row checks
   // into `lib/` shifted the size cut, +18,077 B here while the four parts grew 280 B together.
-  'first-load-1': 1164 * KB, // measured 1,134,732 B
+  // Re-measured over main @ 3cdd5c7393 plus #46216 with 2% headroom: it was 811 B over its
+  // 1164 KB ceiling, its headroom spent by first-load growth across many features since
+  // 5bfaa5f4a9; the Profile tab's Credits used row and page added the last part.
+  'first-load-1': 1189 * KB, // measured 1,192,747 B
   'first-load-2': 1273 * KB, // measured 1,277,803 B
   //
   // `main` re-measured on an analyze build of main @ d95060b87c, same 5% rule

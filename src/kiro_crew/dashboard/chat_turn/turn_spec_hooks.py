@@ -98,6 +98,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.builtin_tools_notice import _notice_unapplied_builtin_tools
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
+    from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
     from kiro_crew.dashboard.chat_turn.recipient import (
         _cross_surface_images,
         _cross_surface_reply_text,
@@ -111,6 +112,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _SPEC_HOOKS_UNREADABLE_BLOCK,
         _credential_tool_hint_for,
+        _owed_refusal_reasons,
         _project_hook_files_notice,
         _spec_confirm_hooks_notice,
         _spec_hooks_run_nowhere_notice,
@@ -627,7 +629,12 @@ def _overlong_hook_commands_notice(agent: str, hooks: list[OverlongHookCommand])
         label = _redact_display_text(hook.event)[:64]
         if hook.matcher:
             label += f" (matcher {_redact_display_text(hook.matcher)[:64]})"
-        shown.append(f"{label}: {hook.length:,} characters, limit {hook.limit:,}")
+        windows = (
+            " (what cmd.exe's 8,191-character line leaves for a hook on Windows)"
+            if hook.windows
+            else ""
+        )
+        shown.append(f"{label}: {hook.length:,} characters, limit {hook.limit:,}{windows}")
     text = "; ".join(shown)
     more = len(hooks) - _OVERLONG_NOTICE_ENTRIES
     if more > 0:
@@ -992,6 +999,7 @@ async def _fire(
     tool_identity: str = "",
     mcp_server: str = "",
     replay: bool = False,
+    extra_hooks_tool_response: dict | None = None,
 ) -> list[str]:
     """Fire script hooks. Returns stdout texts from exit-0 hooks (for context injection).
 
@@ -1002,7 +1010,8 @@ async def _fire(
     hook matches the title and those names both, so a ``web_fetch`` hook meets
     KAS's "Fetch URL" too. ``tool_identity`` and ``mcp_server`` are the call's
     canonical name and trusted MCP server, and join both, as on the subagent
-    gate (``hooks.pre_tool_match_names``).
+    gate (``hooks.pre_tool_match_names``). ``extra_hooks_tool_response`` is the
+    uncut ``PostToolUse`` payload the spec's hooks get (``ScriptHookStore.fire``).
     """
     session_key = turn.session_key
     slot = turn.slot
@@ -1055,6 +1064,7 @@ async def _fire(
             acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
             session_model=_model,
             replay=replay,
+            extra_hooks_tool_response=extra_hooks_tool_response,
         )
         for r in results:
             # Anchoring rule for the bounded hook excerpts below: text the
@@ -1189,7 +1199,6 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     _mirror_thread = turn._mirror_thread
     _refusal_notices = turn._refusal_notices
     _refusal_notices_settled = turn._refusal_notices_settled
-    _refusal_reasons = turn._refusal_reasons
     _stop_reason = turn._stop_reason
     _turn_flushed_visible_text = turn._turn_flushed_visible_text
     _slash_withholds_mirror = turn._slash_withholds_mirror
@@ -1332,15 +1341,20 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # advertises is `cancel`, which aborts the turn with stopReason
     # "cancelled" -- the refusal's own consequence, not a Stop press, and
     # this continuation is the only channel that still reaches its model.
+    #
+    # Only the refusals still owed a recovery: a transport refusal past the
+    # recovery cap stays in ``_refusal_reasons`` so no other retry takes the turn
+    # for an empty one, and owes nothing here.
+    _owed_reasons = _owed_refusal_reasons(turn)
     if should_queue_refusal_recovery(
-        _refusal_reasons,
+        _owed_reasons,
         needs_session_reset,
         user_stopped=_stop_pressed(turn),
         notices_sent=len(_refusal_notices) + _refusal_notices_settled,
         notices_pending=len(_refusal_notices),
     ):
         _recovery_hint = ""
-        for _r_title, _r_reason in _refusal_reasons:
+        for _r_title, _r_reason in _owed_reasons:
             _recovery_hint = await _credential_tool_hint_for(_r_reason, DENY_CAUSE_POLICY, _r_title)
             if _recovery_hint:
                 break
@@ -1352,7 +1366,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
             ""
             if _stop_pressed(turn)
             else build_refusal_recovery_prompt(
-                _refusal_reasons,
+                _owed_reasons,
                 credential_tool_hint=_recovery_hint,
                 answered=(
                     bool(_answer_text.strip())
@@ -1363,6 +1377,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                 # tell the model the user interrupted, so the body must say
                 # otherwise.
                 turn_aborted=(_stop_reason == STOP_REASON_CANCELLED),
+                causes=turn._refusal_causes,
             )
         )
         if _recovery_body:
@@ -1454,8 +1469,11 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                 if not _these_options:
                     break
 
-            # The answer starts here, so the "Thinking…" placeholder (still
-            # up on a turn that ran no tool) goes before the answer lands.
+            # The answer starts here: a step list renewed from now on would open
+            # under it, so the renewal timer stops first.
+            await _stop_mirror_stream_renewal(turn)
+            # The "Thinking…" placeholder (still up on a turn that ran no tool)
+            # goes before the answer lands.
             turn._mirror_thinking_ts = await _retire_mirror_thinking(
                 state.slack_client, _mirror_chan, turn._mirror_thinking_ts
             )

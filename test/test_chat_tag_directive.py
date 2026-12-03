@@ -364,6 +364,75 @@ class TestAgentTagPolicy:
         assert chat_tag_grants._cache is None
         assert agent_tag_policy({"id": "planned"}) == "none"
 
+    @staticmethod
+    def _count_opens(monkeypatch, path, state):
+        import errno
+        from pathlib import Path
+
+        real_open = Path.open
+        opens: list[Path] = []
+
+        def _open(self, *args, **kwargs):
+            if self == path:
+                opens.append(self)
+                if state["denied"]:
+                    raise PermissionError(errno.EACCES, "Access is denied", str(path))
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", _open)
+        return opens
+
+    @pytest.mark.parametrize("which", ["store", "key"])
+    def test_store_that_opens_again_with_no_stat_change_recovers(
+        self, monkeypatch, manual_clock, which
+    ):
+        """On Windows ``st_ctime_ns`` is the creation time, so lifting a deny ACE on
+        the store moves no field of its stat signature, and a fix on the store's key
+        moves none on any OS. The refusal is made at the open (the call a deny ACE
+        fails), so only a re-read of the store can see the fix."""
+        manual_clock.install(monkeypatch, chat_tag_grants)
+        path = chat_tag_grants._store_path()
+        sig = chat_tag_grants._stat_signature(path)
+        denied = path if which == "store" else chat_tag_grants._store_key_path()
+        state = {"denied": True}
+        opens = self._count_opens(monkeypatch, denied, state)
+        chat_tag_grants._cache = None
+        chat_tag_grants.refresh_cache()
+        assert agent_tag_policy({"id": "planned"}) == "none"
+        assert chat_tag_grants.store_degraded() == "unreadable"
+
+        chat_tag_grants.refresh_cache()  # not due yet: served from the cache
+        assert len(opens) == 1
+        manual_clock.advance(60)  # well past the retry interval, still refused
+        chat_tag_grants.refresh_cache()
+        assert len(opens) == 2
+        chat_tag_grants.refresh_cache()  # the failed retry armed the next one
+        assert len(opens) == 2
+        assert agent_tag_policy({"id": "planned"}) == "none"
+
+        state["denied"] = False
+        manual_clock.advance(60)
+        chat_tag_grants.refresh_cache()
+        assert chat_tag_grants._stat_signature(path) == sig
+        assert agent_tag_policy({"id": "planned"}) == "add-remove"
+        assert chat_tag_grants.store_degraded() is None
+
+    def test_store_that_read_but_failed_its_mac_is_not_reread(self, monkeypatch, manual_clock):
+        import json
+
+        manual_clock.install(monkeypatch, chat_tag_grants)
+        path = chat_tag_grants._store_path()
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["provenance"] = "0" * 64
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        chat_tag_grants.refresh_cache()
+        assert chat_tag_grants.store_degraded() == "unreadable"
+
+        opens = self._count_opens(monkeypatch, path, {"denied": False})
+        manual_clock.advance(60)
+        chat_tag_grants.refresh_cache()
+        assert opens == []
+
     def test_resolver_never_reloads_the_store(self, monkeypatch):
         """A signature miss between the off-thread refresh and a
         sync resolve must NOT become a synchronous read on the event loop —

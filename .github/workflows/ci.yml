@@ -249,6 +249,12 @@ jobs:
               - 'packaging/desktop-bytecode.sh'
               # Run by build_backend to make bin/ console scripts relocatable.
               - 'packaging/relocate_posix_scripts.py'
+              # Run by build_backend to write the bundle's Python notices.
+              - 'packaging/python_notices.py'
+              - 'packaging/python-licenses/**'
+              # Run by stage_kas_bundle to write the bundled engine's notices.
+              - 'packaging/kas_notices.py'
+              - 'packaging/kas-licenses/**'
               - 'scripts/stamp-distribution.sh'
               # The smoke install itself: a change to it must run it once.
               - 'scripts/smoke-linux-packages.sh'
@@ -2198,11 +2204,6 @@ jobs:
         group: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       SHARD_COUNT: 8
-      # windows-latest subprocess spawn + filesystem latency is slow and
-      # highly variable; the md_notebook git-ops default (30s) intermittently
-      # times out on plain `git add` here (#1673). Give git invocations a
-      # wider budget on this job only.
-      MDNB_GIT_TIMEOUT_SEC: 120
       KIROCREW_TMP_RESIDUE_STRICT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2542,9 +2543,13 @@ jobs:
           python -m pytest -p scripts.ci_pytest_progress -p scripts.ci_file_shards -p scripts.ci_main_red_skip \
             -p scripts.ci_shard_retry \
             --ci-progress-dir "$RUNNER_TEMP/pytest-progress" \
-            -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+            -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv and not static_scan" \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins_windows.txt
+        # The full-suite run deselects `static_scan` (test/static-scan-tests.txt): a test
+        # that reads the checkout as text gives Linux's verdict here too, and Linux runs it.
+        # The reduced and leaf runs above keep it. They hold only a PR's own files, so a
+        # shard of them could be left with nothing to run, and pytest's exit 5 would fail it.
         # Ordinary shards plus backend-test-ipv6 retain every Windows test.
         # Windows has no namespace sandbox, so `userns_available()` is False and every
         # sandbox-dependent test skips. Residual POSIX assumptions in
@@ -3222,12 +3227,6 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -e ".[voice,desktop]" --group dev
 
-      - name: Widen git-operation timeout (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          echo "MDNB_GIT_TIMEOUT_SEC=120" >> "$GITHUB_ENV"
-
       - name: Select test files to repeat
         id: scope
         env:
@@ -3398,6 +3397,8 @@ jobs:
             test/test_session_masks_real_sandbox.py \
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
+            test/test_scratch_root_seal_real_sandbox.py \
+            test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             src/kiro_crew/apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py \
             src/kiro_crew/apps/builtins/ops_mission_control/tests/test_schedule_file.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \

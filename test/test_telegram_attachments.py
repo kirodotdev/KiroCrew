@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from image_destination_helpers import md_image_dest
 from telegram_helpers import _drop_live_config_snapshot  # noqa: F401
 from telegram_helpers import _dispatcher
 
@@ -599,7 +600,7 @@ class TestAPictureOutlivesTheTurn:
         assert store.is_dir(), user_text
         (stored,) = store.iterdir()
         stored_dest = str(stored).replace(os.sep, "/")
-        assert user_text.splitlines() == ["look", f"![image]({stored_dest})"]
+        assert user_text.splitlines() == ["look", f"![image]({md_image_dest(stored_dest)})"]
         assert projected == [user_text]
         assert not os.path.exists(downloaded[0])
 

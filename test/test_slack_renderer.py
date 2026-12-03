@@ -86,6 +86,10 @@ class _RecSlack:
         self.calls.append(("append_task", {"title": title, "status": status, "details": details}))
         return True
 
+    async def set_plan_title(self, channel, ts, title):
+        self.calls.append(("set_plan_title", {"title": title}))
+        return True
+
     async def set_thread_status(self, channel, thread_ts, status):
         self.calls.append(("set_thread_status", {"status": status}))
 

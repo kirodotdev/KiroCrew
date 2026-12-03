@@ -78,7 +78,7 @@ const SHELL: RowShell = {
   connected: true, mode: undefined, isMobile: false, colorMode: 'tint', defaultAgent: 'kirocrew',
   installedAgents: [], memoryRows: [], tagById: {}, paletteColors: [], boost: NO_BOOST, boostFor: () => NO_BOOST, recentTintCount: 3,
   dragInFlight: false, activeDraggedKey: null, activeDraggedPinnedIndex: -1, activeDraggedDrawnIndex: -1, manualSort: false,
-  guideOnRowControl: false,
+  guideOnRowControl: undefined,
 }
 
 /** The row-status store's values (./rowStatus), for the answers rows read from it. */
@@ -1177,31 +1177,40 @@ describe('the window a row stubs into', () => {
 describe('guideStepOnRowControl', () => {
   const step = (target: GuideStepPlan['target']): GuideStepPlan => ({ target, complete: { kind: 'ack' }, textKey: 'k' })
 
-  it('is false with no guide step, so the open row hides its actions at rest', () => {
-    expect(guideStepOnRowControl(null)).toBe(false)
-    expect(guideStepOnRowControl(undefined)).toBe(false)
+  it('is undefined with no guide step, so the open row hides its actions at rest', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(null, compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(undefined, compact)).toBeUndefined()
   })
 
-  it('is true for a step on the row menu', () => {
-    expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.row-menu' }))).toBe(true)
+  it('names the row menu for a step on it', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.row-menu' }), compact)).toBe('sessions.row-menu')
   })
 
-  it('is true for a ui.find step whose opener is the row menu', () => {
-    expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k', opener: 'sessions.row-menu' }))).toBe(true)
+  it('names the row menu for a ui.find step whose opener it is', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k', opener: 'sessions.row-menu' }), compact)).toBe('sessions.row-menu')
   })
 
-  it('is true for a ui.find step located on a row control', () => {
-    expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close', location: 'sessions.row-close' } }))).toBe(true)
+  it('names the row control a ui.find step is located on', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close', location: 'sessions.row-close' } }), compact)).toBe('sessions.row-close')
   })
 
-  it('is false for a ui.find step located elsewhere or with no location', () => {
-    expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Menu', location: 'sessions.list-menu' } }))).toBe(false)
-    expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close' } }))).toBe(false)
+  it('names that row control at the find\'s open step only on a title-only card', () => {
+    const open = (target: GuideStepPlan['target']): GuideStepPlan => ({ target: { kind: 'find-container', key: 'k' }, complete: { kind: 'reach', targets: [target] }, textKey: 'k' })
+    const show: GuideStepPlan['target'] = { kind: 'find', key: 'k', query: { label: 'Close', location: 'sessions.row-close' } }
+    expect(guideStepOnRowControl(open(show), false)).toBeUndefined()
+    expect(guideStepOnRowControl(open(show), true)).toBe('sessions.row-close')
+    const elsewhere: GuideStepPlan['target'] = { kind: 'find', key: 'k', query: { label: 'Menu', location: 'sessions.list-menu' } }
+    expect(guideStepOnRowControl(open(elsewhere), true)).toBeUndefined()
   })
 
-  it('is false for a step on some other control', () => {
-    expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.list-menu' }))).toBe(false)
-    expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k' }))).toBe(false)
-    expect(guideStepOnRowControl(step({ kind: 'none' }))).toBe(false)
+  it('is undefined for a ui.find step located elsewhere or with no location', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Menu', location: 'sessions.list-menu' } }), compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close' } }), compact)).toBeUndefined()
+  })
+
+  it('is undefined for a step on some other control', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.list-menu' }), compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k' }), compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'none' }), compact)).toBeUndefined()
   })
 })

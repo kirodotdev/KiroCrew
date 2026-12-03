@@ -70,9 +70,6 @@ vi.mock('../hooks/useVoiceInput', () => ({ useVoiceInput: () => ({ recording: fa
 // (false) by default, flipped by the mobile describe below.
 let mockIsMobile = false
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => mockIsMobile }))
-// jsdom has no layout, so the side panel's on-screen check reads every open
-// panel as zero-size and closes it mid-test; its own spec covers it.
-vi.mock('../hooks/useSidePanelHealth', () => ({ useSidePanelHealth: vi.fn() }))
 
 // --- Stub API ---
 vi.mock('../api/client', () => ({
@@ -247,8 +244,9 @@ describe('ChatPage — activity slot self-healing', () => {
     await waitFor(() => {
       const panel = screen.getByTestId('side-panel')
       expect(slot.contains(panel)).toBe(true)
-      expect(panel.parentElement).toHaveClass('overflow-visible')
-      expect(panel.parentElement).not.toHaveClass('overflow-hidden')
+      const column = panel.closest('[data-testid="side-panel-column"]')
+      expect(column).toHaveClass('overflow-visible')
+      expect(column).not.toHaveClass('overflow-hidden')
       expect(screen.queryByTestId('action-error')).toBeNull()
     })
   })

@@ -10,7 +10,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_mcp_launches``, ``_mcp_network_servers``, ``_mcp_network_urls``,
 ``_mcp_reattempt_counts``, ``_mcp_reattempt_dropped``, ``_mcp_reattempt_waiting``,
-``_mcp_sign_in_completed``,
+``_mcp_seen_starting``, ``_mcp_sign_in_completed``,
 ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``, ``_mcp_sign_in_dropped``, ``_mcp_sign_in_needed``,
 ``_mcp_sign_in_probed``, ``_mcp_sign_in_probes``, ``_mcp_sign_in_spent``,
 ``_mcp_sign_in_wanted``, ``_oauth_emitted_servers``, ``_pending_oauth_requests``.
@@ -30,6 +30,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
+from kiro_crew.acp import mcp_spawn_gate_read as gate_read
 from kiro_crew.acp._dispatch import classify_notification, classify_tool_call
 from kiro_crew.acp.client import _is_safe_oauth_url
 from kiro_crew.acp.kas_mcp_lazy_sign_in import REPLACES_LINK
@@ -430,6 +432,10 @@ async def wait_mcp_ready(
     re-attempted once on the same deadline (:func:`_reattempt_timed_out_start`)
     before its failure ends the start.
 
+    The deadline moves while a queue ahead of the pending servers moves: the
+    host's connect queue, or, for servers launched as broker stubs, the MCP
+    gateway daemon's spawn gate (:class:`_QueueWait`).
+
     A ``_kiro/mcp/governance_disabled`` for this session with reason
     :data:`GOVERNANCE_API_FAILURE_REASON` says the host turned MCP off after
     its governance read failed. Undeclared, it arms a checkpoint
@@ -438,6 +444,11 @@ async def wait_mcp_ready(
     can act on. Any status entry or tag for a required server before then (the host re-read
     and mounted them) keeps the ordinary wait, so a start that would have
     succeeded still does. Governed, the registry checkpoint decides as before.
+
+    Every deadline here is on :func:`platform_compat.awake_now`, so a host that
+    slept mid-start does not read the sleep as time the servers had: the loop's
+    own timer counts a sleep on Windows and wakes it early, and the wait then
+    goes on for the awake time still left.
     """
     readiness = KasMcpReadiness(
         self._session_id, required, tool_policy, injected, policy_hidden=policy_hidden
@@ -446,8 +457,8 @@ async def wait_mcp_ready(
     # Servers re-attempted after a start timeout, each mapped to whether a status
     # snapshot since the reset has shown it in a state other than failed.
     reattempted: dict[str, bool] = {}
-    start = time.monotonic()
-    wait = _QueueWait.begin(self, start, timeout)
+    start = platform_compat.awake_now()
+    wait = _QueueWait.begin(self, start, timeout, required)
     # The governed checkpoint: the first moment the never-named check may start
     # the session. Past it (or without a reason) only the deadline remains.
     checkpoint = (
@@ -463,7 +474,7 @@ async def wait_mcp_ready(
     # soon as the queue holds no unread frame and no required server was named.
     governance_due = False
     while readiness.pending:
-        now = time.monotonic()
+        now = platform_compat.awake_now()
         if checkpoint is not None and now >= checkpoint:
             checkpoint = None
             if _record_dropped(self._mcp_report, readiness, governed, unread):
@@ -480,12 +491,18 @@ async def wait_mcp_ready(
         if checkpoint is None and remaining <= 0:
             if _record_dropped(self._mcp_report, readiness, governed, unread):
                 return
-            if wait.extend(readiness, now, self._session_id):
+            if await wait.extend(readiness, now, self._session_id):
                 continue
-            raise _readiness_timeout(readiness, wait.waited, extended=wait.extended)
+            raise _readiness_timeout(
+                readiness, wait.waited, extended=wait.extended, gate_waiting=wait.gate_waiting
+            )
         try:
             msg = await asyncio.wait_for(self._queue.get(), max(0.0, remaining))
         except asyncio.TimeoutError as exc:
+            now = platform_compat.awake_now()
+            if now < (checkpoint if checkpoint is not None else wait.deadline):
+                # The loop's timer counted a sleep: wait out the awake time left.
+                continue
             # The wait itself ends the stage it was bounded by, so the loop never
             # re-waits on a clock that has not moved.
             stage_was_checkpoint = checkpoint is not None
@@ -495,9 +512,11 @@ async def wait_mcp_ready(
             if stage_was_checkpoint:
                 governance_due = governance_off
                 continue
-            if wait.extend(readiness, time.monotonic(), self._session_id):
+            if await wait.extend(readiness, now, self._session_id):
                 continue
-            raise _readiness_timeout(readiness, wait.waited, extended=wait.extended) from exc
+            raise _readiness_timeout(
+                readiness, wait.waited, extended=wait.extended, gate_waiting=wait.gate_waiting
+            ) from exc
         if msg is None:
             self._queue.put_nowait(None)
             raise AcpRuntimeDead("Runtime exited while waiting for managed MCP readiness")
@@ -521,7 +540,7 @@ async def wait_mcp_ready(
                 unread = True
             else:
                 governance_off = True
-                checkpoint = min(time.monotonic() + GOVERNED_SETTLE_SECS, wait.deadline)
+                checkpoint = min(platform_compat.awake_now() + GOVERNED_SETTLE_SECS, wait.deadline)
         if stale:
             stale -= 1
             continue
@@ -721,7 +740,7 @@ def _registry_filtered_message(readiness: KasMcpReadiness) -> str:
 
 
 def _readiness_timeout(
-    readiness: KasMcpReadiness, timeout: float, *, extended: bool = False
+    readiness: KasMcpReadiness, timeout: float, *, extended: bool = False, gate_waiting: int = 0
 ) -> AcpRequestTimeout:
     """The deadline error, pointing at the doctor when the host never named a server.
 
@@ -736,7 +755,9 @@ def _readiness_timeout(
     *extended* means the wait already ran past the budget while the host's MCP
     connect queue kept moving (:class:`_QueueWait`); when every server it still
     waits for is ``connecting``, the message names the setting that gives a large
-    agent more time.
+    agent more time. *gate_waiting* is how many starts the MCP gateway's spawn gate
+    still had queued at the barrier's last read of it; when it is above zero the
+    message says that queue was still busy, rather than the host's.
     """
     message = f"KAS managed MCP readiness timed out after {timeout:g}s: {readiness.pending}"
     if readiness.never_reported:
@@ -744,6 +765,12 @@ def _readiness_timeout(
             ". The host never reported these servers; run `kirocrew doctor` and read its "
             "MCP Governance section to see whether an admin MCP registry applies to this "
             "account."
+        )
+    elif extended and readiness.all_pending_connecting and gate_waiting > 0:
+        message += (
+            f". The MCP gateway was still starting servers a few at a time, with "
+            f"{gate_waiting} start(s) waiting; an agent with many servers may need a larger "
+            "`agent.session_start_timeout_secs`."
         )
     elif extended and readiness.all_pending_connecting:
         message += (
@@ -758,7 +785,7 @@ def _readiness_timeout(
 
 @dataclass
 class _QueueWait:
-    """The barrier's deadline, which moves while the host's connect queue moves.
+    """The barrier's deadline, which moves while a start queue ahead of it moves.
 
     KAS connects a process's MCP servers a few at a time and reports a queued
     server as ``connecting`` (see :mod:`kiro_crew.acp.mcp_connect_progress`), so
@@ -768,6 +795,15 @@ class _QueueWait:
     runtime's :attr:`McpConnectProgress.epoch` moved since the last grant, never
     past ``start + timeout + QUEUE_EXTENSION_SECS``. Without a runtime that
     tracks progress, nothing is ever extended.
+
+    A required server that launches as a broker stub can also wait in the MCP
+    gateway daemon's spawn gate, behind starts of other host processes that this
+    runtime never sees settle. For such a session the gate's counts are read at
+    :meth:`begin`, off the barrier's path and tried twice
+    (:mod:`kiro_crew.acp.mcp_spawn_gate_read`), and once at each deadline where the
+    epoch did not move: a ``granted`` count that rose since the last read, with
+    starts still queued, extends the wait the same way under the same ceiling.
+    A read that fails or answers nothing is no movement.
     """
 
     progress: McpConnectProgress | None
@@ -777,13 +813,29 @@ class _QueueWait:
     ceiling: float
     epoch: int
     extended: bool = False
+    #: The baseline gate read started at :meth:`begin`; None when no required
+    #: server goes through the daemon.
+    gate_baseline: asyncio.Task[tuple[int, int] | None] | None = None
+    #: ``granted`` at the last successful gate read.
+    gate_granted: int | None = None
+    #: ``queued`` at the last successful gate read, for the timeout message.
+    gate_waiting: int = 0
 
     @classmethod
-    def begin(cls, handle: AcpSessionHandle, start: float, timeout: float) -> _QueueWait:
+    def begin(
+        cls,
+        handle: AcpSessionHandle,
+        start: float,
+        timeout: float,
+        required: tuple[str, ...] = (),
+    ) -> _QueueWait:
         runtime = getattr(handle, "_runtime", None)
         progress = getattr(runtime, "mcp_connect_progress", None)
         if not isinstance(progress, McpConnectProgress):
             progress = None
+        baseline = None
+        if progress is not None and gate_read.through_gateway(handle, required):
+            baseline = gate_read.start_baseline()
         return cls(
             progress=progress,
             start=start,
@@ -791,6 +843,7 @@ class _QueueWait:
             deadline=start + timeout,
             ceiling=start + timeout + QUEUE_EXTENSION_SECS,
             epoch=progress.epoch if progress is not None else 0,
+            gate_baseline=baseline,
         )
 
     @property
@@ -798,23 +851,45 @@ class _QueueWait:
         """Seconds the barrier allowed, for the timeout message."""
         return self.timeout if not self.extended else float(round(self.deadline - self.start))
 
-    def extend(self, readiness: KasMcpReadiness, now: float, session_id: str | None) -> bool:
-        """Move the deadline if the queue moved; False when the start should fail."""
-        if (
-            self.progress is None
-            or self.progress.epoch == self.epoch
-            or not readiness.all_pending_connecting
-            or now >= self.ceiling
-        ):
+    async def _gate_moved(self) -> bool:
+        """Whether the spawn gate granted a start since the last read and still has waiters."""
+        if self.gate_baseline is None:
             return False
-        self.epoch = self.progress.epoch
+        if self.gate_granted is None:
+            first = await self.gate_baseline
+            if first is None:
+                return False
+            self.gate_granted, self.gate_waiting = first
+        counts = await gate_read.spawn_gate_counts()
+        if counts is None:
+            # The timeout message names the gate's queue only from a read that saw it.
+            self.gate_waiting = 0
+            return False
+        granted, self.gate_waiting = counts
+        # A daemon restart starts its count over; only a rise is a grant.
+        moved = granted > self.gate_granted and self.gate_waiting > 0
+        self.gate_granted = granted
+        return moved
+
+    async def extend(self, readiness: KasMcpReadiness, now: float, session_id: str | None) -> bool:
+        """Move the deadline if a queue moved; False when the start should fail."""
+        if self.progress is None or not readiness.all_pending_connecting or now >= self.ceiling:
+            return False
+        if self.progress.epoch != self.epoch:
+            self.epoch = self.progress.epoch
+            queue = "the host's MCP connect queue"
+        elif await self._gate_moved():
+            queue = "the MCP gateway's spawn gate"
+        else:
+            return False
         self.deadline = min(now + self.timeout, self.ceiling)
         self.extended = True
         logger.info(
-            "KAS managed MCP readiness on %s: %s still queued while the host's MCP "
-            "connect queue moves; waiting until +%.0fs",
+            "KAS managed MCP readiness on %s: %s still queued while %s moves; "
+            "waiting until +%.0fs",
             session_id,
             ", ".join(readiness.pending_names),
+            queue,
             self.deadline - self.start,
         )
         return True
@@ -1031,7 +1106,8 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
     the dispatch loop, so a completion that would take it past
     ``BUCKET_CAP`` is dropped rather than held. Every dropped entry is
     counted and the count is logged when it changes, so a server that is
-    never offered a sign-in, or whose completion is never yielded, is named
+    never offered a sign-in, whose completion is never yielded, or that is
+    never re-attempted because the names seen starting are full, is named
     as such.
     """
     if not msg.is_method(METHOD_KAS_MCP_STATUS) or not self._owns_mcp_frame(msg):
@@ -1049,6 +1125,12 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             dropped += 1
             continue
         present.add(name)
+        # A first entry that is already ``failed`` is one this session never saw
+        # start: the engine handed it a binding that failed in another session.
+        room = len(self._mcp_seen_starting) < BUCKET_CAP
+        inherited = server.get("status") == "failed" and name not in self._mcp_seen_starting
+        if server.get("status") in ("connecting", "connected") and room:
+            self._mcp_seen_starting.add(name)
         if server.get("failedAuthorization") is True or (
             server.get("status") == "failed"
             and (is_refused_sign_in(server.get("errorMessage")) or name in self._mcp_sign_in_probed)
@@ -1097,6 +1179,10 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
                 self._mcp_reattempt_waiting.add(name)
             elif is_sse_fallback_failure(error):
                 self._probe_mcp_sign_in(name)
+            elif inherited and room:
+                self._mcp_reattempt_waiting.add(name)
+            elif inherited:
+                dropped += 1
     self._mcp_sign_in_needed &= present
     self._mcp_sign_in_wanted &= self._mcp_sign_in_needed
     self._mcp_reattempt_waiting &= present
@@ -1107,14 +1193,16 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
         if dropped:
             logger.warning(
                 "MCP sign-in tracking skipped %d status entr%s on session %s "
-                "(over %d servers, a name over %d characters, or %d "
-                "completions still to yield); those servers are not offered "
-                "a sign-in or their completion is not yielded",
+                "(over %d servers, a name over %d characters, %d completions "
+                "still to yield, or a failed server not among the first %d seen "
+                "starting); those servers are not offered a sign-in or a "
+                "re-attempt, or their completion is not yielded",
                 dropped,
                 "y" if dropped == 1 else "ies",
                 self._session_id,
-                BUCKET_CAP,
+                STATUS_CAP,
                 NAME_CAP,
+                BUCKET_CAP,
                 BUCKET_CAP,
             )
     if offer:

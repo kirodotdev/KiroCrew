@@ -26,6 +26,7 @@ import pytest
 
 from kiro_crew import runtime_death
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard.chat_runner import _STARTED_QUEUE_IDS, _STARTED_TURN_CONSUMPTION
 from kiro_crew.dashboard.handlers import messaging as messaging_handlers
 from kiro_crew.slack import gateway as gw_mod
 from kiro_crew.subagent import HostSpawnDecision, SubagentInfo
@@ -224,9 +225,23 @@ class _Done:
         if self.drain_refuses or not slot._queue:
             return False
         head = slot._queue.pop(0)
-        task = asyncio.create_task(
-            self._run_chat(state, slot, head["content"], _turn_actor="subagent")
-        )
+        started = _STARTED_QUEUE_IDS.get()
+        if started is not None:
+            started.append(head["id"])
+        kwargs: dict[str, Any] = {"_turn_actor": "subagent"}
+        # As the drain does: a row that owes a delivery gets a consumption hook,
+        # whose per-turn cell it hands the route beside the started id.
+        if any(content == head["content"] and owed for content, owed in slot.owed):
+            consumed = [False]
+
+            def _note_consumed(value: bool = True) -> None:
+                consumed[0] = value
+
+            kwargs["_on_consumed"] = _note_consumed
+            cells = _STARTED_TURN_CONSUMPTION.get()
+            if cells is not None:
+                cells[head["id"]] = consumed
+        task = asyncio.create_task(self._run_chat(state, slot, head["content"], **kwargs))
         slot.task = task
         state._background_tasks.add(task)
         task.add_done_callback(state._background_tasks.discard)
@@ -638,6 +653,26 @@ async def test_a_failed_injection_card_cuts_its_task_between_words(done: _Done) 
 
     card = tab.append.call_args.args[1]
     assert "Task: You are a REPAIR subagent for one review finding on …\n" in card
+
+
+@pytest.mark.asyncio
+async def test_a_failed_injection_card_omits_credits_and_elapsed(done: _Done) -> None:
+    """The card is a delivery alert: the completion it reports may already be in
+    the transcript, so a figure on it could count the run twice."""
+    from kiro_crew.constants import SUBAGENT_COMPLETION_META_KEY
+
+    tab = MagicMock(name="tab", window_pending=False, _pending_subagent_failures=[])
+    done.state.get_slot = MagicMock(return_value=tab)
+
+    await done.manager_kwargs["on_event"](
+        "subagent_injection_failed",
+        make_info(),
+        {"error": "boom", "failure_msg": "m"},
+    )
+
+    tab.append.assert_called_once()
+    meta = tab.append.call_args.kwargs["meta"][SUBAGENT_COMPLETION_META_KEY]
+    assert "credits" not in meta and "elapsed" not in meta
 
 
 @pytest.mark.asyncio

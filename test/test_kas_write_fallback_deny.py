@@ -32,7 +32,13 @@ from kiro_crew.acp.kas_permissions import (
 )
 from kiro_crew.acp.types import AcpEvent
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
-from kiro_crew.hooks import TOOL_DENY, HookManager, HooksConfig, hook_gate_kwargs
+from kiro_crew.hooks import (
+    TOOL_DENY,
+    HookManager,
+    HooksConfig,
+    _write_target_uncovered,
+    hook_gate_kwargs,
+)
 from kiro_crew.platform import allowed_paths
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
@@ -219,6 +225,104 @@ def test_an_allowed_directory_reached_through_a_symlink_is_still_covered(work: P
     alias.symlink_to(work)
     event = _own_request(_write(str(work / "out" / "a.txt")), _settings("out"), alias)
     assert _judge(event).action != TOOL_DENY
+
+
+_windows_only = pytest.mark.skipif(
+    sys.platform != "win32", reason="the local-drive alias fold is identity off Windows"
+)
+
+
+def _alias(prefix: str, path: Path | str) -> str:
+    """*path* spelled with a Windows local-drive alias *prefix* (``//?/`` with ``/``)."""
+    return prefix + (str(path).replace("\\", "/") if prefix == "//?/" else str(path))
+
+
+@_windows_only
+@pytest.mark.parametrize("prefix", ["\\\\?\\", "\\\\.\\", "//?/"])
+def test_an_alias_of_a_covered_target_is_covered_on_windows(work: Path, prefix: str) -> None:
+    """``\\\\?\\C:\\...``, ``\\\\.\\C:\\...`` and ``//?/C:/...`` all open the plain
+    ``C:\\...``, so a covered target in any of them is covered as its plain spelling is."""
+    target = _alias(prefix, work / "out" / "a.txt")
+    event = _own_request(_write(target), _settings("out"), work)
+    assert _judge(event).action != TOOL_DENY
+    assert _write_target_uncovered(target, event.spec_write_allowlist, str(work)) is None
+
+
+@_windows_only
+@pytest.mark.parametrize(
+    "target",
+    [
+        lambda w: "\\\\?\\" + str(w / "elsewhere.txt"),
+        lambda w: "\\\\server\\share\\f",
+        lambda w: "\\\\?\\UNC\\server\\share\\f",
+        lambda w: "\\\\?\\" + str(w / "out" / "a.txt."),
+        lambda w: "\\\\?\\" + str(w / "out" / "NUL"),
+        lambda w: "\\\\.\\" + w.drive + "\\..\\" + str((w / "out" / "a.txt").relative_to(w.anchor)),
+        lambda w: "\\\\?\\" + str(w / "out" / "a.txt").replace("\\", "/"),
+        lambda w: "\\??\\" + str(w / "out" / "a.txt").replace("\\", "/"),
+        lambda w: "\\??/" + str(w / "out" / "a.txt"),
+    ],
+    ids=[
+        "outside",
+        "unc",
+        "verbatim-unc",
+        "trailing-dot",
+        "dos-device",
+        "dotdot-off-drive",
+        "verbatim-slash",
+        "nt-slash",
+        "nt-rooted",
+    ],
+)
+def test_an_alias_keeps_refusing_what_its_plain_spelling_would_not_cover_on_windows(
+    work: Path, target: Any
+) -> None:
+    """Outside the entry, a UNC share, a name only the verbatim spelling reaches (Win32
+    trims the dot and maps ``NUL`` to the device), a ``..`` that Win32 applies to the
+    ``\\\\.\\`` root, so ``\\\\.\\C:\\..\\x`` is not ``C:\\x``, a ``/`` that the verbatim
+    ``\\\\?\\`` and ``\\??\\`` pass on as a name character, or ``\\??/``, which Win32
+    reads as a path rooted on the current drive: still refused."""
+    verdict = _judge(_own_request(_write(target(work)), _settings("out"), work))
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-write-allowlist")
+
+
+@_windows_only
+@pytest.mark.parametrize("tail", ["", "\\."], ids=["bare", "dot"])
+@pytest.mark.parametrize("prefix", ["\\\\?\\", "\\\\.\\", "//?/"])
+def test_an_alias_of_the_volume_stays_refused_under_a_drive_root_entry_on_windows(
+    work: Path, prefix: str, tail: str
+) -> None:
+    """``\\\\.\\C:`` opens the volume itself, not the folder ``C:\\``, and Win32
+    normalizes ``\\\\.\\C:\\.`` to it, so a drive-root entry does not cover them."""
+    event = _own_request(_write(_alias(prefix, work.drive + tail)), _settings(work.anchor), work)
+    verdict = _judge(event)
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-write-allowlist")
+
+
+@_windows_only
+@pytest.mark.parametrize("prefix", ["\\\\?\\", "\\??\\"])
+def test_an_alias_through_a_junction_out_of_an_allowed_directory_is_refused_on_windows(
+    work: Path, prefix: str
+) -> None:
+    """A junction needs no privilege. ``sub.`` is reachable only through the verbatim
+    spelling: its plain spelling ``sub`` names nothing, so it resolves to no link, while
+    the write through the alias lands outside ``out``."""
+    import _winapi
+
+    outside = work.parent / "outside"
+    outside.mkdir()
+    sub_dot = "\\\\?\\" + str(work / "out" / "sub.")
+    _winapi.CreateJunction(str(outside), str(work / "out" / "j"))
+    _winapi.CreateJunction(str(outside), sub_dot)
+    try:
+        for target in (
+            prefix + str(work / "out" / "j" / "a.txt"),
+            prefix + str(work / "out" / "sub." / "a.txt"),
+        ):
+            verdict = _judge(_own_request(_write(target), _settings("out"), work))
+            assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-write-allowlist"), target
+    finally:
+        os.rmdir(sub_dot)  # tmp_path cleanup cannot remove it: its plain spelling names nothing
 
 
 def test_a_spec_without_allowed_paths_refuses_every_write(work: Path) -> None:

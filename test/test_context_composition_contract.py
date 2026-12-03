@@ -105,9 +105,9 @@ _STABLE_TEXT = {
 }
 
 _STABLE_TEXT_SHA256 = {
-    "aws_access_note": "0fa621a657babfa9abed299a0a4d4336aac32c2d8f8234d989adf757d27ec8c9",
+    "aws_access_note": "d4581a727e2b41ef84f0d8a30221ec5463aa2a77f727e71829e06c3bcb62b390",
     "context_scope_all_withheld": "0eb372a720c3e3f1ce48bfe44174ccd3572a9d2fb8c8bbb8b11d3ed533fbf1db",
-    "critical_rules": "7589a55a642c92f893a87f499fa91d7d6fcae3d424283dfbbe11979c8bcb2e2e",
+    "critical_rules": "6855abfb1405aae01adb08312066821307dac894b15586548b34e8c4cbd6cde3",
     "critical_rules_channel": "a55668069ebcf5a45055d59028c2b57f39e86546b2639fe88385f765e7ef6257",
     "critical_rules_subagent": "89db6c776715d0b6358e140b8b13afba64bfe287e6e862e57b978baa09844d1b",
     "docs_section": "971b6008afbd9ff048c498c06cffecc6dafc7a58b0df75ff9db0b15cf9e26c09",
@@ -702,7 +702,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "hook_modify_with_quick_prompt": (
-        "c11fa1a995ef95a16fad3785704c6b2b68c0a62b0c672d151a156557b79d0a66",
+        "ecdb5cf044733c3c507bea731b0cab4717d5c179097b154ed15199acb1380ad5",
         [
             ("unclassified", 19),
             ("reply_format_rules", 1282),
@@ -755,11 +755,11 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "session_context_member_mode": (
-        "248922f057696c224054b43166e066739ca28b0bf6c38fbcd904fa230d140720",
+        "cd4cf53d39f217ee38bdca15f5ab07c3e27b8a77e36a11b430c0583c5ba90543",
         [
             ("unclassified", 64),
             ("agent_identity", 25),
-            ("surface", 1819),
+            ("surface", 2451),
             ("workspace_identity", 371),
             ("docs_pointer", 235),
             ("memory_tools", 425),
@@ -902,7 +902,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "user_range_with_prefix": (
-        "e42348bbbbb8096c824b53454fd8f1bef01a318b02b8b625777d2d77071a4573",
+        "c1514ec0050da852a6864e937550224a5d8efecfffaf5d0b24dbb723205b87bc",
         [
             ("unclassified", 19),
             ("reply_format_rules", 1282),

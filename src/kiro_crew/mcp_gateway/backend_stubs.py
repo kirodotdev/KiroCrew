@@ -40,6 +40,7 @@ from kiro_crew.mcp_gateway.backend_leases import (
 from kiro_crew.mcp_gateway.backend_wire import (
     TOOL_SURFACE_STUB_PREFIX,
     BackendGone,
+    ForwardWithdrawn,
     _carry_tool_call_id,
     _inject_caller_meta,
     _inject_tenant_meta,
@@ -50,6 +51,8 @@ from kiro_crew.mcp_gateway.backend_wire import (
 from kiro_crew.mcp_gateway.tool_surface import ToolSurface, project_tool_surface
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.mcp_gateway.backend import Backend
 
 #: The facade's logger: log capture and filters select this code's records by that name.
@@ -294,6 +297,7 @@ async def forward_from_stub(
     *,
     caller: Optional[CallerContext] = None,
     tenant_nonce: str = "",
+    admitted: Optional[Callable[[], bool]] = None,
 ) -> None:
     """Forward one JSON-RPC message from ``stub_uuid`` to the backend.
 
@@ -317,6 +321,12 @@ async def forward_from_stub(
     unnamed co-tenants of one pooled backend out of each other's per-tenant
     state. Empty means "no separator available" and leaves the
     backend on its own per-process fallback.
+
+    ``admitted`` gates a ``tools/call`` request only: it is asked under the
+    backend's write lock right before the write, and False raises
+    :class:`~kiro_crew.mcp_gateway.backend_wire.ForwardWithdrawn` with nothing
+    written and the request's pending entry dropped. Every other method, the
+    subscription lease paths above included, ignores it.
     """
     from kiro_crew.mcp_gateway import (
         backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
@@ -519,7 +529,12 @@ async def forward_from_stub(
         gate.submit(gated_fid, msg, origin=stub_frame)
         return
     try:
-        await _write_json_line(self.stdin, msg)
+        await _write_json_line(self.stdin, msg, admitted if method == "tools/call" else None)
+    except ForwardWithdrawn:
+        withdrawn_id = msg.get("id") if isinstance(msg, dict) else None
+        if withdrawn_id is not None:
+            self._pending_requests.pop(withdrawn_id, None)
+        raise
     except (BrokenPipeError, ConnectionResetError) as exc:
         self._dead_reason = f"stdin closed: {exc}"
         raise BackendGone(self._dead_reason) from exc

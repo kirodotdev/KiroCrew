@@ -181,6 +181,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     ),
     "_reload_cron_folders_if_unknown": ("function", False, False, "(self) -> 'None'"),
     "_reload_folders_if_unknown": ("function", False, False, "(self) -> 'None'"),
+    "_reload_tag_boards_if_load_failed": ("function", False, False, "(self) -> 'None'"),
     "_remove_ws": ("function", False, False, "(self, ws: 'web.WebSocketResponse') -> 'None'"),
     "_reproject_slots": (
         "function",
@@ -797,6 +798,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "update_last_checked_at: "
         "'float | None' = None, update_check_interval_secs: 'int' = 43200, "
         "update_required: 'bool' = False, update_min_version: 'str' = '', "
+        "update_required_by_policy: 'bool' = False, "
+        "update_image_version: 'str' = '', update_image_command: 'str' = '', "
         "update_can_arm: 'bool' = False, update_auto_effect: 'str' = 'unknown', "
         "update_auto_manual_only: 'bool' = False, "
         "update_bundled_by_app: 'bool' = False, update_restart_ready: 'bool' = False, "

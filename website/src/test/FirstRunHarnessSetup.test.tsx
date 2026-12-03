@@ -200,6 +200,22 @@ describe('FirstRunHarnessSetup', () => {
     expect(onDone).toHaveBeenCalled()
   })
 
+  it('names the administrator-only sandbox fix on a harness the AppArmor userns block refuses', async () => {
+    renderStep({
+      installed: true,
+      authenticated: true,
+      sandbox_backend_available: false,
+      sandbox_blocked_backends: ['strands'],
+      sandbox_remedy: 'apparmor_userns',
+    })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    const fix = await screen.findByTestId('sandbox-blocked-admin-fix', {}, WAIT)
+    expect(fix).toHaveTextContent(/it must run from the gateway's own account/)
+    expect(fix).toHaveTextContent(/ask an administrator of this machine to give this account sudo rights/)
+    expect(fix).toHaveTextContent('kirocrew service install')
+  })
+
   it('starts Bring your harness on a harness saved before the first chat, and Continue keeps it', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } } as never)
     backends(kiroInstalled, probe(), strands)
@@ -324,5 +340,28 @@ describe('FirstRunHarnessSetup', () => {
     fireEvent.click(await screen.findByTestId('harness-setup-later', {}, WAIT))
     expect(onDone).toHaveBeenCalled()
     expect(api.patchConfig).not.toHaveBeenCalled()
+  })
+
+  it('tells its host how the person got past it: Kiro CLI and another harness are their own answers', async () => {
+    backends(kiroInstalled, strands)
+    const onAnswer = vi.fn()
+    const view = renderWithProviders(
+      <FirstRunHarnessSetup status={status({ installed: true, authenticated: true })} onDone={vi.fn()} onAnswer={onAnswer} />,
+    )
+    fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro-cli', {}, WAIT))
+    await screen.findByTestId('harness-setup-ready', {}, WAIT)
+    expect(onAnswer.mock.calls).toEqual([['kiro_cli']])
+    view.unmount()
+
+    onAnswer.mockClear()
+    renderWithProviders(
+      <FirstRunHarnessSetup status={status({ installed: true, authenticated: true })} onDone={vi.fn()} onAnswer={onAnswer} />,
+    )
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
+    fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    await screen.findByTestId('harness-setup-own-sign-in', {}, WAIT)
+    expect(onAnswer.mock.calls).toEqual([['own_harness']])
   })
 })

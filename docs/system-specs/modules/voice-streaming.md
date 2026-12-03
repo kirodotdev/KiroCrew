@@ -90,7 +90,12 @@ selector (a name for `say` and SAPI, a language code for `espeak-ng`); empty
 means the OS default voice.
 
 `list_system_voices()` enumerates the engine's voices and
-`_parse_system_voices()` normalizes the three listing formats.
+`_parse_system_voices()` normalizes the three listing formats. The SAPI listing
+script sets PowerShell's output encoding to UTF-8 before it writes anything:
+Windows PowerShell 5.1 otherwise writes piped output in the console's OEM code
+page, and a voice name outside ASCII would then not select its voice again. The
+pin switches the code page of the console the child runs in, so the listing gets a
+hidden console of its own (`CREATE_NO_WINDOW`) rather than sharing the gateway's.
 `chat_voice.api_voice_system_voices()` serves them at
 `GET /api/voice/system-voices` as `{available, voices}`, cached for an hour, and
 reports `available: false` for a host with no engine without spawning a probe.
@@ -634,9 +639,11 @@ thread, turning global replies on or off, and choosing a voice, engine, speed, o
 pitch. `!voice global on` and `!voice global off` set `voice_reply.enabled` in
 config.json (a bare `!voice global` toggles it; any other word gets a usage reply
 and writes nothing) under the config write lock first and change the live flag only
-after the write lands; when config.local.json sets that key, the overlay's value
-stays live and the reply says so. `!voice off` clears the thread's own setting and
-does not silence a thread while `voice_reply.enabled` is `true`.
+after the write lands; a failed read or write of the file replies with a fixed line
+that points to the gateway log, a refused value with its own text; when
+config.local.json sets that key, the overlay's value stays live and the reply says
+so. `!voice off` clears the thread's own setting and does not silence a thread while
+`voice_reply.enabled` is `true`.
 Both Slack turn paths call `_reply_by_voice()` (`slack/handler_runtime/voice.py`)
 once the answer is out: the default transport path
 (`transport_dispatch.handle_message_transport()`, `messaging.use_transport`) and

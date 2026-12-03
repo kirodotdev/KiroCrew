@@ -99,6 +99,8 @@ beforeEach(() => {
   // The hero's memory read: answered with no figures unless a test says otherwise.
   vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue({ using_now_bytes: null, with_sharing_bytes: null, open_chats: 0, stale_chats: [] } as never)
   answerBatchPreviewsPerName()
+  // The one apply after a gesture's deferred writes.
+  vi.spyOn(api, 'mcpGatewayApplyStubs').mockResolvedValue({ ok: true, applied: true, restart_required: false } as never)
 })
 afterEach(cleanup)
 
@@ -728,6 +730,12 @@ describe('the launch a share approves', () => {
     ['a server marked while sharing is off', server({ stub: true, in_allowlist: true }), 'why_stub_off'],
     ['a credential vendor', server({ name: 'creds-agent', can_stub: false, denylisted: true }), 'why_credentials'],
     ['a server with no stdio pipe', server({ can_stub: false, transport: 'http' }), 'why_no_stdio'],
+    ["a server that asks for the chat's session label", server({ can_stub: false, session_label: true }), 'why_session_label'],
+    [
+      'a server that opts into the label and also asks for roots',
+      server({ can_stub: false, cwd_roots: true, session_label: true }),
+      'why_session_label',
+    ],
     [
       'a server whose env keeps it per chat',
       server({ stub: true, in_allowlist: true, pooling_blocked_by_env: true }),
@@ -752,6 +760,20 @@ describe('the launch a share approves', () => {
     } else {
       await waitFor(() => expect(pres(details)).toEqual(['/opt/alpha --one']), { timeout: 5000 })
     }
+  })
+
+  it.each([
+    ['a row with Share on while sharing is off', server({ stub: true, in_allowlist: true }), false, 'runs through the gateway, which MCP Apps need'],
+    ['a row with Share off', server(), true, 'Any MCP Apps it has show as plain text until Share is on'],
+  ])('says in Details what %s does with its MCP Apps', async (_label, row, enabled, phrase) => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled }) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [row] } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockResolvedValue(launch({ name: row.name }) as never)
+
+    mount()
+    const details = await openDetails(row.name as string)
+    await waitFor(() => expect(pres(details)).toEqual(['/opt/alpha --one']), { timeout: 5000 })
+    expect(details.textContent).toContain(phrase)
   })
 
   it('says it could not read the launch when the read fails, and turns nothing on', async () => {
@@ -849,10 +871,11 @@ describe('enable all shareable', () => {
     expect(confirm.tagName).toBe('BUTTON')
     fireEvent.click(confirm)
 
-    // Chain: one stub POST per listed server, sent in turn.
-    await waitFor(() => expect(setStub).toHaveBeenCalledTimes(2), { timeout: 5000 })
-    expect(setStub).toHaveBeenCalledWith('alpha-mcp', true, 'alpha-mcp-identity', true)
-    expect(setStub).toHaveBeenCalledWith('beta-mcp', true, 'beta-mcp-identity', true)
+    // Chain: one deferred stub POST per listed server, sent in turn, then one apply.
+    await waitFor(() => expect(api.mcpGatewayApplyStubs).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    expect(setStub).toHaveBeenCalledTimes(2)
+    expect(setStub).toHaveBeenCalledWith('alpha-mcp', true, 'alpha-mcp-identity', true, undefined, false, true)
+    expect(setStub).toHaveBeenCalledWith('beta-mcp', true, 'beta-mcp-identity', true, undefined, false, true)
   })
 
   it('reports shared and asks nothing when the writes say sharing is already on', async () => {

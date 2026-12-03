@@ -178,6 +178,12 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # grant the gateway writes later is seen. Pre-created here as a mount point so it
     # cannot be renamed around either.
     "host-exec-grants",
+    # Worktree leftover receipts (``dashboard/handlers/worktree_leftovers``): absent
+    # until a create fails with a held file, so without pre-creation a sandboxed
+    # shell could create the directory and plant a receipt the next create reads
+    # as authorization to delete the directory at the derived path. An empty
+    # directory reads as "no leftover", exactly as an absent one does.
+    "worktree-leftovers",
     # Pi's gate launcher and sealed extension. Materialised here rather than only by
     # the adapter so the directory is a read-only mountpoint before ANY sandbox starts,
     # including the first pi spawn on a fresh install.
@@ -245,6 +251,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "kirocrew-bin",
     "redaction-allow",
     "host-exec-grants",
+    "worktree-leftovers",
     "pi-gate",
     "kas-mcp-launch",
     "crew-oauth-bridge",
@@ -343,6 +350,11 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "sealed host-exec grant directory",
         "the agent could plant a grant that authorizes running a pod's code outside "
         "the sandbox without an owner enable",
+    ),
+    "worktree-leftovers": (
+        "sealed worktree leftover receipts",
+        "the agent could plant a receipt that authorizes deleting a folder at a "
+        "worktree path the route never made",
     ),
     "pi-gate": (
         "sealed pi gate runtime",
@@ -589,6 +601,10 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
 #: existing empty root as usable, and proves the root writable before certifying
 #: any clone, so materialising it early changes nothing it relies on.
 _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
+    "transfer-staging",
+    # The staging leaf the AWS Control app's own copies stage under, made exactly like
+    # the one above so its mask keeps a target, until a later change confirms no host
+    # still holds data under it.
     "aws-control-staging",
     # Kiro Space store sign-ins: the store CLI creates the folder on the first sign-in,
     # usually while sessions already run, so it is made empty before the first spawn.

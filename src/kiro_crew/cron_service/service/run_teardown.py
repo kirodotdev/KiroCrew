@@ -21,6 +21,7 @@ Instance fields read: ``_held_run_records``, ``_held_run_records_guard``,
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
@@ -285,6 +286,9 @@ async def _force_reap(
             # not ``job``: a reload may have replaced ``job``, and
             # ``run_never_started`` and the other park inputs are runtime-only.
             ran = taken.job if taken.job is not None else job
+            # The run as it stood when it was killed, for its tab row: a later run
+            # of the job resets ``ran``'s runtime-only fields during the awaits below.
+            ending_run = copy.copy(ran)
             park_one_shot = taken.started_monotonic is not None and run_parks_one_shot(ran)
             if park_one_shot:
                 job.enabled = False
@@ -340,7 +344,7 @@ async def _force_reap(
             except Exception:
                 logger.exception("Reaper: failed to record history for cron %s", job_id)
             if counted:
-                self._alert_timeout(job, last_error)
+                self._alert_timeout(job, last_error, ending_run)
 
         # SEL audit.
         try:

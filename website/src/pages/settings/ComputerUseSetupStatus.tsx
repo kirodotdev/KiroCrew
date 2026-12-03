@@ -101,7 +101,9 @@ export function ComputerUseSetupStatus({
     ) : (
       <>{body}</>
     )
-  if (setupQ.isError) {
+  // A failed re-read while a document is held keeps the card (notice below); only a
+  // read that never answered is an error page.
+  if (setupQ.isError && !doc) {
     if (part === 'details') return null
     return wrap(
       <div className="flex flex-wrap items-center gap-3">
@@ -130,9 +132,18 @@ export function ComputerUseSetupStatus({
         ? 'pages.settings.computerUseSetup.continue_setup'
         : null
   const canRestart = doc.driver.installed && doc.driver.kind === 'upstream' && doc.state !== 'disabled'
+  // The rows are the last ones read. The More card (`details`) shows no notice: the
+  // summary beside it carries it. Hand-off follows `handoff`, as for every notice here.
+  const rereadFailed = setupQ.isError && summary ? (
+    <div className="mb-2 flex flex-wrap items-center gap-3" data-testid="cu-status-reread-error">
+      <ErrorNotice className="flex-1 min-w-[16rem]" askAgent={handoff} message={i18nT('pages.sessionsTab.could_not_refresh')} />
+      <Btn onClick={() => setupQ.refetch()}>{i18nT('pages.settings.computerUseSetup.check_again')}</Btn>
+    </div>
+  ) : null
 
   return wrap(
         <div data-testid="cu-setup-status" data-state={doc.state} data-part={part}>
+          {rereadFailed}
           {summary && (
             <>
           <Row label={i18nT('pages.settings.computerUseSetup.row_status')}>

@@ -23,7 +23,7 @@ from cli_server_more_coverage_helpers import (  # noqa: F401 -- the fixture is r
     sel_rec_fixture,
 )
 
-from kiro_crew import cli_server, platform_compat
+from kiro_crew import cli_server, platform_compat, platform_compat_kill
 from kiro_crew.gateway_lock import LockHolder, LockProbeError
 from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.service import linux as svc_linux
@@ -363,7 +363,7 @@ class TestRestartIndeterminateLock:
 
 
 class TestStopOnWindows:
-    """The Windows branch kills the whole tree via ``platform_compat``."""
+    """The Windows tree kill, for a gateway that refused the authenticated shutdown."""
 
     @pytest.fixture(autouse=True)
     # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- pre-existing class-scoped autouse fixture moved verbatim and no test in the cli_server coverage files calls monkeypatch.undo()
@@ -377,6 +377,7 @@ class TestStopOnWindows:
         # flake-ok: pre-existing time.sleep stub moved verbatim; the stop path's exit poll returns at once and no test waits on real time
         # nosemgrep: kirocrew.test-stdlib-clock-rebound -- pre-existing time.sleep stub moved verbatim so the stop path's exit poll returns at once
         monkeypatch.setattr("time.sleep", lambda s: None)
+        monkeypatch.setattr(cli_server, "_request_gateway_shutdown", lambda port: False)
 
     def test_tree_kill_reports_terminated(self, monkeypatch, sel_rec, capsys) -> None:
         seen: list[int] = []
@@ -453,6 +454,20 @@ class TestStopOnWindows:
         assert exc.value.code == 1
         assert "No permission to stop pid 4242" in capsys.readouterr().out
         assert sel_rec.calls[-1]["outcome"] == "denied"
+
+    def test_denied_row_carries_the_exit_code_taskkill_returned(self, monkeypatch, sel_rec) -> None:
+        """The denied audit row names taskkill's code for each denied pid, as data."""
+        with pytest.raises(PermissionError) as refused:
+            platform_compat_kill._raise_taskkill_error(4242, 5, b"ERROR: Access is denied.")
+
+        def denied(pid, sig, **_k):
+            raise refused.value
+
+        monkeypatch.setattr(platform_compat, "kill_process_tree", denied)
+        with pytest.raises(SystemExit):
+            cli_server._stop(None)
+        assert sel_rec.calls[-1]["outcome"] == "denied"
+        assert sel_rec.calls[-1]["resources"] == "pids=[4242] port=5476 taskkill_exit=[5]"
 
     def test_permission_error_points_at_an_elevated_terminal_not_sudo(
         self, monkeypatch, capsys

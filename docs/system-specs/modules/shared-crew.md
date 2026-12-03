@@ -357,7 +357,16 @@ The one name shown for the owner is `owner.owner_name`, read from caches only
 
 It labels the owner's local principals (`identity.local_operator_principal`, the
 owner's subjects only) and the mode route's `owner_label`, so the Sessions creator
-filter and the host sandbox line show the same name. `owner.machine_name` is macOS `ComputerName` read once through the fixed path
+filter and the host sandbox line show the same name. A host name such as an EC2
+private DNS name names no one, so while the label is only step 4 the mode route
+says so (`owner_label_is_machine`) with the owner's principal ids (`owner_ids`,
+`owner.owner_principal_ids`, sent only then), and the browser reads the owner as
+"Crew owner" everywhere it names a principal (`sharedCrewUi.principalName`, from the
+cached mode): message bylines, session creators and their initials, the Started by
+filter and People. The match is by principal id with no login, never by name, since
+a teammate chooses their own display name; old rows stamped with the host name carry
+the owner's id and match too. The host sandbox card then says "the Crew's owner"; People keeps
+the machine name as the owner row's detail line. `owner.machine_name` is macOS `ComputerName` read once through the fixed path
 `/usr/sbin/scutil` (never `PATH`), else the Tailscale daemon's `Self.HostName`
 (`SelfNode.host_name`, published when the owner is learned), else the OS host
 name, else the token subject. It never raises. The `scutil` lookup never runs on an
@@ -478,8 +487,11 @@ the owner's are `owner.owner_principal_ids`, anyone else's is their own), `team_
 `reason`, `capability`, `cause`), `console` (always `not_offered`), `adapters` (the
 setup paths), `sources` (above) and `workload_identity_ref` (always `unavailable`). It also carries
 `viewer_via` (the viewer's path, `crew_mode.viewer_via`: `kiro_login`,
-`tailscale`, `ssm`, `local` or `unknown`) and `owner_label` (`owner.owner_name`). Display only: none of them
-grants or refuses anything.
+`tailscale`, `ssm`, `local` or `unknown`), `owner_label` (`owner.owner_name`) and
+`owner_label_is_machine` (`owner.owner_named_by_machine`: true when that label is
+only step 4, this machine's name) with `owner_ids` (the owner's principal ids, empty
+otherwise). Display only: none of them grants or refuses
+anything.
 The Tailscale link
 is a fixed public documentation page.
 Identity is never inferred from the OS user or a typed label, and loopback alone
@@ -670,7 +682,10 @@ registered outside those prefixes.
 
 `/api/managed-environments/*` is owner-only for teammates through
 `teammate_access.is_owner_only_for_teammates`; `/api/cloud/*` refuses a teammate on a
-`kiro_managed_env` job.
+`kiro_managed_env` job. So is the live-target cutover, `POST
+/api/gateway/live-target/cutover` (`GATEWAY_CUTOVER_PATHS`): it repoints the gateway
+at another checkout and restarts it there, choosing the code every person on the
+Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same code.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts
@@ -1077,12 +1092,37 @@ Sender in the prompt. The agent is told who sent a message with one line before
 its text, `[from: <display name> (<login>)]` (`attribution.sender_line`, added in
 `prompt_assembly._turn_build_prompt`). It is added when the turn's user row is by a
 person other than this machine's owner (the local operator's subjects and the
-owner's tailnet login), or when more than one person has written in the session,
-in which case the owner's rows read `[from: owner (<owner login>)]`. It reads the
+owner's tailnet login), when more than one person has written in the session, or
+when others can write in this Crew (`memory_changes.crew_is_shared`, the answer
+`TURN_NOTE` uses), in which case the owner's rows read
+`[from: owner (<owner login>)]`, so an unnamed message never passes for the
+owner's. It reads the
 server-stamped author already on the row; a merged queue row whose entries name
 different people names no one and gets no line. Brackets, parentheses and control
-characters are stripped from the label. Only the prompt carries it: the stored row,
-the transcript the UI shows, the channel mirror and the system prompt are unchanged.
+characters are stripped from the label. On a Crew others can write in
+(`crew_is_shared`), on a turn that carries a sender line, or in a session where a
+person other than the owner wrote (`attribution.others_wrote`, read off the stored
+authors, so it holds after a restart), a line of the tag's shape in text a person wrote (`[from:`
+where a line opens, after markdown marks, in any case, spacing or compatibility
+form) is rewritten to `[marker-removed]` (`markers.neutralize_sender_tag`): by
+`turn.user_turn` when `build_message` is passed `sender_tags=True`, over everything
+from the start of the user's range to the end of the turn (so a quick prompt's
+argument and an `@prompt` turn's `Additional context from user:` text are covered),
+or the whole turn when there is no range or a hook rewrote it; and in the text put
+before the typed text (a cancelled turn's request, queued notices) before the line
+is added, so only the line Crew stamps reads as a tag. `[from:` mid-line is left as
+written. A retry of a person's request (`_queue_recovery`, a requeue before any
+output) keeps the stamped line out of the requeued text and carries it on the queue
+entry; the retry stamps it again before the text, so it reads one intact line. An
+edit that changes the queued retry's text drops the carried line
+(`slot_queue_repository.queue_edit_by_id`): the new words are the editor's. The
+same rewrite covers every other block the prompt puts before the request that can
+hold a person's words: queued context (notes, merge cards), the interrupted request
+a Resume restores, prompt hook output, the cold-start history replay and a linked
+Slack thread's opening post (`turn._sender_tags`, `build_message`'s `sender_tags`). A Crew one person uses, in a session nobody else wrote in, gets no rewrite: its typed text and the text put
+before it reach the prompt as written. Only the prompt carries the line and the
+rewrite: the stored row, the transcript the UI shows, the channel mirror and the
+system prompt are unchanged.
 
 Trigger attribution. A session a schedule, a webhook or the Crew started names
 that trigger instead of a person (`trigger.trigger_of`): `created_by` of
@@ -1269,8 +1309,8 @@ later than it was written.
 
 The turn. A dashboard turn's speaker is named by the `[from: ...]` line put before
 its message (`attribution.sender_line`), when the stamped author is a person other
-than the owner, or for any writer once more than one person has written in the
-session. On a Shared Crew, a dashboard turn a person typed
+than the owner, for any writer once more than one person has written in the
+session, and for the owner on a Shared Crew. On a Shared Crew, a dashboard turn a person typed
 (`dashboard/chat_turn/prompt_assembly.py`) also hands `build_message`
 `shared_crew=True`, so the message carries `TURN_NOTE` before the request: a stored
 fact about a person may be about someone else, apply it to the person typing only
@@ -1538,7 +1578,20 @@ cannot steer into it (`admission_entry.admission_pending`) and queues instead, s
 queued prompt is never delivered as a steer. A dashboard Stop or Interrupt pressed
 while a send waits there, before its runner starts, cancels the work
 (`admission_entry.cancel_waiting_send`), and the turn ends unstarted through its own
-hand-off.
+hand-off. A person's channel message waiting in `turn_gate.run_channel_turn` is
+cancelled the same way, at once, when its SENDER's channel Stop names its
+conversation during the wait (`turn_gate.cancel_waiting_channel_turns`, awaited by
+`messaging.commands.note_user_stop` and WhatsApp's `_handle_stop`): the session
+manager records a Stop only for a key with a live session, and a chat's first message
+has none yet. `run_admitted` registers such a wait (`admission_entry.hold_waiting_channel_turn`)
+under its canonical session key with the sender's owner token once the submission was
+not rejected, and drops it in the revalidation (before `running`) and on every way
+out, so a Stop never cancels started work. The Stop cancels only entries carrying the
+caller's token, the one their channel's queue clear uses: on a shared key (a unified
+DM, a group) another person's waiting message still runs, and an empty token cancels
+nothing. The work then ends `cancelled_by_user` through `AdmissionEnded`, leaves the
+queue at once, and gets no capacity note. A monitor wake is left out: a refused wake
+retries.
 
 Disabling admission affects new submissions immediately. Maintenance keeps running
 until accepted live work settles: queued work (including parked messages) ends
@@ -1599,6 +1652,8 @@ Notes wait until the startup restore has built its slots
 (`host_hooks.mark_sessions_restored`). A session no slot holds is opened from disk,
 so a session the crash left without an open-tab record can be opened; when it never
 saved the accepted prompt, the prompt is put back as its user row ahead of the note.
+That row keeps every mark the live row had, because the payload also carries the
+row's meta (`CHAT_ROW_META_PAYLOAD_KEY`).
 The prompt is only shown, never run again.
 
 ### Containment
@@ -1736,7 +1791,9 @@ a blocking or agent question in `QuestionCoordinator`. The initiator is whoever
 started the asking turn (`decisions.running_turn_initiator`): for a turn opened by a
 person's own `user` row, that row's `author` stamp (the slot's `_turn_row`, frozen
 when the turn started; a message queued behind the turn writes its row on arrival, so
-the newest user row can be a person still waiting); for any other turn (a recovery
+the newest user row can be a person still waiting). A dashboard send and the queue
+drain hand the turn the row they wrote (`_current_message`), so a row another person
+writes before the turn starts never becomes its `_turn_row`; for any other turn (a recovery
 replay, a nudge, a sub-agent completion) the newest user row's stamp. For a
 background approval it is the `Principal.system` of its source; the responder is the
 request's verified actor. Every existing gate on the approve and answer routes runs
@@ -2143,7 +2200,8 @@ error row: the full diagnostic, with Resume. For anyone else
 (`useViewerIsNotOwner`, the host-owner split of §2, never the owner gate) the row
 is one line, "This Crew's computer can't start chats right now. Ask <owner> to
 check it.", where <owner> is "<name> (Crew owner)" with the mode route's
-`owner_label`, or "the Crew's owner" when the route is unavailable, and a Copy
+`owner_label`, or "the Crew's owner" when the route is unavailable or that label is
+only this machine's name (`owner_label_is_machine`), and a Copy
 details button that copies only the code and the failure time
 (`host_sandbox_unavailable <ISO time>`). The row offers Resume to a teammate only
 when the refusal was momentary (`meta.retryable`); otherwise the next start meets
@@ -2201,7 +2259,13 @@ window that relays none shows the host alone. Each relay row's second line reads
 "<type> · <status>": a `TEAM` Crew is "Shared" with a group icon (lucide `Users`),
 a `PERSONAL` Crew is "Private" with a lock icon (lucide `Lock`), and any other type
 shows its raw value with no icon. The "Shared with me" section on Remote Crew reads the
-same two type strings. The signed-in account line ("Signed in with ...") sits
+same two type strings. The relay rows leave out the personal Crew this gateway
+itself hosts: `GET /api/relay-viewer/crews` drops the `PERSONAL` entry whose
+endpoint ID is the one this Crew's lease named
+(`RelayTunnelProvider.own_endpoint_id`, kept while the host connection is down,
+empty until the first lease answer of a run). It is matched by endpoint ID alone,
+so a second machine of the same name stays, and the list read on another machine
+still names it. A `TEAM` Crew's own row stays. The signed-in account line ("Signed in with ...") sits
 under the heading. When the dev relay domain setting
 (`tunnel.relay_viewer_relay_domain`) alone left listed Crews out
 (`relay_viewer.cps.CrewList.off_domain`), `GET /api/relay-viewer/crews` sends
@@ -2224,6 +2288,23 @@ The gateway's shared relay session keeps no cookie jar, so no upstream cookie
 reaches another Crew, app or account.
 Only a click connects one: nothing connects when the list loads, when the menu
 opens or when the dashboard reloads.
+
+In the desktop app a relay Crew's window or pane does not keep sending a token
+the relay refused. A main-frame 401 or 403 mints a new token once and reloads; a
+second one within 30 s stops renewal (`SIGN_IN_FAILED`,
+`electron/relay-crew-renewal.js`).
+The window reports that status from the network hook or, for a reload the page's
+service worker answers, from `did-navigate`, once per load either way
+(`electron/relay-crew-window.js`).
+A renewal stop with a notice (`NOTICE_FOR_CODE`, `electron/relay-crew-notice.js`)
+replaces the page with it: "currently unavailable" for `CREW_OFFLINE`, "no
+longer have access" for `CREW_ACCESS_NOT_GRANTED` and `ACCESS_DENIED`, "remote
+access ... is turned off for this account" with Check again for
+`REMOTE_ACCESS_DISABLED` (the organization does not allow remote access), and
+"refused access to this window" with Check again for `SIGN_IN_FAILED`. A page
+that lands on a 401 or 403 after its renewal stopped with no notice up mints
+again, as choosing its row does; a refused mint for a page still on the relay's
+error page shows the unavailable notice (`electron/relay-crew-open.js`).
 
 ### A relay Crew tab's top bar (desktop app)
 

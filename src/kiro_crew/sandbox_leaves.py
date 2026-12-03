@@ -164,14 +164,18 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # App data holding live credentials or owner-authorization bits. Whole DIRECTORY,
     # not the leaf file, because an atomic write renames a sibling temp into place.
     "apps/aws-control/data",
-    # Gateway-owned transfer staging for the aws-control app: the AWS CLI lands
-    # object bytes here before the gateway reads them back. Masked so a same-UID
-    # agent cannot swap a destination for a link between the gateway's create
-    # and the CLI's open; the CLI spawn that must write into it names its
-    # per-call directory in ``extra_visible_dirs``, which lifts the mask for
-    # that one fixed-argv child only. A TOP-LEVEL leaf rather than one under
-    # ``apps/aws-control/``: a mask covers the leaf, not its ancestors, and an
+    # Gateway-owned transfer staging (``deploy.transfer_staging.STAGING_DIR_LEAF``): the
+    # AWS CLI lands object bytes here before the gateway reads them back, and a snapshot
+    # build or restore holds its copy of the data home here in the clear
+    # (``snapshot_scratch``). Masked so a same-UID agent cannot swap a destination for a
+    # link between the gateway's create and the CLI's open, nor read that copy; a CLI
+    # spawn that must reach one per-call directory is shown that directory alone, for
+    # that one child. A TOP-LEVEL leaf: a mask covers the leaf, not its ancestors, and an
     # agent-writable ancestor could be renamed out from under it mid-transfer.
+    "transfer-staging",
+    # The staging leaf the AWS Control app's own copies stage under, with exactly the
+    # disposition above, so a host that holds files there keeps them masked. It stays
+    # until a later change confirms no host still holds data under it.
     "aws-control-staging",
     # Kiro Space store sign-ins (``apps.market_registries.MARKET_REGISTRIES_LEAF``):
     # one folder per added store holding that store's CLI config and credential file,
@@ -434,8 +438,9 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     _AUTH_STORE_STAGING_LEAF,
     # The self-update engine's wheel download directory (see ``_UPDATE_STAGING_LEAF``).
     _UPDATE_STAGING_LEAF,
-    # Gateway-only import extraction: a sandboxed writer must not swap a directory
-    # between archive validation, path rewriting and installation into the data home.
+    # Gateway-only import spool and extraction: a sandboxed writer must not swap a
+    # directory between archive validation, path rewriting and installation into the
+    # data home, nor read the uploaded archive, a data home export, while it waits.
     "import-staging",
     "kas",
     "ops_mission_control_secrets.json",
@@ -485,6 +490,23 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
 #: does, runs outside it.
 _CREW_UNREADABLE_MASK_LEAVES: frozenset[str] = frozenset({"token_signing.key"})
 assert _CREW_UNREADABLE_MASK_LEAVES <= set(_CREW_HIDDEN_LEAVES)
+
+#: Hidden crew-home leaves whose Linux stand-in is sealed read-only, private windows
+#: included: the scratch root. A sandboxed process may write only in its windows there
+#: (its own directory and its session tree's), and any other name under the root reaches
+#: the empty stand-in, a tmpfs no other process sees and the mount-source sweep deletes
+#: after the writer exits. A write there (a stale ``$KIROCREW_SCRATCH``, another session's
+#: path) would report success and lose its bytes; sealed, it fails with EROFS. The
+#: windows are mounts of their own, so they stay read-write. The macOS backend already
+#: denies these writes, so this is the same answer on Linux. The gateway allocates the
+#: directories in it, and the cron allocator runs only in the gateway's cron executor
+#: (``kirocrew cron preview`` runs the function in-process and allocates nothing). A
+#: ``kirocrew chat`` started from an agent's shell allocates its agent's directory there
+#: and gets EROFS: ``acp.launch`` logs one warning and spawns with the inherited temp dir,
+#: the private-state allocator returns none, and the deepseek and strands gate probes
+#: refuse the session, as for any failed allocation. Each entry must also be in
+#: ``_CREW_HIDDEN_LEAVES``, which is what masks it.
+_CREW_SEALED_MASK_LEAVES: tuple[str, ...] = ("scratch",)
 
 #: Crew-home leaves masked at a RELOCATED data home on top of ``_CREW_HIDDEN_LEAVES``:
 #: the secret vault. The tier lists name the vault only at its two ``$HOME``-joined
@@ -806,6 +828,16 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # name so core carries no app id (the app set lives in ``host_exec_grants``). A
     # TOP-LEVEL leaf, pre-created in ``sandbox_precreate`` so the seal has a target.
     "host-exec-grants",
+    # Receipts for a worktree directory the follow-up card's failed create could
+    # not delete (``dashboard/handlers/worktree_leftovers``). A receipt is what
+    # authorizes the next create for that branch to delete the directory at the
+    # derived path, so a writable receipt would let a prompt-injected agent name
+    # the user's own unregistered folder and have the gateway (outside the
+    # sandbox) delete it. READ-ONLY, not hidden: a receipt holds a path, a branch
+    # and an inode, no secret. The same shape as ``host-exec-grants``: a direct
+    # crew-home child that cannot be renamed around, pre-created so the seal has
+    # a target, and written only by the unsandboxed gateway.
+    "worktree-leftovers",
     # The settings-seed provenance record (``acp.seed_provenance``), an
     # AUTHORIZATION record on the same footing as the dev-mode grants above: an
     # entry in it is what lets Crew OVERWRITE and then DELETE
@@ -1172,6 +1204,7 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # sealed for the same reason: a forged entry decides a later grant.
     "apps/.dev-grants.json",
     "host-exec-grants",
+    "worktree-leftovers",
     "seed-provenance",
     "settings_seeds.json",
     "config-provenance",

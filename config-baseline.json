@@ -478,7 +478,7 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
-      "help": "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout'), and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, and credit usage shows no balance for it; 'kirocrew kas whoami' and the model picker still report no sign-in. Sign out does not turn the key off: set this to false and restart to stop using it.",
+      "help": "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout'), and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -2504,6 +2504,7 @@
         "worker_context_cap": false,
         "idle_compaction": false,
         "idle_compaction_min_context_pct": 50.0,
+        "claude_prompt_cache_ttl": "1h",
         "compact_wait_secs": 0.0,
         "pool_size": 0,
         "pool_agent": "",
@@ -2656,7 +2657,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Compact Idle Chats Before Cache Expiry",
-      "help": "When a dashboard chat has been idle for slightly less than its backend's prompt-cache lifetime, compact it once so your next turn re-sends a summary instead of the full history. It saves credits only on large chats you come back to: each idle compaction is an extra model call that costs credits even if you never return, if you return just after it starts you wait for it to finish, up to the compaction wait limit plus about 20 seconds (5 minutes by default), and the summary loses detail from earlier in the conversation. Only chats whose context is at least Idle Compaction Minimum Context full are compacted. Backends with an unknown cache lifetime are skipped.",
+      "help": "When a dashboard chat has been idle for slightly less than its backend's prompt-cache lifetime, compact it once so your next turn re-sends a summary instead of the full history. It saves credits only on large chats you come back to: each idle compaction is an extra model call that can cost about as much as one or two replies in that chat, even if you never return, if you return just after it starts you wait for it to finish, up to the compaction wait limit plus about 20 seconds (5 minutes by default), and the summary loses detail from earlier in the conversation. The dashboard shows the cost of a reply below it when that cost is known. Only chats whose context is at least Idle Compaction Minimum Context full are compacted. Backends with an unknown cache lifetime are skipped.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2674,6 +2675,24 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 50.0
+    },
+    {
+      "path": "session.claude_prompt_cache_ttl",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Claude Chat Prompt Cache",
+      "help": "How long the Claude Code backend keeps a dashboard chat's prompt cached between turns. 1h (the default) keeps it through idle breaks up to an hour, so a reply after a pause re-reads the history at the cached rate; each cache write costs 2x the input price instead of 1.25x. 5m is cheaper for chats you answer within five minutes. auto leaves the choice to Claude Code (one hour on a subscription within plan usage, else five minutes). Scheduled jobs and other non-chat sessions are left to Claude Code. A CLAUDE_CODE_PROMPT_CACHE_TTL already in the environment, or a promptCacheTtl in a Claude Code settings file, wins. Applies to chats started after the change.",
+      "hasChildren": false,
+      "enumValues": [
+        "1h",
+        "5m",
+        "auto"
+      ],
+      "defaultValue": "1h"
     },
     {
       "path": "session.compact_wait_secs",
@@ -3217,8 +3236,10 @@
         "extraction_instructions": "",
         "lesson_origin_gate": "off",
         "fact_origin_gate": "off",
+        "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
+        "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
         "member_lesson_dedup": "off",
         "relevance_rule": "enforce",
@@ -3235,6 +3256,11 @@
           "timeout_secs": 3.0,
           "switched_at": 0.0,
           "stop_learning_ack": false
+        },
+        "index": {
+          "mode": "off",
+          "backend": "local",
+          "exact_rows": 20000
         }
       }
     },
@@ -3876,6 +3902,20 @@
       "defaultValue": "off"
     },
     {
+      "path": "memory.defer_unattended_consolidation",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Wait for Your Message to Consolidate",
+      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "memory.lesson_tier_policy",
       "kind": "core",
       "type": "string",
@@ -3909,6 +3949,24 @@
         "enforce"
       ],
       "defaultValue": "enforce"
+    },
+    {
+      "path": "memory.lesson_topic_index",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Lesson Topic Index",
+      "help": "Whether the session-start rule block is followed by a short index of the rules its budget left out: one line per topic (its top words and rule count), at most 1,500 characters, and a hint to call memory_recall with a topic's words. 'off' (default) adds nothing. 'shadow' adds nothing either and records, in the local injection receipts, the index 'enforce' would add. 'enforce' adds it. Topics come from stored vectors and categories; no model is called. The rule block itself is unchanged.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "shadow",
+        "enforce"
+      ],
+      "defaultValue": "off"
     },
     {
       "path": "memory.rule_authority_order",
@@ -4160,6 +4218,70 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "memory.index",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory Index",
+      "help": "Whether recall reads candidates from an index instead of every memory. See memory.index.mode.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "mode": "off",
+        "backend": "local",
+        "exact_rows": 20000
+      }
+    },
+    {
+      "path": "memory.index.mode",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory Index Mode",
+      "help": "'off' reads every memory on each recall, as before. 'shadow' builds an index beside each store and checks its answers against that full read without changing them. 'on' answers recall from the index once it is built, and falls back to the full read while it builds.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "shadow",
+        "on"
+      ],
+      "defaultValue": "off"
+    },
+    {
+      "path": "memory.index.backend",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory Index Backend",
+      "help": "Which index backend serves the stores. 'local' keeps the index in files beside each store; 'exact' is the reference scan.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "local"
+    },
+    {
+      "path": "memory.index.exact_rows",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory Index Exact Rows",
+      "help": "Below this many stored vectors a store's vector search compares every vector instead of an approximate graph.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 20000
     },
     {
       "path": "knowledge",
@@ -5085,6 +5207,7 @@
         "export_interval_seconds": 60,
         "retention_days": 30,
         "max_total_mb": 100,
+        "personal_app_ids": true,
         "otlp_endpoint": "",
         "otlp_endpoints": [],
         "traces_enabled": false,
@@ -5167,6 +5290,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 100
+    },
+    {
+      "path": "telemetry.personal_app_ids",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Personal App Ids",
+      "help": "Label each personal app (one with no store id) in app metrics with a random id made on this machine, personal.<16 hex>, instead of private. Only a destination your build lists for it receives the id, at most 50 a day; every other destination still gets private. The id never holds the app's name, path or URL. Off: every personal app is private.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "telemetry.otlp_endpoint",
@@ -5929,7 +6066,7 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "enabled": false,
+        "enabled": true,
         "apps_enabled": true,
         "forward_declared_env": true,
         "socket_path": "",
@@ -5970,10 +6107,10 @@
       "sensitive": false,
       "tags": [],
       "label": "Share MCP Backends",
-      "help": "Let sessions with an identical server configuration share one MCP server process instead of each getting its own. Off, every session gets its own backend — the same process topology as running without the broker. This switch does not start the broker: the broker starts iff some server is stubbed, and this chooses whether stubbed servers share one backend or get one per session; see docs/architecture/design-notes/mcp-stub-decoupling.md. Default False — opt-in.",
+      "help": "Let sessions with an identical server configuration share one MCP server process instead of each getting its own. Off, every session gets its own backend — the same process topology as running without the broker. This switch does not start the broker: the broker starts iff some server is stubbed, and this chooses whether stubbed servers share one backend or get one per session; see docs/architecture/design-notes/mcp-stub-decoupling.md. Default True: on, every stdio server is stubbed and shared at gateway start unless you turned that server off.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "mcp_gateway.apps_enabled",
@@ -6595,6 +6732,7 @@
         "managed_env_endpoint": "",
         "managed_env_start_url": "",
         "managed_env_profile_arn": "",
+        "managed_env_scopes": [],
         "managed_env_ssh_region": "",
         "managed_env_kas_endpoint": "",
         "managed_env_kas_control_plane_endpoint": "",
@@ -6811,6 +6949,37 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
+    },
+    {
+      "path": "instances.managed_env_scopes",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "remote-crew",
+        "managed-environment"
+      ],
+      "label": "Managed Environment Sign-in Scopes",
+      "help": "OAuth scopes (each prefix:name) the sign-in above asks for, when its Identity Center instance needs other scopes than Crew's own. Empty (the default): Crew's own sign-in scopes. A malformed entry leaves the start URL on the public sign-in.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": []
+    },
+    {
+      "path": "instances.managed_env_scopes.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
     },
     {
       "path": "instances.managed_env_ssh_region",
@@ -11124,6 +11293,7 @@
         "default_project": "",
         "session_folder_root": "",
         "default_session_folder": "",
+        "new_chat_previous_project": false,
         "theme_mode": "",
         "theme_schedule_light": "",
         "theme_schedule_dark": "",
@@ -11550,7 +11720,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Session-less internal calls",
-      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
+      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes; an 'unchecked' row means the check was skipped while busy, so that caller is not yet shown clear); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": [
         "log",
@@ -12805,6 +12975,20 @@
       "defaultValue": ""
     },
     {
+      "path": "dashboard.new_chat_previous_project",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Use the Previous Chat's Working Directory for New Chats",
+      "help": "Open a New dashboard chat in the working directory of the chat you last had open. A folder you pick that is linked to a project keeps its project. A chat with a Bot, or one an agent, an app, a schedule or a messaging channel started, lends nothing. A directory that is gone or cannot be used falls back to where new chats start, with a notice.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.theme_mode",
       "kind": "core",
       "type": "string",
@@ -13770,7 +13954,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Relay Lease Service URL",
-      "help": "The base URL of the lease service this Crew calls RenewCrewLease on, to hold its lease and get host tokens. Empty (the default) uses the built-in Kiro control plane URL for the Crew's Region: the sign-in profile's on the Kiro sign-in, and Relay Lease Region otherwise, us-east-1 when that is empty. Must be https:// (http:// only for a loopback port-forward).",
+      "help": "The base URL of the lease service this Crew calls RenewCrewLease on, to hold its lease and get host tokens. Empty (the default) uses the built-in Kiro control plane URL for the Crew's Region: the sign-in profile's on the Kiro sign-in, and Relay Lease Region otherwise, us-east-1 when that is empty. A set URL must name a built-in Kiro lease service host over https://, a host the KIROCREW_RELAY_LEASE_HOSTS environment variable names, or this machine's loopback for a local test lease service.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": "",

@@ -1,7 +1,8 @@
 """``browser.isolation: per_session``: each chat browses in its own browser context.
 
 Driven through ``browser_ops`` with a real ``CdpRelay`` whose upstream send is
-recorded and answered here (a new context id per ``Target.createBrowserContext``),
+recorded and answered here (a new context id per ``Target.createBrowserContext``,
+a session per ``Target.attachToTarget``, as Chrome answers them),
 and a daemon stand-in whose ``new_tab`` reads the relay's create context the way
 the relay's ``Target.createTarget`` rewrite does. Pinned: two chats get two
 contexts, a chat keeps its own on later ops and is seeded once, the person's tab
@@ -32,6 +33,18 @@ from kiro_crew.config import loader as config_loader
 from kiro_crew.dashboard.handlers import browser_live, browser_ops
 
 pytestmark = pytest.mark.asyncio
+
+
+def _chrome_reply(method: str, params: Any) -> dict[str, Any]:
+    """Chrome's answer to a send that creates no context.
+
+    The relay adopts every tab it ledgers, and the adoption reads the session id off
+    the attach reply. Without one the adoption task fails, and asyncio logs its
+    never-retrieved exception in whichever later test the collector frees it.
+    """
+    if method == "Target.attachToTarget":
+        return {"sessionId": f"S-{params['targetId']}"}
+    return {}
 
 
 class _Daemon:
@@ -98,7 +111,7 @@ def daemon(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Daemon, list[Any]
             assert params == {"disposeOnDetach": True}
             created += 1
             return {"browserContextId": f"CTX-{created}"}
-        return {}
+        return _chrome_reply(method, params)
 
     monkeypatch.setattr(relay, "send", send)
     monkeypatch.setattr(browser_live, "_current_relay", lambda: relay)
@@ -116,7 +129,7 @@ def _sent_recorder(sent: list[Any]) -> Any:
         sent.append((method, params))
         if method == "Target.createBrowserContext":
             return {"browserContextId": f"CTX-fresh-{len(sent)}"}
-        return {}
+        return _chrome_reply(method, params)
 
     return send
 

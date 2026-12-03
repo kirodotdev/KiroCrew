@@ -106,7 +106,7 @@ from kiro_crew.mcp_gateway.admission import (
 from kiro_crew.mcp_gateway.apps import sweep_spool as apps_sweep_spool
 from kiro_crew.mcp_gateway.backend import INTERNAL_STUB_PREFIXES  # noqa: F401
 from kiro_crew.mcp_gateway.backend import BackendGone  # noqa: F401 - not a seam
-from kiro_crew.mcp_gateway.backend import Backend, spawn_backend
+from kiro_crew.mcp_gateway.backend import Backend, BackendSandboxRefused, spawn_backend
 from kiro_crew.mcp_gateway.backend_tmp import sweep_all_backend_tmp  # noqa: F401
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 
@@ -166,8 +166,13 @@ from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
     _ERA_PROBE_METHOD,
     _JSONRPC_METHOD_NOT_FOUND,
     REGISTERED_CAPABILITIES,
+    _admission,
+    _attest_control_plane,
     _await_declaring_agent,
+    _barred,
+    _confined,
     _declaring_agent,
+    _drop_if_confined,
     _frame_lines,
     _handle_connection,
     _holds_answer_off_the_table,
@@ -183,6 +188,7 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_abort,
     _apply_agent_binding,
     _apply_claim,
+    _apply_confinement,
     _apply_owner_port,
     _apply_recycle_server,
     _apply_set_spawn_capacity,
@@ -216,6 +222,8 @@ from kiro_crew.mcp_gateway.daemon.diagnostics import (  # noqa: F401
 )
 from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
     _AGENT_BINDINGS,
+    _CONFINED_RUNTIMES,
+    _CONFINED_TOKENS,
     _CONN_INDEX,
     _MAX_EVICTED_KEYS,
     _MAX_MOUNT_SESSIONS,
@@ -231,7 +239,9 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
     _attested_session_key,
     _bind_agents,
     _bind_token,
+    _caller_confined,
     _caller_from_register,
+    _confine,
     _conn_index_add,
     _conn_index_discard,
     _mount_key,
@@ -240,6 +250,7 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
     _record_session_mount,
     _refresh_bound_agents,
     _register_pids,
+    _release_token,
     _resolve_peer_identity,
     _resolve_register_identity,
     _sent_by_owner,
@@ -382,6 +393,7 @@ from kiro_crew.mcp_gateway.rewriter import (  # noqa: F401
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX, resolve_secret_uris
 from kiro_crew.mcp_gateway.shutdown_budget import DRAIN_SECS, POOL_SHUTDOWN_SECS
 from kiro_crew.mcp_gateway.spill import cleanup_old_spill_files
+from kiro_crew.mcp_gateway.stub import TARGET_UNKNOWN_REASON
 from kiro_crew.mcp_gateway.stub import fallback_counts as stub_fallback_counts  # noqa: F401
 from kiro_crew.metrics import mcp_gateway_gauges
 from kiro_crew.metrics.provider import get_recorder  # noqa: F401
@@ -1555,23 +1567,36 @@ async def _acquire_backend(
         configured_folders = await asyncio.to_thread(
             _scope_hooks.launch_folders, list(args), fresh_target[3]
         )
-        backend = await spawn_backend(
-            pool_key=pool_key,
-            command=command,
-            args=list(args),
-            env=spawn_env,
-            work_dir=fresh_target[3],
-            # Containment yields only to temp keys cleared by the shared rule.
-            # ``spawn_backend`` checks them again after secret resolution, so a
-            # path hidden behind ``secret://`` cannot bypass the runtime check.
-            declared_temp_keys=accepted_temp_keys,
-            secret_env_keys=tuple(_secret_keys),
-            **(
-                {"initialize_timeout_secs": admission.initialize_timeout_for(pool_key)}
-                if admission is not None
-                else {}
-            ),
-        )
+        try:
+            backend = await spawn_backend(
+                pool_key=pool_key,
+                command=command,
+                args=list(args),
+                env=spawn_env,
+                work_dir=fresh_target[3],
+                # Containment yields only to temp keys cleared by the shared rule.
+                # ``spawn_backend`` checks them again after secret resolution, so a
+                # path hidden behind ``secret://`` cannot bypass the runtime check.
+                declared_temp_keys=accepted_temp_keys,
+                secret_env_keys=tuple(_secret_keys),
+                # The keys this server's own declaration sets: a channel token it
+                # names is kept, one only inherited from the daemon is dropped.
+                declared_env_keys=tuple(declared),
+                # The positive attestation, not the reserved name, keeps the
+                # direct exec (``backend._sandboxed_backend_argv``).
+                managed_control_plane=control_plane,
+                **(
+                    {"initialize_timeout_secs": admission.initialize_timeout_for(pool_key)}
+                    if admission is not None
+                    else {}
+                ),
+            )
+        except BackendSandboxRefused as exc:
+            # Answered as a missing target, so the stub runs the server per chat
+            # inside that chat's sandbox (``stub_link.target_unknown``).
+            raise _TargetUnknown(
+                f"{TARGET_UNKNOWN_REASON} {pool_key.server_name!r}: {exc}"
+            ) from exc
         # Security note: resolved secrets exist ONLY in the local spawn_env
         # dict passed to the child via Popen(env=...).  They are NEVER written
         # to the parent's os.environ, so /proc/<gateway_pid>/environ cannot
@@ -1761,6 +1786,14 @@ def main() -> None:
     from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV, pin_gateway_path
 
     pin_gateway_path(os.environ.pop(GATEWAY_PATH_ENV, None))
+    # The in-sandbox marker is the launcher's, for processes it confined. An
+    # inherited copy here would make every backend wrap a no-op passthrough
+    # (``sandbox_wrap``: "already inside a Kiro Crew sandbox"), so shared
+    # backends would start outside any sandbox. Dropped, as ``cli.main`` and
+    # ``mcp_entry`` drop it: a daemon that really runs inside one then fails
+    # the nested wrap and refuses the share (per chat), the closed side.
+    os.environ.pop("KIROCREW_SANDBOX_ACTIVE", None)
+    os.environ.pop("KIROCREW_SANDBOX_LEVEL", None)
     try:
         # Windows: every spawn on this loop builds its child off-loop.
         rc = asyncio.run(_amain(), loop_factory=gateway_loop_factory())

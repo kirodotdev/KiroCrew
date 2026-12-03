@@ -6,7 +6,7 @@ created: 2026-11-23
 last-audited: 2026-11-23
 audited-at: dcf3c38117
 doc-pr:
-implementation-prs: []
+implementation-prs: [41290, 41396, 41319, 41322, 44391]
 tracking-issues: [41212]
 supersedes: []
 superseded-by: []
@@ -15,7 +15,14 @@ revision: 2
 
 # RFC: Slack thread conductor
 
-- Status: draft, revision 2. Nothing is built. Acceptance is requested from a
+- Status: draft, revision 2. The four pull requests of section 9 are on main:
+  A as [#41290](https://github.com/kirodotdev/KiroCrew/pull/41290), B as
+  [#41396](https://github.com/kirodotdev/KiroCrew/pull/41396), C as
+  [#41319](https://github.com/kirodotdev/KiroCrew/pull/41319) and D as
+  [#41322](https://github.com/kirodotdev/KiroCrew/pull/41322). The
+  `slack.thread_conductor` switch exists and is off by default, and the
+  per-channel canvas of section 5 is on main as
+  [#44391](https://github.com/kirodotdev/KiroCrew/pull/44391). Acceptance is requested from a
   maintainer who owns Slack code channels; the status flips to `accepted` when
   one records it here. Every statement about today's code was checked against
   `main` at `dcf3c38117` and is cited by file and symbol.

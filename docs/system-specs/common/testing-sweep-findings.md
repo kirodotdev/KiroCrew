@@ -1190,7 +1190,10 @@ went red, or the fix lands in the wrong file and the leak stays.
   it through an inert `_InertDatagramSocket` at the module's `socket` binding (datagram
   construction only; every other socket kind passes through) that records the peer and
   answers a documentation address from `getsockname`, and asserts the peers it WOULD have
-  used -- rewriting the production peer to `8.8.8.8` fails it by name. The AF_UNIX connect
+  used -- rewriting the production peer to `8.8.8.8` fails it by name. Every other test is
+  kept off that probe and the own-host DNS worker by the rootdir floor
+  `_pin_own_host_names` (`test/conftest_floor_seams.py`), which pins the own-host set to
+  the hostname and loopback forms and never starts the worker. The AF_UNIX connect
   to `./dashboard/app.sock` was the TEST: it dodged the `sun_path` cap with
   `monkeypatch.chdir` and a relative root of `.`, which no production caller ever spells;
   `test/conftest.py`'s `short_sock_dir` passed as an ABSOLUTE root is the fix.
@@ -1869,8 +1872,8 @@ test for a bug -- and when the owner turns out to be a pool, fix the pool.
   `test_subagent_force_stop_audit.py` read `outcome == "refused"` where they assert the
   failed-kill wording -- three reds in one round, green in four. An autouse conftest reset
   now clears both tables on both sides of every test.
-- **A wall-clock barrier as a race detector.** `spec_builder/tests/test_routes_delete.py`'s
-  tombstone race parked both writers on a `threading.Barrier(3, timeout=10)`, but once the
+- **A wall-clock barrier as a race detector.** Spec Builder's `tests/test_routes_delete.py`
+  (now in the app's own repository) had a tombstone race that parked both writers on a `threading.Barrier(3, timeout=10)`, but once the
   first holds `_INDEX_LOCK` the second can never reach the barrier, so the CORRECT code
   paid the full 10 s `BrokenBarrierError` every run and told pass from fail by elapsed
   time. It now parks the first reader on an `Event`, signals the second writer's arrival

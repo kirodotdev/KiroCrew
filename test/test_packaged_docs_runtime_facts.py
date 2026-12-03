@@ -84,6 +84,12 @@ def _matrix_row(doc: str, label: str) -> dict[str, str]:
     raise AssertionError(f"row {label!r} not found")
 
 
+def test_weixin_file_send_cell_follows_the_document_channels():
+    row = _matrix_row(_read("channel-capabilities.md"), "Sends a file back to you")
+    assert "weixin" in DOCUMENT_CHANNELS
+    assert row["Weixin"] == "✅"
+
+
 def test_wecom_file_send_cell_follows_the_document_channels():
     row = _matrix_row(_read("channel-capabilities.md"), "Sends a file back to you")
     assert "wecom" in DOCUMENT_CHANNELS

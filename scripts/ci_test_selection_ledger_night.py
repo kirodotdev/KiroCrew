@@ -5,9 +5,11 @@
 
 It restores the ledger the last pass kept, reads a bounded part of the
 pull-request runs since `SINCE` with `scripts/ci_test_selection_ledger.py`, then
-reports on the whole ledger. `DIR` ends holding `ledger.jsonl`, `summary.md`
-and, unless the rates are withheld, `rates.json`, with `notes.jsonl` once a pass
-has read: the one artifact the workflow uploads, and only when this script wrote `upload=true` to `GITHUB_OUTPUT`. It
+reports on the whole ledger, then reads the Windows shard retry's new records
+with `scripts/ci_shard_retry_ledger.py`. `DIR` ends holding `ledger.jsonl`,
+`summary.md`, `retries.jsonl` and, unless the rates are withheld, `rates.json`,
+with `notes.jsonl` once a pass has read: the one artifact the workflow uploads,
+and only when this script wrote `upload=true` to `GITHUB_OUTPUT`. It
 reads `GH_TOKEN`, `GITHUB_REPOSITORY`, `DEFAULT_BRANCH`, `SINCE`, `RESTORE_RUN`,
 `START_EMPTY`, `GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY`. It posts nothing and
 changes nothing on GitHub.
@@ -46,7 +48,8 @@ the first line says how many.
 `scripts/ci_test_selection_ledger_causes.py`) is restored from the same archive
 when it holds one. An archive without it, or with one that does not read as
 notes, restores none: no note then labels a failure, and the pass goes on.
-`unread.jsonl` (the runs a pass could not read) is restored the same way.
+`unread.jsonl` (the runs a pass could not read) and `retries.jsonl` (the shard
+retry rows read so far) are restored the same way.
 
 What a pass spends
 ------------------
@@ -58,7 +61,8 @@ A notice says what the pool has, nothing is uploaded, and the exit is 0,
 because a pass that keeps out of a low pool did what it should. A request the
 restore makes that GitHub refuses for a rate limit ends the pass the same way.
 It never waits for a reset; a later tick reads the rest. The report reads the
-ledger file alone.
+ledger file alone. The shard retry records are read after it, with at most
+`ci_shard_retry_ledger.MAX_CALLS` requests of their own, held to the same reserve.
 
 Trust
 -----
@@ -82,7 +86,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-import ci_test_selection_ledger as ledger  # noqa: E402  (path set immediately above)
+import ci_shard_retry_ledger as shard_retries  # noqa: E402  (path set immediately above)
+import ci_test_selection_ledger as ledger  # noqa: E402
 import ci_test_selection_ledger_causes as causes  # noqa: E402
 import ci_test_selection_step as step  # noqa: E402
 
@@ -117,6 +122,8 @@ BY_HAND = "dispatch this workflow with `restore_run` set to a run that holds one
 RunLedger = Callable[[list[str]], int]
 # Why the pool is too low for a pass to start, None when it is not.
 Pool = Callable[[], "str | None"]
+# The shard retry's reads: the summary's last section.
+Retries = Callable[[step.Get, Mapping[str, str], Path, datetime, Pool], str]
 
 
 class Refused(Exception):
@@ -213,7 +220,7 @@ def restore(get: step.Get, env: Mapping[str, str], path: Path, today: datetime) 
         archive = step.download(get, repo, artifact, token, MAX_ARCHIVE_BYTES)
         text = step.member(archive, LEDGER_NAME, alone=False, most=MAX_LEDGER_BYTES)
         beside: dict[str, bytes] = {}
-        for name in (NOTES_NAME, causes.UNREAD_NAME):
+        for name in (NOTES_NAME, causes.UNREAD_NAME, shard_retries.RETRIES_NAME):
             try:
                 beside[name] = step.member(archive, name, alone=False, most=causes.MAX_NOTES_BYTES)
             except step.NoBundle:
@@ -267,6 +274,7 @@ def night(
     today: datetime,
     root: Path = REPO_ROOT,
     pool: Pool | None = None,
+    retries: Retries | None = None,
 ) -> list[str]:
     """One pass into `out`; the lines that head the summary.
 
@@ -314,7 +322,15 @@ def night(
     lines.append(f"Runs listed from {since} (UTC).")
     summary = out / SUMMARY_NAME
     body = summary.read_text(encoding="utf-8")
-    summary.write_text("\n\n".join(lines) + "\n\n" + body, encoding="utf-8")
+    retry_pool = pool or ledger.Budget(shard_retries.MAX_CALLS, RESERVE, root).refusal
+    # The retry count must never cost the ledger its pass: whatever it raises,
+    # the ledger is still uploaded and the section says the records were not read.
+    try:
+        tail = (retries or shard_retries.night_pass)(counted, env, out, today, retry_pool)
+    except Exception as error:  # noqa: BLE001 -- see above
+        print(f"::warning::shard retries: {type(error).__name__}: {error}")
+        tail = f"The shard retry records were not read: {type(error).__name__}.\n"
+    summary.write_text("\n\n".join(lines) + "\n\n" + body + "\n" + tail, encoding="utf-8")
     return lines
 
 
@@ -331,6 +347,7 @@ def main(
     run_ledger: RunLedger = ledger.main,
     today: datetime | None = None,
     pool: Pool | None = None,
+    retries: Retries | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     parser.add_argument("--out", required=True, help="directory the artifact's files go to")
@@ -341,7 +358,8 @@ def main(
     out.mkdir(parents=True, exist_ok=True)
     status = 0
     try:
-        night(out, env, get, run_ledger, today or datetime.now(timezone.utc), pool=pool)
+        when = today or datetime.now(timezone.utc)
+        night(out, env, get, run_ledger, when, pool=pool, retries=retries)
         text = (out / SUMMARY_NAME).read_text(encoding="utf-8")
         # The one signal the upload step reads: what `out` holds may be continued.
         _append(env.get("GITHUB_OUTPUT"), "upload=true\n")

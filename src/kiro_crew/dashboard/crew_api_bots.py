@@ -34,9 +34,10 @@ from aiohttp import web
 
 from kiro_crew import member_goals
 from kiro_crew import members as members_mod
+from kiro_crew import running_bot_turns
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
-from kiro_crew.dashboard import local_authorization, running_bot_turns
+from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -101,6 +102,23 @@ def _bot_identities(cfg: KiroCrewConfig) -> dict[str, str | None]:
     return local_authorization.bot_identities(cfg)
 
 
+def _names(now_is: dict[str, str | None], grant_id: str | None) -> list[str]:
+    if grant_id is None:
+        return list(now_is)
+    # The grant's own order, so the order says nothing of any other Bot. A grant
+    # revoked or run out between token auth's check and this read has no Bot.
+    return local_authorization.gateway_local_authorization().bots_in_range(grant_id, now_is)
+
+
+def bot_names(cfg: KiroCrewConfig, grant_id: str | None) -> list[str]:
+    """The Bot names a caller may use: the ones this module's list gives that caller.
+
+    *grant_id* is the verified app credential's grant, or ``None`` for the machine
+    owner.
+    """
+    return _names(_bot_identities(cfg), grant_id)
+
+
 def _row(cfg: KiroCrewConfig, name: str, member_id: str | None) -> tuple[dict[str, Any], str, str]:
     """One ``Bot`` (status still idle), its thread key and its member id (empty when it
     has none). Reads that Bot's files.
@@ -133,12 +151,7 @@ def _read(
     """
     cfg = KiroCrewConfig.load()
     now_is = _bot_identities(cfg)
-    if grant_id is None:
-        ids = list(now_is)
-    else:
-        # The grant's own order, so the order says nothing of any other Bot. A grant
-        # revoked or run out between token auth's check and this read has no Bot.
-        ids = local_authorization.gateway_local_authorization().bots_in_range(grant_id, now_is)
+    ids = _names(now_is, grant_id)
     page, has_more = _page(ids, after, limit)
     return [_row(cfg, name, now_is.get(name)) for name in page], has_more
 
@@ -171,12 +184,11 @@ async def _list_bots(request: web.Request) -> web.Response:
     # installed apps' list reads it, and a turn noted under this Bot's member id
     # (``running_bot_turns``): a dashboard turn (a chat, a ``POST /v1/responses`` or
     # ``/v1/chat/completions`` turn, a task review), a scheduled run of one agent,
-    # a webhook turn that runs the registered agent.
-    # shortcut: a channel turn reads idle, since it picks its agent by name and
-    # holds no member id known to be the one it runs as. So does a helper that
-    # carries the Bot's member id (a subagent, a workflow or task step, a Bot's
-    # worker session outside its own schedule), an agent sequence, and a webhook
-    # request that names another agent.
+    # a webhook turn that runs the registered agent, a channel turn noted by
+    # ``begin_channel``.
+    # shortcut: a helper that carries the Bot's member id reads idle (a subagent,
+    # a workflow or task step, a Bot's worker session outside its own schedule),
+    # and so do an agent sequence and a webhook request that names another agent.
     slots = state._slots if state is not None else {}
     running = running_bot_turns.running_member_ids()
     data: list[dict[str, Any]] = []

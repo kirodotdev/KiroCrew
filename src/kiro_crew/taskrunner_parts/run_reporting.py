@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.memory_sections import lesson_extraction_enabled
 from kiro_crew.context_assembly import inclusion
@@ -282,8 +283,12 @@ async def _call_llm_for_lesson(
         # the JSON text is left as it is, so the refusal lives in its SEL row.
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
+        # The agent spec's own PreToolUse hooks first, as on a step's turn.
         return await stream_and_collect_json(
-            client, prompt, on_event=person_only_directive_refuser(session_key, [])
+            client,
+            prompt,
+            on_event=person_only_directive_refuser(session_key, []),
+            spec_hooks=SessionSpecGate(client, session_key),
         )
     except Exception:
         logger.debug("LLM lesson extraction call failed", exc_info=True)

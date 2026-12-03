@@ -86,6 +86,7 @@ from kiro_crew.sel import sel  # noqa: F401
 # The loader's rules live in these owners; the imports below them keep every public
 # name that moved, and every name a test patches here, importable from here as the
 # same object.
+from kiro_crew.skill_runtime import audit as _audit
 from kiro_crew.skill_runtime import authoring as _authoring
 from kiro_crew.skill_runtime import auto_skills as _auto_skills
 from kiro_crew.skill_runtime import catalog as _catalog
@@ -149,7 +150,6 @@ from kiro_crew.skills_auto_model import (  # noqa: F401
 from kiro_crew.skills_body_reads import (  # noqa: F401
     _CONTENT_READ_TOOLS,
     _SHELL_READ_VERBS,
-    _SHELL_SEGMENT_RE,
     _SHELL_SKILL_PATH_RE,
     _TOOL_READ_PATH_KEYS,
     PINNED_SKILL_BODIES_CAP,
@@ -433,7 +433,8 @@ class SkillsLoader:
         # result is dropped rather than allowed to overwrite the newer state. The
         # index's own epoch covers the same race BETWEEN processes.
         self._catalog_generation = 0
-        # The newest generation a committed `drop_catalog` covers. The stored
+        # The newest generation a committed `drop_catalog` covers, carried forward
+        # by a root-set change, which stales no stored row. The stored
         # snapshot is served only while it equals `_catalog_generation`: an
         # invalidation moves the generation before it drops, so the tier is off
         # while that drop runs, and a drop that FAILS (a neighbour held the write
@@ -444,6 +445,9 @@ class SkillsLoader:
         # overtook, and a drop one of them landed is not repeated by the other.
         # Ordered before the index's own lock, never inside it.
         self._catalog_drop_lock = threading.Lock()
+        # Held across a root-set adoption and a caller's check before one, so no
+        # other adoption lands in between. Taken before `_catalog_lock`.
+        self._roots_lock = threading.RLock()
         self._closed = False
         self._disabled_apps_cache: tuple[float, frozenset[str]] | None = None
         self._released_apps_cache: tuple[float, frozenset[str]] | None = None
@@ -693,6 +697,10 @@ class SkillsLoader:
         """Walk the skills dir, extra paths, and an already-canonical project root."""
         return _catalog._iter_uncached(self, project_key)
 
+    def _project_catalog_rows(self, project_key: str) -> list[tuple[str, Path, str | None]]:
+        """The project's own rows of an uncached walk, named against the cached catalog."""
+        return _catalog._project_catalog_rows(self, project_key)
+
     def _invalidate_iter_cache(self) -> None:
         """Drop cached skill state so a just-written mutation is visible now."""
         return _catalog._invalidate_iter_cache(self)
@@ -926,6 +934,13 @@ class SkillsLoader:
         Contract and rationale: ``skill_runtime.auto_skills.find_similar``.
         """
         return _auto_skills.find_similar(self, description, threshold, exclude=exclude)
+
+    def audit(self) -> dict[str, object]:
+        """Report overlap between pending and live skills; writes nothing.
+
+        Contract and rationale: ``skill_runtime.audit.audit``.
+        """
+        return _audit.audit(self)
 
     def create_auto_skill(
         self,

@@ -8,6 +8,7 @@
  */
 
 import { boundsOf, newId, type Canvas, type Connector, type Pt, type Shape } from './canvasModel'
+import { joins } from './connectorEnds'
 
 export type Restack = 'front' | 'forward' | 'backward' | 'back'
 
@@ -58,7 +59,7 @@ export interface CanvasClip { shapes: Shape[]; connectors: Connector[] }
 export function copyShapes(b: Canvas, ids: Set<string>): CanvasClip | null {
   const shapes = b.shapes.filter(s => ids.has(s.id))
   if (!shapes.length) return null
-  return { shapes, connectors: b.connectors.filter(c => ids.has(c.from) && ids.has(c.to)) }
+  return { shapes, connectors: b.connectors.filter(c => joins(c, ids)) }
 }
 
 /**
@@ -78,7 +79,7 @@ export function pasteClip(b: Canvas, clip: CanvasClip, at?: Pt): { canvas: Canva
     void _l
     return { ...rest, id: idMap.get(s.id)!, x: Math.round(s.x + dx), y: Math.round(s.y + dy) }
   })
-  const connectors = clip.connectors.map(c => ({ ...c, id: newId('c'), from: idMap.get(c.from)!, to: idMap.get(c.to)!, route: c.route?.map(p => ({ x: p.x + dx, y: p.y + dy })) }))
+  const connectors = clip.connectors.map(c => ({ ...c, id: newId('c'), from: idMap.get(c.from!)!, to: idMap.get(c.to!)!, route: c.route?.map(p => ({ x: p.x + dx, y: p.y + dy })) }))
     .map(c => (c.route ? c : (({ route: _r, ...rest }) => { void _r; return rest })(c)))
   return { canvas: { ...b, shapes: [...b.shapes, ...shapes], connectors: [...b.connectors, ...connectors] }, ids: shapes.map(s => s.id) }
 }

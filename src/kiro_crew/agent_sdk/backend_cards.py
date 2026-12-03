@@ -631,6 +631,12 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "different question, and it is on the card as an ineffective setting where it "
         "holds"
     ),
+    "ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE": (
+        "how soon Crew's saved model list drops a model the harness stopped "
+        "advertising. A wrong membership offers a model the account is not served, or "
+        "drops one on a single cut-down answer, so it is a defect rather than a "
+        "feature a user would choose a harness by"
+    ),
     "ACP_BACKENDS_ACP_RUNTIME": (
         "which transport starts a session: one shared process demuxed by AcpRuntime, or "
         "one process per session. The user gets a session either way; a wrong membership "

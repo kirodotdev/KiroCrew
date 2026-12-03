@@ -405,6 +405,112 @@ async def test_a_refused_start_is_sent_again_with_web_entries(monkeypatch, _quie
 
 
 @pytest.mark.asyncio
+async def test_a_refused_start_waits_for_the_early_pin_of_the_session_it_keeps(
+    monkeypatch, _quiet_drain
+):
+    import asyncio
+    import functools
+    from unittest.mock import MagicMock, patch
+
+    from kiro_crew.acp.types import METHOD_SESSION_NEW, METHOD_SET_CONFIG_OPTION
+    from kiro_crew.providers import kas_start_pin
+    from kiro_crew.providers.acp import AcpProvider
+    from kiro_crew.testing.wait import async_wait_until, await_until, finished
+
+    # A model whose registry entry offers an effort, so the start pushes one.
+    pin = "claude-opus-5.5"
+    select = {
+        "type": "select",
+        "id": "model",
+        "currentValue": "auto",
+        "options": [{"value": v, "name": v} for v in ("auto", pin)],
+    }
+    # What KAS answers a concrete model write with: it serves ``effortLevel`` now.
+    with_effort = [
+        dict(select, currentValue=pin),
+        {
+            "type": "select",
+            "id": "effortLevel",
+            "currentValue": "medium",
+            "options": [{"value": v, "name": v} for v in ("low", "medium", "high", "xhigh")],
+        },
+    ]
+    rt, _sent, _users = _kas_runtime(monkeypatch, "in-force")
+    engine = rt._send_and_await
+    refused_effort_out = asyncio.Event()
+
+    async def send(method, params, timeout=None):
+        if method == METHOD_KAS_SESSION_DELETE:
+            # The refused session's pin and effort are out before it is deleted.
+            await await_until(refused_effort_out, what="the refused session's effort write")
+        result = await engine(method, params, timeout=timeout)
+        return {**result, "configOptions": [select]} if method == METHOD_SESSION_NEW else result
+
+    writes: list[tuple[str, str, str]] = []
+    held: dict[tuple[str, str], asyncio.Future] = {}
+
+    async def send_request_for_answer(method, params, on_registered=None):
+        assert method == METHOD_SET_CONFIG_OPTION
+        key = (params["sessionId"], params["configId"])
+        writes.append((*key, params["value"]))
+        answer = asyncio.get_running_loop().create_future()
+        if key[0] == "sid-1":
+            # The refused session's writes land, the worst case for the start.
+            answer.set_result({"configOptions": with_effort})
+            if key[1] == "effortLevel":
+                refused_effort_out.set()
+        else:
+            held[key] = answer
+        return answer
+
+    monkeypatch.setattr(rt, "_send_and_await", send)
+    monkeypatch.setattr(rt, "send_request_for_answer", send_request_for_answer)
+    with patch("kiro_crew.providers.acp.AcpClient"):
+        provider = AcpProvider(acp_backend=ACP_BACKEND_KAS)
+    client = MagicMock()
+    client.backend = ACP_BACKEND_KAS
+    client._model = pin
+    provider._client = client
+    provider._effort_per_model = {pin: "xhigh"}
+    provider._effort_defaults = {}
+    slot = kas_start_pin.EarlyPinSlot()
+
+    handle = await finished(
+        rt.create_session(
+            cwd="/work",
+            agent="kirocrew",
+            on_mode_set=functools.partial(kas_start_pin.start_pin_early, provider, pin, slot),
+        ),
+        "the start the sandbox rule refused once",
+    )
+    assert handle.session_id == "sid-2"
+    # The refused session's effort does not count for the session the start keeps.
+    assert provider._start_effort_applied is False
+    finish = asyncio.ensure_future(kas_start_pin.finish_early_pin(slot))
+    try:
+        await async_wait_until(
+            lambda: ("sid-2", "model") in held, describe=lambda: f"no live model write in {writes}"
+        )
+        held["sid-2", "model"].set_result({"configOptions": with_effort})
+        await async_wait_until(
+            lambda: ("sid-2", "effortLevel") in held,
+            describe=lambda: f"no live effort write in {writes}",
+        )
+        # The start still waits for the live session's pin task.
+        assert not finish.done()
+        held["sid-2", "effortLevel"].set_result({"configOptions": with_effort})
+        handled, _waited_ms = await finished(finish, "the start's wait for the live pin")
+    finally:
+        finish.cancel()
+    assert handled is True
+    assert [w for w in writes if w[0] == "sid-2"] == [
+        ("sid-2", "model", pin),
+        ("sid-2", "effortLevel", "xhigh"),
+    ]
+    assert provider._start_effort_applied is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("resume", [False, True], ids=["new", "load"])
 @pytest.mark.parametrize("policy", ["unavailable", "undecided"])
 async def test_a_start_whose_rules_could_not_be_read_stays_stopped(

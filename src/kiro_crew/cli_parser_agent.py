@@ -48,6 +48,11 @@ _ON_TAB_CLOSE_HELP = (
     "What the job's chat tab shows when a run reopens it after you closed it: "
     "'resume' (a new job's default) brings its history back, 'fresh' opens it empty"
 )
+_HEADER_HELP = (
+    "Caption each result post in Slack or a chat channel starts with, posted as typed "
+    "in place of '⏰ *Cron: <name>*' and followed by a blank line. Failure messages, "
+    "reminders and the dashboard notification keep their own"
+)
 
 # Helper for commands with examples
 _fmt = argparse.RawDescriptionHelpFormatter
@@ -382,6 +387,19 @@ Examples:
         action="store_true",
         help="Suppress auto-delivery; agent controls notifications",
     )
+    cron_add_header = cron_add.add_mutually_exclusive_group()
+    cron_add_header.add_argument(
+        "--header",
+        default=None,
+        metavar="TEXT",
+        help=_HEADER_HELP + "; an empty TEXT keeps the default",
+    )
+    cron_add_header.add_argument(
+        "--no-header",
+        dest="no_header",
+        action="store_true",
+        help="Post the job's results with no caption line",
+    )
     cron_add.add_argument(
         "--folder",
         default="",
@@ -518,6 +536,19 @@ Examples:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Suppress auto-delivery (the agent controls notifications), or deliver again",
+    )
+    cron_update_header = cron_update.add_mutually_exclusive_group()
+    cron_update_header.add_argument(
+        "--header",
+        default=None,
+        metavar="TEXT",
+        help=_HEADER_HELP + "; --header= goes back to the default caption",
+    )
+    cron_update_header.add_argument(
+        "--no-header",
+        dest="no_header",
+        action="store_true",
+        help="Post the job's results with no caption line",
     )
     cron_rm = cron_sub.add_parser("remove", help="Remove a cron job")
     cron_rm_target = cron_rm.add_mutually_exclusive_group(required=True)
@@ -812,6 +843,28 @@ Examples:
             "--repo-scope=, to target only the unscoped (global) rows."
         ),
     )
+
+
+def register_skills_parser(sub: _Commands) -> None:
+    skills_parser = cli_help.add_command(
+        sub,
+        "skills",
+        epilog="""
+Examples:
+  kirocrew skills list
+  kirocrew skills list --all --json
+  kirocrew skills show candidate-slug
+""",
+        formatter_class=_fmt,
+    )
+    skills_sub = skills_parser.add_subparsers(dest="skills_action")
+    skills_list = skills_sub.add_parser("list", help="List pending or live skills")
+    skills_scope = skills_list.add_mutually_exclusive_group()
+    skills_scope.add_argument("--live", action="store_true", help="List live skills")
+    skills_scope.add_argument("--all", action="store_true", help="List pending and live skills")
+    skills_list.add_argument("--json", action="store_true", help="Print JSON")
+    skills_show = skills_sub.add_parser("show", help="Show a pending candidate")
+    skills_show.add_argument("slug", help="Pending candidate slug")
 
 
 def register_artifact_parser(sub: _Commands) -> None:
@@ -1133,6 +1186,7 @@ def register_memory_parser(sub: _Commands) -> None:
             "member_lesson_dedup",
             "dream",
             "inject_lessons_per_turn",
+            "lesson_topic_index",
         ],
         help="Only this stage, with its counts by day",
     )

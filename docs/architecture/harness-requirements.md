@@ -137,7 +137,7 @@ The list started from the harness parity invariants and the capability card. It 
 
 | ID | Rule | Why | Edge cases | Verify |
 |---|---|---|---|---|
-| R-MOD-1 | The picker lists what the session advertises; a stored id from another harness is not sent blind. | #25671, #34090, #34062, #36249, #30890 | Degraded list must not shrink cache; `auto` absent | `ADVERTISED_MODEL_SELECTION` tests |
+| R-MOD-1 | The picker lists what the session advertises; a stored id from another harness is not sent blind. | #25671, #34090, #34062, #36249, #30890 | Degraded list must not shrink cache (codex excepted: `ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE`); `auto` absent | `ADVERTISED_MODEL_SELECTION` tests |
 | R-MOD-2 | Effort goes down one channel per harness, and a refused level is named. | #18630, #21376, #34860 | Default pseudo-model; pair ids (codex) | effort channel disjoint test |
 | R-MOD-3 | The model a turn ran on is recorded. | #30003, #29984 | Auto pick | KAS test; advertised-selection path |
 

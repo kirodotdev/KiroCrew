@@ -238,6 +238,12 @@ export interface ChatState {
    *  answered. Also kept apart from `activeSlotMoves`: such a move is a
    *  request the user made earlier, so it does not undo a later click. */
   activeSlotRequestMoves?: number
+  /** Counts the opens the person asked for that no move count records when
+   *  they start: a switch marked `pick` (see `SwitchSlotArg`), a session asked
+   *  for by a link or from another window, the active one included; and a
+   *  foreground create they started, whatever it settles to. The chat page's
+   *  own create (`automatic`) does not count. `noLaterPick` reads it. */
+  pickedOpens?: number
   /** Counts the creates, forks and resumes started in this window, so each
    *  request's origin (`captureForkOrigin`) records how many started before
    *  it. */
@@ -342,8 +348,13 @@ export interface ChatState {
    *  the API endpoint, status, and backend code available to Ask the agent
    *  while the displayed sentence stays localized. `closed` is a Back/Forward
    *  onto a session this tab saw closed (#14762). Cleared by the next
-   *  `switchSlot.pending` or the notice's dismiss. */
-  switchSlotGone: { name: string; kind: 'gone' | 'failed' | 'closed'; report?: ErrorReport } | null
+   *  announced (user-gesture) `switchSlot.pending` or the notice's dismiss;
+   *  a programmatic switch leaves it. A `failed` record carries the `key` it
+   *  is about: the pane shows it, with a Retry, only while that chat is the
+   *  active one, and a load of that chat (`switchSlot` or `refreshSlot`)
+   *  clears it. Its `reason` is the failure's own message (the host's `error`
+   *  text, or the client's status line), shown under the sentence. */
+  switchSlotGone: { name: string; kind: 'gone' | 'failed' | 'closed'; key?: string; reason?: string; report?: ErrorReport } | null
   /** The key whose last open failed transiently and stayed selected with an
    *  empty pane (`switchSlot.rejected`), until a load of it lands. Unlike
    *  `switchSlotGone` a notice dismiss does not clear it: the sidebar row reads
@@ -803,6 +814,7 @@ export const initialState: ChatState = {
   activeSlotMoves: 0,
   activeSlotAutoMoves: 0,
   activeSlotRequestMoves: 0,
+  pickedOpens: 0,
   requestSeq: 0,
   requestBurst: 0,
   activatedRequestSeq: 0,

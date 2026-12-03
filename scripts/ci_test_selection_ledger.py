@@ -1410,7 +1410,7 @@ def summarize(rows: list[Row], failures: list[Row], tiers: dict[str, Row]) -> st
         ("Misses on fork runs, reported and not fitted", [r for r in misses if r["fork"]]),
     ]
     for title, picked in groups:
-        lines += ["", f"{title}: {len(picked)}."]
+        lines += ["", causes.miss_line(title, picked, failures, picked is groups[0][1])]
         if picked:
             body = [
                 [

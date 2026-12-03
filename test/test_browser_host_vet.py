@@ -1,8 +1,11 @@
 """The URL gate's second pass (``browser_harness.host_vet``): a host NAME must not resolve inward.
 
 ``url_gate`` admits a DNS name by spelling alone; the gateway resolves it, with a
-scripted resolver here, and refuses it when any answer is not a public address.
-Pinned: each inward answer shape, a mixed answer, a public answer, an unresolved
+scripted resolver here, and refuses it when any answer is loopback, unspecified or
+link-local (also inside an IPv4-mapped or NAT64 address). Private, CGNAT, ULA,
+benchmark (fake-ip proxy) and NAT64 answers are admitted, and a literal private IP
+is still refused by ``url_gate``.
+Pinned: each inward answer shape, each admitted answer shape, a mixed answer, a public answer, an unresolved
 name (admitted, then judged by the address its document came from), the operator's loopback origins (never looked up), and every op path that
 reads the gate: navigate's landing, a redirect, tabs list, ``js`` on a named target,
 ``http_get`` (refused, or pinned to the approved addresses), and the route's check
@@ -32,10 +35,25 @@ ANSWERS: dict[str, list[str]] = {
     "loop.example": ["127.0.0.1"],
     "loop6.example": ["::1"],
     "meta.example": ["169.254.169.254"],
-    "lan.example": ["10.0.0.5"],
     "mapped.example": ["::ffff:127.0.0.1"],
-    "cgnat.example": ["100.64.0.9"],
-    "mixed.example": [PUBLIC, "10.0.0.5"],
+    "nat64loop.example": ["64:ff9b::7f00:1"],
+    "nat64meta.example": ["64:ff9b::a9fe:a9fe"],
+    "zero.example": ["0.0.0.0"],
+    "zero6.example": ["::"],
+    "ll6.example": ["fe80::1%eth0"],
+    "imds6.example": ["fd00:ec2::254"],  # cloud metadata outside link-local
+    "ecsmeta.example": ["100.100.100.200"],
+    "gcemeta6.example": ["fd20:ce::254"],
+    "mixed.example": [PUBLIC, "10.0.0.5", "127.0.0.1"],
+    # Answers real networks give for ordinary names: admitted.
+    "fakeip.example": ["198.18.0.7"],  # Clash / Surge / sing-box fake-ip TUN mode
+    "dns64.example": ["64:ff9b::5db8:d822"],  # IPv6-only network with DNS64
+    "nat64lan.example": ["64:ff9b::a00:5"],  # NAT64 of a private IPv4
+    "lan.example": ["10.20.30.40"],  # split-horizon intranet
+    "tailnet.example": ["100.101.102.103"],  # Tailscale MagicDNS
+    "vpn.example": ["172.31.5.6"],  # VPN or private endpoint
+    "lan192.example": ["192.168.1.10"],
+    "ula.example": ["fd7a:115c:a1e0::1"],
     "public.example": [PUBLIC, "2606:2800:21f:cb07:6820:80da:af6b:8b2c"],
 }
 
@@ -65,9 +83,15 @@ def run(coro: Any) -> Any:
         "loop.example",
         "loop6.example",
         "meta.example",
-        "lan.example",
         "mapped.example",
-        "cgnat.example",
+        "nat64loop.example",
+        "nat64meta.example",
+        "zero.example",
+        "zero6.example",
+        "ll6.example",
+        "imds6.example",
+        "ecsmeta.example",
+        "gcemeta6.example",
         "mixed.example",
     ],
 )
@@ -75,6 +99,38 @@ def test_a_name_with_any_inward_answer_is_refused(lookups: list[str], host: str)
     check = run(host_vet.check_url(f"http://{host}:8080/x"))
     assert check is not None and check.inward is True
     assert lookups == [host]
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "fakeip.example",
+        "dns64.example",
+        "nat64lan.example",
+        "lan.example",
+        "tailnet.example",
+        "vpn.example",
+        "lan192.example",
+        "ula.example",
+    ],
+)
+def test_a_name_with_a_private_benchmark_or_nat64_answer_is_admitted(
+    lookups: list[str], host: str, tmp_path: Path
+) -> None:
+    """Fake-ip proxies, DNS64, intranet, VPN and tailnet names keep browsing."""
+    check = run(host_vet.check_url(f"https://{host}/x"))
+    assert check == host_vet.HostCheck(False, tuple(ANSWERS[host]))
+    browser = _Browser(f"https://{host}/x")
+    browser.helpers["goto"] = {"frameId": "F"}
+    browser.remote = (ANSWERS[host][0], 443)  # the landing check agrees with the answer
+    out = run(ops.run_op("navigate", {"url": f"https://{host}/x"}, browser.ctx(tmp_path)))
+    assert out["ok"] is True, out
+
+
+@pytest.mark.parametrize("url", ["http://10.0.0.5/", "http://[fd00::1]/", "http://198.18.0.7/"])
+def test_a_literal_private_ip_url_is_still_refused(url: str) -> None:
+    """Only DNS answers get the narrower rule; the literal gate is unchanged."""
+    assert url_gate.url_allowed(url, frozenset(), 5476) is False
 
 
 def test_a_name_with_only_public_answers_passes_with_them(lookups: list[str]) -> None:
@@ -253,6 +309,12 @@ def test_the_remote_address_is_read_for_the_landed_host(lookups: list[str], tmp_
         ("http://a.example/", ("127.0.0.1", 80), True),
         ("https://a.example/", ("[::1]", 443), True),
         ("http://a.example:8080/", ("169.254.1.1", 8080), True),
+        ("http://a.example/", ("[64:ff9b::7f00:1]", 80), True),
+        ("http://a.example/", ("[::ffff:127.0.0.1]", 80), True),
+        ("http://a.example/", ("0.0.0.0", 80), True),
+        ("http://a.example/", ("10.0.0.5", 80), False),  # an intranet server
+        ("https://a.example/", ("198.18.0.7", 443), False),  # a fake-ip proxy's answer
+        ("https://a.example/", ("[64:ff9b::5db8:d822]", 443), False),  # DNS64
         ("http://a.example/", ("10.0.0.5", 3128), False),  # a proxy on its own port
         ("http://a.example/", ("", 0), False),  # from the cache or a service worker
         ("http://a.example/", (PUBLIC, 80), False),
@@ -287,11 +349,12 @@ def test_a_read_on_a_tab_that_moved_to_an_inward_name_is_refused(
 def test_tabs_list_hides_a_tab_on_an_inward_name(lookups: list[str], tmp_path: Path) -> None:
     browser = _Browser("https://public.example/")
     browser.helpers["list_tabs"] = [
+        {"targetId": "T-agent", "url": "http://meta.example/", "title": "metadata"},
         {"targetId": "T-agent", "url": "http://lan.example/", "title": "router"},
         {"targetId": "T-agent", "url": "https://public.example/", "title": "ok"},
     ]
     out = run(ops.run_op("tabs", {"action": "list"}, browser.ctx(tmp_path)))
-    assert [t["title"] for t in out["tabs"]] == ["ok"]
+    assert [t["title"] for t in out["tabs"]] == ["router", "ok"]
 
 
 def test_js_on_a_named_target_on_an_inward_name_is_refused(

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from image_destination_helpers import md_image_dest
 from tapped_option_helpers import quick_prompt_cr  # noqa: F401
 from tapped_option_helpers import BODY, LABEL, recording_builder
 
@@ -358,7 +359,7 @@ class TestTurn:
         assert store.is_dir(), user_text
         (stored,) = store.iterdir()
         stored_dest = str(stored).replace(os.sep, "/")
-        assert user_text.splitlines() == ["look", f"![image]({stored_dest})"]
+        assert user_text.splitlines() == ["look", f"![image]({md_image_dest(stored_dest)})"]
         assert downloaded and not os.path.exists(downloaded[0])
 
     @pytest.mark.asyncio

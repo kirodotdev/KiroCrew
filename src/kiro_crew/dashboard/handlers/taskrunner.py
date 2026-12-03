@@ -962,6 +962,10 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         if not fresh:
             return web.json_response({"ok": True, "slot": slot.key, "task_id": task_id})
         slot.title = f"Plan: {run.task_id}"
+        # Pinned as a reload restores a saved title, so the end of the first turn
+        # does not hand the name to the auto-titler, whose fallback echoes the summary.
+        slot._titled = True
+        slot._title_origin = "user"
         slot.append("user", summary, "msg msg-u")
         from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
 
@@ -1038,6 +1042,9 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         # The open review tab already holds this summary and its turn.
         return web.json_response({"ok": True, "slot": slot.key})
     slot.title = f"Review: {spec_name}"
+    # Pinned like the plan chat's name above.
+    slot._titled = True
+    slot._title_origin = "user"
     slot.append("user", summary, "msg msg-u")
 
     # Auto-trigger LLM response so user doesn't have to send a message
@@ -1569,6 +1576,9 @@ async def api_taskrunner_refine(request: web.Request) -> web.Response:
 
 async def api_taskrunner_refine_status(request: web.Request) -> web.Response:
     """GET /api/taskrunner/refine — poll refine progress."""
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.refine_status")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     return web.json_response(
         {

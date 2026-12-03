@@ -88,6 +88,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway.claim import send_agent_binding, stub_entry_agents
+from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -130,6 +131,9 @@ _AGENT_STARTED_REQUEST_ID = -1
 # `_meta["_claude/origin"].kind` values claude-agent-acp puts on the closing
 # usage_update of a cycle Claude Code ran on its own (its AUTONOMOUS_RESULT_ORIGINS).
 # A user turn's closing usage_update carries {"kind": "human"}, outside this set.
+# A scheduler fire (a ScheduleWakeup or cron prompt) has no origin, so its closing
+# usage_update has no `_claude/origin` key; it is still the only one in its cycle
+# that carries `cost`, which mid-turn usage_updates never do.
 _CLAUDE_AUTONOMOUS_ORIGIN_KINDS = frozenset(
     {"task-notification", "peer", "coordinator", "observer", "observer-activity"}
 )
@@ -185,7 +189,8 @@ def _starts_agent_turn(msg: JsonRpcMessage, backend: str) -> bool:
 def _ends_agent_started_turn(msg: JsonRpcMessage) -> bool:
     """True for a frame that closes the cycle an agent-started turn is reading.
 
-    The usage_update that closes a cycle Claude Code ran on its own, or a
+    The usage_update that closes a cycle Claude Code ran on its own (an
+    autonomous origin, or a scheduler fire's: ``cost`` and no origin), or a
     response. No request is sent under that turn's id, so a response to a
     request sent before the turn began answers a wait that already ended,
     usually a prompt whose turn ended here, and the frames read were that
@@ -198,7 +203,9 @@ def _ends_agent_started_turn(msg: JsonRpcMessage) -> bool:
     if kind != UPDATE_USAGE:
         return False
     meta = update.get("_meta")
-    origin = meta.get("_claude/origin") if isinstance(meta, dict) else None
+    if not isinstance(meta, dict) or "_claude/origin" not in meta:
+        return "cost" in update
+    origin = meta["_claude/origin"]
     return isinstance(origin, dict) and origin.get("kind") in _CLAUDE_AUTONOMOUS_ORIGIN_KINDS
 
 
@@ -239,7 +246,8 @@ async def _bind_stub_agents(client: AcpClient, params: dict) -> None:
     so every stub entry counts, including the ones nested in a KAS session's
     custom agents and the ones a launch harness (Strands, pi, claude) mounts
     through its launch file rather than the wire array, which is left empty.
-    No-op without a token, a gateway socket, a live process or a stub entry.
+    No-op without a token, a gateway socket or a live process, and without a
+    stub entry unless the runtime is confined (``claim.send_agent_binding``).
     """
     token = getattr(client, "_stub_session_token", "")
     socket_path = getattr(client, "_mcp_gateway_socket", None)
@@ -252,8 +260,16 @@ async def _bind_stub_agents(client: AcpClient, params: dict) -> None:
     launched = getattr(client, "_launch_mcp_servers", None)
     if launched:
         agents = agents | stub_entry_agents({"mcpServers": launched})
-    if agents:
-        await send_agent_binding(socket_path, process.pid, token, agents)
+    # Sent with no agents too: ``send_agent_binding`` then names only a
+    # confined runtime, and sends nothing for any other.
+    await send_agent_binding(
+        socket_path,
+        process.pid,
+        token,
+        agents,
+        acp_backend=getattr(client, "_acp_backend", ""),
+        sandbox_mode=confinement_mode(client),
+    )
 
 
 async def _send_request(
@@ -1261,7 +1277,13 @@ async def _drain_notifications(
         params = msg.params or {}
         update = params.get("update", {})
         if isinstance(update, dict) and update.get("sessionUpdate") == UPDATE_CONFIG_OPTION:
-            self._handle_config_option_update(msg)
+            # A report naming another session is not stored, but the drift check
+            # below still reads it, as it reads the mode reports (H13: membership).
+            if (
+                not self._handle_config_option_update(msg)
+                and self.backend in ACP_BACKEND_FORBIDDEN_MODES
+            ):
+                self._drain_mode_reports.append(update)
         elif (
             isinstance(update, dict)
             and update.get("sessionUpdate") == UPDATE_CURRENT_MODE
@@ -1286,9 +1308,9 @@ async def _drain_notifications(
         _capture_config_update(msg)
         _capture_agent_switched(msg)
         # Frames below the floor were buffered by an EARLIER session attempt
-        # (a session/load that failed before the fallback session/new). The
-        # OAuth and config captures above still want them — the user must
-        # answer that authorization either way — but the report must not
+        # (a session/load that failed before the fallback session/new). OAuth
+        # still wants them (the user must answer either way; the config handler
+        # skips them, as they name the failed session), but the report must not
         # credit this session with a server that reported to another attempt.
         if idx >= self._mcp_report_frame_floor:
             # Owned by construction: this transport runs one session per

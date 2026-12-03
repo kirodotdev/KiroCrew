@@ -646,6 +646,8 @@ from kiro_crew.acp.types_stop import (  # noqa: E402,F401 - re-exported for impo
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_CONTENT_FILTERED_WIRE,
     STOP_REASON_END_TURN,
+    STOP_REASON_MAX_TOKENS,
+    STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
@@ -943,6 +945,13 @@ class AcpEvent:
     #: carried no result payload; a measured empty payload has byte length 0.
     tool_output_digest: str = ""
     tool_output_bytes: int = -1
+    #: The redacted result up to ``hook_output.SPEC_HOOK_OUTPUT_CHAR_CAP``, for a
+    #: hook Kiro Crew runs in kiro-cli's place; empty unless ``tool_output`` holds
+    #: only part of it (the ACP layer cut it to
+    #: ``session_directive.MAX_TOOL_RESULT_CHARS``).
+    hook_tool_output: str = ""
+    #: True when ``hook_tool_output`` holds only part of the redacted result.
+    hook_tool_output_cut: bool = False
     #: ``(fingerprint, section)`` for every credential redacted from the result,
     #: from ``security.credential_sources.tool_output_fingerprints``. Keyed
     #: digests only: the dashboard uses them to name where a credential in a
@@ -1182,6 +1191,10 @@ class AcpEvent:
     child_calls_marked: bool = False
     #: KAS ``_meta.kiro.autoApproval.by`` (``classifier``/``preset``) on a request, else ``""``.
     kas_auto_approval: str = ""
+    #: True when the shell this request's command would run in on Windows is KNOWN
+    #: to start without loading a profile (``kas_engine_features.engine_shell_loads_no_profile``).
+    #: False keeps the name-grant profile refusal.
+    shell_loads_no_profile: bool = False
     # Canonical, NON-model-authored tool identity from adapter-authored
     # ``_meta.kiro`` or ``_meta.goose`` (see ``_dispatch._kiro_tool_name``).
     # ``title`` is LLM-authored prose — for shell tools ``select_tool_title``
@@ -1215,10 +1228,9 @@ class AcpEvent:
     #: second ``tool_call`` frame named the same id differently in the turn; empty
     #: on every other backend.
     deepseek_tool_name: str = ""
-    #: claude-agent-acp's own ``_meta.claudeCode.toolName`` on a claude ``tool_call``
-    #: frame, when it names an MCP tool (``mcp__<server>__<tool>``); empty for a
-    #: built-in and on every other backend. Adapter-authored, never the title.
-    #: Read by ``ToolCallState.identity_of`` alone, for Crew's own server.
+    #: claude-agent-acp's ``_meta.claudeCode.toolName`` on a call or refinement.
+    #: Includes built-in names so a directive selector can distinguish an
+    #: explicit tool name from an absent stamp. Empty on other backends.
     claude_mcp_tool_name: str = ""
     #: Why a DeepSeek Harness READ_ONLY turn refuses this request outright: its
     #: launch did not prove stock dsh registers the read tools. Set only on a

@@ -237,8 +237,8 @@ export default [
       // Stated as a false-negative class, per this file's convention: user-visible
       // copy added to one of these modules will not be reported -- keep them
       // stylesheet-only, and put anything a person reads in the component with
-      // `i18nT`. Verified copy-free rather than assumed: none of these four
-      // imports `i18nT` or `useTranslation`.
+      // `i18nT`. Verified copy-free rather than assumed: none of them imports
+      // `i18nT` or `useTranslation`.
       //
       // Listed as EXACT PATHS, not a `src/apps/*/styles.ts` glob, for the reason
       // stated above for the srcdoc pair: the false-negative note is only true of
@@ -246,10 +246,7 @@ export default [
       // outside this gate sight-unseen, including one where someone later writes
       // `content: "…"` copy or misfiles a string. One config line per new app is
       // the cost of keeping the ratchet's shape.
-      'src/apps/crew-companion/styles.ts',
-      'src/apps/design-critique/styles.ts',
       'src/apps/file-explorer/styles.ts',
-      'src/apps/md-notebook/styles.ts',
       // Emits runnable shell text, not copy: the output is pasted into a terminal
       // and executed, so translating a `curl` invocation, an `openssl` flag or a
       // header name would produce a snippet that fails. Exempted by exact path;
@@ -282,8 +279,6 @@ export default [
       // or render path), so the filename IS the boundary and its consumer
       // `LexicalComposerInput.tsx` stays fully covered.
       'src/components/domDeleteKeys.ts',
-      // CSS text injected through <style>; a stylesheet is not translatable copy.
-      'src/apps/spec-builder/inlineStyles.ts',
       // Inline `style.cssText` declarations for the fixed auth banners in
       // `api/client.ts`. The module imports nothing and touches no DOM; the
       // banners' words stay in `client.ts`, still gated. False-negative class:
@@ -1185,11 +1180,6 @@ export default [
               '^RegExp$',
               // HTTP and serialisation: header names, endpoints, content types.
               'fetch', '\\w*[Hh]eaders?\\.\\w+', 'JSON\\.\\w+', 'encodeURI(Component)?',
-              // Notes app HTTP wrappers around `fetch`: their string args are the
-              // method verb and the endpoint path (`/note?path=…`), never copy —
-              // same class as `fetch` directly above. Uniquely named so the
-              // exclusion cannot mask a `call(...)`/`vq(...)` callee elsewhere.
-              '^mdnbCall$', '^mdnbVaultQuery$',
               // App-local request helpers. Their first argument is an endpoint path
               // (often a template literal carrying a query string), which is the
               // same machine value `fetch` above is excluded for.
@@ -1416,28 +1406,6 @@ export default [
   // here later belongs in the catalog, not under this exemption.
   {
     files: ['src/lib/dashboardTiming.ts'],
-    rules: {
-      'i18next/no-literal-string': 'off',
-    },
-  },
-
-  // A pure-CSS module: one template literal of scoped style rules (hover/focus
-  // states inline styles cannot express) injected via a <style> tag. It contains
-  // selectors and declarations, never user-visible copy. The Tailwind/CSS shape
-  // exemption cannot cover it — full CSS rules carry `{`/`}`/`;`, and widening
-  // that character class would also exempt comma-joined prose like
-  // `'no results, try again'`. Scoped to this one file for the same reason as
-  // `commitProfiler.tsx` above: a shape rule cannot express "CSS, but only in
-  // this module", and any copy later added to this file belongs in the catalog,
-  // not here — keep this module CSS-only.
-  {
-    files: [
-      'src/apps/md-notebook/styles.ts',
-      // Same class as Notes: a CSS-in-TS string injected via <style>, never copy.
-      // Editing a selector inside CC_CSS otherwise fails [added-lines] because the
-      // whole template sits under an ALL-CAPS declarator.
-      'src/apps/crew-companion/styles.ts',
-    ],
     rules: {
       'i18next/no-literal-string': 'off',
     },

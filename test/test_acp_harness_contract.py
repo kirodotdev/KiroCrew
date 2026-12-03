@@ -280,6 +280,24 @@ async def test_kiro_spawn_refuses_a_workspace_overlapping_the_agents_tree(
 
 
 @pytest.mark.asyncio
+async def test_kiro_spawn_refuses_a_managed_spec_kiro_cli_cannot_load(
+    found_binary, kiro_gates_pass, monkeypatch, tmp_path
+):
+    """A ``kirocrew.json`` the self-heal left damaged is refused before kiro-cli runs,
+    naming Kiro CLI and a remedy. Red before: kiro-cli started and the chat got no reply."""
+    from kiro_crew.acp.session_handle import AcpRuntimeError
+
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (agents / "kirocrew.json").write_text("{ this is not json", encoding="utf-8")
+    monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: agents)
+    monkeypatch.setattr(agent_mod, "ensure_agent_materialized", lambda agent: True)
+    monkeypatch.setattr(agent_mod, "_decline_shared_agent_home", lambda audit=True: None)
+    with pytest.raises(AcpRuntimeError, match="cannot start agent 'kirocrew' on Kiro CLI: "):
+        await harness_for(ACP_BACKEND_KIRO).resolve_spawn(_ctx(tmp_path, agent="kirocrew"))
+
+
+@pytest.mark.asyncio
 async def test_kiro_spawn_survives_a_failed_materialization(
     found_binary, kiro_gates_pass, monkeypatch, tmp_path
 ):
@@ -771,6 +789,25 @@ async def test_kas_projection_refuses_an_untranslatable_spec(
     monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", _boom)
     with pytest.raises(AcpRuntimeError, match="cannot project agent"):
         await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
+
+
+@pytest.mark.asyncio
+async def test_kas_projection_of_an_unreadable_spec_file_says_what_to_do(
+    kas_projection_stubbed, monkeypatch, tmp_path
+):
+    """A spec file that cannot be read names the harness and a remedy. Red before:
+    ``cannot project agent 'a' onto KAS: ...`` and nothing to act on."""
+    from kiro_crew.acp.kas_agents import AgentSpecFileError
+    from kiro_crew.acp.session_handle import AcpRuntimeError
+
+    def _boom(d, a, spec, **_kw):
+        raise AgentSpecFileError("agent spec a.json is unreadable: denied", unreadable=True)
+
+    monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", _boom)
+    with pytest.raises(AcpRuntimeError) as caught:
+        await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
+    assert str(caught.value).startswith("cannot start agent 'a' on Kiro Agent: ")
+    assert "Fix the file's permissions" in str(caught.value)
 
 
 @pytest.mark.asyncio

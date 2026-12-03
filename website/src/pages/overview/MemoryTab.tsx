@@ -18,6 +18,7 @@ import {
   MemoryScopeNotice,
   MemoryStoreNotices,
   MemoryStoreStats,
+  MemoryStoreUsersRow,
   MemoryStoreSwitcher,
   useMemoryStores,
 } from './MemoryStoreCard'
@@ -29,6 +30,7 @@ import MemoryFailuresCard from './MemoryFailuresCard'
 import MemberMemoryPanel from './MemberMemoryPanel'
 import MemoryPageShell from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
+import { MEMORY_PAGE_POLL_MS, useReturnCount } from './memoryPage/useReturnCount'
 import MemoryDocCard from './MemoryDocCard'
 import Modal from '../../components/Modal'
 import { useConfirm } from '../../components/ConfirmDialog'
@@ -205,7 +207,19 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
     liveRead.current = null
     setStoreChanges(n => n + 1)
   }, [stores.dataUpdatedAt, stores.data])
-  const trigger = refreshTrigger + storeChanges
+  // A change made from a terminal sends no event, and a store list whose counts
+  // did not move can still hide a changed row: coming back to the page re-reads
+  // it all, and so does a page left open, on a timer. Neither re-reads under an
+  // open draft or a focused document editor (a pending read disables the editor
+  // and drops its focus); the draft closing, or the next tick once the editor
+  // has lost focus, catches up on what was held.
+  const [dirty, setDirty] = useState(false)
+  const returns = useReturnCount(MEMORY_PAGE_POLL_MS)
+  const [cues, setCues] = useState(0)
+  useEffect(() => {
+    if (!dirty && !(document.activeElement instanceof HTMLTextAreaElement)) setCues(returns)
+  }, [dirty, returns])
+  const trigger = refreshTrigger + storeChanges + cues
   const [store, setStore] = useState(() => {
     const selected = new URLSearchParams(window.location.search).get('store') || ''
     return selected === 'default' ? '' : selected
@@ -221,7 +235,6 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
   useEffect(() => {
     if (selectedStore !== undefined) setStore(selectedStore === 'default' ? '' : selectedStore)
   }, [selectedStore])
-  const [dirty, setDirty] = useState(false)
   useSidePanelLeaveGuard(() => !dirty || window.confirm(i18nT('memoryV2.leave_discard_explanation')), dirty)
   useEffect(() => {
     if (!dirty) return
@@ -256,12 +269,13 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
   }
   const switcher = <MemoryStoreSwitcher store={store} onStoreChange={choose} />
   const notices = <MemoryStoreNotices store={store} />
+  const switcherLine = <MemoryStoreUsersRow store={store} />
   return <>
-    {store ? identityReady ? <MemberMemoryPanel key={store} store={store} summary={selected!} switcher={switcher} notices={notices} onDirtyChange={setDirty} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} focusLessonKey={store === landingStore.current && focus === MEMORY_FOCUS_LESSONS ? focusLessonKey ?? undefined : undefined} /> : <div className="space-y-4">{/* No switcher until the owner loads: it would name the store by its directory. */}<Card>
+    {store ? identityReady ? <MemberMemoryPanel key={store} store={store} summary={selected!} switcher={switcher} switcherLine={switcherLine} notices={notices} onDirtyChange={setDirty} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} focusLessonKey={store === landingStore.current && focus === MEMORY_FOCUS_LESSONS ? focusLessonKey ?? undefined : undefined} /> : <div className="space-y-4">{/* No switcher until the owner loads: it would name the store by its directory. */}<Card>
       {stores.isPending && !queryReadFailed(stores) ? <div role="status" aria-busy="true" className="flex min-w-0 items-center gap-3">
         <Skeleton className="h-12 w-12 shrink-0 motion-reduce:animate-none" />
         <div className="min-w-0 flex-1 space-y-2">
-          <p className="text-[13px] text-muted">{i18nT('memoryV2.identity_loading')}</p>
+          <p className="text-[13px] text-muted">{i18nT('pages.overview.memoryTab.loading')}</p>
           <Skeleton className="h-4 w-48 max-w-full motion-reduce:animate-none" />
           <Skeleton className="h-3 w-32 max-w-full motion-reduce:animate-none" />
         </div>
@@ -278,7 +292,7 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
           }}>{i18nT('pages.kiroCrewAgentsPage.open_crew_manager')}</Btn>
         </div>
       </>}
-    </Card></div> : <GlobalMemoryTab switcher={switcher} notices={notices} refreshTrigger={trigger} onDirtyChange={setDirty} focusLessons={focus === MEMORY_FOCUS_LESSONS} focusLessonKey={store === landingStore.current ? focusLessonKey ?? undefined : undefined} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} />}
+    </Card></div> : <GlobalMemoryTab switcher={switcher} switcherLine={switcherLine} notices={notices} refreshTrigger={trigger} onDirtyChange={setDirty} focusLessons={focus === MEMORY_FOCUS_LESSONS} focusLessonKey={store === landingStore.current ? focusLessonKey ?? undefined : undefined} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} />}
     {pendingStore !== null && <Modal open title={i18nT('memoryV2.discard_title')} onClose={() => setPendingStore(null)}><div className="flex flex-col gap-3">
       <p className="text-[13px]">{i18nT('memoryV2.discard_explanation')}</p>
       <div className="flex flex-wrap gap-2">
@@ -289,7 +303,7 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
   </>
 }
 
-function GlobalMemoryTab({ switcher, notices, refreshTrigger, onDirtyChange, focusLessons = false, focusLessonKey, focusFailures = false, focusGraph = false }: { switcher: ReactNode; notices: ReactNode; refreshTrigger: number; onDirtyChange?: (dirty: boolean) => void; focusLessons?: boolean; focusLessonKey?: string; focusFailures?: boolean; focusGraph?: boolean }) {
+function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDirtyChange, focusLessons = false, focusLessonKey, focusFailures = false, focusGraph = false }: { switcher: ReactNode; switcherLine: ReactNode; notices: ReactNode; refreshTrigger: number; onDirtyChange?: (dirty: boolean) => void; focusLessons?: boolean; focusLessonKey?: string; focusFailures?: boolean; focusGraph?: boolean }) {
   const queryClient = useQueryClient()
   // The failed-session link leaves this tab; through the same guard as the
   // outer tab's exits, since the drafts held here are what the guard protects.
@@ -760,9 +774,9 @@ function GlobalMemoryTab({ switcher, notices, refreshTrigger, onDirtyChange, foc
       }),
     })
   }
-  const globalLabel = i18nT('pages.kiroCrewAgentsPage.global_memory_v1')
+  const globalLabel = i18nT('memoryPage.global_memory')
   return (<>
-    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={focusFailures ? 'failures' : focusGraph ? 'graph' : 'memories'} canCreate canRecall onCreated={() => { void showLessons('load') }}
+    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={focusFailures ? 'failures' : focusGraph ? 'graph' : 'memories'} canCreate canRecall onCreated={() => { void showLessons('load') }}
       memories={controls => <>
         {/* With vector memory off the store has no records to list; its lessons are the card below. */}
         {!(vectorSettled && !vectorActive) && <MemoryList jump={controls.jump} store="default" storeName={globalLabel} privateMemory={false} focusKey={focusLessons ? focusLessonKey : undefined} focusLessons={focusLessons}

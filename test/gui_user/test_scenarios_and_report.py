@@ -26,8 +26,8 @@ SEED_HOME_PY = Path(__file__).resolve().parents[2] / "scripts" / "gui-user-test"
 
 
 SHIPPED_SMOKE = {
-    "apps-discover-enable-notes",
-    "apps-discover-enable-research-lab",
+    "apps-discover-enable-issue-radar",
+    "apps-library-enable-code-review-sage",
     "artifacts-library-table-and-kind-filter",
     "auth-sign-in-card-signed-out",
     "capabilities-agents-list-and-open-editor",
@@ -353,7 +353,7 @@ class TestShippedScenarios:
             "knowledge": ["knowledge-add-folder-source-and-scan"],
             "artifacts": ["artifacts-library-table-and-kind-filter"],
             "files": ["chat-files-side-panel-browse"],
-            "apps": ["apps-discover-enable-notes", "apps-discover-enable-research-lab"],
+            "apps": ["apps-discover-enable-issue-radar", "apps-library-enable-code-review-sage"],
             "task-runner": ["taskrunner-projects-page-compose"],
             "schedule": [
                 "schedule-add-cron-job",

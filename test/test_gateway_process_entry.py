@@ -19,14 +19,15 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import agent_scratch
+from kiro_crew import agent_scratch, staging
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.dashboard import side_readonly_spec
+from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 from kiro_crew.slack import gateway as gw
 
 _TASK_GLOBALS = (
@@ -168,6 +169,20 @@ async def test_each_background_loop_wakes_and_runs_every_step(
     seams.beacon.assert_called_once()
     seams.orchestrator.run.assert_awaited_once()
     seams.orchestrator._stop_memory_startup.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_the_hourly_wake_sweeps_the_masked_transfer_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A snapshot build or restore stages there, so a tree a killed run left is reclaimed."""
+    _seams(monkeypatch, fail=False)
+    sweep = MagicMock(name="sweep_staging", return_value=0)
+    monkeypatch.setattr(staging, "sweep_staging", sweep)
+
+    await _run_and_settle()
+
+    assert call(leaf=STAGING_DIR_LEAF) in sweep.call_args_list
 
 
 @pytest.mark.asyncio

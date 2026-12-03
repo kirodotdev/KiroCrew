@@ -8,6 +8,7 @@ slug collision with an existing record.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -39,7 +40,7 @@ from kiro_crew.security import is_sensitive_path
 
 def _collect_session_docs(
     conversation_log: Any,
-    saved_map: dict[str, str],
+    saved_map: Mapping[str, str],
     session_key: str | None = None,
     *,
     indexed: bool = False,
@@ -150,7 +151,7 @@ def _collect_session_docs(
 
 def _scan_session_docs(
     conversation_log: Any,
-    saved_map: dict[str, str],
+    saved_map: Mapping[str, str],
     session_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Display-safe session-doc scan for the ``/session-docs`` API.
@@ -301,6 +302,37 @@ def _materialize_and_pin(
     return store.set_pinned(art.slug, True), _collision_report(art)
 
 
+class _PinnedSourcePaths(Mapping[str, str]):
+    """Pinned artifacts by backing file path → slug, read on the first lookup.
+
+    Each session doc reports saved-status and a slug to unsave against from
+    this map. Building it reads every artifact's ``meta.json``, and a scan that
+    finds no document never looks a path up, so it never pays for that read.
+    """
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._map: dict[str, str] | None = None
+
+    def _loaded(self) -> dict[str, str]:
+        if self._map is None:
+            self._map = {
+                a.source_path: a.slug
+                for a in self._store.list()
+                if getattr(a, "source_path", "") and getattr(a, "pinned", False)
+            }
+        return self._map
+
+    def __getitem__(self, key: str) -> str:
+        return self._loaded()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._loaded())
+
+    def __len__(self) -> int:
+        return len(self._loaded())
+
+
 async def api_artifact_session_docs(request: web.Request) -> web.Response:
     """GET /api/artifacts/session-docs — virtual list of non-code documents
     produced across all chat sessions (the "All" firehose). Read-only; creates
@@ -327,14 +359,7 @@ async def api_artifact_session_docs(request: web.Request) -> web.Response:
     session = request.query.get("session") or None
 
     def work() -> list[dict[str, Any]]:
-        # Map pinned artifacts by their backing file path → slug, so each
-        # session doc can report saved-status and a slug to unsave against.
-        saved_map = {
-            a.source_path: a.slug
-            for a in store.list()
-            if getattr(a, "source_path", "") and getattr(a, "pinned", False)
-        }
-        return _scan_session_docs(clog, saved_map, session)
+        return _scan_session_docs(clog, _PinnedSourcePaths(store), session)
 
     try:
         docs = await _run_off_loop(work)

@@ -50,6 +50,7 @@ import { SettingsLink } from './SettingsLink'
 import { useAppDispatch, useAppSelector, useAppStore } from '../store'
 import { clearPaneReady, removeWarm, setActiveId, setPaneReady, setUnread, setWarm, type RelayTab, type WarmConn } from '../store/instancesSlice'
 import InstanceTabBar, { visibleInstanceTabs, chainRows, useCrewPins, toggleCrewPin, useCrewSwitcherStableOrder, setStableOrder } from './InstanceTabBar'
+import { crewIconOf, useCrewIcons } from './crewIcons'
 import { isEmbeddableLoopbackOrigin, parseLoopbackOriginPort, resolveTunnelOrigin } from '../lib/tunnelOrigin'
 import {
   CURSOR_AWAY_CANCEL_TYPE,
@@ -91,6 +92,7 @@ import { PANE_ACTIVE_SLOT_TYPE, PANE_SLOT_HINT_PARAM, readPaneSlot, rememberPane
 import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
+import { instancesPollInterval } from '../utils/instancesDisabled'
 import { canProbePanePort, panePortUrl, probePanePort, sshForwardCommand, type PanePortProbe } from '../utils/panePortProbe'
 import type { ErrorReport } from '../utils/errorReport'
 import { isElectron, isLinuxFramelessElectron, isWinElectron } from '../lib/electron'
@@ -238,6 +240,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // bar does. Reactive like the pins: a change re-broadcasts the model, and an
   // embedded toggle routes back here via `mc-set-stable-order`.
   const [stableOrder] = useCrewSwitcherStableOrder()
+  // Each crew's icon, relayed per tab for the same reason: a pane cannot read this realm's store.
+  const crewIcons = useCrewIcons()
   // Relayed in the host model (`HostModel.chatCompleteNotify`).
   const chatCompleteNotify = useChatCompleteNotify()
   // Focus mode is a property of the WINDOW, not of one pane: a remote crew shown
@@ -256,11 +260,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const embedded = isEmbeddedPane()
 
   // Poll so token_ttl_remaining (and connection dots) stay current; this also
-  // drives the proactive token-refresh effect below.
+  // drives the proactive token-refresh effect below. Not while the feature is
+  // off: that answer holds until the key is invalidated.
   const instancesQuery = useQuery({
     queryKey: ['instances'],
     queryFn: () => api.listInstances(),
-    refetchInterval: 60_000,
+    refetchInterval: instancesPollInterval,
     enabled: !embedded,
   })
   const warmCap = instancesQuery.data?.warm_set_cap || WARM_SET_CAP_AUTO_CEILING
@@ -286,8 +291,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   }, [dispatch, setSearchParams])
   const openFromTopBarRef = useRef(openFromTopBar)
   openFromTopBarRef.current = openFromTopBar
-  const relayRef = useRef({ crews: relayCrews, tabs: relayTabs })
-  relayRef.current = { crews: relayCrews, tabs: relayTabs }
+  const relayRef = useRef({ crews: relayCrews, tabs: relayTabs, refreshOnOpen: relayViewer.refreshOnOpen })
+  relayRef.current = { crews: relayCrews, tabs: relayTabs, refreshOnOpen: relayViewer.refreshOnOpen }
   const warmSet = useCrewWarmSet()
 
   // Current warm map in a ref so the refresh callback (used by the long-lived
@@ -753,6 +758,11 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // panes) via the module store, keeping the set one shared value.
         const id = (data as { id?: unknown }).id
         if (typeof id === 'string' && id) toggleCrewPin(id)
+      } else if (data.type === 'mc-relay-crews-watched') {
+        // The pane's switcher opened, and it lists this window's Remote Crews rows:
+        // the person is looking at them, so re-read the list as the top bar's own
+        // open does. Only from the pane in front: the only one sent the rows.
+        if (relayPaneBridge() && id === activeIdRef.current) relayRef.current.refreshOnOpen()
       } else if (data.type === 'mc-open-remote-crews') {
         // The pane's Add remote crew / Settings: this window owns the Remote Crews window.
         openRemoteCrewsWindow((data as { add?: unknown }).add === true)
@@ -1442,6 +1452,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           pathParent: parentName,
           brokenAt,
           transport: i.connection_method === 'fargate' ? 'fargate' as const : usesSsmTransport(i) ? 'ssm' as const : 'ssh' as const,
+          icon: crewIconOf(crewIcons, i.id),
         }),
       )
       const selfInst = insts.find(i => i.id === id)
@@ -1475,7 +1486,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         crewPopout: CREW_POPOUT_VERSION,
       }
     },
-    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify],
+    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify],
   )
 
   // Post the model into one embedded pane, addressed to its exact loopback
@@ -1532,7 +1543,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // to a loopback frame.
   useEffect(() => {
     for (const id of Object.keys(warm)) postModelTo(id)
-  }, [warm, activeId, unread, macInset, winInset, linuxInset, winCaptionReserve, instancesQuery.data, postModelTo, pinnedCrews, stableOrder, chatCompleteNotify])
+  }, [warm, activeId, unread, macInset, winInset, linuxInset, winCaptionReserve, instancesQuery.data, postModelTo, pinnedCrews, crewIcons, stableOrder, chatCompleteNotify])
 
   // Keep warm iframes mounted across Local<->remote switches (hide-not-unmount).
   // Also render when the active tab is a remote instance with no warm iframe

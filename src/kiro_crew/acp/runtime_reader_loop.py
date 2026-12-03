@@ -1015,9 +1015,7 @@ async def _follow_shared_model_picker(self: AcpRuntime, params: object) -> None:
     # Stamped before the vault read yields, so two views whose reads finish out of
     # order still land in the order the engine sent them.
     seq = kas_model_catalog.next_hidden_models_seq()
-    identity = await asyncio.to_thread(
-        kas_model_catalog.vault_identity, getattr(self._harness, "spawn_machine_auth", None)
-    )
+    identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, self._harness)
     kas_model_catalog.record_hidden_models(hidden, identity=identity, seq=seq)
 
 

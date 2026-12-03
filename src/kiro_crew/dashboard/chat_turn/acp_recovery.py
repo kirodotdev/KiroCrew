@@ -45,7 +45,9 @@ from kiro_crew.llm_helpers import (
     acp_error_is_pipe_death,
     acp_error_is_server_error,
     acp_error_is_throttle,
+    acp_error_is_transient,
     acp_error_needs_fresh_credentials,
+    connection_recovery_open,
     connection_retry_delay,
     credential_give_up_text,
 )
@@ -81,9 +83,10 @@ if TYPE_CHECKING:
         _discard_unanswered_attempt,
         _recovery_delay,
         _shared_dependency_delay,
+        _turn_retry_outcomes,
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _session_stop_generation, _stop_pressed
-    from kiro_crew.dashboard.chat_turn.turn_failures import _on_acp_error_card
+    from kiro_crew.dashboard.chat_turn.turn_failures import _on_acp_error_card, _on_error
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
         _queue_recovery,
         _replay_owes_delivery,
@@ -1147,6 +1150,63 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
             # Verbatim replay, same rule as in _on_acp_transient_retry.
             payload=payload_for_replay(_is_synthetic),
         )
+
+
+async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool:
+    """Take the pre-token transient ladder's next step: a retry, or a fallback-model swap.
+
+    False when neither applies: output streamed, the error is not transient, or the
+    same-model budget is spent and no fallback takes the turn.
+    """
+    slot = turn.slot
+    if turn._turn_emitted or not acp_error_is_transient(exc):
+        return False
+    if slot._transient_5xx_retries < TRANSIENT_RETRIES or connection_recovery_open(
+        exc, slot._transient_ladder_started
+    ):
+        await _on_acp_transient_retry(turn, exc)
+        return True
+    if (
+        turn._prompt_depth == 0
+        # A failed claim has no session to swap and still holds the dispatch lock,
+        # which the swap takes too.
+        and turn.client is not None
+        # Kiro's per-user rate limit is shared by every model: a swap cannot
+        # clear it, so the turn ends on its own error row instead.
+        and getattr(exc, "user_rate_limit", False) is not True
+        and not _should_suppress_requeue(slot)
+        and (candidate := await _fallback_swap_for_turn(slot, turn.client)) is not None
+    ):
+        await _on_acp_transient_exhausted(turn, exc, candidate)
+        return True
+    return False
+
+
+async def _on_request_timeout(turn: _ChatTurn, exc: BaseException, *, agent_started: bool) -> None:
+    """A control-plane request timed out: before any token it takes the transient ladder.
+
+    A session-start or MCP-readiness timeout keeps its own counters and card, so it
+    goes straight to the error row, as does any timeout once output streamed.
+    """
+    on_ladder = not (
+        agent_started
+        or turn._turn_emitted
+        or getattr(exc, "session_start_failed", False) is True
+        or getattr(exc, "mcp_readiness_timeout", False) is True
+    )
+    if on_ladder and await _pre_token_transient_step(turn, exc):
+        return
+    await _on_error(turn, exc)
+    # The error row ends the cycle, whichever timeout ended it: the next one gets a
+    # fresh ladder.
+    slot = turn.slot
+    slot._transient_5xx_retries = 0
+    if turn._prompt_depth == 0:
+        _turn_retry_outcomes(slot, "exhausted")
+    slot._turn_retries = {}
+    slot._infra_retries = 0
+    slot._fallback_candidate_idx = 0
+    slot._fallback_walked = []
 
 
 async def _on_acp_posttoken_fallback(turn: _ChatTurn, exc) -> None:

@@ -261,6 +261,9 @@ class AcpClient:
         # (harness-parity H13). None = not resolved yet; cleared on reset so the
         # next spawn re-reads the spec. See _session_mcp_servers.
         self._session_mcp_cache: list[dict[str, Any]] | None = None
+        # The broker stubs that array was built with, none in a session marked
+        # per chat (``acp/session_shared_stubs.py``).
+        self._placed_stubs: list[dict[str, Any]] = []
         # Launch snapshots of the Crew-owned Connection bridges this process's
         # arrays projected, removed with the process (``_reset_state``).
         self._crew_bridge_snapshots: list[str] = []
@@ -367,7 +370,8 @@ class AcpClient:
         # Length of the notification buffer when the routing write answered: the
         # config reports below it were superseded by that answer.
         self._routing_answer_floor = 0
-        # Mode reports the start's drain read, kept for the drift check after it.
+        # Mode reports the start's drain read, and the config reports naming another
+        # session it did not store, kept for the drift check after it.
         self._drain_mode_reports: list = []
         # Every server name that handoff carried (the member mounts AND the pooled
         # stubs), which is what a pi MCP tool title is spelled after.
@@ -696,6 +700,7 @@ class AcpClient:
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        self._spawn_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
         self._jsonl_pos: int = 0  # track read position in session JSONL for tool results
@@ -1127,6 +1132,11 @@ class AcpClient:
         """Move a session off a starting mode Crew does not allow. Reached only where
         ``_pins_starting_mode`` is True."""
 
+    def _unasked_call_attribution(self, kind: str) -> dict[str, Any]:
+        """What let a call of an ``auto`` session run without asking the host, for its
+        SEL row (``_maybe_audit_unasked_tool_call``): Claude's classifier here."""
+        return {"reason": "claude_auto_mode", "decided_by": "claude_classifier"}
+
     def _local_settings_exclusion(self) -> tuple[bool, dict[str, Any] | None]:
         """Whether this session leaves a project's settings file out of its setting
         sources, and the settings it carries inline instead: never here."""
@@ -1484,6 +1494,7 @@ class AcpClient:
     stream_events = _client_turn.stream_events
     stream_unsolicited = _client_turn.stream_unsolicited
     _dispatch_events = _client_turn._dispatch_events
+    _dispatch_turn_events = _client_turn._dispatch_turn_events
     _forget_sent_images = _client_turn._forget_sent_images
     _send_prompt = _client_turn._send_prompt
     _read_prompt_response = _client_turn._read_prompt_response

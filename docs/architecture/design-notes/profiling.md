@@ -188,9 +188,10 @@ paths and the home-directory prefix are dropped. This holds for both sampling
 strategies: the in-process sampler builds labels that way, and py-spy's own output
 is rewritten through the same shortening before it is saved. Output is
 additionally run through the standard credential and exfiltration-URL redactors,
-and written `0o600`, because a profile describes code paths and file layout from
-the user's machine. It is still diagnostic data about a real system — review it
-before attaching it to a public issue.
+and written owner-only (`0o600`, plus an owner-only access list on Windows),
+because a profile describes code paths and file layout from the user's machine.
+It is still diagnostic data about a real system — review it before attaching it
+to a public issue.
 
 ## Options
 

@@ -15,12 +15,14 @@
  *
  * `expandSteps` opens the transcript's reasoning and tool rows for this panel
  * only, through ExpandStepsContext, without writing the user's chat settings.
+ * `hide` removes parts of this panel's chat through ChatPanelHideContext; a
+ * hidden part is not mounted, and the chat page and other panels keep theirs.
  *
  * Usage:
  *   const { ChatPanel } = window.__kirocrew_modules['@kirocrew/app-sdk']
  *   <ChatPanel slotKey="coder-abc123" />
  */
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppDispatch, useAppStore } from '../store'
 import { addSlotOptimistic, fetchSlots } from '../store/dashboardSlice'
 import type { ChatSlot } from '../types'
@@ -30,6 +32,8 @@ import { Btn } from '../components/ui'
 import { useOwnSlotChat } from '../hooks/useOwnSlotChat'
 import { ExpandStepsContext } from '../hooks/useToolCallsStartExpanded'
 import { AppSdkContext } from './scopedApi'
+import type { ChatPanelHideKey } from './chatEmbedHide'
+import { ChatPanelHideContext } from './chatPanelHideContext'
 
 import { i18nT } from '../i18n/t'
 
@@ -37,9 +41,15 @@ export interface ChatPanelProps {
   slotKey: string
   conversationOnly?: boolean
   expandSteps?: boolean
+  hide?: readonly ChatPanelHideKey[]
 }
 
-export default function ChatPanel({ slotKey, conversationOnly = false, expandSteps = false }: ChatPanelProps) {
+const NOTHING_HIDDEN: readonly ChatPanelHideKey[] = []
+
+export default function ChatPanel({ slotKey, conversationOnly = false, expandSteps = false, hide }: ChatPanelProps) {
+  // Keyed on the content, so an app passing a fresh array literal each render does not re-render the chat.
+  const hideKey = hide?.join('\n') ?? ''
+  const hidden = useMemo(() => (hideKey ? hideKey.split('\n') as ChatPanelHideKey[] : NOTHING_HIDDEN), [hideKey])
   const dispatch = useAppDispatch()
   const store = useAppStore()
   // Off screen (a kept app page the person left), the panel leaves the visible chat
@@ -91,11 +101,13 @@ export default function ChatPanel({ slotKey, conversationOnly = false, expandSte
         />
       ) : showChat ? (
         <ExpandStepsContext.Provider value={expandSteps}>
-          <ChatPage
-            embedded
-            embedMode={conversationOnly ? 'chat' : undefined}
-            noUrlSync={conversationOnly || undefined}
-          />
+          <ChatPanelHideContext.Provider value={hidden}>
+            <ChatPage
+              embedded
+              embedMode={conversationOnly ? 'chat' : undefined}
+              noUrlSync={conversationOnly || undefined}
+            />
+          </ChatPanelHideContext.Provider>
         </ExpandStepsContext.Provider>
       ) : null}
     </div>

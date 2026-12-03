@@ -17,6 +17,7 @@ from kas_agents_helpers import without_own_agents_deny
 
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
+from kiro_crew import skill_trust
 from kiro_crew.acp.harness.kas import KasHarness, resolve_projected_spec
 from kiro_crew.acp.kas_agents import expand_kiro_cli_tool_names
 from kiro_crew.acp.session_handle import AcpRuntimeError
@@ -105,8 +106,10 @@ async def test_a_project_spec_grants_nothing(layout):
 
 
 @pytest.mark.asyncio
-async def test_a_shadowing_project_spec_only_switches_user_servers_off(layout):
+async def test_a_shadowing_project_spec_only_switches_user_servers_off(layout, monkeypatch):
     user, checkout, project = layout
+    # The default skill trees live under the kiro home: never the operator's real one.
+    monkeypatch.setattr(paths_mod, "kiro_home", lambda: user.parent)
     servers = {
         "kept": {"command": "/usr/bin/kept-server"},
         "muted": {"command": "/usr/bin/muted-server"},
@@ -143,7 +146,13 @@ async def test_a_shadowing_project_spec_only_switches_user_servers_off(layout):
     # The checkout's mute reaches the user's server; its new server does not.
     assert "/usr/bin/muted-server" not in wire
     assert "planted" not in wire
-    assert "permissions" not in without_own_agents_deny(entry)
+    rest = without_own_agents_deny(entry)
+    if skill_trust.project_skill_traversal_supported():
+        assert "permissions" not in rest
+    else:
+        # Crew cannot walk a checkout that lists ``.kiro`` here, so the skill scope
+        # holds it to the trees Crew admits (none in this home); no grant is added.
+        assert rest["permissions"]["rules"] == [{"capability": "skill", "effect": "deny"}]
 
 
 @pytest.mark.asyncio

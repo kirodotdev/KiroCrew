@@ -44,4 +44,18 @@ function describeSingletonLock({ userDataDir, fs = nodeFs, hostname = nodeOs.hos
   }
 }
 
-module.exports = { parseLockTarget, describeSingletonLock };
+// The log line a launch writes when another process holds the single-instance
+// lock. Chromium's Windows singleton is a message window plus <userData>\lockfile
+// that Windows releases when the holder exits, so there is no SingletonLock to
+// describe and no stale lock a crash could leave there.
+function describeLostLock({ userDataDir, platform = process.platform, ...probe }) {
+  const prefix = "single-instance lock held by another process; exiting. ";
+  if (platform === "win32") {
+    return prefix + "This launch was forwarded to the Kiro Crew process already running with userData "
+      + userDataDir + ", which may still be starting or installing an update.";
+  }
+  return prefix + "If no Kiro Crew window is open, a crash may have left a stale SingletonLock in "
+    + userDataDir + ". " + describeSingletonLock({ userDataDir, ...probe });
+}
+
+module.exports = { parseLockTarget, describeSingletonLock, describeLostLock };

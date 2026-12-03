@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Btn, Card, CardTitle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import { findReport, parseErrorCode, parseErrorField } from '../../utils/errorReport'
 import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
@@ -462,7 +463,7 @@ function BarList({ entries }: { entries: WakaTimeStatsEntry[] }) {
     <div className="space-y-1.5">
       {rows.map(e => (
         <div key={e.name} className="flex items-center gap-3 text-[13px]">
-          <span className="w-28 shrink-0 truncate text-text" title={e.name}>{e.name}</span>
+          <TruncatedText full={e.name} className="w-28 shrink-0 text-text" />
           <span className="flex-1 h-2 rounded-full bg-bg-elevated overflow-hidden">
             <span className="block h-full rounded-full bg-accent" style={{ width: `${(e.total_seconds / max) * 100}%` }} />
           </span>

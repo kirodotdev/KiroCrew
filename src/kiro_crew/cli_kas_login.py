@@ -190,6 +190,14 @@ def _whoami(args: argparse.Namespace) -> int:
     token = resolve_signed_in(default_token_store())
     if token is None:
         print("Not signed in to Kiro Crew.", file=sys.stderr)
+        from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+
+        # The key is no stored sign-in, so the answer and exit code stay; say what runs.
+        if args.format != "json" and engine_sign_in().kind == API_KEY:
+            print(
+                "Kiro Agent signs in with KIRO_API_KEY (agent.kas_api_key_sign_in).",
+                file=sys.stderr,
+            )
         return 1
     if args.format == "json":
         print(json.dumps(whoami_document(token)))
@@ -225,10 +233,10 @@ def _logout(_args: argparse.Namespace) -> int:
         print("Not signed in to Kiro Crew; nothing to sign out.")
     else:
         print("Signed out of Kiro Crew.")
-    from kiro_crew.agent_sdk.kas_bundle import api_key_state
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
 
     # The key is not a stored sign-in, so no sign-out turns it off: say where it is.
-    if api_key_state()[0]:
+    if engine_sign_in().kind == API_KEY:
         print(
             "Kiro Agent signs in with KIRO_API_KEY, so new chats run on the key. To stop "
             "using it, run `kirocrew config set agent.kas_api_key_sign_in false` and "

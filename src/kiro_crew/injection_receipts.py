@@ -79,11 +79,20 @@ LESSON_FOLD: Final = "lesson_fold"
 INJECT_LESSONS_PER_TURN: Final = "inject_lessons_per_turn"
 #: Bump when what an :data:`INJECT_LESSONS_PER_TURN` field means changes.
 INJECT_LESSONS_PER_TURN_POLICY: Final = 1
+#: ``memory.lesson_topic_index`` under ``shadow``: the index ``enforce`` would add
+#: after the rule block, as its ``chars`` and its ``topics`` (each topic's ``id``,
+#: rule ``count`` and hashed ``members``, :func:`kiro_crew.memory_lesson_topic_index.member_tag`).
+LESSON_TOPIC_INDEX: Final = "lesson_topic_index"
 
 #: The blocks a line always names, recorded with :func:`record`.
 _BLOCK_KINDS: Final[tuple[str, ...]] = (LESSONS, FINDINGS, TURN_LESSONS)
 #: Stage fields, recorded with :func:`record_stage` and named only when recorded.
-STAGE_KINDS: Final[tuple[str, ...]] = (RULE_AUTHORITY_ORDER, LESSON_FOLD, INJECT_LESSONS_PER_TURN)
+STAGE_KINDS: Final[tuple[str, ...]] = (
+    RULE_AUTHORITY_ORDER,
+    LESSON_FOLD,
+    INJECT_LESSONS_PER_TURN,
+    LESSON_TOPIC_INDEX,
+)
 
 #: Every name a record is keyed by.
 KINDS: Final[tuple[str, ...]] = _BLOCK_KINDS + STAGE_KINDS
@@ -104,7 +113,7 @@ _CONTROL_BLOCK: Final[dict[str, str]] = {
 
 #: Stage fields whose day counter also counts lines by memory store, for a report
 #: that reads its days from the counters rather than from the capped samples.
-_STORE_COUNTED_KINDS: Final[tuple[str, ...]] = (INJECT_LESSONS_PER_TURN,)
+_STORE_COUNTED_KINDS: Final[tuple[str, ...]] = (INJECT_LESSONS_PER_TURN, LESSON_TOPIC_INDEX)
 
 #: The budgeted tiers, whose line also states how many rows the budget cut.
 _COUNTED_KINDS: Final[tuple[str, ...]] = (LESSONS, FINDINGS)
@@ -249,6 +258,41 @@ def _count_field(raw: object) -> int:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
 
 
+#: Most topics, and most member tags over all topics, one topic-index field keeps.
+_TOPICS_CAP: Final = 64
+_TOPIC_MEMBERS_CAP: Final = 1500
+#: Longest topic id or member tag kept.
+_TAG_CHARS: Final = 16
+
+
+def _topic_list(raw: object) -> list[dict[str, Any]]:
+    """Topic entries with only ``id``, ``count`` and ``members`` tags, never any text."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    room = _TOPIC_MEMBERS_CAP
+    for item in raw[:_TOPICS_CAP]:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            continue
+        members = [m[:_TAG_CHARS] for m in _str_list(item.get("members")) if m][: max(room, 0)]
+        room -= len(members)
+        out.append(
+            {
+                "id": item["id"][:_TAG_CHARS],
+                "count": _count_field(item.get("count")),
+                "members": members,
+            }
+        )
+    return out
+
+
+def _added_count(entry: dict[str, Any]) -> int:
+    """How many lessons a stage field would add: its ``would_add`` keys, or its indexed rules."""
+    return len(entry.get("would_add") or ()) + sum(
+        _count_field(t.get("count")) for t in entry.get("topics") or () if isinstance(t, dict)
+    )
+
+
 def _stage_from(stage: dict[str, Any]) -> dict[str, Any]:
     """A stored or replayed stage field, rebuilt from only the fields it may carry."""
     return _stage_entry(
@@ -259,6 +303,7 @@ def _stage_from(stage: dict[str, Any]) -> dict[str, Any]:
         _pair_list(stage.get("pairs")) if "pairs" in stage else None,
         chars=_count_field(stage.get("chars")) if "chars" in stage else None,
         lessons=_lesson_list(stage.get("lessons")) if "lessons" in stage else None,
+        topics=_topic_list(stage.get("topics")) if "topics" in stage else None,
     )
 
 
@@ -271,6 +316,7 @@ def _stage_entry(
     *,
     chars: int | None = None,
     lessons: list[dict[str, str]] | None = None,
+    topics: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "mode": mode if isinstance(mode, str) else "",
@@ -287,6 +333,9 @@ def _stage_entry(
         entry["chars"] = chars
     if lessons is not None:
         entry["lessons"] = lessons
+    # And only the topic-index stage names its topics.
+    if topics is not None:
+        entry["topics"] = topics
     return entry
 
 
@@ -300,6 +349,7 @@ def record_stage(
     pairs: Iterable[tuple[str, str]] | None = None,
     chars: int | None = None,
     lessons: Iterable[dict[str, str]] | None = None,
+    topics: Iterable[dict[str, Any]] | None = None,
 ) -> None:
     """Record what stage *kind*'s new policy would change in this composition.
 
@@ -307,7 +357,8 @@ def record_stage(
     into or take out of the block the prompt carries. *pairs*, for a stage that
     groups rows, are ``(kept key, folded key)`` pairs. *chars* and *lessons*, for a
     stage that would add a block, are its size and each added lesson's
-    ``key``, ``tier``, ``source`` and ``created_at``. Like :func:`record`, a later
+    ``key``, ``tier``, ``source`` and ``created_at``. *topics*, for the topic
+    index, are each topic's ``id``, ``count`` and hashed ``members``. Like :func:`record`, a later
     record replaces an earlier one and a call outside a collection is a no-op.
     """
     if kind not in STAGE_KINDS:
@@ -328,6 +379,7 @@ def record_stage(
         _pair_list(list(pairs)) if pairs is not None else None,
         chars=_count_field(chars) if chars is not None else None,
         lessons=_lesson_list(list(lessons)) if lessons is not None else None,
+        topics=_topic_list(list(topics)) if topics is not None else None,
     )
 
 
@@ -490,8 +542,14 @@ def _cap_stage_fields(line: dict[str, Any], now: datetime) -> dict[str, Any]:
         by_kind = _as_dict(counts.get(day))
         by_mode = _as_dict(by_kind.get(kind))
         tally = _as_dict(by_mode.get(str(entry.get("mode"))))
-        lists = ("ids",) if kind in OUTCOME_KINDS else ("would_add", "would_drop")
-        for name, n in (("lines", 1), *((k, len(entry.get(k) or ())) for k in lists)):
+        if kind in OUTCOME_KINDS:
+            sizes = [("ids", len(entry.get("ids") or ()))]
+        else:
+            sizes = [
+                ("would_add", _added_count(entry)),
+                ("would_drop", len(entry.get("would_drop") or ())),
+            ]
+        for name, n in (("lines", 1), *sizes):
             tally[name] = _caps._count(tally.get(name)) + n
         if kind in _STORE_COUNTED_KINDS:
             # Per store too, so a store's report counts only its own days and
@@ -499,9 +557,7 @@ def _cap_stage_fields(line: dict[str, Any], now: datetime) -> dict[str, Any]:
             stores = _as_dict(tally.get("stores"))
             store = _as_dict(stores.get(str(line.get("memory_store") or "default")))
             store["lines"] = _caps._count(store.get("lines")) + 1
-            store["would_add"] = _caps._count(store.get("would_add")) + len(
-                entry.get("would_add") or ()
-            )
+            store["would_add"] = _caps._count(store.get("would_add")) + _added_count(entry)
             stores[str(line.get("memory_store") or "default")] = store
             tally["stores"] = stores
         by_mode[str(entry.get("mode"))] = tally

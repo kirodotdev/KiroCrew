@@ -565,7 +565,26 @@ def build_posture_snapshot() -> dict:
     return {
         "controls": controls,
         "counts": {c["key"]: c["count"] for c in controls},
+        "sandbox": _sandbox_payload(),
     }
+
+
+def _sandbox_payload() -> dict | None:
+    """What the process sandbox does to a new session, or ``None`` when it cannot be read.
+
+    ``sandbox.applied_sandbox_state`` is the spawn path's own verdict, asked at the
+    tier a session starts at (``agent.sandbox``), so the panel states what a session
+    gets and derives nothing itself. ``None`` on a failure, for
+    the reason ``_control_payload`` degrades: one unreadable row must not take the
+    panel down, and the row then says it is unavailable instead of naming a state.
+    """
+    try:
+        from kiro_crew import sandbox
+
+        return sandbox.applied_sandbox_state(sandbox.configured_sandbox_mode())
+    except Exception:
+        logger.warning("Security posture: sandbox state unavailable", exc_info=True)
+        return None
 
 
 def posture_counts() -> dict[str, int | None]:

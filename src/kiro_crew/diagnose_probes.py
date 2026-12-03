@@ -34,6 +34,7 @@ from typing import Any, Callable
 # it carries its own copy of SQLite, and a second copy's close of memory.db drops
 # the locks the gateway's connection holds on it (sqlite.org/howtocorrupt.html 2.2.1).
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.sqlite_uri import read_only_uri
 
 logger = logging.getLogger(__name__)
 
@@ -535,10 +536,13 @@ def probe_agent_spec_dead_paths(ctx: ProbeContext) -> dict[str, Any]:
     from kiro_crew.doctor_deadpath import _report_only, check_dead_paths
 
     # The same directory the other spec probes read; report-only, so no rebuild.
-    report = check_dead_paths(agents_dir=kiro_agents_dir(), repair=_report_only)
+    report = check_dead_paths(
+        agents_dir=kiro_agents_dir(), repair=_report_only, remove_derived=False
+    )
     dead: list[dict[str, Any]] = [
         {"spec": r.spec, "managed": r.managed, "server": d.server, "where": d.where, "path": d.path}
         | ({"source": str(d.source)} if d.source else {})
+        | ({"derived": True} if r.derived else {})
         for r in report.results
         for d in r.dead
     ]
@@ -562,7 +566,15 @@ def probe_agent_spec_dead_paths(ctx: ProbeContext) -> dict[str, Any]:
         )
     if any(d["managed"] and "source" not in d for d in dead):
         steps.append("Restart the gateway; it rewrites the specs it manages.")
-    if any(not d["managed"] for d in dead):
+    if any(d.get("derived") for d in dead):
+        # The side chat's derived spec is regenerated, never rebuilt: doctor
+        # removes a stale one, and a dead path its base also carries goes with
+        # the base's own fix above.
+        steps.append(
+            "Run `kirocrew doctor`; it removes a stale read-only side chat spec, "
+            "and the next side chat turn writes it again."
+        )
+    if any(not d["managed"] and not d.get("derived") for d in dead):
         steps.append("Reinstall the MCP server or package that wrote the other specs.")
     if unreadable:
         steps.append("Fix or remove the unreadable spec files.")
@@ -663,7 +675,7 @@ def probe_embedding_coverage(ctx: ProbeContext) -> dict[str, Any]:
     # -wal there is nothing to miss, and immutable=1 keeps the read from creating
     # -shm/-wal beside the file.
     wal = path.with_name(path.name + "-wal")
-    uri = path.resolve().as_uri() + ("?mode=ro" if wal.exists() else "?mode=ro&immutable=1")
+    uri = read_only_uri(path.resolve()) + ("" if wal.exists() else "&immutable=1")
     db = sqlite3.connect(uri, uri=True, timeout=1.0)
     try:
         tables: dict[str, dict[str, Any]] = {}

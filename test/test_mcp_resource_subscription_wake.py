@@ -889,7 +889,9 @@ async def test_a_slots_push_that_raises_after_a_wake_does_not_owe_it_again(
 ) -> None:
     service = await _service(tmp_path, _record())
     state.get_or_create_slot(SLOT)
-    state.push_slots_update = MagicMock(side_effect=RuntimeError("push failed"))
+    # The delivery's drain publishes a frame when its reservation ends; the
+    # push that raises is the dispatcher's own, after the wake was delivered.
+    state.push_slots_update = MagicMock(side_effect=[None, RuntimeError("push failed")])
     sleep = _ManualSleep()
     dispatcher = _dispatcher(service, state, sleep)
 
@@ -897,7 +899,7 @@ async def test_a_slots_push_that_raises_after_a_wake_does_not_owe_it_again(
     await _close_windows(dispatcher, sleep)
 
     assert len(_wakes(turns.texts)) == 1
-    assert state.push_slots_update.call_count == 1
+    assert state.push_slots_update.call_count == 2
     assert dispatcher.window_tasks() == [], "a delivered wake was owed again"
     assert _counts(service, tmp_path) == (1, 1)
 

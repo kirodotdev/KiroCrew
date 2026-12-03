@@ -44,6 +44,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
     spec_keys_notice,
     turn_spec_hooks,
 )
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly import inclusion
@@ -103,6 +104,11 @@ from kiro_crew.task_models import (
 )
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_status_file import fail_on_declared_failure
+from kiro_crew.task_unattended import (
+    HEADLESS_DENY_REASON,
+    HEADLESS_RUNG,
+    fail_on_unattended_refusals,
+)
 from kiro_crew.tracing import surfaces as trace_surfaces
 
 if TYPE_CHECKING:
@@ -110,16 +116,6 @@ if TYPE_CHECKING:
     from kiro_crew.taskq.adapters.runner import Admitted
 
 _MID_STREAM_COMPACT_PCT = 90.0
-
-#: What the model is told when an unattended task run refuses a tool call it has
-#: no positive authorization for. Says what the surface permits (the
-#: surface-policy notice tells the model to read exactly that) and nothing
-#: about the call itself, which was never judged.
-_HEADLESS_DENY_REASON = (
-    "this task run is unattended: no approval handler is attached and no hook "
-    "auto-approve trusts this tool, so only tools listed in hooks.auto_approve_tools "
-    "can run here"
-)
 
 
 class _ContextOverflow(Exception):
@@ -729,7 +725,7 @@ def _step_permission_policy(
             log=logger,
         ),
         otherwise=tool_permission.Refusal.host(
-            "headless", _HEADLESS_DENY_REASON, DENY_CAUSE_SURFACE_POLICY
+            HEADLESS_RUNG, HEADLESS_DENY_REASON, DENY_CAUSE_SURFACE_POLICY
         ),
         floors=(
             tool_permission.SpecHooks(
@@ -844,6 +840,8 @@ async def execute_task(
     # spending an attempt on work that never finished being attempted once.
     # ``stop_recoveries`` is itself bounded (``STOP_RECOVERY_MAX_RETRIES``), so
     # the ceiling is too.
+    # Counted across attempts: a retry after an abandoned turn may skip the refused call.
+    unattended_refusals = 0
     while attempt < MAX_RETRIES + stop_recoveries:
         attempt += 1
 
@@ -1033,6 +1031,8 @@ async def execute_task(
                         # Not a verdict on the call: the turn is abandoned and
                         # re-run after compaction.
                         raise _ContextOverflow(settled.meta["pct"])
+                    if settled.rung == HEADLESS_RUNG:
+                        unattended_refusals += 1
                 elif event.kind == EVENT_AGENT_SWITCHED:
                     # A mid-run mode switch runs a different agent, so ITS spec hooks gate
                     # the permission requests that follow, not the previous agent's. An
@@ -1533,6 +1533,8 @@ async def execute_task(
             return False
         if await _pause_on_options(run, task, on_notify):
             return False
+        if fail_on_unattended_refusals(run, task, unattended_refusals):
+            return False
 
         # Only an exit-0 run of the configured command is PASSED (verified).
         if not auto_test:
@@ -1796,8 +1798,12 @@ async def self_review(
         # the JSON text is left as it is, so the refusal lives in its SEL row.
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
+        # The agent spec's own PreToolUse hooks first, as on the step's own turn.
         result = await stream_and_collect_json(
-            client, prompt, on_event=person_only_directive_refuser(review_key, [])
+            client,
+            prompt,
+            on_event=person_only_directive_refuser(review_key, []),
+            spec_hooks=SessionSpecGate(client, review_key),
         )
 
         # ── Per-turn usage row: self-review is a separate model turn. ──

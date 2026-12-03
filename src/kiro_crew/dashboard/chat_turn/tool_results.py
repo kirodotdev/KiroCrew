@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard.state import row_mid
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         HOOK_EVENT_POST_TOOL_USE,
@@ -44,6 +46,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.recovery import _notice_compaction_after_turn
     from kiro_crew.dashboard.chat_turn.tool_rows import (
         _persist_tool_result_rows,
+        _rows_of_other_sessions,
         _tcid_identity_key,
         _withdraw_read_path_arg,
     )
@@ -130,9 +133,9 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # down. Both fail towards silence, which a later render repairs; a
     # flag persisted onto an unrelated row does not, because it is
     # never written False and the client draws its notice on the first
-    # flagged row it finds for the id. `done` and `output` keep the
-    # id-wide walk they already had: they describe the CALL, not a
-    # claim about which row once held an app.
+    # flagged row it finds for the id. `done` and `output` are not
+    # withheld here: they describe the CALL, not a claim about which
+    # row once held an app.
     #
     # Evaluated at the moment of the write, which is sound because a
     # row can only be wrongly selected if it already exists, and a row
@@ -779,15 +782,22 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # tool entries (🔧 pre-approval + ✅ post-approval) with the same
     # tool_call_id, and both pills should reflect the same output.
     if _tcid:
+        # A later backend session can reissue an id an earlier session's row
+        # holds (see `_note_turn_tool_rows`). Once a row of this result's own
+        # session holds the id, a row another session appended keeps its own
+        # `done`, `output` and read mark. Otherwise nothing tells the result's
+        # own row apart, so the walk stays id-wide, as it always was.
+        _other_call_rows = _rows_of_other_sessions(turn, _tcid)
         # A read that ended without completing read no file: its rows preview none.
         if _tool_terminal and (event.refusal is not None or not event.tool_final):
-            _withdraw_read_path_arg(state, slot, _tcid)
+            _withdraw_read_path_arg(state, slot, _tcid, keep_mids=_other_call_rows)
         for m in slot.messages:
             if m.get("role") == "tool" and m.get("meta", {}).get("tool_call_id") == _tcid:
                 _meta = m.setdefault("meta", {})
+                _of_this_call = row_mid(m) not in _other_call_rows
                 # Only a returned call: a reload reads `done` as that, and a
                 # shell's streamed stdout must leave its row running.
-                if _tool_terminal:
+                if _tool_terminal and _of_this_call:
                     _meta["done"] = True
                 if (
                     _tcid in _terminal_directive_tcids
@@ -842,10 +852,11 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 # the client draws the notice on the FIRST flagged
                 # row for the id, the stale row would answer for the
                 # app while the row that actually has it is passed
-                # over. `done` and `output` keep the id-wide walk
-                # they have always had: both describe the CALL, and
-                # a row replaying that call is not made wrong by
-                # them, where a claim of "an app was here" is.
+                # over. `done` and `output` are gated by
+                # `_of_this_call` instead: both describe the CALL, so
+                # an earlier turn's row still takes them unless another
+                # backend session appended it, where a claim of "an
+                # app was here" is only ever this turn's.
                 #
                 # Gated on the id identifying one call for the same
                 # reason: credential redaction collapses the whole
@@ -893,7 +904,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 # persisted -- the panel would then show nothing for a tool
                 # whose output this process did see. Absent stays absent, so
                 # a first terminal frame with no output still reads as one.
-                if _out or "output" not in _meta:
+                if _of_this_call and (_out or "output" not in _meta):
                     _meta["output"] = _out
         # Tell open clients about the app flag as well as storing it.
         # `chat.mcpApps` is a BOUNDED cache, so a session that opens
@@ -960,13 +971,27 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # call title is not; the id the turn learned for the call names it.
         _post_identity = turn._pending_tool_ids.pop(event.tool_call_id, None)
         try:
-            from kiro_crew.hook_output import bounded_hook_output
+            from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 
+            # The spec's hooks get the longer copy of a result the ACP hold cut,
+            # unless a session directive replaced this frame's text.
+            _spec_out, _spec_cut = _redacted_out, bool(event.hook_tool_output)
+            if (
+                event.hook_tool_output
+                and not _dir_tool
+                and event.tool_call_id not in _dir_consumed_out
+            ):
+                _spec_out, _ = redact_exfiltration_urls(
+                    mcp_apps_render.strip_marker(_redact_tool_field(event.hook_tool_output))
+                )
+                _spec_out, _ = redact_credentials(_spec_out)
+                _spec_cut = event.hook_tool_output_cut
             await _fire(
                 turn,
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=_tool_name,
                 tool_response=bounded_hook_output(_redacted_out),
+                extra_hooks_tool_response=spec_hook_output(_spec_out, _spec_cut),
                 tool_id=(_post_identity.tool_id or None) if _post_identity else None,
                 tool_identity=_post_identity.tool_identity if _post_identity else "",
                 mcp_server=_post_identity.mcp_server if _post_identity else "",
@@ -1004,7 +1029,7 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
     """
     from kiro_crew.agent_sdk.kas_child_finished import is_finished_child_call
     from kiro_crew.agent_sdk.spec_hooks import post_tool_identity
-    from kiro_crew.hook_output import bounded_hook_output
+    from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
     from kiro_crew.platform.context import redact_log_via_context
 
     if not is_finished_child_call(event, turn.client):
@@ -1034,11 +1059,14 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
         earlier=turn._pending_tool_ids.pop(event.tool_call_id, None),
     )
     try:
+        _output = _redact_tool_field(event.tool_output)
+        _spec_output = _redact_tool_field(event.hook_tool_output) or _output
         await _fire(
             turn,
             HOOK_EVENT_POST_TOOL_USE,
             tool_name=_raw,
-            tool_response=bounded_hook_output(_redact_tool_field(event.tool_output)),
+            tool_response=bounded_hook_output(_output),
+            extra_hooks_tool_response=spec_hook_output(_spec_output, event.hook_tool_output_cut),
             tool_id=(_named.tool_id or None) if _named else None,
             tool_identity=_named.tool_identity if _named else "",
             mcp_server=_named.mcp_server if _named else "",

@@ -234,8 +234,12 @@ async def test_discover_worktrees_git_failure_is_bounded(tmp_path):
     ):
         with pytest.raises(RuntimeError) as exc:
             await mod._discover_worktrees()
-    # bounded: the git portion is clipped to _GIT_ERR_MAX plus the fixed prefix
-    assert len(str(exc.value)) <= mod._GIT_ERR_MAX + 200
+    msg = str(exc.value)
+    # Only git's stderr is clipped. The checkout path is named whole so the
+    # operator can find it, so its length belongs to the host, not the bound.
+    prefix = f"git worktree discovery failed in {repo}: "
+    assert msg.startswith(prefix)
+    assert len(msg) - len(prefix) == mod._GIT_ERR_MAX
 
 
 @pytest.mark.asyncio
