@@ -87,13 +87,13 @@ class MemoryIndexConfig:
     """The memory index recall reads candidates from (``memory_index/``)."""
 
     mode: str = field(
-        default="off",
+        default="on",
         metadata=_meta(
             "Memory Index Mode",
-            "'off' reads every memory on each recall, as before. 'shadow' builds an "
-            "index beside each store and checks its answers against that full read "
-            "without changing them. 'on' answers recall from the index once it is "
-            "built, and falls back to the full read while it builds.",
+            "'on' (the default) answers recall from an index beside each store once it "
+            "is ready, and reads every memory until then. 'off' reads every memory and "
+            "stops using the index. 'shadow' builds the index but answers from the full "
+            "read, to compare the two.",
             enum=list(MEMORY_INDEX_MODES),
         ),
     )
@@ -116,7 +116,7 @@ class MemoryIndexConfig:
 
     @classmethod
     def from_raw(cls, section: object) -> MemoryIndexConfig:
-        """Normalize: anything unreadable is the default (off)."""
+        """Normalize: anything unreadable is the default (on)."""
         if not isinstance(section, dict):
             return cls()
         mode, backend, exact_rows = (
@@ -127,7 +127,7 @@ class MemoryIndexConfig:
         if isinstance(exact_rows, bool) or not isinstance(exact_rows, int) or exact_rows < 0:
             exact_rows = MEMORY_INDEX_EXACT_ROWS_DEFAULT
         return cls(
-            mode=mode if mode in MEMORY_INDEX_MODES else "off",
+            mode=mode if mode in MEMORY_INDEX_MODES else "on",
             backend=backend.strip() if isinstance(backend, str) and backend.strip() else "local",
             exact_rows=exact_rows,
         )

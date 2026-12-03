@@ -36,7 +36,10 @@ from kiro_crew.config.loader_locations import (
     read_config_text,
     read_endorsed_config_text,
 )
-from kiro_crew.config.migration import CONNECTIONS_UI_MIGRATION_MARKER
+from kiro_crew.config.migration import (
+    CONNECTIONS_UI_MIGRATION_MARKER,
+    MEMORY_INDEX_DEFAULT_MARKER,
+)
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.owner_only_files import GROUP_OTHER_BITS, is_owner_only_target
@@ -631,6 +634,36 @@ def _aws_project_profiles_on_disk(path: Path) -> object:
     return aws.get("project_profiles") if isinstance(aws, dict) else None
 
 
+def _mark_index_default_boundary_on_create(path: Path) -> None:
+    """Write the ``memory.index.mode`` migration marker when *path* creates config.json.
+
+    A ``config.json`` this build creates holds no default an older build
+    materialized, so there is nothing for the one-shot strip
+    (``MIGRATE_MEMORY_INDEX_DEFAULT``) to remove. Without the marker, the next
+    load would read the current build's stamp as an older build's and delete an
+    explicit ``off`` the first write saved (``kirocrew config set`` on a fresh
+    home). Written before the config is published, so no stamped file exists
+    without it; a marker that cannot be written fails the write.
+    """
+    base = config_path()
+    if path.name != base.name or path.parent.resolve() != base.parent.resolve():
+        return
+    if path.exists():
+        return
+    marker = base.parent / MEMORY_INDEX_DEFAULT_MARKER
+    if marker.exists():
+        return
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(
+        marker,
+        json.dumps(
+            {"migrated_at": datetime.now(timezone.utc).isoformat(), "turned_on": False},
+            indent=2,
+        )
+        + "\n",
+    )
+
+
 def write_config_atomically(
     path: Path, data: dict, *, fsync: bool = False, resolving_pending: bool = False
 ) -> None:
@@ -735,6 +768,8 @@ def write_config_atomically(
         # file narrows to 0600 here. A config symlinked out of
         # the home resolved to its target above and keeps the target's mode.
         mode &= ~GROUP_OTHER_BITS
+    # After the volume check above, like every other filesystem step here.
+    _mark_index_default_boundary_on_create(name_as_given)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Encoded once, as text mode would on this platform (CRLF on Windows), and the same
     # bytes are endorsed and published, so the endorsed copy equals the file everywhere.

@@ -72,9 +72,11 @@ from kiro_crew.config.loader_snapshots import (
 from kiro_crew.config.loader_writeback import _persist_config_migration
 from kiro_crew.config.migration import (
     CONNECTIONS_UI_MIGRATION_MARKER,
+    MEMORY_INDEX_DEFAULT_MARKER,
     MIGRATE_AGENTS,
     MIGRATE_CONNECTIONS_UI,
     MIGRATE_DEFAULT_AGENT,
+    MIGRATE_MEMORY_INDEX_DEFAULT,
     MIGRATE_STAR_DEFAULT_TEMPLATE,
     MIGRATE_SUPERSEDED_DEFAULTS,
     MIGRATE_WORKSPACES,
@@ -1451,6 +1453,7 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
     adopt_keys: set[str] = set()
     adoption_landed = False
     confirmed_adoptions: list[str] = []
+    index_strip_due = False
 
     try:
         pending: set[str] = set()
@@ -1521,6 +1524,24 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                 pending.add(MIGRATE_CONNECTIONS_UI)
             connections_migrating = True
 
+        # One-shot strip of a materialized ``memory.index.mode: "off"`` from before
+        # the index defaulted to on (see MIGRATE_MEMORY_INDEX_DEFAULT). Base document
+        # only, and never where config.local.json names the mode: that file is the
+        # owner's own and its value is what runs. The in-memory half waits for the
+        # write, like an adoption: a deferred write leaves this load on the stored
+        # ``off`` and drops the cache (``finally``) so the next load reads disk again.
+        index_marker = config_dir() / MEMORY_INDEX_DEFAULT_MARKER
+        index_migrating = False
+        if doc.disk_read and not index_marker.exists():
+            if (
+                _migration.stored_index_mode(data) == "off"
+                and _migration.stored_index_mode(local_data) is None
+                and _migration.written_by_a_build(data)
+            ):
+                pending.add(MIGRATE_MEMORY_INDEX_DEFAULT)
+                index_strip_due = True
+            index_migrating = True
+
         # Adopt the auto-adopting superseded defaults. The in-memory half is
         # applied BELOW, after the write is confirmed -- never here. Applying it
         # eagerly would let a failed write leave the running config holding a
@@ -1558,6 +1579,8 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                 confirmed_adoptions=confirmed_adoptions,
             )
             adoption_landed = persisted
+            if index_strip_due and persisted:
+                cfg.memory.index.mode = cfg.memory.index.__class__().mode
             # In memory only for keys the migration CONFIRMED it removed, and
             # only where the overlay does not supply the field: there the stale
             # base bytes are cleared like any other, but the effective value
@@ -1622,6 +1645,24 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # which finds nothing to strip. One extra boot, same endpoint.)
         # Failure to write the marker itself is logged and retried next
         # load — the strip's own condition makes the retry converge.
+        if index_migrating and persisted and not cfg._degraded_sections:
+            atomic_write(
+                index_marker,
+                json.dumps(
+                    {
+                        "migrated_at": datetime.now(timezone.utc).isoformat(),
+                        "turned_on": MIGRATE_MEMORY_INDEX_DEFAULT in pending,
+                    },
+                    indent=2,
+                )
+                + "\n",
+            )
+            if MIGRATE_MEMORY_INDEX_DEFAULT in pending:
+                logger.info(
+                    "config: the memory index is now on by default; removed the stored "
+                    "memory.index.mode off an older build wrote. To keep it off: "
+                    "kirocrew config set memory.index.mode off"
+                )
         if connections_migrating and persisted and not cfg._degraded_sections:
             atomic_write(
                 connections_marker,
@@ -1660,8 +1701,11 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # EVERY load for as long as the two conditions coexist. After the
         # restart the fixed file's fingerprint misses the (empty) cache and the
         # adoption retries on that first load -- no invalidation needed.
+        #
+        # The ``memory.index.mode`` strip rides the same rule: a cached document
+        # reads ``disk_read`` False and would never decide the strip again.
         if (
-            (adopt_keys or legacy_lazy_stamp is not None)
+            (adopt_keys or legacy_lazy_stamp is not None or index_strip_due)
             and not adoption_landed
             and not cfg._degraded_sections
         ):

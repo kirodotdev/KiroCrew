@@ -63,6 +63,37 @@ MIGRATE_SUPERSEDED_DEFAULTS = "superseded_defaults"
 #: full ``to_dict()`` rewrite carries only schema fields and would drop it.
 CONNECTIONS_UI_MIGRATION_MARKER = "connections_ui_migrated.json"
 
+#: Strip a ``memory.index.mode: "off"`` that a build from before the index turned on
+#: by default materialized. Those builds wrote every default into ``config.json`` and
+#: their default was ``off``, so on an upgraded install the bytes nobody chose keep
+#: the index off. Only a file a build wrote (it carries ``meta.lastTouchedVersion``)
+#: is migrated: a hand-written ``off`` with no stamp is a choice. One-shot, with the same marker boundary as ``connections_ui``: an
+#: ``off`` found before :data:`MEMORY_INDEX_DEFAULT_MARKER` exists is removed once,
+#: and an ``off`` found after it is the person's choice and is never touched. A write
+#: that creates ``config.json`` writes the marker first (``write_config_atomically``):
+#: a file this build created holds nothing to migrate, though it carries a stamp.
+MIGRATE_MEMORY_INDEX_DEFAULT = "memory_index_default"
+MEMORY_INDEX_DEFAULT_MARKER = "memory_index_default_migrated.json"
+
+
+def written_by_a_build(data: dict) -> bool:
+    """Whether a Kiro Crew build last wrote *data* (it carries the ``meta`` stamp).
+
+    Only such a file holds defaults a full rewrite materialized; a hand-written
+    ``config.json`` with no stamp holds choices, so its ``off`` is never removed.
+    """
+    meta = data.get("meta")
+    stamp = meta.get("lastTouchedVersion") if isinstance(meta, dict) else None
+    return isinstance(stamp, str) and bool(stamp)
+
+
+def stored_index_mode(data: dict) -> object:
+    """``memory.index.mode`` as *data* stores it, or ``None``."""
+    memory = data.get("memory")
+    index = memory.get("index") if isinstance(memory, dict) else None
+    return index.get("mode") if isinstance(index, dict) else None
+
+
 #: Remove a ``skills.lazy_load: false`` that a 0.6.x-or-earlier build materialized.
 #: Those builds wrote every default into ``config.json``, and their default was
 #: ``false`` -- the full skills listing. Since 0.7.0 ``false`` selects the short skill
@@ -322,6 +353,13 @@ def apply_document_migrations(
         if data.get("connections_ui") is False:
             del data["connections_ui"]
             changed = True
+
+    # Strip the pre-default materialized ``memory.index.mode: "off"``, re-checked
+    # against *data* like the strip above; the one-shot boundary is the caller's
+    # marker. Only that one key is touched.
+    if MIGRATE_MEMORY_INDEX_DEFAULT in pending and stored_index_mode(data) == "off":
+        del data["memory"]["index"]["mode"]
+        changed = True
 
     # Point default_agent at an agent that exists. Resolved against the
     # document's OWN agents (after any seeding above), so a concurrent writer's

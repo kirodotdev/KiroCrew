@@ -5703,7 +5703,7 @@ A vector and word index beside each memory store, so V2 recall reads the rows wo
 scoring instead of every row. Design and phases:
 [rfc-memory-index](../../request-for-change/rfc-memory-index.md), tracked in
 [#42910](https://github.com/kirodotdev/KiroCrew/issues/42910). `memory.index.mode`
-(`off` by default) decides whether any of it runs; with `off` recall reads every row,
+(`on` by default) decides whether any of it runs; with `off` recall reads every row,
 as before, and no change log exists. The `local` backend in `on` or `shadow` needs
 usearch from the optional `memory-index` extra (`usearch>=2.26.6,<3`); its Linux
 wheels require glibc 2.28+, so core installs do not depend on it. Without usearch,
@@ -5712,16 +5712,32 @@ distribution. `StoreIndex` records the failure and logs one WARNING per instance
 recall keeps scanning rather than retrying the import on every query, until the
 gateway installs a backend dependency (`store_index.note_backend_installed`), after
 which each such index opens once more.
-The gateway installs the extra itself the first time the index is turned on
-(`dashboard/memory_index_install.py`): at start when the config already has
-`on` or `shadow` with `local`, and through the `memory.index` live-config applier
-when any writer (Settings → Advanced, the CLI, `config.json`) turns it on. It runs
-in the background, never in a config apply or a recall: the same sandboxed,
-wheels-only, minimal-environment `pip install` as Enable's `faiss-cpu`, with a
-300-second bound, and never into the desktop app's bundled interpreter. One attempt
-per switch-on; a failure rings the bell on `system.memory` with the reason and the
-way back (turn Memory Index Mode off and on in Settings → Advanced), and recall keeps
-scanning. usearch is Apache-2.0.
+`memory.index.mode` defaults to `on`. The gateway installs the extra itself
+(`dashboard/memory_index_install.py`): at start when the config has `on` or `shadow`
+with `local` (the default), and through the `memory.index` live-config applier when
+any writer (Settings → Advanced, the CLI, `config.json`) turns it on. It runs in the
+background, never in a config apply or a recall: the same sandboxed, wheels-only,
+minimal-environment `pip install` as Enable's `faiss-cpu`, with a 300-second bound,
+and never into the desktop app's bundled interpreter. One attempt per switch-on and
+per gateway start. A failure (no network, a proxy set only in the environment, a
+read-only or managed interpreter, the desktop bundle, no wheel for the platform) is
+one WARNING in the gateway log with the reason and no notification, because the
+person can do nothing about it from the dashboard; recall keeps scanning, and
+`kirocrew doctor` names the missing extra. usearch is Apache-2.0. A test gateway sets
+`KIROCREW_SKIP_MEMORY_INDEX_INSTALL=1` (`testing.harness.harness_environment`, the
+integration boot fixture), so no test installs into the interpreter running it.
+An upgraded install whose `config.json` stores the `off` an older build materialized
+(a file a build wrote carries `meta.lastTouchedVersion`; a hand-written one does not
+and keeps its `off`) gets the default once: the first load that read the file without `memory_index_default_migrated.json`
+beside the config removes that one key (`config.migration.MIGRATE_MEMORY_INDEX_DEFAULT`,
+through the loader's locked write-back), logs one INFO line, and writes the marker
+once the write landed; an `off` found after the marker, or one `config.local.json`
+names, is the owner's and stays. A write that cannot land leaves the file and the
+marker for the next load. A store's first recall with the index on never waits for
+the store's write lock: `StoreIndex._usable` asks the backend whether it can open
+here (`registry.missing_dependency`) before it installs the change log, and the
+change-log install tries `BEGIN IMMEDIATE` with `busy_timeout=0`; a busy store scans
+and installs on a later recall.
 Every installer adds the extra from wheels only and warns instead of failing
 when the host has none: `install.sh`, `install.ps1`, both branches of `cli.sh`,
 the desktop build on macOS and Windows, and `kirocrew update`

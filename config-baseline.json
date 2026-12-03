@@ -3258,7 +3258,7 @@
           "stop_learning_ack": false
         },
         "index": {
-          "mode": "off",
+          "mode": "on",
           "backend": "local",
           "exact_rows": 20000
         }
@@ -4232,7 +4232,7 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "mode": "off",
+        "mode": "on",
         "backend": "local",
         "exact_rows": 20000
       }
@@ -4246,14 +4246,14 @@
       "sensitive": false,
       "tags": [],
       "label": "Memory Index Mode",
-      "help": "'off' reads every memory on each recall, as before. 'shadow' builds an index beside each store and checks its answers against that full read without changing them. 'on' answers recall from the index once it is built, and falls back to the full read while it builds.",
+      "help": "'on' (the default) answers recall from an index beside each store once it is ready, and reads every memory until then. 'off' reads every memory and stops using the index. 'shadow' builds the index but answers from the full read, to compare the two.",
       "hasChildren": false,
       "enumValues": [
         "off",
         "shadow",
         "on"
       ],
-      "defaultValue": "off"
+      "defaultValue": "on"
     },
     {
       "path": "memory.index.backend",
