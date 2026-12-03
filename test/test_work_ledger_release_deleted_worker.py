@@ -117,7 +117,7 @@ async def test_a_release_that_is_not_recorded_refuses_and_leaves_the_binding(mon
 
 
 @pytest.mark.asyncio
-async def test_a_corrupt_item_file_refuses_the_delete_and_a_gone_item_does_not(monkeypatch):
+async def test_a_corrupt_or_missing_item_file_refuses_the_delete_and_changes_nothing(monkeypatch):
     _real_units(monkeypatch)
     item_id = await _board()
     path = wl.item_path(CONDUCTOR, item_id)
@@ -128,11 +128,87 @@ async def test_a_corrupt_item_file_refuses_the_delete_and_a_gone_item_does_not(m
     assert resp is not None and resp.status == 409
     assert json.loads(resp.text)["code"] == CODE_WORKER_RELEASE_UNRECORDED
     assert wl.read_binding(WORKER) == (CONDUCTOR, item_id)
-    # An item file that is gone routes nobody, so that delete still goes ahead.
+    # A binding whose item file is gone is refused too: a rebuild would restore the item
+    # and, unreleased, its binding for the next chat under this key.
     path.unlink()
-    assert await release_deleted_worker(_state(), HISTORY_KEY) is None
+    resp = await release_deleted_worker(_state(), HISTORY_KEY)
+    assert resp is not None and resp.status == 409
+    assert json.loads(resp.text)["code"] == CODE_WORKER_RELEASE_UNRECORDED
+    assert "item record is missing" in json.loads(resp.text)["error"]
+    assert wl.read_binding(WORKER) == (CONDUCTOR, item_id)
+    assert "release" not in _events(item_id)
 
 
+@pytest.mark.asyncio
+async def test_a_missing_item_leaves_the_chat_transcript_and_binding_untouched(
+    monkeypatch, tmp_path
+):
+    from kiro_crew.dashboard.handlers.sessions import api_session_delete
+
+    _real_units(monkeypatch)
+    item_id = await _board()
+    wl.item_path(CONDUCTOR, item_id).unlink()
+    log = ConversationLog(base_dir=tmp_path / "history")
+    await asyncio.to_thread(log.append, HISTORY_KEY, "user", "hello")
+    path = tmp_path / "history" / f"{HISTORY_KEY}.jsonl"
+    before = path.read_bytes()
+
+    with patch(
+        "kiro_crew.dashboard.handlers.sessions._remove_slot_for_history_key",
+        new_callable=AsyncMock,
+    ) as remove_slot:
+        resp = await api_session_delete(_delete_request(log, HISTORY_KEY))
+
+    assert resp.status == 409
+    assert json.loads(resp.text)["code"] == CODE_WORKER_RELEASE_UNRECORDED
+    assert path.read_bytes() == before
+    remove_slot.assert_not_awaited()
+    assert wl.read_binding(WORKER) == (CONDUCTOR, item_id)
+
+
+@pytest.mark.asyncio
+async def test_overlapping_deletes_of_one_worker_release_one_at_a_time(monkeypatch):
+    """A failed release puts the binding back; a second delete must not read the gap."""
+    _real_units(monkeypatch)
+    item_id = await _board()
+    binding_file = wl.binding_path(WORKER)
+    saved = binding_file.read_bytes()
+    item_file = wl.item_path(CONDUCTOR, item_id)
+    saved_item = item_file.read_bytes()
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+    reads: list[str] = []
+
+    async def _release_that_fails_after_removing_the_binding(*args, **kwargs):
+        reads.append("release")
+        wl.apply_local_release(CONDUCTOR, item_id, worker_session_key=WORKER)
+        started.set()
+        await proceed.wait()
+        # The rollback of an unconfirmed append puts both files back.
+        binding_file.write_bytes(saved)
+        item_file.write_bytes(saved_item)
+        return web.json_response({}, status=409)
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.work_ledger_conductor._record_conductor_write",
+        _release_that_fails_after_removing_the_binding,
+    )
+
+    first = asyncio.create_task(release_deleted_worker(_state(), HISTORY_KEY))
+    await started.wait()
+    second = asyncio.create_task(release_deleted_worker(_state(), HISTORY_KEY))
+    await asyncio.sleep(0.05)
+    # Without the lock the second reads no binding here and answers None: the delete goes ahead.
+    assert not second.done()
+    proceed.set()
+    results = await asyncio.gather(first, second)
+
+    assert all(r is not None and r.status == 409 for r in results)
+    assert wl.read_binding(WORKER) == (CONDUCTOR, item_id)
+    assert reads == ["release", "release"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.asyncio
 async def test_a_release_with_the_crew_log_off_refuses(monkeypatch):
     _real_units(monkeypatch)

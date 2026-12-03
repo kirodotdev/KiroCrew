@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -1392,7 +1393,33 @@ def _refuse_release(worker: str, why: str) -> web.Response:
     )
 
 
+#: One lock per worker key, so two overlapping deletes of the same worker release one at a
+#: time. The delete-in-flight window counts overlapping deletes, it does not serialize them.
+#: Weakly held: an entry goes away when its last holder does.
+_RELEASE_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
 async def release_deleted_worker(state: DashboardState, history_key: str) -> web.Response | None:
+    """Release the open LOCAL item *history_key*'s worker chat is bound to.
+
+    Overlapping calls for one worker run one at a time, from the first binding read to the
+    recorded release or its rollback. Without that, a second delete reads the binding the
+    first just removed, sees none, unlinks the transcript, and the first release then fails
+    and restores the binding for a chat that is gone.
+    """
+    worker = session_ledger.ledger_key(history_key)
+    if not worker or "\0" in worker:
+        return None
+    lock = _RELEASE_LOCKS.get(worker)
+    if lock is None:
+        lock = _RELEASE_LOCKS[worker] = asyncio.Lock()
+    async with lock:
+        return await _release_deleted_worker_locked(state, history_key)
+
+
+async def _release_deleted_worker_locked(
+    state: DashboardState, history_key: str
+) -> web.Response | None:
     """Release the open LOCAL item *history_key*'s worker chat is bound to.
 
     Called by the history delete (``sessions_parts.delete_routes``) inside the row's
@@ -1409,7 +1436,7 @@ async def release_deleted_worker(state: DashboardState, history_key: str) -> web
     under another rule keeps its binding.
 
     Left alone: no binding; a hub mailbox binding (``close_work_item_for_slot`` closes
-    those after the unlink); and a binding whose item is terminal, remote, gone or no
+    those after the unlink); and a binding whose item is terminal, remote or no
     longer names this worker, since none of those routes the worker.
     """
     # Call-time, as ``remote_work_item`` reads it: the mailbox module is not loaded
@@ -1434,12 +1461,13 @@ async def release_deleted_worker(state: DashboardState, history_key: str) -> web
         return _refuse_release(worker, "its binding or item could not be read")
     if unreadable:
         return _refuse_release(worker, "its item file is present but unreadable")
-    if (
-        item is None
-        or item.is_terminal
-        or item.worker_instance_id
-        or item.worker_session_key != worker
-    ):
+    if item is None:
+        # A binding whose item record is missing is not "routes nobody": a rebuild from the
+        # conductor's log restores the item and, unreleased, its binding. Fail closed.
+        return _refuse_release(
+            worker, "its item record is missing; rebuild the work ledger, then try again"
+        )
+    if item.is_terminal or item.worker_instance_id or item.worker_session_key != worker:
         return None
     if not crew_log_emit.enabled():
         return _refuse_release(worker, "the crew log is off")
