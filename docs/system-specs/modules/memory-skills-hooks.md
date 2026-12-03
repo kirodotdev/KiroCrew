@@ -6259,6 +6259,182 @@ Crossing a startup budget trims only complete lesson entries, never a partial ru
 
 Vector scoring builds one scorer per query (`_stored_similarity_scorer`) so the query vector and its norm are derived once instead of once per lesson — the same hoisting `_sqlite_vector_search` does for episodic rows. There is a numpy path and a stdlib fallback, because numpy is guarded by `_HAS_NUMPY`; both produce the same ranking. Stored lesson vectors are un-normalized (unlike episodic vectors, which are L2-normalized for FAISS inner-product scoring), so both norms are divided out per row rather than assuming unit length. A row whose vector has a different dimensionality than the query — a row written under a previous embedding model — is incomparable and scores 0.0, matching `_sqlite_vector_search` and `HybridRetriever._cosine_similarity`, rather than being truncated against the query's leading elements.
 
+### Pinned memory (`pinned_memory.py`)
+
+Pinned memory is the set of memories one chat must never lose. A compaction drops
+session start, and the re-sent rule block is ranked against the next turn's text inside
+the 37,000-character rule budget, so nothing guarantees a given memory comes back. A
+chat pins EXISTING memories of its own store instead, and each pinned memory is sent
+again, as it reads now, after every compaction. `memory.pinned_memory` (`off` /
+`enforce`, default `off`) switches the whole feature; `off` stops sending and changing
+and leaves each chat's list, and the tool answers that it is off. The Settings -> Memory
+switch, marked with the same Preview badge as other preview settings, turns it on
+(decision: [2026-12-03](../../decisions/2026-12-03-pinned-memory-ships-as-a-preview-off-by-default.md)).
+The system prompt does not name the tool, so a session where it is off is not told to
+pin anything.
+
+- **Which chats, and one binding.** Pinned memory serves ordinary dashboard chats, bot
+  chats and a bot's work chats (`dashboard:` keys). A cron chat or any other headless
+  key, a chat connected to Slack or another channel (`linked_session_key` or
+  `channel_origin` on the line, a mirror link in the session map, or a live window the
+  dashboard reports as linked; a channel's own session key, such as a Slack thread's,
+  gets the same channel reason), and a
+  transcript whose first line is not a metadata line are refused with a reason and the
+  way forward (use an ordinary chat). `pinned_memory.chat_binding` is the only way pin
+  code learns a chat's store and mode: the store its execution record names; with no
+  record, Global when the line names no store; a line naming a store with no record
+  behind it, or a record that cannot be read, is `binding_unknown`, never Global. It
+  also refuses a chat whose memory a replacement provider serves. The route, the tool,
+  both sends, the fork (parent and child) and the migration all take it, and the kind
+  is checked again at every send, so a chat connected to a channel after it pinned
+  sends nothing. `test_the_callers_of_the_pin_internals_are_listed` lists every direct
+  reference to the binding and the low-level pin functions and fails on a new one.
+- **Mode, right before each write and send.** `still_bound` re-reads the chat's mode
+  (the line, the execution record and the dashboard's live window) right before every
+  header write (inside its compare-and-set), every notice line, every memory save and
+  every send or listing; a stricter mode drops the result and nothing is written or
+  sent. A temporary chat is refused everything and gets no send. An incognito chat may
+  `list`, `pin` and `unpin` existing memories (the transcript is kept, so its header
+  and notice rows are too) and is refused `remember_and_pin`.
+- **A pin names one record of the chat's own store**: a fact or a directive (lesson) by
+  its semantic key, an episode by its id, the ids the Memory page shows (a fact or
+  directive id `memory_recall` gives as `key:<key>` is taken as `<key>`): Global for an
+  ordinary chat, a bot's own store for that bot's chat and its workers. A chat keeps
+  only which records it pinned; there is no text that belongs to the chat alone.
+- **The list lives in the transcript's metadata line**, field `pinned_memories`:
+  `{"store": <legacy store name, "" for Global>, "pins": [{kind, id, incarnation,
+  pinned_at, said}]}`, with no cap on their number. It is read with `get_metadata_status`
+  each time and never cached; an unreadable line or a malformed field raises
+  `ReadError`, so an unreadable list is never taken for an empty one. It is written with
+  `update_metadata_if(require_existing=True, require_write=True)` under a guard that the
+  line still holds the list the writer read, so a pin write never recreates a deleted
+  session and never overwrites a write that landed first. The line follows the
+  transcript through delete, restore, rotation and rewind (`history_schema` keeps
+  unknown fields), and a full slot save merges rather than drops it. Pins taken while
+  the chat read another store are not sent; `list` shows them by kind and id only,
+  marked not live, and only `unpin` applies to them.
+- **Life id.** `memory_record_metadata.sync_record` writes a random life id
+  (`secrets.token_hex(8)`, through `_new_life_id`) to `memory_record_incarnation`
+  whenever a record becomes active from any other status (new, or saved again after a
+  delete); an ordinary edit keeps it, an undelete (`operation="restore"`) keeps the id
+  the record had, and a backup carries the table. A record from before life ids gets
+  one when a person pins it (`assign_life`, in the pin write). An empty id never
+  matches. A member database made before the table gets it when it is opened for
+  writes; a store that still lacks it refuses pins (`no_identity`). A pin stores the
+  token it saw (`incarnation_of`), and a different token at send time means the pinned
+  record is gone: a fact deleted and saved again under the same key is a deleted pin,
+  never the new, unrelated value.
+- **Sent as it reads now.** `send_block` reads each pinned record by id from the
+  chat's own store (the vector tier `ContextBuilder.get_memory_for` holds; no vector
+  search) and renders a fact as its key and value, a directive as its rule with its NOT
+  clause and its repository scope, and an episode as its text. Each is redacted with
+  `_shared_scrub._redact_memory_field` and scrubbed of structural markers, memory frames
+  and the block's own frame (`markers.neutralize_pinned_memory_frame`), as recalled
+  memory is, so a memory cannot close the block. The block opens with
+  `[Kiro Crew pinned memory]`, one `- [<kind> <id>] text` line per pin in the order
+  they were pinned:
+  1. on the first prompt after a compaction or window rebuild, and on a slim resume, by
+     `context_assembly/turn.py` → `lessons_parts`, ahead of the owner preferences. It is
+     not part of the rule budget: the learned-corrections block that follows is the one
+     session start sent, and only its protected room shrinks by the block's size
+     (`compaction_lessons_block(reserved=...)`); and on a full session start that is not
+     a slim resume or a minimal turn (`context_assembly/turn_message.py`, through
+     `turn.pinned_memory_part`), because a context rebuild such as a context-cap trim
+     starts one under the same session key and re-sends none of the parts above;
+  2. inside a running dashboard turn, right after a completed mid-turn compaction
+     (`session_events._on_compaction_status`, not on a synthesized terminal), steered
+     with the host-notice pattern: `client.steer(text, origin="automation")`, bounded by
+     `STEER_NOTICE_BOUND_SECS`, only where `supports_refusal_steer` holds
+     (`ACP_BACKENDS_STEER`), never through `steer_into_running_turn`. It is sent only
+     when that session's latest prompt build could carry lessons
+     (`note_reminders_gate`), and never in a temporary session; an incognito one gets it
+     as its next prompt would. The next-turn re-send still runs.
+
+  Both send nothing on a read-blocked or minimal-context turn. A pinned directive
+  needs the lessons context group and a pinned fact or episode the memory group
+  (`memory.inject_lessons` / `memory.inject_memory`, or the caller's groups); a kind
+  withheld is neither sent nor read, and its pins stay. The mid-turn send carries the
+  kinds the turn's own prompt build could carry. There is no periodic send between
+  compactions. A failed read of the list or the store sends nothing and changes
+  nothing, and so does a chat whose memory a replacement memory provider serves
+  (`memory_provider.chokepoints.session_route(...).replaces`).
+- **What changed is said once.** A pinned record that is deleted, retired or of another
+  life is dropped from the list. A directive superseded by a newer lesson (`superseded`
+  status, the winner named in its `memory_events` delete row) is followed through each
+  recorded replacement to the live lesson, which is pinned with its own token in its
+  place; a lesson on the way with no recorded successor, or a chain that loops, drops
+  the pin as deleted. A record whose validity window
+  closed, or one retired with status `expired`, is still sent, because a person pinned it; so is a directive scoped to another
+  repository. Each of these (deleted, replaced, expired) is said once in the
+  chat as a `notice` row (`meta.kind = "pinned_memory_notice"`), and the reason is kept in
+  the pin's `said` list so a later send does not repeat it; a reason that stops holding
+  is cleared, so it is said again if it comes back. The send writes the list first and
+  gives the notices only when that write landed. A send runs on a prompt-build thread,
+  so the dashboard registers a notice writer (`dashboard/pinned_memory_notices.py`,
+  holding its state weakly) that hands the row to the chat's live window on the
+  dashboard loop; with no live window the row is appended to the transcript.
+- **Size.** A chat may pin any number of memories, and no pin is refused for its size.
+  Each memory is sent whole: every kind's writer already bounds one far below the block
+  (a fact's value JSON and a lesson at 4,096 bytes, an episode at 2,000 characters). The
+  one guard is the whole block, `HARD_CHARS` (30,000, under the 37,000
+  rule budget): when the pins together pass it, the most recently pinned (`pinned_at`,
+  newest first) that fit are sent, in pin order (`_fit`), so the same pins give the same
+  block after every compaction. The block's last line, before its end frame
+  (`_left_out_line`), names the rest to the agent by kind, id and first 40 characters (a
+  fact by its value), up to ten and then a count, and tells it to unpin the ones the
+  chat no longer needs (`op=unpin`); `op=list` shows their text. It is for the agent
+  only: no row, card or notice, nothing kept in the pins, and nothing tells the person.
+  A memory larger than the whole block does not fit and is named like any other.
+  Separately, the list itself must fit the transcript's metadata line: a write that
+  adds pins (`save(check_room=True)`, from `pin` and a fork) is refused
+  with `HeaderFull` when the line would pass `HEADER_MAX_BYTES` (56 KiB: the 64 KiB
+  `TRANSCRIPT_HEADER_MAX_BYTES` every header reader takes, less 8 KiB for the line's
+  other fields), checked against the line the write holds. The route answers the agent
+  `pins_full` (unpin first); nothing is shown to the person.
+- **Tool `pinned_memory`** (`kirocrew-core`, `mcp_tools/learn.py`), a stateless shim
+  over `POST /api/pinned-memory` (strict internal path, attested caller via
+  `require_strict_session_key`, one call per session at a time under a per-session lock
+  held from the read through the write): `list` (each pin's kind, id, whether it is
+  live and its text), `pin {kind, id}`, `unpin {kind, id}`, and
+  `remember_and_pin {kind, content}`. The route takes the chat's store and mode from
+  `chat_binding`, and refuses a chat whose memory a replacement provider serves
+  (`provider_memory`) and every op in a chat with no transcript whose metadata line the
+  pin writer can write (`no_transcript`: none yet, or a legacy transcript whose first
+  line is a message; `pinned_memory.can_hold_pins` asks the writer's own line rule).
+  Pins taken while the chat read another store can only be listed and unpinned
+  (`store_changed`). `pin` refuses a
+  record that is not live in the chat's own store; only that store is read, so in a
+  bot's chat the answer is `not_in_bot_memory` whether or not Global holds the id, with
+  the way forward (copy a Global memory into the bot's memory, then pin the copy).
+  A record's text is shown (listing, unpin row) only while its incarnation matches the
+  pin; otherwise only the kind and id are. `remember_and_pin` runs every refusal the pin
+  can give (mode, chat, transcript, store, memory writes off, room on the metadata
+  line for one more pin) before anything is written. A fact or an episode is then saved through Crew's own
+  merge-only writer (`memory_provider.builtin`) and pinned; for a directive the route
+  answers `ready` and the tool saves it through `POST /api/lessons` (which answers the
+  `key` the lesson landed on) and then pins that key. A pin refused after the write
+  landed, or a pin request that fails after a lesson was saved, answers
+  `saved_not_pinned` with the saved id; a lesson saved to the JSONL
+  fallback, which has no key, is reported saved but not pinnable; a refused write is
+  not a pin. An episode the store already holds is not written again: the live episode
+  its text dedup matches (`episodic_write.duplicate_episode_id`) is pinned and the answer
+  says it already existed; when the match was by similarity and cannot be named, the
+  answer says it already exists and to pin it by its id. Every pin and unpin appends one
+  display-only `notice` row for the person (through the live window on the loop, else
+  appended to the transcript off the loop); the state is the metadata line. A chat
+  whose slot saves elsewhere (an unbound channel slot: session `dashboard:<name>`,
+  transcript the channel file, `slot_history_key`) is refused first as
+  `unsupported_chat`, with nothing read or written. Modes are those of *Mode, right
+  before each write and send* above; with `off` every call answers `off`.
+- **Limits.** A mid-turn steer whose text was already written to kiro-cli cannot be
+  recalled: a mode change stops every send that starts after it, not one already
+  delivered.
+- **Fork.** `chat_fork.fork_slot`, the copy both the Fork route and `session_fork`
+  run, carries the parent's list into the child's metadata line right after the child's
+  birth save when the child reads the same store (`chat_fork_pins.carry_pins`), cut to
+  the most recently pinned its line can keep (`newest_that_fit_header`); a child on
+  another store starts with none (`test_chat_fork_pinned_memory.py`).
+
 ### Recurring tool failures (`failure_recurrence.py`)
 
 A source of CANDIDATE lessons, not a writer of them. `scan(log, now=, window=)`

@@ -237,8 +237,8 @@ _STORE_MEMBERS = {
         _write_meta _write_meta_in_transaction _write_semantic append_history
         apply_consolidation backfill_missing_embeddings begin_space_change
         build_faiss_index close consolidation_receipt count_by_facet count_lessons
-        delete_episodic delete_lesson delete_semantic embed_episodic embed_lesson
-        embed_semantic embed_semantic_retirement embedding_repair_state
+        delete_episodic delete_lesson delete_semantic duplicate_episode_id embed_episodic
+        embed_lesson embed_semantic embed_semantic_retirement embedding_repair_state
         find_contradiction_candidates get_all_semantic get_context_preview
         get_episodic_context get_episodic_list get_events get_lessons get_lessons_context
         get_preferences_context get_rejection_stats get_retired_episodic get_semantic
@@ -372,6 +372,7 @@ _STORE_SIGNATURES = {
     "get_semantic_context": "(self, query_text: 'str' = '', cap: 'int' = 1500, *, facts_only: 'bool' = False, relevance_rule: 'str' = 'off') -> 'str'",
     "has_any_decodable_lesson": "(self) -> 'bool'",
     "has_any_lesson": "(self) -> 'bool'",
+    "duplicate_episode_id": "(self, text: 'str') -> 'str | None'",
     "has_episodic_text": "(self, text: 'str') -> 'bool'",
     "has_pending_embeddings": "(self) -> 'bool'",
     "has_stored_embeddings": "(self) -> 'bool'",

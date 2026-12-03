@@ -12,6 +12,7 @@ Tools:
     learn_list      — list one window of lessons, with the total
     learn_remove    — remove lessons by substring
     learn_update    — change one lesson's always/on_topic tier
+    pinned_memory   — pin, unpin or list the memories this chat pins
     task_run        — start the autonomous task runner
 """
 

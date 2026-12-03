@@ -62,17 +62,21 @@ def _redacted_hook_block(event: Any, pre_hook_results: Any) -> tuple[str, str]:
 _STEER_NOTICE_BOUND_SECS = STEER_NOTICE_BOUND_SECS
 
 
-async def _steer_repeat_loop_notice(client: Any, notice: str) -> bool:
-    """Steer a repeat-loop notice into the running turn, best-effort and bounded.
+async def _steer_repeat_loop_notice(client: Any, notice: str, *, origin: str | None = None) -> bool:
+    """Steer a host notice (a repeat-loop notice, pinned memory) into the running turn.
 
-    Same capability gate and bound as :func:`_steer_policy_notice`, but the
-    notice is advice, not a deny correction: it never joins the turn's refusal
-    ledger, so an unconfirmed one cannot schedule a recovery continuation.
+    Best-effort and bounded. Same capability gate and bound as
+    :func:`_steer_policy_notice`, but the notice is advice, not a deny correction:
+    it never joins the turn's refusal ledger, so an unconfirmed one cannot schedule
+    a recovery continuation. *origin* names who wrote it to a client whose ``steer``
+    takes one (the automation origin for Crew's own text); ``None`` sends the call
+    every client takes.
     """
     if not notice or not getattr(client, "supports_refusal_steer", False):
         return False
     try:
-        sent = await asyncio.wait_for(client.steer(notice), timeout=_STEER_NOTICE_BOUND_SECS)
+        steer = client.steer(notice) if origin is None else client.steer(notice, origin=origin)
+        sent = await asyncio.wait_for(steer, timeout=_STEER_NOTICE_BOUND_SECS)
     except Exception:
         logger.debug("repeat-loop steer failed", exc_info=True)
         return False
