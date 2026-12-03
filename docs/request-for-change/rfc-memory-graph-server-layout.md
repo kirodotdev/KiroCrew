@@ -41,7 +41,7 @@ This RFC proposes:
 - **Keep the file current by placing each new or changed row.** Nothing else
   moves. A full rebuild runs in the background when drift is large.
 - **Draw memories at every zoom.** The browser asks for the nodes inside the
-  view box at every zoom and draws each box page as it lands; there is no
+  view box at every zoom and draws each box as soon as its last page lands; there is no
   cluster stage. A store of any size is read whole and every dot is drawn at
   every zoom. The overview's clusters name the topics, colour and ink their
   dots, and draw each topic's own round, dim, under its dots, so a topic reads
