@@ -10,7 +10,7 @@ keeps (``agent_scratch_job.join``), and the sweep reads that job's member list.
 
 The sweep tests here run on every host: they stand fakes in for the Win32 read
 (``agent_scratch_job.job_pids``), the handle close and the platform check, and
-delete real files. The last test drives a real Job object on Windows only.
+delete real files. Two Windows-only tests share one real script run in a Job object.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -194,12 +195,23 @@ def test_a_suspended_child_is_resumed_on_windows_and_never_elsewhere(monkeypatch
     assert resumed == [_CHILD, _FROZEN]
 
 
-#: The script stand-in. It starts a detached process with the tree as its working
-#: directory, prints that process's pid, and returns while it still runs. The
-#: background process holds ``held.txt`` open and exits once ``stop`` exists.
+#: The script stand-in. It first starts a helper with ``CREATE_BREAKAWAY_FROM_JOB``
+#: and records whether the job let it go, then starts a detached process with the
+#: tree as its working directory, prints that process's pid, and returns while it
+#: still runs. The background process holds ``held.txt`` open and exits once
+#: ``stop`` exists.
 _SCRIPT = """
 import os, subprocess, sys
-tree, stop = sys.argv[1], sys.argv[2]
+from pathlib import Path
+tree, stop, record = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    helper = subprocess.Popen([sys.executable, "-I", "-c", "pass"],
+        creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB)
+except OSError:
+    Path(record).write_text("blocked")
+else:
+    helper.wait()
+    Path(record).write_text("escaped")
 background = subprocess.Popen(
     [sys.executable, "-I", "-c",
      "import os, sys, time\\n"
@@ -212,90 +224,108 @@ background = subprocess.Popen(
 print(background.pid, flush=True)
 """
 
+#: The two Windows tests share one script run, so its interpreters start once per module.
+_WINDOWS_RUN = pytest.mark.xdist_group(name="agent_scratch_job_windows_run")
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Job objects are Windows only")
-def test_a_background_process_of_a_script_run_keeps_the_tree_on_windows(
-    scratch_root: Path, tmp_path: Path, monkeypatch, caplog
-) -> None:
-    """The issue's acceptance criteria 1 and 2, against a real Job object."""
-    monkeypatch.setattr(agent_scratch_job, "_JOBS", {})
-    tree = sc.allocate_scratch("cron-job")
+
+@dataclass
+class _ScriptRun:
+    """One script run in a real Job object, started as the cron runner starts it."""
+
+    home: Path
+    tree: Path
+    stop: Path
+    record: Path
+    background: int
+    #: The job handle, owned here until a test hands it to the sweep, which closes it.
+    job: int | None
+
+
+@pytest.fixture(scope="module")
+def windows_script_run(tmp_path_factory) -> Iterator[_ScriptRun]:
+    """Spawn the script suspended, put it in its tree's job, resume it, and wait for it.
+
+    Module-scoped, so it runs outside the function-scoped floor: it pins its own
+    data home and takes the job handle out of ``_JOBS`` so the per-test reset does
+    not close it.
+    """
+    base = tmp_path_factory.mktemp("scratch-job-run")
+    home = base / "home"
+    home.mkdir()
+    stop = base / "stop"
+    record = base / "breakaway.txt"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sc, "config_dir", lambda: home)
+        tree = sc.allocate_scratch("cron-job")
     (tree / "saved.txt").write_text("the run's own file\n")
-    stop = tmp_path / "stop"
-    # As the cron runner spawns it: suspended, into the job, then resumed, so no
-    # process the script starts can be outside the job.
     script = subprocess.Popen(
-        [sys.executable, "-I", "-c", _SCRIPT, str(tree), str(stop)],
+        [sys.executable, "-I", "-c", _SCRIPT, str(tree), str(stop), str(record)],
         stdout=subprocess.PIPE,
         creationflags=platform_compat.CREATE_SUSPENDED,
         **UTF8_TEXT,
     )
+    run: _ScriptRun | None = None
     try:
         assert sc.record_owner(tree, script.pid) == "recorded"
         assert agent_scratch_job.join(tree.name, script)
+        job = agent_scratch_job._JOBS.pop(tree.name)
+        run = _ScriptRun(home, tree, stop, record, 0, job)
         assert platform_compat.resume_process_main_thread(script.pid)
         out, _ = script.communicate(timeout=default_timeout())
-        background = int(out.strip())
+        run.background = int(out.strip())
+        yield run
+    finally:
+        stop.write_text("")
+        if script.poll() is None:
+            script.kill()
+            script.wait(timeout=default_timeout())
+        if run is not None and run.job is not None:
+            agent_scratch_job._close(run.job)
+
+
+@_WINDOWS_RUN
+@pytest.mark.skipif(sys.platform != "win32", reason="Job objects are Windows only")
+def test_a_background_process_of_a_script_run_keeps_the_tree_on_windows(
+    windows_script_run: _ScriptRun, monkeypatch, caplog
+) -> None:
+    """The issue's acceptance criteria 1 and 2, against a real Job object."""
+    run = windows_script_run
+    job = run.job
+    assert job is not None, "the sweep already took this run's job"
+    held = {run.tree.name: job}
+    monkeypatch.setattr(agent_scratch_job, "_JOBS", held)
+    monkeypatch.setattr(sc, "config_dir", lambda: run.home)
+    try:
         later = time.time() + _LATER
-        members = agent_scratch_job.job_pids(agent_scratch_job._JOBS[tree.name]) or []
+        members = agent_scratch_job.job_pids(job) or []
         # A venv's python.exe starts the real interpreter, so the job can hold two
         # processes for the one the script started.
-        assert background in members
+        assert run.background in members
 
         with caplog.at_level(logging.WARNING, logger="kiro_crew.agent_scratch"):
             assert sc.sweep_dead_scratch(now=later) == 0
-        assert (tree / "saved.txt").is_file(), "the tree and all its files remain"
+        assert (run.tree / "saved.txt").is_file(), "the tree and all its files remain"
         assert any(f"live pid {pid} still uses it" in caplog.text for pid in members)
 
-        stop.write_text("")
-        wait_until(lambda: not agent_scratch_job.job_pids(agent_scratch_job._JOBS[tree.name]))
+        run.stop.write_text("")
+        wait_until(lambda: not agent_scratch_job.job_pids(job))
         assert sc.sweep_dead_scratch(now=later) == 1
-        assert not tree.exists()
-        assert agent_scratch_job._JOBS == {}
+        assert not run.tree.exists()
+        assert held == {}
     finally:
-        stop.write_text("")
-        if script.poll() is None:
-            script.kill()
-            script.wait(timeout=default_timeout())
-        for handle in agent_scratch_job._JOBS.values():
-            agent_scratch_job._close(handle)
+        # The sweep closed the handle once it read the job empty; otherwise the
+        # fixture still owns it, and the per-test reset must not see it.
+        if held.pop(run.tree.name, None) is None:
+            run.job = None
 
 
+@_WINDOWS_RUN
 @pytest.mark.skipif(sys.platform != "win32", reason="Job objects are Windows only")
 def test_a_script_run_can_still_break_a_helper_away_from_its_job_on_windows(
-    scratch_root: Path, tmp_path: Path, monkeypatch
+    windows_script_run: _ScriptRun,
 ) -> None:
     """The job allows breakaway, so ``CREATE_BREAKAWAY_FROM_JOB`` works as before."""
-    monkeypatch.setattr(agent_scratch_job, "_JOBS", {})
-    tree = sc.allocate_scratch("cron-job")
-    record = tmp_path / "breakaway.txt"
-    source = (
-        "import subprocess, sys\n"
-        "from pathlib import Path\n"
-        "try:\n"
-        "    c = subprocess.Popen([sys.executable, '-c', 'pass'],\n"
-        "        creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB)\n"
-        "except OSError:\n"
-        "    Path(sys.argv[1]).write_text('blocked')\n"
-        "else:\n"
-        "    c.wait()\n"
-        "    Path(sys.argv[1]).write_text('escaped')\n"
-    )
-    script = subprocess.Popen(
-        [sys.executable, "-I", "-c", source, str(record)],
-        creationflags=platform_compat.CREATE_SUSPENDED,
-    )
-    try:
-        assert agent_scratch_job.join(tree.name, script)
-        assert platform_compat.resume_process_main_thread(script.pid)
-        script.wait(timeout=default_timeout())
-        assert record.read_text() == "escaped"
-    finally:
-        if script.poll() is None:
-            script.kill()
-            script.wait(timeout=default_timeout())
-        for handle in agent_scratch_job._JOBS.values():
-            agent_scratch_job._close(handle)
+    assert windows_script_run.record.read_text() == "escaped"
 
 
 def test_a_scan_reads_and_closes_each_job_under_the_lock(
