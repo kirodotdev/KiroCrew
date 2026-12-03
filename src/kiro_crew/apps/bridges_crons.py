@@ -81,6 +81,7 @@ def _cron_defs_from_manifest(
                 "timeout": cron.timeout,
                 "timeout_secs": cron.timeout_secs,
                 "strict_schedule": cron.strict_schedule,
+                "auto_pause_after_failures": cron.auto_pause_after_failures,
             }
         )
         registered.append(namespaced)
@@ -232,6 +233,7 @@ _MANIFEST_OWNED_CRON_KEYS: tuple[str, ...] = (
     "timeout",
     "timeout_secs",
     "strict_schedule",
+    "auto_pause_after_failures",
 )
 
 
@@ -241,7 +243,10 @@ _MANIFEST_OWNED_CRON_KEYS: tuple[str, ...] = (
 #: holds for it is a person's choice; only a manifest value other than this
 #: default is the author's change. Without it, the first pass after an upgrade
 #: would reset a hand-set value on every app job to the default.
-_LATE_KEY_DEFAULTS: dict[str, Any] = {"strict_schedule": False}
+_LATE_KEY_DEFAULTS: dict[str, Any] = {
+    "strict_schedule": False,
+    "auto_pause_after_failures": None,
+}
 
 
 #: Hex characters kept of each per-key sha256. 12 (48 bits) tells "the author
@@ -345,6 +350,8 @@ def _manifest_job_fields(
         timeout=cron_def.get("timeout") or 0,
         timeout_secs=cron_def.get("timeout_secs") or 0,
         strict_schedule=bool(cron_def.get("strict_schedule", False)),
+        # None (or a def written before the key existed) = the scheduler default.
+        auto_pause_after_failures=cron_def.get("auto_pause_after_failures"),
         folder_id=folder_id,
         app_manifest_digest=digest,
     )
@@ -375,6 +382,7 @@ _UPDATE_KWARGS_FOR_KEY: dict[str, tuple[str, ...]] = {
     "timeout": ("timeout",),
     "timeout_secs": ("timeout_secs",),
     "strict_schedule": ("strict_schedule",),
+    "auto_pause_after_failures": ("auto_pause_after_failures",),
 }
 
 
@@ -511,6 +519,10 @@ async def _resync_app_cron(
         update_kwargs["timeout_secs"] = int(
             update_kwargs["timeout_secs"] or cron_seams._JOB_TIMEOUT_SECS
         )
+    if update_kwargs.get("auto_pause_after_failures", 0) is None:
+        # The update gate reads None as "leave it", so an entry that dropped the
+        # key sends the default the create path would have stored.
+        update_kwargs["auto_pause_after_failures"] = cron_seams._AUTO_PAUSE_THRESHOLD
     if "cron_expr" in update_kwargs:
         if update_kwargs["cron_expr"]:
             update_kwargs["every_secs"] = None
@@ -596,6 +608,7 @@ def _overwritten_fields(job: Any, update_kwargs: dict[str, Any]) -> list[tuple[s
         "timeout": int(job.timeout or 0),
         "timeout_secs": int(job.timeout_secs),
         "strict_schedule": bool(job.strict_schedule),
+        "auto_pause_after_failures": job.auto_pause_after_failures,
         "folder_id": job.folder_id or "",
     }
     changed: list[tuple[str, Any, Any]] = []

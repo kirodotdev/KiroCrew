@@ -10,6 +10,11 @@ silent: true
 Arms and disarms the `on_shift` automation tier so nobody has to remember to turn
 anything on when their rotation starts.
 
+The app's job runs these steps as a script (`backend/crons/rotation_check.py` in the app
+bundle), with no model turn: it makes the step 1 call, ends quietly on step 2, and sends
+the step 3 notice itself. An agent follows this page only on an install whose job was
+created before the script existed, or when a person asks for a rotation check by hand.
+
 
 ## Authenticate first
 
