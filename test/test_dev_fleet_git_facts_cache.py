@@ -453,6 +453,28 @@ async def test_retain_drops_vanished_worktrees(spawns, repo):
 
 
 @pytest.mark.asyncio
+async def test_a_locked_worktree_whose_checkout_is_gone_is_not_discovered(spawns, repo):
+    """git never flags a LOCKED record prunable, so discovery checks its checkout.
+
+    A worktree under another session's scratch is locked and masked from this
+    backend. Listed, it is a row whose every git read fails, on every refresh.
+    """
+    _sh(repo.main, "worktree", "lock", str(repo.even))
+    shutil.rmtree(repo.even)
+    assert "prunable" not in _sh(repo.main, "worktree", "list", "--porcelain")
+
+    found = await repository._discover_worktrees()
+    infos = [await git_facts._git_facts(w["path"]) for w in found]
+
+    assert [Path(w["path"]).name for w in found] == ["main", "feat"]
+    assert all(key is not None for _, key in infos)
+    spawns.clear()
+    for w in found:
+        await git_facts._git_facts(w["path"])
+    assert [c for c in spawns if c[3] != "worktree"] == []
+
+
+@pytest.mark.asyncio
 async def test_cached_passes_do_not_refire_gh_before_the_pr_ttl(monkeypatch):
     """A cached fleet pass takes about a second, so `_PR_TTL` alone paces `gh pr list`.
 

@@ -15174,6 +15174,7 @@
       "repoint_the_live_gateway_back_at_main_restarts_t": "Reapunta el gateway activo de nuevo a main (reinicia el gateway)",
       "restart": "Reiniciar",
       "restart_failed": "Error al reiniciar",
+      "restart_waits_for_removal": "El reinicio espera a que se termine de eliminar un worktree. Vuelve a intentarlo cuando acabe.",
       "restart_gateway": "Reiniciar el gateway",
       "restart_gateway_2": "¿Reiniciar el gateway?",
       "restart_gateway_to_apply_the_new_build": "reinicia el gateway para aplicar la nueva compilación",

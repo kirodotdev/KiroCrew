@@ -41,13 +41,13 @@ from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fix
 
 from kiro_crew.apps.builtins.dev_fleet import (
     fleet_state,
-    gateway_service,
     live,
     repository,
     runtime,
     worktree_ops,
     worktree_ops_pods,
 )
+from kiro_crew.service import gateway_backends as gateway_service
 from kiro_crew.testing.wait import async_wait_until
 
 # The launchd label derivation imports the pod launchd module for its label

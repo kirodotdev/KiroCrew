@@ -14346,6 +14346,7 @@
       "repoint_the_live_gateway_back_at_main_restarts_t": "将运行中的网关重新指向 main（会重启网关）",
       "restart": "重启",
       "restart_failed": "重启失败",
+      "restart_waits_for_removal": "重启要等一个工作树删除完成。完成后再试一次。",
       "restart_gateway": "重启网关",
       "restart_gateway_2": "要重启网关吗？",
       "restart_gateway_to_apply_the_new_build": "重启网关以应用新构建",

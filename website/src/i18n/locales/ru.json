@@ -15588,6 +15588,7 @@
       "repoint_the_live_gateway_back_at_main_restarts_t": "Вернуть активный шлюз на main (шлюз будет перезапущен)",
       "restart": "Перезапустить",
       "restart_failed": "Не удалось перезапустить",
+      "restart_waits_for_removal": "Перезапуск ждёт, пока удалится worktree. Попробуй снова, когда удаление закончится.",
       "restart_gateway": "Перезапустить шлюз",
       "restart_gateway_2": "Перезапустить шлюз?",
       "restart_gateway_to_apply_the_new_build": "перезапустите шлюз, чтобы применить новую сборку",

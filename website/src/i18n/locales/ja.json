@@ -14346,6 +14346,7 @@
       "repoint_the_live_gateway_back_at_main_restarts_t": "ライブゲートウェイを main に指し直します（ゲートウェイを再起動します）",
       "restart": "再起動",
       "restart_failed": "再起動失敗",
+      "restart_waits_for_removal": "再起動はワークツリーの削除が終わるのを待っています。終わったらもう一度お試しください。",
       "restart_gateway": "ゲートウェイを再起動",
       "restart_gateway_2": "ゲートウェイを再起動しますか？",
       "restart_gateway_to_apply_the_new_build": "新しいビルドを適用するためにゲートウェイを再起動してください",

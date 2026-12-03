@@ -14346,6 +14346,7 @@
       "repoint_the_live_gateway_back_at_main_restarts_t": "라이브 게이트웨이를 다시 main으로 지정합니다(게이트웨이가 재시작됩니다)",
       "restart": "재시작",
       "restart_failed": "재시작 실패",
+      "restart_waits_for_removal": "재시작은 워크트리 제거가 끝나기를 기다립니다. 끝나면 다시 시도하세요.",
       "restart_gateway": "게이트웨이 재시작",
       "restart_gateway_2": "게이트웨이를 재시작할까요?",
       "restart_gateway_to_apply_the_new_build": "새 빌드를 적용하려면 게이트웨이를 재시작하세요",

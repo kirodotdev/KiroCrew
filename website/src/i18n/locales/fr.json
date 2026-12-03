@@ -15174,6 +15174,7 @@
       "repoint_the_live_gateway_back_at_main_restarts_t": "Rebasculer la passerelle active sur main (redémarre la passerelle)",
       "restart": "Redémarrer",
       "restart_failed": "Échec du redémarrage",
+      "restart_waits_for_removal": "Le redémarrage attend la suppression d'un worktree. Réessaie une fois qu'elle est terminée.",
       "restart_gateway": "Redémarrer la passerelle",
       "restart_gateway_2": "Redémarrer la passerelle ?",
       "restart_gateway_to_apply_the_new_build": "redémarrez la passerelle pour appliquer le nouveau build",
