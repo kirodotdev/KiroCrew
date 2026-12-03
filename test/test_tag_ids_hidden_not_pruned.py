@@ -1,8 +1,8 @@
 """A tag id the vocabulary does not list is hidden, never pruned for good.
 
-A restored or stale ``tags.json`` used to strip every unlisted id from a chat's
-metadata line on load, and the next save made the loss final. The id now stays on
-disk and shows again once the vocabulary lists it.
+A restored or stale ``tags.json`` must not strip an unlisted id from a chat's
+metadata line for good: the id stays on disk and shows again once the vocabulary
+lists it.
 """
 
 from __future__ import annotations
