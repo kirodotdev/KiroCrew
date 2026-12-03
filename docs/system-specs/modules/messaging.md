@@ -3584,8 +3584,12 @@ default install no Slack session was ever LLM-titled.
   the model itself produced, so a tool call there is prompt-injection reach, and an
   unanswered request wedges the agent process. One turn,
   `TITLE_TURN_TIMEOUT_SECS` (30s), `TITLE_INPUT_CHARS` (200) per side, capped at
-  `TITLE_MAX_CHARS` (80) after credential/exfiltration redaction. `get_lock()`
-  serializes the shared background session and rebinds per event loop.
+  `TITLE_MAX_CHARS` (80) after credential/exfiltration redaction. A turn the timeout
+  cuts is closed by `background_turn` before it releases the session, so the caller
+  sees its `TimeoutError` up to `_CANCEL_GRACE_SECS` (10s) later and the cut turn's
+  credits still land under `bg:{source}_auto_title` (acp-client.md,
+  "Turn-boundary loss diagnostics"). `get_lock()` serializes the shared background
+  session and rebinds per event loop.
 - **Each side of the exchange is wrapped as data.** `build_title_prompt` puts the
   user and assistant text in `<conv-{token}-user>` / `<conv-{token}-assistant>`
   tags, with a fresh `secrets.token_hex(8)` per call, and the instruction says the

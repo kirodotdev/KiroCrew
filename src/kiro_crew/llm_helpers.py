@@ -110,6 +110,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _background_crew_log_owner,
         _background_spawn_backend,
         _cleanup_memory_consolidation_session,
+        _close_cut_turn,
         _delete_retired_conversation_record,
         _fresh_member_conversation,
         _lite_resets_failed,

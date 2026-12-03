@@ -3105,7 +3105,9 @@
         "knowledge_reset_title": "Knowledge library was reset",
         "knowledge_reset_body": "Your knowledge library file was damaged, so a new empty library was started. The old file was kept as {{file}}. Add your sources again.",
         "skill_set_aside_title": "Your copy of the skill \"{{name}}\" was set aside",
-        "skill_set_aside_body": "It did not match the built-in skill \"{{name}}\", so the built-in version took that name. Your copy was moved to {{path}} and is no longer loaded. To use it again, rename that folder to a name no built-in skill uses, without the leading dot."
+        "skill_set_aside_body": "It did not match the built-in skill \"{{name}}\", so the built-in version took that name. Your copy was moved to {{path}} and is no longer loaded. To use it again, rename that folder to a name no built-in skill uses, without the leading dot.",
+        "kas_telemetry_unconfirmed_title": "{{productName}} asked KAS to turn telemetry off",
+        "kas_telemetry_unconfirmed_body": "Your kiro-cli telemetry is off, so {{productName}} asked the KAS engine to turn its telemetry off too. KAS does not confirm this, so {{productName}} cannot check that it took effect."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",

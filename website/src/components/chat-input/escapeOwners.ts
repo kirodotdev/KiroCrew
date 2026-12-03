@@ -50,6 +50,18 @@
  * closing it and discarding a dictation.
  */
 
+/** True when the press comes from inside a dialog other than `own`: that
+ *  dialog holds focus and answers its own Escape, often from a bubble listener
+ *  the Escape stack would otherwise starve (the command bar). A dialog that is
+ *  a stack layer yields such a press (issue #25202). The nearest dialog
+ *  around the target counts, so a dialog nested inside `own` also wins. */
+export function escapeFromAnotherDialog(e: KeyboardEvent, own: Element | null): boolean {
+  const dialog = e.target instanceof Element
+    ? e.target.closest('[role="dialog"]:not([data-escape-passthrough])')
+    : null
+  return dialog != null && dialog !== own
+}
+
 /** True when a surface other than the composer currently owns Escape. The
  *  selector is inlined (not an ALL-CAPS module constant) so the strict-i18n
  *  gate, which inspects ALL-CAPS constants for user copy, does not read this
