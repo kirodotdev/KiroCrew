@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.session_control_parts.app_reach import (
     app_admits_reach,
     app_reach_caller_refusal,
@@ -57,6 +57,11 @@ from kiro_crew.dashboard.session_control_parts.delivery_containment import (
     _mirror_identity_of,
     _read_mirror_binding,
     record_audience_admission,
+)
+from kiro_crew.dashboard.session_control_parts.link_history_clause import (
+    history_refusal,
+    is_slack_thread,
+    slack_owner_dm_refusal,
 )
 from kiro_crew.dashboard.state import load_window_off_loop
 from kiro_crew.history import transcript_stem
@@ -399,10 +404,22 @@ def _owner_dm_clauses(
             return "the session store is unavailable"
         if binding is None:
             return "the session store is unreadable"
-        mirror, slack_thread, _slack_channel = binding
+        mirror, slack_thread, slack_channel = binding
         if mirror is None:
             return "the session is neither channel-born nor mirrored"
         surface = str(getattr(mirror, "channel_type", "") or "")
+        if is_slack_thread(mirror, slack_thread):
+            # Slack has no roster to place a DM: the thread must be one the gateway
+            # itself opened in the owner's DM, and the only link this session had.
+            return slack_owner_dm_refusal(
+                state,
+                sessions,
+                slot_history_key(slot),
+                effective_session_key(slot),
+                mirror,
+                slack_thread,
+                slack_channel,
+            )
         if surface not in OWNER_DM_CONDUCTOR_SURFACES:
             return "the outbound mirror is not on a verified owner-DM surface"
         if getattr(mirror, "thread_id", None):
@@ -421,7 +438,7 @@ def _owner_dm_clauses(
             return NOT_THE_SOLE_OWNER
         if slack_thread:
             return SLACK_THREAD_BESIDE
-        return ""
+        return history_refusal(sessions, slot_history_key(slot), mirror)
     # ── The channel-born shape: judged on the conversation it lives in. ──
     parsed = parse_session_key(link)
     if parsed is None:
@@ -449,6 +466,9 @@ def _owner_dm_clauses(
         return ORIGIN_NOT_ON_RECORD
     if slack_thread:
         return SLACK_THREAD_BESIDE
+    # No link-history clause here: a channel-born DM's words come from the DM its key
+    # names, whatever its outbound mirror pointed at before, so a relink cannot
+    # change who drives it; a mirror pointing elsewhere NOW is refused below.
     if mirror is None or (isinstance(mirror, ChannelLink) and mirror == origin):
         return ""
     return "the outbound mirror points somewhere other than this conversation"

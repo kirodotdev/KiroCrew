@@ -42,6 +42,18 @@ def clear_slack_link(self: SessionManager, key: str) -> bool:
     return self._session_map.clear_slack_link(key)
 
 
+def mark_slack_owner_dm(
+    self: SessionManager, key: str, thread_ts: str, channel_id: str, mark: str
+) -> bool:
+    """Store the gateway's owner-DM mark on a session's Slack link; see ``SessionMap``."""
+    return self._session_map.mark_slack_owner_dm(key, thread_ts, channel_id, mark)
+
+
+def link_history(self: SessionManager, key: str) -> tuple[str, bool, str]:
+    """A session's link history (first conversation, retired, mark); see ``SessionMap``."""
+    return self._session_map.link_history(key)
+
+
 def set_slack_paused(self: SessionManager, key: str, paused: bool) -> bool:
     """Set whether turns reach the linked Slack thread; return the prior state.
 

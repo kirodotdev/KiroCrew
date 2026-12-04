@@ -760,6 +760,7 @@ async def link_slot_to_slack(
             target_channel = await state.slack_client.open_dm(owner_id)
         else:
             target_channel = channel
+        fresh_owner_dm_anchor = (not channel or channel == "dm") and not existing_thread
 
         if existing_thread:
             thread_ts = existing_thread
@@ -856,6 +857,17 @@ async def link_slot_to_slack(
             # write can surface here as well as from the flush below; both leave
             # a binding only memory holds, and both take it back down.
             state.link_slack(slot.key, thread_ts, target_channel)
+            if fresh_owner_dm_anchor:
+                # The one place the owner-DM mark is minted: a NEW anchor this
+                # gateway posted to ``open_dm(owner_id)`` (``owner_dm_mark``).
+                from kiro_crew.owner_dm_mark import sign_owner_dm_mark
+
+                state.sessions.mark_slack_owner_dm(
+                    session_key,
+                    thread_ts,
+                    target_channel,
+                    sign_owner_dm_mark(session_key, target_channel, thread_ts, owner_id),
+                )
             # Persist before publishing: the map's writer is debounced, and everything
             # below -- the transcript backfilled into the thread, the slots push, the
             # `{ok, thread_ts}` answer -- tells the user the thread is linked. A gateway

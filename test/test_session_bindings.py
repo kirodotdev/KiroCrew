@@ -207,6 +207,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "clear_mirror_links_at": ("function", False, "daeb9edbe83d", "links"),
     "clear_queue": ("function", False, "1c7c5164c922", "claims"),
     "clear_slack_link": ("function", False, "1eda252b53bd", "links"),
+    "link_history": ("function", False, "5cdc459c4748", "links"),
+    "mark_slack_owner_dm": ("function", False, "0d1e1a05b9ab", "links"),
     "clear_slack_link_if": ("function", False, "c9d53f91d7af", "links"),
     "close_all": ("function", True, "9679ccba1fac", "teardown"),
     "close_replay_gap": ("function", False, "958babeb61c8", "teardown"),

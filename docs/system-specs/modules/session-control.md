@@ -2499,6 +2499,71 @@ facts, and any it cannot establish answers **false**.
    on the slot's own effective key, for the reason clause 3 of the channel-born
    shape gives: `get_mirror_link` answers the `mirror` row alone when one exists.
 
+**Link history: a relinked chat is never exempt.** The predicate judges the link a
+chat has NOW, so on its own it would admit a chat whose link pointed at a room when
+its current turn began and points at the owner's DM when it calls
+`session_create`. `SessionMap` therefore keeps each row's link history
+(`session_map_links._note_audience`): `link_first`, a digest of the first
+conversation the row's link ever named (Slack thread or mirror), and
+`link_retired`, set for good the first time a write names any other conversation.
+Rewriting the same conversation (the inbound registry, the turn entry, a
+dispatcher's origin rebind, an unlink and a relink to the same DM) is not a second
+conversation. The dashboard-born shape is admitted only while the history names
+the current link alone (`link_history_clause.history_refusal`, refusing with the
+mirror-elsewhere words). An answer to a card posted in a thread the chat no longer
+links to cannot reach an admitted chat either, because such a thread means the
+history is retired. A row written before the history was kept has no
+`link_first`: it is judged on its link alone, as before, and its next relink
+seeds the history from the link it replaces and retires it. The channel-born shape
+keeps no history clause: its words come from the DM its key names whatever its
+outbound mirror pointed at before, and a mirror pointing elsewhere NOW is refused.
+
+**A Slack thread the gateway opened in the owner's DM.** Slack has no
+`configured_targets` / `direct_peer_of` surface, so Slack stays out of
+`OWNER_DM_CONDUCTOR_SURFACES`. A dashboard-born tab whose mirror is its Slack
+thread is judged instead by `link_history_clause.slack_owner_dm_refusal`: the
+store's mirror row must be that thread (any other row beside it is a second
+audience), a configured owner must be set, the row must carry the gateway's mark
+(`owner_dm_mark`, an HMAC under a purpose key derived from `token_signing.key`,
+over the session key, the channel, the thread and the owner), and the history
+clause must hold. The mark is minted in ONE place, the branch of
+`chat_slack.link_slot_to_slack` that posts a NEW anchor to `open_dm(owner_id)`
+(the `slack.auto_link_sessions` first-message hook and the default Connect to
+Slack), and only onto a row whose first link is that thread
+(`SessionMap.mark_slack_owner_dm`). Every other Slack write drops it:
+
+| Way a link is made, changed, restored or removed | Where | Mark |
+|---|---|---|
+| New anchor posted to the owner's DM (auto-link, Connect with no channel or `dm`) | `dashboard/chat_slack.py` `link_slot_to_slack` | set |
+| Connect to a named channel | same, `channel` given | never set |
+| Link to an existing thread (the challenge redirect) | same, `existing_thread` given | never set |
+| Already linked | same, early return | unchanged, no write |
+| `!link-to-dashboard` thread import | `slack/interactions_options.py` `ds.link_slack` | never set; a changed link drops it and retires |
+| `!sessions` resume | `slack/interactions.py` `set_slack_link` / `link_slack` | never set; same |
+| `!bot` join | `slack/bot_chat.py` `link_slack` | never set; same |
+| Channel Bot / Channel Conductor claim and rollback | `slack/channel_handler.py` `_link_slack_persisted` | never set; same |
+| Code-channel binding | `slack/code_channels/binding.py` `_link_slack_persisted` | never set; same |
+| Slack inbound thread registry, turn entry | `slack/handler_runtime/inbound.py`, `turn.py`, `slack/transport_dispatch.py`, `dashboard/chat_turn/turn_entry.py` `set_slack_link` | same thread: kept; another: dropped, retired |
+| Thread handed to another session | `dashboard/state_parts/slot_directory.py` `_link_slack_persisted` | old row: dropped; new row: never set |
+| Unlink, compare-and-clear unlink | `dashboard/chat_slack.py`, `slack/channel_handler.py`, `slack/code_channels/binding.py`, `session_map_links.clear_slack_link(_if)` | dropped |
+| Restore after restart, slot hydration | `dashboard/state_parts/slot_directory.py` (reads only) | kept only if the row carries it |
+| Legacy key migration at load | `session_map_store.py` | never set |
+| Any non-Slack mirror write | `session_map_links.set_mirror_link` (dashboard mirror link, resume, origin rebind, Webex, WeCom) | n/a; history noted, retires on a second conversation |
+
+The row is writable by in-sandbox code, so a planted, moved or edited mark does not
+verify; the residual is the one `mirror_admission` states: a mark copied while the
+link stood can be written back by code that can write the map file. An owner
+change invalidates every mark. After an upgrade, a tab linked before this change
+carries no mark and stays non-exempt; a new chat with auto-link on is marked on its
+first message and can conduct.
+
+**Known limits, shared with every dashboard chat.** The predicate decides which
+conversation's words may DRIVE a create. It does not track text the chat READ:
+text a chat reads through a tool (a Slack read, a fetched page), a worker's report
+that quotes such text, and memory or lessons extracted from channel conversations
+and injected into a new session reach an admitted chat exactly as they reach any
+unlinked dashboard chat today.
+
 There is no origin clause for this shape because there is no origin: the slot was
 born in the dashboard, and the dashboard is where its words come from. The retarget
 the channel-born origin clause catches is caught here by the peer clause — a mirror
@@ -2550,7 +2615,7 @@ reach away for the price of linking a tab to their phone, including the
 member's worker), while a tab an agent created stays fenced by its `_created_by`
 mark whether or not it mirrors. Group and thread sessions on every channel stay
 refused by all three gates; every channel outside the set stays refused; every
-other mirror — a guild channel or thread, a Slack thread, a group, a DM with anyone
+other mirror — a guild channel or thread, a Slack thread the gateway did not open in the owner's DM, a group, a DM with anyone
 but the sole owner, a DM the transport cannot place — stays refused with today's
 codes; `channel.CHANNEL_AGENT_BLOCKED_TOOLS` (the multi-agent Channel feature's
 permission-request block) is untouched; the target-side refusals are untouched, so
@@ -2566,7 +2631,9 @@ peer as `user:{peer}` from configured state alone (Weixin and WeCom fold learned
 identities in, which is why `constants.CHANNEL_OWNER_DM_NAMESPACES` excludes them
 and this set is a subset of it), and the transport attests a DM conversation's peer
 from its own state (`direct_peer_of`: Discord from the pairing its client records,
-Telegram from the identity a positive-integer private `chat_id` carries). Slack, Webex, Teams,
+Telegram from the identity a positive-integer private `chat_id` carries). Slack has one
+dashboard-born exception, a tab whose one link is a thread the gateway opened in the owner's
+DM ("A Slack thread the gateway opened in the owner's DM" above). Slack, Webex, Teams,
 WhatsApp, iMessage, Feishu, WeCom, Weixin and `unified`-scope DMs: no relaxation —
 they read as contained exactly as before, in both shapes, and a mirror onto any of
 them fails the surface clause before a transport is consulted. A channel graduates
@@ -2605,7 +2672,9 @@ fail-closed edge of the shape (no transport, an unreadable roster, an unavailabl
 owner, a peer lookup that raises, an unreadable store); that the admitted tab keeps
 its reach while an agent-created child mirrored to the same DM stays fenced; gate
 agreement over a mirrored slot; that every surface in the set overrides
-`direct_peer_of`; and the two real transports' answers. The audience record: a
+`direct_peer_of`; and the two real transports' answers. The link history and the Slack
+mark are pinned by `test/test_session_control_slack_owner_dm_mark.py`, one test per row of
+the table above, the Discord and Telegram relink, and a restored unmarked row. The audience record: a
 read under the owner-DM mirror is withheld from a retargeted or widened mirror at
 publication and published to an unchanged one; the same record for a plain tab
 that gains a mirror; every admission gate writing it, not only the transcript
@@ -3389,6 +3458,8 @@ goes to its owner, and the owners import each other lowest layer first, in this 
 - `src/kiro_crew/dashboard/session_control_parts/delivery_containment.py`: the
   channel-mirror probes, the containment stamps a queued entry carries, the drop and
   discard notices, and the audience-admission record.
+- `src/kiro_crew/dashboard/session_control_parts/link_history_clause.py`: the owner-DM
+  clauses that read a session's link history and the Slack owner-DM mark.
 - `src/kiro_crew/dashboard/session_control_parts/target_authorization.py`: the owner-DM
   judgement, a creator's eligibility, slot resolution, the refusal factories and
   `authorize_target`.

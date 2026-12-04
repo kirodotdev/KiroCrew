@@ -98,6 +98,8 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "clear_sid": ("function", False, "1eda252b53bd", "session_map"),
     "clear_sid_unlanded": ("function", False, "1eda252b53bd", "session_map"),
     "clear_slack_link": ("function", False, "1eda252b53bd", "session_map_links"),
+    "link_history": ("function", False, "5cdc459c4748", "session_map_links"),
+    "mark_slack_owner_dm": ("function", False, "0d1e1a05b9ab", "session_map_links"),
     "clear_slack_link_if": ("function", False, "c9d53f91d7af", "session_map_links"),
     "delete": ("function", False, "c52498e8a791", "session_map"),
     "delete_if_sid": ("function", False, "70e3d61c5764", "session_map"),

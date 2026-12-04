@@ -136,6 +136,8 @@ def _with_real_mirror_store(state, tmp_path, monkeypatch) -> SessionMap:
         "find_mirror_sessions",
         "mirror_accepts_inbound",
         "batched_save",
+        "link_history",
+        "mark_slack_owner_dm",
     ):
         setattr(sessions, name, getattr(store, name))
 
@@ -709,8 +711,10 @@ def test_a_slack_thread_bound_beside_the_owner_dm_mirror_refuses_the_dashboard_s
         asyncio.run(sc.create_session(state, caller_session_key=_key(caller)))
     assert exc.value.code == "mirrored_caller"
 
+    # The thread named a second conversation: the tab's link history is retired for
+    # good, so unlinking the thread does not admit it again.
     state.sessions.clear_slack_link(slot_history_key(caller))
-    assert sc.owner_dm_refusal(state, caller) == ""
+    assert sc.owner_dm_refusal(state, caller) == MIRROR_ELSEWHERE
 
 
 def test_a_mirror_retargeted_from_the_owners_dm_refuses_and_an_unlink_restores_the_tab(
@@ -734,8 +738,10 @@ def test_a_mirror_retargeted_from_the_owners_dm_refuses_and_an_unlink_restores_t
         asyncio.run(sc.create_session(state, caller_session_key=_key(caller)))
     assert exc.value.code == "mirrored_caller"
 
+    # Pointed back at the owner's DM, the tab stays refused: its link named another
+    # conversation, so a relink retires the exemption for good.
     state.sessions.set_mirror_link(slot_history_key(caller), DISCORD_DM_CONVERSATION)
-    assert sc.owner_dm_refusal(state, caller) == ""
+    assert sc.owner_dm_refusal(state, caller) == MIRROR_ELSEWHERE
 
     state.sessions.clear_mirror_link(slot_history_key(caller))
     assert state.sessions.get_mirror_link(slot_history_key(caller)) is None
@@ -1057,14 +1063,13 @@ def test_the_slack_legs_judge_the_thread_they_cached_not_the_live_binding(tmp_pa
     # Mid-turn: the operator unlinks the shared thread and mirrors to their own DM.
     state.sessions.clear_slack_link(reader_key)
     state.sessions.set_mirror_link(reader_key, DISCORD_DM_CONVERSATION)
-    sc.read_messages(state, caller_session_key=_key(reader), target=worker_key)
-    assert len(reader._steer_audience_fences) == 1
-    assert cross_surface_withheld(state, reader) is False, "live binding == admitted: no change"
-    assert (
-        slack_publication_withheld(state, reader, cached_channel, cached_thread) is True
-    ), "the cached thread is a room the admission never saw"
-    # The channel-neutral leg's row is the admitted one, so that leg still publishes.
-    assert sc.publication_withheld(state, reader, (DISCORD_DM_CONVERSATION, "", "")) is False
+    # The tab's link named the shared thread first, so mirroring it to the DM never
+    # admits it: the read is refused at the gate and no fence is recorded.
+    with pytest.raises(sc.SessionControlError) as exc:
+        sc.read_messages(state, caller_session_key=_key(reader), target=worker_key)
+    assert exc.value.code == "mirrored_caller"
+    assert not reader._steer_audience_fences
+    assert cross_surface_withheld(state, reader) is False
 
     # The ordinary shape: a Slack conversation resumed into the tab records the fence
     # with the thread still bound (``channel_handoff._hold_fence``'s record, the
