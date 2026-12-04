@@ -586,6 +586,8 @@ class TestRoute:
         assert learn.pinned_memory("pinned_memory", args) == "Pinned directive lesson.abc."
         assert [p for p, _ in posts] == ["/api/pinned-memory", "/api/lessons", "/api/pinned-memory"]
         assert posts[2][1] == {"op": "pin", "kind": "directive", "id": "lesson.abc"}
+        # The pin draws the action's one row, so the lesson save draws none.
+        assert posts[1][1]["pin_follows"] is True
 
     def test_a_lesson_the_writer_did_not_save_is_not_pinned(self, monkeypatch):
         from kiro_crew import mcp_core
