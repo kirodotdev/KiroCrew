@@ -14693,7 +14693,9 @@
       "show_linked_items_failed_other": "Mostrar {{count}} itens vinculados, uma verificação falhou",
       "delete_history_session_jobs_one": "A tarefa agendada {{jobs}} envia os resultados para este chat. Ao excluir o chat, a tarefa vai para a página Agendamentos, onde continua rodando sem chat.",
       "delete_history_session_jobs_many": "As tarefas agendadas {{jobs}} enviam os resultados para este chat. Ao excluir o chat, as tarefas vão para a página Agendamentos, onde continuam rodando sem chat.",
-      "delete_history_session_jobs_other": "As tarefas agendadas {{jobs}} enviam os resultados para este chat. Ao excluir o chat, as tarefas vão para a página Agendamentos, onde continuam rodando sem chat."
+      "delete_history_session_jobs_other": "As tarefas agendadas {{jobs}} enviam os resultados para este chat. Ao excluir o chat, as tarefas vão para a página Agendamentos, onde continuam rodando sem chat.",
+      "recently_closed": "Fechadas recentemente",
+      "no_recently_closed": "Nenhuma sessão fechada recentemente"
     },
     "connectionsPage": {
       "action_failed": "Falha na ação: {{error}}",

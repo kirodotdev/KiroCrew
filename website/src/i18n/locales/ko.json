@@ -13897,7 +13897,9 @@
       "show_linked_items_other": "연결된 항목 {{count}}개 보기",
       "hide_linked_items": "연결된 항목 숨기기",
       "show_linked_items_failed_other": "연결된 항목 {{count}}개 보기, 실패한 검사 있음",
-      "delete_history_session_jobs_other": "예약 작업 {{jobs}}의 결과가 이 채팅으로 옵니다. 채팅을 삭제하면 작업은 스케줄 페이지로 넘어가 채팅 없이 계속 실행됩니다."
+      "delete_history_session_jobs_other": "예약 작업 {{jobs}}의 결과가 이 채팅으로 옵니다. 채팅을 삭제하면 작업은 스케줄 페이지로 넘어가 채팅 없이 계속 실행됩니다.",
+      "recently_closed": "최근에 닫은 세션",
+      "no_recently_closed": "최근에 닫은 세션이 없습니다"
     },
     "connectionsPage": {
       "action_failed": "작업에 실패했습니다: {{error}}",

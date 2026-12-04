@@ -14295,7 +14295,9 @@
       "show_linked_items_failed_one": "{{count}} verknüpftes Element anzeigen, eine Prüfung ist fehlgeschlagen",
       "show_linked_items_failed_other": "{{count}} verknüpfte Elemente anzeigen, eine Prüfung ist fehlgeschlagen",
       "delete_history_session_jobs_one": "Der geplante Job {{jobs}} liefert seine Ergebnisse in diesen Chat. Wird der Chat gelöscht, wandert der Job auf die Seite „Zeitplan“ und läuft dort ohne Chat weiter.",
-      "delete_history_session_jobs_other": "Die geplanten Jobs {{jobs}} liefern ihre Ergebnisse in diesen Chat. Wird der Chat gelöscht, wandern die Jobs auf die Seite „Zeitplan“ und laufen dort ohne Chat weiter."
+      "delete_history_session_jobs_other": "Die geplanten Jobs {{jobs}} liefern ihre Ergebnisse in diesen Chat. Wird der Chat gelöscht, wandern die Jobs auf die Seite „Zeitplan“ und laufen dort ohne Chat weiter.",
+      "recently_closed": "Kürzlich geschlossen",
+      "no_recently_closed": "Keine kürzlich geschlossenen Sitzungen"
     },
     "connectionsPage": {
       "action_failed": "Aktion fehlgeschlagen: {{error}}",
