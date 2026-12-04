@@ -2,9 +2,10 @@
  * How often the Runs view reads the open run's detail. A workflow run that has
  * ended cannot change, so the read that opened it answers it; a running or paused
  * run, and a host run (its host can retry it or edit its plan under the same id),
- * keep the 2 s poll, and so does any run while the list cannot be read; a run that
- * leaves the list is read until its 404 is shown, then not again. Counted on the
- * real component, with fake timers and the dashboard's own query client.
+ * keep the 2 s poll, and so does any run while the list cannot be read or its own
+ * last read failed; a run that leaves the list is read until its 404 is shown, then
+ * not again. Counted on the real component, with fake timers and the dashboard's own
+ * query client.
  */
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen } from '@testing-library/react'
@@ -18,7 +19,10 @@ import type { WfEvent } from './runModel'
 
 const RUN_ID = 'wf_000001'
 const RUN_NAME = 'per-step review'
+const OTHER_RUN_ID = 'wf_000002'
+const OTHER_RUN_NAME = 'recovery trigger'
 const DETAIL_URL = `/api/workflows/runs/${RUN_ID}`
+const CANCEL_URL = `/api/workflows/runs/${OTHER_RUN_ID}/cancel`
 const PLAN_URL = `${DETAIL_URL}?plan=1`
 const MINUTE_MS = 60_000
 const RENDER_STEP_MS = 100
@@ -105,21 +109,52 @@ function answer200(body: unknown): Promise<Response> {
 }
 
 /** The gateway's two run routes, counting the detail reads and the bytes they carry. */
-const server = { run: null as ServedRun | null, listFails: false, unlisted: false, reads: 0, planReads: 0, bytes: 0 }
+const server = {
+  run: null as ServedRun | null,
+  otherRun: null as ServedRun | null,
+  listFails: false,
+  detailFails: false,
+  unlisted: false,
+  reads: 0,
+  planReads: 0,
+  cancelPosts: 0,
+  bytes: 0,
+}
 
-function serve(run: ServedRun) {
-  Object.assign(server, { run, listFails: false, unlisted: false, reads: 0, planReads: 0, bytes: 0 })
+function serve(run: ServedRun, otherRun: ServedRun | null = null) {
+  Object.assign(server, {
+    run,
+    otherRun,
+    listFails: false,
+    detailFails: false,
+    unlisted: false,
+    reads: 0,
+    planReads: 0,
+    cancelPosts: 0,
+    bytes: 0,
+  })
   vi.stubGlobal(
     'fetch',
-    vi.fn((input: RequestInfo | URL) => {
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       if (url === '/api/workflows/runs') {
         if (server.listFails) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) } as Response)
-        return answer200({ runs: server.run && !server.unlisted ? [listRow(server.run)] : [] })
+        const runs: RunSummary[] = []
+        if (server.run && !server.unlisted) runs.push(listRow(server.run))
+        if (server.otherRun) runs.push(listRow(server.otherRun))
+        return answer200({ runs })
+      }
+      if (url === CANCEL_URL) {
+        if (init?.method !== 'POST') throw new Error(`Expected POST ${CANCEL_URL}`)
+        server.cancelPosts += 1
+        return answer200({ run_id: OTHER_RUN_ID, cancelled: true })
       }
       if (url !== DETAIL_URL && url !== PLAN_URL) throw new Error(`Unexpected request: ${url}`)
       server.reads += 1
       if (url === PLAN_URL) server.planReads += 1
+      if (server.detailFails) {
+        return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) } as Response)
+      }
       if (!server.run) {
         return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({ error: 'no such run' }) } as Response)
       }
@@ -236,6 +271,33 @@ describe.each([20, 100, 300])('the Runs view with a run of %i steps open', steps
       `${server.reads} GET ${DETAIL_URL} in 60 s with the list failing; the open run is polled every 2 s ` +
         'once the list read (at 2 s) and its one retry (at 3 s) have failed, so the two polls before that are skipped',
     ).toBe(POLLED_READS - 2)
+  })
+
+  it('keeps polling a listed ended workflow after a cancel-triggered detail read fails, then stops after recovery', async () => {
+    const otherRun = {
+      ...runDetail(steps, 'running', 'workflow'),
+      run_id: OTHER_RUN_ID,
+      name: OTHER_RUN_NAME,
+    }
+    serve(runDetail(steps, 'finished', 'workflow'), otherRun)
+    await openRun()
+    server.detailFails = true
+    fireEvent.click(screen.getByRole('button', { name: `Cancel ${OTHER_RUN_NAME}` }))
+    await advance(2_000)
+    expect(server.cancelPosts).toBe(1)
+    expect(screen.getByText(OTHER_RUN_NAME)).toBeInTheDocument()
+    expect(screen.getByText(`GET /runs/${RUN_ID} → 500`)).toBeInTheDocument()
+    expect(server.reads, 'the opening read, the refetch the Cancel forces, and its one retry 1 s later').toBe(3)
+
+    server.detailFails = false
+    const readsWhenFailed = server.reads
+    await advance(3_000)
+    expect(server.reads, 'one 2 s poll after the failed retry, which now succeeds').toBe(readsWhenFailed + 1)
+    expect(screen.queryByText(`GET /runs/${RUN_ID} → 500`)).not.toBeInTheDocument()
+
+    const readsWhenRecovered = server.reads
+    await advance(MINUTE_MS)
+    expect(server.reads).toBe(readsWhenRecovered)
   })
 
   it('reads an ended workflow run again when its list row reports another checkpoint error', async () => {

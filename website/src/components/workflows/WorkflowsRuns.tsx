@@ -170,8 +170,10 @@ export function isCancellable(status: string | null | undefined): boolean {
  * error, so a row that disagrees is read again. A host run (a TaskRunner project)
  * keeps polling: its host can retry it or edit its plan under the same id after it
  * ends. Until the list has loaded, and while its read is failing (its last row may
- * then be stale), the poll goes on. A run gone from a loaded list is polled until a
- * read fails, so a deleted run's 404 is shown rather than its last snapshot.
+ * then be stale), the poll goes on; so does a listed run whose last detail read
+ * failed, until a read succeeds and clears the error. A run gone from a loaded list
+ * is polled until a read fails, so a deleted run's 404 is shown rather than its last
+ * snapshot.
  */
 function pollsRunDetail(
   detail: RunDetail | undefined,
@@ -180,6 +182,7 @@ function pollsRunDetail(
 ): boolean {
   if (!list.loaded) return true
   if (!list.row) return !readFailed
+  if (readFailed) return true
   return !(detail?.driver === 'workflow' && isTerminalRunStatus(detail.status) && detail.error === list.row.error)
 }
 
