@@ -33,7 +33,7 @@ import math
 import threading
 import time  # noqa: F401 -- patch seam: runtime modules read time through this module
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
@@ -1168,9 +1168,9 @@ class VectorMemoryStore:
 
     # ── Context Injection ──
 
-    def _fact_identities(self) -> dict[str, dict]:
+    def _fact_identities(self, keys: Iterable[str] | None = None) -> dict[str, dict]:
         """Explicit entity/attribute terms expand sparse keys without fuzzy merging."""
-        return _semantic.fact_identities(self)
+        return _semantic.fact_identities(self, keys)
 
     @staticmethod
     def _fact_label(row: dict) -> str:
@@ -1495,11 +1495,12 @@ class VectorMemoryStore:
         lesson_fold: str = "off",
         relevance_rule: str = "off",
         lesson_topic_index: str = "off",
+        lesson_rows: list[dict] | None = None,
     ) -> str:
         """Format lessons for prompt injection, most relevant first."""
         from kiro_crew import recall_pool as _recall_pool  # circular import at module level
 
-        if _recall_pool.pool_enabled():
+        if lesson_rows is None and _recall_pool.pool_enabled():
             job_args = _recall_pool.lessons_args(
                 self,
                 query_text,
@@ -1532,6 +1533,7 @@ class VectorMemoryStore:
             lesson_fold=lesson_fold,
             relevance_rule=relevance_rule,
             lesson_topic_index=lesson_topic_index,
+            lesson_rows=lesson_rows,
         )
 
     def turn_lessons(

@@ -226,7 +226,7 @@ def test_a_label_changed_since_the_build_is_scored_from_its_new_text(
     store._semantic_candidates_v1("tokyo")  # builds the index with no identities
     real = store._fact_identities
     renamed = {"project.item_2.fact": {"subject": "Kyoto", "predicate": "trip", "scope": ""}}
-    monkeypatch.setattr(store, "_fact_identities", lambda: {**real(), **renamed})
+    monkeypatch.setattr(store, "_fact_identities", lambda keys=None: {**real(keys), **renamed})
     fast = store._semantic_candidates_v1("kyoto trip")
     renamed_row = next(r for r in fast if r["key"] == "project.item_2.fact")
     assert renamed_row["retrieval"]["matched_terms"] == ["trip"]

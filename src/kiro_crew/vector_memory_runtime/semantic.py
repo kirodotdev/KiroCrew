@@ -16,6 +16,7 @@ import re
 import struct
 import sys
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from typing import TYPE_CHECKING, Any
@@ -918,12 +919,33 @@ def search_semantic(store: VectorMemoryStore, prefix: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def fact_identities(store: VectorMemoryStore) -> dict[str, dict]:
-    """Explicit entity/attribute terms expand sparse keys without fuzzy merging."""
-    rows = store._fetch_all_locked(
+#: Keys one identity statement binds (SQLite's oldest default limit is 999).
+IDENTITY_KEYS_PER_READ = 500
+
+
+def fact_identities(store: VectorMemoryStore, keys: Iterable[str] | None = None) -> dict[str, dict]:
+    """Explicit entity/attribute terms expand sparse keys without fuzzy merging.
+
+    With *keys*, only those keys' identities are read, by key: recall scores a
+    few hundred facts and preferences, and reading every identity row of the
+    store on each call was most of the rows it read. shortcut: more than
+    :data:`IDENTITY_KEYS_PER_READ` keys take one statement per chunk, so an edit
+    that lands between two chunks can show one chunk old and one new; a single
+    statement (``json_each``) is the upgrade when JSON1 is everywhere.
+    """
+    sql = (
         "SELECT record_id, subject, predicate, scope FROM memory_record_meta "
         "WHERE kind IN ('fact','directive') AND (subject != '' OR predicate != '')"
     )
+    if keys is None:
+        rows = store._fetch_all_locked(sql)
+    else:
+        ids = sorted({f"key:{key}" for key in keys})
+        rows = []
+        for start in range(0, len(ids), IDENTITY_KEYS_PER_READ):
+            chunk = ids[start : start + IDENTITY_KEYS_PER_READ]
+            marks = ", ".join("?" for _ in chunk)
+            rows.extend(store._fetch_all_locked(f"{sql} AND record_id IN ({marks})", chunk))
     return {
         row["record_id"].removeprefix("key:"): {
             field: row[field] for field in ("subject", "predicate", "scope")
@@ -1418,7 +1440,7 @@ def semantic_candidates_v2(
     # Read from a read snapshot, outside the store lock, as the episode scan is.
     stop_if_abandoned(0)
     rows = _index_rows.fact_rows(store, found)
-    identities = store._fact_identities()
+    identities = store._fact_identities([row["key"] for row in rows])
     selected = []
     for scanned, raw in enumerate(store._eligible_rows(rows, "fact")):
         stop_if_abandoned(scanned)

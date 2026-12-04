@@ -747,6 +747,20 @@ def count_session_lessons(store: VectorMemoryStore, project_dir: str | Path | No
             "WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
         )
         lesson_rows = store._eligible_rows(rows, "directive")
+    return session_lesson_count(lesson_rows, project_dir)
+
+
+def eligible_lessons(store: VectorMemoryStore) -> list[dict]:
+    """Every lesson row eligible now, read once: what :func:`get_lessons_context`
+    ranks (pass it as ``lesson_rows``) and :func:`session_lesson_count` counts."""
+    # Under the lock, as the reads it replaces were: the lessons and the record
+    # metadata ``_eligible_rows`` reads come from one snapshot.
+    with store._db_lock:
+        return store._eligible_rows(store.get_lessons(), "directive")
+
+
+def session_lesson_count(lesson_rows: list[dict], project_dir: str | Path | None) -> int:
+    """:func:`count_session_lessons` over rows already read and judged eligible."""
     return len(_renderable_entries(lesson_rows, project_dir))
 
 
@@ -989,6 +1003,7 @@ def get_lessons_context(
     lesson_fold: str = "off",
     relevance_rule: str = "off",
     lesson_topic_index: str = "off",
+    lesson_rows: list[dict] | None = None,
 ) -> str:
     """Format lessons for prompt injection, most relevant first.
 
@@ -1039,6 +1054,10 @@ def get_lessons_context(
             ``shadow`` records the index on the receipt and adds nothing;
             ``enforce`` adds the index of the rules the budget left out after the
             rule block. What the rule block keeps is the same under every mode.
+        lesson_rows: For an explicit recall, the rows :func:`eligible_lessons`
+            read, when the caller already holds them; ``None`` reads them here.
+            A background read ignores them and reads its own, so the rows and
+            its fold space come from one snapshot.
     """
     # Scope is applied BEFORE the counts are taken, so a lesson withheld as
     # out-of-scope is not reported as "omitted" -- omitted means "did not fit
@@ -1055,7 +1074,8 @@ def get_lessons_context(
             # check and the read share this lock, so no row read below is scored
             # against the stale vector. Explicit recall retries in ``recall``.
             recall_query = _RecallQuery(None, None, None)
-        lesson_rows = store._eligible_rows(store.get_lessons(), "directive")
+        if lesson_rows is None or background:
+            lesson_rows = store._eligible_rows(store.get_lessons(), "directive")
         fold_mode = lesson_fold_mode_from(lesson_fold) if background else _lesson_fold.MODE_OFF
         # Read with the rows, under the same lock, so the vectors and the space
         # they are compared in come from one snapshot.

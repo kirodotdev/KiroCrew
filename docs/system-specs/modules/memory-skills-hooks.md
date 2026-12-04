@@ -1230,10 +1230,20 @@ repeated `init` both move when they replace the connection, and both empty the
 cache. No token from one connection can match another's, a reopened or restored file
 is counted afresh, and a count that ran across a swap is not stored. The `/api/memory/stores` picker counts open their
 own read-only connection per call and are not cached. A recall's `lessons_count` is not
-`count_lessons`: it is `lessons.count_session_lessons`, the lessons the session may
+`count_lessons`: it counts what `lessons.count_session_lessons` counts, the lessons the session may
 be shown (eligible now, decoding to text, in scope for its project), the same
 total as the lesson block's `Showing N of M lessons` line. Eligibility is judged at
-recall time, so that count is not cached.
+recall time, so that count is not cached. A V2 recall that renders lessons reads them
+once (`lessons.eligible_lessons`) and hands the same rows to `get_lessons_context`
+(`lesson_rows`, explicit recall only) and to `lessons.session_lesson_count`, so the
+block and the count always agree; a V1 recall, whose block a recall-pool child may
+rank, and a recall filtered away from lessons count through `count_session_lessons`.
+V2 fact recall reads identities (`fact_identities(store, keys)`) only for the rows
+it scores, `IDENTITY_KEYS_PER_READ` (500) keys per statement. Every row SQLite returns gives up and retakes the interpreter lock, so
+parallel recalls queue on rows read: with the index on, the two reads were about
+12,000 of the 15,500 rows one recall read on a 21,000-row store.
+`test_memory_recall_rows_read.py` pins the answers against the full reads, one
+lesson read per recall, and a rows-read ceiling for the identity read.
 
 A runtime function that works on a store takes it as its first argument. Every
 statement it runs, its commits and its `memory_meta` and `memory_events` writes

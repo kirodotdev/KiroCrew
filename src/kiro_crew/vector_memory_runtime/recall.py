@@ -323,14 +323,28 @@ def recall_once(
     # Recall is the only way a private store's or a non-default workspace's
     # lessons reach the model, so they stay in the payload.
     lessons_share = cap // 3
+    # A V2 recall that renders lessons reads them once, for the block and for its
+    # count. A V1 block may be ranked in a recall-pool child, which reads its own
+    # rows, and a recall filtered away from lessons needs only the count, so both
+    # keep counting through ``count_session_lessons``.
+    wants_lessons = filters is None or filters.wants("lesson")
+    lesson_rows = (
+        _lessons.eligible_lessons(store)
+        if wants_lessons and store.algorithm_version == "v2"
+        else None
+    )
     # The lesson block notes its rows when it renders; they count only if the
     # bounded payload below still carries the block.
     with memory_usage.collect() as lesson_uses:
         lessons = (
             ""
-            if filters is not None and not filters.wants("lesson")
+            if not wants_lessons
             else store.get_lessons_context(
-                query_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+                query_text,
+                cap=lessons_share,
+                project_dir=project_dir,
+                recall_query=query,
+                lesson_rows=lesson_rows,
             )
         )
     # Over the share means the one top-ranked lesson alone did not fit, so it
@@ -369,7 +383,11 @@ def recall_once(
             "lessons_context": lessons,
             "retrieval": retrieval(facts, episodes),
             # The total the lesson block's counts line uses, not every stored row.
-            "lessons_count": _lessons.count_session_lessons(store, project_dir),
+            "lessons_count": (
+                _lessons.count_session_lessons(store, project_dir)
+                if lesson_rows is None
+                else _lessons.session_lesson_count(lesson_rows, project_dir)
+            ),
         },
         context_cap=cap,
     )
