@@ -739,6 +739,16 @@ class TestPastedThenEditedNote:
         save = _edit(_redact_text(stored), b=f"staging key {TAG} (rotated)")
         assert _texts(restore_masked_values(stored, save))["b"] == f"staging key {TWO} (rotated)"
 
+    def test_a_bare_note_beside_a_worded_one_keeps_typed_text_after_it(self) -> None:
+        stored = _doc(_node("a", ONE), _node("b", f"staging key {TWO}"))
+        save = _edit(_redact_text(stored), a=f"{TAG} rotated")
+        assert _texts(restore_masked_values(stored, save))["a"] == f"{ONE} rotated"
+
+    def test_an_edit_that_ties_a_worded_note_but_keeps_all_its_words_saves(self) -> None:
+        stored = _doc(_node("a", f"key {ONE}"), _node("b", f"staging key {TWO}"))
+        save = _edit(_redact_text(stored), a=f"key {TAG} (edited)")
+        assert _texts(restore_masked_values(stored, save))["a"] == f"key {ONE} (edited)"
+
     def test_the_words_around_a_placeholder_replaced_on_one_side_are_refused(self) -> None:
         save = _edit(_redact_text(self.PAIR), b=f"prod key {TAG}")
         with pytest.raises(MaskedMergeError):
