@@ -1079,6 +1079,8 @@ def _do_replace(
                 # otherwise a rollback could overwrite a dashboard write to an unopened tree.
                 if d.is_dir() and (snap / dirname).is_dir():
                     _backup_tree_or_refuse(d, backup / dirname, allow_unpinned=allow_unpinned)
+        # Last in phase one: a raise here still discards the rollback set, live unchanged.
+        facade._run_before_install()
         phase_one_done = True
 
         # Every relative path phase two can write. Recovery needs it because a target that did

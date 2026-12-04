@@ -245,6 +245,7 @@ def test_an_unexpected_install_error_still_names_the_paused_jobs(tmp_path, monke
     dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
 
     def merge_then_crash(*_a, **_k):
+        snap._run_before_install()  # the pause runs, then the first write crashes
         raise RuntimeError("unexpected")
 
     monkeypatch.setattr(snap, "_do_merge", merge_then_crash)
@@ -256,3 +257,48 @@ def test_an_unexpected_install_error_still_names_the_paused_jobs(tmp_path, monke
     assert _jobs(dst)["digest"] is False
     out = capsys.readouterr().out
     assert "PAUSED" in out and "digest" in out, out
+
+
+def test_a_refusal_before_the_first_write_leaves_the_jobs_running(tmp_path, monkeypatch, capsys):
+    """Nothing was installed, so nothing may be paused or reported as paused."""
+    from kiro_crew import pinned_fs
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
+
+    def refuse(**_k):
+        raise pinned_fs.PinnedPathRefusal("this platform cannot pin the merge")
+
+    monkeypatch.setattr(snap, "_staging_is_pinned", refuse)
+    capsys.readouterr()
+
+    rc = snap.restore_main(
+        [str(bundle), "--mode", "merge", "--force", "--components", "cron-scripts"]
+    )
+
+    assert rc != 0
+    assert not (dst / "crons" / "digest.py").exists()
+    assert _jobs(dst) == {"digest": True, "other": True}
+    out = capsys.readouterr().out
+    assert "cannot pin the merge" in out and "PAUSED" not in out, out
+
+
+def test_a_live_command_job_that_runs_a_replaced_script_is_paused(tmp_path, monkeypatch, capsys):
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "command-host")
+    (dst / "crons").mkdir()
+    (dst / "crons" / "digest.py").write_text("print('old')\n", encoding="utf-8")
+    CronService(base_dir=dst).add_job(
+        "shell-digest", "", every_secs=600, command="python3 ~/.kiro/crew/crons/digest.py"
+    )
+    assert _jobs(dst) == {"shell-digest": True}
+    capsys.readouterr()
+
+    assert _restore(bundle, "replace") == 0
+
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
+    assert _jobs(dst) == {"shell-digest": False}
+    out = capsys.readouterr().out
+    assert "PAUSED" in out and "shell-digest" in out, out
