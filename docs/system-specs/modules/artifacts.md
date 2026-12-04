@@ -466,19 +466,20 @@ name. A
 patch through `kiro_crew.artifacts` (`monkeypatch`, or `mock.patch` without
 `create`) and a patch of the owner module therefore both reach every reader that
 looks the name up on the owner or the facade when it runs (a module that imports a
-forwarded name by name keeps its own copy, as `code_review_sage`'s report module
-does with `_SLUG_RE`), and the store reads these names through the owner module too (`create_image`
+forwarded name by name keeps its own copy), and the store reads these names through the owner module too (`create_image`
 truncates to `MAX_NAME_LEN` / `MAX_DESCRIPTION_LEN`, and `update` pre-checks
 `ALLOWED_EVENT_TYPES`). That covers the field limits and grammar
 (`MAX_NAME_LEN`, `MAX_DESCRIPTION_LEN`, `MAX_TAGS`, `MAX_TAG_LEN`,
-`MAX_SOURCE_PATH_LEN`, `_SLUG_RE`, `_SLUG_NORMALIZE_RE`), the kind sets and inference tables
+`MAX_SOURCE_PATH_LEN`, `_SLUG_NORMALIZE_RE`), the kind sets and inference tables
 (`ALLOWED_KINDS`, `ALLOWED_SOURCES`, `DOC_EXTENSIONS`, `_EXT_KIND_MAP`,
 `_HTML_SNIFF_MARKERS`, `_MD_HEADING_RE`, `_SVG_ROOT_RE`), the theme-colour lint
 patterns (`_HARDCODED_COLOR_RE`, `_HREF_ATTR_RE`) and `_strip_session_scope` in
 `rules`, the event-type vocabulary (`ALLOWED_EVENT_TYPES`) in `records`, the
 folder limits (`FOLDER_PATH_SEP`, `MAX_FOLDER_DEPTH`, `_NO_GENERATIONS`) in
 `folders`, and the per-format sniffers (`_sniff_jpeg_dimensions`,
-`_sniff_webp_dimensions`) in `images`. The moved classes stay ordinary bindings
+`_sniff_webp_dimensions`) in `images`. The slug grammar `_SLUG_RE` is not forwarded:
+it stays in `rules`, which every reader reads it from, and nothing imports it through
+the facade. The moved classes stay ordinary bindings
 of the facade, since a class is never rebound and the store's string annotations
 resolve through them. The module-level `__getattr__` is hidden from type checkers,
 which see each forwarded name through a `TYPE_CHECKING` import from its owner.

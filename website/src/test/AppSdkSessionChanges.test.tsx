@@ -192,7 +192,7 @@ describe('the App SDK SessionChanges', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
-        <AppIdentityProvider appId="code-review-sage" origin="builtin">{changes}</AppIdentityProvider>
+        <AppIdentityProvider appId="issue-radar" origin="builtin">{changes}</AppIdentityProvider>
       </QueryClientProvider>,
     )
     await showChanges()
