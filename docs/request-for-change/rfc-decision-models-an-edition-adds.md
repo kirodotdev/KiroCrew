@@ -5,7 +5,7 @@ author: saisrinivas26
 created: 2026-12-04
 last-audited: 2026-12-04
 audited-at: c118aae124
-doc-pr: null
+doc-pr: 47484
 implementation-prs: []
 tracking-issues: [47435]
 supersedes: []
