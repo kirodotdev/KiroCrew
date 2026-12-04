@@ -2,6 +2,34 @@
 
 All notable changes to KiroCrew are documented in this file.
 
+## [0.14.2] - 2026-12-04
+
+In this hot patch for 0.14.1, the agent's browser can finish signing in through its own session when background sign-in fails. On Kiro's agent engine, a chat no longer inherits an MCP server failure from an earlier chat. Restarting the gateway no longer moves every trusted chat to the top of the sidebar and marks it unread.
+
+### Notable fixes
+
+**Browser sign-in.** When your edition's sign-in option is on under Settings > Browser, Kiro's Chromium can sign in and reopen the page even if the page builds its own sign-in link or redirects to another host. If background sign-in fails, Kiro's Chromium tries its own session, and if neither attempt works, the tab names the site and says what to do. Settings > Browser no longer shows "0 cookies applied" under the sign-in choice when the provider signs you in to each site as it opens.
+
+**Browser reliability.** If the browser disconnects during a send, the tab can reconnect and the disconnect no longer lands in the crash log. On Windows, a browser recording stops when its driver times out, along with every process the recording started.
+
+**Chats and MCP servers.** On Kiro's agent engine, a later chat retries an MCP server on its next turn if an earlier chat with the same agent failed to start that server. A chat no longer says a server is still starting when it connected before you sent your message. Kiro Crew removes the numbered backups kiro-cli makes of Kiro Crew's own agent files, so tens of thousands of those backups no longer stop every MCP server from starting.
+
+**Chat list and history.** A gateway restart no longer moves every trusted chat to the top of the sidebar and marks it unread. Deleting a chat also deletes its archived history, so a new chat under the same name does not show the old one's messages. The sidebar button for folder, conductor and flat views shows its name as soon as you hover over it or focus it with the keyboard.
+
+**Agent chats.** On Kiro's agent engine, a chat whose agent file blocks every shell command names the file that holds the rule. A chat no longer opens with a hand-off notice for agents missing from its agent file. You can continue a sub-agent run whose folder is still on disk.
+
+**Bots and the Board.** On Kiro Crew's own engine, a Bot's worker receives its agent's prompt once instead of twice. In a Bot's Approvals section, you can review and repair an agent file that was changed outside the editor. The Board panel keeps its current view when a worker chat opens.
+
+**Desktop app and dashboard.** With `KIROCREW_BIND=0.0.0.0`, the desktop app signs in after a gateway restart instead of showing "Session expired". The security override card stays inside its pane and takes up at most half the window, so "Choose how to allow" and "Reject" stay visible. When a guide step's control is off screen, the guide's button names the page that holds the control, unless you are already there, in which case the guide offers only Cancel guide.
+
+**Company SSO and Shared Crew.** The Company SSO sign-in form remembers a start URL and Region only after that sign-in succeeds, so a mistyped URL no longer refills the form on every visit. With Fair admission on, setting "Concurrent tasks, whole Crew" to 0 under Settings > People > Advanced removes the Crew-wide limit. On a smaller machine, a third message no longer expires in the queue just because two turns are already running.
+
+**Discover and Spend.** Discover shows icons and details for every app, even in a long registry. Settings > Developer > Telemetry > Spend lists a Bot's own work under Bots.
+
+**Shell commands and AWS access.** Kiro Crew no longer refuses a line of plain local file commands such as `cd`, `mkdir` and `ls` just because it holds a long value. If Kiro Crew does not provide AWS credentials on a host, the agent and the card explain that another access method may be available and ask how the host connects to AWS, instead of telling you to sign in.
+
+**Scheduled scripts and Knowledge.** A cron job that runs a script can manage and close the sessions it opened. If an outage kept Knowledge from extracting anything from a file in a folder source, Knowledge reads that file once more.
+
 ## [0.14.1] - 2026-12-02
 
 A hot patch for 0.14.0 that reduces chat startup timeouts, lowers the gateway's CPU use by default when it scores vectors, and stops a headless run from passing a step whose tool calls needed an approval it could not get.
