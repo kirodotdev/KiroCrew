@@ -3087,7 +3087,7 @@
         "silenced_by_review_or_let_expire": "Silenciada por {{by}} — revisa o deja que el silencio caduque en el proveedor.",
         "someone_silenced_these_where_they_came_from_so_t": "Alguien silenció estas señales en su origen, así que no se están investigando y no se abrió ningún incidente. Aparecen listadas porque \"en pausa por una persona\" e \"ignorada por la app\" parecerían idénticas de otro modo.",
         "source": "Source",
-        "sources_did_not_answer_this_poll": "{{sources}} did not answer this poll. Mientras eso sea cierto, la ausencia de una señal NO significa recuperación — puede significar solo que no pudimos mirar.",
+        "sources_did_not_answer_this_poll": "Sin respuesta de {{sources}} en esta consulta. Mientras eso sea cierto, la ausencia de una señal NO significa recuperación — puede significar solo que no pudimos mirar.",
         "spool_full_note": "El spool está lleno en {{limit}}, así que las entregas más antiguas se descartan a medida que llegan otras nuevas. Ejecuta un ciclo desde el Board (\"Poll & claim\").",
         "state": "State",
         "the_heartbeat_claims_a_few_per_cycle_so_a_burst": "El heartbeat reclama unas pocas por ciclo, así que una ráfaga deja una cola. Reclama una ahora para iniciar su investigación sin esperar.",
