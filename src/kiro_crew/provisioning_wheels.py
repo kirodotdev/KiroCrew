@@ -36,6 +36,7 @@ import zipfile
 from pathlib import Path
 
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform_compat_links import is_link_or_junction, unlink_link_or_junction
 
 #: The exact pinned versions downloaded and verified. usearch matches the lower
@@ -263,7 +264,7 @@ def promote_staged_wheels(
         if _dist_key(dist) not in staged:
             raise PromoteError(f"the download did not include {dist}")
 
-    dest_prefix.mkdir(mode=0o700, parents=True, exist_ok=True)
+    mkdirs_owner_only(dest_prefix)
     # Unpack into a temporary sibling first and move the finished entries in, so a
     # failure part-way leaves no partly unpacked package in the import prefix.
     work = dest_prefix / f".promote-{uuid.uuid4().hex[:8]}"
@@ -305,7 +306,7 @@ def reset_staging_dir(staging_dir: Path) -> None:
     afterwards is not followed either. Best-effort on the removal of leftovers.
     """
     root = staging_dir.parent
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    mkdirs_owner_only(root)
     _refuse_linked_staging(staging_dir)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     directory = getattr(os, "O_DIRECTORY", 0)
@@ -319,7 +320,7 @@ def reset_staging_dir(staging_dir: Path) -> None:
             shutil.rmtree(staging_dir)
         except OSError:
             pass
-        staging_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mkdirs_owner_only(staging_dir)
         _refuse_linked_staging(staging_dir)
         return
     fd = os.open(root, os.O_RDONLY | nofollow | directory)
