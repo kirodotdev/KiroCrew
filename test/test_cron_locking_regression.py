@@ -32,6 +32,7 @@ from kiro_crew.cron import (
     CronSchedule,
     CronService,
     CronStoreBusy,
+    CronStoreUnreadable,
     compute_next_run_ts,
 )
 
@@ -280,6 +281,21 @@ class TestReadPathsLocked:
         with patch.object(svc, "_file_lock", _busy):
             cached = await svc.get_job_async(job.id)
             with pytest.raises(CronStoreBusy):
+                await svc.get_job_async(job.id, strict=True)
+        assert cached is not None and cached.id == job.id
+
+    @pytest.mark.asyncio
+    async def test_strict_job_read_raises_when_the_store_cannot_be_read(
+        self, tmp_path: Path
+    ) -> None:
+        """An unreadable store degrades the plain read to the cache but fails a strict one."""
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(name="j", message="m", every_secs=60)
+        svc._reset_fingerprint()
+
+        with patch.object(type(svc._path), "read_bytes", side_effect=OSError(5, "EIO")):
+            cached = await svc.get_job_async(job.id)
+            with pytest.raises(CronStoreUnreadable):
                 await svc.get_job_async(job.id, strict=True)
         assert cached is not None and cached.id == job.id
 

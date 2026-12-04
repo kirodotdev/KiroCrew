@@ -183,8 +183,10 @@ async def _refuse_foreign_app_job(
     TCP loopback it is refused as unattested only when
     ``dashboard.unattested_session_keys`` is ``enforce`` (default ``log``).
 
-    When the store cannot confirm the current owner (``CronStoreBusy``), the call
-    gets the retryable 409 busy answer and an ``error`` SEL row, not a denial.
+    When the store cannot confirm the current owner, the call gets a 409 and an
+    ``error`` SEL row, not an admit: the retryable busy answer for
+    ``CronStoreBusy``, the non-retryable unreadable answer for
+    ``CronStoreUnreadable``.
 
     Both outcomes are SEL-audited under ``app:<name>``, the caller that actually
     decided the outcome. ``require_owner_dashboard_request`` is not reused for
@@ -218,8 +220,9 @@ async def _refuse_foreign_app_job(
             return True
         if not own_session:
             return False
-        # CronStoreBusy propagates: the store could not confirm the current owner,
-        # and a cache another process's adopt may have made stale is not trusted.
+        # CronStoreBusy and CronStoreUnreadable propagate: the store could not
+        # confirm the current owner, and a cache another process's adopt may have
+        # made stale is not trusted.
         job = await state.crons.get_job_async(job_id, strict=True)
         return getattr(job, "session_key", None) == own_session
 
@@ -237,6 +240,9 @@ async def _refuse_foreign_app_job(
                 },
                 status=409,
             )
+        except CronStoreUnreadable as exc:
+            _audit_app_cron(app, operation, "error", job_id)
+            return _cron_unreadable_response(exc)
         if not owned:
             refused = job_id
             break

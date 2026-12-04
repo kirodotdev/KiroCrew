@@ -116,7 +116,8 @@ def _synced_snapshot(
     :meth:`run_job` -> ``asyncio.to_thread``). Degrades to the current
     in-memory snapshot if the store is too contended to lock, so a read
     never raises :class:`CronStoreBusy` into a caller -- unless *strict*,
-    which re-raises it for a caller that must not decide on a stale cache.
+    which re-raises it for a caller that must not decide on a stale cache, and
+    raises :class:`CronStoreUnreadable` when the store file could not be read.
     A worker-thread ``_sync()`` may reach ``_arm_timer``, which hands the
     (re)arm back to the bound event loop thread-safely (see :meth:`_arm_timer`),
     so no caller-side drain is required.
@@ -124,11 +125,18 @@ def _synced_snapshot(
     try:
         with self._file_lock():
             self._sync()
-    except (CronStoreBusy, CronStoreMigrationError):
+            if strict and self._load_failed:
+                # The store could not be read, so _jobs is the cache: refuse.
+                raise self._unreadable_error()
+    except CronStoreBusy:
         if strict:
             raise
-        # Too contended for a guaranteed-fresh read, or the old-location store could
-        # not be moved yet: a read never fails for either, so use the cache.
+        # too contended for a guaranteed-fresh read — use the cache
+    except CronStoreMigrationError as exc:
+        if strict:
+            # The old-location store is not moved yet, so _jobs is the cache: refuse.
+            raise CronStoreUnreadable(f"cannot read the cron store: {exc}") from exc
+        # a read never fails because the store is not moved yet — use the cache
     return self._snapshot(list(self._jobs), include_disabled)
 
 
