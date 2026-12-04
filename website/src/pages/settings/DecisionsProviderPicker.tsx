@@ -395,6 +395,11 @@ export function DecisionsProviderPicker({
     queryKey: DECISIONS_PROVIDER_QUERY_KEY,
     queryFn: () => api.getDecisionsProvider(),
     retry: false,
+    // An edition entry's row shows what its check said at the last read, and the read
+    // is what runs the check. A picker that lists an entry therefore reads again each
+    // time it mounts, so an owner who followed an entry's sign-in action and came back
+    // sees what the check says now. With no entry listed the cached read stands.
+    refetchOnMount: query => ((query.state.data?.entries?.length ?? 0) > 0 ? 'always' : true),
   })
   // Progress comes from the audit-free status route, every two seconds while the
   // gateway prepares a model and not at all once it settles. Armed by the provider

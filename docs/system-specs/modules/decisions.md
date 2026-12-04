@@ -742,7 +742,10 @@ check, no keystone read): an entry whose last answer in this process was not
 written, until a later check answers `offered`, which needs no restart, or until
 `decision_models.STOP_LAPSE_SECS` (ten minutes) passed since that answer. A lapsed
 answer reads as no answer: the pick stands and the provider is the gate again, as
-after a restart. The lapse is what keeps one slow or failed check from turning a
+after a restart. The stop does not cross process lines: it holds in the process
+that ran the check, and a decision made in another process (an MCP server, a
+sub-agent's process) relies on the entry's provider alone. The lapse is what keeps
+one slow or failed check from turning a
 working entry off until the owner opens Settings again. No check runs at the
 lapse, so `permits: true` on the consent GET after it means the pick stands, not
 that a check answered `offered`. While the stop holds, the
@@ -800,7 +803,11 @@ called and no row is written.
 settings read has none, so the pick stands there and the provider is the gate. A
 provider that refuses still reads as enabled (`is_enabled`), so a caller builds
 its state each time and each refusal writes one row. The sign-in button does not
-bring the reader back to Decisions. The entry's text (label, description, consent
+bring the reader back to Decisions. When the reader comes back, the picker reads
+the provider GET again and the check runs again: while its last read lists an
+entry, the picker reads on each mount (`DecisionsProviderPicker.tsx`,
+`refetchOnMount`). With no entry listed the cached read stands, as on a build with
+no edition. The entry's text (label, description, consent
 text, reason, action label) is the edition's own, in one language.
 
 **The GET payload** gains two fields, only while an entry is registered: `entries`

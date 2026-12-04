@@ -184,6 +184,48 @@ describe('an entry that is not available', () => {
     expect(rowOf('Jev, hosted by TypeSafe').textContent).toContain('In use')
   })
 
+  it('reads the offers again when it mounts with an entry listed, so a sign-in shows on return', async () => {
+    // The app's client keeps a read fresh for ever, so a mount alone reads nothing again.
+    const read = vi
+      .spyOn(api, 'getDecisionsProvider')
+      .mockResolvedValueOnce(providerOf('jev', { entries: [SIGNED_OUT], provider_permitted: permitted('acme') }))
+      .mockResolvedValue(providerOf('jev', { entries: [ACME], provider_permitted: permitted('acme') }))
+    vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const picker = () => (
+      <QueryClientProvider client={client}>
+        <DecisionsProviderPicker frozen={false} consentOn />
+      </QueryClientProvider>
+    )
+    const first = render(picker())
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Acme decision model' })).toBeDisabled())
+    expect(read).toHaveBeenCalledTimes(1)
+    // The owner follows the entry's sign-in button to another page, and comes back.
+    first.unmount()
+    render(picker())
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Acme decision model' })).not.toBeDisabled())
+    expect(screen.queryByTestId('decisions-entry-reason')).toBeNull()
+  })
+
+  it('keeps the cached read when it mounts with no entry listed', async () => {
+    const read = vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue(providerOf('jev'))
+    vi.spyOn(api, 'system').mockResolvedValue({ mem_total_gb: 16 } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const picker = () => (
+      <QueryClientProvider client={client}>
+        <DecisionsProviderPicker frozen={false} consentOn />
+      </QueryClientProvider>
+    )
+    const first = render(picker())
+    await waitFor(() => expect(screen.getAllByRole('radio').length).toBeGreaterThan(0))
+    first.unmount()
+    render(picker())
+    await waitFor(() => expect(screen.getAllByRole('radio').length).toBeGreaterThan(0))
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
   it.each([
     ['offers no Kiro sign-in', false],
     ['has not said yet whether it offers one', undefined],
