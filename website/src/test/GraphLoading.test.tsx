@@ -13,6 +13,9 @@ function steps(at: 'read' | 'group', count?: string): GraphLoadSteps {
   }
 }
 
+/** The drawn part of the one bar a reader can find: its fill or its sweep. */
+const indicator = () => screen.getByRole('progressbar').firstElementChild as HTMLElement
+
 describe('GraphLoading', () => {
   // Real timers come back after every test, also one that throws or times out.
   afterEach(() => { vi.useRealTimers() })
@@ -70,9 +73,11 @@ describe('GraphLoading', () => {
 
   it('glides the fill between shares and leaves the sweep as it is', () => {
     const { rerender } = render(<GraphLoading />)
-    expect(screen.getByRole('progressbar').className).not.toContain('ease-linear')
+    expect(indicator().classList.contains('ease-linear')).toBe(false)
     rerender(<GraphLoading progress={0.2} />)
-    expect(screen.getByRole('progressbar').className).toContain('[&>*]:ease-linear')
+    expect(indicator().classList.contains('ease-linear')).toBe(true)
+    expect(indicator().classList.contains('duration-1000')).toBe(true)
+    expect(indicator().classList.contains('duration-200')).toBe(false)
   })
 
   it('shows the empty track with no number, and sweeps only after the wait has had none for a while', () => {
@@ -81,11 +86,11 @@ describe('GraphLoading', () => {
     const bar = screen.getByRole('progressbar')
     // A progress bar with no value, its indicator not drawn.
     expect(bar.hasAttribute('aria-valuenow')).toBe(false)
-    expect(bar.className).toContain('[&>*]:hidden')
+    expect(indicator().classList.contains('hidden')).toBe(true)
     act(() => { vi.advanceTimersByTime(SWEEP_AFTER_MS - 1) })
-    expect(screen.getByRole('progressbar').className).toContain('[&>*]:hidden')
+    expect(indicator().classList.contains('hidden')).toBe(true)
     act(() => { vi.advanceTimersByTime(1) })
-    expect(screen.getByRole('progressbar').className).not.toContain('[&>*]:hidden')
+    expect(indicator().classList.contains('hidden')).toBe(false)
     expect(screen.getByRole('progressbar').dataset.sweeping).toBe('true')
   })
 
@@ -96,7 +101,7 @@ describe('GraphLoading', () => {
     act(() => { vi.advanceTimersByTime(SWEEP_AFTER_MS * 2) })
     // One bar, the fill, shown at once: no sweep before, beside or after it.
     expect(screen.getAllByRole('progressbar')).toHaveLength(1)
-    expect(screen.getByRole('progressbar').className).not.toContain('animate-bar-enter')
+    expect(document.querySelector('.animate-bar-enter')).toBeNull()
     expect(screen.queryByTestId('graph-loading-leaving')).toBeNull()
     expect(document.querySelector('[data-sweeping]')).toBeNull()
   })
@@ -110,10 +115,13 @@ describe('GraphLoading', () => {
     // One bar a reader can find: the fill, held hidden until the sweep is gone.
     const bar = screen.getByRole('progressbar')
     expect(bar.getAttribute('aria-valuenow')).toBe('5')
-    expect(bar.className).toContain('animate-bar-enter')
+    expect(bar.parentElement!.className).toContain('animate-bar-enter')
     const leaving = screen.getByTestId('graph-loading-leaving')
     expect(leaving.getAttribute('aria-hidden')).toBe('true')
-    expect(leaving.hasAttribute('aria-valuenow')).toBe(false)
+    // The leaving bar is the sweep, a bar with no value, inside the hidden box.
+    const leavingBar = leaving.querySelector('[role="progressbar"]')
+    expect(leavingBar).not.toBeNull()
+    expect(leavingBar!.hasAttribute('aria-valuenow')).toBe(false)
     expect(leaving.className).toContain('animate-bar-leave')
     fireEvent.animationEnd(leaving)
     expect(screen.queryByTestId('graph-loading-leaving')).toBeNull()
@@ -121,7 +129,7 @@ describe('GraphLoading', () => {
 
   it('shows the fill at once when the wait starts with a share', () => {
     render(<GraphLoading progress={0} />)
-    expect(screen.getByRole('progressbar').className).not.toContain('animate-bar-enter')
+    expect(document.querySelector('.animate-bar-enter')).toBeNull()
     expect(screen.queryByTestId('graph-loading-leaving')).toBeNull()
   })
 

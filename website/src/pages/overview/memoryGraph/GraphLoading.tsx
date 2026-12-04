@@ -1,7 +1,6 @@
 import { Check } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { Progress } from '../../../components/ui/progress'
-import { cn } from '../../../lib/utils'
 import { i18nT } from '../../../i18n/t'
 
 /**
@@ -18,8 +17,6 @@ import { i18nT } from '../../../i18n/t'
  * (`animate-rise-late`, CSS only), so a wait that ends sooner never shows it and
  * nothing moves when it does. It takes its name from the status line.
  */
-/** The fill's glide, on this bar's indicator only (the shared bar keeps its 200 ms). */
-const GLIDE = '[&>*]:duration-1000 [&>*]:ease-linear'
 /** How long a wait with no number shows the empty track before it sweeps. */
 export const SWEEP_AFTER_MS = 3000
 
@@ -72,16 +69,19 @@ export function GraphLoading({ progress, steps }: { progress?: number | null; st
         {value === null
           // Before the sweep starts the indicator is not drawn: an empty track,
           // still a progress bar with no value for a screen reader.
-          ? <Progress key="sweep" value={null} aria-labelledby={id} data-sweeping={sweeping || undefined} className={sweeping ? undefined : '[&>*]:hidden'} />
+          ? <Progress key="sweep" value={null} sweep={sweeping} aria-labelledby={id} data-sweeping={sweeping || undefined} />
+          // The two fades sit on plain boxes around the bars, so the bar itself
+          // is the shared one, unstyled from here.
           : <>
-            <Progress key="fill" value={value} aria-labelledby={id} className={cn(GLIDE, sweeping && 'animate-bar-enter motion-reduce:animate-none')} />
-            {sweeping && !swept && <Progress
-              value={null}
+            <div key="fill" className={sweeping ? 'animate-bar-enter motion-reduce:animate-none' : undefined}>
+              <Progress value={value} glide aria-labelledby={id} />
+            </div>
+            {sweeping && !swept && <div
               aria-hidden
               data-testid="graph-loading-leaving"
               className="absolute inset-0 animate-bar-leave motion-reduce:hidden"
               onAnimationEnd={e => { if (e.target === e.currentTarget) setSwept(true) }}
-            />}
+            ><Progress value={null} /></div>}
           </>}
       </div>
       {steps && <StageList stages={steps.stages} />}
