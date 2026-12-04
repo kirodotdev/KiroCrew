@@ -422,7 +422,7 @@ export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false
   // resting pointer, for no reason the user can see.
   useEffect(() => {
     if (!tip) return
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') dismiss() }
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) dismiss() }
     const onScroll = (e: Event) => {
       if (scrollMovesAnchor(e.target, anchorRef.current)) hide()
     }
