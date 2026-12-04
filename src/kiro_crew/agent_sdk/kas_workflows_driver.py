@@ -14,12 +14,63 @@ driver live here, each imported lazily so loading this module starts nothing:
 - :func:`step_permission_event` -- the event a chat turn builds from a permission
   request, which a step's tool-input screen reads;
 - :func:`spawn_query_runtime` -- a session-less KAS process for catalog and
-  history reads.
+  history reads;
+- the ``session/update`` names a step's transcript and a turn's end are read
+  with, re-exported from the ACP layer (:data:`_OWNED`): ``kas_wire``'s
+  ``turn_boundary``, ``KIND_TURN_END`` and ``kiro_meta``, and the seven
+  ``UPDATE_*`` kinds of ``acp.types``.
+
+The re-exported names are read through :func:`__getattr__` (:pep:`562`) from
+the module that owns them, on every read, as :mod:`kiro_crew.agent_sdk.kas_bundle`
+does, so this module still imports no ACP code when it loads.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    # The lazy names, typed for the checker only; nothing here runs. Keep this
+    # list equal to ``_OWNED``.
+    from kiro_crew.acp.kas_wire import (  # noqa: F401 - typed re-exports
+        KIND_TURN_END,
+        kiro_meta,
+        turn_boundary,
+    )
+    from kiro_crew.acp.types import (  # noqa: F401 - typed re-exports
+        UPDATE_AGENT_MESSAGE_CHUNK,
+        UPDATE_AGENT_THOUGHT_CHUNK,
+        UPDATE_CONFIG_OPTION,
+        UPDATE_SESSION_INFO,
+        UPDATE_TOOL_CALL,
+        UPDATE_TOOL_CALL_UPDATE,
+        UPDATE_USER_MESSAGE_CHUNK,
+    )
+
+#: Re-exported name -> the dotted name of the ACP module that owns it.
+_OWNED: dict[str, str] = {
+    **{name: "kiro_crew.acp.kas_wire" for name in ("KIND_TURN_END", "kiro_meta", "turn_boundary")},
+    **{
+        name: "kiro_crew.acp.types"
+        for name in (
+            "UPDATE_AGENT_MESSAGE_CHUNK",
+            "UPDATE_AGENT_THOUGHT_CHUNK",
+            "UPDATE_CONFIG_OPTION",
+            "UPDATE_SESSION_INFO",
+            "UPDATE_TOOL_CALL",
+            "UPDATE_TOOL_CALL_UPDATE",
+            "UPDATE_USER_MESSAGE_CHUNK",
+        )
+    },
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Read a re-exported name from the ACP module that owns it (:pep:`562`)."""
+    if name not in _OWNED:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(importlib.import_module(_OWNED[name]), name)
 
 
 def user_input_method() -> str:
