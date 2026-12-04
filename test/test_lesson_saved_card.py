@@ -241,13 +241,31 @@ class TestLessonsRouteDrawsTheRow:
         else:
             assert "store" not in row
 
-    async def test_a_save_a_pin_follows_draws_no_lesson_row(self) -> None:
+    async def test_a_new_lesson_a_pin_follows_draws_no_lesson_row(self) -> None:
         slot = _ChatSlot(SLOT)
         resp, _ = await self._post(
-            LessonWriteOutcome.INSERTED, slot=slot, extra={"pin_follows": True}
+            LessonWriteOutcome.INSERTED,
+            slot=slot,
+            key="lesson.0123456789ab",
+            extra={"pin_follows": True},
         )
         assert resp.status == 200
         assert _lesson_rows(slot) == []
+
+    @pytest.mark.parametrize(
+        "outcome, key",
+        [
+            # No key: the tool cannot pin it, so nothing else draws a row.
+            (LessonWriteOutcome.INSERTED, None),
+            # Merged into a stored lesson, which this chat may already pin.
+            (LessonWriteOutcome.ENRICHED, "lesson.0123456789ab"),
+        ],
+    )
+    async def test_a_save_no_pin_row_follows_keeps_its_lesson_row(self, outcome, key) -> None:
+        slot = _ChatSlot(SLOT)
+        resp, _ = await self._post(outcome, slot=slot, key=key, extra={"pin_follows": True})
+        assert resp.status == 200
+        assert len(_lesson_rows(slot)) == 1
 
     async def test_the_memory_tab_add_draws_nothing(self) -> None:
         slot = _ChatSlot(SLOT)
