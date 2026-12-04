@@ -898,8 +898,9 @@ page without naming the app. A `BuiltinAppEntry` in
 parameter its page reads a path from. `website/src/apps/pathOpener.ts` takes the
 first such entry whose app `appNavTarget` routes to that entry's own route, which
 means enabled, not orphaned and not AppHost-routed, and builds
-`<route>?<param>=<encoded path>`. The Files app's row is the one that declares it
-today (`path`). With no such entry it takes the first installed or adopted record in
+`<route>?<param>=<encoded path>`. No registry row declares one: the Files app ships
+from its own repository and declares `path` in its manifest (below). With no such
+entry it takes the first installed or adopted record in
 the `['apps']` list (`origin` other than `builtin`) whose manifest's first
 `ui.pages[]` entry declares `opensPathParam` (seam level 21, `UIPage.opensPathParam`,
 1 to 64 of `A-Z a-z 0-9 _ -`, refused otherwise by `AppManifest.validate` and
