@@ -8,11 +8,15 @@ a gateway restart reads the line from disk again.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import MagicMock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from chat_test_helpers import _make_app, _make_state
+from chat_test_helpers import _make_app, _make_state, close_before_resume
+from session_control_revive_helpers import (  # noqa: F401 -- the autouse fixture registers by import
+    _settle_metadata_rewrite_before_read,
+)
 
 from kiro_crew import pinned_memory
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_reset_conversation
@@ -56,6 +60,8 @@ async def test_reopening_a_closed_chat_keeps_the_pins(tmp_path, monkeypatch) -> 
 
     async with TestClient(TestServer(_make_app(state))) as client:
         await _close(client)
+        # A resume in the same clock tick as the close refuses; Windows ticks ~15.6 ms.
+        await asyncio.to_thread(close_before_resume, state.conversation_log, key)
         resp = await client.post("/api/chat/slots/pinned/resume", json={"key": key})
         assert resp.status == 200, await resp.text()
 
