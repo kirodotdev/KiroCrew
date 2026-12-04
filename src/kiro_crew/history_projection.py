@@ -47,6 +47,12 @@ from kiro_crew.history_cache import (
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
 )
+from kiro_crew.history_files import (
+    path_present,
+    purge_staged_archive,
+    restore_staged_archive,
+    stage_archive_removal,
+)
 from kiro_crew.history_metadata_line import (  # noqa: F401 - facade surface
     METADATA_LINE_CORRUPT,
     METADATA_LINE_READABLE,
@@ -152,6 +158,7 @@ class SessionMetadataProjection:
         key: str,
         *,
         skip_pinned: Literal[False] = ...,
+        keep_archive: bool = ...,
     ) -> bool: ...
 
     @overload
@@ -160,6 +167,7 @@ class SessionMetadataProjection:
         key: str,
         *,
         skip_pinned: Literal[True],
+        keep_archive: bool = ...,
     ) -> bool | None: ...
 
     def delete_session(
@@ -167,8 +175,13 @@ class SessionMetadataProjection:
         key: str,
         *,
         skip_pinned: bool = False,
+        keep_archive: bool = False,
     ) -> bool | None:
         """Delete a session atomically with its optional pin check.
+
+        ``keep_archive`` leaves the archive segments in place, for a caller that
+        moves the conversation rather than deleting it (the channel migration
+        merges only the live rows of the copy it retires).
 
         ``None`` means deletion was skipped because pinned metadata was
         unreadable or asserted the pin.  The lock sidecar intentionally remains:
@@ -367,9 +380,36 @@ class SessionMetadataProjection:
                             exc_info=True,
                         )
                         return False
+                # The archive holds the rotated head and the rows a rewind dropped:
+                # this conversation's own text. Left behind, a later session under
+                # the same key would read it as its own older history. Staged in
+                # the same step as the unlink, so a refusal of either keeps both.
+                # Gated on ``existed`` like the derived-row drops above, which
+                # must go before the text they were derived from. Every spelling
+                # of the key that names no other transcript: a legacy Slack file
+                # lives under the bare ``<ts>`` while a rewrite archives under the
+                # canonical key's spelling, and the lock covers all of them.
+                archive_staged: list[tuple[Path, Path]] = []
                 try:
+                    adir = _history_facade()._archive_dir(path.parent)
+                    if existed and not keep_archive and platform_compat.is_link_or_junction(adir):
+                        # A link would carry the delete outside the session store,
+                        # onto files that are not ours: leave the segments.
+                        _HISTORY_LOGGER.warning(
+                            "delete_session: archive directory is a link, its segments "
+                            "for key=%s are left in place",
+                            key,
+                        )
+                    elif existed and not keep_archive:
+                        safe_key = _history_facade()._safe_key
+                        for stem in dict.fromkeys(safe_key(i) for i in sorted(identities)):
+                            # ``path_present``, not ``exists``: a stat that fails would
+                            # otherwise read as "no other transcript" and stage its text.
+                            if stem == path.stem or not path_present(path.parent / f"{stem}.jsonl"):
+                                archive_staged += stage_archive_removal(adir, stem)
                     path.unlink(missing_ok=True)
                 except OSError:
+                    restore_staged_archive(archive_staged)
                     if staged is not None:
                         restore_staged_attachments(staged, path.parent, path.stem)
                     if threads_staged is not None:
@@ -393,6 +433,7 @@ class SessionMetadataProjection:
                     if threads_dir_fd >= 0:
                         os.close(threads_dir_fd)
                     return False
+                purge_staged_archive(archive_staged)
                 if staged is not None:
                     purge_staged_attachments(staged)
                 if threads_staged is not None:
