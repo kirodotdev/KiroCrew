@@ -20,8 +20,8 @@
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
       "ambient": ["codex-project", "codex-user"],
       "toolless_ambient": [],
-      "crew_tool_bytes_ceiling": 141757,
-      "note": "141757: the propose_hook tool took codex past 140000 (#47125: 141433 bytes measured on its head), plus the 324 bytes artifact_get_comments' anchor-context sentences add (#45327: 141757 bytes measured on its head), dropping back to the target once tool specs are deferred (#30603)."
+      "crew_tool_bytes_ceiling": 142871,
+      "note": "142871: 142547 plus the 324 bytes artifact_get_comments' anchor-context sentences add (#45327). 142547: 141433 plus the pinned_memory tool (#46364: 1114 bytes, the size it adds on opencode, estimated here until Real Adapter Contract Tests measure it). 141433: the propose_hook tool took codex past 140000 (#47125: 141433 bytes measured on its head), dropping back to the target once tool specs are deferred (#30603)."
     },
     "opencode": {
       "literal": "Y",
