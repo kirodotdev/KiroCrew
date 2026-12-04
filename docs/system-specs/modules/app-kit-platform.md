@@ -8821,10 +8821,11 @@ level 44 adds `permissions.unattended`, an app's own agents' pooled tasks approv
 a prompt only inside their allowlist and work dir and never asked (§32a, §36);
 level 45 adds `ChatPanel`'s `onStatus` (Embedded chat `hide`, its `ChatPanel` status paragraph);
 level 46 adds the backend SDK's `read_prefix_nofollow` and `vetted_executable` (§40).
-level 47 adds `ChatEmbed`'s `onStatus` (its `ChatEmbed` status paragraph).
+level 47 adds `ChatEmbed`'s `onStatus` (its `ChatEmbed` status paragraph);
+level 48 adds the backend SDK's `stricter_sandbox_mode` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27 and 46, and level 48 has one name, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -11808,6 +11809,7 @@ that wants one helper does not pay for the security stack.
 | Sandboxed children (level 18) | `extra_hidden_dirs` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | the chokepoint's own `extra_hidden_dirs`, each entry made absolute once in `spawn._normalized_hidden_dirs`; refused when it overlaps `sandbox._CREW_READONLY_TARGETS` or `sandbox._relocated_crew_targets(_CREW_READONLY_LEAVES)`, or when `sandbox.credential_mask_applies` is `False` |
 | Sandboxed children (level 21) | `hide_data_home_secrets=True` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | `spawn._data_home_secret_dirs`: `security.sensitive_home_dirs()` joined to the home directory, plus its data-home leaves through `sandbox._relocated_crew_targets`, plus every `sandbox._CREW_READONLY_LEAVES` leaf at both data-home spellings and a relocated home, less every entry that overlaps one of the four `spawn.READABLE_CEILING_LEAVES`, forwarded after the caller's `extra_hidden_dirs` as the chokepoint's own `extra_hidden_dirs`; refused when `sandbox.credential_mask_applies` is `False` |
 | Sandbox tier (level 22) | `configured_sandbox_mode()`, `effective_sandbox_mode(mode)` | `sandbox.configured_sandbox_mode`, `sandbox.effective_sandbox_mode` |
+| Sandbox tier (level 48) | `stricter_sandbox_mode(mode, floor)` | `sandbox._clamp_sandbox_mode_to_floor(mode, floor)` with *floor* first read through `sandbox._SANDBOX_MODE_ALIASES` and checked against `platform.governance._ORDINAL_SCALES["sandbox"]` (`ValueError` otherwise, `TypeError` for a non-`str`), the answer read through `_SANDBOX_MODE_ALIASES` |
 | Sandboxed child (level 29) | `start_sandboxed_child(argv, *, mode, env, strip_python_env, cwd, input, merge_stderr, timeout, stop_grace, max_line_chars, max_buffered_lines, max_output_bytes, extra_hidden_dirs, hide_data_home_secrets)`, `SandboxedChild`, `SandboxedChildRefused`; `ctx.start_sandboxed_child(...)` in-process | `apps.backend_sdk.children.start_child`: the grant `apps.sandboxed_child_host.denial_cause`, then `sandbox.sandboxed_spawn_argv_async` and `sandbox.create_subprocess_limited` under `_process_group_supervisor`'s control pipe (POSIX) or in a `platform_compat.open_kill_on_close_job` Job (Windows) |
 | Git hooks (level 17) | `git_hook_disable_args(cwd, *, mode, env)`, `git_hook_disable_args_async(cwd, *, mode, env)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
@@ -12026,6 +12028,17 @@ The tier reads and policy answers (level 22) are read-only and refuse-only.
 fallback on an unreadable config, and `effective_sandbox_mode` is that value clamped up to
 the governed `sandbox.min_level` floor, the tier `wrap_argv` applies; it raises when a host
 that must be governed cannot compose its policy, and the app refuses on a raise.
+`stricter_sandbox_mode(mode, floor)` (level 48, ungated: it only answers) is the clamp itself,
+`_clamp_sandbox_mode_to_floor`, with a floor the caller names instead of the governed one, so
+an app runs a child of its own at least as strictly as the agent
+(`stricter_sandbox_mode(effective_sandbox_mode(configured_sandbox_mode()), "standard")`)
+without a copy of the strictness order: the order is governance's `_ORDINAL_SCALES["sandbox"]`,
+read at call time. A mode the order does not know is clamped up to the floor, never read as
+looser; an LTS build reads `off` as the shipped tier, as every spawn path does; `auto` reads
+as `standard` in the floor and in the answer, the spelling the spawn names take. A floor the
+order does not know raises `ValueError` before the clamp runs, and a non-`str` argument
+`TypeError`. It reads no config, policy or file. Pinned by
+`test/test_app_backend_sdk_stricter_tier.py`.
 `publish_denied_reason` is the publish chokepoint the gateway's own routes ask, keyed on the
 request's `X-Session-Key`. Its `lists_checked_by_caller` skip is not offered, since only the
 core deploy path checks the lists itself, and a refusal is never answered as a falsy value.
@@ -12572,7 +12585,7 @@ the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
 `SandboxedChild` and `SandboxedChildRefused`, plus the context method
 `ctx.start_sandboxed_child` (`_CONTEXT_SEAMS`). Level 31 adds the context method
 `ctx.is_local_internal_caller` (`_CONTEXT_SEAMS`) and no backend SDK name. Level 46 adds `read_prefix_nofollow` and
-`vetted_executable`. A host from level 7
+`vetted_executable`. Level 48 adds `stricter_sandbox_mode`. A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -12749,6 +12762,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
 `test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_prefix_and_executable.py`,
+`test/test_app_backend_sdk_stricter_tier.py`,
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
 `test/test_app_sandboxed_child_handle.py`, `test/test_app_sandboxed_child_windows.py`,

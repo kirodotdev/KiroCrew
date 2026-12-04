@@ -175,6 +175,7 @@ if TYPE_CHECKING:
         run_sandboxed_async,
         sandboxed_argv,
         sandboxed_argv_async,
+        stricter_sandbox_mode,
     )
     from kiro_crew.apps.backend_sdk.tools import (  # noqa: F401
         agent_template_host_values,
@@ -288,6 +289,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "run_sandboxed_async": "spawn",
     "sandboxed_argv": "spawn",
     "sandboxed_argv_async": "spawn",
+    "stricter_sandbox_mode": "spawn",
     "agent_template_host_values": "tools",
     "find_node_tool": "tools",
     "isolated_python_argv": "tools",
@@ -383,6 +385,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "start_sandboxed_child": 29,
     "read_prefix_nofollow": 46,
     "vetted_executable": 46,
+    "stricter_sandbox_mode": 48,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

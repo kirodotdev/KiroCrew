@@ -169,5 +169,8 @@
  * executable); the dashboard gains nothing at that level.
  *
  * Level 47 adds the same `onStatus` to `ChatEmbed`.
+ *
+ * Level 48 adds the backend SDK's `stricter_sandbox_mode`, the stricter of two sandbox
+ * tiers; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 47
+export const APP_SDK_LEVEL = 48
