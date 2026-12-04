@@ -4162,7 +4162,10 @@ this install is derived once".)
 restarts a running gateway at all** (maintainer decision of 2026-11-10,
 [decision](../../decisions/2026-11-10-updates-never-restart-a-running-gateway.md)),
 except the restart once idle that applies a refused bind address
-([decision](../../decisions/2026-11-25-a-refused-bind-address-restarts-the-gateway-once-idle.md)).
+([decision](../../decisions/2026-11-25-a-refused-bind-address-restarts-the-gateway-once-idle.md))
+and the desktop app's restart, once idle, of the gateway it started when its
+window shows the fallback page
+([decision](../../decisions/2026-12-04-the-desktop-app-restarts-its-own-gateway-once-idle-when-its-window-shows-the-fallback-page.md)).
 A click on Update ("Update when I restart", `POST /api/update`) only ARMS the
 update (`202 {armed: true, version}`; `{"when": "cancel"}` disarms it, a legacy
 `force` is ignored), whatever is running. The apply runs at the next start, before
