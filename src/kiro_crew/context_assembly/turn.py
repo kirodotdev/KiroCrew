@@ -376,6 +376,59 @@ def _reminders_send(
     return pinned_memory.compaction_send(session_key, kinds)
 
 
+def pinned_upkeep_parts(
+    *,
+    session_key: str | None,
+    needs_reinjection: bool,
+    blocks_reads: bool,
+    minimal_context: bool,
+) -> list[str]:
+    """The pinned-memory lines a follow-up turn carries: the intro once, a reminder once.
+
+    The intro is the agent prompt's ``pinned_memory`` line, for a chat whose prompt
+    was built before the switch went on. The reminder is the stage
+    ``pinned_memory_upkeep`` armed. A post-compaction turn re-sends the agent prompt
+    and the pins, so it only ends the fill; a turn that cannot carry memory drops the
+    armed reminder.
+    """
+    from kiro_crew import pinned_memory, pinned_memory_upkeep
+    from kiro_crew.context_assembly import sections as _sections
+
+    if not session_key:
+        return []
+    if needs_reinjection:
+        pinned_memory_upkeep.rebuilt(session_key)
+        return []
+    if blocks_reads or minimal_context or pinned_memory.configured_mode() == pinned_memory.MODE_OFF:
+        pinned_memory_upkeep.drop(session_key)
+        return []
+    # The transcript is read only on a turn that has a line to give.
+    if not pinned_memory_upkeep.has_work(session_key):
+        return []
+    try:
+        may_pin = pinned_memory.may_pin(session_key)
+    except Exception:
+        # An unreadable chat is asked again next turn.
+        return []
+    if not may_pin:
+        # Not told and never to be: marked so the chat is not read each turn.
+        pinned_memory_upkeep.told(session_key)
+        pinned_memory_upkeep.drop(session_key)
+        return []
+    parts = []
+    if pinned_memory_upkeep.intro_due(session_key):
+        parts.append(
+            pinned_memory.PINNED_MEMORY_PREFIX
+            + " Pinned memory is on for this chat.\n"
+            + _sections.PINNED_MEMORY_LINE
+            + "\n\n"
+        )
+    line = pinned_memory_upkeep.take(session_key)
+    if line:
+        parts.append(line + "\n\n")
+    return parts
+
+
 def note_reminders_gate(
     *,
     session_key: str | None,
