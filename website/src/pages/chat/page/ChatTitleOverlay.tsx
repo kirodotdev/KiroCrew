@@ -238,9 +238,16 @@ export default function ChatTitleOverlay({
             />
           )}
           </div>
-        {currentSlot?.code_channel && <CodeChannelBadge info={currentSlot.code_channel} variant="header" />}
-        <SlackThreadLink slot={currentSlot} />
         <ChatHeaderChips slotKey={activeSlot} />
+        {/* The session's Slack link sits right before Pop out (Return in a
+            pop-out window), the other link-out: its box grows into the free
+            space and shrinks like the title, so a short row truncates the
+            chip, never the controls. Empty, it is hidden and the controls'
+            ml-auto takes the space. */}
+        <div className="flex min-w-0 grow items-center justify-end empty:hidden">
+          {currentSlot?.code_channel && <CodeChannelBadge info={currentSlot.code_channel} variant="header" />}
+          <SlackThreadLink slot={currentSlot} />
+        </div>
         {/* Trailing controls grouped under a single ml-auto so multiple
             right-aligned items don't each absorb free space (two ml-auto
             siblings split the gap, parking the split icon mid-header). */}
