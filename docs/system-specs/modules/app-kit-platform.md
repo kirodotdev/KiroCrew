@@ -4955,7 +4955,9 @@ Three consequences worth stating:
   declared file can make the gateway buffer, and the `ETag` is derived from the
   descriptor that was read rather than from a second stat of the path. `no-cache`
   means the browser revalidates on every load and the rail renders on every load, so
-  without that validator each load would be a full 200 instead of a 304.
+  without that validator each load would be a full 200 instead of a 304. A request
+  whose `If-None-Match` already names that validator is answered 304 after the
+  descriptor's checks and before any byte is read.
 
 On Windows the pinned walk is unavailable (no `O_NOFOLLOW`, no descriptor-relative
 open), so the route refuses any reparse point between the root and the target and
