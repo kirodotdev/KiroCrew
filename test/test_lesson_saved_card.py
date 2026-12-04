@@ -168,6 +168,7 @@ class TestLessonsRouteDrawsTheRow:
         slot: Any = None,
         key: str | None = None,
         store: str = "",
+        extra: dict[str, Any] | None = None,
     ) -> tuple[Any, MagicMock]:
         """With ``slot``, the real ``record_lesson_saved`` draws into that slot."""
         from kiro_crew.dashboard.handlers import cron
@@ -183,7 +184,7 @@ class TestLessonsRouteDrawsTheRow:
         request.headers = {"X-Session-Key": session_key}
         flags = {"internal_auth": True} if internal else {}
         request.get = lambda key, default=None: flags.get(key, default)
-        attach_body(request, {"rule": "always use pnpm", "category": "knowledge"})
+        attach_body(request, {"rule": "always use pnpm", "category": "knowledge", **(extra or {})})
         vs = MagicMock()
         vs.embed_lesson.return_value = None
         vs.write_lesson.return_value = LessonWriteResult(outcome, key=key)
@@ -239,6 +240,14 @@ class TestLessonsRouteDrawsTheRow:
             assert row["store"] == store
         else:
             assert "store" not in row
+
+    async def test_a_save_a_pin_follows_draws_no_lesson_row(self) -> None:
+        slot = _ChatSlot(SLOT)
+        resp, _ = await self._post(
+            LessonWriteOutcome.INSERTED, slot=slot, extra={"pin_follows": True}
+        )
+        assert resp.status == 200
+        assert _lesson_rows(slot) == []
 
     async def test_the_memory_tab_add_draws_nothing(self) -> None:
         slot = _ChatSlot(SLOT)

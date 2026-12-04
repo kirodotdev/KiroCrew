@@ -819,7 +819,8 @@ def _remember_lesson_and_pin(sk: str, content: str) -> str:
     ready = mcp_core._post("/api/pinned-memory", body, session_key=sk)
     if not isinstance(ready, dict) or ready.get("outcome") != "ready":
         return _pin_answer("remember_and_pin", ready)
-    saved = mcp_core._post("/api/lessons", {"rule": content, "scope": "global"}, session_key=sk)
+    lesson = {"rule": content, "scope": "global", "pin_follows": True}
+    saved = mcp_core._post("/api/lessons", lesson, session_key=sk)
     if not isinstance(saved, dict):
         return "Nothing pinned: the gateway did not confirm whether the lesson was saved."
     lost = _replaced_note(saved) + _swept_warning(saved)

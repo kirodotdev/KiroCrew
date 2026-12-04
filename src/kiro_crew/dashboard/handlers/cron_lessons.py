@@ -815,7 +815,13 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             logger.debug("memory change announcement failed", exc_info=True)
     # One chat row per write that changed the store; the recorder drops every
     # other outcome, and a caller with no chat of its own draws nothing.
-    await _surface_lesson_saved(request, state, sk, rule, outcome, saved_key, store=_lesson_silo)
+    # ``pin_follows`` is sent by ``pinned_memory``'s remember_and_pin, whose pin then
+    # draws the one row for the action. Outside LEARN_ADD_SCHEMA, so learn_add cannot
+    # send it, and it only ever removes a display row.
+    if body.get("pin_follows") is not True:
+        await _surface_lesson_saved(
+            request, state, sk, rule, outcome, saved_key, store=_lesson_silo
+        )
     # ``ok`` answers the question the caller actually asked -- is the lesson I
     # submitted in the store -- so it stays true for a no-op re-submit (it is stored,
     # there was simply nothing to write) and turns false when a dedup rule or
