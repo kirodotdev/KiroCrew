@@ -347,6 +347,7 @@ def _build_snapshot(
                             on_skip=_record_skip,
                         )
                     else:
+                        (stage / f).parent.mkdir(parents=True, exist_ok=True)
                         pinned_fs.copy_file_pinned(str(src), str(stage / f), on_skip=_record_skip)
         finally:
             if mc_fd is not None:
