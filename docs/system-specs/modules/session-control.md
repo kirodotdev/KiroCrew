@@ -2706,6 +2706,11 @@ save that newly turns Code channels on also stages it on
 can be read. A stored value is kept, so an explicit off survives and an existing or upgraded install
 changes nothing; an off chosen in the enabling save is stored as an explicit off. The GET reports
 `code_channel_dispatch_on_enable` so the card turns the sub-toggle on with the switch before the save.
+The GET's settings view reads `config.local.json` once and answers every overlay field from that read
+(`code_channel_dispatch_on_enable`, `code_channel_dispatch_overlay`,
+`code_channel_dispatch_overlay_state`, `conductor_mode_overlay_state`), since the Channels list polls it;
+the config load reads the file only on a cache miss (the first load, or after either file changes).
+The save, the bind, the hand-off and a new conductor thread each read the file at the moment they decide.
 The owner can still turn it off under Code channels on the Slack Code card (hot-applied). With an
 unset value reading off, any lost value reads off; the degradation clause covers the remaining case, an unreadable file that
 held an opt-out shadowing an opt-in in the other file (either file as a directory or a dangling
