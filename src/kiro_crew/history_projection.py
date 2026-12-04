@@ -400,10 +400,14 @@ class SessionMetadataProjection:
                             key,
                         )
                     elif existed and not keep_archive:
+                        from kiro_crew.history_archive_text import forget_rotated_record
+
                         safe_key = _history_facade()._safe_key
                         for stem in dict.fromkeys(safe_key(i) for i in sorted(identities)):
                             if stem == path.stem or not (path.parent / f"{stem}.jsonl").exists():
                                 archive_staged += stage_archive_removal(adir, stem)
+                                # Derived from the segments; a refused delete rebuilds it.
+                                forget_rotated_record(adir, stem)
                     path.unlink(missing_ok=True)
                 except OSError:
                     restore_staged_archive(archive_staged)
