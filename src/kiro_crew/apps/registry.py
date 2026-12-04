@@ -998,6 +998,7 @@ if _typing.TYPE_CHECKING:
         _PREWARM_CONCURRENCY,
         _PREWARM_FIELD_MAX_LEN,
         _PREWARM_MAX_ROWS,
+        _PREWARM_NEXT_ROW,
         _PREWARM_ROW_FIELDS,
         _REWARM_AGE,
         _SAFE_BRANCH_RE,

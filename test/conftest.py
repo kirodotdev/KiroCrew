@@ -71,8 +71,7 @@ LEAK_SENTINELS = (
     # An inline stand-in runs every later ``asyncio.to_thread`` hop on the event loop,
     # so a test that asserts its work runs off the loop fails.
     (asyncio, "to_thread"),
-    # The event loop's clock (``BaseEventLoop.time``): a fake one stops or skews the
-    # timers of every later loop.
+    # The loop's clock (``BaseEventLoop.time``): a fake one skews every later loop.
     (time, "monotonic"),
     # Every later retry, poll and backoff sleeps through these two.
     (time, "sleep"),
@@ -398,6 +397,7 @@ from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for py
     _forget_third_party_agent_tools,
 )
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_registry_prewarm_window,
     _no_host_ssh_agent_in_registry_git_env,
 )
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
