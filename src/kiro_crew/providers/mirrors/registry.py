@@ -361,7 +361,7 @@ PROJECTIONS: dict[str, McpProjection] = {
         "stdio flag, the same shape opencode advertises, and it "
         "is the same non-evidence: ACP's McpCapabilities schema has exactly two boolean "
         "fields and no stdio field, so a conforming agent cannot advertise stdio. Rather "
-        "than infer either way this was driven end to end against goose 1.50.1: the "
+        "than infer either way this was driven end to end against goose 1.61.1: the "
         "element acp.session_mcp.acp_server_element already emits is accepted, and the "
         "named stdio child is asked initialize, notifications/initialized, tools/list AND "
         "tools/call by goose itself, with the tool's own result arriving on "

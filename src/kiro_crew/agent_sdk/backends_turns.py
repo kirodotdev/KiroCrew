@@ -294,11 +294,11 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # lane's pin): without it a session held at 50k tokens over three turns never
 # compacted.
 #
-# goose is a member on a LIVE capture, measured on goose 1.50.1. Driven over three turns,
-# its ``usage_update.used`` climbed 1529 -> 1991 -> 2453. A ``/compact`` prompt then
-# answered ``Compaction complete`` inside the turn, read ``used: 224``, and returned
+# goose is a member on a LIVE capture, measured on goose 1.61.1. Driven over four turns,
+# its ``usage_update.used`` climbed 1172 -> 1248 -> 1324 -> 1400. A ``/compact`` prompt then
+# answered ``Compaction complete`` inside the turn, read ``used: 69``, and returned
 # ``stopReason: end_turn`` with no status frame after it. The next ORDINARY turn read
-# 1749, below the pre-compact peak. The drive is committed as evidence:
+# 1274, below the pre-compact peak. The drive is committed as evidence:
 # ``test/fixtures/acp_frames/goose/compact-live.jsonl``. Its source agreed before the
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
@@ -909,7 +909,7 @@ ACP_BACKENDS_LOCAL_HARNESS_COMMANDS = frozenset({ACP_BACKEND_KAS, ACP_BACKEND_ST
 #   model. Of Crew's harness commands ``/compact`` and ``/changelog`` are in it.
 # - deepseek: the ``dsh-acp`` bridge parses no slash; every prompt is a user message.
 #   ``/compact`` goes through its own gate first, which answers it here.
-# - goose: 1.50.1's ``execute_command`` runs prompts, prompt, compact, clear, skills,
+# - goose: 1.61.1's ``execute_command`` runs prompts, prompt, compact, clear, skills,
 #   doctor, goal, grind and status. Of Crew's harness commands ``/clear`` and
 #   ``/compact`` are in it (``/goal`` and ``/prompts`` are answered by the dashboard
 #   first).

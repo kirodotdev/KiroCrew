@@ -5899,7 +5899,7 @@ Both holders are bounded (`_INIT_NOTIFICATION_BUFFER_LIMIT`) and claim by the
 session id inside the frame, so no frame can reach two sessions.
 
 **Session-open mount check.** A harness in `ACP_BACKENDS_SESSION_MCP_ARRAY` can drop
-an array element it cannot start and still create the session (goose 1.50.1,
+an array element it cannot start and still create the session (goose 1.61.1,
 `goose/mcp-stdio-dropped-live.jsonl`). After `session/new` or `session/load` on
 such a harness, both composers (`AcpClient._start_mount_check` and
 `AcpRuntime._start_mount_check`) start `acp/mcp_mount_check.py` as a background

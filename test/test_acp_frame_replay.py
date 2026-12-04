@@ -375,7 +375,7 @@ def test_a_numeric_handshake_fixture_requires_a_protocol_version_row() -> None:
     """A harness whose OWN wire answers a numeric version must not be sent a date string.
 
     ``_PROTOCOL_VERSION_BY_BACKEND`` defaults to kiro-cli's date-stamped dialect, which
-    goose 1.50.1 refuses with ``-32602 Invalid params``. Derived from each backend's
+    goose 1.61.1 refuses with ``-32602 Invalid params``. Derived from each backend's
     recorded ``initialize`` response, so a new harness fails here with no edit.
 
     The kiro family is exempt by name: ACP negotiates, so their numeric answer is the
