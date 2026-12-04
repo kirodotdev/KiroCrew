@@ -92,7 +92,6 @@ const ROUTES = [
   { path: '/aws-control', name: 'app-aws-control', ready: 'sandbox-dev' },
   { path: '/workflows', name: 'app-workflows', ready: 'Run a workflow to see its phases' },
   { path: '/dev-fleet', name: 'app-dev-fleet', ready: 'Manage the git worktrees' },
-  { path: '/issue-radar', name: 'app-issue-radar', ready: 'Welcome to Issue Radar' },
   { path: '/ops-mission-control', name: 'app-ops-mission-control', ready: 'Checkout latency above budget' },
   { path: '/projects', name: 'app-task-runner', ready: 'No runs yet' },
 ]
