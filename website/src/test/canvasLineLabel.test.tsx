@@ -114,6 +114,15 @@ describe('typing a line label', () => {
     expect(latest().connectors[0].label).toBe('maybe')
   })
 
+  it('leaving the field untouched keeps a multi-line label from a file as it is', () => {
+    const c = board('yes\nno')
+    render(<Harness initial={c} />)
+    selectLine()
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    fireEvent.blur(field())
+    expect(latest().connectors[0].label).toBe('yes\nno')
+  })
+
   it('two quick presses released in place open the field', () => {
     render(<Harness initial={board()} />)
     selectLine()

@@ -33,13 +33,15 @@ export default function ConnectorLabelEditor({ value, at, zoom, onDone }: Props)
   const { t } = useTranslation()
   const ime = useImeGuard()
   // A field holds one line; a label written with line breaks is edited as one.
-  const [text, setText] = useState(value.replace(/\s*\n\s*/g, ' '))
+  const initial = value.replace(/\s*\n\s*/g, ' ')
+  const [text, setText] = useState(initial)
   const ref = useRef<HTMLInputElement>(null)
   const finished = useRef(false)
   const finish = (v: string | null) => {
     if (finished.current) return
     finished.current = true
-    onDone(v)
+    // An untouched field leaves the label as the file has it (line breaks and all).
+    onDone(v === initial ? null : v)
   }
   useEffect(() => {
     ref.current?.focus()
