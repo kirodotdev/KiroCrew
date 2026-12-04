@@ -985,6 +985,11 @@ _CREW_SANDBOX_VISIBLE_LEAVES: tuple[str, ...] = (
     # How an in-sandbox MCP server authenticates back to the dashboard. Masking it
     # breaks cron triggering, screencast, and the Sage review driver.
     ".local_secret",
+    # The pre-relocation job store, at the top of the data home. A gateway that has not
+    # migrated yet still reads and writes it, and a standalone chat started before that
+    # migration runs against it, so the name keeps its old disposition until a gateway
+    # moves the file into ``cron-store``. It carries the same session keys as the store.
+    "crons.json",
 )
 
 
@@ -1055,6 +1060,7 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     # Capability-bearing job state: a cron entry carries the session key its run
     # executes under, so a readable store leaks that key and a writable one mints work.
     "cron-store",
+    "crons.json",
     # Durable cross-session capability, and the reason this entry reads as a
     # surprise: the leaf name says "bindings", but a binding FILE carries the raw
     # session key it binds (``member_memory_auth.bind_private_session_store`` writes

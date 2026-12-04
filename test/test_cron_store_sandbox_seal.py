@@ -347,3 +347,25 @@ def test_an_in_sandbox_cli_list_still_reads_the_store(cli_home, monkeypatch, cap
     _cron(_cli_args("list", folder=None, json=False))
 
     assert job.id in capsys.readouterr().out
+
+
+_LEGACY_LEAF = "crons.json"
+
+
+@pytest.mark.parametrize("prefix", _CREW_PREFIXES)
+def test_the_legacy_top_level_store_stays_in_the_read_gate_and_the_child_mask(
+    prefix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A standalone chat started before a gateway moved the store still masks the old file."""
+    from kiro_crew import acp_tool_gate as gate
+    from kiro_crew.acp_backends import ACP_BACKEND_ROUTING
+    from kiro_crew.security import sensitive_home_dirs
+
+    assert f"{prefix}/{_LEGACY_LEAF}" in sensitive_home_dirs()
+    assert f"{prefix}/{_LEAF}" in sensitive_home_dirs()
+    assert _LEGACY_LEAF in sandbox._CREW_CHILD_WITHHELD_LEAVES
+    target = _crew_path(prefix, _LEGACY_LEAF)
+    enforced = [b for b, r in ACP_BACKEND_ROUTING.items() if r in gate.ENFORCED_ROUTINGS]
+    assert enforced
+    for backend in enforced:
+        assert target in set(gate.adapter_hidden_credential_dirs(backend)), backend

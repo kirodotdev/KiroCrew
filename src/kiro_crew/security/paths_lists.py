@@ -486,6 +486,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # covers the records, the index, and the lock/temp files — the same
     # treatment ``webhooks`` and ``profiles`` already get.
     "cron-store",
+    # The pre-relocation location, still read by a gateway that has not migrated the
+    # store and by a standalone chat started before it did.
+    "crons.json",
     "cron-history",
     # The in-flight run markers (``cron_inflight``) belong on the same floor for
     # a sharper reason than the two above: the boot-time loop-stall breaker
