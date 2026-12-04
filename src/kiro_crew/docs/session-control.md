@@ -1197,7 +1197,8 @@ dashboard refuses an app agent or a Bot outright.
 ## Pinned order
 
 Pinned sessions sit at the top of their folder (or of the top level), in an
-order the person sets by dragging them. The gateway stores that order, so every
+order the person sets by dragging them. Dragging an unpinned session onto those
+rows pins it in the place it is dropped. The gateway stores that order, so every
 browser and every agent sees the same one.
 
 | Tool | Arguments | What it does |
