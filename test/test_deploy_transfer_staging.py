@@ -2,7 +2,8 @@
 
 Pinned: the root is the data-home leaf every agent sandbox masks, a name that carries no
 app id, kept beside the leaf's other name with the same disposition; a per-call directory is
-cut under it, owner-only and pinned, and removed on exit; a link at the root, or a prefix
+cut under it, owner-only and pinned, and removed on exit, even when its pin was closed
+elsewhere first; a link at the root, or a prefix
 that names a path, is refused; the spellings the CLI child is shown are refused when
 another masked directory sits above the root; and the MicroVM control calls cut their
 directory here with no app installed.
@@ -10,6 +11,7 @@ directory here with no app installed.
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 
@@ -69,6 +71,44 @@ def test_a_directory_is_cut_pinned_and_removed(data_home) -> None:
             assert path.parent.stat().st_mode & 0o777 == 0o700
     assert not path.exists()
     assert (data_home / staging.STAGING_DIR_LEAF).is_dir()
+
+
+def _fail_child_close(monkeypatch, err: int) -> None:
+    """The call directory's pin closes for real, then reports *err*.
+
+    Injected rather than closing the yielded descriptor inside the scope, which would
+    free its number for another thread to reuse before the scope's own close.
+    """
+    real_close = staging.platform_compat.PinnedDirectory.close
+
+    def _close(self):
+        real_close(self)
+        if Path(self.path).name.startswith("call-"):
+            raise OSError(err, "injected")
+
+    monkeypatch.setattr(staging.platform_compat.PinnedDirectory, "close", _close)
+
+
+def test_a_pin_closed_elsewhere_still_exits_and_removes_the_directory(
+    data_home, monkeypatch, caplog
+) -> None:
+    """A descriptor already closed under the scope is not a failed call (Windows CI)."""
+    _fail_child_close(monkeypatch, errno.EBADF)
+    with staging.pinned_staging("call-") as (path, _dir_fd):
+        pass
+    assert not path.exists()
+    assert "already closed" in caplog.text
+
+
+def test_a_close_error_other_than_ebadf_propagates_after_the_removal(
+    data_home, monkeypatch
+) -> None:
+    _fail_child_close(monkeypatch, errno.EIO)
+    with pytest.raises(OSError) as raised:
+        with staging.pinned_staging("call-") as (path, _dir_fd):
+            pass
+    assert raised.value.errno == errno.EIO
+    assert not path.exists()
 
 
 @pytest.mark.parametrize("prefix", ["../x", "a/b", f"a{os.sep}b"])
