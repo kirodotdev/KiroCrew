@@ -310,6 +310,15 @@ def schemas() -> list[dict[str, Any]]:
                         "maxLength": 512,
                         "description": "For pin and unpin: the memory's id.",
                     },
+                    "chat": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": (
+                            "For list, pin and unpin: act on a chat you started "
+                            "(the key session_create returned); its worker cannot "
+                            "unpin what you pin."
+                        ),
+                    },
                     "content": {
                         "type": "string",
                         "maxLength": 2000,
