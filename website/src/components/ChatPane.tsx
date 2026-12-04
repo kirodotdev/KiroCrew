@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
 import { conductorDefaultPicker, crewApprovalDecidableHere, crewModeRoot, crewRootOf, showsAsCrewMode } from '../lib/crewMode'
 import CrewApprovalCards, { MateApprovalCards } from './crew/CrewApprovalCards'
 import MateWorkerQuestions from './crew/MateWorkerQuestions'
@@ -18,7 +18,8 @@ import { RunInTerminalOriginSlot } from './runInTerminalScope'
 import type { VirtualTranscriptHandle } from '../app-sdk/ChatMessageList'
 import { EdgeFade, JumpToBottomButton } from '../app-sdk/ChatScrollChrome'
 import { createTranscriptVersioner } from '../chat-core/transcript/transcriptVersion'
-import { DOCK_CLEARANCE_PX, useComposerDockMetrics } from '../pages/chat/composerDockMetrics'
+import { DOCK_CLEARANCE_PX, topDownDockMaxHeight, useComposerDockMetrics, useDockOverflowMark } from '../pages/chat/composerDockMetrics'
+import ComposerFocusOrder from '../pages/chat/ComposerFocusOrder'
 import ChatInput from './ChatInput'
 import { DeliveryWarningStrip } from './DeliveryWarningStrip'
 import { useDeliveryWarningStrip, type RecoveredSends } from './useDeliveryWarningStrip'
@@ -110,7 +111,7 @@ import { ChatPaneAgentMenu, ChatPaneModelMenu, ChatPaneProjectMenu } from './Cha
 import { useChatPaneSend } from './useChatPaneSend'
 import { useChatPaneStop, useChatPaneRunSync } from './useChatPaneTurnControl'
 import { useChatPaneContinue } from './useChatPaneContinue'
-import { useChatPaneRenderers, ChatPaneAboveRows } from './ChatPaneTranscript'
+import { useChatPaneRenderers, ChatPaneAboveRows, ChatPaneOpenFullLink } from './ChatPaneTranscript'
 import { useQuoteJump } from '../pages/chat/useQuoteJump'
 import { slotRowByKey } from '../store/slotIndex'
 import { isChatPageSurface } from '../utils/channelOrigin'
@@ -199,13 +200,25 @@ export default function ChatPane({
   const listRef = useRef<VirtualTranscriptHandle | null>(null)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const scrollToBottom = useCallback(() => { listRef.current?.scrollToBottom() }, [])
+  // Follow-up bar layout: the same persisted setting ChatPage reads, kept live
+  // the same way (ChatPage.tsx's reload listener) — a pane is long-lived, so a
+  // one-shot read would leave it on the old layout after the user changes the
+  // setting while split view is open.
+  const [chatConfig, setChatConfig] = useState<ChatConfig>(loadChatConfig)
+  const phoneLayout = useIsMobile()
+  // The top-down layout. Phones keep the bottom composer, as on the main chat
+  // page. So does a crewmate's chat (the Members page DM): its unread landing
+  // (useUnreadLanding) reads the bottom geometry, the plain `pane:<slot>`
+  // anchor and chronological rows. Read before the pinned-prompt hook, whose
+  // jumps (the quote jump below) land clear of the top dock with it on.
+  const topDown = chatConfig.topDownLayout && !phoneLayout && !crewmate
   // Pinned-prompt banner — the same hook the main chat's transcript controller
   // wears (chat-core P5-d). The list to index comes from ChatMessageList
   // (`onDisplayItems` turns its row indexing on); with only the viewport
   // window mounted, a gap at the hand-off line is unmounted spacer, so the
   // hook must wait for the row (`requiresMountedHandoff`) exactly as the main
   // chat does.
-  const pin = usePinnedPrompt({ scrollerRef, requiresMountedHandoff: true })
+  const pin = usePinnedPrompt({ scrollerRef, requiresMountedHandoff: true, liveEdgeAtTop: topDown })
   const { displayItemsRef: pinItemsRef, updatePinnedPrompt, onScrollPin, setPinned, setPinExpanded } = pin
   const onDisplayItems = useCallback((items: DisplayItem[]) => {
     pinItemsRef.current = items
@@ -570,12 +583,6 @@ export default function ChatPane({
   // the owner's consent, both the gateway's answers (see useJevAutoSend).
   const jevAutoConsented = useJevAutoSend()
   const connected = useConnected()
-  // Follow-up bar layout: the same persisted setting ChatPage reads, kept live
-  // the same way (ChatPage.tsx's reload listener) — a pane is long-lived, so a
-  // one-shot read would leave it on the old layout after the user changes the
-  // setting while split view is open.
-  const [chatConfig, setChatConfig] = useState<ChatConfig>(loadChatConfig)
-  const phoneLayout = useIsMobile()
   const column = chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, phoneLayout)
   useEffect(() => {
     const reload = () => { const next = loadChatConfig(); setChatConfig(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next) }
@@ -583,18 +590,40 @@ export default function ChatPane({
     window.addEventListener('mc-config-changed', reload)
     return () => { window.removeEventListener('focus', reload); window.removeEventListener('mc-config-changed', reload) }
   }, [])
+  // Top-down, the status stack and the card box above the composer scroll at
+  // the dock's cap: the mark makes each scrollbar a hit target while it overflows.
+  const statusStackRef = useDockOverflowMark(topDown)
+  const precardsRef = useDockOverflowMark(topDown)
   // Same enablement the main chat honours (Settings → Chat → pin last prompt),
   // read through the hook's ref so the scroll recompute never closes over a
   // stale config. Never in a crewmate's chat (#18346): the banner is for long
   // agent runs where the question scrolls away while the answer streams; a DM
   // with a colleague has short turns, the user's bubble is one row back, and
   // under the floating glass header (#18325) a second floating card read as
-  // clutter. Ordinary chats and split panes keep it.
-  const pinOn = chatConfig.pinLastPrompt && !crewmate
+  // clutter. Ordinary chats and split panes keep it. Off in the top-down
+  // layout too, which gives the top fold to the composer.
+  const pinOn = chatConfig.pinLastPrompt && !crewmate && !topDown
   useEffect(() => {
     pin.pinEnabledRef.current = pinOn
     if (!pinOn) setPinned(null)
   }, [pinOn, pin.pinEnabledRef, setPinned])
+  // Top-down layout: the dock root is positioned in the pane root, and the
+  // pane's own title row sits in flow above the scroller, so the dock's top
+  // edge is the scroller's top in the pane (its `offsetTop`, measured: the
+  // row's height follows its font and controls) plus `topInset`. The title
+  // row resizing resizes the flex-1 scroller under it, so one observer on the
+  // scroller catches it. 0 in the bottom layout, which never reads it.
+  const [scrollerTop, setScrollerTop] = useState(0)
+  useLayoutEffect(() => {
+    const sc = scrollerRef.current
+    if (!topDown || !sc) { setScrollerTop(0); return }
+    const measure = () => setScrollerTop(sc.offsetTop)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(sc)
+    return () => ro.disconnect()
+  }, [topDown])
   // The transcript row whose bubble the banner is standing in for. The list
   // hides it (ts-keyed, index fallback — see ChatMessageList.hiddenRow);
   // memoised so the memo'd list does not re-render on every pane render.
@@ -932,6 +961,80 @@ export default function ChatPane({
     ready: hydratedSlot === slotKey, parse: parsePaneSent,
   })
 
+  /* The working indicator. Inside the scroll container, after the last
+     message (above the newest turn in the top-down layout), so it reads as
+     "the reply is coming" exactly where the reply will land. Stop/regenerate
+     chrome stays page-level: the pane derives the indicator's inputs from its
+     own per-slot stream state.
+     A crewmate's chat draws a typing bubble (three dots in the crewmate's own
+     bubble) with its current step as the one-line caption under it, mounted
+     for the whole live turn so nothing moves while steps come and go (#18238,
+     #19997); the chat page's ghost-pose carousel is NOT mounted beside it, or
+     two things would move at once. Keyed by the slot: the caption holds each
+     step briefly (useHeldActivity), and the Members page rebinds this one pane
+     to another crewmate without remounting it, so without the key B's chat
+     would open on A's held step. A new key is a fresh mount: B's reading at
+     once.
+     Every other pane — a split pane of an ordinary chat — shows the same
+     indicator the full chat page shows (the ghost-pose carousel,
+     theme-swappable via themeBranding): a running turn was otherwise
+     invisible between tool steps. */
+  const paneFooter = (
+    <>
+    {crewmate
+      ? (
+        <>
+        {/* Kept mounted so it folds out in place as the welcome lands. */}
+        <PreparingReplyBubble caption={preparingCaption} shown={preparing && !crewmateLive && !awaitingReply} testId="chat-pane-preparing-catch-up" />
+        {crewmateTyping && (
+        <CrewmateLiveActivity
+          key={slotKey}
+          // Before the answering turn runs there is no live reading
+          // to name (the slot's status record is the last turn's),
+          // so the caption says it is working on it.
+          activity={crewmateLive ? liveActivity : AWAITING_REPLY_ACTIVITY}
+          streamingText={messages[messages.length - 1]?.role === 'streaming' && streamState === 'streaming'}
+          streamTick={
+            messages[messages.length - 1]?.role === 'streaming'
+              ? (messages[messages.length - 1]?.content.length ?? 0)
+              : 0
+          }
+        />
+        )}
+        </>
+      )
+      : (
+        <>
+        <ChatFooter
+          statusLabel={paneEnvironmentStart}
+          running={running || !!paneSlot?.running}
+          stopping={stopUnderWay}
+          state={streamState}
+          lastRole={messages[messages.length - 1]?.role ?? ''}
+          streamTick={
+            messages[messages.length - 1]?.role === 'streaming'
+              ? (messages[messages.length - 1]?.content.length ?? 0)
+              : 0
+          }
+          // Not while only preparing a catch-up: that is no turn to stop.
+          activityKey={(running || paneSlot?.running) && (transcriptLoaded || paneSentTurn) ? transcriptActivityKey(messages) : undefined}
+          sentHere={turnSentHere(messages)}
+          browserSessionKey={slotKey}
+          waitingOnUser={!!paneSlot?.pending_approval || !!paneSlot?.needs_input}
+          toolsReturned={toolsReturned}
+        />
+        <PreparingReplyBubble caption={preparingCaption} shown={preparing && !crewmateLive} testId="chat-pane-preparing-catch-up" />
+        </>
+      )}
+    </>
+  )
+  // The link to the full session points at older history, so it sits at the
+  // history end: last in the leading slot in the bottom layout, as on main,
+  // and after the oldest row (`belowRows`) in the top-down layout.
+  const openFullLink = (
+    <ChatPaneOpenFullLink slotKey={slotKey} activeSlot={activeSlot} messages={messages} warmHasMore={warmHasMore} pagesPane={pagesPane} onOpenFull={onOpenFull} />
+  )
+
   return (
     <SlotProvider slotId={slotKey}>
       <div
@@ -1135,6 +1238,10 @@ export default function ChatPane({
         {/* The scroller (theming hook 'chat-container', overflow contract,
             sentinels/spacers) is ChatMessageList's virtualized mount — see
             TranscriptScrollShell for the style contract it enforces. */}
+        <ComposerFocusOrder
+          topDown={topDown}
+          transcript={(
+        <>
         <ChatProjectDirCtx.Provider value={paneProjectDir}>
           <RunInTerminalOriginSlot.Provider value={crewmate ? slotKey : null}>
           <JumpRevealContext.Provider value={quoteJump.reveal}>
@@ -1169,7 +1276,7 @@ export default function ChatPane({
             onFolderOpen={onFolderOpen}
             onArtifactOpen={onArtifactOpen}
             transcript={{
-              sessionId: `pane:${slotKey}`,
+              sessionId: topDown ? `pane:${slotKey}:topdown` : `pane:${slotKey}`,
               announcement,
               scrollerRef,
               onScroll: onScrollPin,
@@ -1183,7 +1290,13 @@ export default function ChatPane({
               // scroller's scroll padding, so a control the keyboard or a
               // `scrollIntoView` brings into view (a card's buttons) lands clear
               // of both bands instead of under the glass.
-              scrollerStyle: { paddingTop: 12 + topInset, paddingBottom: dockH + DOCK_CLEARANCE_PX, minHeight: 0, scrollPaddingTop: 12 + topInset, scrollPaddingBottom: dockH + DOCK_CLEARANCE_PX },
+              // Top-down: the dock floats over the scroller's TOP edge, at
+              // `topInset` inside it, so the top padding pays `topInset` once
+              // plus the covered strip and the clearance, and the bottom keeps
+              // only the clearance. Its scroll padding is the same two strips.
+              scrollerStyle: topDown
+                ? { paddingTop: topInset + dockH + DOCK_CLEARANCE_PX, paddingBottom: DOCK_CLEARANCE_PX, minHeight: 0, scrollPaddingTop: topInset + dockH + DOCK_CLEARANCE_PX, scrollPaddingBottom: DOCK_CLEARANCE_PX }
+                : { paddingTop: 12 + topInset, paddingBottom: dockH + DOCK_CLEARANCE_PX, minHeight: 0, scrollPaddingTop: 12 + topInset, scrollPaddingBottom: dockH + DOCK_CLEARANCE_PX },
               // handOff off, like the list's own notices (see `handOff` above).
               earlier: pagesActiveSlot
                 ? { hasMore: activeHasMore, loading: loadingOlder, failed: olderFailed, onLoad: loadOlder, handOff: false }
@@ -1191,88 +1304,33 @@ export default function ChatPane({
                   ? { hasMore: true, loading: paneLoadingOlder, failed: paneOlderFailed, onLoad: loadOlderPane, handOff: false }
                   : undefined,
               aboveRows: (
-                <ChatPaneAboveRows slotKey={slotKey} activeSlot={activeSlot} messages={messages} paneMessages={paneMessages} crewmate={crewmate} crewmateLive={crewmateLive} running={running} slotDetailFailed={slotDetailFailed} refetchSlotDetail={refetchSlotDetail} hideEmptyHint={hideEmptyHint} crewmateQuietUnproven={crewmateQuietUnproven} onOpenCrewWorkLog={onOpenCrewWorkLog} warmHasMore={warmHasMore} pagesPane={pagesPane} onOpenFull={onOpenFull} starters={startersShown ? crewmate?.starters : undefined} onStarter={doSend} />
-              ),
-              belowRows: (
-                /* The working indicator. Inside the scroll container, after the
-                   last message, so it reads as "the reply is coming" exactly where
-                   the reply will land. Stop/regenerate chrome stays page-level: the
-                   pane derives the indicator's inputs from its own per-slot stream
-                   state.
-                   A crewmate's chat draws a typing bubble (three dots in the
-                   crewmate's own bubble) with its current step as the one-line
-                   caption under it, mounted for the whole live turn so nothing
-                   moves while steps come and go (#18238, #19997); the chat page's
-                   ghost-pose carousel is NOT mounted beside it, or two things
-                   would move at once. Keyed by the slot: the caption holds each
-                   step briefly (useHeldActivity), and the Members page rebinds
-                   this one pane to another crewmate without remounting it, so
-                   without the key B's chat would open on A's held step. A new key
-                   is a fresh mount: B's reading at once.
-                   Every other pane — a split pane of an ordinary chat — shows the
-                   same indicator the full chat page shows (the ghost-pose
-                   carousel, theme-swappable via themeBranding): a running turn
-                   was otherwise invisible between tool steps. */
                 <>
-                {crewmate
-                  ? (
-                    <>
-                    {/* Kept mounted so it folds out in place as the welcome lands. */}
-                    <PreparingReplyBubble caption={preparingCaption} shown={preparing && !crewmateLive && !awaitingReply} testId="chat-pane-preparing-catch-up" />
-                    {crewmateTyping && (
-                    <CrewmateLiveActivity
-                      key={slotKey}
-                      // Before the answering turn runs there is no live reading
-                      // to name (the slot's status record is the last turn's),
-                      // so the caption says it is working on it.
-                      activity={crewmateLive ? liveActivity : AWAITING_REPLY_ACTIVITY}
-                      streamingText={messages[messages.length - 1]?.role === 'streaming' && streamState === 'streaming'}
-                      streamTick={
-                        messages[messages.length - 1]?.role === 'streaming'
-                          ? (messages[messages.length - 1]?.content.length ?? 0)
-                          : 0
-                      }
-                    />
-                    )}
-                    </>
-                  )
-                  : (
-                    <>
-                    <ChatFooter
-                      statusLabel={paneEnvironmentStart}
-                      running={running || !!paneSlot?.running}
-                      stopping={stopUnderWay}
-                      state={streamState}
-                      lastRole={messages[messages.length - 1]?.role ?? ''}
-                      streamTick={
-                        messages[messages.length - 1]?.role === 'streaming'
-                          ? (messages[messages.length - 1]?.content.length ?? 0)
-                          : 0
-                      }
-                      // Not while only preparing a catch-up: that is no turn to stop.
-                      activityKey={(running || paneSlot?.running) && (transcriptLoaded || paneSentTurn) ? transcriptActivityKey(messages) : undefined}
-                      sentHere={turnSentHere(messages)}
-                      browserSessionKey={slotKey}
-                      waitingOnUser={!!paneSlot?.pending_approval || !!paneSlot?.needs_input}
-                      toolsReturned={toolsReturned}
-                    />
-                    <PreparingReplyBubble caption={preparingCaption} shown={preparing && !crewmateLive} testId="chat-pane-preparing-catch-up" />
-                    </>
-                  )}
+                <ChatPaneAboveRows messages={messages} paneMessages={paneMessages} crewmate={crewmate} crewmateLive={crewmateLive} running={running} slotDetailFailed={slotDetailFailed} refetchSlotDetail={refetchSlotDetail} hideEmptyHint={hideEmptyHint} crewmateQuietUnproven={crewmateQuietUnproven} onOpenCrewWorkLog={onOpenCrewWorkLog} starters={startersShown ? crewmate?.starters : undefined} onStarter={doSend} />
+                {!topDown && openFullLink}
+                {/* Top-down layout: the working indicator sits between the
+                    composer and the newest turn, where that turn's reply is. */}
+                {topDown && paneFooter}
                 </>
               ),
+              belowRows: topDown ? openFullLink : paneFooter,
+              ...(topDown ? { order: 'newest-first' as const } : null),
             }}
           />
           </JumpRevealContext.Provider>
           </RunInTerminalOriginSlot.Provider>
         </ChatProjectDirCtx.Provider>
         {/* Between the host band and the dock, so the header and the composer
-            stay usable while the first page loads. */}
+            stay usable while the first page loads. Top-down, the dock is the
+            top band, so the skeleton starts under it and runs to the bottom. */}
         {firstPageSkeleton && (
-          <div className="absolute inset-x-0 z-[2] pointer-events-none" style={{ top: topInset, bottom: dockH }} data-testid="chat-pane-skeleton">
+          <div className="absolute inset-x-0 z-[2] pointer-events-none" style={topDown ? { top: scrollerTop + topInset + dockH, bottom: 0 } : { top: topInset, bottom: dockH }} data-testid="chat-pane-skeleton">
             <ChatTranscriptSkeleton />
           </div>
         )}
+        </>
+          )}
+          dock={(
+        <>
         {/* Composer dock. Floats over the bottom of the transcript scroller
             instead of sitting under it in the flex column (ChatPage's iOS
             toolbar layout, decided in
@@ -1290,13 +1348,33 @@ export default function ChatPane({
             full-width `pointer-events-none` strip (ChatScrollChrome) that
             `.dock-inert>*` would turn back on, swallowing clicks, selection
             and wheel over the rows behind it whenever the pill is showing.
-            No z-index on purpose: the dock paints over the scroller because
-            it follows it in DOM order. `right: dockGutter` keeps the
+            No z-index on purpose. In the bottom layout the dock paints over
+            the scroller because it follows the scroller in DOM order.
+            `right: dockGutter` keeps the
             scrollbar column clear. */}
-        <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root">
-        <JumpToBottomButton visible={!isAtBottom && messages.length > 0} onClick={scrollToBottom} unreadCount={unreadCount} />
+        {/* Top-down layout: the same box precedes the scroller in DOM order,
+            so Tab reaches the composer before transcript controls. A
+            zero-height flex slot with `order-last` gives the absolute dock the
+            same post-scroller paint order as the bottom dock without making a
+            stacking context. It floats over
+            the scroller's TOP edge at `top: scrollerTop + topInset` (see
+            scrollerTop). The scroller pays the covered strip as top padding,
+            and the jump pill
+            hangs under the box and points up. The box grows downward, so it is
+            a flex column capped at the pane height left under its top offset.
+            An overflow comes out of the status stack first (`shrink-[1000]`,
+            the same weight and reason as on ComposerDockView), then out of the
+            cards above the composer (`composer-precards`, which scrolls), and
+            never out of the composer row (`shrink-0`). The
+            stack carries the `pb-[11px] mb-[-11px]` pair that cancels
+            QueueStack's overlap, as on ComposerDockView, because a scroll
+            container turns that overhang into permanent internal overflow. */}
+        <div ref={dockRef} className={topDown ? 'absolute left-0 flex flex-col pointer-events-none' : 'absolute left-0 bottom-0 pointer-events-none'} style={topDown ? { right: dockGutter, top: scrollerTop + topInset, maxHeight: topDownDockMaxHeight(scrollerTop + topInset) } : { right: dockGutter }} data-testid="composer-dock-root">
+        {topDown
+          ? <JumpToBottomButton direction="up" visible={!isAtBottom && messages.length > 0} onClick={scrollToBottom} unreadCount={unreadCount} />
+          : <JumpToBottomButton visible={!isAtBottom && messages.length > 0} onClick={scrollToBottom} unreadCount={unreadCount} />}
 
-        <div className="dock-inert" data-testid="composer-status-stack">
+        <div ref={statusStackRef} className={topDown ? 'overflow-y-auto overscroll-contain pb-[11px] mb-[-11px] dock-inert shrink-[1000]' : 'dock-inert'} data-testid="composer-status-stack">
         {/* Never in a Bot's chat: that surface draws messages only
             (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md),
             and the Bot says in its own words when a server it needs is not up. */}
@@ -1453,8 +1531,14 @@ export default function ChatPane({
             pane's composer (the wrapper below is the landing target — same
             shape as ChatPage's inputAreaRef). */}
         {quoteFlight && <FlyingQuote text={quoteFlight.text} from={quoteFlight.from} targetRef={inputAreaRef} onComplete={endQuoteFlight} />}
-        <div ref={inputAreaRef} className="relative z-10 dock-inert">
+        <div ref={inputAreaRef} className={topDown ? 'relative z-10 dock-inert flex flex-col min-h-0' : 'relative z-10 dock-inert'}>
         {crewChip.row}
+        {/* The cards above the composer, as on ComposerDockView: top-down, the
+            box that shrinks and scrolls at the dock's cap (`dock-inert`, so
+            the width beside the cards reaches the transcript); in the bottom
+            layout `contents`, so it makes no box. One element in both
+            layouts, so a layout change does not remount the cards. */}
+        <div ref={precardsRef} className={topDown ? 'min-h-0 overflow-y-auto overscroll-contain dock-inert' : 'contents'} data-testid="composer-precards">
         {crewModeRoot(paneSlot) && <CrewApprovalCards root={slotKey} />}
         {/* A crewmate thread: the approvals and question cards of the sessions it
             dispatched (their `mate_root`), so none waits unseen. */}
@@ -1466,6 +1550,11 @@ export default function ChatPane({
             <MateWorkerQuestions key={slotKey} root={slotKey} />
           </div>
         )}
+        </div>
+        {/* The composer row: the crew gate line and the composer. Top-down it
+            keeps its full height at the dock's cap and is `dock-inert` like the
+            input area; in the bottom layout `contents`, so it makes no box. */}
+        <div className={topDown ? 'shrink-0 dock-inert' : 'contents'} data-testid="composer-row">
         <div className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-input-width, 900px)' }}>{paneCrewRoot ? (
           <CrewWorkerComposerGate root={paneCrewRoot} worker={slotKey} workerTitle={title}
             waitingForApproval={!!paneSlot?.pending_approval} />
@@ -1572,6 +1661,9 @@ export default function ChatPane({
           onAgentClick={!agentLocked && (panePickerKept || !showsAsCrewMode(paneSlot)) && !crewChip.turningOn
             && !(paneHasUserMessage && !!paneSlot?.crew_mode_root) && provider.capabilities.agentTemplates ? (rect, trigger) => { anchorAgentBtn(rect, trigger); agentDD.setOpen(!agentDD.open) } : undefined}
           onModelClick={(rect, trigger) => { anchorModelBtn(rect, trigger); modelDD.setOpen(!modelDD.open) }}
+          // The top-down dock sits at the top of the pane: the composer's own
+          // popups open downward there, like the agent and model menus.
+          openBelow={topDown}
           approvalMode={displayMode}
           onOptimizingChange={memorySwitch.onOptimizingChange}
           followUpOptions={shownFollowUpOptions}
@@ -1654,10 +1746,16 @@ export default function ChatPane({
         </Composer>
         </div>
         </div>
+        </div>
+        </>
+          )}
+        />
 
-        <ChatPaneAgentMenu paneSlot={paneSlot} models={pickerModels} actions={pickerActions} navigate={navigate} />
+        {/* Top-down layout: the dock sits at the top of the pane, so the
+            pickers open below their chips. */}
+        <ChatPaneAgentMenu paneSlot={paneSlot} models={pickerModels} actions={pickerActions} navigate={navigate} openBelow={topDown} />
 
-        <ChatPaneModelMenu slotKey={slotKey} paneSlot={paneSlot} models={pickerModels} actions={pickerActions} navigate={navigate} />
+        <ChatPaneModelMenu slotKey={slotKey} paneSlot={paneSlot} models={pickerModels} actions={pickerActions} navigate={navigate} openBelow={topDown} />
 
         <ChatPaneProjectMenu paneSlot={paneSlot} models={pickerModels} actions={pickerActions} />
 

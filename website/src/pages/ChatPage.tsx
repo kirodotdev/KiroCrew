@@ -65,6 +65,7 @@ import ChatEmptyState from './chat/page/ChatEmptyState'
 import ChatTitleOverlay from './chat/page/ChatTitleOverlay'
 import ChatTranscriptView from './chat/page/ChatTranscriptView'
 import ComposerDockView from './chat/page/ComposerDockView'
+import ComposerFocusOrder from './chat/ComposerFocusOrder'
 import { useComposerTypingLock } from './chat/shared-crew/useComposerTypingLock'
 import { SessionPresence, usePresentOthers } from './chat/shared-crew/PresenceChips'
 import { useComposerEditWithTyping } from './chat/shared-crew/typingSignal'
@@ -207,6 +208,14 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const footerToolsReturned = useAppSelector(s => allToolCallsReturned(selectSlotToolLog(s, activeSlot)))
 
   const [chatConfig, setChatConfig] = useState<ChatConfig>(loadChatConfig)
+  // Top-down layout (opt-in, browser-local): composer above the transcript and
+  // turn blocks newest first. Read live from chatConfig, but the virtualizer
+  // sees a flip as a session switch (its sessionId carries the layout), so the
+  // reorder never reaches an already-entered transcript in place.
+  // Phones keep the bottom composer: the thumb reach and the on-screen
+  // keyboard both sit at the bottom, so the opt-in applies at the desktop
+  // breakpoint only.
+  const topDown = chatConfig.topDownLayout && !isMobile
   useEffect(() => {
     const reload = () => { const next = loadChatConfig(); setChatConfig(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next) }
     window.addEventListener('focus', reload)
@@ -525,6 +534,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     slotRunningRef,
     vGetFollowRef,
     vScrollToBottomRef,
+    topDown,
   })
   const {
     scrollBottom,
@@ -949,6 +959,13 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   } = usePageSelectionActions({
     dispatch, activeSlot, setInput, messageQuote, scrollerRef,
   })
+  // Top-down layout: the dock still floats over the full-height scroller
+  // (docs/decisions/2026-10-02-chat-transcript-scrolls-under-the-composer-glass.md),
+  // anchored to its TOP edge instead of the bottom. It sits under the overlay
+  // title row, at the 64px band the scroller's header spacer clears in the
+  // bottom layout (0 when the title row is in the shell's bar). The scroller
+  // then pays `dockTop + dockH` plus the clearance as top padding.
+  const dockTop = topDown && !(titleInTopbar && !workerBreadcrumb) ? 64 : 0
   const {
     openSideChatForPane,
   } = useOpenSideChatForPane({
@@ -965,8 +982,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   })
 
   // The rows the virtualizer draws (see transcriptRows).
-  const { renderedTranscript, renderedDisplayItems } = useTranscriptRows({
-    messages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, appToolCallIds, displayItemsRef, scrollerRef,
+  const { renderedTranscript, renderedDisplayItems, headBlockEnd, rowChrono } = useTranscriptRows({
+    messages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, appToolCallIds, displayItemsRef, scrollerRef, topDown,
   })
   // The rows draw the deferred snapshot, which trails the live list while a
   // landed page waits to render: in that window a loaded message can have no
@@ -976,10 +993,13 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // Pinned prompt: keep the enablement ref in sync (updatePinnedPrompt is declared
   // above chatConfig and reads it through a ref), and recompute after the list
   // changes — a new turn shifts geometry with no scroll event of its own.
+  // Off in the top-down layout: the banner rides the top fold, which that
+  // layout gives to the composer.
+  const pinEnabled = chatConfig.pinLastPrompt && !topDown
   useEffect(() => {
-    pinEnabledRef.current = chatConfig.pinLastPrompt
-    if (!chatConfig.pinLastPrompt) setPinned(null)
-  }, [chatConfig.pinLastPrompt, pinEnabledRef, setPinned])
+    pinEnabledRef.current = pinEnabled
+    if (!pinEnabled) setPinned(null)
+  }, [pinEnabled, pinEnabledRef, setPinned])
   useEffect(() => { updatePinnedPrompt() }, [renderedDisplayItems, updatePinnedPrompt])
   // The newest prompt above the loaded rows, which the page read carried
   // (api/promptAbove): the banner's answer while no loaded prompt is above the fold.
@@ -1001,14 +1021,14 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // calls below are no-ops in this configuration but are kept invoked
   // for hook-call stability.
   const { stableMsgKey, stableAnchorId, anchorAltId, prefetchStartIndex, virtualKey } = useStableRowKeys({
-    renderedDisplayItems, appToolCallIds, activeSlot,
+    renderedDisplayItems, appToolCallIds, activeSlot, topDown, rowChrono,
   })
   const {
     handleLoadEarlier, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal,
   } = useTranscriptPaging({
     dispatch, activeSlot, slotRunning, slotHasMore, scrollerRef, canMeasure, scrollerWidthBucket, vGetFollowRef, vScrollerElRef, lastRealInputAtRef, sentinelPagesSinceInputRef, walkPagesSinceInputRef,
     walkLastInputAtRef, vScrollToBottomRef, vFarmIsMeasuredRef, earlierBarInViewRef, mountIndexRef, estimateRowTopRef, displayItemsRef, setPinExpanded, setPinned, updatePinnedPrompt, isStreaming,
-    setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey,
+    setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey, topDown, headBlockEnd,
   })
   // A busy turn: steer into it, answer its question card, stop it, and the queued-message cards.
   const {
@@ -1072,12 +1092,12 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     [jumpTarget, jumpMid, jumpSeq, cancelNavScroll, revealScrollerEl],
   )
   const {
-    messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
+    messageToDisplayIdx, navigateToTurn, chatNav, screenNavSections, turnStepAnnouncement, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
     handleJumpToPin, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
   } = useTranscriptPins({
     embedded, dispatch, isMobile, activeSlot, messages, messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
     isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
-    renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer: insertDashboardReply,
+    renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer: insertDashboardReply, topDown,
   })
   // The banner's jump. A prompt older than the loaded rows (PROMPT_ABOVE_IDX)
   // has no row to glide to, so the pinned-message jump pages older history in
@@ -1325,6 +1345,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               onPromote={promote} promoting={promoting} onOpenSearch={search.open}
             />
             <ChatDropOverlay active={dragOver} />
+            <ComposerFocusOrder
+              topDown={topDown}
+              transcript={(
+                <>
             <ChatTranscriptView
               embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} activityOpen={activityOpen}
               completedTurnCount={completedTurnCount} cursorIsForActiveSlot={cursorIsForActiveSlot} kiroCrewVersion={kiroCrewVersion} loadingOlder={loadingOlder} olderFailed={olderFailed}
@@ -1339,11 +1363,15 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
               spinnerNearTop={spinnerNearTop} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
               renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
+              topDown={topDown} dockTop={dockTop} minimapSections={screenNavSections} headBlockEnd={headBlockEnd}
             />
             {/* An app's ChatPanel reports the rows this transcript drew, from the committed snapshot. */}
             {/* Not while a reading-position restore hides the rows behind the skeleton (ChatTranscriptView). */}
             <DrawnTranscriptReport messages={renderedTranscript.messages} loaded={renderedTranscript.loaded && !virt.restoreGate} />
             <ConductorModeEffect />
+                </>
+              )}
+              dock={(
             <ComposerDockView
               embedded={embedded} forkUnavailable={forkUnavailable} mode={mode} activeSlot={activeSlot} connected={connected} dispatch={dispatch} navigate={navigate} provider={provider}
               activityOpen={activityOpen} composerBusy={composerBusy} contextPct={contextPct} contextTokens={contextTokens} knowledgeFetch={knowledgeFetch} messages={messages}
@@ -1404,6 +1432,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               turnOffCrewMode={turnOffCrewMode} crewModeSwitching={crewModeSwitching}
               steerWorker={currentCrewRoot && currentSlot ? (currentSlot.title || i18nT('commandCenter.worker_untitled')) : undefined}
               steerWorkerRoot={currentCrewRoot}
+              topDown={topDown} dockTop={dockTop}
+            />
+              )}
             />
           </div>
           </JumpRevealContext.Provider>
