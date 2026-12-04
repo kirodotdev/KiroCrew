@@ -203,6 +203,32 @@ describe('useComposerActions: Escape', () => {
     expect(log).toEqual(['composer'])
   })
 
+  it.each([
+    ['a hover card or sheet', ESCAPE_PRIORITY.flyout],
+    ['a menu', ESCAPE_PRIORITY.menu],
+  ])('stays open while %s opened after it takes the Escape', (_name, priority) => {
+    const log: string[] = []
+    render(<Host />)
+    act(() => api!.start(item))
+    // Mounted after the popover, so its layer is the newer one.
+    render(<Below log={log} name="newer" priority={priority} />)
+    act(() => { escape(document.body) })
+    expect(log).toEqual(['newer'])
+    expect(screen.getByRole('dialog', { name: /Insert snippet/ })).toBeTruthy()
+  })
+
+  it('closes on the Escape after a newer hover card took one', () => {
+    const log: string[] = []
+    render(<Host />)
+    act(() => api!.start(item))
+    const card = render(<Below log={log} name="card" priority={ESCAPE_PRIORITY.flyout} />)
+    act(() => { escape(document.body) })
+    card.unmount()
+    act(() => { escape(document.body) })
+    expect(log).toEqual(['card'])
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('stays open under a dialog in front of it, whose Escape it is', () => {
     render(<Host />)
     act(() => api!.start(item))

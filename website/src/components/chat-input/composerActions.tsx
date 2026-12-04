@@ -185,19 +185,20 @@ function ComposerActionPopover({ item, anchor, phase, frameHeight, containerRef,
   const maxHeight = Math.max(MIN_FRAME_HEIGHT, window.innerHeight - bottom - 8)
   const title = i18nT('components.chatInput.composer_action_dialog', { title: item.title, app: item.appLabel })
   // Escape from the dashboard closes it; Escape inside the frame arrives as
-  // `escape`. It answers through the Escape stack (issue #25202) at the menu
-  // rank, as the composer's other popovers do: it is the surface opened last,
-  // from the "+" menu, so one Escape closes it and nothing under it (the
-  // composer's optimize cancel or dictation discard, a docked panel). A press
-  // from a dialog in front of it, an open menu or an IME composition is
-  // theirs.
+  // `escape`. It answers through the Escape stack (issue #25202) at the flyout
+  // rank, above the composer's own layer and a docked panel, so one Escape
+  // closes it and nothing under it (the composer's optimize cancel or
+  // dictation discard, a docked panel). It stays up while the user works
+  // elsewhere, so recency decides between it and a hover card or sheet opened
+  // after it, and a menu opened after it closes first. A press from a dialog
+  // in front of it, an open menu or an IME composition is theirs.
   const popRef = useRef<HTMLDivElement>(null)
   useEscapeLayer(true, e => {
     if (escapeFromAnotherDialog(e, popRef.current) || escapeFromOpenMenu(e)) return 'yield'
     if (e.isComposing || e.keyCode === 229) return 'yield'
     onClose()
     return 'take'
-  }, ESCAPE_PRIORITY.menu)
+  }, ESCAPE_PRIORITY.flyout)
   // A switch to a remote Crew cancels the invocation, so that Crew's Escape
   // never reaches this listener.
   useCloseWhenCrewHidden(true, onClose)
