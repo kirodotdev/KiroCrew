@@ -18,6 +18,8 @@ _SKIPPED_READ_SETS = (
     ("kiro_crew.skills_review", "_UNREADABLE_PENDING_LOGGED"),
     ("kiro_crew.subagent_persistence_tombstones", "_UNREADABLE_PRIOR_LOGGED"),
     ("kiro_crew.hooks", "_VALIDATED_READ_REFUSALS_LOGGED"),
+    # A project hook-file cap is reported once per folder and file-name list.
+    ("kiro_crew.agent_sdk.project_hook_files", "_truncation_audited"),
 )
 
 
