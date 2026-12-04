@@ -1168,6 +1168,10 @@ side is the irreversible false positive, which nothing undoes.
   its own older history until the retention sweep removed it. They are renamed
   aside (`history_files.stage_archive_removal`) in the same step as the
   transcript unlink, so a refusal of either puts both back, and purged after.
+  The purge, like the staged attachments' and reply threads', retries a Windows
+  sharing violation for about three seconds (`platform_compat.remove_with_retry`),
+  as the staging rename retries its own (`atomic_write.rename_with_retry`); a
+  file still held after that is logged and left, never served.
   The segments are listed with `history_files.archive_segments_listed`
   (`os.listdir`), not the glob: `Path.glob` yields nothing for a folder it
   cannot list, so an unreadable `archive/` fails the delete (`False`, with the
