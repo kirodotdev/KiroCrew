@@ -339,16 +339,6 @@ def reset_staging_dir(staging_dir: Path) -> None:
         os.close(fd)
 
 
-def this_platform_has_pinned_wheels(dist: str) -> bool:
-    """Whether the pinned table lists at least one wheel for *dist* (any platform).
-
-    A coarse presence check for diagnostics and tests; the authoritative refusal is in
-    :func:`promote_staged_wheels`, which matches the actual downloaded filename.
-    """
-    want = _dist_key(dist)
-    return any(_wheel_dist_name(name) == want for name in PINNED_WHEEL_SHA256)
-
-
 # shortcut: the table is refreshed by hand from the PyPI JSON API when the pinned
 # version or the supported platform/Python set changes; upgrade to a generated
 # table if that cadence grows.

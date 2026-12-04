@@ -517,8 +517,8 @@ def test_every_expected_distribution_must_be_among_the_downloads(
 def test_the_pinned_table_covers_usearch_and_faiss() -> None:
     from kiro_crew import provisioning_wheels as pw
 
-    assert pw.this_platform_has_pinned_wheels("usearch")
-    assert pw.this_platform_has_pinned_wheels("faiss-cpu")
+    assert any(name.startswith("usearch-") for name in pw.PINNED_WHEEL_SHA256)
+    assert any(name.startswith("faiss_cpu-") for name in pw.PINNED_WHEEL_SHA256)
     assert pw.USEARCH_DISTS == ("usearch", "numkong")
     # numkong is pinned for every Python, OS family and architecture usearch is.
 
