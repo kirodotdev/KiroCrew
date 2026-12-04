@@ -4,6 +4,7 @@
 // in the selected-run header (planned / planning / running / paused / completed).
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { useLocation } from 'react-router-dom'
 import { renderWithProviders } from './helpers'
 import ProjectsPage, { runStatusLabel } from '../pages/ProjectsPage'
 import { i18next } from '../i18n/all'
@@ -49,6 +50,7 @@ vi.mock('../api/client', () => ({
     renameTaskRun: vi.fn(),
     pauseTaskRun: vi.fn(),
     taskRunToChat: vi.fn(),
+    chatSlotDetail: vi.fn(),
     refineStatus: vi.fn(),
     refineTaskInput: vi.fn(),
     refineCancel: vi.fn(),
@@ -83,11 +85,18 @@ function resetApi(runs: ProjectRun[] = []) {
   vi.mocked(api.renameTaskRun).mockResolvedValue({ ok: true })
   vi.mocked(api.pauseTaskRun).mockResolvedValue({ ok: true })
   vi.mocked(api.taskRunToChat).mockResolvedValue({ slot: 2 })
+  vi.mocked(api.chatSlotDetail).mockResolvedValue({ messages: [], total: 0 })
   vi.mocked(api.refineTaskInput).mockResolvedValue({ ok: true })
   vi.mocked(api.refineCancel).mockResolvedValue({ ok: true })
   vi.mocked(api.createCron).mockResolvedValue({ ok: true })
 }
 
+
+/** Where the page navigated to, rendered beside it under the same router. */
+function Location() {
+  const { pathname, search } = useLocation()
+  return <output data-testid="location">{pathname + search}</output>
+}
 
 /** Select a run from the rail and return the header action row it opens. */
 async function openRun(name = 'Existing'): Promise<HTMLElement> {
@@ -570,23 +579,33 @@ describe('ProjectsPage — renaming a run', () => {
 describe('ProjectsPage — header actions for a planned run', () => {
   const planned = () => mkRun({ status: 'planned' })
 
-  it('hands the plan to chat', async () => {
+  it('opens the chat the server sends the plan to and stages nothing to send', async () => {
     resetApi([planned()])
-    const { store } = renderWithProviders(<ProjectsPage />)
+    vi.mocked(api.taskRunToChat).mockResolvedValue({ ok: true, slot: 'task-review-1', task_id: 'run-1' })
+    const { store } = renderWithProviders(<><ProjectsPage /><Location /></>)
     const header = await openRun()
     fireEvent.click(within(header).getByRole('button', { name: 'Chat' }))
-    await waitFor(() => expect(api.planContext).toHaveBeenCalledWith('run-1'))
-    await waitFor(() => expect(store.getState().chat.pendingInput).toContain('PLAN CONTEXT'))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('task-review-1'))
+    expect(api.taskRunToChat).toHaveBeenCalledWith('run-1')
+    expect(store.getState().dashboard.slots.map(s => s.key)).toContain('task-review-1')
+    // The plan is the task runner's text, which the server sends as context, so
+    // the page auto-sends nothing as the person's own message.
+    expect(api.planContext).not.toHaveBeenCalled()
+    expect(store.getState().chat.pendingInput).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/chat'))
   })
 
-  it('does not push to chat when no plan context comes back', async () => {
+  it('stays put when the plan cannot be moved into a chat', async () => {
     resetApi([planned()])
-    vi.mocked(api.planContext).mockResolvedValue({ ok: true, context: '' })
-    const { store } = renderWithProviders(<ProjectsPage />)
+    vi.mocked(api.taskRunToChat).mockResolvedValue({ error: 'not found' })
+    const { store } = renderWithProviders(<><ProjectsPage /><Location /></>)
     const header = await openRun()
     fireEvent.click(within(header).getByRole('button', { name: 'Chat' }))
-    await waitFor(() => expect(api.planContext).toHaveBeenCalledTimes(1))
+    expect(await screen.findByTestId('projects-action-error')).toBeInTheDocument()
+    expect(api.taskRunToChat).toHaveBeenCalledTimes(1)
+    expect(store.getState().chat.activeSlot).toBeNull()
     expect(store.getState().chat.pendingInput).toBeNull()
+    expect(screen.getByTestId('location').textContent).toBe('/')
   })
 
   it('discards the plan and returns to the compose panel', async () => {

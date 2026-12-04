@@ -4,7 +4,7 @@ Each to-chat appends the run summary and starts an agent turn told to work in th
 run's directory. A repeated click for the same completion, from the same or from
 another entry point, must land on the conversation already open rather than put
 a second agent in that directory. A retry is a new completion and gets its own
-chat.
+chat, and so does an edited plan.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from aiohttp.test_utils import make_mocked_request
 from kiro_crew.dashboard.handlers import taskrunner as handlers
 from kiro_crew.dashboard.handlers.taskrunner import api_taskrunner_to_chat
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+from kiro_crew.task_planner import plan_to_chat_context, update_plan_tasks
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun
 
 _EXECUTION = ExecutionContext(
@@ -116,6 +117,30 @@ async def _drain(state: _State) -> None:
 
 def _summaries(slot: _Slot) -> int:
     return sum(1 for role, _ in slot.messages if role == "user")
+
+
+def _summary(slot: _Slot) -> str:
+    [summary] = [text for role, text in slot.messages if role == "user"]
+    return summary
+
+
+def _planned_state() -> tuple[TaskRun, _State]:
+    """A planned run whose summary is the task runner's own serialization of its plan."""
+    run = _run(status="planned")
+    run.tasks[0].status = StepStatus.PENDING
+    state = _state(run)
+    state.task_runner.plan_to_chat_context = MagicMock(
+        side_effect=lambda task_id: plan_to_chat_context(state.task_runner._runs[task_id])
+    )
+    return run, state
+
+
+def _edit_the_plan(run: TaskRun, route: str) -> None:
+    """Rename the plan's one step: in place, as the Tasks tab does, or as Use as Plan does."""
+    if route == "tasks-tab":
+        run.tasks[0].title = "b"
+    else:
+        update_plan_tasks(run, [{"title": "b"}])
 
 
 @pytest.fixture(autouse=True)
@@ -254,6 +279,49 @@ async def test_the_plan_chat_and_the_review_chat_are_separate_slots(chat) -> Non
     assert plan != review
     assert state._slots[plan].title == "Plan: t1"
     assert state._slots[review].title == "Review: build"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["tasks-tab", "use-as-plan"])
+async def test_an_edited_plan_opens_a_new_chat_with_the_current_plan(chat, route) -> None:
+    run, state = _planned_state()
+    first = await _post(state)
+    await _drain(state)
+    _edit_the_plan(run, route)
+    edited = await _post(state)
+    await _drain(state)
+    assert edited != first
+    assert '"title": "b"' in _summary(state._slots[edited])
+    assert '"title": "a"' in _summary(state._slots[first])
+    assert chat.await_count == 2
+    assert '"title": "b"' in chat.await_args_list[-1].args[2]
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_plan_returns_its_open_chat_and_starts_no_second_turn(chat) -> None:
+    run, state = _planned_state()
+    first = await _post(state)
+    await _drain(state)
+    assert await _post(state) == first
+    _edit_the_plan(run, "tasks-tab")
+    edited = await _post(state)
+    await _drain(state)
+    assert await _post(state) == edited
+    await _drain(state)
+    assert '"title": "b"' in _summary(state._slots[edited])
+    assert chat.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_summaries_that_differ_only_in_a_lone_surrogate_open_separate_chats(chat) -> None:
+    state = _state(_run(status="planned"))
+    state.task_runner.plan_to_chat_context = MagicMock(side_effect=["plan \ud800", "plan \ud801"])
+    first = await _post(state)
+    await _drain(state)
+    edited = await _post(state)
+    await _drain(state)
+    assert edited != first
+    assert chat.await_count == 2
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
@@ -112,7 +113,8 @@ async def _task_result_slot(request: web.Request, state: DashboardState, task_id
     """The chat slot continuing one completion of *task_id*, and whether it is new.
 
     A run attempt in one state (the run's start time and status) opens one slot per
-    *branch*, ``plan`` or ``review``. While that slot is open every call returns it
+    *branch*: ``review``, or ``plan:`` and a digest of the plan summary, so an edited
+    plan opens a slot of its own. While that slot is open every call returns it
     with ``False``, so a repeated click lands on the conversation already working in
     the run's directory instead of starting a second agent there. A retry's or a
     resume's new start time opens a new slot, as does the run reaching its outcome
@@ -880,7 +882,7 @@ async def api_taskrunner_retry(request: web.Request) -> web.Response:
 
 
 async def api_taskrunner_plan_context(request: web.Request) -> web.Response:
-    """GET /api/taskrunner/{task_id}/plan-context — return plan text for chat pre-fill."""
+    """GET /api/taskrunner/{task_id}/plan-context — return a planned run's plan text."""
     denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan_context")
     if denied is not None:
         return denied
@@ -959,7 +961,11 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     # Handle planned runs — send to chat for optimization
     if run.status == "planned":
         summary = state.task_runner.plan_to_chat_context(task_id)
-        slot, fresh = await _task_result_slot(request, state, task_id, "plan")
+        # Editing the plan's steps leaves the run's start time and status unchanged,
+        # so the plan chat is keyed on the summary it sends: an edited plan opens a
+        # new chat with the current plan, and an unchanged one returns the open chat.
+        plan_digest = hashlib.sha256(summary.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        slot, fresh = await _task_result_slot(request, state, task_id, f"plan:{plan_digest}")
         if not fresh:
             return web.json_response({"ok": True, "slot": slot.key, "task_id": task_id})
         slot.title = f"Plan: {run.task_id}"

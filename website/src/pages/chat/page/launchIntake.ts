@@ -66,7 +66,7 @@ export function usePendingInputIntake({
   setInput,
   raisePrefillHint,
 }: PendingInputIntakeOptions) {
-  // Consume pendingInput from Redux (e.g. from "Chat" button on Projects page)
+  // Consume pendingInput from Redux (e.g. from a project's "Edit in Chat")
   useEffect(() => {
     if (pendingInput) {
       dispatch(setPendingInput(null))

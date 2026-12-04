@@ -183,7 +183,7 @@ describe('switchSlot call-site classification ratchet (#6372)', () => {
     expect(seen).toEqual({
       'src/components/notifications/NotificationDetailPanel.tsx': { toChat: 2, openCreated: 2 },
       'src/hooks/useCronActions.ts': { toChat: 1, openCreated: 1 },
-      'src/pages/ProjectsPage.tsx': { toChat: 1, openCreated: 1 },
+      'src/pages/ProjectsPage.tsx': { toChat: 2, openCreated: 2 },
     })
   })
 })
