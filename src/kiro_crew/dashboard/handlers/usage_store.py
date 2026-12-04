@@ -386,8 +386,7 @@ def usage_channel_of(slot: str, agent: str = "") -> str:
     """
     # Imported here, not at module level, so the usage facade does not serve them.
     from kiro_crew.agent_files import is_mate_service_agent
-    from kiro_crew.members_parts.member_sessions import _slot_part
-    from kiro_crew.members_parts.member_space import DM_SLOT_KEY_PREFIX
+    from kiro_crew.members import DM_SLOT_KEY_PREFIX, _slot_part
 
     channel = telemetry_channel_of(slot or None)
     # A sub-agent fragment is not a session and keeps its own label, whoever
