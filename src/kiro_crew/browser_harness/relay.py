@@ -279,7 +279,8 @@ class CdpRelay:
         self.on_tab_adopted: Callable[[str, str], Awaitable[None]] | None = None
         self.on_tab_event: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None
         #: Called with each ``Fetch.requestPaused`` on the browser target itself (no
-        #: session): the guard's browser-wide block of sign-in hosts. Never forwarded.
+        #: session): the guard answers those sign-in-host requests (each goes on,
+        #: never signed). Never forwarded.
         self.on_browser_paused: EventCallback | None = None
         self._secret = secrets.token_urlsafe(_SECRET_BYTES)
         self._up: Upstream | None = None
