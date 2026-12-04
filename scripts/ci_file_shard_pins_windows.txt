@@ -372,10 +372,6 @@
 4 test/test_ingestion_facade.py
 1 test/test_interactions_facade.py
 1 test/test_interrupted_children_spawn_unblocked.py
-5 test/test_issue_radar_crew_fabric.py
-7 test/test_issue_radar_crew_routes_work.py
-3 test/test_issue_radar_crew_runtime_sweep.py
-5 test/test_issue_radar_crew_runtime_wake.py
 2 test/test_jsonl_util.py
 8 test/test_kas_allowed_commands.py
 1 test/test_kas_deny_by_default.py

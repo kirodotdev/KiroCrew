@@ -362,8 +362,7 @@ custom-rules:
       ENOSPC to every other process on the machine while 90% of the BYTES are
       still free, so it does not look like a disk problem. Use pytest's
       `tmp_path` (or `tmp_path_factory.mktemp`); in a `unittest.TestCase`, an
-      autouse fixture method that sets `self.root = tmp_path / ...`
-      (`test_issue_radar_deps.py::_per_test_dirs`). A `with
+      autouse fixture method that sets `self.root = tmp_path / ...`. A `with
       tempfile.TemporaryDirectory()` block is fine only when nothing it starts
       (a thread, a child, a store that mkdirs on read) can outlive the block.
       `semgrep/test-determinism.yaml`'s `kirocrew.test-shared-tmp-dir` refuses a

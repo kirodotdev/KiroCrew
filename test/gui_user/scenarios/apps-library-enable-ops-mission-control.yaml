@@ -6,8 +6,8 @@
 # Control" is such a builtin, has no separate backend process, needs nothing
 # external to enable (its commands are optional and its crons ship off) and
 # skips the third-party trust prompt, so its tile shows an "Enable" button. The
-# rich seed enables a different builtin and the Discover smoke enables Issue
-# Radar, so this one is still off when it runs.
+# rich seed enables a different builtin and the Discover smoke enables
+# Auto-Improvement, so this one is still off when it runs.
 name: apps-library-enable-ops-mission-control
 tier: smoke
 feature: apps

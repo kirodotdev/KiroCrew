@@ -273,8 +273,7 @@ rules:
       (or a store that mkdirs its root on READ, as the Issue Radar store does)
       re-creates it. The run's temp-residue guard then fails a later test.
       Use tmp_path or tmp_path_factory.mktemp(); in a unittest class, an
-      autouse fixture method that sets self.root = tmp_path / "..."
-      (test_issue_radar_deps.py::_per_test_dirs). `with
+      autouse fixture method that sets self.root = tmp_path / "...". `with
       tempfile.TemporaryDirectory() as d:` stays allowed
       (testing-conventions.md § Rules).
     severity: ERROR

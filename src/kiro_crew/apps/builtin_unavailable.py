@@ -26,7 +26,7 @@ def builtin_app_name(module_name: str) -> str:
     """The installed-app name of the built-in shipped as package *module_name*.
 
     A built-in's package is its manifest name with ``-`` spelled ``_``
-    (``issue_radar`` ships ``issue-radar``). Derived, not read from its
+    (``ops_mission_control`` ships ``ops-mission-control``). Derived, not read from its
     ``app.json``: the skip this feeds is for an app whose files could not be read.
     ``test_app_store_unavailable_builtin`` pins the rule for every shipped built-in.
     """
