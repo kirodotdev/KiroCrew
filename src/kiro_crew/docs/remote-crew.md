@@ -641,7 +641,7 @@ confused. They are unrelated.
 | **Kiro Crew** | The product. | Everywhere |
 | **Remote Crew** — spelled `instance` in config, routes and code (`instances.json`, `/api/instances`) | Another machine running its own gateway, reached over a tunnel. This page. | Settings → Remote Crew, the header switcher |
 | **Bot** (earlier called Crew Member or mate) | An always-on AI agent with its own workspace, memory, agent template and model, with a standing thread. Not a machine. | The Bots page — see [crew-members.md](crew-members.md) |
-| **Issue Radar crew** | An automation worker configured on a repository that claims an issue and moves it through the triage phases. Not a machine and not an assistant you chat with. | The Issue Radar Pipeline tab — see [issue-radar-pipeline.md](issue-radar-pipeline.md) |
+| **Issue Radar crew** | An automation worker configured on a repository that claims an issue and moves it through the triage phases. Not a machine and not an assistant you chat with. | The Issue Radar app's Pipeline tab |
 
 The short test: a Remote Crew is a **host**, a Bot is an **assistant**,
 an Issue Radar crew is a **worker on a repo**.

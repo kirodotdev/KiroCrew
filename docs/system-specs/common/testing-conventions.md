@@ -659,7 +659,7 @@ test that removes crew-log segments or a unit folder with a bare `path.unlink()`
 which reads the unit on its own thread after every entry. Retention removes them inside
 `crew_log.eager.paused()`, which holds the folder between batches; a test does the same
 after `eager.drain()`, and asserts the hold was granted rather than proceeding without it
-(`test_issue_radar_crew_store_fold_bounds.py::test_a_unit_recreated_under_its_id_folds_cold_however_far_its_seq_climbed`).
+(`test/crew_log_emit_helpers.py::_remove_as_retention_does`).
 That hold is only waited for off the event-loop thread: an `async def` test that calls
 `store.sweep_expired` or `store.remove_unit` directly proceeds without it, so the fold
 woken by the entry the test just flushed keeps the segment open and Windows reports
@@ -672,8 +672,7 @@ the session slot index on its own thread, and a scan that read the headers befor
 test patched `_read_header_line` can assign `_slot_index` after the test's own read,
 replacing the map the test is about to check with one that proves every unit. A test
 that patches a store read and then inspects the index does it inside
-`_eager_folder_held()` (drain, then `eager.paused()`), the way the two unprovable-header
-tests in `test_issue_radar_crew_store_write_refusal.py` do.
+`_eager_folder_held()` (drain, then `eager.paused()`).
 
 **Probe a crew log's write lease only after the eager folder settles.** The folder
 writes a fold's savepoint under this process's share of the unit's lease, on its own
@@ -2357,11 +2356,10 @@ measures, never above.
   fold still running when a test removes its private `KIROCREW_HOME` re-creates that
   home. Use the conftest's per-test `KIROCREW_HOME` pin instead of a private home,
   because the conftest stops that worker before the pin lifts. A store that `mkdir`s
-  its root on READ is another: the Issue Radar store's `data_dir(root)` does, so any
-  reader still running after a `unittest` cleanup re-creates a `TemporaryDirectory`
-  root that cleanup just removed. In a `unittest` class, take that root from
-  `tmp_path` through an autouse fixture method (`test_issue_radar_deps.py`'s
-  `_per_test_dirs`), because pytest owns that directory and this guard does not scan it.
+  its root on READ is another: any reader still running after a `unittest` cleanup
+  re-creates a `TemporaryDirectory` root that cleanup just removed. In a `unittest`
+  class, take that root from `tmp_path` through an autouse fixture method, because
+  pytest owns that directory and this guard does not scan it.
 
   `kirocrew.test-shared-tmp-dir` in `semgrep/test-determinism.yaml` refuses a NEW line
   in any test file (`test/**`, the builtin apps' `tests/` and `*_tests/`, `conftest.py`)
@@ -4065,8 +4063,8 @@ each entry. Any crew-log call made straight from an `async def` -- a write
 A refused write raises `CrewLedgerNotRecorded`, a refused read raises `OSError`, and a
 best-effort reader quietly answers the empty record (`assert '' == 'fold me'`). It
 reached unrelated PRs on Windows and Linux shards through sync helpers that cannot see
-their caller is async (`_item`, `_work`, `_seed_item` in the issue-radar tests) and
-through direct reads in `test_discord_mirroring.py`, `test_session_ledger.py` and
+their caller is async (`_item`, `_work`, `_seed_item` in the Issue Radar app's tests, which
+left with its wheel copy) and through direct reads in `test_discord_mirroring.py`, `test_session_ledger.py` and
 `test_work_ledger_projection.py`; 0 in 400 local runs, so only a held-lock probe
 reproduces it. It came back through a read the pin did not list: `_folded()` in
 `test_spawn_approval_crew_log.py` opened the log with `CrewLog.open` and read it with
@@ -4075,9 +4073,7 @@ day it merged. The pin's call list must name every crew-log entry point, not onl
 ones a past failure used. Make the call the way product handlers do, off the loop:
 `off_loop(fn, ...)` from `test/off_loop_helpers.py` inside a helper both kinds of test
 call, or `await asyncio.to_thread(...)`. `test_crew_log_off_loop_pin.py` fails any
-`async def` that makes such a call directly or through a same-module sync helper, and
-`TestSeedingSurvivesABriefLogLock` proves the hop waits out a held lock while the
-on-loop call is refused. Do not fix it by patching `_on_event_loop`: that hides the
+`async def` that makes such a call directly or through a same-module sync helper. Do not fix it by patching `_on_event_loop`: that hides the
 on-loop hazard from the product code under test too.
 
 A **negative control that calls the crew log on the loop on purpose** meets those same
@@ -4086,7 +4082,6 @@ planted: the on-loop write's preparing fold is refused with a bare `OSError` ins
 the `CrewLedgerNotRecorded` the control expects. Settle the setup first --
 `emit.flush()` for the writer, then `eager.drain()` for the folder -- so the planted
 holder is the only one the deliberate on-loop call can meet.
-`TestSeedingSurvivesABriefLogLock.test_the_held_lock_is_real_contention` does this.
 
 Two more shapes, both MEASURED in a 5x full-suite run on Windows:
 
@@ -5161,10 +5156,9 @@ as a `set` or `Counter`, or sort it by a total key first.
 
 Two worked examples:
 
-- `test/test_issue_radar_crew_fabric.py::FoldTest::test_items_are_newest_progress_first`
-  separates two crew-log millisecond stamps with `_tick()`, a 4 ms sleep.
-  `crew_store.fold_fabric` sorts on `last_progress_at` alone, so on a tie the order falls
-  back to insertion: the test and the product share the same gap.
+- A test that separates two crew-log millisecond stamps with a few-millisecond sleep, to
+  check a fold that sorts on one stamp alone, shares the product's gap: on a tie the
+  order falls back to insertion, in the test and in the product.
 - `test/test_session_control_revive.py::test_a_revive_in_the_close_clock_reading_keeps_the_marker`
   has the structure to copy: it freezes the clock so the tie happens on every OS, pins
   the documented tie-break (a resume inside the close's clock reading keeps the `closed`

@@ -54,7 +54,7 @@ The design and its parts are recorded in
 A crew is not a *Remote Crew* — that is another machine running its own Kiro Crew
 gateway, which this one reaches through a tunnel (see [instances.md](instances.md))
 — and not an Issue Radar *crew*, which is that app's own repository work crew
-(see [issue-radar.md](issue-radar.md)).
+(the app runs from its own repository).
 
 See also: [context management § 5](../../architecture/context-management.md#5-crew-mode-crew-page),
 which restates what a member's DM session carries in its context.

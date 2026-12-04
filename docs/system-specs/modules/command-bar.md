@@ -653,7 +653,7 @@ to the server and matched by that name later, so a translated copy would fork a 
 folder the moment the reader switches language and strand every session already filed.
 That makes it a durable server-matched value rather than UI copy, so it is written as a
 literal and the module carries a scoped `i18next/no-literal-string: off` block in
-`eslint.i18n.config.js`, beside `wireValues.ts`'s for the same category — suppression
+`eslint.i18n.config.js`, beside the other protocol-value modules' blocks — suppression
 stays where this repository counts it. Assembling the name at runtime to keep the
 scanner from seeing it was tried first and is worse: it opens a third suppression
 channel nothing counts.
