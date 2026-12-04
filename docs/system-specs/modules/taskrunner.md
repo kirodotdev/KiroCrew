@@ -1148,8 +1148,13 @@ written before the words, by U+2705. Pinned by
 
 ### Where a notification lands: the originating conversation
 
-`start_background(..., session_key=)` records the conversation the run was
-started FROM in `TaskRunner._run_session_keys` (task_id → key). `runs.json`
+Each place that makes a run (`start_background`, `plan`, the dashboard's
+new-from-steps route, and `_load_runs` for a restored run) records the
+conversation the run was started FROM in `TaskRunner._run_session_keys`
+(task_id → key) through `_register_run_origin`, before it binds the run's
+execution and so before any turn runs under the run's keys; `plan` drops it again
+when the plan fails. `_register_run_origin` is the only writer
+(`test_run_origin_is_registered_at_mint`). `runs.json`
 carries it as the run's `origin_session_key`, and `_load_runs` puts it back, so a
 run a restart recovered still knows its conversation. `_notify` resolves it from
 `run.task_id` and hands it to `task_reporter.notify`, which forwards it to the

@@ -16,8 +16,10 @@ import { join } from 'node:path'
  * while the sticky cell travels.
  *
  * Load-bearing parts a later edit could lose separately:
- * 1. `sticky right-0` + `bg-card` on BOTH cells (transparent cells show the
- *    scrolling columns through the pin).
+ * 1. `sm:sticky right-0` + `bg-card` on BOTH cells (transparent cells show the
+ *    scrolling columns through the pin). Below `sm` the column is NOT pinned:
+ *    on a phone a pin takes most of the row and covers the name, so Actions
+ *    scrolls with the rest (owner, 12-04), and the seam is hidden with it.
  * 2. The overflow gate on the seam (a permanent seam lies on a table that fits).
  * 3. The row-state overlay: even rows mirror `.table-striped`'s `--card-hl`
  *    zebra, odd rows mirror the hover tint via the named row group — losing it
@@ -51,7 +53,8 @@ describe('HooksPage table sticky Actions column', () => {
     const header = src.match(/<th className="([^"]*)">\s*\{hooksTableEdges\.right &&/)
     expect(header, 'the Actions <th> moved or changed shape').toBeTruthy()
     const cls = header![1]
-    expect(cls).toContain('sticky')
+    expect(cls).toContain('sm:sticky')
+    expect(cls.split(' '), 'pinned on a phone too, where it covers the name').not.toContain('sticky')
     expect(cls).toContain('right-0')
     expect(cls).toContain('bg-card')
   })
@@ -61,10 +64,10 @@ describe('HooksPage table sticky Actions column', () => {
     // Anchored on the class shape: the cell deliberately carries NO aria-label
     // (the header names the column; a cell label would triple-name the ⋯
     // trigger for screen readers — see #4297).
-    const cell = src.match(/<td className="(sticky[^"]*)">/)
+    const cell = src.match(/<td className="(relative sm:sticky[^"]*)">/)
     expect(cell, 'the Actions <td> moved or changed shape').toBeTruthy()
     const cls = cell![1]
-    expect(cls).toContain('sticky')
+    expect(cls.split(' '), 'pinned on a phone too, where it covers the name').not.toContain('sticky')
     expect(cls).toContain('right-0')
     expect(cls).toContain('bg-card')
     // The row names the group the overlay listens to…
@@ -85,18 +88,19 @@ describe('HooksPage table sticky Actions column', () => {
     // Scope to each sticky cell's OWN markup: a seam div counted globally
     // could drift outside the cell and still pass, recreating the defect.
     const header = src.match(/<th className="[^"]*sticky[^"]*">([\s\S]*?)<\/th>/)
-    const body = src.match(/<td className="sticky[^"]*"[\s\S]*?<\/td>/)
+    const body = src.match(/<td className="relative sm:sticky[^"]*"[\s\S]*?<\/td>/)
     expect(header, 'the sticky Actions <th> moved or changed shape').toBeTruthy()
     expect(body, 'the sticky Actions <td> moved or changed shape').toBeTruthy()
     // The seam is the full literal: a seam that loses top-0/bottom-0 spans
     // only the text line, a distinct visual regression from losing it whole.
-    const seamRe = /\{hooksTableEdges\.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" \/>\}/
+    const seamRe = /\{hooksTableEdges\.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 hidden w-px bg-border sm:block" \/>\}/
     expect(header![1], 'the header cell carries its gated 1px seam child (a border-l never travels under border-collapse)').toMatch(seamRe)
     expect(body![0], 'the body cell carries its gated 1px seam child').toMatch(seamRe)
     const headerFade = header![1].match(/\{hooksTableEdges\.right && <div aria-hidden="true" className="([^"]*)" \/>\}/g)?.filter(c => c.includes('right-full')) ?? []
     expect(headerFade.length, 'the header cell hangs its gated right-full fade just left of the pin, auto-layout safe').toBe(1)
     expect(headerFade[0]).toContain('pointer-events-none')
     expect(headerFade[0]).toContain('from-card')
+    expect(headerFade[0], 'the fade belongs to the pin, which a phone does not have').toContain('hidden')
     // The body fade ramps toward the surface it abuts: hover tint on odd rows
     // (zebra outranks hover on even rows, so those keep from-card).
     const bodyFade = body![0].match(/\{hooksTableEdges\.right && <div aria-hidden="true" className=\{`([^`]*)`\} \/>\}/)

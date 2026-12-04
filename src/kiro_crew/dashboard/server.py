@@ -807,6 +807,9 @@ async def start_dashboard(
 
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
+    from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+    install_hook_scope_projects(state)
 
     # Credit the skill-usage ledger for skill bodies the model reads directly
     # (a file-read tool or `cat`), which bypass the loader entirely.

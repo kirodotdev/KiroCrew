@@ -550,10 +550,14 @@ async def stream_and_collect(
                         tool_kind=event.tool_kind,
                         outcome="auto_approved",
                     )
+                    # The turn's own session names the caller, so a bot- or
+                    # folder-scoped hook is judged for this turn (a cron job's
+                    # turn gets no other PreToolUse fire).
                     await fire_tool_hooks(
                         get_global_hook_store(),
                         event.title,
                         event.tool_input,
+                        session_key=session_key or None,
                         raw_tool_params=getattr(event, "raw_tool_params", None),
                     )
                 elif event.kind == EVENT_STEER_CONSUMED:

@@ -1867,7 +1867,7 @@ async def hook_projection_stale(
         # A built-in mode with no spec: only the Hooks page's hooks count.
         checkout = kas_hook_checkout(provider) if project_hooks else None
         spec = _agent_spec(agent_id, None, session_key, kas_checkout=checkout)
-        matchers = pre_tool_hook_matchers(agent_id, spec)
+        matchers = pre_tool_hook_matchers(agent_id, spec, session_key=session_key or "")
         still: set[str] = set()
         for part in parts:
             covered = hook_gated_capabilities(

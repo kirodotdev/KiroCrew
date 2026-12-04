@@ -421,6 +421,8 @@ A hook's fields:
 | `skills` | skill keys to inject instead of running a command |
 | `timeout` | seconds, 1 to 300, default 30 |
 | `enabled` | off hooks stay on disk and never fire |
+| `scope_bot` | a bot's id: the hook fires only in that bot's own chat, the tasks it starts and their sub-agents |
+| `scope_folder` | an absolute folder: the hook fires only in a chat whose project is inside it |
 
 **A tool matcher and a message matcher are matched differently.** On
 `PreToolUse` and `PostToolUse` the matcher is compared against the tool name with
@@ -446,6 +448,36 @@ The form helps with both halves. With `SessionLaneChanged` in `glob` mode it sta
 the grammar under the matcher, and its **Insert a lane** menu lists the status tags
 (the lanes) by tag name and fills in `*added:<id>;*` with that tag's id, which no other
 screen shows.
+
+### Limiting a hook to one bot or one folder
+
+**Runs in** on the hook's form limits where it fires. Pick a bot and the hook fires
+only in that bot's own chat, in the tasks it starts (and the tasks those start), and
+in their sub-agents. Type a folder and it fires in any chat whose project is inside
+that folder. With both, it fires when either matches. With neither, it fires in
+every chat, as before. The row says where it runs in the picker's words, for example
+"Release Helper and its tasks, and chats working in /work/repo". A hook whose bot was
+deleted reads "Deleted bot" in the picker; its row says how to fix it.
+
+Kiro Crew decides this before the hook runs, from the session it runs the call
+under, never from the hook's own input. A bot is named by its id, so renaming it
+keeps the scope; a deleted bot's hook fires nowhere and its row says so. When Kiro
+Crew cannot tell which session a call belongs to, a scoped hook does not run, and
+the gateway log says so: a hook meant for one bot must not stop work in another chat.
+
+Each event decides it from the session the same way: its bot, and its chat's current
+project (`..` and symlinks resolved). A sub-agent takes the project of the chat it
+was started from, through any nesting, and a task step takes the scope of the chat
+that started the task. Every event reads the same answer: `PreToolUse`,
+`PostToolUse`, the prompt and Stop events, lane changes, the hooks KAS lists and runs,
+and `/hooks`.
+
+Known limit: a folder hook does not fire when a chat whose project is elsewhere
+touches files in that folder. The tool call's paths and its shell command are never
+read for the scope. To guard a folder from every chat, scope the hook to All chats and
+test the path in its command. The sandbox stays the boundary.
+
+**Test** runs a scoped hook too, outside any chat.
 
 ### Creating, testing, enabling and deleting one
 

@@ -510,6 +510,9 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
                 # The rule is owned by `members.is_person_created_crewmate`, which the
                 # `kirocrew.inventory.members` gauge counts with too.
                 "dashboard_created": members_mod.is_person_created_crewmate(name, agent_cfg),
+                # Whether the config saves a member id for this row. A Hooks-page hook
+                # scoped to a bot matches that id, so the picker offers only these.
+                "has_member_id": bool(getattr(agent_cfg, "member_id", "")),
                 # A crew's IDENTITY: who it is, and the phrasings that should
                 # reach it. Both are operator-authored prose already stored on the
                 # crew, and both are needed off-config — a roster that shows a

@@ -9432,6 +9432,38 @@ wedged owner frame still reads as a gate stall.
 | `script_hooks` | Running script hooks: a hook process's environment (`_hook_subprocess_env`, the one reader of `_HOOK_BASE_ENV_KEYS`), one hook's sandboxed run (`run_script_hook`) and its `ScriptHookResult`, and `ScriptHookStore`, which persists the Hooks page's hooks, validates every edit and fires the hooks an event matches; it parses `hooks.json` from its bytes (as do the strict read in `hook_dispatch`, the import sanitizer and the restore's check of a bundle's copy before it installs it), so UTF-8 with or without a byte-order mark, UTF-16 (Windows PowerShell 5.1's default) and UTF-32 all load, and bytes none of those decode are a failed load; a store whose load could not read or represent `hooks.json` reloads from disk at its next edit and, while the file still cannot be loaded, refuses every save with `WebhookStoreUnreadable` (503 at the hooks routes) rather than writing its empty in-memory list over the file; `fire` sits beside `run_script_hook`, and `test_hook_events_kas_triggers` reads its source through the object |
 | `hook_manager` | `HookManager`: the message hooks, the tool gate's two entry points (`judge`, which walks `GATE_TIERS`, and `on_tool_call`, its keyword form) under `_fail_closed_on_gate_crash`, the `hooks` config subscription and its SEL-audited approval-set diff, and the effective deny set for callers outside the gate |
 
+Where a Hooks-page hook fires is `kiro_crew.hook_scope`, a stdlib-only module outside
+this package that its owners import at call time: the `scope_bot` / `scope_folder`
+fields' validation and load (an unreadable value fires nowhere), and one decision per
+session, `scope_of(key) -> (member_id, project)` (it reads the config and resolves the project, so async callers run it off the loop; `in_scope` then compares strings only, against the folder the store saved resolved), which every path that picks stored
+hooks reads through `in_scope` (or `hook_in_scope`) before a scoped hook runs
+(`ScriptHookStore.fire` for every event, the KAS hooks list and execute,
+`kas_agents.pre_tool_hook_matchers`, the lane dispatch, the Stop-presence check in
+`turn_ending` and `/hooks`). The key is the call's own session (`scope_key`: a
+sub-agent's `subagent:<id>`, else the parent key a task step is handed). The bot is
+the session's crewmate, else its execution record's member while that bot is still
+configured, which a worker, a delegate and a sub-agent inherit. The folder of a chat is
+its live slot's project, read at each fire (a channel-linked slot is found by its
+effective session key); the dashboard registers that lookup at start through
+`_shared.install_hook_scope_projects`. A task keeps the folder its starter had when the
+task started: every start (`run_inputs.start_folder`, from `start_background`, `plan` and
+the dashboard's new-from-steps route) stores it on the run as `Project.origin_project`,
+persisted beside `origin_session_key`, so a later project change, a closed chat or a
+restart does not move it. A task started from a task step copies its parent's folder; a
+start with no chat keeps the folder the person picked (`workspace_dir`) or none (a cron
+job). Any session key of a run (`taskrunner:<id>`, `taskrunner:run:<id>`, `:runtime`,
+`:review`, `:decompose`, `:task<n>`, `:chat:` continuation tabs; a plan still being
+decomposed through `TaskRunner._planning_runs`) is matched to the run by whole-key
+equality, never by cutting the key apart. A sub-agent follows its parent (its live
+record, else its persisted `state.json`) to a task or a chat. A run's chat is registered
+when the run is made, before its first turn (`TaskRunner._register_run_origin`), so the
+planning turn's `:decompose` key already has its chat's bot. A run saved before this
+field existed has no folder, including on retry. The bot half still walks to the chat a
+session was started from; a session whose own key names no bot takes that chat's bot. A tool call's arguments are never read: a folder hook does not fire when
+a chat whose project is elsewhere touches that folder. A caller it cannot name is a
+logged miss, never a fire; with no session key yet, KAS withholds auto-approval for
+every scoped PreToolUse hook.
+
 The guarded readers take their bytes through `kiro_crew.bounded_read.bounded_read`,
 bound on this module for the `safe_reads` and `internal_reads` owners. Each still
 reads one byte past its cap and refuses on the length, but the request is sized by

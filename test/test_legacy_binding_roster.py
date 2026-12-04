@@ -114,6 +114,18 @@ async def test_the_members_roster_lets_the_thread_decide(seeded) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_members_roster_says_which_rows_save_a_member_id(seeded) -> None:
+    """A Hooks-page hook scoped to a bot matches its saved member id; a legacy
+    binding has none, so the Hooks page does not offer it."""
+    async with TestClient(TestServer(_app(seeded))) as client:
+        body = await (await client.get("/api/members")).json()
+    rows = {r["name"]: r for r in body["members"]}
+    assert rows["ada"]["has_member_id"] is True
+    for name in (*CHATTED, *UNCHATTED):
+        assert rows[name]["has_member_id"] is False
+
+
+@pytest.mark.asyncio
 async def test_the_agents_roster_lists_a_legacy_binding_once_chatted(seeded) -> None:
     async with TestClient(TestServer(_app(seeded))) as client:
         names = {a["name"] for a in (await (await client.get("/api/agents")).json())["agents"]}
