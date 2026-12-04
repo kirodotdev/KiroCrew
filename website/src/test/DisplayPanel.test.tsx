@@ -1097,6 +1097,15 @@ describe('DisplayPanel – sidebar session colors', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Horizon' }))
     expect(state().sessionColorsPalette).toBe('horizon')
 
+    const band = screen.getByRole('switch', { name: 'Color the thread header' })
+    expect(band).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(band)
+    expect(state().sessionHeaderBand).toBe(false)
+    expect(localStorage.getItem('mc-session-header-band')).toBe('0')
+    fireEvent.click(band)
+    expect(state().sessionHeaderBand).toBe(true)
+    expect(localStorage.getItem('mc-session-header-band')).toBe('1')
+
     const defaults = within(
       screen.getByText('Default for New Sessions').parentElement as HTMLElement,
     )

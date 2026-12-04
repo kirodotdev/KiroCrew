@@ -1,6 +1,6 @@
 ---
 title: Conductor pending recheck -- a pending acceptance says when to look again, and the patrol wakes then
-status: accepted
+status: implemented
 author: kirocrew agent session, directed by bolichen97
 created: 2026-11-28
 last-audited: 2026-11-28
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Conductor pending recheck
 
-- Status: accepted. Maintainer bolichen97 chose this design on 2026-11-28, over the alternatives in section 6, in [the decision on #44149](https://github.com/kirodotdev/KiroCrew/issues/44149#issuecomment-7247443479). Nothing is built. This document lands on its own first, as GOVERNANCE.md asks of an RFC, because it adds a field to the conductor's `work_ledger_record` contract and to a crew-log entry. The implementation follows in its own pull request and references this one.
+- Status: implemented. Maintainer bolichen97 chose this design on 2026-11-28, over the alternatives in section 6, in [the decision on #44149](https://github.com/kirodotdev/KiroCrew/issues/44149#issuecomment-7247443479). This document landed on its own first, as GOVERNANCE.md asks of an RFC, because it adds a field to the conductor's `work_ledger_record` contract and to a crew-log entry. The pull request that closes #44149 builds sections 3.1 to 3.4: the due check is `is_recheck_due` in `src/kiro_crew/work_ledger_rules.py`, and the pairing refusal is the record schema's own check.
 - Amends [rfc-conductor-work-ledger.md](rfc-conductor-work-ledger.md) in the two places section 3 names: the item gains one conductor-owned field, and its "Wake gate and liveness" section gains one wake that a conductor's own write schedules.
 - Related: [rfc-work-report-wake-at.md](rfc-work-report-wake-at.md) gave the WORKER a declared time on `progress`; this gives the CONDUCTOR one on a `pending` verdict, with the same rules. That document is not changed.
 - Measured at `8c8a2d7d3e`.
@@ -57,7 +57,7 @@ Non-goals:
 | Must be in the future | `wake_at_in_past` |
 | At most 24 h ahead | `wake_at_too_far` |
 
-The time rules and codes are `work_report`'s (`_require_wake_at` in `src/kiro_crew/work_ledger_rules.py`, whose time checks are shared and whose `progress` check stays the worker's). A refusal writes nothing, like every other `work_ledger_record` refusal. The 24 h cap matches `PENDING_BUDGET_SECS`: past it the item is `pending_overdue` and a person decides.
+The time rules and codes are `work_report`'s (`_require_wake_time` in `src/kiro_crew/work_ledger_rules.py`, which `_require_wake_at` calls after its `progress` check, the worker's alone). A refusal writes nothing, like every other `work_ledger_record` refusal. The 24 h cap matches `PENDING_BUDGET_SECS`: past it the item is `pending_overdue`, and the conductor re-arms it once, then closes it, without asking (`is_pending_overdue`).
 
 One name end to end (the tool, the item, the crew-log entry, `work_ledger_read`), beside `pending_since`, so it never reads as the worker's `wake_at` on the same item.
 

@@ -79,7 +79,7 @@ An app reads and acknowledges the notes it pushed, and nothing else, so its page
 
 ## Delivery and event-loop safety
 
-`DashboardState._deliver_note` redacts the note, applies settings, appends it to the in-memory log, broadcasts it, and queues `_persist_notification`. On a running event loop, delivery appends and rewrite mutations share `_notification_io_executor`, a single-worker executor; `DashboardState._rewrite_notifications_async` awaits rewrites for delete, acknowledgement, unacknowledgement, clear, and acknowledge-all paths. Submission order is load-bearing: a rewrite queued after an append cannot be overtaken, preventing deleted rows from reappearing. Snapshot copies prevent later loop-side mutations from changing the data being serialized. `test_dashboard.py::test_deliver_note_offloads_persist_on_running_loop` and `::test_ack_persists_durably_before_return` cover these guarantees; synchronous callers persist inline.
+`DashboardState._deliver_note` redacts the note, applies settings, appends it to the in-memory log, broadcasts it, and queues `_persist_notification`. On a running event loop, delivery appends and rewrite mutations share `_notification_io_executor`, a single-worker executor; `DashboardState._rewrite_notifications_async` awaits rewrites for delete, acknowledgement, unacknowledgement, clear, and acknowledge-all paths. Submission order is load-bearing: a rewrite queued after an append cannot be overtaken, preventing deleted rows from reappearing. Snapshot copies prevent later loop-side mutations from changing the data being serialized. `test_dashboard.py::test_deliver_note_offloads_persist_on_running_loop` and `::test_ack_persists_durably_before_return` cover these guarantees; synchronous callers persist inline. An append reads the file back only when the trim may be due: `_persist_notification` keeps the file's device, inode, size, modification time and line count as it last left them (`_seen_file`), and while the file still matches and grew by exactly the appended row, that row is one more line. A file another writer replaced, truncated or appended to no longer matches and is read again, and the trim still runs on the append that takes the file past twice `_MAX_PERSISTED_NOTIFICATIONS` lines; the append after a trim reads the file once. `test_notification_append_reads.py` pins it.
 
 A `meta` value is merged onto the note with every NaN or infinite float, at any depth, read as `null` (`bus._finite_json`): the push route parses with plain `json.loads`, which accepts both, and one stored as is makes the feed response JSON no browser can parse. `test_notification_meta_nonfinite.py` pins it.
 
@@ -205,7 +205,7 @@ The detail panel's hand-off buttons ("Continue in Chat", and "View last result" 
 
 ## Unread badge (client)
 
-Settings › Notifications › "Mark sessions unread only when they need you" (`localStorage` key `mc-unread-on-attention`, default off, `hooks/unreadOnAttention.ts`) limits which `chat_message` rows mark a background session unread: with it on, only a `permission` row does, while a finished turn and a question card badge on their own paths. A row carrying the watchdog's `session_recycled` notice (`meta.notice`, written by `wire_session_recycle_callback` in `dashboard/state_parts/session_events.py` when an idle session is recycled) never marks the session unread, regardless of this opt-in: `chatMessageMarksUnread` (and `noteMemberThreadRow`) short-circuit it because the notice lands in a session that is not running and has nothing new to read. A slot's `last_ts` is its newest durable row (`slot_projection.py` skips transient roles). The unread watermark is never taken from a transient-role row, because a restarted gateway never again reports a `last_ts` that high and the badge could never clear. The client's role set (`UNSAVED_ROLES`) mirrors `dashboard/state_parts/transcript_rows.py` `_TRANSIENT_ROLES`; `test_to_dict_board_fields.py` pins the mirror.
+Settings › Notifications › "Mark sessions unread only when they need you" (`localStorage` key `mc-unread-on-attention`, default off, `hooks/unreadOnAttention.ts`) limits which `chat_message` rows mark a background session unread: with it on, only a `permission` row does, while a finished turn and a question card badge on their own paths. A row carrying the watchdog's `session_recycled` notice (`meta.notice`, written by `wire_session_recycle_callback` in `dashboard/state_parts/session_events.py` when an idle session is recycled) never marks the session unread, regardless of this opt-in: `chatMessageMarksUnread` (and `noteMemberThreadRow`) short-circuit it because the notice lands in a session that is not running and has nothing new to read. The two `system` rows a boot leaves about a chat's Trust or Reads (`meta.kind` in `RESTART_NOTICE_KINDS`: `trust_reset_notice`, `trust_kept_notice`; see [session](session.md)) never mark it unread either, live or from the slot row's `unread_ts`. A slot's `last_ts` is its newest durable row (`slot_projection.py` skips transient roles). The unread watermark is never taken from a transient-role row, because a restarted gateway never again reports a `last_ts` that high and the badge could never clear. The client's role set (`UNSAVED_ROLES`) mirrors `dashboard/state_parts/transcript_rows.py` `_TRANSIENT_ROLES`; `test_to_dict_board_fields.py` pins the mirror.
 
 A row in the active chat is not unread while that chat is on screen (`isSlotOnScreen`, `hooks/websocket/attention.ts`): on a chat route, or on another route while a `ChatPage` (an app's `ChatPanel`, the artifact companion) renders it. Each mounted `ChatPage` registers its pane element in `lib/mountedChatTranscript.ts`, and it counts only while `checkVisibility()` (with `visibilityProperty` and `opacityProperty`) says that element can be seen, read each time the gate asks: on a row's arrival and on each slot-list frame (`badgeMissed`). So while an app keeps its `ChatPanel` hidden (`display: none`), its session is badged for every reply the gateway has not recorded as read, as when the panel is unmounted (a panel off the chat routes relays no read while shown); showing the pane again reads nothing by itself. A pane whose element is not attached yet, or a browser without `checkVisibility`, counts as shown. `ChatPage.transcriptMount.test.tsx` pins it.
 
@@ -302,6 +302,13 @@ and whose body, the task and its result, stays as written;
 and the note that a damaged knowledge library was moved aside and an empty one
 started (`knowledge_reset`, `dashboard/state_parts/dashboard_state.py::knowledge_store`,
 with the `file` param, the name the damaged file was kept as);
+and the note that the built-in skill sync set aside the user's copy of a skill a
+built-in now names (`skill_set_aside`, `slack/gateway_runtime/service_boot.py::_init_dashboard`,
+with the skill's `name` and the `path` the copy was moved to);
+and the note that Kiro Crew asked KAS to turn its telemetry off and cannot confirm
+it did (`kas_telemetry_unconfirmed`, `agent_sdk/kas_telemetry_notice.py::deliver`);
+and the note that a stored Kiro CLI pick now runs on Kiro Agent
+(`kiro_cli_on_kas`, `kiro_on_kas_notice.py::deliver_when_floor_lands`);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -313,6 +320,9 @@ producer, its English against the catalog and the meta refusal;
 `test_crew_mode_migration_edges.py` pins both conductor mode ids, their params and their English;
 `test_notification_dashboard_copy.py` also pins the knowledge reset id, its param and its English;
 `test_heartbeat_deliver_default.py` pins the heartbeat id and its English title;
+`test_slack_gateway_more_coverage.py` pins the skill set-aside id, its params and its English;
+`test_kas_telemetry_notice.py` pins the KAS telemetry id and its English;
+`test_kiro_on_kas_notice.py` pins the Kiro CLI on Kiro Agent id and its English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 
@@ -346,6 +356,12 @@ apart from the default. The allowed `category:<name>` triggers are the
 each capped at `notification`'s 2 seconds. `themeNotificationSound.test.ts`,
 `ThemeExperienceLayer.test.tsx` and `test_theme_install_declarations.py` pin the
 order, the skipped built-in tone and the validator's allowlist and cap.
+
+The pack's two app-event sounds, its notification sound and `message-received`,
+follow the Sound card's **Play sound on new notifications** switch as the
+built-in tone does: while it is off (`enabled === false`), neither listener in
+`ThemeExperienceLayer` plays anything, so the dashboard plays no sound of its
+own for a notification. `ThemeExperienceLayer.test.tsx` pins both listeners.
 
 ### Sound events
 

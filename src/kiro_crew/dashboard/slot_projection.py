@@ -472,7 +472,12 @@ class SlotProjection:
             if in_flight and not slot.turn_running
             else {"turn": slot._turn_generation, "turn_gen": chunk_generation()}
         )
-        last_turn_ts = last_ts
+        # At rest, the newest durable row that is not a boot's Trust row: the list
+        # orders the chat by this, and that row is nobody's turn. A chat whose only
+        # rows are a boot's (Trust picked before its first message) is ordered by
+        # its creation: an empty value would send the dashboard on to ``last_ts``,
+        # which is that row. A chat with no row at all stays empty here, as before.
+        last_turn_ts = summary.last_written_ts or (slot.created_at if last_ts else "")
         if in_flight:
             prompt_ts = next(
                 (

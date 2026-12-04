@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 from dev_fleet_app_helpers import _checkout
 
-from kiro_crew.apps.builtins.dev_fleet import live, live_service, runtime
+from kiro_crew.apps.builtins.dev_fleet import live, runtime
+from kiro_crew.gateway_cutover import service as live_service
 
 
 def _run_cmd_queue(monkeypatch, results: list[tuple[int, str, str]]) -> list[list[str]]:

@@ -190,6 +190,8 @@ def test_read_title_decodes_each_segment_like_decodePathForDisplay(path, expecte
         ("Running: @kirocrew-dashboard/chat_folder_tree", "kirocrew-dashboard", "chat_folder_tree"),
         ("kirocrew-core___wait", "kirocrew-core", "wait"),
         ("mcp__github__list_prs", "github", "list_prs"),
+        ("kirocrew-core: list_sessions", "kirocrew-core", "list_sessions"),
+        ("kirocrew-cron: cron_list", "kirocrew-cron", "cron_list"),
     ],
 )
 def test_mcp_identity_from_title(title, server, tool):
@@ -198,6 +200,21 @@ def test_mcp_identity_from_title(title, server, tool):
 
 @pytest.mark.parametrize("title", ["Running: ls -la", "Reading a.rs:1-20", "user@host/path"])
 def test_mcp_identity_does_not_match_shell_title_or_plain_phrase(title):
+    assert mcp_identity_from_title(title) is None
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "github: list_prs",
+        "kirocrew-core: no_such_tool",
+        # ``session_send`` is declared on kirocrew-dashboard, not on kirocrew-core.
+        "kirocrew-core: session_send",
+        "Note: done",
+        "kirocrew-core: list_sessions now",
+    ],
+)
+def test_mcp_identity_reads_server_colon_tool_only_for_a_declared_crew_tool(title):
     assert mcp_identity_from_title(title) is None
 
 

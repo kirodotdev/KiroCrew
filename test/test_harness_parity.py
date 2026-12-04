@@ -1575,19 +1575,22 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     "that bills it (live probe, 3.1.0), so only there does the stopped turn read one more "
     "frame. No other harness sends that frame, and the read would spend its grace on every Stop.",
     (
+        "src/kiro_crew/acp/session_handle_turn.py",
+        "_bill_frame",
+    ): "A ``turn_completion`` is KAS's own billing frame, and the dispatch loop reads it "
+    "only behind the same positive KAS gate (``_handle_update_frame``). Closing a cut "
+    "turn bills it under that gate too, so no other harness's session_info_update is "
+    "read as a bill (H5).",
+    (
         "src/kiro_crew/acp/session_handle_updates.py",
         "_handle_update_frame",
     ): "KAS emits its own notification discriminants. The positive gate restores those "
     "displays without touching the kiro parser, and returns None for anything not "
     "KAS-specific so shared frames still fall through (H5).",
-    (
-        "src/kiro_crew/acp/session_handle_kas.py",
-        "_observed_turn_boundary",
-    ): "An observed turn (a KAS workflow step's engine turn, not a prompt Crew sent) "
-    "ends on KAS's own ``session_info_update`` ``_meta.kiro`` ``turn_start``/``turn_end`` "
-    "kinds, which ``kas_wire.turn_boundary`` parses. No other harness emits them or runs an engine "
-    "turn Crew did not start, so every other host must answer None rather than read "
-    "a boundary from a shape it never promised.",
+    ("src/kiro_crew/acp/session_handle_kas.py", "_observed_turn_boundary"): "An observed turn "
+    "(a KAS workflow step's engine turn) ends on KAS's own ``turn_start``/``turn_end`` kinds, "
+    "which ``kas_wire.turn_boundary`` parses. No other harness emits them or runs an engine turn "
+    "Crew did not start, so every other host answers None rather than read a shape it never sent.",
 }
 
 

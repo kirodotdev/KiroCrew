@@ -572,6 +572,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_lock": ("type", "asyncio.locks.Lock"),
     "_mcp_report": ("value", "None"),
     "_mcp_report_session_id": ("value", "''"),
+    "_tool_row_sessions": ("value", "{}"),
     "_mcp_banner_shown": ("value", "{}"),
     "_hidden_scratch_notice_shown": ("value", "False"),
     "_mcp_sign_in_notice_shown": ("value", "False"),

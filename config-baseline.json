@@ -2108,7 +2108,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Kiro Memory",
-      "help": "Let a new chat in your own dashboard read the memories the Kiro agent engine already stored for you, so it recalls your preferences without being told again. Read-only: the chat never adds, changes or deletes a memory, and it reflects on nothing. It applies to chats you start after turning it on, never to one already open, and only on the Kiro agent engine (agent.acp_backend unset). Withheld from workers, Bot DM threads, app-owned and scheduled sessions, Temporary chats, and from every session once anyone else can reach this Crew, because the memories are yours alone. Off by default.",
+      "help": "Let a new chat in your own dashboard read the memories the Kiro agent engine already stored for you, so it recalls your preferences without being told again. Read-only: the chat never adds, changes or deletes a memory, and it reflects on nothing. It applies to chats you start after turning it on, never to one already open, and only on the Kiro agent engine (agent.acp_backend unset). Withheld from workers, Bot DM threads, app-owned and scheduled sessions, Temporary chats, and from every session once anyone else can reach this Crew, because the memories are yours alone. Off by default: no chat on the Kiro agent engine reads or writes those memories, whatever the engine's own memory setting says (it is first filled from Kiro CLI's or Kiro IDE's).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2657,7 +2657,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Compact Idle Chats Before Cache Expiry",
-      "help": "When a dashboard chat has been idle for slightly less than its backend's prompt-cache lifetime, compact it once so your next turn re-sends a summary instead of the full history. It saves credits only on large chats you come back to: each idle compaction is an extra model call that costs credits even if you never return, if you return just after it starts you wait for it to finish, up to the compaction wait limit plus about 20 seconds (5 minutes by default), and the summary loses detail from earlier in the conversation. Only chats whose context is at least Idle Compaction Minimum Context full are compacted. Backends with an unknown cache lifetime are skipped.",
+      "help": "When a dashboard chat has been idle for slightly less than its backend's prompt-cache lifetime, compact it once so your next turn re-sends a summary instead of the full history. It saves credits only on large chats you come back to: each idle compaction is an extra model call that can cost about as much as one or two replies in that chat, even if you never return, if you return just after it starts you wait for it to finish, up to the compaction wait limit plus about 20 seconds (5 minutes by default), and the summary loses detail from earlier in the conversation. The dashboard shows the cost of a reply below it when that cost is known. Only chats whose context is at least Idle Compaction Minimum Context full are compacted. Backends with an unknown cache lifetime are skipped.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -14647,6 +14647,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "agents.*.starters",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Conversation starters",
+      "help": "Up to four short prompts shown as buttons on this Bot's empty chat; a press sends the prompt as the person's first message. Each is one line of at most 120 characters. A value that is too long, repeated or not text is left out with a warning, and the rest are kept; a credential-shaped one is left out of a save and never shown. Empty by default, which shows nothing.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": []
+    },
+    {
+      "path": "agents.*.starters.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
     },
     {
       "path": "agents.*.watchdog_tool_stall_suspect_secs",

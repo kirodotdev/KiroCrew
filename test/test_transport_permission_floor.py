@@ -964,7 +964,8 @@ _IDENTITY_GATED_APPROVAL_CALLERS = Counter(
         ("dashboard/chat_turn/tool_approval.py", "_decide_permission_request"): 6,
         ("dashboard/handlers/hooks.py", "_run_hook_inner"): 1,
         ("eval/runner.py", "_run_turn"): 2,
-        ("llm_helpers_parts/tool_approval.py", "_resolve_permission"): 2,
+        # ``_resolve_permission``'s one sender, for both of its approval branches.
+        ("llm_helpers_parts/tool_approval.py", "_approve"): 1,
         ("messaging/driver.py", "_drive"): 3,
         ("slack/handler_runtime/permission_ladder.py", "_answer_permission_request"): 4,
         ("slack/handler_runtime/permission_ladder.py", "handle_interaction"): 1,
@@ -1677,7 +1678,7 @@ async def test_channel_trusted_pattern_audits_the_transport_result(monkeypatch, 
     from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
     from kiro_crew.providers.base import EVENT_COMPLETE
 
-    async def _allow_name_grant(command):
+    async def _allow_name_grant(command, **_):
         return None
 
     monkeypatch.setattr(name_grant, "refusal_for_command_off_loop", _allow_name_grant)
@@ -1723,7 +1724,7 @@ async def test_channel_human_approval_audits_the_transport_result(monkeypatch, a
             agent._approval_future.set_result("trust")
 
     channel.post = AsyncMock(side_effect=_post)
-    monkeypatch.setattr(name_grant, "pin_human_approval", lambda command: None)
+    monkeypatch.setattr(name_grant, "pin_human_approval", lambda command, **_: None)
     order = []
     _record_channel_audit(monkeypatch, order)
     client = _channel_client(

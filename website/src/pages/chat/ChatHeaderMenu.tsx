@@ -7,6 +7,7 @@ import { api } from '../../api/client'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
 import { sendFailureCopy } from '../../chat-core/transport/receiptCopy'
 import ErrorNotice, { ErrorNoticeMenuItem } from '../../components/ErrorNotice'
+import { announceSentIn } from '../../hooks/useTranscriptAnnouncement'
 import SessionActionsMenu from '../../components/SessionActionsMenu'
 import SearchMenuRow from '../../components/chatHistorySearch/SearchMenuRow'
 import {
@@ -136,7 +137,10 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
     setSignInFailure('')
     // The gateway matches the server's name, not the words around it, so the
     // sentence is in the reader's language.
-    void sendTurn({ slot: activeSlot, message: i18nT('pages.chatPage.mcp_sign_in_message', { name }) }).then(receipt => {
+    const message = i18nT('pages.chatPage.mcp_sign_in_message', { name })
+    // Spoken at the send, as the composer's own send is.
+    announceSentIn(activeSlot, message)
+    void sendTurn({ slot: activeSlot, message }).then(receipt => {
       setSignInPending(false)
       // A failed send is named in place and the item stays; any other answer closes the menu.
       if (receipt.status === 'refused' || receipt.status === 'transport-error') {

@@ -53,6 +53,10 @@ _BUDGET_WARNING = "too long for the command line"
 def _fake_targets(_floor_monkeypatch):
     """A fixed credential target set and a cold model cache, so the payload is exact."""
     _floor_monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _FAKE_TARGETS)
+    # The write-protected asks have their own tests (test_claude_write_protected_ask_rules).
+    _floor_monkeypatch.setattr(
+        client_mod, "write_protected_home_targets", lambda: (), raising=False
+    )
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
     _floor_monkeypatch.setattr(
         client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False

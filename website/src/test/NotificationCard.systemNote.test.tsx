@@ -23,8 +23,8 @@ const note = (over: Partial<Notification> = {}): Notification => ({
 describe('a gateway-written note', () => {
   afterEach(async () => { await i18next.changeLanguage('en') })
 
-  // The turn-limit, default-model and folder Default agent notes.
-  it.each(['turn_limit', 'default_model_applied', 'default_model_failed', 'folder_agent_label', 'folder_agent_key'] as const)('renders the %s copy in the dashboard language', async (id) => {
+  // The turn-limit, default-model, folder Default agent and Kiro CLI on Kiro Agent notes.
+  it.each(['turn_limit', 'default_model_applied', 'default_model_failed', 'folder_agent_label', 'folder_agent_key', 'kiro_cli_on_kas'] as const)('renders the %s copy in the dashboard language', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ i18n: { id, params: { surface: 'discord', folders: 'Jira Tickets (jira-ticket)' } } })} />)
     const copy = zh.components.notifications.systemNote
@@ -93,6 +93,26 @@ describe('a gateway-written note', () => {
     const copy = zh.components.notifications.systemNote
     expect(screen.getByText(copy.knowledge_reset_title)).toBeInTheDocument()
     expect(screen.getByText(copy.knowledge_reset_body.replace('{{file}}', file))).toBeInTheDocument()
+  })
+
+  // A user's skill that lost its name to a built-in: the copy names the skill and the folder it moved to.
+  it('renders the skill_set_aside copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    const params = { name: 'web-verify', path: '/srv/crew/skills/.web-verify.user-backup' }
+    renderWithProviders(<NotificationCard n={note({ kind: 'skills', title: 'English title', body: 'English body', i18n: { id: 'skill_set_aside', params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy.skill_set_aside_body.replace('{{name}}', params.name).replace('{{path}}', params.path)
+    expect(screen.getByText(copy.skill_set_aside_title.replace('{{name}}', params.name))).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
+  // The KAS telemetry opt-out the engine does not confirm: fixed copy, no params.
+  it('renders the kas_telemetry_unconfirmed copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id: 'kas_telemetry_unconfirmed' } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy.kas_telemetry_unconfirmed_title.replace('{{productName}}', 'Kiro Crew'))).toBeInTheDocument()
+    expect(screen.getByText(copy.kas_telemetry_unconfirmed_body.replaceAll('{{productName}}', 'Kiro Crew').slice(0, 140))).toBeInTheDocument()
   })
 
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {

@@ -58,6 +58,7 @@ class FakeState:
         self.folders: list[dict[str, Any]] = []
         self.folder_writes = 0
         self.slots_pushed = 0
+        self.titles: list[tuple[str, str]] = []
 
     def open_slot(self, key: str) -> _ChatSlot:
         slot = in_dashboard_turn(_ChatSlot(key))
@@ -81,6 +82,12 @@ class FakeState:
 
     def push_slots_update(self) -> None:
         self.slots_pushed += 1
+
+    def push_slot_title(self, key: str, title: str, *, full: bool = True) -> None:
+        self.titles.append((key, title))
+
+    def push_slot_patch(self, key: str, fields: tuple[str, ...]) -> None:
+        pass
 
 
 @web.middleware

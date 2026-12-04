@@ -1128,7 +1128,11 @@ async def _on_permission_prompt(
             # running `gh` at all. Same reason the trusted-pattern tier
             # in _on_permission_request tests it.
             if event.is_shell and cmd:
-                await asyncio.to_thread(pin_human_approval, cmd)
+                await asyncio.to_thread(
+                    pin_human_approval,
+                    cmd,
+                    shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+                )
             # The transport floor judges the call again, so it gets the keys the
             # gate was judged with: an override's, or the session's overrides
             # (none for almost every call, which then goes through unchanged).

@@ -37,11 +37,13 @@ not followed; add them when one appears.
 from __future__ import annotations
 
 import ast
+import importlib
 import re
 import textwrap
 from collections.abc import Callable
 from pathlib import Path
 
+import conftest_tree_scan
 import pytest
 import source_corpus
 
@@ -378,6 +380,15 @@ def test_no_helper_keeps_parsed_trees_past_its_tests() -> None:
         "importer of a memo in a tree_scan group (testing-conventions.md, Writing a test "
         "that is cheap on memory):\n" + "\n".join(problems)
     )
+
+
+@pytest.mark.parametrize("kept", sorted(conftest_tree_scan.KEPT_ACROSS_GROUPS), ids=".".join)
+def test_no_memo_kept_across_tree_scan_groups_keeps_parsed_trees(kept: tuple[str, str]) -> None:
+    """A memo ``KEPT_ACROSS_GROUPS`` names is never emptied, so one that kept trees would
+    hold them for the rest of the worker whichever group its importers are in."""
+    module_name, name = kept
+    source = Path(importlib.import_module(module_name).__file__ or "").read_text(encoding="utf-8")
+    assert name not in tree_memos(source)
 
 
 @pytest.mark.parametrize(

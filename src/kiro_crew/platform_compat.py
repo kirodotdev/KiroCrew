@@ -479,6 +479,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SUBTREE_MAX_PROCS,
         _WIN_AC_OFFLINE,
         _WIN_AC_ONLINE,
+        ENGINE_MALLOC_ARENA_MAX,
         GATEWAY_MALLOC_ARENA_MAX,
         HEAP_TRIM_INTERVAL_SECONDS,
         HEAP_TRIM_LOG_THRESHOLD_BYTES,
@@ -520,6 +521,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _windows_memory_counters,
         _windows_power_source,
         count_open_fds,
+        engine_malloc_arena_env,
         host_available_mib,
         host_total_mib,
         limit_malloc_arenas,
@@ -875,8 +877,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         open_kill_on_close_job,
         open_process_termination_handle,
         resume_process_main_thread,
+        windows_lineage_tree_pids,
     )
     from kiro_crew.platform_compat_wintree import (  # noqa: F401
+        _ERROR_MORE_DATA,
+        _JOB_MEMBER_READ_CAPACITY,
+        _JOB_OBJECT_BASIC_PROCESS_ID_LIST,
         _PENDING_WINDOWS_TREE_CLEANUPS,
         _PENDING_WINDOWS_TREE_CLEANUPS_LOCK,
         _PENDING_WINDOWS_TREE_RETRY_LIMIT,
@@ -892,6 +898,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _drain_windows_process_tree,
         _manual_windows_tree,
         _PendingWindowsTreeCleanup,
+        _query_job_member_pids,
         _terminate_windows_tree_job,
         adopt_windows_tree_job,
         create_windows_cleanup_owned_process,
@@ -904,6 +911,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         terminate_windows_asyncio_tree,
         terminate_windows_process_tree_owned,
         windows_tree_cleanup_pending,
+        windows_tree_job_member_pids,
     )
     from kiro_crew.platform_lock_compat import (  # noqa: F401
         _LOCK_POLL_MAX_SECS,

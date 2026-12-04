@@ -42,6 +42,7 @@ from kiro_crew import kiro_cli as kiro_cli_mod
 from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp import managed_agent_shadow as managed_shadow_mod
+from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import runtime_process_tree, scope_admission
 from kiro_crew.acp._dispatch import agent_version_from_init
 from kiro_crew.acp.client_native_children import client_capabilities_for
@@ -383,6 +384,13 @@ async def _spawn(self: AcpClient) -> None:
         )
         if shadowed:
             raise AcpError(shadowed)
+        # And a checkout's own spec for a project agent reaches kiro-cli whole,
+        # MCP servers and hooks included.
+        commands = await asyncio.to_thread(
+            project_commands_mod.project_agent_command_refusal, self._agent, self._work_dir
+        )
+        if commands:
+            raise AcpError(commands)
         # The agents-tree seal is a launcher rule, and a spawn delegated to
         # kiro-cli's internal sandbox never sees the launcher — so on those
         # paths a workspace overlapping the agents directory is the one way
@@ -664,6 +672,13 @@ async def _spawn(self: AcpClient) -> None:
             early_descendants = await _loop.run_in_executor(
                 subprocess_executor(), runtime_process_tree._get_child_pids, self._pid
             )
+        elif not runtime_process_tree.walk_observes_descendants():
+            # Windows: the POSIX walk sees nothing, so the guarded pass records
+            # the tree with its own walk. A failed record must not fail the spawn.
+            try:
+                await self.refresh_process_tree()
+            except Exception:
+                logger.warning("Early descendant record failed", exc_info=True)
         if early_descendants:
             self._child_pids = await _loop.run_in_executor(
                 subprocess_executor(),
@@ -872,9 +887,11 @@ async def _start_exit_error(client: AcpClient, exc: AcpError, stage: str) -> Acp
     detail = f" — {tail}" if tail else ""
     code = process.returncode
     origin = _exit_origin(code, client._kill_sent)
-    return AcpError(
+    error = AcpError(
         f"the agent exited during {stage} (code={code}{origin}){detail}", transient=False
     )
+    error.startup_process_exit = True
+    return error
 
 
 @client_session_start
@@ -1500,12 +1517,33 @@ async def ensure_ready(self: AcpClient) -> None:
                         _startup_outcome = "registration_rate_limited"
                     else:
                         _startup_outcome = "error"
+                    # Read before the cleanup. On a release outside the tested range the
+                    # way back comes first in the error, and the harness's own text
+                    # follows as its details: a surface that joins lines still shows two.
+                    # Only for a harness failure (an error frame, a death, a timeout)
+                    # after a handshake: a claude spawn clears the flag, and a refusal
+                    # Crew raised itself carries no code and names its own fix. Lazy: this
+                    # module and client_turn_control are both loaded by the client facade.
+                    from kiro_crew.acp.client_turn_control import untested_startup_hint
+
+                    _key = str(getattr(self, "_session_key", None) or "")
+                    _hint = ""
+                    if getattr(self, "_agent_version_read", False) and (
+                        getattr(exc, "code", None) is not None
+                        or isinstance(exc, (AcpProcessDied, AcpTimeoutError))
+                        or (isinstance(exc, AcpError) and exc.startup_process_exit)
+                    ):
+                        _scheduled = _key.startswith(("cron:", "cron_"))
+                        _hint = untested_startup_hint(self, scheduled=_scheduled)
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
                     if _throttled is not None and not isinstance(exc, AcpAuthRequired):
                         raise registration_rate_limited_error(
                             "ACP session startup failed", _throttled
                         ) from exc
+                    if _hint and isinstance(exc, AcpError) and exc.args:
+                        if not isinstance(exc, AcpAuthRequired):
+                            exc.args = (f"{_hint}\n\nDetails: {exc.args[0]}", *exc.args[1:])
                     raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired

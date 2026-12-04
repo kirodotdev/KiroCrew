@@ -71,7 +71,7 @@ def _error(message: str, code: str, status: int = 400) -> web.Response:
 
 async def _private_tier(request: web.Request, name: str) -> tuple[Any, web.Response | None]:
     if not name:
-        return None, _error("Select a member's V2 memory.", "member_memory_required")
+        return None, _error("Choose a bot's memory.", "member_memory_required")
     try:
         tier = await vector_memory_for_store(request.app["state"], name)
     except (ValueError, OSError, sqlite3.Error):
@@ -80,7 +80,7 @@ async def _private_tier(request: web.Request, name: str) -> tuple[Any, web.Respo
         return None, _store_unavailable(name)
     if tier.algorithm_version != "v2":
         return None, _error(
-            "This memory is V1. Create member memory first; no migration was performed.",
+            "This action is not available for this memory.",
             "member_memory_required",
             409,
         )
@@ -496,10 +496,12 @@ async def api_memory_recall(request: web.Request) -> web.Response:
     # here and handing the RESULT to the response keeps one payload: `recall_json` bounds
     # an already-bounded payload to itself, which is the same second pass the bounding
     # walk's own comment describes for the post-redaction call.
+    kept: dict[str, list[int]] = {}
     payload = bound_recall_payload(
         _redact_memory_field({"store": name, **result}),
         context_cap=_RECALL_CONTEXT_CAP,
         ensure_ascii=False,
+        kept=kept,
     )
     await _commit_and_record_recall(session, decision_pending, payload)
     if session and request.get("internal_auth") is True and "store" not in request.query:
@@ -508,11 +510,11 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         await _record_recall_use(state, session, uses, payload)
     if watched:
         # The graph keys a node by its stored id, so the frame takes the stored ids of
-        # the rows the reply kept; the activity worker redacts them for the browser.
-        kept = set(memory_graph_activity.recalled_ids(payload))
-        stored = [
-            i for i in memory_graph_activity.recalled_ids(result) if _redact_memory_field(i) in kept
-        ]
+        # the rows the reply kept, by position: two stored ids can redact to one text.
+        # The activity worker redacts them for the browser.
+        source = result.get("retrieval") or {}
+        delivered = {group: [source[group][i] for i in at] for group, at in kept.items()}
+        stored = memory_graph_activity.recalled_ids({"retrieval": delivered})
         # Bounding can drop the whole lesson block; its lessons then never reached the caller.
         lessons = list(recalled_lessons) if payload.get("lessons_context") else []
         memory_graph_activity.announce(

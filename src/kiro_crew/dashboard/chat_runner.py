@@ -30,6 +30,7 @@ from typing import (  # noqa: F401
 from kiro_crew import (  # noqa: F401
     context_omissions,
     injection_receipts,
+    mcp_apps_kas,
     mcp_apps_render,
     memory_usage,
     model_registry,
@@ -465,6 +466,7 @@ from kiro_crew.llm_helpers import (  # noqa: F401
     connection_recovery_open,
     fallback_rewound_transient_budget,
     first_advertised_fallback,
+    is_prompt_busy,
     probe_fallback_restore,
     provider_last_turn_usage,
     reactive_model_candidate,
@@ -1502,12 +1504,9 @@ async def _run_chat(
         # "prompt already in progress" into friendly prose that no longer
         # contains the marker, so a string-only check silently loses the
         # reset-and-requeue path for every producer that formats before raising.
-        # The fallback still covers history-restored / unformatted messages.
-        _retry_eligible = (
-            isinstance(exc, AcpPromptBusy)
-            or "already in progress" in _msg
-            or acp_error_is_pipe_death(exc)
-        )
+        # The fallback still covers history-restored / unformatted messages, and
+        # is_prompt_busy skips it for a KAS gateway error, whose text is the gateway's.
+        _retry_eligible = is_prompt_busy(exc) or acp_error_is_pipe_death(exc)
 
         if _agent_started:
             # Every arm below retries, rebuilds or replays the prompt a turn

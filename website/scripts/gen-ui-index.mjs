@@ -490,6 +490,7 @@ if (CHECK) {
   if (verdict.exitCode !== 0) process.exit(verdict.exitCode)
   if (verdict.level === 'ok') console.log(`gen-ui-index: up to date — ${summary}`)
 } else if (OUT_PATH) {
+  fs.mkdirSync(path.dirname(path.resolve(OUT_PATH)), { recursive: true })
   fs.writeFileSync(OUT_PATH, bytes)
   console.log(`gen-ui-index: wrote ${OUT_PATH} (not the committed index) — ${summary}`)
 } else {

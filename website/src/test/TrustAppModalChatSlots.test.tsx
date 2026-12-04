@@ -66,20 +66,20 @@ describe('trustGrants', () => {
     expect(trustGrants({
       sessionApproval: true, memberThreads: true, workerAutoApprove: true, chatSlots: true,
       hiddenSessions: true, reachableByUserSessions: ['read'], webhookSource: true,
-      sandboxedChildren: true, members: true,
+      sandboxedChildren: true, members: true, unattended: true,
     })).toEqual({
       sessionApproval: true, memberThreads: true, workerAutoApprove: true, chatSlots: true,
       hiddenSessions: true, reachableByUserSessions: ['read'], webhookSource: true, mcpInventory: false,
-      sandboxedChildren: true, members: true,
+      sandboxedChildren: true, members: true, unattended: true,
     })
-    const loose = { chatSlots: 'true', workerAutoApprove: 1, sandboxedChildren: 'true', members: 1 } as never
+    const loose = { chatSlots: 'true', workerAutoApprove: 1, sandboxedChildren: 'true', members: 1, unattended: 'true' } as never
     expect(trustGrants(loose)).toMatchObject({
-      chatSlots: false, workerAutoApprove: false, sandboxedChildren: false, members: false,
+      chatSlots: false, workerAutoApprove: false, sandboxedChildren: false, members: false, unattended: false,
     })
     expect(trustGrants(undefined)).toEqual({
       sessionApproval: false, memberThreads: false, workerAutoApprove: false, chatSlots: false,
       hiddenSessions: false, reachableByUserSessions: undefined, webhookSource: false, mcpInventory: false,
-      sandboxedChildren: false, members: false,
+      sandboxedChildren: false, members: false, unattended: false,
     })
   })
 })

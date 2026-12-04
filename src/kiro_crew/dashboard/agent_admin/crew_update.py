@@ -398,7 +398,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     if "provision_memory" in body:
         return web.json_response(
             {
-                "error": "Memory is initialized only when creating a new member. Restore missing member memory from backup.",
+                "error": "A bot's memory is set up only when the bot is created. Restore missing memory from a backup.",
                 "code": "member_memory_creation_only",
             },
             status=400,
@@ -581,6 +581,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         }
         changed: list[str] = []
         warnings: list[str] = []
+        starters_answer: dict = {}
         if "kiro_agent" in body:
             try:
                 owner = await asyncio.to_thread(
@@ -709,6 +710,24 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         if "description" in body:
             agent.description = body["description"]
             changed.append("description")
+        if "starters" in body:
+            # The owner's button text, never a refusal: what passes is saved and each
+            # value left out is named in ``warnings``; a non-list keeps the saved ones.
+            # The answer carries what was kept and the place and reason of each value
+            # left out, so the editor shows the saved list and says why each line went.
+            from kiro_crew.member_starters import clean_starters
+
+            if isinstance(body["starters"], list):
+                cleaned = clean_starters(body["starters"])
+                agent.starters = cleaned.kept
+                changed.append("starters")
+                warnings.extend(cleaned.warnings)
+                starters_answer = {
+                    "starters": list(cleaned.kept),
+                    "starters_left_out": [item._asdict() for item in cleaned.left_out],
+                }
+            else:
+                warnings.append("starters must be a list of text; the saved starters were kept")
         if "display_name" in body:
             # Presentation only, but strictly a string: a non-string here would
             # be stored verbatim and then rendered by every roster surface.
@@ -1077,7 +1096,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             from kiro_crew.dashboard.mate_folders import follow_display_name
 
             await follow_display_name(
-                request.app.get("state"), agent.memory_store, member_label(name, agent)
+                request.app.get("state"), name, agent.memory_store, member_label(name, agent)
             )
         if agent.worker_conducts is not conducts_before:
             # A running worker keeps what its session start gave it, the kit and the
@@ -1175,6 +1194,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         resources=f"{name} ({','.join(changed)})",
     )
     result: dict = {"ok": True, "name": name, "memory_store": agent.memory_store}
+    result.update(starters_answer)
     if warnings:
         result["warnings"] = warnings
     return web.json_response(result)

@@ -87,6 +87,7 @@ const { createSessionSecurity } = require("./runtime/window/session-security");
 const { injectLinuxCaptionControls } = require("./runtime/window/linux-captions");
 const { wireWillDownloadOnce } = require("./download-handler");
 const { attachBrowserPanels } = require("./runtime/window/browser-panels");
+const { createRelaunchWindows } = require("./runtime/window/relaunch-windows");
 
 const BROWSER_PARTITION = "persist:kirocrew-browser";
 const FULLSCREEN_SETTLE_MS = [250, 1500];
@@ -283,6 +284,7 @@ function createWindowLifecycle(options) {
     store,
     getMainWindow: () => mainWindow,
   });
+  const relaunchWindows = createRelaunchWindows({ store });
   const { configureSessionSecurity, handleMicDenied } = createSessionSecurity({
     session,
     webContents,
@@ -1452,6 +1454,7 @@ function createWindowLifecycle(options) {
       connWin.setMenuBarVisibility(false);
     }
     setupWindowContents(connWin, connectionBackendUrl);
+    relaunchWindows.track(connWin, connectionPort);
 
     // initialPath can carry a one-shot intent (/chat?new=1). The retry target
     // must follow the URL that actually failed before token retry runs, or a 403
@@ -1504,6 +1507,19 @@ function createWindowLifecycle(options) {
       );
       await connectWindow(connWin, connectionBackendUrl);
     });
+  }
+
+  // A relaunch brings back each connection window the last run kept open, on
+  // its own gateway port, at the dashboard root: a New Session Window's
+  // one-shot /chat?new=1 is not replayed.
+  function restoreConnectionWindows() {
+    for (const connectionPort of relaunchWindows.takeRemembered()) {
+      const connectionBackendUrl = `http://localhost:${connectionPort}`;
+      const connWin = createConnectionWindow(connectionBackendUrl, connectionPort);
+      Promise.resolve(connectWindow(connWin, connectionBackendUrl)).catch((error) => {
+        glog(`relaunch: connection window on :${connectionPort} failed to connect: ${error && error.message}`);
+      });
+    }
   }
 
   function renameCurrentWindow() {
@@ -1892,6 +1908,10 @@ function createWindowLifecycle(options) {
   return {
     createMainWindow: createWindow,
     createConnectionWindow,
+    connectionWindows: {
+      rememberOnQuit: relaunchWindows.rememberOnQuit,
+      restore: restoreConnectionWindows,
+    },
     openNewSessionWindow,
     openNewConnectionWindow,
     promptRemoteHost,

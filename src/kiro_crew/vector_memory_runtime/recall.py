@@ -368,7 +368,8 @@ def recall_once(
             "policy_revision": store.policy_revision,
             "lessons_context": lessons,
             "retrieval": retrieval(facts, episodes),
-            "lessons_count": store.count_lessons(),
+            # The total the lesson block's counts line uses, not every stored row.
+            "lessons_count": _lessons.count_session_lessons(store, project_dir),
         },
         context_cap=cap,
     )

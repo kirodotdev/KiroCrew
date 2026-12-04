@@ -464,6 +464,9 @@ provider is off. While it is off only `name()`, `default_settings()` and
 `fingerprint()` are called. A cookie is set only when its domain is in BOTH the
 provider's `domains()` and `browser.credentials.domains` (each entry covers itself
 and its subdomains; a single label, an IP, a wildcard or a port is not an entry).
+The two lists scope these bulk cookies and the sign-in-host sweep; signing one
+origin in (below) is not narrowed by them, and they only decide whether a host's own
+3xx sign-in URL is handed to the provider (a host off them starts at its origin).
 
 **The channel is the gateway's own.** `_start` calls `_apply_credentials` after the
 relay is connected and BEFORE the daemon starts: `Storage.setCookies` on the browser
@@ -591,17 +594,22 @@ narrower choice (pausing only sign-in-host requests and reading the redirect fro
 the provider needs. Only a
 tab's main frame is signed; a frame is blocked only. The origin is that of the URL
 whose response redirected (or of the page the tab is on, for a script that went to
-the sign-in host itself), never the sign-in URL, and it must be `https`, in both
-domain lists, not a sign-in host, and either a host the agent asked for in the
+the sign-in host itself), never the sign-in URL, and it must be `https` and not a
+sign-in host (no domain list narrows it, under the owner's decision
+`docs/decisions/2026-12-02-the-agent-browser-signs-in-without-a-domain-list.md`;
+`domains()` and `browser.credentials.domains` decide only, for a host's own 3xx,
+whether its sign-in URL is handed on (below), and scope the bulk cookie pull and
+the sweep), and either a host the agent asked for in the
 op now running (its `navigate` URL, or a `tabs new` URL for the tab it opens; a
 `tabs new` that reuses a blank current tab counts for that tab), a host an HTTP
 redirect of that `navigate` led to, or a host already signed in that browser
-context (`origin_not_requested` otherwise). A redirect adds the host it leads to
+context, or a host the page moved to by itself (below; `origin_not_requested`
+otherwise). A redirect adds the host it leads to
 only while it is part of the navigation the agent started: a main-frame
 `Document` answer of 301, 302, 303, 307 or 308 with a `Location` (the redirect
 signal `Fetch.requestPaused` carries), where both hosts are `https` and each passes
-the same check a sign makes now (both domain lists, not a sign-in host, the live
-settings, the governance ceiling). The chain is one request at a time: its first
+the same check a sign makes now (not a sign-in host, the sign-in switch as it is
+now, the governance ceiling). The chain is one request at a time: its first
 answer is the one to the URL the op asked for, and each next one is the answer to
 the exact URL the last redirect named, always a `GET`. A paused request's URL is
 compared as the browser sent it, never rewritten; the op's URL and each resolved
@@ -612,16 +620,30 @@ or non-ASCII character in the path or query percent-encoded as UTF-8). So two
 requests the browser sent differently never match, and a spelling it would rewrite
 in another way matches no request and fails closed. Any other answer (another URL,
 a `POST`, a navigation the earlier page's script starts before the agent's own
-request goes out) is not this navigation's and adds nothing. So only a listed host,
-answering this navigation's own request, picks which listed host is signed. The
+request goes out) is not this navigation's and adds nothing. So only a host
+answering this navigation's own request picks which host it leads to. The
 first answer of the chain that does not extend it ends it for the rest of the op:
 a page that loads (whatever its script does next, a form it posts or the same URL
-loaded again included), a redirect from or to a host off the lists, or one over
-plain `http`. Only the op's own re-open of its URL after a sign
+loaded again included), a redirect from or to a sign-in host or a host the switch
+or ceiling refuses, or one over plain `http`. Only the op's own re-open of its URL after a sign
 (`SignInGuard.restart_chain`) starts it again. The redirect to a sign-in host
 leaves the chain as it is, since it is failed and the navigation goes nowhere. A
 page that moves itself by script, a frame, a `tabs new`, any other op, and the next
-op add nothing.
+op add nothing to the chain.
+A host none of those cover is one the tab's main frame moved to by itself (a
+script, a meta refresh, a `location` change, a link) and was then sent to sign in
+from. When the provider has the optional `page_request_origin` (below), that host
+is signed for itself (`via=page_move`), under the owner's decision
+`docs/decisions/2026-12-02-a-page-that-moves-itself-signs-the-listed-host-it-lands-on.md`:
+it passes every other check above (`https`, not a sign-in host,
+the caller's URL gate, the live settings, the governance ceiling), and the provider
+gets the sign-in URL only when that host's own HTTP 3xx answer named it (the
+server's `Location`, as a `navigate` sign gets it); when the page went to the
+sign-in host itself (a request-stage `Document`), the page built that URL, so the
+provider gets `target.reason` `page_request` and an empty one and starts its own
+sign-in at `https://<host>/`.
+Without the method it stays `origin_not_requested`. A frame that moves itself is
+still blocked only.
 A page's own `fetch` or XHR to a sign-in host is always failed. It signs nothing
 unless the provider has the optional `page_request_origin(sign_in_url)`, which
 reads the bare `https://host` origin that URL would sign in (a console's API host,
@@ -631,14 +653,18 @@ named in the sign-in URL). Then that origin is signed for itself
 every one of these holds: the request is
 the tab's main frame's, from any page; the caller's URL gate passes both the page
 and the named origin; and the named
-origin passes the same check a sign makes now (both domain lists, not a sign-in
+origin passes the same check a sign makes now (not a sign-in
 host, the live settings, the governance ceiling). There is no limit on how many
 origins one page names. The provider gets `target.reason` `page_request` and an
 empty sign-in URL, never the page's: the page built that URL, so the provider starts
 its own sign-in at the origin. Each (context, host) is asked at most once per 30 s,
-signed or not, and one at a time. The request stays failed and nothing is
-re-opened: the page's own retry carries the new cookie. A request it refuses (no
-origin named, an origin off the lists or the gate, the ceiling, a held tab) is
+signed or not, and one at a time. The request stays failed and is never re-sent:
+after its cross-origin redirect to the sign-in host the browser would send it again
+with `Origin: null`, which a console's API refuses. The guard re-opens nothing; a
+sign that lands while the agent's `navigate` runs re-runs that navigate (below,
+bounded), for a page that asks only once at start, and otherwise the page's own
+retry carries the new cookie. A request it refuses (no
+origin named, an origin the gate refuses, the ceiling, a held tab) is
 reported as below; a host asked within the window, or in flight, is not. A sign
 that ran is recorded on the tab and in SEL with `via=page_request`. The
 public Default has no such method, so there it signs nothing. Without the method,
@@ -650,7 +676,9 @@ registered before its request is answered, so the op that waits for it
 (`settle`) always sees it. One sign runs per context and host; a host
 signed under 30 s ago that bounces again is not signed again
 (`still_redirected`); a second tab that bounces for the same host meanwhile waits
-on that sign and is opened again with it. The provider gets the origin, the sign-in URL and the site's
+on that sign and is opened again with it. The provider gets the origin, the sign-in URL (empty, with
+`target.reason` `page_request`, when the page built it: a script that went to the
+sign-in host itself, for a provider that has `page_request_origin`) and the site's
 own cookies for that host (the context's jar plus the failed redirect's
 `Set-Cookie`, which the failure would otherwise lose), in a worker thread bounded
 at 15 s; `target.reason` is `navigate`, `renew` or `page_request`. Its cookies are kept only when
@@ -658,7 +686,7 @@ each names the origin's host exactly or no domain (`cross_host` when none is
 left), written host-only (`url=origin`), `secure`, as session cookies into that
 tab's browser context, then read back by name, host, path and value: every cookie must have landed and
 an older one of the same name does not count (`readback_missing`).
-The switch, both domain lists, the caller's URL gate and the governance ceiling's
+The switch, the caller's URL gate and the governance ceiling's
 browse decision (the
 gateway's and the chat whose op last ran on the tab, which a popup takes from its
 opener; a tab no chat is known for is never signed, since a renewal runs outside
@@ -677,10 +705,22 @@ loads, a main-frame document the caller's gate refuses (a redirect off its sites
 is failed, as an op's committed-URL check would refuse it; a `navigate` (`browser_harness/sign_in.py`)
 opens its URL again through `navigate_to` (bounded by `budgets.SIGN_IN_NAV_S`), so
 the agent gets a judged landing; only a sign whose bounce happened during that
-navigate re-runs it, never a renewal already in flight. It re-runs once, since the
-route's budget holds one sign and one re-open: a sign the re-open itself bounced
-for (a second site that redirect led to) is reported `signed_in` with `nav_failed`,
-and the agent opens the page again.
+navigate, or a page request's sign that started and succeeded during it, re-runs
+it, never a renewal already in flight. After a re-open it re-runs again only when a
+host not signed before that re-open signed during it (a second site its redirect
+led to, a host the re-opened page moved to, an API host it names), at most
+`sign_in.REOPENS_MAX` (3) re-opens per navigate, and only while a whole re-open
+(`SIGN_IN_NAV_S`) still fits in the route's sign-in budget
+(`budgets.SIGN_IN_WORST_S`, counted from the op's end; each wait for a sign is cut
+to what is left of it). After each re-open's `navigate_to` returns it also waits up
+to `sign_in.LOAD_GRACE_S` (3 s, inside that budget) for a sign the re-opened page
+starts by itself, such as a console asking its API host for its user once its
+script runs; one that starts then counts for the next re-open, and a navigate that
+signed nothing never waits. A host that only signs again, or the last re-open's sign,
+is reported `signed_in` with `nav_failed`, and the agent opens the page again; a
+new host that signed during the last allowed re-open is reported `reopen_cap`
+instead, and the gateway logs one line naming the hosts (never a URL), so a site
+that needs more re-opens shows.
 After every op and every sign, each cookie on a sign-in host, or a parent-domain cookie
 one would be sent on a domain outside both domain lists, is deleted from every
 context (`SignInGuard.sweep`), and the bulk `cookies()` pull never sets one, nor a
@@ -692,10 +732,10 @@ opened from; nothing is asked); `reason` is a provider code (`not_signed_in`, `d
 `signer_missing`, `signer_timeout`, `refused`, `other`; anything else reads as
 `other`) or a core one (`origin_not_requested`, whose note tells the agent to open
 that host itself and then the page again only when the host was neither asked for
-nor signed in that context, while a refusal by the domain lists, the governance
+nor signed in that context, while a refusal by the governance
 ceiling, the caller's URL gate or the switch keeps the plain note,
 `page_request_blocked`, `provider_timeout`, `provider_failed`, `provider_bad_shape`,
-`cross_host`, `readback_missing`, `still_redirected`, `nav_failed`, `moved_on`, `resubmit`: a bounced form post is
+`cross_host`, `readback_missing`, `still_redirected`, `nav_failed`, `reopen_cap`, `moved_on`, `resubmit`: a bounced form post is
 never re-sent as a GET); `note` is a fixed sentence or the
 provider's
 `message`, through the exfiltration-URL and credential redactors whole, then cut
@@ -2233,9 +2273,10 @@ modifies it, and the row is silent when the directory is absent.
 | Agent reads Kiro's profile cookies or the daemon's IPC credential | `HIDDEN` leaves in every sandbox mode |
 | Agent reads injected credentials | the gateway applies them over the relay before the daemon starts; no route reads or writes cookies; status, logs and SEL carry counts and codes only; the person's own Chrome is never written to. An edition keeps its own source files hidden with its sandbox policy |
 | A provider widens what it may set | off unless `browser.credentials.enabled`; cookies outside BOTH its declared domains and `browser.credentials.domains` are dropped; every cookie is a session cookie; the provider adds no launch switch |
+| A page picks which host the agent's browser signs in | **Accepted residual (owner decision 2026-12-02).** No domain list narrows a per-origin sign: a page the agent opened may move the tab, or call an API host, so that host is signed for itself. Kept: the sign-in host is never reached, the provider starts at the host's own origin and never gets a page-built sign-in URL, each cookie is host-only for that origin, and the switch, the caller's URL gate and the governance ceiling are read before and after the provider answers |
 | A provider sends the tab somewhere the agent did not ask for | only after an agent `navigate` landed on a page of the provider's own (both domain lists, `https`, Kiro's Chromium, the opt-in on); the URL it returns must be `https`, in both domain lists and pass the committed-URL gate, and its landing is gated again; one try per op; the agent, the live card and the SEL see hosts and outcome codes, never the URL's path or query. **Accepted residual:** the single-use URL is visible in the tab's own address and history (Credentials, residual iv) |
 | A provider reads a file the agent planted | `credential_files.read_source_file`: `O_NOFOLLOW`, `fstat` on the open descriptor, owner uid, no group/other bits, size cap |
-| Local addresses | `navigate` keeps the public-only gate plus `dashboard.browser_local_origins`, applied by one shared predicate (`browser_harness/url_gate.py`): in the shim to the URL asked for, and in the gateway to the URL asked for and the URL the navigation (or `back`) committed on, so a public page that redirects to loopback, private or link-local is refused (`redirect_refused`) and the tab moved to `about:blank`. The gateway adds the origins it trusts as itself (`allowed_origins`), so the dashboard is refused under a tunnel, tailnet or `dashboard.url` name too (`url_blocked` before the request). **Accepted residuals:** DNS rebinding (a public name resolving to a private address) is not seen by either check; names are not resolved. An address that reaches the gateway but is not one of its trusted origins passes |
+| Local addresses | `navigate` keeps the public-only gate plus `dashboard.browser_local_origins`, applied by one shared predicate (`browser_harness/url_gate.py`): in the shim to the URL asked for, and in the gateway to the URL asked for and the URL the navigation (or `back`) committed on, so a public page that redirects to loopback, private or link-local is refused (`redirect_refused`) and the tab moved to `about:blank`. Before `goto`, `ops._guarded_move` arms a request-stage guard (`browser_harness/nav_guard.py`, `NavigationGuard`): a relay-owned session on the bound tab enables CDP `Fetch` for `Document` requests at the `Request` stage and judges every hop with the whole navigate gate, `ops.url_passes`: the spelling, then the `host_vet` lookup of a host name, so a name that answers an inward address is refused before it is sent (`about:`, `data:` and `blob:` pass; a name that does not resolve passes as it does there, and its landing is judged after commit; a check that raises refuses the hop), continuing an allowed hop and failing a refused one with `BlockedByClient`, so a refused redirect hop is never sent. A guard that cannot arm (no relay, no tab, a failed attach or `Fetch.enable`) refuses the op as `nav_guard_unavailable` without calling `goto`. Only a refused main-frame hop (its `frameId` is the tab's target id) answers `redirect_refused`; a refused same-process iframe fails alone and the page still loads. A move that did not commit, raised or was cancelled sends `Page.stopLoading` while the guard is still armed, so a slow response cannot redirect after the guard is released; a cancel during arming releases the interception, and a cancel during teardown (a takeover while a hop is still being judged) fails every request still waiting on the guard before `Fetch` is turned off, so none is sent unjudged. Once a guard is built on a relay, every later helper of that op is pinned to it (`relay=`, shared mode included), so a daemon restart refuses the op (`BrowserRestarted`) instead of running `goto` unguarded. Only the agent's `navigate` and `back` are guarded; a `click` or script navigation, an out-of-process frame and subresource requests still meet only the post-commit check. The gateway adds the origins it trusts as itself (`allowed_origins`), so the dashboard is refused under a tunnel, tailnet or `dashboard.url` name too (`url_blocked` before the request). **Accepted residuals:** an iframe document load that starts after the top document commits is not guarded, because the guard is released at commit and a page script can start an iframe load at any later time, so a time wait cannot close it (a clicked or script-started navigation, an out-of-process frame and a subresource get only the post-commit check); DNS rebinding (a public name resolving to a private address) is not seen by either check; names are not resolved. An address that reaches the gateway but is not one of its trusted origins passes |
 | Governance | `capabilities.browse` is checked on every call and a denial never falls back; the gateway asks it again, fail-closed, at every browser route, the engine start and every helper, so a direct POST or a policy pushed mid-session cannot keep a browser running |
 | Page content | treated as untrusted input; a URL, instruction or form target read off a page never decides the next navigation |
 | Agent obtains a vault login through a quick ask | the agent's `ask` and its outcome words are unchanged; the owner's card shows each login's entry name and username, never a password; a vault fill needs the person's click on the owner-only answer route (which refuses the internal secret) and goes through the same bound, re-verified fill; the item is re-read and re-matched against the bound origin at answer time; values never reach a log, the SEL, the replay, the live event, the poll or the tool result |
