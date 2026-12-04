@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GraphLoading, SWEEP_AFTER_MS, type GraphLoadSteps } from '../pages/overview/memoryGraph/GraphLoading'
 
 /** Three stages with the current one at *at*; plain ids stand in for names. */
@@ -14,6 +14,9 @@ function steps(at: 'read' | 'group', count?: string): GraphLoadSteps {
 }
 
 describe('GraphLoading', () => {
+  // Real timers come back after every test, also one that throws or times out.
+  afterEach(() => { vi.useRealTimers() })
+
   it('shows an indeterminate bar named by the status line', async () => {
     render(<GraphLoading />)
     const bar = screen.getByRole('progressbar')
@@ -74,32 +77,28 @@ describe('GraphLoading', () => {
 
   it('shows the empty track with no number, and sweeps only after the wait has had none for a while', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      render(<GraphLoading />)
-      const bar = screen.getByRole('progressbar')
-      // A progress bar with no value, its indicator not drawn.
-      expect(bar.hasAttribute('aria-valuenow')).toBe(false)
-      expect(bar.className).toContain('[&>*]:hidden')
-      act(() => { vi.advanceTimersByTime(SWEEP_AFTER_MS - 1) })
-      expect(screen.getByRole('progressbar').className).toContain('[&>*]:hidden')
-      act(() => { vi.advanceTimersByTime(1) })
-      expect(screen.getByRole('progressbar').className).not.toContain('[&>*]:hidden')
-      expect(screen.getByRole('progressbar').dataset.sweeping).toBe('true')
-    } finally { vi.useRealTimers() }
+    render(<GraphLoading />)
+    const bar = screen.getByRole('progressbar')
+    // A progress bar with no value, its indicator not drawn.
+    expect(bar.hasAttribute('aria-valuenow')).toBe(false)
+    expect(bar.className).toContain('[&>*]:hidden')
+    act(() => { vi.advanceTimersByTime(SWEEP_AFTER_MS - 1) })
+    expect(screen.getByRole('progressbar').className).toContain('[&>*]:hidden')
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(screen.getByRole('progressbar').className).not.toContain('[&>*]:hidden')
+    expect(screen.getByRole('progressbar').dataset.sweeping).toBe('true')
   })
 
   it('goes from the empty track straight to the fill when a number comes first', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const { rerender } = render(<GraphLoading />)
-      rerender(<GraphLoading progress={0.02} />)
-      act(() => { vi.advanceTimersByTime(SWEEP_AFTER_MS * 2) })
-      // One bar, the fill, shown at once: no sweep before, beside or after it.
-      expect(screen.getAllByRole('progressbar')).toHaveLength(1)
-      expect(screen.getByRole('progressbar').className).not.toContain('animate-bar-enter')
-      expect(screen.queryByTestId('graph-loading-leaving')).toBeNull()
-      expect(document.querySelector('[data-sweeping]')).toBeNull()
-    } finally { vi.useRealTimers() }
+    const { rerender } = render(<GraphLoading />)
+    rerender(<GraphLoading progress={0.02} />)
+    act(() => { vi.advanceTimersByTime(SWEEP_AFTER_MS * 2) })
+    // One bar, the fill, shown at once: no sweep before, beside or after it.
+    expect(screen.getAllByRole('progressbar')).toHaveLength(1)
+    expect(screen.getByRole('progressbar').className).not.toContain('animate-bar-enter')
+    expect(screen.queryByTestId('graph-loading-leaving')).toBeNull()
+    expect(document.querySelector('[data-sweeping]')).toBeNull()
   })
 
   it('fades the sweep out before the fill shows when a share follows a sweep that had started', () => {
