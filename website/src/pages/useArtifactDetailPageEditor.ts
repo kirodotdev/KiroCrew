@@ -523,8 +523,9 @@ export function useArtifactDetailPageEditor({
   // mode; only a stopped one does not.
   //
   // It ranks just under the companion chat's composer (above a docked panel):
-  // an Escape that cancels an optimize is the composer's, and the composer
-  // passes every press that is not. The default, just above the composer, is
+  // an Escape that cancels an optimize is the composer's. The composer passes
+  // a press that is not its own, and yields one that an open picker or
+  // approval in it owns, so that press keeps edit mode. The default, just above the composer, is
   // for hosts that carry [data-escape-owner]; this editor carries none.
   useEscapeLayerAfterHandlers(editing && !confirmOpen, e => {
     if (e.target instanceof Element && e.target.closest('[role="menu"]')) return 'yield'
