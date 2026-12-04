@@ -3396,12 +3396,13 @@ read from its file (`jobs_in_file`), listed with `name` (the name that bot
 last showed), and offer no action; a row that still holds copies says Undo is
 off because the bot was deleted and that a new bot taking over its memory can
 undo it, which is when Undo shows. Each row is titled
-"source → target" with its start time and renders its one button (Undo) from
-`actions` and nothing else. Its copy line reads "Checked N% · Copied N ·
-Already there N", then each of "Kept {bot}'s own N", "Forgotten at the source
-N" and "Failed N" only when not zero; an undo line reads "Undoing N%" while it
-runs, then "Removed N" and each of "Kept (changed since) N", "Already gone N"
-and "Not checked, left in place N" when not zero. A copying or undoing row
+"source → target" with its start time and renders Undo from `actions`, plus
+"Open {target}" on a page that can open the target. Its copy line reads
+"Copied N", then each of "Already there N", "Kept {bot}'s own N" and "Not
+copied N" (forgotten at the source plus failed) only when not zero; an undo
+line reads "Undone N" (forgotten plus already gone), then "Left in place N"
+(kept because changed since, plus not checked) when not zero. How far a copy
+or an undo got is the bar's, not a word on the line. A copying or undoing row
 carries the dashboard's `Progress` bar, determinate from the view (`percent`; reached of the copies the undo
 reaches), shown below 100% until the server says done (`barValue`), with
 `aria-valuenow` and a value label; done, undone and ended rows carry none,

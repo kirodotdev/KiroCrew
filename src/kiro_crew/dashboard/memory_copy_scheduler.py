@@ -145,7 +145,7 @@ def binding_snapshot() -> tuple[Any, frozenset]:
 
     Both :func:`copy_allowed` calls of a turn and every store of one outgoing
     poll share this, so a turn (or a poll) builds the config once instead of
-    two-to-four times per group / per store (the cubic cost Astra and Opus flag).
+    two-to-four times per group / per store (a cost cubic in the stores).
     """
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.memory_stores import active_store_names

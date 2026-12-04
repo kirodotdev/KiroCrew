@@ -961,3 +961,11 @@ def test_hold_file_leaves_a_file_with_no_memory_tables_alone(tmp_path):
         assert conn.execute("SELECT count(*) FROM sqlite_schema").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_ending_a_copy_in_a_missing_file_creates_no_file(tmp_path):
+    path = tmp_path / "gone" / "memory.db"
+    path.parent.mkdir()
+    with pytest.raises(jobs.CopyJobError) as exc:
+        jobs.end_run_in_file(path, "a" * 32, 1, "bot_deleted")
+    assert exc.value.code == "copy_job_not_found" and not path.exists()

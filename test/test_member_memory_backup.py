@@ -446,15 +446,19 @@ def test_a_restore_that_cannot_stop_its_copies_keeps_the_journal_pending(env, mo
         # The store stays closed after a failed activation, so nothing advanced it. Open to
         # read it, then close: a held store would make the retry refuse (store in use).
         tier = open_member_database(path, member_id="alice", store_id="member-alice")
-        job = memory_copy_job.get(tier, running["job_id"])
-        tier.close()
+        try:
+            job = memory_copy_job.get(tier, running["job_id"])
+        finally:
+            tier.close()
         assert job["phase"] == "running" and job["reason"] is None  # not yet stopped, not resumed
     # A retry completes activation and stops the restored copies.
     assert "member-alice" in memory_backup.apply_pending_member_restores()
     assert not pending.exists()
     tier = open_member_database(path, member_id="alice", store_id="member-alice")
-    job = memory_copy_job.get(tier, running["job_id"], lambda source: None)
-    tier.close()
+    try:
+        job = memory_copy_job.get(tier, running["job_id"], lambda source: None)
+    finally:
+        tier.close()
     assert (job["state"], job["reason"]) == ("ended", "restored")
     # A new copy epoch; the restored copy copied nothing, so it offers no Undo.
     assert job["store_epoch"] != epoch and job["actions"] == []

@@ -962,6 +962,9 @@ def end_run_in_file(db_path: Path, job_id: str, run: int, reason: str) -> dict:
     """:func:`end_run` on a store file no route may open (no living bot binds it now)."""
     if reason not in REASONS:
         raise ValueError(f"unknown stop reason {reason!r}")
+    # A connect would create the file a vanished store no longer has.
+    if not db_path.is_file():
+        raise CopyJobError("This copy is not kept.", "copy_job_not_found", 404)
     conn = sqlite3.connect(str(db_path), timeout=5)
     try:
         conn.row_factory = sqlite3.Row

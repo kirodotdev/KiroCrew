@@ -174,6 +174,11 @@ describe('Copy to… in the selection toolbar', () => {
     const menu = await screen.findByRole('menu')
     expect(await within(menu).findByText(/Gateway unreachable/)).toBeVisible()
     expect(within(menu).queryByText(tx('copy_no_targets'))).toBeNull()
+    // Retry is a menu item the menu's keyboard reaches, and it reads the stores again.
+    const reads = api.memoryStores.mock.calls.length
+    api.memoryStores.mockResolvedValue({ stores: STORES, active: 'default' })
+    fireEvent.click(within(menu).getByRole('menuitem', { name: tx('memoryV2.retry_read') }))
+    await waitFor(() => expect(api.memoryStores.mock.calls.length).toBeGreaterThan(reads))
   })
 })
 

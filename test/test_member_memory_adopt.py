@@ -8,6 +8,7 @@ for a store no crewmate owns, and only when named.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import unittest.mock
 
@@ -325,19 +326,19 @@ class TestAdoptingAnOwnerlessStore:
             created = await _create(client, "reviewer")
             store = (await created.json())["memory_store"]
             path = memory_store_dir_for(store) / "memory.db"
-            conn = sqlite3.connect(str(path))
-            memory_copy_job.migrate(conn)
-            conn.execute(
-                "INSERT INTO memory_copy_jobs (job_id, action_id, request_digest, source_store, "
-                "target_store, phase, started_at, updated_at, plan_json, cursor_json) "
-                "VALUES ('j1', 'a1', 'd', 'member-x', ?, 'running', 'now', 'now', '{}', '{}')",
-                (store,),
-            )
-            conn.commit()
-            conn.close()
+            with contextlib.closing(sqlite3.connect(str(path))) as conn:
+                memory_copy_job.migrate(conn)
+                conn.execute(
+                    "INSERT INTO memory_copy_jobs (job_id, action_id, request_digest, "
+                    "source_store, target_store, phase, started_at, updated_at, plan_json, "
+                    "cursor_json) VALUES ('j1', 'a1', 'd', 'member-x', ?, 'running', 'now', "
+                    "'now', '{}', '{}')",
+                    (store,),
+                )
+                conn.commit()
 
             def phase() -> str:
-                with sqlite3.connect(str(path)) as read:
+                with contextlib.closing(sqlite3.connect(str(path))) as read:
                     return read.execute("SELECT phase FROM memory_copy_jobs").fetchone()[0]
 
             async def delete() -> None:
@@ -607,3 +608,16 @@ class TestTheLockedWriteRechecks:
         cfg.agents["scout"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
         with pytest.raises(UnknownMemoryStore, match="kept under another name"):
             adopt_member_memory(cfg, "scout", store)
+
+
+def test_a_delete_keeps_no_store_another_bot_owns():
+    """Two Bots bound to one store (a config gap): deleting the one that does not own
+    it neither stamps the store nor hands it back to end the owner's copies."""
+    from kiro_crew.member_memory_adopt import stamp_former_owner
+
+    doc = {"memory_stores": {"member-ana": {"memory_version": 2, "owner_member": "ana"}}}
+    entry = {"memory_store": "member-ana"}
+    assert stamp_former_owner(doc, entry, "bo") is None
+    assert "former_owner" not in doc["memory_stores"]["member-ana"]
+    assert stamp_former_owner(doc, entry, "ana") == "member-ana"
+    assert doc["memory_stores"]["member-ana"]["former_owner"] == "ana"

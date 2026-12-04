@@ -168,9 +168,11 @@ export function CopyToMenu({ store, count, disabled, onPick, className = 'min-h-
       })}
       {/* A failed stores read is not "no bots": it says so and offers to read again. */}
       {/* The hand-off is its own menu item, so the menu's keyboard focus reaches it. */}
+      {/* The inline notice renders no actions: Retry is a menu item beside the hand-off. */}
       {stores.error ? <>
-        <div className="p-1"><ErrorNotice id={storesErrorId} variant="inline" message={errorText(stores.error)}
-          actions={<button type="button" aria-disabled={stores.isFetching || undefined} onClick={() => { if (!stores.isFetching) void stores.refetch() }}>{t('memoryV2.retry_read')}</button>} /></div>
+        <div className="p-1"><ErrorNotice id={storesErrorId} variant="inline" message={errorText(stores.error)} /></div>
+        <DropdownMenuItem disabled={stores.isFetching} aria-describedby={storesErrorId}
+          onSelect={event => { event.preventDefault(); void stores.refetch() }}>{t('memoryV2.retry_read')}</DropdownMenuItem>
         <ErrorNoticeMenuItem Item={DropdownMenuItem} message={errorText(stores.error)} describedBy={storesErrorId} />
       </>
         : !targets.length && <DropdownMenuItem disabled>{t(stores.isPending ? 'pages.overview.memoryTab.loading' : 'memoryPage.copy_no_targets')}</DropdownMenuItem>}

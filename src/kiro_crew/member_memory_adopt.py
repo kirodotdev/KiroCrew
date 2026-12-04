@@ -195,7 +195,12 @@ def stamp_former_owner(doc: dict, entry: object, name: str) -> str | None:
     if not isinstance(stores, dict) or not isinstance(store, str):
         return None
     record = stores.get(store)
-    if isinstance(record, dict) and record.get("memory_version") == 2:
+    # A store another Bot owns is not this Bot's to keep: its copies run on.
+    if (
+        isinstance(record, dict)
+        and record.get("memory_version") == 2
+        and record.get("owner_member", name) == name
+    ):
         label = entry.get("display_name")
         record["former_owner"] = label if isinstance(label, str) and label else name
         return store
