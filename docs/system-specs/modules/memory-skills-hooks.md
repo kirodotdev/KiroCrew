@@ -2151,10 +2151,10 @@ under that answer. A memory read again keeps its tile drawn until the new read
 of that tile lands; only a new build drops the tiles. A plain poll reconciles only when the store's file stamp or
 its revision counter moved, so it shows a change when one of those moved, and
 anything else shows at the next Refresh or periodic re-read. At the same
-revision a plain poll asks again only for a tile that never arrived (a failed
-read). A tile's read-error notice shows only while a tile in view is missing:
-it goes when the last missing tile arrives and when a pan or zoom leaves only
-cached tiles in view (`settleTileNotice`); a search
+revision a plain poll asks again for tiles whose latest read did not land.
+A tile's read-error notice shows while a tile in view has a failed read, even
+if its old dots are still drawn. Retry keeps the notice until the last failed
+tile in view reads successfully or leaves the view (`settleTileNotice`); a search
 or box-count notice stays.
 The revision (`memory_graph_layout_api._nodes_revision`) joins three parts. The
 first is the layout's build time and three counters in its meta
