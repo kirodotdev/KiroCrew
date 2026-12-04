@@ -43,7 +43,7 @@ from kiro_crew.dashboard.chat_runner import (
     effective_session_key,
 )
 from kiro_crew.providers.acp import AcpProvider
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 SOP = "/agent-sop:canary"
 
@@ -315,7 +315,7 @@ async def _between_turns(backend: str) -> AcpSessionHandle:
     handle._runtime.send_request = AsyncMock(side_effect=RuntimeError("no engine"))
     gen = handle.prompt("hi", timeout=FALLBACK_TIMEOUT_SECS)
     with pytest.raises(RuntimeError, match="no engine"):
-        await asyncio.wait_for(gen.__anext__(), timeout=5)
+        await finished(gen.__anext__(), "the prompt the fake engine refuses")
     await gen.aclose()
     assert handle._queue.empty()
     return handle
@@ -390,7 +390,7 @@ class TestKasKeepsWhatItAdvertised:
         # The runtime's end-of-stream marker ends the drain without a quiet wait.
         handle._queue.put_nowait(None)
 
-        await asyncio.wait_for(handle.drain_init(no_report_ceiling=0), timeout=5)
+        await finished(handle.drain_init(no_report_ceiling=0), "the init drain")
 
         assert handle._queue.get_nowait() is None and handle._queue.empty()
         assert _provider(handle).advertised_commands() == _kept_if_kas(backend)
