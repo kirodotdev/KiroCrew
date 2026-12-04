@@ -2773,6 +2773,17 @@ against sweep completeness, and are torn down at `close_all`.
   runtime found already over it is held, see "footprint" below). Skips
   persistent (`_PERSISTENT_KEYS`) and `channel:`-prefixed keys — the same
   protected set as the idle sweep — and any session whose turn is in flight.
+  A reading over the ceiling taken less than `RSS_SETTLE_SECS` (60 s) after a
+  turn released a session on that runtime (the newest `last_used` among its idle
+  sessions, `session_rss_rebound.last_release_by_pid`, so a shared runtime's
+  co-tenants wait together) is left for the next tick unless it is past
+  `RSS_SETTLE_HARD_FACTOR` (2) times the ceiling
+  (`session_rss_rebound.reading_settling`): the harness still holds that turn's
+  memory until it next collects, so the reading is the turn's size, not the
+  session's, and nothing is recorded for it. `last_used` is also stamped when a
+  session is looked up or created, which can defer one crossing by a tick. A
+  runtime whose turns keep ending inside that window before every tick is
+  bounded by twice the ceiling, not by the ceiling.
   A parent with attached sub-agent work — running or queued children, or a
   completion delivery still landing — is never recycled by the ceiling: with
   session sharing on those children run on the parent's runtime after its own
