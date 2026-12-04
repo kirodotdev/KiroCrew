@@ -909,6 +909,8 @@ Three habits belong to the same concern:
   else does not wake it (the side panel's Dashboard does this for sub-agents and
   workflow runs, and types its input as a `Pick` over the same field list, so a
   new read outside it fails to compile).
+  A hook a page calls subscribes the whole page: read what a menu draws in the
+  menu, as the artifact page's "Send to a session" submenu does.
 - **Don't re-rank a list on mid-turn activity.** An ordering key should move on
   settled events only, or rows swap under the pointer while several sessions work.
 - **Derive per message, not per frame.** A derivation over the whole transcript
