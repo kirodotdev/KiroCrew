@@ -75,7 +75,8 @@ def migrate_legacy_store(store_dir: Path) -> None:
             if not marked:
                 atomic_write(marker, "1\n")
     except Exception:  # noqa: BLE001 -- a failed move leaves both files where they were
-        logger.debug("Could not move the cron store to its new location", exc_info=True)
+        log = logger.warning if os.path.lexists(legacy) else logger.debug
+        log("Could not move the cron store to its new location", exc_info=True)
 
 
 def _adopt_legacy(legacy: Path, target: Path, store_dir: Path) -> bool:
@@ -135,7 +136,23 @@ def store_path(store_dir: Path) -> Path:
     return target
 
 
+class CronStoreMigrationError(RuntimeError):
+    """The old-location store could not be moved, so the new path must not be written."""
+
+
 def writable_store_path(store_dir: Path) -> Path:
-    """The cron store file under *store_dir* for a WRITER, after the one-time move."""
+    """The cron store file under *store_dir* for a WRITER, after the one-time move.
+
+    Raises :class:`CronStoreMigrationError` when an old-location store is still waiting
+    to be moved. A writer handed the new path then would save an empty store beside the
+    real jobs, and the next move would keep that one and set the real jobs aside.
+    Readers use :func:`store_path`, which still finds the jobs in that state.
+    """
     migrate_legacy_store(store_dir)
+    legacy = store_dir / LEGACY_CRONS_FILE
+    if os.path.lexists(legacy) and not (store_dir / _CRONS_FILE).parent.joinpath(MARKER).exists():
+        raise CronStoreMigrationError(
+            f"the cron store at {legacy} could not be moved to {store_dir / _CRONS_FILE} "
+            "(see the log); nothing was written. Retry once the store is not in use."
+        )
     return store_dir / _CRONS_FILE

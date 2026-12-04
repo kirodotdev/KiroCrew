@@ -188,3 +188,31 @@ def test_the_commands_skill_points_a_sandboxed_agent_at_the_cron_tools() -> None
     section = text[text.index("## Cron Jobs") :]
     for tool in ("cron_add", "cron_update", "cron_remove", "cron_pause", "cron_resume"):
         assert tool in section
+
+
+def test_a_writer_is_refused_while_the_old_location_store_could_not_be_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    from kiro_crew.cron_service import store_location
+    from kiro_crew.cron_service.store_location import CronStoreMigrationError
+
+    legacy = _legacy_store(tmp_path, "kept")
+    before = legacy.read_bytes()
+
+    @contextmanager
+    def _held(*_args: object, **_kwargs: object):
+        raise TimeoutError("the store lock is held")
+        yield
+
+    monkeypatch.setattr(store_location, "cron_store_lock", _held)
+
+    with pytest.raises(CronStoreMigrationError):
+        writable_store_path(tmp_path)
+    with pytest.raises(CronStoreMigrationError):
+        CronService(base_dir=tmp_path)
+
+    assert legacy.read_bytes() == before
+    assert not (tmp_path / _CRONS_FILE).exists()
+    assert store_path(tmp_path) == legacy
