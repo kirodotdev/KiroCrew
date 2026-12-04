@@ -196,7 +196,14 @@ describe('the same press sent twice', () => {
     renderWithProviders(<Harness onStart={s => { start = s }} open={open} />)
     await act(async () => { await start(JUNIPER, { items: [{ kind: 'fact', id: 'a' }, { kind: 'fact', id: 'b' }] }) })
     expect(screen.getByText(tx('copy_uncertain', { store: 'juniper' }))).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: OPEN() }))
+    // The action row holds Try again and Ask the agent; Open has its own line above it.
+    const row = document.querySelector('[data-notice-actions]') as HTMLElement
+    expect(within(row).getAllByRole('button').map(b => b.textContent)).toEqual([tx('copy_retry'), expect.any(String)])
+    const openButton = screen.getByRole('button', { name: OPEN() })
+    expect(row.contains(openButton)).toBe(false)
+    // Reading order: Open, then the row.
+    expect(openButton.compareDocumentPosition(within(row).getAllByRole('button')[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(openButton)
     expect(open).toHaveBeenCalledWith('member-juniper')
     // The target's epoch changes meanwhile (a restore): the retry still names the one it read.
     api.memoryCopyJobs.mockResolvedValue({ jobs: [], epoch: 'd'.repeat(32) })

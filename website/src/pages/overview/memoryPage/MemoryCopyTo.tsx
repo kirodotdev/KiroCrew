@@ -479,12 +479,15 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
     const again = starting.uncertain || !answered(starting.error) || (status ?? 0) >= 500
       ? () => { void begin({ ...starting, error: undefined, uncertain: false }) }
       : code === 'copy_epoch_changed' ? () => { void begin({ target: starting.target, what: starting.what, actionId: newActionId() }) } : null
+    const open = openStore ? <Btn type="button" className="min-h-9" onClick={() => openStore(starting.target.name)}>{t('memoryPage.copy_open', { store: name })}</Btn> : null
+    // Two buttons at most in the action row: with Try again there, Open takes its own
+    // line under the message, inside the notice, so the sentence's "open {store}" still has its button.
     pressLine = starting.error ? <ErrorNotice askAgent
       message={starting.uncertain ? t('memoryPage.copy_uncertain', { store: name }) : copyError(starting.error)}
-      actions={<>
-        {again && <button type="button" onClick={again}>{t('memoryPage.copy_retry')}</button>}
-        {openStore && <button type="button" onClick={() => openStore(starting.target.name)}>{t('memoryPage.copy_open', { store: name })}</button>}
-      </>} /> : <div role="status" aria-live="polite" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-card px-3 py-2 text-[13px]">
+      footer={again && open ? <div className="mt-1.5">{open}</div> : undefined}
+      actions={again
+        ? <button type="button" onClick={again}>{t('memoryPage.copy_retry')}</button>
+        : open && <button type="button" onClick={() => openStore?.(starting.target.name)}>{t('memoryPage.copy_open', { store: name })}</button>} /> : <div role="status" aria-live="polite" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-card px-3 py-2 text-[13px]">
       {/* No job yet: Start has not answered. */}
       <Progress className="min-w-24 flex-1" value={null} aria-label={t('memoryPage.copy_job_title', { source: named(from), target: name })} />
     </div>
