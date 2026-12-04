@@ -8887,6 +8887,17 @@
         "this_gate_blocks_force_approval_true": "이 게이트는 차단합니다. force_approval=true."
       }
     },
+    "appDetailStartup": {
+      "title": "대시보드 로드 시 실행",
+      "on": "켜짐",
+      "needs_approval": "승인 필요",
+      "denied": "실행 중이 아님",
+      "approve": "터미널에서 승인 또는 재승인",
+      "withdraw": "터미널에서 승인 철회",
+      "terminal_hint": "{{productName}}을(를) 호스팅하는 컴퓨터에서 대시보드 외부의 터미널로 이 명령을 실행하세요. 그런 다음 다시 확인을 선택하세요.",
+      "update_note": "승인은 설치된 앱 파일에 적용됩니다. 업데이트로 파일이 변경되면 다시 승인하세요.",
+      "check_again": "다시 확인"
+    },
     "appDetailPage": {
       "use_cases": "사용 사례",
       "configuration": "설정",

@@ -4261,6 +4261,17 @@
         "task_title": "Task title"
       }
     },
+    "appDetailStartup": {
+      "title": "Run on dashboard load",
+      "on": "Enabled",
+      "needs_approval": "Approval needed",
+      "denied": "Not running",
+      "approve": "Approve or re-approve in a terminal",
+      "withdraw": "Withdraw approval in a terminal",
+      "terminal_hint": "Run this on the machine hosting {{productName}}, in a terminal outside the dashboard. Then select Check again.",
+      "update_note": "Approval covers the installed app files. Approve again after an update changes them.",
+      "check_again": "Check again"
+    },
     "appDetailPage": {
       "after_installation_run": "After installation, run:",
       "api_access": "API Access",
