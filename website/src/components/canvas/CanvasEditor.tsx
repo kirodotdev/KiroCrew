@@ -24,7 +24,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { InstantTip, useInstantTip } from '../InstantTip'
 import {
-  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, labelScale, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
+  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, hasText, labelScale, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
   type Canvas, type Connector, type Pt, type Shape, type ShapeKind, type Swatch, type TextAlign,
   type EmphasisStyle, emphasisChord, isPlaceholder,
 } from './canvasModel'
@@ -650,7 +650,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
    */
   const toggleEmphasis = (ids: Set<string>, style: EmphasisStyle) => {
     const b = canvasRef.current
-    const hit = b.shapes.filter(s => ids.has(s.id) && s.kind !== 'section')
+    const hit = b.shapes.filter(s => ids.has(s.id) && hasText(s))
     if (hit.length === 0) return
     const on = !hit.every(s => s[style])
     const next = { ...b, shapes: b.shapes.map(s => (hit.includes(s) ? { ...s, [style]: on || undefined } : s)) }
@@ -1503,7 +1503,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         return (
         <CanvasContextMenu x={menu.x} y={menu.y} bounds={{ w: root.current?.clientWidth ?? 9999, h: root.current?.clientHeight ?? 9999 }}
           hasSelection={menu.ids.length > 0} canEdit={menu.ids.some(id => !canvas.shapes.find(s => s.id === id)?.locked)} canPaste={!!pasteable()} anyLocked={canvas.shapes.some(s => s.locked)}
-          canStyle={canvas.shapes.some(s => menu.ids.includes(s.id) && !s.locked && s.kind !== 'section')} canSetDefault={!!menuDefaults?.canSet} canResetDefault={!!menuDefaults?.canReset}
+          canStyle={canvas.shapes.some(s => menu.ids.includes(s.id) && !s.locked && hasText(s))} canSetDefault={!!menuDefaults?.canSet} canResetDefault={!!menuDefaults?.canReset}
           onAction={a => {
             const copied = runAction(a, menu.ids, menu.at)
             // Guard immediately, including while an async clipboard write is pending.
