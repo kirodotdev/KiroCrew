@@ -121,13 +121,15 @@ def sweep_expired_notifications(log: list[dict[str, Any]], *, now: float | None 
     try:
         for note in log:
             ttl = note.get("ttl")
-            epoch = _note_ts_epoch(note)
+            # The timestamp is parsed last, and only for a note that can expire:
+            # most held notes are not passive or carry no ttl, and parsing theirs
+            # decides nothing.
             if (
                 note.get("priority") == "passive"
                 and isinstance(ttl, int)
                 and not isinstance(ttl, bool)  # bool is an int subclass
                 and ttl > 0
-                and epoch is not None
+                and (epoch := _note_ts_epoch(note)) is not None
                 # ttl < now - epoch (not epoch + ttl < now): adding an
                 # arbitrarily large int TTL to a float epoch raises
                 # OverflowError, and the sweep-wide guard would abort the
