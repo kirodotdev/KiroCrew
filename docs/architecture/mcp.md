@@ -3561,7 +3561,9 @@ a `crewmate.update` card). `find_setting` matches a query word at the start of a
 word in a setting's id, label, help or config key, after dropping question words
 such as `how`, `do` and `I` (kept when nothing else is left); a setting ranks by the
 words it holds, a word in its id or label counting three times, and a word found
-on many settings counting for little. The write target is resolved from data: the dashboard-config
+on many settings counting for little. A setting's words are split and stemmed once per
+process (`change_cards_settings._stems` is cached per text, up to 4,096 texts), not on
+every search, since the registry is packaged data. The write target is resolved from data: the dashboard-config
 controls in `change_card_catalog.DASHBOARD_SETTINGS` (Response Verbosity and the
 other Chat toggles) write `PUT /api/dashboard/config` with a one-key partial
 body, a registry `configKey` the config route accepts writes
