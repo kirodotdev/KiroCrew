@@ -275,6 +275,24 @@ def _owner_history_refusal(session_key: str) -> str:
     return _HISTORY_UNCONFIRMED
 
 
+class _ScanListedLog(ConversationLog):
+    """The log one ``search_chat_history`` call searches through.
+
+    The search takes its window from :meth:`list_sessions_indexed`, which on a log
+    built per call builds the listing index from scratch and opens every
+    transcript. Here it is the scan of the process's kept log (:func:`_listing_log`):
+    the same rows in the same order, and its per-file caches open only the
+    transcripts whose stat moved. Folds and snippets stay on this log, which the
+    call drops, so the kept listing log holds no transcript text. Only this method answers
+    from the scan: ``list_sessions_status``, ``listing_identities`` and
+    ``indexed_has_messages`` still read this log's own, unbuilt listing index, and
+    nothing on the search path calls them.
+    """
+
+    def list_sessions_indexed(self) -> list[dict]:
+        return _listing_log().list_sessions()
+
+
 def search_chat_history(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, SEARCH_CHAT_HISTORY_SCHEMA)
     session_key, refusal = mcp_core.require_strict_session_key(
@@ -309,7 +327,7 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
         if before_epoch is None:
             return "Invalid 'before' date — use a real calendar date (YYYY-MM-DD)."
 
-    cl = ConversationLog()
+    cl = _ScanListedLog()
     # Default scoping: confine to the caller's workspace (fail-closed — unset
     # buckets to "default"). all_workspaces opts out.
     current_ws: str | None = None if all_workspaces else mcp_core._caller_workspace(cl, session_key)
