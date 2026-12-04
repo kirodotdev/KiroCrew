@@ -1192,7 +1192,7 @@ async def run(self: GatewayOrchestrator) -> None:
 
     gc.freeze()
     gc.enable()
-    # Opt-in (KIROCREW_GC_WARM_FREEZE, off by default): a higher gen-2 threshold
+    # On unless KIROCREW_GC_WARM_FREEZE=0 turns it off: a higher gen-2 threshold
     # now, and one more freeze once the restored tabs are in (kiro_crew.gc_tuning).
     from kiro_crew import gc_tuning
 
