@@ -197,14 +197,6 @@ def _bad_request(message: str, code: str) -> web.Response:
     return web.json_response({"error": message, "code": code}, status=400)
 
 
-def _owner_served_refusal(name: str) -> web.Response:
-    """The answer for a slot-keyed fold its owner serves: the same as an unregistered name."""
-    return _bad_request(
-        f"projection {name!r} is slot-keyed and is served by its owner, not by this route",
-        "unknown_projection",
-    )
-
-
 def _tree_keyed_refusal(name: str) -> web.Response:
     """The answer for a tree-keyed fold on a route that addresses ONE session.
 
@@ -400,12 +392,6 @@ async def api_session_crew_log_projection(request: web.Request) -> web.Response:
         projections.require_name(name)
     except CrewLogError as exc:
         return _bad_request(exc.message, "unknown_projection")
-    if name == projections.OWNER_SERVED_SLOT_PROJECTION:
-        # A slot-keyed fold its OWNER serves: the owner orders the slot's units by
-        # what the crew recorded and pins the live unit last, which this route cannot
-        # do, and folding the one unit it addresses would serve a part of the record
-        # as the whole. Refused the way an unregistered name is.
-        return _owner_served_refusal(name)
     if name in projections.TREE_PROJECTION_NAMES:
         # TREE-keyed, and REFUSED here rather than folded. This route addresses ONE
         # session, and a tree fold's population is not a property of the key: it is
@@ -431,11 +417,11 @@ async def api_session_crew_log_projection(request: web.Request) -> web.Response:
             # record either way.
             result, published = await asyncio.to_thread(_read_slot_fold_labelled, unit_id, name)
         else:
-            # SESSION-keyed, which is what is LEFT: a registered name that is not the
-            # owner-served slot fold, not tree-keyed and not slot-keyed. Every
-            # registered fold is in exactly one key-kind set -- an import-time guard in
-            # the projection module requires that -- so the three branches above
-            # account for the other two kinds and nothing unkeyed reaches here.
+            # SESSION-keyed, which is what is LEFT: a registered name that is not
+            # tree-keyed and not slot-keyed. Every registered fold is in exactly one
+            # key-kind set -- an import-time guard in the projection module requires
+            # that -- so the two branches above account for the other two kinds and
+            # nothing unkeyed reaches here.
             result = await asyncio.to_thread(projections.read_projection, unit_id, name)
     except CrewLogError as exc:
         return _crew_log_refusal(exc)
@@ -813,10 +799,6 @@ async def api_crew_log_unit_projection(request: web.Request) -> web.Response:
         projections.require_name(name)
     except CrewLogError as exc:
         return _bad_request(exc.message, "unknown_projection")
-    if name == projections.OWNER_SERVED_SLOT_PROJECTION:
-        # Same refusal as the per-session route: this fold is slot-keyed and served
-        # by its owner; a per-unit fold of it would be a part served as the whole.
-        return _owner_served_refusal(name)
     if name in projections.TREE_PROJECTION_NAMES:
         # TREE-keyed, refused here for the same reason as on the per-session route and
         # with the same helper: this route folds the ONE unit its path names, while a

@@ -719,64 +719,6 @@
       ]
     },
     {
-      "name": "radar",
-      "mode": "slot",
-      "advertised": true,
-      "package_only": false,
-      "affects": [
-        "radar/recorded"
-      ],
-      "answers": "An issue crew's items, counts, phase lines and recorded skips",
-      "fields": [
-        {
-          "name": "counts",
-          "type": "object",
-          "optional": false
-        },
-        {
-          "name": "crew_id",
-          "type": "string",
-          "optional": false
-        },
-        {
-          "name": "events",
-          "type": "array",
-          "optional": false
-        },
-        {
-          "name": "items",
-          "type": "array",
-          "optional": false
-        },
-        {
-          "name": "owner",
-          "type": "string",
-          "optional": false
-        },
-        {
-          "name": "phase_lines",
-          "type": "object",
-          "optional": false
-        },
-        {
-          "name": "repo",
-          "type": "string",
-          "optional": false
-        },
-        {
-          "name": "schema",
-          "type": "number",
-          "optional": false,
-          "integer": true
-        },
-        {
-          "name": "skips",
-          "type": "object",
-          "optional": false
-        }
-      ]
-    },
-    {
       "name": "work",
       "mode": "slot",
       "advertised": true,

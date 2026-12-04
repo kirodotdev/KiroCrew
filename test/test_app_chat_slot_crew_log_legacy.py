@@ -30,6 +30,7 @@ from kiro_crew.crew_log import CrewLog
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log import emit_state
 from kiro_crew.crew_log import projection as crew_log
+from kiro_crew.crew_log import schema
 from kiro_crew.dashboard.slot_ownership import APP_ISOLATION_SOURCE
 
 APP = NAME
@@ -37,7 +38,7 @@ KEY = f"{APP}-crew-1"
 UNIT = "acp-legacy-1"
 LATER_UNIT = "acp-legacy-2"
 LEGACY = "radar/recorded"
-#: The smallest payload the ``radar/recorded`` declaration accepts.
+#: A crew-ledger update as the built-in's own writer appended one.
 RADAR = {
     "crew_id": "c1",
     "owner": "o",
@@ -126,11 +127,18 @@ def _run(coro: Any) -> Any:
 
 
 def _unit(unit: str = UNIT, *, slot: str = KEY, entries: tuple[tuple[str, str, dict], ...] = ()):
-    """Create one session crew log headed by *slot*, append *entries*, release its lease."""
+    """Create one session crew log headed by *slot*, append *entries*, release its lease.
+
+    A legacy entry is planted as the earlier build that still owned its domain wrote it:
+    this one retired the type (``RETIRED_SESSION_ENTRY_TYPES``) and refuses its append.
+    """
     handle = CrewLog.create(lg.KIND_SESSION, unit, owner="owner", agent="kirocrew", slot=slot)
+    owned = schema.TYPE_OWNERSHIP[lg.KIND_SESSION] | {LEGACY.split("/", 1)[0]}
     try:
-        for entry_type, src, data in entries:
-            handle.append(entry_type, data, src=src, ignorable=src.startswith("app:"))
+        with pytest.MonkeyPatch.context() as earlier_build:
+            earlier_build.setitem(schema.TYPE_OWNERSHIP, lg.KIND_SESSION, owned)
+            for entry_type, src, data in entries:
+                handle.append(entry_type, data, src=src, ignorable=src.startswith("app:"))
     finally:
         handle.release_ownership()
 

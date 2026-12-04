@@ -116,7 +116,6 @@ _WAKE_TYPES: Final[frozenset[str]] = frozenset(
         "work/charged",
         "panel/published",
         "ledger/recorded",
-        "radar/recorded",
         "dashboard/agentic_value",
         "dashboard/agentic_refused",
         "dashboard/goal_recorded",
@@ -808,9 +807,9 @@ def _fold_batch(
     for slot, name in work:
         if projection.slot_fold_over_ceiling(slot, name):
             # The last pass could not keep this cell -- its charge is above the whole
-            # ceiling (``radar`` at its caps is) -- so advancing it now would fold every
-            # unit the slot ran under and throw the result away. Left to the read path,
-            # which folds it when a reader asks.
+            # ceiling (a ``work`` board holding its full parked set is) -- so advancing it
+            # now would fold every unit the slot ran under and throw the result away. Left
+            # to the read path, which folds it when a reader asks.
             continue
         if not _slot_fold_wanted(slot, name):
             # Nobody subscribes to this cell (the dashboard exporter holds keyed

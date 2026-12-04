@@ -24,11 +24,10 @@ from kiro_crew.crew_log.entry_types_fields import (
     Field,
 )
 
-#: The crew webview's entry type, named here for the reason ``RADAR_ENTRY_TYPE`` and
-#: ``WORK_ENTRY_TYPE`` are: the fold in ``projection`` matches on this type, and a
-#: type the fold does not match drops a real publish with nothing raised -- so the
-#: matched value and the declared one are one constant. The panel store imports it
-#: rather than restating it.
+#: The crew webview's entry type, named here for the reason ``WORK_ENTRY_TYPE`` is:
+#: the fold in ``projection`` matches on this type, and a type the fold does not match
+#: drops a real publish with nothing raised -- so the matched value and the declared
+#: one are one constant. The panel store imports it rather than restating it.
 PANEL_ENTRY_TYPE = "panel/published"
 
 #: Ceilings the panel fold RE-APPLIES to the bytes it reads. The writer clamps too,
