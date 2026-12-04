@@ -15,8 +15,14 @@ The app will:
 
 1. Reuse an existing gateway if one is already reachable and actually serving
    (`/api/ready` 200) — a gateway draining after `/api/shutdown` still answers
-   `/api/live`, so it is never adopted; the app waits for the port to clear
-   and spawns fresh instead. Before reusing a same-family gateway on a fixed-path
+   `/api/live`, so it is not adopted at once (a remote tunnel skips this
+   readiness check). The app waits for the draining gateway to release the
+   port and then spawns fresh; quitting cancels the wait, an incumbent the app
+   cannot verify ends the launch with an error, and a service that re-binds
+   the port is checked again as a new holder. If the wait times out with the
+   port still held, the app adopts the draining gateway anyway and leaves it to
+   liveness recovery, which reconnects or spawns fresh once it has exited.
+   Before reusing a same-family gateway on a fixed-path
    POSIX install, the app detects whether its sole listener is an older gateway
    from the current bundled backend path. If so, it warns that updated features
    may be unavailable and offers Continue or Quit, with instructions to stop the
