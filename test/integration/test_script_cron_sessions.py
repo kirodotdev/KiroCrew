@@ -1134,6 +1134,10 @@ async def test_a_host_cron_forks_its_own_tab_after_a_restart_then_sends_to_the_c
     async with gateway_boot() as gw:
         _register_script_job(gw)
         key = await _cron_opens(gw, "Host fork")
+        # Seed once so the tab has a transcript and is restored after the restart;
+        # an unsent tab leaves nothing to restore and the fork would 404 before the
+        # fix under test runs (as the rr13/rr14 probes seed first).
+        await _seed_and_settle(gw, key, "first", _JOB_ID)
         await gw.restart()
         _register_script_job(gw)
 
