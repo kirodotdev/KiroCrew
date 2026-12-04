@@ -1,4 +1,4 @@
-"""Each app's ``apps/<name>/data/`` rides a snapshot, and its chats stay its own (#46767).
+"""Each app's ``apps/<name>/data/`` rides a snapshot, and its chats stay its own.
 
 Without the data an app starts blank on the restored host. Its cron, installed there with
 a new id, must still reach the chats it opened before the move: a restore rewrites their

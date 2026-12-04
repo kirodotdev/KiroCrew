@@ -1,4 +1,4 @@
-"""A restore gives each app's chats back to its job, by app and job name (#46767).
+"""A restore gives each app's chats back to its job, by app and job name.
 
 A chat an app's cron opened records ``created_by: cron:<job id>``. On another host the
 app's install gives that job a new id, so its cron is refused on its own chats
@@ -18,28 +18,12 @@ from kiro_crew.cron_service.identity import app_cron_creator
 logger = logging.getLogger(__name__)
 
 
-def app_job_creators(crons_json: Path) -> dict[str, str]:
-    """``{"cron:<id>": <app and job creator>}`` for each app job in *crons_json*.
+def job_creators(crons_json: Path) -> dict[str, str]:
+    """``{"cron:<id>": creator}`` for every job in *crons_json*: its app and job, or ``""``.
 
-    A file that is missing or unreadable names none: the restore has already judged the
-    bundle's ``crons.json`` it installs, and a chat it cannot map keeps its creator.
+    A file that is missing or unreadable names none, so a chat it cannot map keeps its
+    creator.
     """
-    try:
-        jobs = json.loads(crons_json.read_text(encoding="utf-8")).get("jobs")
-    except (OSError, ValueError, AttributeError):
-        return {}
-    creators: dict[str, str] = {}
-    for job in jobs if isinstance(jobs, list) else ():
-        if not isinstance(job, dict) or not isinstance(job.get("id"), str) or not job["id"]:
-            continue
-        creator = app_cron_creator(job.get("created_by"), job.get("name"))
-        if creator:
-            creators[f"cron:{job['id']}"] = creator
-    return creators
-
-
-def _live_job_creators(crons_json: Path) -> dict[str, str]:
-    """``{"cron:<id>": creator}`` for every job in *crons_json*: its app and job, or ``""``."""
     try:
         jobs = json.loads(crons_json.read_text(encoding="utf-8")).get("jobs")
     except (OSError, ValueError, AttributeError):
@@ -62,7 +46,7 @@ def reassign_app_chats(snap: Path, mc: Path) -> int:
     unpacked by hand before the restore). Each rewrite goes through the transcript
     writers' own lock and is made only while the line still names the old id.
     """
-    live = _live_job_creators(mc / "crons.json")
+    live = job_creators(mc / "crons.json")
     # Only an identity this host's crons now hold: the bundle's job as installed (a
     # merge gives an imported job a new id, keeping its app and name), or this host's
     # own job of that app and name, which a merge keeps in its place. A bundle record
@@ -70,8 +54,8 @@ def reassign_app_chats(snap: Path, mc: Path) -> int:
     accepted = set(live.values()) - {""}
     creators = {
         old: new
-        for old, new in app_job_creators(snap / "crons.json").items()
-        if new in accepted and live.get(old, new) == new
+        for old, new in job_creators(snap / "crons.json").items()
+        if new and new in accepted and live.get(old, new) == new
     }
     if not creators:
         return 0

@@ -414,21 +414,7 @@ Memory, crons, workspace files and skills follow the never-overwrite rules
 above in both tools.
 
 The dashboard export also carries your chat folders (`folders.json`). The
-import this
-
-import adds
-import and
-import by
-import does
-import every
-import folder
-import have
-import id
-import install
-import its
-import matched
-import not
-
+import adds every folder this install does not have, matched by its id, and
 leaves the ones it has as they are, in Merge and Replace alike, so imported
 chats sit in their folders again. A folder's project is not carried: it names
 a folder on the old computer, so the folder's chats open in the default

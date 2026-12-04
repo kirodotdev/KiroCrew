@@ -1,4 +1,4 @@
-"""An app's cron owns the chats it opened by app and job name, not by job id (#46767).
+"""An app's cron owns the chats it opened by app and job name, not by job id.
 
 A restored host's app install gives the same job a new id. A chat it opened before the
 move records the app and job (or, rewritten by the restore, from its old id), so the cron
@@ -56,9 +56,9 @@ def _transcript_key(slot_key: str) -> str:
 
 
 @pytest.fixture(autouse=True)
-def audit(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+def audit(_floor_monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     events: list[dict] = []
-    monkeypatch.setattr(
+    _floor_monkeypatch.setattr(
         "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **kw: events.append(kw))
     )
     return events
