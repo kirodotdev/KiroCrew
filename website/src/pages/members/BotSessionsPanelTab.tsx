@@ -22,6 +22,7 @@ import { RunInTerminalScope } from '../../components/runInTerminalScope'
 import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
 import { useRunInTerminalBridge, useRunInTerminalRefs } from '../../hooks/useRunInTerminalBridge'
 import { anotherEscapeOwnerIsOpen } from '../../components/chat-input/escapeOwners'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { escapeStoppedSpeech } from '../../utils/speechStopKey'
 import { api } from '../../api/client'
 import { useAppDispatch, useAppSelector } from '../../store'
@@ -123,25 +124,35 @@ function BotSessionView({ root, sessionKey, liveSlots, slotsLoaded, onBack, onRe
     else setReopenFailed(true)
   }
   // Escape inside the open session is Back, unless an owner inside took the
-  // press first (the composer stops a running turn or closes a picker). Read on
-  // document bubble, after React's root-delegated handlers have run, so their
-  // `preventDefault` is visible here; a press outside the view is not ours.
+  // press first (the composer cancels an optimize or discards a dictation, a
+  // picker closes). The view answers through the Escape stack (issue #25202),
+  // so a menu, flyout or dialog layer above it closes first and a layer below
+  // it (a docked panel) never sees a press aimed inside the session. The stack
+  // asks on document capture, before the composer's own key handlers, so the
+  // layer yields the press and decides on document bubble of the same press,
+  // after React's root-delegated handlers and every other document listener,
+  // dictation's included: their `preventDefault` is visible there. A press
+  // outside the view is not ours.
   const viewRef = useRef<HTMLDivElement>(null)
   const backRef = useRef(onBack)
   backRef.current = onBack
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
-      // A press that cancels an IME composition, silences read-back, or belongs
-      // to an open dialog is not Back.
-      if (e.isComposing || e.keyCode === 229 || escapeStoppedSpeech(e) || anotherEscapeOwnerIsOpen()) return
-      if (!(e.target instanceof Node) || !viewRef.current?.contains(e.target)) return
+  useEscapeLayer(true, e => {
+    if (!(e.target instanceof Node) || !viewRef.current?.contains(e.target)) return 'pass'
+    const afterInnerOwners = (ev: KeyboardEvent) => {
+      if (ev !== e) return
+      document.removeEventListener('keydown', afterInnerOwners)
+      // A press that an owner inside took, that cancels an IME composition,
+      // silences read-back, or belongs to an open dialog is not Back.
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || escapeStoppedSpeech(e) || anotherEscapeOwnerIsOpen()) return
       e.preventDefault()
       backRef.current()
     }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [])
+    document.addEventListener('keydown', afterInnerOwners)
+    // An owner that stops the press keeps it from document bubble: drop the
+    // one-shot listener once this press's dispatch is over.
+    setTimeout(() => document.removeEventListener('keydown', afterInnerOwners))
+    return 'yield'
+  }, ESCAPE_PRIORITY.composer)
   // "Run in terminal" from this session's code blocks answers here, not on the
   // page's bridge: the shell starts in the worker's own project and is bound to
   // the worker's slot and placement, never the Bot thread's.

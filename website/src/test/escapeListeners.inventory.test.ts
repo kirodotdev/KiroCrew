@@ -87,7 +87,6 @@ const PREDATES_STACK = [
   'hooks/useQuickSearchShortcut.ts',
   'linkPreview/LinkPreviewLayer.tsx',
   'pages/knowledge/index.tsx',
-  'pages/members/BotSessionsPanelTab.tsx',
   'pages/useArtifactDetailPageEditor.ts',
 ]
 
