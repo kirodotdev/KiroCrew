@@ -179,7 +179,7 @@ GOOSE_TESTED_RANGE = ((1, 50, 0), (1, 51, 0))
 #: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
 #: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
 #: it. codex-acp numbers its releases by semver, so the tested range is its major.
-CODEX_ACP_TESTED_VERSION = "2.3.0"
+CODEX_ACP_TESTED_VERSION = "2.12.1"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
 #: The pi-acp release the same lane pins (spawning pi 1.6.1), which the live pi captures

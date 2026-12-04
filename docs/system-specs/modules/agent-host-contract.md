@@ -661,7 +661,7 @@ Consumers read the turn's `TurnUsage` fields and the usage routes, not the harne
 `ACP_BACKENDS_REPORT_USAGE` (`agent_sdk/backends_turns.py`) names the columns
 whose turns land billing or token counts in `TurnUsage`: kiro-cli and KAS in
 credits, CC, OpenCode, goose and Codex in token counts on the `session/prompt` result.
-codex-acp 2.3.0 sends `usage {inputTokens, outputTokens, totalTokens, ...}` on every
+codex-acp 2.12.1 sends `usage {inputTokens, outputTokens, totalTokens, ...}` on every
 billed turn (`acp_frames/codex/session-live.jsonl`) and `usage: null` on a turn the
 provider refused (`acp_frames/codex/turn-usage-null-live.jsonl`, an HTTP 503).
 On a member a turn that reports none billed none, which is what lets memory
