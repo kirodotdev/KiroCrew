@@ -1175,8 +1175,10 @@ def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> Non
 
     App-owned script-only jobs use their app bundle and are exempt. Run before the
     first live write, refusing the restore if the live store cannot be read or paused.
+    A replace that swaps in the bundle's crons.json skips this: no live job survives it.
     """
-    if not held["script_files"]:
+    if not held["script_files"] or held["live_store_replaced"]:
+        # The bundle's own command and script jobs are already restored paused.
         return
     # Imported here: the cron service is not on the snapshot module's load path.
     from kiro_crew.cron import CronService, CronStoreBusy, CronStoreUnreadable
@@ -1187,8 +1189,7 @@ def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> Non
         svc.raise_if_store_unreadable()
         jobs = svc.list_jobs(include_disabled=False)
     except (CronStoreBusy, CronStoreUnreadable, OSError):
-        if not held["live_store_replaced"]:
-            held["script_pause_failed"] = ["(the cron store could not be read)"]
+        held["script_pause_failed"] = ["(the cron store could not be read)"]
         return
     for job in jobs:
         if not (job.command or job.script):

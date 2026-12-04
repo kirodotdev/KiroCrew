@@ -227,6 +227,22 @@ def test_a_replace_of_an_unreadable_cron_store_restores_the_bundles(tmp_path, mo
     assert [j["name"] for j in restored["jobs"]] == ["test-job"]
 
 
+def test_a_replace_of_the_cron_store_reports_no_live_job_as_paused(tmp_path, monkeypatch, capsys):
+    """The live jobs are discarded with the live store, so none is named as paused."""
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest="# old\n")
+    capsys.readouterr()
+
+    rc = snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()])
+
+    assert rc == 0
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
+    restored = json.loads((dst / "crons.json").read_text(encoding="utf-8"))
+    assert [j["name"] for j in restored["jobs"]] == ["test-job"]
+    out = capsys.readouterr().out
+    assert "PAUSED: these cron jobs run" not in out, out
+
+
 def test_a_merge_that_fails_partway_leaves_the_jobs_paused_and_named(tmp_path, monkeypatch, capsys):
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
