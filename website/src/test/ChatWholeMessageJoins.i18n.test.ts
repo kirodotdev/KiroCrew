@@ -36,10 +36,10 @@ describe('whole-message joins outside Settings', () => {
       'Stacked area chart of spend over time. Use the left and right arrow keys to step through days.',
     )
     expect(t('en', KEYS[3][0], KEYS[3][1])).toBe(
-      'This member’s configured memory store belongs to another member. It cannot be used here. Inspect the cause on the gateway: kirocrew doctor',
+      'This bot’s configured memory store belongs to another bot. It cannot be used here. To see why, run kirocrew doctor on the gateway host. The gateway owner can open a terminal there from the Terminal panel when it is on.',
     )
     expect(t('en', KEYS[4][0], KEYS[4][1])).toBe(
-      'This member’s configured memory store is unavailable. Inspect the cause on the gateway: kirocrew doctor',
+      'This bot’s configured memory store is unavailable. To see why, run kirocrew doctor on the gateway host. The gateway owner can open a terminal there from the Terminal panel when it is on.',
     )
   })
 
