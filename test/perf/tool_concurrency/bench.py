@@ -103,7 +103,6 @@ TOOLS: dict[str, dict[str, Any]] = {
     "artifact_folder_list": {"server": "kirocrew-core", "arguments": {}},
     "cron_list": {"server": "kirocrew-cron", "arguments": {}},
     "memory_list": {"server": "kirocrew-mate", "arguments": {"kind": "directive", "limit": 20}},
-    "work_brief": {"server": "kirocrew-work", "arguments": {}},
     "nothing_to_do": {"server": "kirocrew-core", "arguments": {"note": "bench"}},
     # Writes.
     "learn_add": {
@@ -393,9 +392,12 @@ def _measure(client, slots, tool, args, levels, work, report) -> None:
     """Warm *tool* once, then time it at each shape and level; one row each."""
     # Warm every session's server and the store once, unmeasured.
     _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
-    for shape in args.shapes.split(","):
+    shapes = args.shapes.split(",")
+    for shape in shapes:
         for level in levels:
-            if shape == "one-server" and level == 1:
+            # One caller is the same call in either shape: measure it once, under
+            # per-session when that shape runs too.
+            if shape == "one-server" and level == 1 and "per-session" in shapes:
                 continue
             rows: list[dict[str, Any]] = []
             # At least 20 single calls, so the single-call p95 the ratios divide by
