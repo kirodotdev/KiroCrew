@@ -2149,7 +2149,16 @@ that.
 **Publication lifecycle.** Marker reads and writes for one port serialise on a
 per-port lock, `run/gateway-<port>.lock` (`marker_lock_path`), because a pid-record
 check and the write it authorises must not be separable. `write_marker` declines
-when the pid record names another live gateway. A gateway that loses one bound
+when the pid record names another live gateway. The pid record and its `.start`
+token are first written by `write_identity_record`, under the same lock and check,
+at the start of the credential publication (`_write_instance_credentials`), so
+they are on disk before any credential, before `/api/ready` answers 200 and before
+`KIROCREW_READY`: every CLI command that sends the owner secret checks its peer
+against that record. Taking the lock there can hold READY back by at most
+`_MARKER_LOCK_TIMEOUT_SECS` (5 s). The write is best-effort, as `write_marker`'s
+is: an unavailable lock, a record naming another live gateway or a failed write
+skips it and boot goes on. `write_marker` still runs after READY, for the launcher
+marker, the pointer and the prune, and rewrites the same record. A gateway that loses one bound
 address while it keeps serving the others retracts that address's listener
 credential and its in-memory record together (`withdraw_published_listener`, via
 `listener_claims._withdraw_listener_sidecar`) before it rebinds, and publishes it

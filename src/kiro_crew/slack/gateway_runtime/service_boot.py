@@ -1223,9 +1223,12 @@ async def run(self: GatewayOrchestrator) -> None:
     # task, never awaited: write_marker does atomic file writes plus a
     # prune scan over prior runs' markers, so on a slow filesystem an
     # await here would gate READY on file-count-scaled maintenance. The
-    # marker is best-effort discovery metadata — nothing at boot depends
-    # on it, and write_marker never raises. The guard keeps startup alive
-    # even when dashboard init was skipped and no port was ever resolved.
+    # marker is best-effort discovery metadata, and write_marker never
+    # raises. The pid record the CLI's peer check reads is not waited for
+    # here: the credential publication wrote it, best-effort, before the
+    # dashboard answered ready (run_marker.write_identity_record). The
+    # guard keeps startup alive even when dashboard init was skipped and no
+    # port was ever resolved.
     try:
         from kiro_crew.instances import run_marker
 
