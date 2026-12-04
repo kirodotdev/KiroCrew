@@ -803,8 +803,20 @@ class TestReachabilityCheck:
         monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
         r = iam.reachability_check(profile)
         assert r.get("env_credentials") is expected
+        assert r.get("env_session_token") is False
         assert r["note"] == aws.env_credentials_hint()
         assert r["detail"] == err
+
+    @pytest.mark.parametrize("profile, expected", [("", True), ("work", False)])
+    def test_temporary_env_credentials_flag_the_session_token(self, monkeypatch, profile, expected):
+        err = "aws: [ERROR]: Partial credentials found in env, missing: AWS_SECRET_ACCESS_KEY"
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", err))
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "example-secret")
+        monkeypatch.setenv("AWS_SESSION_TOKEN", "example-token")
+        r = iam.reachability_check(profile)
+        assert r.get("env_credentials") is expected
+        assert r.get("env_session_token") is expected
+        assert "aws configure set aws_session_token" in r["note"]
 
     def test_a_credential_helper_missing_from_path_is_named(self, monkeypatch):
         # The AWS CLI's own words when the profile's credential_process command is

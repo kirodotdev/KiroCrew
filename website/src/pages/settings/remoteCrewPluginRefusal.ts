@@ -20,6 +20,8 @@ export const AWS_CONFIG_FILE = '~/.aws/config'
 export const whichCommand = (name: string) => `which ${name}`
 export const AWS_CONFIGURE_SSO_COMMAND = 'aws configure sso'
 export const AWS_CONFIGURE_COMMAND = 'aws configure'
+export const AWS_CONFIGURE_PROFILE_COMMAND = 'aws configure --profile <name>'
+export const AWS_SET_SESSION_TOKEN_COMMAND = 'aws configure set aws_session_token <token> --profile <name>'
 
 /** The credentials row's sentence when the AWS CLI could not find the
  *  credential_process helper by its bare name: the edit to make first, then why. */
@@ -32,8 +34,17 @@ export function credentialHelperMissingSentence(name: string): string {
 }
 
 /** The credentials row's sentence when the gateway's AWS credentials are
- *  environment variables: the profile to create first, then why. */
-export function envCredentialsSentence(): string {
+ *  environment variables: the profile to create first, then why. Temporary
+ *  ones (a session token is set) need the token stored as well, which the
+ *  interactive `aws configure` never asks for. */
+export function envCredentialsSentence(sessionToken = false): string {
+  if (sessionToken) {
+    return i18nT('pages.settings.remoteCrewPanel.credentials_env_vars_session_token', {
+      sso: AWS_CONFIGURE_SSO_COMMAND,
+      configure: AWS_CONFIGURE_PROFILE_COMMAND,
+      setToken: AWS_SET_SESSION_TOKEN_COMMAND,
+    })
+  }
   return i18nT('pages.settings.remoteCrewPanel.credentials_env_vars', {
     sso: AWS_CONFIGURE_SSO_COMMAND,
     configure: AWS_CONFIGURE_COMMAND,

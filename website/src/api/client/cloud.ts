@@ -48,6 +48,9 @@ export interface CloudPreflight {
   /** True when the check failed without a profile and the gateway's own
    *  credentials are environment variables, which are not passed to the CLI. */
   env_credentials?: boolean
+  /** True with env_credentials when AWS_SESSION_TOKEN is among them: the
+   *  credentials are temporary, so the profile needs the token stored too. */
+  env_session_token?: boolean
   session_manager_plugin: boolean
   /** Copy-pasteable install command for the GATEWAY's platform, resolved
    *  server-side (the browser cannot know that host's OS). "" when the platform

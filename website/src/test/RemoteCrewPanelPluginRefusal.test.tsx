@@ -424,6 +424,14 @@ describe('RemoteCrewPanel env-var AWS credentials', () => {
     expect(raw.className).toMatch(/\bfont-mono\b/)
   })
 
+  it('says to store the session token when the env credentials are temporary', async () => {
+    const row = await credentialsRow(failed({ env_credentials: true, env_session_token: true }))
+    const lead = within(row).getByText(envCredentialsSentence(true))
+    expect(lead).toHaveTextContent('aws configure --profile <name>')
+    expect(lead).toHaveTextContent('aws configure set aws_session_token <token> --profile <name>')
+    expect(within(row).queryByText(envCredentialsSentence())).toBeNull()
+  })
+
   it('still shows the CLI’s error as the failure when the credentials are not env vars', async () => {
     const row = await credentialsRow(failed({ env_credentials: false, detail: 'aws: [ERROR]: Unable to locate credentials' }))
     expect(within(row).getByText(/^aws: \[ERROR\]: Unable to locate credentials/)).toBeInTheDocument()

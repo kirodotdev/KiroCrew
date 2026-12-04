@@ -16,6 +16,7 @@ CloudFormation needs.
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any
 
@@ -1178,6 +1179,7 @@ def reachability_check(profile: str, region: str = "") -> dict[str, Any]:
         "detail": "",
         "credential_helper_missing": "",
         "env_credentials": False,
+        "env_session_token": False,
     }
     rc, out, err = aws.run_aws(["sts", "get-caller-identity", "--output", "json"], profile, region)
     if rc != 0:
@@ -1187,6 +1189,9 @@ def reachability_check(profile: str, region: str = "") -> dict[str, Any]:
         env_hint = aws.env_credentials_hint()
         # An explicit --profile drops the CLI's environment-credential step.
         result["env_credentials"] = not profile and bool(env_hint)
+        result["env_session_token"] = result["env_credentials"] and bool(
+            os.environ.get("AWS_SESSION_TOKEN")
+        )
         result["note"] = env_hint or (
             credential_helper_hint(helper)
             if helper
