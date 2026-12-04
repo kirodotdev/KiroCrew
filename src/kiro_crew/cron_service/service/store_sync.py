@@ -128,6 +128,10 @@ def _synced_snapshot(
             if strict and self._load_failed:
                 # The store could not be read, so _jobs is the cache: refuse.
                 raise self._unreadable_error()
+            if strict and not self._path.exists():
+                # _sync keeps _jobs when the store is gone (an unsaved reaper
+                # update); a strict reader sees the store as it is: no jobs.
+                return []
     except CronStoreBusy:
         if strict:
             raise
