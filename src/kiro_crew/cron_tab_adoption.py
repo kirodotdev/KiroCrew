@@ -49,6 +49,7 @@ def held_cron_tabs(log: Any) -> list[HeldCronTab]:
     if log is None:
         return []
     from kiro_crew import cron_slot_witness
+    from kiro_crew.dashboard.session_control_parts.caller_access import UNATTENDED_SLOT_PREFIXES
     from kiro_crew.dashboard.slot_persistence.restore_inputs import _recent_session_slot_name
 
     try:
@@ -61,6 +62,12 @@ def held_cron_tabs(log: Any) -> list[HeldCronTab]:
         history_key = str(session.get("key", ""))
         slot_key = _recent_session_slot_name(history_key)
         if not slot_key:
+            continue
+        if slot_key.casefold().startswith(UNATTENDED_SLOT_PREFIXES):
+            # A gateway job/run tab (``cron-``/``workflow-``): no cron chat route opens
+            # one, so a ``cron:`` stamp here is not a genuine pre-upgrade tab. Never
+            # list or adopt it, or a planted stamp on it could be handed a witness by
+            # a bulk `adopt-tabs` and then have its fence lifted (R6-2).
             continue
         try:
             meta, readable = log.get_metadata_status(history_key)

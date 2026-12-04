@@ -684,6 +684,16 @@ async def api_chat_slot_fork(
         return _sandboxed.not_own_session()
     if isinstance(result, web.Response):
         return result
+    if cron_creator:
+        # The fork is a cron OPENING a child slot (``_with_cron_creator`` stamped it
+        # ``cron:<id>``). Record the gateway witness as ``slot_create`` does, so the
+        # child survives a restart as the cron's; without it the restore holds the
+        # child and the cron is refused on its own fork (``cron_slot_witness``, R6-2).
+        from kiro_crew import cron_slot_witness
+
+        await asyncio.to_thread(
+            cron_slot_witness.reconcile_slot_witness, result.slot.key, cron_creator
+        )
     return web.json_response(
         {
             "ok": True,

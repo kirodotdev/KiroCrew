@@ -383,17 +383,17 @@ async def test_sandboxed_cron_reaches_a_slot_it_created(tmp_path, method, path, 
 
 def _held_cron_state(tmp_path):
     """A genuine cron tab as a restart leaves it: held (`unverified:creator`), with
-    the gateway witness written (`cron-held`), plus one held tab with no witness
-    (`cron-held-unwitnessed`), indistinguishable on the transcript from a forgery."""
+    the gateway witness written (`job1-held`), plus one held tab with no witness
+    (`job1-held-unwitnessed`), indistinguishable on the transcript from a forgery."""
     from kiro_crew import cron_slot_witness
     from kiro_crew.dashboard.session_control_parts.session_revive import UNVERIFIED_CREATOR
 
     state = _make_state(tmp_path)
-    held = state.get_or_create_slot("cron-held")
+    held = state.get_or_create_slot("job1-held")
     held._created_by = UNVERIFIED_CREATOR
     held._unconfirmed_creator = "cron:job1"
-    cron_slot_witness.record_cron_slot_creator("cron-held", "cron:job1")
-    unwitnessed = state.get_or_create_slot("cron-held-unwitnessed")
+    cron_slot_witness.record_cron_slot_creator("job1-held", "cron:job1")
+    unwitnessed = state.get_or_create_slot("job1-held-unwitnessed")
     unwitnessed._created_by = UNVERIFIED_CREATOR
     unwitnessed._unconfirmed_creator = "cron:job1"
     return state
@@ -411,7 +411,7 @@ async def test_a_witnessed_held_cron_tab_is_admitted_after_restart(tmp_path, met
         status, data = await _call(
             _app(state, mode="internal"),
             method,
-            path.format(k="cron-held"),
+            path.format(k="job1-held"),
             body,
             {"X-Session-Key": "cron:job1"},
         )
@@ -429,7 +429,7 @@ async def test_a_held_cron_tab_with_no_witness_stays_refused(tmp_path, method, p
         status, data = await _call(
             _app(state, mode="internal"),
             method,
-            path.format(k="cron-held-unwitnessed"),
+            path.format(k="job1-held-unwitnessed"),
             body,
             {"X-Session-Key": "cron:job1"},
         )

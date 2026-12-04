@@ -339,6 +339,12 @@ def lift_held_cron_fence(slot: Any, cron_creator: str, witnessed: str) -> bool:
     """
     if not cron_creator or slot is None:
         return False
+    # A reserved name (``cron-``/``workflow-``) names a gateway job/run tab; no cron
+    # chat route opens one (``cron_creator_admission`` refuses minting there), so a
+    # ``cron:`` stamp on one is never genuine. Never lift its fence, even if a witness
+    # somehow exists for it, so a planted stamp cannot be handed the tab (R6-2).
+    if str(getattr(slot, "key", "")).casefold().startswith(UNATTENDED_SLOT_PREFIXES):
+        return False
     if getattr(slot, "_created_by", "") != UNVERIFIED_CREATOR or witnessed != cron_creator:
         return False
     slot._created_by = cron_creator
@@ -360,6 +366,8 @@ async def restore_held_cron_slot(slot: Any, slot_key: str, cron_creator: str) ->
     tab pays the one off-loop read (``no-sync-store-call-from-a-coroutine``).
     """
     if not cron_creator or slot is None or not slot_key:
+        return False
+    if slot_key.casefold().startswith(UNATTENDED_SLOT_PREFIXES):
         return False
     if getattr(slot, "_created_by", "") != UNVERIFIED_CREATOR:
         return False

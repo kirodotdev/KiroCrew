@@ -153,6 +153,15 @@ async def own_slot_route_refusal(
     name = request.match_info.get(slot_param, "") if slot_param else ""
     slot = getattr(request.app.get("state"), "_slots", {}).get(name) if name else None
     if person_only or slot_param is None:
+        if slot is not None and session.startswith("cron:"):
+            # After a restart a cron's own tab is held (unverified:creator) until its
+            # next send repairs it; lift that fence here so the cron reaches a
+            # person-only route on a slot it opened (session_revive, R6-2).
+            from kiro_crew.dashboard.session_control_parts.session_revive import (
+                restore_held_cron_slot,
+            )
+
+            await restore_held_cron_slot(slot, name, session)
         if _cron_opened(session, slot):
             return None
         _audit(request, session, "a person-only route")

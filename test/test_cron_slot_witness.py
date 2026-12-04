@@ -262,6 +262,20 @@ class TestHeldPreUpgradeTabs:
         assert cron_slot_witness.witnessed_cron_creator("tab-a") == "cron:a"
         assert cron_slot_witness.witnessed_cron_creator("tab-b") == "cron:b"
 
+    def test_a_reserved_name_tab_is_never_listed_or_adopted(self, tmp_path, monkeypatch):
+        # A planted `cron:` stamp on a gateway `cron-`/`workflow-` tab must not be
+        # adoptable: no cron chat route opens one, so bulk `adopt-tabs` would otherwise
+        # hand a planted stamp a witness and later a lifted fence (R6-2 guard-removal).
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        _write_transcript(tmp_path, "cron-nightly", "cron:planted")
+        _write_transcript(tmp_path, "workflow-run1", "cron:planted")
+        log = ConversationLog(base_dir=tmp_path)
+
+        assert cron_tab_adoption.held_cron_tabs(log) == []
+        assert cron_tab_adoption.adopt_cron_tabs(log) == []
+        assert cron_slot_witness.witnessed_cron_creator("cron-nightly") == ""
+        assert cron_slot_witness.witnessed_cron_creator("workflow-run1") == ""
+
 
 class TestAdoptTabsCliIsHostOnly:
     """`kirocrew cron adopt-tabs` refuses an in-sandbox (non-owner) caller.
@@ -414,3 +428,24 @@ class TestRestoreHeldCronSlot:
         monkeypatch.setattr(cron_slot_witness, "witnessed_cron_creator", _boom)
         slot = SimpleNamespace(_created_by="cron:nightly", _unconfirmed_creator="")
         assert await session_revive.restore_held_cron_slot(slot, "k", "cron:nightly") is False
+
+    @pytest.mark.asyncio
+    async def test_a_reserved_name_tab_is_never_lifted_even_with_a_witness(self):
+        # A gateway job/run tab (`cron-`/`workflow-`): no cron chat route opens one,
+        # so a `cron:` stamp on it is never genuine. Neither the sync nor the async
+        # lift restores it, even if a witness exists (R6-2 guard-removal defence).
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.session_control_parts.session_revive import (
+            lift_held_cron_fence,
+            restore_held_cron_slot,
+        )
+
+        for key in ("cron-nightly", "workflow-run1"):
+            cron_slot_witness.record_cron_slot_creator(key, "cron:nightly")
+            slot = SimpleNamespace(
+                key=key, _created_by=sc.UNVERIFIED_CREATOR, _unconfirmed_creator="cron:nightly"
+            )
+            assert lift_held_cron_fence(slot, "cron:nightly", "cron:nightly") is False
+            assert await restore_held_cron_slot(slot, key, "cron:nightly") is False
+            assert slot._created_by == sc.UNVERIFIED_CREATOR
