@@ -23,7 +23,7 @@ export function fileTabId(path: string): string {
 }
 
 /** Singleton "view" tabs (opened from the + menu, one instance each). */
-export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'command-center' | 'workers'
+export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'pinned-memory' | 'command-center' | 'workers'
 /** All tab kinds: singleton views + on-demand document/terminal tabs. */
 /** `app` hosts an MCP App (a sandboxed iframe with a live JSON-RPC bridge).
  *  It is deliberately a TabKind and NOT a ViewKind: SidePanel unmounts
@@ -103,6 +103,8 @@ export const VIEW_DATA_SOURCE: Record<ViewKind, 'slot' | 'chat-transcript'> = {
   issues: 'chat-transcript',
   links: 'chat-transcript',
   pins: 'chat-transcript',
+  // Its own per-slot read (`PinnedMemoryTab`).
+  'pinned-memory': 'slot',
   files: 'slot',
   artifacts: 'slot',
   subagents: 'slot',
@@ -241,6 +243,8 @@ const VIEW_TITLE_KEY: Record<ViewKind, string> = {
   git: 'hooks.usePanelTabs.git',
   summary: 'hooks.usePanelTabs.summary',
   pins: 'hooks.usePanelTabs.pins',
+  // The same name as the Settings -> Memory switch that turns it on.
+  'pinned-memory': 'pages.overview.memoryTab.pinned_memory',
 }
 
 /** Localised strip label for a singleton view. */

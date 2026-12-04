@@ -23,6 +23,21 @@ import { isEmbedCursor, mergeEmbedRead } from '../../app-sdk/embedIncrementalRea
 import { nextPromptAboveRead, notePromptAbove } from '../promptAbove'
 import type { ClientTransport } from './transport'
 
+/** `GET /api/chat/slots/{slot}/pinned-memory`: one memory the chat pins now. */
+export interface ChatPinnedMemoryEntry {
+  kind: string
+  id: string
+  /** Epoch seconds. */
+  pinned_at: number
+  /** The memory as it reads now: redacted, a fact by its value. */
+  text: string
+}
+
+export interface ChatPinnedMemory {
+  enabled: boolean
+  pins: ChatPinnedMemoryEntry[]
+}
+
 /** `GET /api/chat/slots/{slot}/history/search`: `files` keeps messages with an
  *  attached file, `images` those showing an image, `links` those with a web link. */
 export type ChatHistoryKind = '' | 'files' | 'images' | 'links' | 'videos' | 'pdfs' | 'html' | 'widgets' | 'pinned'
@@ -227,6 +242,10 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/summary').then(j) as Promise<SessionSummary>,
     dashboardCard: (slot: string) =>
       fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/dashboard-card').then(j) as Promise<DynamicDashboardCard>,
+    /** The memories this chat pins now, whole, newest first (the side panel's
+     *  Pinned memory item). `enabled: false` while the preview is off. */
+    chatPinnedMemory: (slot: string) =>
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/pinned-memory').then(j) as Promise<ChatPinnedMemory>,
     /** Summarize this session NOW, on the person's explicit request.
      *
      *  Same path as the GET, different verb: reading a summary must stay free of
