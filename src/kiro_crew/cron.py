@@ -203,7 +203,7 @@ from kiro_crew.cron_service.store import (  # noqa: F401 -- re-exported
     quarantine_unreadable_store,
     store_digest,
 )
-from kiro_crew.cron_service.store_location import store_path, writable_store_path
+from kiro_crew.cron_service.store_location import store_path
 from kiro_crew.executors import cron_gate_budget  # noqa: F401 -- re-exported
 from kiro_crew.executors import subprocess_executor  # noqa: F401 -- re-exported
 from kiro_crew.metrics.events import CRON_FIRES, emit_counter  # noqa: F401 -- re-exported
@@ -573,7 +573,10 @@ class CronService:
         _defer_initial_load: bool = False,
     ):
         self._dir = base_dir if base_dir is not None else _default_dir()
-        self._path = writable_store_path(self._dir)
+        # Read through ``store_path``: construction writes nothing and takes no lock. The
+        # first write moves an old-location store first (``_prepare_writable_path``).
+        self._path = store_path(self._dir)
+        self._path_writable = False
         #: Where :meth:`create` moved an unparseable store, or None.
         self.quarantined_store: Path | None = None
         self._on_job = on_job
@@ -842,6 +845,7 @@ class CronService:
     get_job_async = _store_sync.get_job_async
     status = _store_sync.status
     _file_lock = _store_sync._file_lock
+    _prepare_writable_path = _store_sync._prepare_writable_path
     _record_fingerprint = _store_sync._record_fingerprint
     _keep_store_document = _store_sync._keep_store_document
     _forget_store_document = _store_sync._forget_store_document

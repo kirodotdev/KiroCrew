@@ -211,7 +211,7 @@ def test_a_writer_is_refused_while_the_old_location_store_could_not_be_moved(
     with pytest.raises(CronStoreMigrationError):
         writable_store_path(tmp_path)
     with pytest.raises(CronStoreMigrationError):
-        CronService(base_dir=tmp_path)
+        CronService(base_dir=tmp_path).add_job(name="late", message="go", every_secs=3600)
 
     assert legacy.read_bytes() == before
     assert not (tmp_path / _CRONS_FILE).exists()
@@ -226,3 +226,53 @@ def test_the_store_directory_is_born_owner_only(tmp_path: Path) -> None:
     finally:
         os.umask(previous)
     assert (tmp_path / STORE_DIR).stat().st_mode & 0o077 == 0
+
+
+def _held_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import contextmanager
+
+    from kiro_crew.cron_service import store_location
+
+    @contextmanager
+    def _held(*_args: object, **_kwargs: object):
+        raise AssertionError("the store lock was taken")
+        yield
+
+    monkeypatch.setattr(store_location, "cron_store_lock", _held)
+
+
+def test_a_reader_lists_the_jobs_of_an_unmigrated_home_without_moving_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a sandboxed ``cron list`` does: the store directory cannot be written."""
+    legacy = _legacy_store(tmp_path, "kept")
+    _held_lock(monkeypatch)
+
+    assert _job_names(tmp_path) == ["kept"]
+    assert legacy.is_file()
+    assert not (tmp_path / _CRONS_FILE).exists()
+
+
+def test_the_async_factory_neither_moves_the_store_nor_takes_its_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    _legacy_store(tmp_path, "kept")
+    _held_lock(monkeypatch)
+
+    async def _build() -> list[str]:
+        svc = await CronService.create(base_dir=tmp_path)
+        return sorted(j.name for j in svc.list_jobs(include_disabled=True))
+
+    assert asyncio.run(_build()) == ["kept"]
+
+
+def test_the_first_write_moves_the_store_and_keeps_its_jobs(tmp_path: Path) -> None:
+    legacy = _legacy_store(tmp_path, "kept")
+    svc = CronService(base_dir=tmp_path)
+
+    svc.add_job(name="new", message="go", every_secs=3600)
+
+    assert not legacy.exists()
+    assert _job_names(tmp_path) == ["kept", "new"]
