@@ -11,8 +11,9 @@ import { useKeyboardLift } from '../hooks/useKeyboardLift'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { beginPanelSlide } from '../utils/panelSlide'
 import { isTerminalFullscreenAllowed, findKeycap, fullscreenKeycap, fullscreenAriaKeyshortcuts, terminalChord } from '../utils/terminalFullscreen'
-import { TerminalSquare, Plus, X, XSquare, ChevronDown, ChevronRight, PictureInPicture2, MoreHorizontal, PanelRight, PanelBottom, Loader2, Maximize2, Minimize2, Search, Copy } from 'lucide-react'
+import { TerminalSquare, Plus, X, XSquare, PictureInPicture2, MoreHorizontal, PanelRight, PanelBottom, Loader2, Maximize2, Minimize2, Search, Copy } from 'lucide-react'
 import { DropdownMenuItem } from './ui/dropdown-menu'
+import { PanelBottomLight, PanelRightLight } from './icons/panels'
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from './ui/context-menu'
 import { Input } from './ui'
 import { AllTabsMenu } from './AllTabsMenu'
@@ -709,7 +710,7 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
                     the header's slot is Exit fullscreen. */}
                 {fullscreenAllowed && (
                 <DropdownMenuItem onSelect={() => closeBottomTerminal()} data-testid="terminal-menu-hide">
-                  {position === 'bottom' ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
+                  {position === 'bottom' ? <PanelBottomLight size={13} className="shrink-0" /> : <PanelRightLight size={13} className="shrink-0" />}
                   {i18nT('components.bottomTerminalPanel.hide_terminal_panel')}
                 </DropdownMenuItem>
                 )}
@@ -737,7 +738,7 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
             </button>
             ) : (
             <button
-              className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0"
+              className="pi-morph flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0"
               // A double-click on Exit fullscreen lands its second click here
               // (same element); only a fresh click hides the panel.
               onClick={e => { if (e.detail <= 1) closeBottomTerminal() }}
@@ -745,7 +746,9 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
               aria-label={i18nT('components.bottomTerminalPanel.hide_terminal_panel')}
               data-testid="terminal-hide"
             >
-              {position === 'bottom' ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              {/* The open-panel glyph for where the panel docks (a chevron read as
+                  "next" on the right dock); pi-morph previews the tuck on hover. */}
+              {position === 'bottom' ? <PanelBottomLight size={16} /> : <PanelRightLight size={16} />}
             </button>
             )}
           </div>
