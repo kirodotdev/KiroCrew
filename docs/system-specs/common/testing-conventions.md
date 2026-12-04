@@ -2669,7 +2669,7 @@ Two things the survey CANNOT tell you, both of which misled the first pass:
   operated on whatever repository contained the process CWD — the real checkout's
   `.git/info`. An empty path is not "no repository"; refuse it (`pr_watchers` now returns
   early when no clone is configured).
-- **Fixed `/tmp/<name>` paths race across files.** `test_review_pool.py` wrote `/tmp/x`
+- **Fixed `/tmp/<name>` paths race across files.** One suite wrote `/tmp/x`
   and `test_deploy_round3_fixes.py` `rmtree`'d it; under xdist whichever ran second
   decided the other's outcome. There is no fixed name that is safe under `-n auto`; use
   `tmp_path`, and monkeypatch the constant at its defining module when production owns

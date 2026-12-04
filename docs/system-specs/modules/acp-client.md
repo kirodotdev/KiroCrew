@@ -7238,8 +7238,8 @@ poisoned. `kill(*, expected=False)` plumbs it through, and both defaults are
 fail-safe (WARNING), so `initialize()`'s failed-handshake cleanup and any
 call site that does not opt in warns. A call site passes `expected=True` when the
 death is deliberate: the deliberate teardowns of a healthy runtime (session
-shutdown via `AcpSessionProvider`, `_bg`/subagent runtime recycling and shutdown,
-`ReviewPool` batch drain), and cleanup kills that have already logged their own
+shutdown via `AcpSessionProvider`, `_bg`/subagent runtime recycling and shutdown),
+and cleanup kills that have already logged their own
 cause, such as `AcpProvider`'s failed-session-setup kill, which emits a WARNING
 naming the setup failure before it kills. This list is illustrative, not closed. `_mark_dead` refuses the downgrade when the process already
 exited on its own (`returncode` set), so a replacement path reaping a death
