@@ -154,8 +154,8 @@ ACP_BACKENDS_SESSION_SHARING = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_CODEX, A
 # home is a process-wide setting.
 #
 # deepseek: one ``dsh --profile acp`` process keeps a record per session, runs their
-# turns in parallel (dsh 0.2.0-rc.2: a 60 s command in one session, the other
-# answering in 0.02 s) and mounts each session's MCP servers on that session alone;
+# turns in parallel (dsh 0.2.2-rc.5: a 50 s command in one session, the other
+# answering in 0.12 s) and mounts each session's MCP servers on that session alone;
 # ``session/close`` keeps the record, which ``session/resume`` restores on the same
 # process. Like claude and goose it is served by ``AcpRuntime`` only for a chat
 # that shares; Crew's gate is composed into the process once, and
