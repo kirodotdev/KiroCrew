@@ -5726,14 +5726,20 @@ person can do nothing about it from the dashboard; recall keeps scanning, and
 `kirocrew doctor` names the missing extra. usearch is Apache-2.0. A test gateway sets
 `KIROCREW_SKIP_MEMORY_INDEX_INSTALL=1` (`testing.harness.harness_environment`, the
 integration boot fixture), so no test installs into the interpreter running it.
-An upgraded install whose `config.json` stores the `off` an older build materialized
-(a file a build wrote carries `meta.lastTouchedVersion`; a hand-written one does not
-and keeps its `off`) gets the default once: the first load that read the file without `memory_index_default_migrated.json`
-beside the config removes that one key (`config.migration.MIGRATE_MEMORY_INDEX_DEFAULT`,
-through the loader's locked write-back), logs one INFO line, and writes the marker
-once the write landed; an `off` found after the marker, or one `config.local.json`
-names, is the owner's and stays. A write that cannot land leaves the file and the
-marker for the next load. A store's first recall with the index on never waits for
+An upgraded install whose `config.json` stores the `off` that a build before
+0.16.0 (pre-releases included) materialized gets the default once through the
+auto-adopting `memory.index.mode` row of
+`config.superseded_defaults.SUPERSEDED_DEFAULTS` (its `applies` reads the
+`meta.lastTouchedVersion` stamp; table and limits in
+[config](config.md#auto-adoption-and-the-line-it-does-not-cross)). The load records
+the key in the adoption ledger, then removes it through the loader's locked
+write-back, and moves the running value only once the write landed. A deferred write
+(a contended lock) keeps `off` for that load, and the next load retries. A failure
+after the ledger write is not retried: `doctor` and `kirocrew config defaults` still
+list the drift, and `--adopt` applies it. An `off` that a 0.16.0 release or later
+wrote, a hand-written one, an acknowledged one (`config set`, a Settings save,
+`kirocrew config defaults --keep`) and one set after the adoption stay;
+`config.local.json` is never touched. A store's first recall with the index on never waits for
 the store's write lock: `StoreIndex._usable` asks the backend whether it can open
 here (`registry.missing_dependency`) before it installs the change log, and the
 change-log install tries `BEGIN IMMEDIATE` with `busy_timeout=0`; a busy store scans

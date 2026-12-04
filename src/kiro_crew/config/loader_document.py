@@ -36,11 +36,9 @@ from kiro_crew.config.loader_locations import (
     read_config_text,
     read_endorsed_config_text,
 )
-from kiro_crew.config.migration import (
-    CONNECTIONS_UI_MIGRATION_MARKER,
-    MEMORY_INDEX_DEFAULT_MARKER,
-)
+from kiro_crew.config.migration import CONNECTIONS_UI_MIGRATION_MARKER
 from kiro_crew.config.paths import config_dir
+from kiro_crew.config.superseded_defaults import adopted_superseded_if_readable, auto_adoptable
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.owner_only_files import GROUP_OTHER_BITS, is_owner_only_target
 
@@ -634,36 +632,6 @@ def _aws_project_profiles_on_disk(path: Path) -> object:
     return aws.get("project_profiles") if isinstance(aws, dict) else None
 
 
-def _mark_index_default_boundary_on_create(path: Path) -> None:
-    """Write the ``memory.index.mode`` migration marker when *path* creates config.json.
-
-    A ``config.json`` this build creates holds no default an older build
-    materialized, so there is nothing for the one-shot strip
-    (``MIGRATE_MEMORY_INDEX_DEFAULT``) to remove. Without the marker, the next
-    load would read the current build's stamp as an older build's and delete an
-    explicit ``off`` the first write saved (``kirocrew config set`` on a fresh
-    home). Written before the config is published, so no stamped file exists
-    without it; a marker that cannot be written fails the write.
-    """
-    base = config_path()
-    if path.name != base.name or path.parent.resolve() != base.parent.resolve():
-        return
-    if path.exists():
-        return
-    marker = base.parent / MEMORY_INDEX_DEFAULT_MARKER
-    if marker.exists():
-        return
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(
-        marker,
-        json.dumps(
-            {"migrated_at": datetime.now(timezone.utc).isoformat(), "turned_on": False},
-            indent=2,
-        )
-        + "\n",
-    )
-
-
 def write_config_atomically(
     path: Path, data: dict, *, fsync: bool = False, resolving_pending: bool = False
 ) -> None:
@@ -768,8 +736,6 @@ def write_config_atomically(
         # file narrows to 0600 here. A config symlinked out of
         # the home resolved to its target above and keeps the target's mode.
         mode &= ~GROUP_OTHER_BITS
-    # After the volume check above, like every other filesystem step here.
-    _mark_index_default_boundary_on_create(name_as_given)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Encoded once, as text mode would on this platform (CRLF on Windows), and the same
     # bytes are endorsed and published, so the endorsed copy equals the file everywhere.
@@ -1272,7 +1238,9 @@ def refresh_config_meta_stamp() -> bool:
     ``lastTouchedAt`` bump). Nor is it rewritten while the one-shot legacy
     ``skills.lazy_load`` rewrite is still due
     (``migration.legacy_lazy_load_rewrite_due``): the old stamp is that
-    rewrite's proof, and a degraded first load leaves it pending. A rewrite
+    rewrite's proof, and a degraded first load leaves it pending. Nor while an
+    auto-adopting superseded default is still due (``auto_adoptable``), for the
+    same reason: ``memory.index.mode``'s row reads the old stamp. A rewrite
     logs one INFO line naming the version it replaced and the running one,
     because the file keeps no record of the build it replaced.
 
@@ -1317,6 +1285,12 @@ def refresh_config_meta_stamp() -> bool:
             # The old stamp is the proof the pending one-shot rewrite reads, and a
             # load that could not write (a degraded section) has not used it yet.
             # It is still the build that wrote these bytes, so keeping it is true.
+            return None
+        # The same hold for an auto-adoption a load has not landed yet (a contended
+        # lock, a degraded section): a row's ``applies`` can read this stamp
+        # (``memory.index.mode``), and the old stamp is its only proof. An
+        # unreadable ledger counts as empty here, so the proof is kept.
+        if auto_adoptable(data, adopted=adopted_superseded_if_readable() or {}):
             return None
         wrote, replaced = True, stored
         return data  # update_config_locked stamps the meta block itself

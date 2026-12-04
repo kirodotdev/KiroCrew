@@ -82,6 +82,25 @@ def test_a_backend_that_cannot_open_never_writes_a_change_log(store, monkeypatch
 
 
 @pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_a_missing_backend_strips_a_log_an_earlier_run_installed(store, monkeypatch):  # noqa: F811
+    index = _index(store, monkeypatch, missing="usearch is not installed")
+    with store._db_lock:
+        changelog.install(store.db, store._lineage)
+        store.db.commit()
+    assert changelog.is_present(store.db)
+    statements: list[str] = []
+    store.db.set_trace_callback(statements.append)
+    try:
+        assert index._usable() is None
+    finally:
+        store.db.set_trace_callback(None)
+
+    assert not changelog.is_present(store.db), "nothing would trim it any more"
+    begin = statements.index("BEGIN IMMEDIATE")
+    assert "PRAGMA busy_timeout=0" in statements[:begin], "the strip must not wait"
+
+
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
 def test_the_probe_runs_once_per_install(store, monkeypatch):  # noqa: F811
     index = _index(store, monkeypatch)
     asked: list[str] = []
@@ -98,3 +117,18 @@ def test_the_probe_runs_once_per_install(store, monkeypatch):  # noqa: F811
     store_index.note_backend_installed()
     index._usable()
     assert asked == ["local", "local"], "an install makes the next recall look again"
+
+
+def test_a_strip_never_drops_a_trigger_it_did_not_create():
+    """``_`` in the trigger prefix is a LIKE wildcard; the match must be exact."""
+    import sqlite3
+
+    from kiro_crew.memory_index import changelog
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE notes (body TEXT)")
+    db.execute("CREATE TRIGGER memory_index_logbook AFTER INSERT ON notes BEGIN SELECT 1; END")
+    assert not changelog.is_present(db)
+    changelog.strip(db)
+    names = [r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type = 'trigger'")]
+    assert names == ["memory_index_logbook"]

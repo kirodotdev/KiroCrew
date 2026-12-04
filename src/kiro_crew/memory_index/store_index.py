@@ -286,6 +286,23 @@ class StoreIndex:
         logger.info("memory index: %s; recall scans this store", missing)
         return True
 
+    def _strip_log_now(self) -> None:
+        """Strip a change log an earlier run installed, never waiting for the write lock.
+
+        For the owner of a store whose backend cannot open: nothing would trim the log,
+        and every write would grow it. Creates nothing.
+        shortcut: a busy store keeps its log until the next start or install retries
+        the open; retry on later recalls if a log left that way is seen to grow.
+        """
+        db = self._store.db
+        if not changelog.is_present(db):
+            return
+        db.execute("PRAGMA busy_timeout=0")
+        try:
+            changelog.strip_now(db)
+        finally:
+            db.execute(f"PRAGMA busy_timeout={_STORE_BUSY_TIMEOUT_MS}")
+
     def _drop_backend(self) -> None:
         """Forget the open backend and close it, best effort: a derived index that
         fails to close is rebuilt, never allowed to fail the store."""
@@ -524,6 +541,7 @@ class StoreIndex:
                 if not self._own_index_dir():
                     return None
                 if self._backend is None and self._dependency_missing():
+                    self._strip_log_now()
                     return None
                 if not self._ensure_log():
                     return None
