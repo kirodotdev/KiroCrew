@@ -557,8 +557,7 @@ async def connect(
         # serves no dashboard: the mint fails, this method returns an error
         # status, and the forward it already installed is torn down -- so the
         # pane reports a crew that will not answer about a forward that is
-        # fine. This seam is owned elsewhere, so the change here is one
-        # condition.
+        # fine.
         if params.method != "fargate" and not is_headless_provisioner(inst.provisioner_id):
             try:
                 # Already minted above for a chained crew, because its reply is
