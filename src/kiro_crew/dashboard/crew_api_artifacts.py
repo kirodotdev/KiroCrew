@@ -48,6 +48,9 @@ from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.handlers.artifacts import (
+    _notify_artifact_update,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -262,6 +265,7 @@ async def _create(request: web.Request) -> web.Response:
             request, op, 503, "instance_unavailable", "the artifacts are unavailable"
         )
     await _audit(request, op, f"artifact={art.slug}")
+    _notify_artifact_update(request.app.get("state"), art.slug, art.version)
     return web.json_response(served(art, False), status=201)
 
 
@@ -327,17 +331,17 @@ def _version(request: web.Request) -> int | None:
     return int(raw)
 
 
-def _read_one(grant_id: str | None, artifact_id: str, version: int | None) -> Artifact:
-    """The artifact with its body, when this caller may see it. File IO.
+def judged(store: Any, grant_id: str | None, artifact_id: str) -> Artifact:
+    """The record of *artifact_id* when this caller may see it, else :class:`_NoSuchArtifact`.
 
-    The record is judged before the body is read; the read is judged again, so an id
-    reused between the two is not served.
+    Every route on one artifact asks this first, so an id that is malformed, missing,
+    unreadable, of another grant or of the owner gets one and the same 404 before any
+    other check of that route runs. Reads the record alone. File IO.
     """
     from kiro_crew.artifacts import slug_is_well_formed
 
     if not slug_is_well_formed(artifact_id):
         raise _NoSuchArtifact
-    store = _store()
     try:
         meta = store.get_meta(artifact_id)
     except (ArtifactError, ValueError, TypeError) as exc:
@@ -346,6 +350,17 @@ def _read_one(grant_id: str | None, artifact_id: str, version: int | None) -> Ar
         raise _NoSuchArtifact from exc
     if not _visible(meta, grant_id):
         raise _NoSuchArtifact
+    return meta
+
+
+def _read_one(grant_id: str | None, artifact_id: str, version: int | None) -> Artifact:
+    """The artifact with its body, when this caller may see it. File IO.
+
+    The record is judged before the body is read; the read is judged again, so an id
+    reused between the two is not served.
+    """
+    store = _store()
+    judged(store, grant_id, artifact_id)
     try:
         art = store.get(artifact_id, version=version)
     except ArtifactNotFoundError as exc:
