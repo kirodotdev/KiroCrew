@@ -41,7 +41,7 @@ describe('KasRunCard — controls', () => {
   it('a running run offers Pause and Stop, no Delete, and lists its steps in the shared tree', () => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[]} />)
     expect(button(/^pause$/i)).toBeEnabled()
-    expect(button(/^stop$/i)).toBeEnabled()
+    expect(button(/^stop run$/i)).toBeEnabled()
     noButton(/^resume$/i)
     noButton(/^delete$/i)
     expect(screen.getByTestId('kas-run-progress')).toHaveTextContent('Step 1/3')
@@ -95,7 +95,7 @@ describe('KasRunCard — controls', () => {
     )
     noButton(/^pause$/i)
     noButton(/^resume$/i)
-    noButton(/^stop$/i)
+    noButton(/^stop run$/i)
     expect(screen.getByTestId('kas-run-state')).toHaveTextContent('Stopped')
     fireEvent.click(button(/^delete$/i))
     expect(control).not.toHaveBeenCalled()
@@ -107,7 +107,7 @@ describe('KasRunCard — controls', () => {
 describe('KasRunCard — Stop is always confirmed', () => {
   it('cancelling the confirm sends nothing', async () => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[]} />)
-    fireEvent.click(button(/^stop$/i))
+    fireEvent.click(button(/^stop run$/i))
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: /cancel/i }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -116,7 +116,7 @@ describe('KasRunCard — Stop is always confirmed', () => {
 
   it('confirming sends cancel for this run', async () => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[]} />)
-    fireEvent.click(button(/^stop$/i))
+    fireEvent.click(button(/^stop run$/i))
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: /stop run/i }))
     await waitFor(() => expect(control).toHaveBeenCalledWith('wf-1', 'cancel'))

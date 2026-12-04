@@ -3692,7 +3692,6 @@
         "step_skipped": "已跳过",
         "steps": "步骤",
         "steps_label": "步骤：{{n}}",
-        "stop": "停止",
         "stop_run": "停止运行",
         "stop_title": "停止这次运行？",
         "task_runner_description": "在项目中运行一个工作流。它会在 Workflows 文件夹里打开一个对话，并在结束时在那里汇报。",

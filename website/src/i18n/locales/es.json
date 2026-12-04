@@ -3946,7 +3946,6 @@
         "step_skipped": "Omitido",
         "steps": "Pasos",
         "steps_label": "Pasos: {{n}}",
-        "stop": "Detener",
         "stop_run": "Detener ejecución",
         "stop_title": "¿Detener esta ejecución?",
         "task_runner_description": "Ejecuta un flujo de trabajo en un proyecto. Abre un chat en la carpeta Workflows e informa allí cuando termina.",

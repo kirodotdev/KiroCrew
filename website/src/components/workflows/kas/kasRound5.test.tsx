@@ -1,5 +1,5 @@
 /**
- * Stop and Delete confirms on the run surfaces.
+ * Stop and Delete confirms on the run surfaces, and the words Stop shows.
  *
  * Gap 25: a Stop confirm withdraws itself when the run it would stop ends
  * while the dialog is open, and a Delete confirm on the same surface is never
@@ -9,13 +9,14 @@
  * (live first, by creation), not by the last event.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api, type KasRunRow } from '../../../api/client'
 import { i18nT } from '../../../i18n/t'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
 import { useKasRunControls, type KasRunControlsOptions } from './KasRunControls'
+import { KasChatDockView } from './KasChatDock'
 import { KasRunCard, KasRunList } from './KasRunView'
 import { kasWorkflowToolKind } from './KasWorkflowToolLine'
 import { extractKasWorkflowId } from './KasInlineRunCard'
@@ -40,7 +41,12 @@ const finished = () =>
     controls: kasControls({ display: 'completed', primary: null, canStop: false, canDelete: true }),
   })
 
-const confirmStop = () => screen.queryByRole('button', { name: i18nT('apps.workflows.kas.stop_run') })
+/** The run's Stop button and its confirm's button carry the same words, so the confirm's is looked up inside the dialog. */
+const stopButton = () => screen.getByRole('button', { name: i18nT('apps.workflows.kas.stop_run') })
+const confirmStop = () => {
+  const dialog = screen.queryByRole('dialog')
+  return dialog ? within(dialog).queryByRole('button', { name: i18nT('apps.workflows.kas.stop_run') }) : null
+}
 
 /** The icon controls as a list row or a card header draws them. */
 function IconControls({ row, ...options }: { row: KasRunRow } & KasRunControlsOptions) {
@@ -50,7 +56,7 @@ function IconControls({ row, ...options }: { row: KasRunRow } & KasRunControlsOp
 describe('gap 25 — Stop confirm withdraws when the run ends', () => {
   it('icon controls: the open Stop dialog closes and nothing is cancelled', async () => {
     const { rerender } = renderWithProviders(<IconControls row={running()} />)
-    fireEvent.click(screen.getByRole('button', { name: i18nT('apps.workflows.kas.stop') }))
+    fireEvent.click(stopButton())
     expect(confirmStop()).not.toBeNull()
     rerender(<IconControls row={finished()} />)
     await waitFor(() => expect(confirmStop()).toBeNull())
@@ -70,7 +76,7 @@ describe('gap 25 — Stop confirm withdraws when the run ends', () => {
 
   it('icon controls: a run still running keeps the dialog, and a yes cancels it', async () => {
     const { rerender } = renderWithProviders(<IconControls row={running()} />)
-    fireEvent.click(screen.getByRole('button', { name: i18nT('apps.workflows.kas.stop') }))
+    fireEvent.click(stopButton())
     rerender(<IconControls row={{ ...running(), completedSteps: 2 }} />)
     await act(async () => {})
     const yes = confirmStop()
@@ -81,7 +87,7 @@ describe('gap 25 — Stop confirm withdraws when the run ends', () => {
 
   it('run card: the open Stop dialog closes when the run ends', async () => {
     const { rerender } = renderWithProviders(<KasRunCard row={running()} approvals={[]} />)
-    fireEvent.click(screen.getByRole('button', { name: new RegExp(i18nT('apps.workflows.kas.stop'), 'i') }))
+    fireEvent.click(stopButton())
     expect(confirmStop()).not.toBeNull()
     rerender(<KasRunCard row={finished()} approvals={[]} />)
     await waitFor(() => expect(confirmStop()).toBeNull())
@@ -94,13 +100,43 @@ describe("Stop's look", () => {
     // Given: a running run's controls as a card header or the dock (icon) or a run list row (labeled) draws them
     renderWithProviders(<IconControls row={running()} look={look} />)
     // When: the person looks at Stop without pointing at it
-    const stop = screen.getByRole('button', { name: i18nT('apps.workflows.kas.stop') })
+    const stop = stopButton()
     const classes = stop.className.split(/\s+/)
     // Then: it reads in the widget's text colour with a grey outline, turns red only on hover, and nothing animates
     expect(classes).toEqual(expect.arrayContaining(['text-text', 'border-border', 'hover:text-danger-text', 'hover:border-danger', 'hover:bg-danger-subtle']))
     expect(classes.filter(c => c.includes('danger') && !c.startsWith('hover:'))).toEqual([])
     expect(stop.querySelector('svg')?.getAttribute('class') ?? '').not.toMatch(/danger/)
     expect(classes.filter(c => /animate|pulse/.test(c))).toEqual([])
+  })
+})
+
+describe("Stop's words", () => {
+  it.each(['icon', 'labeled'] as const)('%s controls: Stop reads "Stop run", and its confirm keeps its title, body and buttons', async look => {
+    // Given: a running run's controls as a card header or the dock (icon) or a run list row (labeled) draws them
+    renderWithProviders(<IconControls row={running()} look={look} />)
+    // When: the person reads Stop and presses it
+    const stop = stopButton()
+    expect(stop).toHaveTextContent(/^\s*Stop run$/)
+    fireEvent.click(stop)
+    // Then: the confirm asks "Stop this run?" with its warning, Cancel and Stop run, and nothing is sent yet
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Stop this run?')).toBeInTheDocument()
+    expect(within(dialog).getByText(i18nT('apps.workflows.kas.stop_body_warn'))).toBeInTheDocument()
+    expect(within(dialog).getAllByRole('button').map(b => b.textContent?.trim())).toEqual(expect.arrayContaining(['Cancel', 'Stop run']))
+    expect(control).not.toHaveBeenCalled()
+  })
+
+  it('each row of the open dock has its own Stop run', () => {
+    // Given: two live runs in one chat's dock
+    renderWithProviders(
+      <KasChatDockView runs={[kasRow(), kasRow({ workflowId: 'wf-2', name: 'Docs pass' })]} slotKey="chat-abc" mode="combined" />,
+    )
+    // When: the person opens the dock
+    fireEvent.click(screen.getByTestId('kas-dock-toggle'))
+    // Then: every row carries a Stop that reads "Stop run"
+    const rows = screen.getAllByTestId('kas-dock-row')
+    expect(rows).toHaveLength(2)
+    for (const row of rows) expect(within(row).getByRole('button', { name: 'Stop run' })).toHaveTextContent(/^\s*Stop run$/)
   })
 })
 
