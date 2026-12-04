@@ -121,7 +121,7 @@ credential store) and overrides `weixin.token`.
 |---|---|
 | Status stuck on "Signed in — restart to connect" | Restart the gateway; credentials are read once at boot |
 | `errcode -14` in the log | Session expired — re-run the QR sign-in |
-| `errcode -2` | iLink rate limit; the poller backs off automatically |
+| `errcode -2` / `code=-2` | Three causes share this code; the log's `errmsg` tells them apart. On the poller it is the iLink rate limit, and the poller backs off automatically. On a send, an empty or `unknown error` errmsg is a stale context token (it ages out about a day after the user last messaged the bot): the send is retried once without the token, and if that fails too, have the user send the bot one message in WeChat. `prepare failed` is the per-inbound send allowance used up, and only a new message from the user restores it. Proactive sends (crons, Bots, `send_message` from the dashboard) depend on the user having messaged the bot recently |
 | Bot ignores DMs | Check `dm_policy` — under `allowlist` the sender must be listed |
 | Group messages ignored | Expected: iLink bot identities do not receive group events |
 | An image, voice note or file isn't read | The message arrived but the file was skipped — the security event log (`~/.kiro/crew/security_events.jsonl`) has a `weixin.attachment_skip` event with the file name and the reason. Video is never read; send a screenshot instead |
