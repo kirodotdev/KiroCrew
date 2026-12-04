@@ -26,14 +26,18 @@ logger = logging.getLogger(__name__)
 #: ``kind`` / ``meta`` key of the notice row (``website/src/lib/systemNotice.ts``).
 NOTICE_KIND = "memory_received"
 
-#: Chats with unread blocks kept per gateway, and unread sets kept per chat; past
-#: either bound the oldest is dropped unread (its row in the chat stays).
+#: Chats holding unread sets per gateway, and unread sets kept per chat. Past either
+#: bound the oldest sets are dropped unread (their rows in the chat stay) and counted,
+#: and the chat's next block says how many it missed.
 MAX_PENDING = 256
 MAX_PER_CHAT = 12
 _NAME_MAX = 80
 
 _lock = threading.Lock()
-_pending: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
+#: Chat key -> ``{"sets": [...], "dropped": n}``. A chat whose sets were all evicted
+#: keeps a count-only entry, outside ``MAX_PENDING``: a key is only ever a bot's own
+#: chat binding, so those entries are bounded by the number of bots.
+_pending: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
 
 def reset() -> None:
@@ -106,12 +110,19 @@ async def post(state: Any, note: dict, job: dict) -> None:
     counts = _counts(job)
     payload = {"sender": sender, **counts}
     with _lock:
-        waiting = _pending.setdefault(slot_key, [])
+        entry = _pending.setdefault(slot_key, {"sets": [], "dropped": 0})
+        waiting = entry["sets"]
         waiting.append(payload)
-        del waiting[:-MAX_PER_CHAT]
+        over = len(waiting) - MAX_PER_CHAT
+        if over > 0:
+            del waiting[:over]
+            entry["dropped"] += over
         _pending.move_to_end(slot_key)
-        while len(_pending) > MAX_PENDING:
-            _pending.popitem(last=False)
+        holding = [key for key, held in _pending.items() if held["sets"]]
+        for key in holding[: max(0, len(holding) - MAX_PENDING)]:
+            evicted = _pending[key]
+            evicted["dropped"] += len(evicted["sets"])
+            evicted["sets"] = []
     slot = slot_for_session(state, slot_key)
     if slot is None:
         return
@@ -126,7 +137,11 @@ async def post(state: Any, note: dict, job: dict) -> None:
         logger.debug("memory received notice append failed", exc_info=True)
 
 
-def take_unreported(slot_key: str) -> list[dict[str, Any]]:
-    """The sets *slot_key*'s bot has not heard of yet; marks them heard."""
+def take_unreported(slot_key: str) -> tuple[list[dict[str, Any]], int]:
+    """The sets *slot_key*'s bot has not heard of yet, and how many more were dropped
+    unread; marks them all heard."""
     with _lock:
-        return _pending.pop(slot_key, [])
+        entry = _pending.pop(slot_key, None)
+    if entry is None:
+        return [], 0
+    return entry["sets"], int(entry["dropped"])

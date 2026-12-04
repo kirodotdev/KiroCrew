@@ -548,15 +548,16 @@ def render_self_change_undos(undos: list[dict]) -> str:
     return "\n".join(lines) + "\n\n"
 
 
-def render_memory_received(sets: list[dict]) -> str:
+def render_memory_received(sets: list[dict], dropped: int = 0) -> str:
     """The block telling a bot the user sent memories into its memory since its last turn.
 
     Reference data for the next turn, never a request: built from the copy job's
     counts and the sender's display name (``dashboard.memory_send_notice``), with no
     memory text. The memories themselves reach the bot through recall, framed as
-    every memory is. Empty input renders nothing.
+    every memory is. *dropped* counts the sets the gateway stopped holding before
+    this turn, said once. Empty input renders nothing.
     """
-    if not sets:
+    if not sets and not dropped:
         return ""
     lines = [
         "[MEMORY RECEIVED -- the user reviewed and sent memories into your memory since "
@@ -570,8 +571,9 @@ def render_memory_received(sets: list[dict]) -> str:
         if there:
             line += f" ({there} you already had)"
         lines.append(line)
-    if len(sets) > _CARD_RESULTS_MAX:
-        lines.append(f"- … and {len(sets) - _CARD_RESULTS_MAX} more sets")
+    more = max(0, len(sets) - _CARD_RESULTS_MAX) + max(0, int(dropped))
+    if more:
+        lines.append(f"- … and {more} more {'set' if more == 1 else 'sets'}")
     lines.append("They are in your memory now; recall finds them like any other memory.")
     return "\n".join(lines) + "\n\n"
 

@@ -3769,7 +3769,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   card keeps its Undo. The card's Undo follows the job as it is now (its current run
   and epoch, `REQ_CARD_MEMORY_SEND_UNDO`), and a job already undone from the Memory
   page settles it as undone. The receiver is found by its persisted identity (`member_slug`),
-  and at most 12 unheard sets wait per chat. Limits:
+  and at most 12 unheard sets wait per chat (256 chats per gateway); a set dropped
+  past either bound is counted, and the chat's next block says how many more sets
+  came. Limits:
   a card over the 64 KiB record cap is refused (`card_too_large`) and the agent splits
   the set; a gateway restart between the copy's end and the bot's next turn drops the
   block (the row stays); a copy ended by the scheduler's tries tells no one; a

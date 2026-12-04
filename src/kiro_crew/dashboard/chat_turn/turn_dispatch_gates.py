@@ -194,9 +194,9 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
             from kiro_crew.context_blocks import render_memory_received
             from kiro_crew.dashboard import memory_send_notice
 
-            _received = memory_send_notice.take_unreported(slot.key)
-            if _received:
-                _request_prefix_context += render_memory_received(_received)
+            _received, _dropped = memory_send_notice.take_unreported(slot.key)
+            if _received or _dropped:
+                _request_prefix_context += render_memory_received(_received, _dropped)
                 turn._request_prefix_context = _request_prefix_context
         except Exception:
             logger.debug("memory received block skipped", exc_info=True)

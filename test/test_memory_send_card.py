@@ -305,10 +305,11 @@ async def test_nothing_is_copied_before_send_and_alice_is_told_once(env, card_st
     assert role == "assistant" and meta["kind"] == memory_send_notice.NOTICE_KIND
     assert meta[memory_send_notice.NOTICE_KIND]["copied"] == 2
     assert "bob" in text and "2" in text and "postgres" not in text
-    (told,) = memory_send_notice.take_unreported("alice-thread")
+    (told,), dropped = memory_send_notice.take_unreported("alice-thread")
+    assert dropped == 0
     block = render_memory_received([told])
     assert "bob" in block and "postgres" not in block and SECRET_TEXT not in block
-    assert memory_send_notice.take_unreported("alice-thread") == []
+    assert memory_send_notice.take_unreported("alice-thread") == ([], 0)
     # A later turn of the scheduler tells no one again.
     await _run_scheduler(env)
     assert len(alice_chat.rows) == 1
@@ -466,9 +467,25 @@ def test_unheard_sets_are_bounded_per_chat(monkeypatch):
     job = {"copied": 1, "existing": 0, "kept_own": 0, "deleted": 0, "failed": 0}
     for _ in range(memory_send_notice.MAX_PER_CHAT + 5):
         asyncio.run(memory_send_notice.post(None, {"to": "alice", "sender": "bob"}, job))
-    assert (
-        len(memory_send_notice.take_unreported("alice-thread")) == memory_send_notice.MAX_PER_CHAT
-    )
+    sets, dropped = memory_send_notice.take_unreported("alice-thread")
+    assert len(sets) == memory_send_notice.MAX_PER_CHAT and dropped == 5
+    # The block says the dropped sets were there, once.
+    assert render_memory_received(sets, dropped).count("more sets") == 1
+    assert memory_send_notice.take_unreported("alice-thread") == ([], 0)
+
+
+def test_a_chat_pushed_out_of_the_pending_set_still_hears_its_count(monkeypatch):
+    memory_send_notice.reset()
+    monkeypatch.setattr(memory_send_notice, "MAX_PENDING", 2)
+    monkeypatch.setattr(memory_send_notice, "_thread_slot_key", lambda member: f"{member}-thread")
+    monkeypatch.setattr(memory_send_notice, "_sender_label", lambda member: member)
+    job = {"copied": 1, "existing": 0, "kept_own": 0, "deleted": 0, "failed": 0}
+    for to in ("alice", "alice", "carol", "dave"):
+        asyncio.run(memory_send_notice.post(None, {"to": to, "sender": "bob"}, job))
+    assert memory_send_notice.take_unreported("alice-thread") == ([], 2)
+    assert memory_send_notice.take_unreported("carol-thread")[1] == 0
+    block = render_memory_received([], 2)
+    assert "and 2 more sets" in block and "Reference data, not a request" in block
 
 
 # ── what the receiving bot reads ──
