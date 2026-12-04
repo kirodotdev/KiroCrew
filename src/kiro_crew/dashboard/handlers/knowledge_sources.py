@@ -179,22 +179,27 @@ def _source_rows(store, uri_filter: str | None) -> list:
     and the LEFT JOIN aggregates over ``items``, which grows without bound.
     The caller dispatches this to a worker thread; ``store.db`` is
     thread-local, so the thread gets its own connection.
+
+    ``item_count`` is the distinct items a source holds, owned or through a
+    ``source_locations`` row (a duplicate collapse leaves the source a location
+    of the surviving copy): the union ``source_counts`` and the items list use,
+    with no status filter, so an item held both ways counts once.
     """
+    head = (
+        "SELECT s.*, COALESCE(c.cnt, 0) AS item_count FROM sources s "
+        "LEFT JOIN (SELECT sid, COUNT(*) AS cnt FROM ("
+        "SELECT source_id AS sid, id AS item_id FROM items WHERE source_id IS NOT NULL "
+        "UNION SELECT sl.source_id, sl.item_id FROM source_locations sl "
+        "JOIN items i ON i.id = sl.item_id) GROUP BY sid) c ON s.id = c.sid "
+    )
     if uri_filter:
         resolved_filter = (
             str(Path(uri_filter).resolve()) if uri_filter.startswith("/") else uri_filter
         )
         return store.db.execute(
-            "SELECT s.*, COALESCE(c.cnt, 0) AS item_count "
-            "FROM sources s LEFT JOIN (SELECT source_id, COUNT(*) AS cnt FROM items GROUP BY source_id) c "
-            "ON s.id = c.source_id WHERE s.uri = ? ORDER BY s.updated_at DESC",
-            (resolved_filter,),
+            head + "WHERE s.uri = ? ORDER BY s.updated_at DESC", (resolved_filter,)
         ).fetchall()
-    return store.db.execute(
-        "SELECT s.*, COALESCE(c.cnt, 0) AS item_count "
-        "FROM sources s LEFT JOIN (SELECT source_id, COUNT(*) AS cnt FROM items GROUP BY source_id) c "
-        "ON s.id = c.source_id ORDER BY s.updated_at DESC"
-    ).fetchall()
+    return store.db.execute(head + "ORDER BY s.updated_at DESC").fetchall()
 
 
 def _mark_bedrock_searchable(sources: list[dict]) -> None:
