@@ -501,7 +501,17 @@ function sameToolRowView(a: ToolRowView, b: ToolRowView): boolean {
 export default memo(function ToolCallLine(props: ToolCallLineProps) {
   const follower = useAppSelector(s => slotEditRuns(s, props.slot).followers.has(props.message))
   return follower ? null : <ToolCallLineBody {...props} />
-})
+}, sameToolCallLineProps)
+
+/** The body reads each row's run state from the tool log, not from `running`
+ *  (see `ToolCallLineBody`), so a flip of that prop alone must not re-render the
+ *  row. The host derives it from the slot's state, and each move into or out of
+ *  `tool_running` flips it for every tool row after the turn's last text row. */
+function sameToolCallLineProps(prev: ToolCallLineProps, next: ToolCallLineProps): boolean {
+  const { running: _prevRunning, ...prevRest } = prev
+  const { running: _nextRunning, ...nextRest } = next
+  return shallowEqual(prevRest, nextRest)
+}
 
 // Not memo()ized: the wrapper above is the memo boundary, and every store
 // read below subscribes on its own.
