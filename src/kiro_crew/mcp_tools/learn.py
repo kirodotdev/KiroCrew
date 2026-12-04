@@ -801,6 +801,13 @@ def _pin_answer(op: Any, d: dict[str, Any]) -> str:
     return "Unpinned."
 
 
+def _lesson_rule_max() -> int:
+    """The longest rule the lessons route accepts, read from its own schema."""
+    from kiro_crew.validation import LEARN_ADD_SCHEMA
+
+    return next(f.max_len for f in LEARN_ADD_SCHEMA.fields if f.name == "rule")
+
+
 def _remember_lesson_and_pin(sk: str, content: str) -> str:
     """Save *content* as a lesson through the lessons route, then pin the lesson it landed on.
 
@@ -876,7 +883,20 @@ def pinned_memory(name: str, args: dict[str, Any]) -> str:
             content = _strip_wrapper_tags(args.get("content", ""))
             if not content:
                 return "Error: content is required"
-            return _remember_lesson_and_pin(sk, content)
+            rule_max = _lesson_rule_max()
+            if not rule_max or len(content) <= rule_max:
+                return _remember_lesson_and_pin(sk, content)
+            # A lesson rule is kept short because lessons reach every chat's
+            # context; a pin is sent whole to this chat only, so a longer
+            # directive is saved as a fact and pinned instead of refused.
+            body = {"op": "remember_and_pin", "kind": "fact", "content": content}
+            answer = _pin_answer(op, mcp_core._post("/api/pinned-memory", body, session_key=sk))
+            if answer.startswith("Pinned"):
+                return (
+                    f"Saved as a fact, because it is longer than the {rule_max} "
+                    f"characters a lesson holds. {answer}"
+                )
+            return answer
     payload = {k: args[k] for k in ("op", "kind", "id", "content") if k in args}
     return _pin_answer(op, mcp_core._post("/api/pinned-memory", payload, session_key=sk))
 

@@ -313,7 +313,9 @@ def schemas() -> list[dict[str, Any]]:
                         "maxLength": 2000,
                         "description": (
                             "For remember_and_pin: the memory to save, one "
-                            "self-contained statement."
+                            "self-contained statement. A directive longer than a "
+                            "lesson holds (500 characters) is saved as a fact and "
+                            "pinned."
                         ),
                     },
                 },
