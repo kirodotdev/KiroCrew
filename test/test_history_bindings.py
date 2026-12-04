@@ -135,7 +135,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "delete_in_flight": ("function", "1eda252b53bd", "history_locks"),
     "delete_in_flight_window": ("function", "e1e3936a7475", "history_locks"),
     "delete_memory_consolidation_session": ("function", "8cd62139c6bd", "history"),
-    "delete_session": ("function", "822cf7171de0", "history"),
+    "delete_session": ("function", "645f31524fff", "history"),
     "derivation_hold": ("function", "dfeef8bbc1c0", "history_derivation"),
     "derive_messages": ("function", "d4d3f09b758c", "history_derivation"),
     "derive_messages_chained": ("function", "d4d3f09b758c", "history_derivation"),
