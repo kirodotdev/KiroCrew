@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -480,7 +481,7 @@ def test_an_unlistable_worktree_table_is_refused(repo, tmp_path, monkeypatch):
 
 def test_a_repository_with_a_checkout_filter_is_refused(repo, tmp_path):
     marker = tmp_path / "filter-ran"
-    _git(repo, "config", "filter.evil.smudge", f"touch {marker}; cat")
+    _git(repo, "config", "filter.evil.smudge", f"touch {shlex.quote(str(marker))}; cat")
     with pytest.raises(cw.WorktreeRefused, match="checkout filter"):
         cw.ensure("atlas", str(tmp_path / "ws-atlas"), repo)
     assert not marker.exists()
@@ -761,7 +762,12 @@ def test_removal_keeps_a_worktree_whose_repository_names_a_filter(repo, tmp_path
     """``worktree remove`` checks the files for changes, which can run a clean filter."""
     ws = str(tmp_path / "ws-atlas")
     found = cw.ensure("atlas", ws, repo)
-    _git(repo, "config", "filter.evil.clean", f"touch {tmp_path / 'filter-ran'}; cat")
+    _git(
+        repo,
+        "config",
+        "filter.evil.clean",
+        f"touch {shlex.quote(str(tmp_path / 'filter-ran'))}; cat",
+    )
     assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
     assert os.path.isdir(found.path)
     assert not (tmp_path / "filter-ran").exists()
