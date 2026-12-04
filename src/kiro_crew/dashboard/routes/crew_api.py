@@ -47,6 +47,7 @@ from kiro_crew.dashboard import (
     crew_api_approvals,
     crew_api_conversations,
     crew_api_grant_requests,
+    crew_api_idempotency,
     handlers,
 )
 from kiro_crew.dashboard.crew_api_artifact_changes import (
@@ -121,6 +122,8 @@ def register(app: web.Application) -> None:
         owner_route(crew_api_approvals.decide_approval, "crew_api.approvals.decide"),
     )
     app.router.add_get("/v1/models", api_models)
+    # One store for the Idempotency-Key of every Public POST that reads it.
+    app[crew_api_idempotency.STORE_KEY] = crew_api_idempotency.IdempotencyStore()
     app.router.add_post("/v1/responses", api_responses)
     # One store for the four response routes: the records and the running turns.
     app[STORE_KEY] = ResponseStore()
