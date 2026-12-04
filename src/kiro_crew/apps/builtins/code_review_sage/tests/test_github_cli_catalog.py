@@ -107,6 +107,5 @@ def test_the_poster_commands_are_the_calls_its_session_is_told_to_make() -> None
     assert "DELETE repos/<owner>/<repo>/pulls/<number>/reviews/<review_id>" in task
     post = ["api", "--method", "POST", "repos/o/r/pulls/7/reviews", "--input", "-"]
     delete = ["api", "--method", "DELETE", "repos/o/r/pulls/7/reviews/55"]
-    assert {catalog.match(args, _declared()).command.id for args in (post, delete)} == (
-        _POSTER_COMMANDS
-    )
+    matched = [catalog.match(args, _declared()) for args in (post, delete)]
+    assert {m.command.id for m in matched if m is not None} == _POSTER_COMMANDS

@@ -294,8 +294,9 @@ def test_the_poster_commands_match_its_calls_and_nothing_wider():
     """The two calls the poster session makes, as the catalog holds them."""
     post = ["api", "--method", "POST", "repos/o/r/pulls/7/reviews", "--input", "-"]
     delete = ["api", "--method", "DELETE", "repos/o/r/pulls/7/reviews/55"]
-    assert gh_catalog.match(post, POSTER_COMMANDS).command.id == POSTER_COMMANDS[0]
-    assert gh_catalog.match(delete, POSTER_COMMANDS).command.id == POSTER_COMMANDS[1]
+    for args, command in ((post, POSTER_COMMANDS[0]), (delete, POSTER_COMMANDS[1])):
+        matched = gh_catalog.match(args, POSTER_COMMANDS)
+        assert matched is not None and matched.command.id == command, args
     for refused in (
         [*delete, "--input", "-"],
         ["api", "--method", "DELETE", "repos/o/r/pulls/7/reviews/55/comments"],
