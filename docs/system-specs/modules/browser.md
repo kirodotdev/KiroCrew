@@ -657,7 +657,13 @@ origin passes the same check a sign makes now (not a sign-in
 host, the live settings, the governance ceiling). There is no limit on how many
 origins one page names. The provider gets `target.reason` `page_request` and an
 empty sign-in URL, never the page's: the page built that URL, so the provider starts
-its own sign-in at the origin. Each (context, host) is asked at most once per 30 s,
+its own sign-in at the origin. Its `target.start_url` is the URL on that origin the
+request was redirected from (path, no query; kept from the tab's
+`Network.requestWillBeSent`, matched by the paused request's `networkId`) when the
+caller's URL gate passes it, else empty: an API gateway host serves under a path
+and answers its root with a 403 that redirects nowhere. Where a moved or unlisted
+host's page gets an empty sign-in URL, `start_url` is that page the same way.
+Each (context, host) is asked at most once per 30 s,
 signed or not, and one at a time. The request stays failed and is never re-sent:
 after its cross-origin redirect to the sign-in host the browser would send it again
 with `Origin: null`, which a console's API refuses. The guard re-opens nothing; a
