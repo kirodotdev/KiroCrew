@@ -65,7 +65,11 @@ from kiro_crew.sel import sel
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.slack import thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
-from kiro_crew.slack.channel_crew import context_template, resolve_channel_crew
+from kiro_crew.slack.channel_crew import (
+    chat_runs_bot,
+    context_template,
+    resolve_channel_crew,
+)
 from kiro_crew.slack.channel_policy import channel_refusal
 from kiro_crew.slack.format import escape_mrkdwn
 from kiro_crew.slack.handler import (
@@ -797,19 +801,29 @@ async def handle_message_transport(
         # binding -- a thread value equal to it is that binding restored from the
         # transcript header by ``_hydrate_thread_overrides`` -- or the thread's own
         # agent (``!bot`` puts a thread on a Crew Bot; a name that is no
-        # ``config.agents`` key resolves to nothing and passes through), and the
-        # session is Slack's own: a dashboard-linked session keeps its slot's project.
+        # ``config.agents`` key resolves to nothing and passes through). A
+        # dashboard-linked session runs it only when that chat runs that Bot, and
+        # is passed no cwd.
         # ``_agent`` stays the record's name for the transcript header; the
         # context builder takes the record's template (``context_template``).
         _channel_crew = (
             await asyncio.to_thread(resolve_channel_crew, _agent)
             if _agent in (_thread_agents.get(session_key), agent_override)
-            and is_slack_born(session_key)
             else None
         )
+        if (
+            _channel_crew is not None
+            and not is_slack_born(session_key)
+            and not await asyncio.to_thread(
+                chat_runs_bot, session_key, _channel_crew.crew_agent, conversation_log
+            )
+        ):
+            _channel_crew = None
         _context_agent = await asyncio.to_thread(context_template, _agent, _channel_crew)
         _alloc: dict[str, Any] = (
-            _channel_crew.allocation_kwargs() if _channel_crew else {"agent": _agent}
+            _channel_crew.allocation_kwargs(with_cwd=is_slack_born(session_key))
+            if _channel_crew
+            else {"agent": _agent}
         )
         # The claim token is minted inside the acquire, the instant get_or_create
         # returns and before any await, so the fenced re-projection reads this
