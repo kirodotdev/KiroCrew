@@ -5343,8 +5343,6 @@
       "scroll_suggestions_right": "向右滚动建议",
       "send_now": "立即发送",
       "send_now_2": "立即发送：{{option}}",
-      "action_closes_this_session": "关闭会话 — {{label}}",
-      "action_click_again_to_close": "再次点击以关闭 — {{label}}",
       "action_note": "作为备注添加到聊天：{{label}}",
       "action_note_failed": "备注未保存。请重试。"
     },

@@ -88,8 +88,9 @@ with the process-local `chunk_generation()` as `turn_gen`. While a turn is in
 flight the row also carries `run_started_ts`, the epoch second
 (`run_clock.wall_now()`, read with the `_run_started_at` stamp the run's final
 `chat_done` measures `run_seconds` from) that the chat's running-turn clock
-(`TurnClock.tsx`) counts up from; it is null while no turn is in flight or the
-run has no stamp. A slot-detail history
+(`TurnClock.tsx`) counts up from, once the turn has run past
+`chatCompleteOfferSeconds()` (a shorter turn shows no clock); it is null while
+no turn is in flight or the run has no stamp. A slot-detail history
 reply carries the pair when its `running` value describes a numbered turn or an
 ended turn. During the send handler's admission-only reservation, `running` is
 true before a numbered turn exists, so slot detail omits both fields and the

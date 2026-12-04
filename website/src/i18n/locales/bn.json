@@ -5480,8 +5480,6 @@
       "scroll_suggestions_right": "প্রস্তাবগুলো ডানে স্ক্রল করুন",
       "send_now": "এখনই পাঠান",
       "send_now_2": "এখনই পাঠাও: {{option}}",
-      "action_closes_this_session": "সেশন বন্ধ করো — {{label}}",
-      "action_click_again_to_close": "বন্ধ করতে আবার ক্লিক করো — {{label}}",
       "action_note": "নোট হিসেবে চ্যাটে যোগ করো: {{label}}",
       "action_note_failed": "নোটটি সংরক্ষিত হয়নি। আবার চেষ্টা করো।"
     },
