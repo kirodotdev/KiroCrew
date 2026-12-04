@@ -430,6 +430,15 @@ class _SlackHttpResponse:
     async def text(self) -> str:
         return self._body
 
+    def raise_for_status(self) -> None:
+        # slack-sdk 3.49+ calls this on every response, as aiohttp's real
+        # ClientResponse does. Without it even a 200 fails before the SDK can
+        # turn a 4xx/5xx into SlackApiError.
+        if self.status >= 400:
+            raise aiohttp.ClientResponseError(
+                MagicMock(), (), status=self.status, message=f"HTTP {self.status}"
+            )
+
 
 class _SlackHttpSession:
     """Stands in for the aiohttp session under slack_sdk's AsyncWebClient."""
@@ -468,6 +477,20 @@ class _SlackHttpSession:
         self.stored.append(payload)
         body = json.dumps({"ok": True, "ts": f"1712793600.00000{len(self.posts)}"})
         return _SlackHttpResponse(200, "application/json", body)
+
+
+@pytest.mark.parametrize(
+    ("status", "raises"),
+    [(200, False), (302, False), (400, True), (429, True), (502, True)],
+)
+def test_slack_http_fake_matches_aiohttp_raise_for_status(status, raises):
+    response = _SlackHttpResponse(status, "application/json", "{}")
+    if raises:
+        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+            response.raise_for_status()
+        assert exc_info.value.status == status
+    else:
+        response.raise_for_status()
 
 
 async def _send_through_the_real_sdk(first_answer: str, *, caller_blocks: bool):
