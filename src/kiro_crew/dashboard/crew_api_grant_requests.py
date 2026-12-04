@@ -42,6 +42,8 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         "user_code": view["user_code"],
         "requested_scopes": view["requested_scopes"],
         "requested_bots": view["requested_bots"],
+        # What a requested scope means, for the scopes the owner must be told about.
+        "scope_notices": view["scope_notices"],
         "created_at": view["created_at"],
         "expires_at": view["expires_at"],
         "decided_at": view["decided_at"],
@@ -51,6 +53,9 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         **({"granted_scopes": view["granted_scopes"]} if "granted_scopes" in view else {}),
         # Present only on an approved request: the Bots the owner gave, which may be none.
         **({"granted_bots": view["granted_bots"]} if "granted_bots" in view else {}),
+        # Present only on an approved request: the memory setting given with bots:chat,
+        # null when that scope was not given.
+        **({"granted_memory": view["granted_memory"]} if "granted_memory" in view else {}),
     }
 
 
@@ -149,6 +154,8 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
         "app": {"name": view["client_name"], "icon_url": None},
         "scopes": view["scopes"],
         "bots": view["bots"],
+        # The memory setting of its conversations with a Bot; null without bots:chat.
+        "memory": view["memory"],
         "status": view["status"],
         "created_at": view["created_at"],
         "expires_at": view["expires_at"],
@@ -237,6 +244,10 @@ async def decide_grant_request(request: web.Request) -> web.Response:
     ):
         return _error(400, "invalid_request", "scopes must be a list of strings")
     approve = body["decision"] == "approve"
+    # The memory setting of a grant that holds bots:chat. Left out, it is read.
+    memory = body.get("memory") if approve else None
+    if approve and "memory" in body and memory not in la.MEMORY_SETTINGS:
+        return _error(400, "invalid_request", "memory must be read, read_write or none")
     request_id = request.match_info["request_id"]
     try:
         pending = await asyncio.to_thread(
@@ -283,6 +294,7 @@ async def decide_grant_request(request: web.Request) -> web.Response:
                 scopes if approve else None,
                 bots=bots,
                 identities=identities,
+                memory=memory,
                 caller=subject,
             )
         )
@@ -294,6 +306,8 @@ async def decide_grant_request(request: web.Request) -> web.Response:
         return _error(400, "invalid_scope", "scopes must be a subset of the requested scopes")
     except la.BotsNotRequested:
         return _error(400, "invalid_request", "bots must be a subset of the requested bots")
+    except la.MemorySettingUnknown:
+        return _error(400, "invalid_request", "memory must be read, read_write or none")
     except Exception:
         # The record cannot be read or written, or the audit row failed.
         return _error(*_UNAVAILABLE)

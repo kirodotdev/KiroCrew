@@ -35,6 +35,8 @@ on:
       - "scripts/adoption_pin.py"
       - "src/kiro_crew/apps/point_grants.py"
       - "src/kiro_crew/apps/backend_sdk/__init__.py"
+      - "src/kiro_crew/apps/audit_sdk.py"
+      - "src/kiro_crew/apps/agent_mcp_policy_entry.py"
       - "src/kiro_crew/apps/app_sdk_level.py"
       - "src/kiro_crew/apps/version.py"
       - "src/kiro_crew/apps/builtin_adoption_*.py"

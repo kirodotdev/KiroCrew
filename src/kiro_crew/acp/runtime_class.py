@@ -414,6 +414,10 @@ class AcpRuntime:
         # declared ``secretStorage`` (``agent.kas_persist_mcp_sign_in``); None
         # otherwise, and those requests then get -32601. Set at each handshake.
         self._mcp_secret_server: kas_secret_storage.SecretStorageServer | None = None
+        # Whether this process's handshake declared ``mcpApps`` (``kas_mcp_apps``),
+        # so its engine names MCP Apps and takes ``_kiro/mcp/callTool``. Set at each
+        # handshake.
+        self._mcp_apps_declared = False
         # Per MCP OAuth client (url, client id), the digest (never the value) of the
         # last secret this process's engine took through ``setClientSecret``
         # (``kas_client_secret``). Reset at each handshake.

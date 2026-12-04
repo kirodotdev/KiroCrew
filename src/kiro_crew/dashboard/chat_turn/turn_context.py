@@ -950,8 +950,8 @@ def _require_session_memory_assignment(session_key: str, memory_store: str | Non
     execution = read_session_execution(session_key)
     if execution is not None and execution.store.store_id != (memory_store or "default"):
         raise UnknownMemoryStore(
-            "This conversation retains its member memory assignment. "
-            "Restore that member binding or open a new conversation."
+            "This conversation keeps the memory it started with. "
+            "Restore that memory or open a new conversation."
         )
 
 

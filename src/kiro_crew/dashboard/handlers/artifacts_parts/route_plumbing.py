@@ -1,9 +1,9 @@
 """The request plumbing every artifact route shares.
 
 JSON and error responses, the owner gate on write routes (``_non_owner_refusal``), the
-capped JSON body read, the saving session's key and source, the SEL audit record, the
-live-refresh broadcast, the off-loop store runner, folder-reference resolution and the
-publish governance refusal.
+capped JSON body read, the saving session's key and source, the app whose own token is
+saving (``creating_app``), the SEL audit record, the live-refresh broadcast, the off-loop
+store runner, folder-reference resolution and the publish governance refusal.
 """
 
 from __future__ import annotations
@@ -121,6 +121,29 @@ def _is_agent_call(request: web.Request) -> bool:
     alone would take a socket agent for the person. Never read from the body.
     """
     return "X-Internal-Secret" in request.headers or request.get("internal_auth") is True
+
+
+def creating_app(request: web.Request) -> str:
+    """The installed app whose own app token authenticated *request*, else ``""``.
+
+    The identity an artifact's ``created_by_app`` mark is written from, and the one an
+    app's delete of its own artifact is judged by. It is the app claim token auth
+    verified on an app token (``request["auth_token"]`` set), never a body field or a
+    header. The internal-secret transport is no app's, even where token auth derived an
+    app from its calling session: that secret proves only that the call came from
+    inside, and a process in an agent sandbox can read it. A claim that is not an
+    admissible app name (a dashboard user's empty claim, a Crew API grant's
+    ``local-grant:`` claim) is no app's either.
+    """
+    # Inside the function: a module-level import would add a name the facade serves.
+    from kiro_crew.apps.manifest_names import app_name_error  # noqa: PLC0415
+
+    if request.get("internal_auth") is True or not request.get("auth_token"):
+        return ""
+    claim = request.get("app")
+    if not isinstance(claim, str) or not claim or app_name_error(claim) is not None:
+        return ""
+    return claim
 
 
 async def _non_owner_refusal(request: web.Request, operation: str) -> web.Response | None:

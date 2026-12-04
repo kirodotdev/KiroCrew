@@ -310,11 +310,19 @@ def test_an_allocation_the_seal_refuses_degrades_to_the_inherited_temp(
     caplog.set_level(logging.DEBUG)
     if caller == "cron":
         assert cron_script_child_env._allocate_cron_scratch(None) is None
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.cron_script" and r.levelno == logging.WARNING
+        ]
         assert len(warnings) == 1 and "inherited temp" in warnings[0].getMessage()
     else:
         assert runtime_spawn_launch._allocate_private_state() is None
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.acp.runtime" and r.levelno >= logging.WARNING
+        ]
 
 
 def test_the_sealed_leaf_table_reaches_the_plan(

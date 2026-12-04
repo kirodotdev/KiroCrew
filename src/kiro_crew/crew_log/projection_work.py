@@ -124,6 +124,7 @@ _WORK_BASELINE_FIELDS: Final[tuple[str, ...]] = (
     "status",
     "reason",
     "wake_at",
+    "pending_wake_at",
     "summary",
     "artifacts",
     "pr",
@@ -398,7 +399,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         for name in _WORK_BASELINE_FIELDS:
             if name in data:
                 item[name] = _work_field(name, data[name])
-        for held in ("ask", "discussion"):
+        for held in ("ask", "discussion", "pending_wake_at"):
             if item.get(held) is None:
                 # Held only while set, as the store's record holds it.
                 item.pop(held, None)
@@ -622,10 +623,17 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             carried = data.get("pending_since")
             running = item["verdict"] == "pending" and isinstance(carried, str) and bool(carried)
             item["pending_since"] = _work_stamp(carried, stamp_ms) if running else None
+            # Every verdict replaces the recheck time too; held only while set.
+            recheck = _work_field("pending_wake_at", data.get("pending_wake_at"))
+            if recheck and item["verdict"] == "pending":
+                item["pending_wake_at"] = recheck
+            else:
+                item.pop("pending_wake_at", None)
         elif action == "accept":
             # A pending run and a verdict belong to the bar they measured; the new
             # bar starts with neither.
             item["pending_since"] = None
+            item.pop("pending_wake_at", None)
             item["verdict"] = None
         elif action == "retire":
             # A retire that left the item unbound logs the pair as "", which the
@@ -732,7 +740,7 @@ def _work_field(name: str, value: Any) -> Any:
         return coerce_discussion(value)
     if name == "reason":
         return _work_reason(value)
-    if name == "wake_at":
+    if name in ("wake_at", "pending_wake_at"):
         return _work_text(name, value) or None
     if name in ("verdict", "worker_session_key", "worker_instance_id", "status"):
         return _work_text(name, value) if value is not None else None

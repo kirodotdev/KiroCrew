@@ -68,7 +68,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     received: list[dict] = []
 
     class FakeClient:
-        def __init__(self, server: str, session_key: str = "") -> None:
+        def __init__(self, server: str, session_key: str = "", answer_by=None) -> None:
             pass
 
         def call_tool(self, name: str, arguments: dict) -> str:
@@ -225,7 +225,7 @@ def test_an_argument_json_cannot_hold_fails_before_the_kept_server_is_touched(
     lifecycle: list[str] = []
 
     class SerializingClient:
-        def __init__(self, server: str, session_key: str = "") -> None:
+        def __init__(self, server: str, session_key: str = "", answer_by=None) -> None:
             lifecycle.append("start")
 
         def call_tool(self, name: str, arguments: dict) -> str:

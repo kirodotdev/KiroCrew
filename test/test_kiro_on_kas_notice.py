@@ -136,7 +136,16 @@ def test_delivery_after_a_v3_verdict_sends_one_bell_note(home, monkeypatch):
         notice.NOTE_BODY,
         url=notice.NOTE_URL,
         channel=notice.NOTE_CHANNEL,
+        i18n={"id": "kiro_cli_on_kas"},
     )
+    # The English dashboard copy the note names must say what the note stores.
+    import json
+    from pathlib import Path
+
+    catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+    copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+    assert copy["systemNote"]["kiro_cli_on_kas_title"] == notice.NOTE_TITLE
+    assert copy["systemNote"]["kiro_cli_on_kas_body"] == notice.NOTE_BODY
 
 
 def test_a_failed_floor_sends_nothing(home, monkeypatch):

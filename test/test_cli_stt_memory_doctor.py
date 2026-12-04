@@ -6,6 +6,7 @@ The full report (``TestDoctor``) is in ``test_cli.py``; the MCP section is in
 
 import contextlib
 import json
+import logging
 import os
 import sys
 import urllib.error
@@ -696,6 +697,7 @@ class TestDoctorEmbeddings:
         missing_libs: dict | None = None,
         lib_path_override: str | None = None,
         dropped_lib_path: str | None = None,
+        loader=None,
     ):
         """Run _doctor with the embedding and library-path state stubbed.
 
@@ -715,7 +717,9 @@ class TestDoctorEmbeddings:
             monkeypatch.setenv("LLAMA_CPP_LIB_PATH", lib_path_override)
 
         monkeypatch.setattr(doc, "dropped_inherited_lib_path", lambda: dropped_lib_path)
-        monkeypatch.setattr(doc, "_load_llama_class", lambda: object if runtime_ok else None)
+        monkeypatch.setattr(
+            doc, "_load_llama_class", loader or (lambda: object if runtime_ok else None)
+        )
         monkeypatch.setattr(
             doc, "_platform_libs_dirname", lambda: "macos_arm64" if platform_supported else None
         )
@@ -749,6 +753,67 @@ class TestDoctorEmbeddings:
         # A COMPLETE payload that still fails to load must not be blamed on
         # packaging — that would send the user reinstalling for nothing.
         assert "incomplete" not in out
+
+    def test_doctor_names_why_the_loader_refused_the_runtime(
+        self, tmp_path, capsys, monkeypatch, caplog
+    ):
+        """A refusal the loader states only in its log record is named in the row."""
+        from kiro_crew import embeddings_native
+
+        caplog.set_level(logging.WARNING, logger=embeddings_native.logger.name)
+
+        def refusing_loader():
+            embeddings_native.logger.warning(
+                "Bundled Linux x86_64 llama.cpp runtime requires CPU features %s; "
+                "this host is missing %s.",
+                "avx2, fma",
+                "avx2",
+            )
+            return None
+
+        self._run_doctor(
+            tmp_path, monkeypatch, runtime_ok=False, model_present=False, loader=refusing_loader
+        )
+        out = capsys.readouterr().out
+        row = out.split("runtime:     ❌ vendored runtime failed to load\n", 1)[1]
+        assert row.startswith(
+            "               Bundled Linux x86_64 llama.cpp runtime requires CPU features "
+            "avx2, fma; this host is missing avx2.\n"
+        )
+
+    def test_doctor_names_the_refusal_under_an_error_log_level(
+        self, tmp_path, capsys, monkeypatch, caplog
+    ):
+        """``agent.log_level=ERROR`` neither hides the refusal nor logs it anywhere."""
+        from kiro_crew import embeddings_native
+
+        loader_log = embeddings_native.logger
+        # What _setup_cli_logging does with that setting: kiro_crew, the parent.
+        caplog.set_level(logging.ERROR, logger="kiro_crew")
+        # At NOTSET the handler shows any loader record that propagates to root.
+        caplog.handler.setLevel(logging.NOTSET)
+        before = (loader_log.level, loader_log.propagate)
+
+        def refusing_loader():
+            embeddings_native.logger.warning(
+                "Bundled Linux x86_64 llama.cpp runtime requires CPU features %s; "
+                "this host is missing %s.",
+                "avx2, fma",
+                "avx2",
+            )
+            return None
+
+        self._run_doctor(
+            tmp_path, monkeypatch, runtime_ok=False, model_present=False, loader=refusing_loader
+        )
+        out = capsys.readouterr().out
+        row = out.split("runtime:     ❌ vendored runtime failed to load\n", 1)[1]
+        assert row.startswith(
+            "               Bundled Linux x86_64 llama.cpp runtime requires CPU features "
+            "avx2, fma; this host is missing avx2.\n"
+        )
+        assert [r for r in caplog.records if r.name == loader_log.name] == []
+        assert (loader_log.level, loader_log.propagate) == before
 
     def test_doctor_names_the_missing_native_libs(self, tmp_path, capsys, monkeypatch):
         """An incomplete shipped payload names the absent files.

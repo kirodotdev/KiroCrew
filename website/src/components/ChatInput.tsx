@@ -2,13 +2,15 @@ import { useRef, useEffect, useLayoutEffect, useMemo, useCallback, useId, useSta
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
 import { useGuidePredicate } from '../guide/guidePredicates'
 import { markComposerResize } from '../utils/composerResize'
-import { ArrowUp, Loader2, RotateCw, Sparkles, Target, CheckCircle, Lock, FolderOpen, ClipboardList, Terminal, Clock, X } from 'lucide-react'
+import { ArrowUp, Loader2, RotateCw, Sparkles, Target, CheckCircle, Lock, FolderOpen, GitBranch, GitCommitHorizontal, ClipboardList, Terminal, Clock, X } from 'lucide-react'
 import SketchDialog from './SketchDialog'
 import QuoteCard from '../pages/chat/QuoteCard'
 import CopyBranchButton from './CopyBranchButton'
 import ProjectAwsProfileStatus from './ProjectAwsProfile'
 import { useSlotRemoteEnvironment } from './sessionEnvironmentHooks'
+import { OverrideScrollBox } from './chat-input/OverrideScrollBox'
 import { ApprovalActions } from './chat-input/ApprovalActions'
+import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
 import { DenyOverrideWarning } from './DenyOverrideDropdown'
 import { OverlayPortal } from './overlayRoot'
 import { useQueryClient } from '@tanstack/react-query'
@@ -31,6 +33,7 @@ import { useComposerInlineMarkdown } from '../hooks/useComposerInlineMarkdown'
 import { useComposerArrowKeyHistory } from '../hooks/useComposerArrowKeyHistory'
 import { useComposerSendMode } from '../hooks/useComposerSendMode'
 import { useComposerSettings } from './chat-input/composerSettings'
+import { useChatSetting } from '../hooks/useChatSetting'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { usePressActivation } from '../hooks/usePressActivation'
 import { isTouchDevice } from '../utils/isTouchDevice'
@@ -269,7 +272,7 @@ function ChatInput({
   followUpError,
   followUpAction,
   onFollowUpAction,
-  followUpActionNeedsSecondClick,
+  followUpActionNeedsSecondClick, followUpNotes, onFollowUpNote,
   pasteBlocks: pasteBlocksProp = [],
   onPasteBlocksChange: onPasteBlocksChangeProp,
   showFullPastes: showFullPastesProp,
@@ -382,6 +385,7 @@ function ChatInput({
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat,
   } = approval
+  const GhostScrollBox = approvalDenyRule ? OverrideScrollBox : 'div'
   const activeSlot = slotId
   // Read the composer-spellcheck preference here rather than as a prop, so every
   // render site of this component honours it and none can forget to pass it.
@@ -404,6 +408,7 @@ function ChatInput({
   const { showFullPastes, showContextPct, showContextTokens } = useComposerSettings({
     showFullPastes: showFullPastesProp, showContextPct: showContextPctProp, showContextTokens: showContextTokensProp,
   })
+  const fencePastedCode = useChatSetting('fencePastedCode')
 
   // Stop button: killing-state escape hatch (re-enable after 15s)
   const { escaped: killingEscaped } = useStopEscapeHatch(stopState)
@@ -735,7 +740,7 @@ function ChatInput({
   const {
     mirrorRef, hoverRef, pastePreviewPanelId, setPastePreviewPanelId, rawPasteRef, noteKeyDown,
     handleTokenKey, handlePaste, handleTextareaClick, handleSelectSnap, handleCopy, handleCut,
-  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
+  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
   // The textarea's Cmd/Ctrl+Shift+Enter optimize chord, for the Lexical
   // composer. Unset when the host opted out of the optimizer, so the chord
   // falls through to the send rules there too.
@@ -798,7 +803,7 @@ function ChatInput({
   // measurement waits for a strip box that would never appear.
   const hasQuote = !!pendingQuote
   const uploadsRunning = useComposerUploadsRunning(uploadSlot)
-  const { terminalHeaderRef, fileStripRef, sessionStripRef, uploadStripRef, stripH } = useStripHeights({
+  const { terminalHeaderRef, fileStripRef, sessionStripRef, stripH } = useStripHeights({
     terminalActive: terminal.active, pendingFilesCount: pendingFiles.length, pendingDirsCount: pendingDirs.length, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef,
   })
   /** True when the composer holds something a send would carry.
@@ -1031,9 +1036,9 @@ function ChatInput({
       )}
 
       {/* Ghost follow-up bubbles floating above input */}
-      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (followUpAction && onFollowUpAction)) && onFollowUpSelect && (
+      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (followUpAction && onFollowUpAction) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
           <FollowUpBar options={followUpOptions ?? NO_FOLLOW_UP_OPTIONS} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError}
-            action={onFollowUpAction ? followUpAction : null} onAction={onFollowUpAction} actionNeedsSecondClick={followUpActionNeedsSecondClick} actionScope={slotId} />
+            action={onFollowUpAction ? followUpAction : null} onAction={onFollowUpAction} actionNeedsSecondClick={followUpActionNeedsSecondClick} actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
       )}
 
       {/* Tip / folder-suggestion band — LAST above the composer so it always
@@ -1120,7 +1125,10 @@ function ChatInput({
             exit={{ opacity: 0, y: 8 }}
             transition={{ type: 'spring', damping: 25, stiffness: 300, mass: 0.8 }}
           >
-          <div className={`bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] ${showGhost ? 'rounded-2xl' : 'rounded-t-2xl border-b border-[color:var(--glass-edge)]'} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`}>
+          {/* The mirror and warning scroll so the buttons fit in a short pane.
+              shortcut: a sub-agent's task line gives way with them and is cut, not
+              scrolled; make it scroll if a cut line is ever reported. */}
+          <div data-testid="approval-card" {...{ [DOCK_CARD_ATTR]: '' }} className={`bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] ${showGhost ? 'rounded-2xl' : 'rounded-t-2xl border-b border-[color:var(--glass-edge)]'} ${approvalDenyRule ? `flex flex-col ${DOCK_CARD_MAX_H}` : ''} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`}>
               <AnimatePresence initial={false}>
                   {showGhost && (
                       <motion.div
@@ -1130,8 +1138,9 @@ function ChatInput({
                           exit={{ height: 0, opacity: 0, y: -6 }}
                           transition={{ type: 'spring', damping: 24, stiffness: 280, mass: 0.7 }}
                           style={{ overflow: 'hidden' }}
+                          className="flex flex-col min-h-0"
                       >
-                          <div className="px-3.5 pt-2.5 pb-1">
+                          <GhostScrollBox className="px-3.5 pt-2.5 pb-1" data-testid="approval-ghost-scroll">
                               <div className="inline-flex items-start gap-1 text-[13px] font-mono px-2 py-0.5">
                                   <Lock size={12} className="text-warn shrink-0" style={{ marginTop: '3px' }} />
                                   <span className="text-muted break-words min-w-0 line-clamp-2">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} />
@@ -1151,14 +1160,15 @@ function ChatInput({
                                   barColor="color-mix(in srgb, var(--warn) 70%, transparent)"
                                   layoutId={`ghost-tool-detail-${approvalToolCallId || approvalId}`}
                                   compact
+                                  payloadTabStop={!!approvalDenyRule}
                               />
-                          </div>
-                          <div className="mx-3.5 h-px bg-[color-mix(in_srgb,var(--warn)_25%,transparent)]" />
+                          </GhostScrollBox>
+                          <div className="mx-3.5 h-px shrink-0 bg-[color-mix(in_srgb,var(--warn)_25%,transparent)]" />
                       </motion.div>
                   )}
               </AnimatePresence>
               <ApprovalSubagentTask task={approvalSubagentTask} />
-              <div className="flex items-center gap-1.5 px-3.5 py-2.5 select-none flex-wrap">
+              <div className="flex items-center gap-1.5 px-3.5 py-2.5 select-none flex-wrap shrink-0" data-testid="approval-actions-row">
                   {!showGhost && <>
                       <Lock size={12} className="text-warn shrink-0" />
                       <span className="text-[13px] font-mono text-muted truncate flex-1 min-w-0">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} />
@@ -1273,11 +1283,9 @@ function ChatInput({
 
       {/* Only for a host that takes files: with no handler a picked file would go
           nowhere, and the hidden input would still be a keyboard tab stop. */}
+      {onUploadFiles && <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple accept={FILE_ACCEPT} className="sr-only" onFiles={onUploadFiles} />}
       {onUploadFiles && (
-        <>
-          <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple accept={FILE_ACCEPT} className="sr-only" onFiles={onUploadFiles} />
-          <SketchDialog open={sketchOpen} onOpenChange={setSketchOpen} onInsert={onUploadFiles} returnFocusRef={composerAnchorRef} />
-        </>
+        <SketchDialog open={sketchOpen} onOpenChange={setSketchOpen} onInsert={onUploadFiles} returnFocusRef={composerAnchorRef} />
       )}
       {appActions.popover}
 
@@ -1402,8 +1410,10 @@ function ChatInput({
         )}
         </AnimatePresence>
         <SessionRefStrip refs={pendingSessions} onRemove={onRemoveSessionRef} rootRef={sessionStripRef} />
-        <UploadingStrip slot={uploadSlot} rootRef={uploadStripRef} focusAfterLast={() => { const trigger = plus.plusBtnRef.current; if (trigger) trigger.focus(); else composerControl()?.focus() }} />
-        <FilePreviewStrip files={pendingFiles} dirs={pendingDirs} resizedInfo={resizedInfo} onRemove={removeFileEndingUndoBurst} onRemoveDir={removeDirEndingUndoBurst} rootRef={fileStripRef} />
+        <FilePreviewStrip
+          files={pendingFiles} dirs={pendingDirs} resizedInfo={resizedInfo} onRemove={removeFileEndingUndoBurst} onRemoveDir={removeDirEndingUndoBurst} rootRef={fileStripRef}
+          trailing={uploadsRunning && <UploadingStrip slot={uploadSlot} focusAfterLast={() => { const trigger = plus.plusBtnRef.current; if (trigger) trigger.focus(); else composerControl()?.focus() }} />}
+        />
 
         {/* Why Send is dimmed, in words, while a draft waits on an attachment.
             The Send tooltip alone reaches no touch, keyboard or screen-reader
@@ -1523,6 +1533,7 @@ function ChatInput({
                 onChange={handleLexicalChange}
                 onBlocksChange={onPasteBlocksChange}
                 showFullPastes={showFullPastes}
+                fencePastedCode={fencePastedCode}
                 onSend={sendOrOptimize}
                 onOptimizeChord={lexicalOptimizeChord}
                 onUploadFiles={onUploadFiles}
@@ -1957,7 +1968,10 @@ function ChatInput({
                   does not supply it). */}
               <CopyBranchButton
                 branch={projectBranch}
-                label={projectDetached ? 'commit' : 'branch name'}
+                label={projectDetached ? i18nT('components.chatInput.git_commit') : i18nT('components.chatInput.git_branch')}
+                icon={projectDetached
+                  ? <GitCommitHorizontal size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />
+                  : <GitBranch size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />}
                 className="max-w-[220px] font-mono opacity-70 hover:opacity-100 hover:text-text"
               />
             </>

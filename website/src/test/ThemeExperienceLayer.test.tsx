@@ -676,6 +676,64 @@ describe('ThemeExperienceLayer', () => {
     unmount()
   })
 
+  it('plays no theme notification sound while notification sound is switched off', () => {
+    localStorage.setItem('mc-theme-consent-bikini-bottom', 'consented-v2')
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ enabled: false, perCategory: { all: 'chime' } }))
+    const AudioMock = vi.fn(() => ({
+      loop: false,
+      play: () => Promise.resolve(),
+      pause() {},
+      addEventListener() {},
+    }))
+    ;(globalThis as unknown as { Audio: unknown }).Audio = AudioMock
+    setTheme({
+      assets: l2Assets({
+        audio: {
+          triggers: { notification: { src: 'audio/chime.wav', volume: 0.5 } },
+          ambient: null,
+        },
+      }),
+    })
+    const { unmount } = render(<ThemeExperienceLayer />)
+    window.dispatchEvent(new CustomEvent('mc-notification', { detail: { kind: 'cron' } }))
+    expect(AudioMock).not.toHaveBeenCalled()
+    // Switched back on, the same notification plays the theme's sound once.
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ enabled: true, perCategory: { all: 'chime' } }))
+    window.dispatchEvent(new CustomEvent('mc-notification', { detail: { kind: 'cron' } }))
+    expect(AudioMock).toHaveBeenCalledTimes(1)
+    expect(AudioMock).toHaveBeenCalledWith(expect.stringContaining('/audio/chime.wav'))
+    unmount()
+  })
+
+  it('plays no theme message-received sound while notification sound is switched off', () => {
+    localStorage.setItem('mc-theme-consent-bikini-bottom', 'consented-v2')
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ enabled: false, perCategory: { all: 'chime' } }))
+    const AudioMock = vi.fn(() => ({
+      loop: false,
+      play: () => Promise.resolve(),
+      pause() {},
+      addEventListener() {},
+    }))
+    ;(globalThis as unknown as { Audio: unknown }).Audio = AudioMock
+    setTheme({
+      assets: l2Assets({
+        audio: {
+          triggers: { 'message-received': { src: 'audio/reply.wav', volume: 0.4 } },
+          ambient: null,
+        },
+      }),
+    })
+    const { unmount } = render(<ThemeExperienceLayer />)
+    window.dispatchEvent(new CustomEvent('mc-theme-sound', { detail: { trigger: 'message-received' } }))
+    expect(AudioMock).not.toHaveBeenCalled()
+    // Switched back on, the next reply plays the theme's sound once.
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ enabled: true, perCategory: { all: 'chime' } }))
+    window.dispatchEvent(new CustomEvent('mc-theme-sound', { detail: { trigger: 'message-received' } }))
+    expect(AudioMock).toHaveBeenCalledTimes(1)
+    expect(AudioMock).toHaveBeenCalledWith(expect.stringContaining('/audio/reply.wav'))
+    unmount()
+  })
+
   // ── §3.1 manifest-driven overlay placement ──
   it('renders a declared corner overlay with corner placement and a legacy string overlay fullscreen', () => {
     setTheme({

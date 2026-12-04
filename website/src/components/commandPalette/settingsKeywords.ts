@@ -151,6 +151,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.background-effort': ['background reasoning effort', 'effort for background tasks', 'helper model effort'],
   'chat.background-model': ['model for titles and summaries', 'helper model', 'cheap model for background work', 'background tasks model'],
   'chat.compact-empty-folders': ['collapse empty folders', 'shrink empty folders', 'empty folder rows'],
+  // The idle compaction labels name the mechanism; these find them by what it does for the user.
+  'chat.compact-idle-chats-before-cache-expiry': ['idle compaction', 'summarize', 'save credits'],
   'chat.compaction-time-limit-seconds': ['compaction timeout', 'compact timeout', 'how long compaction may take'],
   'chat.completion-event-characters': ['subagent result length', 'completion message length', 'worker report length'],
   'chat.completion-event-truncation': ['cut off subagent results', 'truncate completion events', 'worker report truncation'],
@@ -173,6 +175,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.follow-up-bar-layout': ['suggested replies layout', 'follow up suggestions', 'suggestion chips layout'],
   'chat.hide-empty-folders': ['hide folders with no chats', 'empty folders', 'clean up sidebar folders'],
   'chat.history-expanded': ['expand history', 'history section open', 'show history by default'],
+  'chat.idle-compaction-minimum-context': ['summarize', 'save credits'],
   'chat.include-subfolder-contents-in-folder-counts': ['folder count', 'nested folder count', 'subfolder sessions count'],
   'chat.jump-to-the-bottom-when-you-send': ['scroll to bottom', 'auto scroll', 'stay at the bottom', 'jump to latest message', 'scroll on send'],
   'chat.keep-side-panel-open': ['side panel stays open', 'pin the side panel', 'right panel'],
@@ -186,6 +189,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.optimize-before-sending': ['improve my prompt', 'rewrite prompt before sending', 'prompt optimizer', 'auto optimize prompt'],
   'chat.optimize-prompt-effort': ['prompt optimizer effort', 'optimize effort'],
   'chat.optimize-prompt-model': ['prompt optimizer model', 'model that rewrites prompts'],
+  'chat.paste-code-as-a-code-block': ['code block paste', 'fence pasted code', 'wrap pasted code in a code block', 'paste code as plain text', 'syntax highlight pasted code'],
   'chat.pin-forks-of-pinned-sessions': ['pinned forks', 'keep forks pinned', 'fork pin'],
   'chat.pin-summary-in-side-panel': ['session summary panel', 'pin summary', 'summary side panel'],
   'chat.pin-the-latest-turn': ['sticky last turn', 'keep last reply visible', 'pin last message'],
@@ -303,6 +307,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
 
   // Display
+  'display.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],
   'display.command-completion': ['terminal autocomplete', 'shell completion', 'tab completion'],
   'display.copy-on-select': ['terminal copy on select', 'select to copy in terminal'],
   'display.ctrl-c-and-ctrl-v-copy-and-paste': ['terminal copy paste', 'paste in terminal', 'ctrl c interrupts'],

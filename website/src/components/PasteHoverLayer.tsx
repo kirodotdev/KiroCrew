@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useRef, useState } from 'react'
 import { OverlayPortal } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { findTokenRanges, type PasteBlock } from '../utils/pasteTokens'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { PREVIEW_OPEN_DELAY_MS, PREVIEW_MAX_HEIGHT } from './pastePreviewConstants'
@@ -101,15 +102,20 @@ const PasteHoverLayer = forwardRef<PasteHoverHandle, Props>(function PasteHoverL
   // edited. This addresses the UX concern about hover+typing overlap.
   useEffect(() => { cancelOpen() }, [value, cancelOpen])
 
-  // Dismiss on Escape or outside pointerdown.
+  // Dismiss on Escape or outside pointerdown. Escape answers through the
+  // Escape stack (issue #25202), so one press closes only the preview and the
+  // composer under it does not also hear it.
+  const dismiss = useCallback(() => { activeBlockId.current = null; setAnchor(null); setHovered(null); if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null } }, [])
+  useEscapeLayer(anchor !== null, e => {
+    if (e.isComposing) return 'yield'
+    dismiss()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
   useEffect(() => {
     if (!anchor) return
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') { activeBlockId.current = null; setAnchor(null); setHovered(null); if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null } } }
-    const onPointerDown = () => { activeBlockId.current = null; setAnchor(null); setHovered(null); if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null } }
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('pointerdown', onPointerDown)
-    return () => { document.removeEventListener('keydown', onKeyDown); document.removeEventListener('pointerdown', onPointerDown) }
-  }, [anchor])
+    document.addEventListener('pointerdown', dismiss)
+    return () => document.removeEventListener('pointerdown', dismiss)
+  }, [anchor, dismiss])
 
   /** Resolve the chip-span rect for a paste block from the mirror div. */
   const rectForBlock = useCallback((block: PasteBlock): DOMRect | null => {

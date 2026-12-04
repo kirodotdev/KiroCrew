@@ -1135,6 +1135,12 @@ _CHAIN_SLEEPER = textwrap.dedent("""\
     """)
 
 
+def _lineage_pids(root):
+    """The lineage-validated tree of *root*, read while its handles are held."""
+    with pc.windows_lineage_tree_pids(root) as tree:
+        return tree
+
+
 @asynccontextmanager
 async def _chain_tree(tmp_path, monkeypatch):
     """An admitted, job-bounded root -> ``cmd.exe`` -> sleeper tree, every member pinned."""
@@ -1229,6 +1235,62 @@ async def test_observed_root_exit_ends_the_tree_it_left_behind(tmp_path, monkeyp
 
         await _assert_exited([tree.wrapper, tree.sleeper])
         assert not pc._WINDOWS_TREE_ADMISSIONS
+
+
+@pytest.mark.asyncio
+async def test_the_runtime_job_lists_a_member_whose_parent_already_exited(tmp_path, monkeypatch):
+    """The job the admitted tree keeps still holds a grandchild the lineage walk lost."""
+    async with _chain_tree(tmp_path, monkeypatch) as tree:
+        root, sleeper = tree.root[0], tree.sleeper[0]
+        pc.terminate_process_handle(tree.wrapper[2])
+        await _assert_exited([tree.wrapper])
+
+        members = await asyncio.to_thread(pc.windows_tree_job_member_pids, root)
+        lineage = await asyncio.to_thread(_lineage_pids, root)
+
+        assert members is not None and {root, sleeper} <= set(members)
+        assert tree.wrapper[0] not in members
+        assert lineage is not None and root in lineage and sleeper not in lineage
+        # Only a pinned root of an admitted tree names a job.
+        assert pc.windows_tree_job_member_pids(sleeper) is None
+        assert pc.windows_tree_job_member_pids(os.getpid()) is None
+        await _bounded(tree.rt.kill(expected=True), what="runtime kill")
+        assert pc.windows_tree_job_member_pids(root) is None
+
+
+@pytest.mark.asyncio
+async def test_a_member_whose_parent_exited_is_a_leftover_and_the_tick_counts_it(
+    tmp_path, monkeypatch
+):
+    """The leftovers are the job's members outside the lineage tree, never a child
+    the tree still reaches, and the tick's ceiling reading counts them."""
+    from kiro_crew import session_cleanup_spare
+    from kiro_crew.session_parts.sweeps import _cleanup_deps
+
+    async with _chain_tree(tmp_path, monkeypatch) as tree:
+        root, sleeper = tree.root[0], tree.sleeper[0]
+        # The wrapper (a direct child) and the sleeper (its child) are both in the tree.
+        reached = await asyncio.to_thread(session_pid.find_session_leftovers, root)
+        assert reached is not None and reached.items == []
+
+        pc.terminate_process_handle(tree.wrapper[2])
+        await _assert_exited([tree.wrapper])
+        found = await asyncio.to_thread(session_pid.find_session_leftovers, root)
+
+        assert found is not None
+        # The wrapper's console host, orphaned with it, is listed beside the sleeper.
+        by_pid = {item.pid: item for item in found.items}
+        assert (by_pid[sleeper].start_id, by_pid[sleeper].name) == (tree.sleeper[1], "python.exe")
+        assert by_pid[sleeper].rss_mb > 0
+        lineage = await asyncio.to_thread(_lineage_pids, root)
+        assert lineage is not None and not set(by_pid) & lineage
+        cleanup = SimpleNamespace(_deps=_cleanup_deps(SimpleNamespace()))
+        measure = await session_cleanup_spare.build_rss_measure(cleanup, asyncio.get_running_loop())
+        tick_mb = await asyncio.to_thread(measure, root)
+        tree_mb = await asyncio.to_thread(session_pid.get_session_rss_mb, root)
+        assert tick_mb > tree_mb
+        await _bounded(tree.rt.kill(expected=True), what="runtime kill")
+        await _assert_exited([tree.root, tree.sleeper])
 
 
 def _child_row(member, root):

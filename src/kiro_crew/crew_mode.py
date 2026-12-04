@@ -593,6 +593,16 @@ def slot_is_crew_mode_root(slot: Any) -> bool:
     return _row_is_root(row) and not _live_creator_of(row)
 
 
+def slot_is_mate_thread(slot: Any) -> bool:
+    """Whether live slot *slot* is a Bot's own thread, by its slot ``mode`` alone.
+
+    The rule :func:`_row_is_mate_root` applies to a row (app and remote rows left
+    out), read off the slot itself: unlike :func:`known_mate_roots` it needs no
+    slot-frame walk, so it holds from the first read after a restart.
+    """
+    return _row_is_mate_root(_live_row(slot))
+
+
 def in_crew_tree(row: Mapping[str, Any] | None) -> bool:
     """Whether a stamped row is a Crew Mode root or one of its workers."""
     return bool(row) and bool(row.get(ROOT_FIELD) or row.get(WORKER_FIELD))  # type: ignore[union-attr]

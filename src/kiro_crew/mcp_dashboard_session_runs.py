@@ -20,7 +20,9 @@ from kiro_crew.conductor_patrol import reply_line
 from kiro_crew.mcp_dashboard_caller_scope import (
     CREW_MODE_FOLDER_NOTE,
     _caller_app_scope,
+    _caller_folder_id,
     _caller_in_crew_tree,
+    _inherited_caller_folder,
     _refuse_tree_shaping_if_unverifiable,
 )
 from kiro_crew.mcp_dashboard_folder_tree import _chat_folder_paths
@@ -31,6 +33,7 @@ from kiro_crew.mcp_dashboard_references import (
     _resolve_chat_folder_ref,
 )
 from kiro_crew.mcp_session_once import _post_once, lost_reply_error, possible_double
+from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact
@@ -47,6 +50,7 @@ def _resolve_folder_for_new_session(
     verb: str,
     preflight: Callable[[str], str | None] | None = None,
     crew_project: bool = False,
+    inherit_caller_folder: bool = False,
 ) -> tuple[str, str, str, str | None]:
     """``(folder_id, folder_label, made_note, error)`` for filing a NEW session.
 
@@ -58,7 +62,12 @@ def _resolve_folder_for_new_session(
     reach the same write by naming the path here. The gate's verified key is what
     the segment creation writes under, per its own contract.
 
-    An empty reference resolves to ``("", "", "", None)``: nothing to file.
+    An empty reference resolves to ``("", "", "", None)``: nothing to file, unless
+    ``inherit_caller_folder`` (``session_create`` only: a fork already lands beside
+    its source and a revive keeps its own placement) files it in the caller's own
+    folder. On that same create path ``/`` is the top level and a reference starting
+    ``./`` is a path below the caller's own folder (the top level for an unfiled
+    caller); fork and revive resolve both like any other path, as before.
     ``made_note`` names any path segments the mkdir -p walk created, and it is
     reported on BOTH outcomes -- those segments persist even when the create
     itself is then refused, the same partial-report posture chat_folder_create
@@ -73,8 +82,16 @@ def _resolve_folder_for_new_session(
     between the preflight and the create (a race, or a folder-create rate limit
     hit part-way down the path) can still strand segments.
     """
+    folder_ref = folder_ref.strip()
     if not folder_ref:
+        if not inherit_caller_folder:
+            return "", "", "", None
+        return (*_inherited_caller_folder(ctx), "", None)
+    if folder_ref == "/" and inherit_caller_folder:
         return "", "", "", None
+    relative = inherit_caller_folder and (folder_ref == "." or folder_ref.startswith("./"))
+    if relative:
+        folder_ref = folder_ref[2:].strip()
     gate_key, _gate_app, gate = _refuse_tree_shaping_if_unverifiable(ctx, verb)
     if gate:
         return "", "", "", gate
@@ -87,6 +104,10 @@ def _resolve_folder_for_new_session(
     scope_rows, scope_err = _get_rows(ctx.client, "/api/chat/slots")
     if scope_err:
         return "", "", "", redact(f"Error: {scope_err}")
+    root = _caller_folder_id(gate_key, scope_rows) if relative else ""
+    if relative and not root and not folder_ref:
+        # `./` from an unfiled caller names the top level.
+        return "", "", "", None
     if _caller_in_crew_tree(gate_key, scope_rows):
         # A chat that turned Crew Mode on keeps its sessions out of the person's
         # folders: no path segment is created and the reply says so. With
@@ -104,7 +125,7 @@ def _resolve_folder_for_new_session(
         # unfiled and the note says so. An AMBIGUOUS reference is still refused: it
         # would pick a project directory nobody chose.
         crew_id, _created, crew_ref_err = _resolve_chat_folder_ref(
-            folder_ref, crew_folders, create_missing=False
+            folder_ref, crew_folders, create_missing=False, root=root
         )
         if crew_ref_err:
             if crew_ref_err.startswith("folder not found"):
@@ -127,7 +148,12 @@ def _resolve_folder_for_new_session(
     if folders_err:
         return "", "", "", redact(f"Error: {folders_err}")
     fld_id, created_segments, fld_err = _ensure_chat_folder_path(
-        folder_ref, chat_folders, client=ctx.client, session_key=gate_key, before_create=preflight
+        folder_ref,
+        chat_folders,
+        client=ctx.client,
+        session_key=gate_key,
+        before_create=preflight,
+        root=root,
     )
     made_note = ""
     if created_segments:
@@ -334,17 +360,23 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             return _refused(refused, " (no folder was created)")
         return None
 
+    folder_ref = str(args.get("folder") or "")
     fld_id, folder_label, made_note, fld_err = _resolve_folder_for_new_session(
         walk_ctx,
-        str(args.get("folder") or ""),
+        folder_ref,
         "filing a new session at creation",
         preflight=_preflight_create,
         crew_project=True,
+        inherit_caller_folder=True,
     )
     if fld_err:
         return _Created(None, "", made_note, fld_err, None, next(reversed(walk.refusals), None))
     if fld_id:
         payload["folder_id"] = fld_id
+        if not folder_ref.strip():
+            # Inherited from the caller: it files the child, and the route keeps
+            # the child's project the caller's instead of the folder's.
+            payload["folder_inherited"] = True
     try:
         created = _post_once(ctx, "/api/session-control/create", payload)
     except DashboardError as refused:
@@ -362,6 +394,9 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         return _Created(None, "", made_note, f"Error: {_refused(refused, made_note)}", refused)
     if created.resent_unprotected:
         made_note += f" Warning: {possible_double('a second session may have been opened')}; check session_status."
+    if fld_id and str(created.resp.get("folder_id") or "") != fld_id:
+        # The route filed it elsewhere (a Bot's home) or nowhere: name no folder.
+        folder_label = ""
     return _Created(created.resp, folder_label, made_note, "", None)
 
 
@@ -1352,26 +1387,34 @@ def _run_session_read_message(args: dict[str, Any], ctx: ToolContext) -> str:
                 f"Pass since={resp['next_since']} on your next read to resume from here."
             )
         return "\n".join(empty_lines)
-    read_lines = [head_line]
+    read_lines = []
     for row in msg_rows:
         text_body = str(row.get("content", ""))
         if row.get("truncated"):
             text_body += " …[truncated]"
         read_lines.append(f"[{row.get('index')}] {row.get('role')}: {text_body}")
-    read_lines.append(
-        (
-            f"Pass since={resp['next_since']} on your next read to see only what "
+
+    def cursor_line(resume: int | None) -> str:
+        if resume is None and "next_since" not in resp:
+            return (
+                "No cursor came back with this read. "
+                "Read again without `since` to get the latest messages."
+            )
+        next_since = resume if resume is not None else resp["next_since"]
+        return (
+            f"Pass since={next_since} on your next read to see only what "
             f"is new. (total={resp.get('total', 0)} is the backlog depth — when it "
             f"exceeds next_since there are older rows this window did not reach, so "
             f"read again immediately rather than waiting.)"
         )
-        if "next_since" in resp
-        else (
-            "No cursor came back with this read. "
-            "Read again without `since` to get the latest messages."
-        )
+
+    return fit_read_reply(
+        head_line,
+        read_lines,
+        [row.get("index") for row in msg_rows],
+        cursor_line,
+        since_read=args.get("since") is not None,
     )
-    return "\n".join(read_lines)
 
 
 def _run_session_summary(args: dict[str, Any], ctx: ToolContext) -> str:

@@ -276,6 +276,24 @@ class TestPrivateOwnership:
         assert refreshed[second]["owner_avatar"] == rows[second]["owner_avatar"]
         assert require_member_memory_store(KiroCrewConfig.load(), "Code Review") == first
 
+    def test_store_listing_reads_the_owner_display_name_on_every_read(self):
+        from kiro_crew.dashboard.handlers.memory_admin import _list_stores_blocking
+
+        cfg, store = _new_member("reviewer")
+        cfg.agents["reviewer"].display_name = "Code Reviewer"
+        persist_member_config(cfg, "reviewer", create=True)
+
+        rows = {row["name"]: row for row in _list_stores_blocking()}
+        assert rows[store]["owner_display_name"] == "Code Reviewer"
+        assert rows["default"]["owner_display_name"] == ""
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["reviewer"].display_name = "Release Captain"
+        persist_member_config(cfg, "reviewer", create=False, expected_store=store)
+        refreshed = {row["name"]: row for row in _list_stores_blocking()}
+        assert refreshed[store]["owner_display_name"] == "Release Captain"
+        assert refreshed[store]["owner_member"] == "reviewer"
+
     def test_deleted_member_store_is_not_listed_for_the_picker(self):
         """The store record stays (its member id is reserved), but no route can
         read it, so listing it hands the picker a row whose every click is a 503."""

@@ -167,6 +167,7 @@ class _ChatSlot:
         "_todo_rebuild_expected",
         "_mcp_report",
         "_mcp_report_session_id",
+        "_tool_row_sessions",
         "_mcp_banner_shown",
         "_hidden_scratch_notice_shown",
         "_mcp_sign_in_notice_shown",
@@ -505,6 +506,7 @@ class _ChatSlot:
     _revived_by: str
     _mcp_report: dict[str, Any] | None
     _mcp_report_session_id: str
+    _tool_row_sessions: dict[str, str]
     _mcp_banner_shown: dict[str, tuple[str, int, str]]
     # Whether this chat already showed the hidden-scratch-folder start notice in
     # this gateway run; in memory only, so a restart shows it once more.

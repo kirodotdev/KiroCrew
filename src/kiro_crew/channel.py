@@ -1596,6 +1596,7 @@ async def _stream_task(
                 _cmd = (
                     extract_bash_command(event.tool_input) if _is_shell and event.tool_input else ""
                 )
+                _no_profile = getattr(event, "shell_loads_no_profile", False) is True
                 # Non-None past this block only for a matched grant that was declined.
                 _ng_refusal: name_grant.Refusal | None = None
                 if (agent._trusted_commands or agent._trusted_bases) and _cmd and not _held:
@@ -1610,13 +1611,12 @@ async def _stream_task(
                         # trusted patterns): a refusal does not reject — the
                         # request falls through to the interactive card below,
                         # where the human decides on this specific command.
-                        # Check the COMMAND THE GRANT MATCHED (_cmd, from
-                        # extract_bash_command) rather than re-deriving it
-                        # from the event: event.shell_command returns None
-                        # for raw non-JSON tool_input, and a None command
-                        # would make the check vouch for nothing while the
-                        # tier still auto-approves.
-                        _ng_refusal = await name_grant.refusal_for_command_off_loop(_cmd)
+                        # Check the COMMAND THE GRANT MATCHED (_cmd): the
+                        # event's shell_command is None for raw non-JSON
+                        # tool_input, which would vouch for nothing.
+                        _ng_refusal = await name_grant.refusal_for_command_off_loop(
+                            _cmd, shell_loads_no_profile=_no_profile
+                        )
                         if _ng_refusal is None:
                             # Audit BEFORE the wire call (approve_tool can raise);
                             # the definitive row follows below.
@@ -1767,12 +1767,13 @@ async def _stream_task(
                     continue
                 # A host refusing every name grant records a per-command tier that never
                 # auto-approves, so the card must not promise it. Read before the Future
-                # exists (a cancel would leak it); a failed read must not wedge the turn,
-                # and reads as refused, as a failed grant check declines.
+                # exists (a cancel would leak it); a failed read must not wedge the turn: refused.
                 try:
-                    _grants_refused = (
-                        _command_grantable
-                        and (await asyncio.to_thread(name_grant.environment_refusal)) is not None
+                    _grants_refused = _command_grantable and (
+                        await asyncio.to_thread(
+                            name_grant.environment_refusal, shell_loads_no_profile=_no_profile
+                        )
+                        is not None
                     )
                 except Exception:
                     logger.exception("name-grant environment check failed")
@@ -1851,15 +1852,14 @@ async def _stream_task(
                     decision = "approved"  # a denied ``trust`` press approves this tool only
 
                 if decision in ("approved", "trust") and _is_shell and _cmd:
-                    # A human read this exact command and said yes: record the
-                    # identity of the file behind each program name (same
-                    # witness the chat slot pins), so a later per-command
-                    # grant is honoured only while the same file answers to
-                    # the name. Pin BEFORE releasing execution: approving
-                    # first would let a self-replacing script swap the file
-                    # and get the replacement pinned. Runs off-loop (stats +
-                    # digests files).
-                    await asyncio.to_thread(name_grant.pin_human_approval, _cmd)
+                    # A human said yes to this exact command: pin the file behind
+                    # each program name (the chat slot's witness), so a later grant
+                    # holds only while the same file answers. Pin BEFORE releasing
+                    # execution (else a self-replacing script gets its replacement
+                    # pinned); off-loop, as it stats and digests files.
+                    await asyncio.to_thread(
+                        name_grant.pin_human_approval, _cmd, shell_loads_no_profile=_no_profile
+                    )
                 if decision in ("approved", "trust"):
                     # Audit BEFORE the wire call (approve_tool can raise); the
                     # definitive row follows below. A rejection is audited once.

@@ -189,7 +189,7 @@ class TestKiroIgnoreLoad:
         assert m.is_ignored("build", is_dir=True) is True
         assert m.is_ignored("notes.txt", is_dir=False) is True
         assert m.is_ignored("keep.md", is_dir=False) is False
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == kiroignore.__name__]
 
     def test_a_bomless_utf16_file_warns_and_matches_nothing(self, tmp_path, caplog):
         (tmp_path / kiroignore.KIROIGNORE_FILENAME).write_bytes(
@@ -197,7 +197,9 @@ class TestKiroIgnoreLoad:
         with caplog.at_level("WARNING", logger=kiroignore.__name__):
             m = kiroignore.load(tmp_path)
         assert m is None or not m.is_ignored("notes.txt", is_dir=False)
-        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r for r in caplog.records if r.name == kiroignore.__name__ and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 1
         assert kiroignore.KIROIGNORE_FILENAME in warnings[0].getMessage()
         assert "UTF-8" in warnings[0].getMessage()

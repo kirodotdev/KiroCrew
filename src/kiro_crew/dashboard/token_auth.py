@@ -1809,6 +1809,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         scope_refusal,
     )
     from kiro_crew.dashboard.boot_id import current_boot_id  # noqa: F401
+    from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim  # noqa: F401
     from kiro_crew.dashboard.origin import request_is_unix_socket  # noqa: F401
     from kiro_crew.dashboard.revocation_gen import (  # noqa: F401
         persist_next_revocation_gen,

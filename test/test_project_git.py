@@ -298,7 +298,9 @@ class TestProjectGitEndpoint:
 
     @pytest.mark.asyncio
     async def test_sensitive_path_is_denied(self, repo, mock_sel):
-        with patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True):
+        with patch(
+            "kiro_crew.dashboard.handlers.files.is_sensitive_canonical_path", return_value=True
+        ):
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
                 resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 403
@@ -859,7 +861,9 @@ class TestResolveProjectGit:
 
     def test_sensitive_path_is_reported_without_running_git(self, repo):
         with (
-            patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_sensitive_canonical_path", return_value=True
+            ),
             patch("kiro_crew.dashboard.handlers.files._project_git_branch") as branch,
         ):
             status, _base, info = _resolve_project_git(str(repo))

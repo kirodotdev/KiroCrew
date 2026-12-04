@@ -143,6 +143,9 @@ export type LabelCandidate = { id: string; at: Point; text: string; rank: number
   lines?: string[]
   /** A topic's disc, its diameter on screen in px: a name the disc can hold is always shown. */
   room?: number
+  /** A topic's name in the memories view: the id of the memory it stands on (scanOnScreen).
+   *  Part of the name's render key, so a name that moves to another memory fades over instead of jumping. */
+  anchor?: string
  }
 export type PlacedLabel = LabelCandidate & { box: { x: number; y: number; width: number; height: number } }
 
@@ -282,6 +285,44 @@ export function topicLinesFor(text: string, widthOf: (line: string) => number, m
   if (narrow >= maxPx || Math.max(...lines.map(widthOf)) <= narrow) return lines
   const wrapped = topicLines(text, widthOf, narrow)
   return wrapped.join(' ') === lines.join(' ') && Math.max(...wrapped.map(widthOf)) <= narrow ? wrapped : lines
+}
+
+/** The memory a topic's name stands on in the memories view, and its point on screen. */
+export type TopicAnchor = { id: string; at: Point }
+
+/**
+ * One pass over the drawn memories (`items`, less those `skip` drops) for a
+ * names placement in the memories view: how many are on screen (`count`), the
+ * first `keep` of them with their screen points (`seen`, the only ones whose
+ * titles are cut), and where each topic's name stands (`anchors`). A topic's
+ * name stands on a memory of that topic on screen, so it sits on one of its own
+ * discs, never in the space between them: the memory nearest the topic's centre
+ * on screen (`centres`), or the one the name stood on last time (`last`) while
+ * that one stays on screen, so a small pan does not move a name being read. A
+ * topic with no memory on screen gets no anchor. One pass, with no list of every
+ * memory on screen: at 50,000 drawn memories a list and a second pass cost a
+ * settle about 8 ms.
+ */
+export function scanOnScreen<N extends Point & { id: string; cluster: number }>(items: readonly N[], view: View, size: Size, centres: Map<number, Point>, last: Map<number, string>, keep: number, skip?: (n: N) => boolean): { seen: { n: N; at: Point }[]; count: number; anchors: Map<number, TopicAnchor> } {
+  const seen: { n: N; at: Point }[] = []
+  const best = new Map<number, { n: N; x: number; y: number; d: number }>()
+  const hw = size.width / 2, hh = size.height / 2
+  let count = 0
+  for (const n of items) {
+    if (skip?.(n)) continue
+    const x = hw + (n.x - view.cx) * view.k, y = hh - (n.y - view.cy) * view.k
+    if (x < 0 || y < 0 || x > size.width || y > size.height) continue
+    if (count++ < keep) seen.push({ n, at: { x, y } })
+    const c = centres.get(n.cluster)
+    if (!c) continue
+    const d = last.get(n.cluster) === n.id ? -1 : (x - c.x) ** 2 + (y - c.y) ** 2
+    const b = best.get(n.cluster)
+    if (!b) best.set(n.cluster, { n, x, y, d })
+    else if (d < b.d) { b.n = n; b.x = x; b.y = y; b.d = d }
+  }
+  const anchors = new Map<number, TopicAnchor>()
+  for (const [id, b] of best) anchors.set(id, { id: b.n.id, at: { x: b.x, y: b.y } })
+  return { seen, count, anchors }
 }
 
 /** Clear space kept around every label, so no two ever touch. */

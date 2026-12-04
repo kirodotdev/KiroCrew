@@ -85,6 +85,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TRANSIENT_RETRIES,
         PromptBusyExhaustedError,
         _is_transient_acp_error,
+        _kas_gateway_worded,
         acp_error_after_tool_activity,
         acp_error_is_capacity_or_throttle,
         acp_error_is_connection_failure,
@@ -109,6 +110,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _background_crew_log_owner,
         _background_spawn_backend,
         _cleanup_memory_consolidation_session,
+        _close_cut_turn,
         _delete_retired_conversation_record,
         _fresh_member_conversation,
         _lite_resets_failed,
@@ -216,6 +218,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BILLING_STAT_HOLDERS,
         _NO_PRIOR_STATS,
         _TURN_BILLED_ATTR,
+        _TURN_BILLED_SO_FAR_ATTR,
         _WRAPPER_WALK_MAX_NODES,
         _attempt_usage,
         _billing_stat_holders,
@@ -224,6 +227,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sum_usage,
         provider_last_turn_usage,
         record_interaction_event,
+        turn_usage_so_far,
         usage_has_billing,
     )
 

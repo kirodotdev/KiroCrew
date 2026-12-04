@@ -283,6 +283,17 @@ class Gateway:
         )
         return str(json.loads(made.body)["id"])
 
+    def artifact(self) -> str:
+        """The id of a markdown artifact the owner made."""
+        made = self._must(
+            self._owner_call(
+                "POST", "/v1/crew/artifacts", {"name": "Contract notes", "content": "# notes"}
+            ),
+            201,
+            "POST /v1/crew/artifacts",
+        )
+        return str(json.loads(made.body)["id"])
+
     def conversation_with_a_turn(self) -> str:
         """The id of a conversation the owner ran one turn in."""
         ran = self._must(

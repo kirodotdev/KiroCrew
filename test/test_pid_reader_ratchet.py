@@ -207,7 +207,7 @@ _BASELINE: dict[str, tuple[int, int]] = {
     "session_pid_tracking.py": (1, 0),
     "session_pool.py": (9, 2),
     "subagent_manager/cancellation.py": (1, 0),
-    "subagent_manager/monitoring.py": (9, 0),
+    "subagent_manager/monitoring.py": (7, 0),
     "subagent_manager/run_start.py": (1, 0),
     "subagent_manager/terminal.py": (1, 0),
     "subagent_manager/turn_session.py": (2, 0),
