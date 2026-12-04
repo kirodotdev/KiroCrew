@@ -97,8 +97,10 @@ import { sendFailureCopy, deliveryUnconfirmedCopy } from '../chat-core/transport
 import { mergeRecoveredDraft } from '../utils/chatDrafts'
 import { drainEmbedRecovery, stashEmbedRecovery, subscribeEmbedRecovery, type PendingEmbedRecovery } from './embedSendRecovery'
 import { retireSendTail, sendTailProof, hostProofBaseline, calmLineHolds, isOwnUserRow, rowKey, type HostSendProof, type SendTail } from './embedSendTails'
+import { readEmbedSendTails, writeEmbedSendTails } from './embedSendTailStore'
 import { embedReadPath, isEmbedCursor, mergeEmbedRead, type EmbedCursor } from './embedIncrementalRead'
 import { useSlotPush } from './slotPush'
+import { readSlotDraft, useEmbedSlotDraft, type SlotDraft } from './embedSlotDraft'
 import { useEmbedSlotRead } from './embedSlotRead'
 import type { ChatMessage } from '../types'
 import type { ChatEmbedHideKey } from './chatEmbedHide'
@@ -815,26 +817,76 @@ function ChatEmbed({
 
   /** The composer's draft behaviour, owned by the chat SDK rather than by this file —
    *  see useComposerDraft's own docs. Picking a follow-up option edits the draft
-   *  (matching every other surface) instead of sending immediately. */
+   *  (matching every other surface) instead of sending immediately. The draft
+   *  and its paste blocks start from the slot's stored ones (`embedSlotDraft`). */
+  const [draftSeed] = useState(() => readSlotDraft(slotKey))
   const { draft, setDraft, textareaRef, picked, toggleOption, composition, submitOnEnter, isComposing } =
-    useComposerDraft({ followUpOptions, multi: followUpMulti, sourceKey: followUpSourceKey, maxHeight: composerMaxHeight })
+    useComposerDraft({ followUpOptions, multi: followUpMulti, sourceKey: followUpSourceKey, maxHeight: composerMaxHeight, initialDraft: draftSeed.text })
 
   /** What recent sends left behind on the transcript's tail, if anything:
    *  an `error` row for a send that never went out (the same role ChatPage and
    *  ChatPane append into their slot), or a `notice` row for one whose
-   *  delivery could not be confirmed. This embed owns no store, and the slot
-   *  detail it polls has no record of a message the server never took, so the
-   *  rows live here -- and a receipt that lands after this instance unmounted
-   *  is parked by slot (`embedSendRecovery`) for the next instance to show.
+   *  delivery could not be confirmed. The rows persist by app and slot beside
+   *  the restored draft, while receipts landing after unmount are parked by
+   *  `embedSendRecovery` until the next instance can apply them.
    *  One record PER SEND, oldest first: a drain can apply several at once, and
    *  each must keep its own id so its own proof of delivery can retire it
-   *  (below). Cleared when the next COMPOSER submit starts -- that submit
-   *  consumes the draft the tails' restores wrote into, so the user has
+   *  (below). A slot's tails clear when the next COMPOSER submit on it starts --
+   *  that submit consumes the draft the tails' restores wrote into, so the user has
    *  decided what to do with the handed-back text. An override send (a
    *  follow-up chip's own text) consumes nothing: its tails stay, so a late
    *  send's proof can still retire its notice and take the restored copy
    *  back instead of stranding it in the composer for a duplicate resend. */
-  const [sendTails, setSendTails] = useState<SendTail[]>([])
+  const [sendTails, setSendTails] = useState<SendTail[]>(() => readEmbedSendTails(appName, slotKey))
+  const tailScopesRef = useRef(new Map<string, Set<string>>())
+  const tailSnapshotsRef = useRef(new Map([
+    [JSON.stringify([appName, slotKey]), JSON.stringify(sendTails.filter(tail => tail.slot === slotKey))],
+  ]))
+  const tailAppRef = useRef(appName)
+  const tailReadScopeRef = useRef(JSON.stringify([appName, slotKey]))
+  const tailMergedScopeRef = useRef(tailReadScopeRef.current)
+  useEffect(() => {
+    const scope = JSON.stringify([appName, slotKey])
+    if (tailMergedScopeRef.current === scope) return
+    tailMergedScopeRef.current = scope
+    const stored = readEmbedSendTails(appName, slotKey)
+    const appChanged = tailAppRef.current !== appName
+    tailAppRef.current = appName
+    // An app change drops the in-memory tails, so no slot visited before it may be written again.
+    if (appChanged) {
+      tailScopesRef.current.clear()
+      tailSnapshotsRef.current.clear()
+    }
+    setSendTails(prev => {
+      const seen = new Set(prev.filter(tail => tail.slot === slotKey).map(tail => tail.sendId))
+      const added = stored.filter(tail => !seen.has(tail.sendId))
+      const next = appChanged ? stored : added.length ? [...prev, ...added] : prev
+      tailSnapshotsRef.current.set(scope, JSON.stringify(next.filter(tail => tail.slot === slotKey)))
+      return next
+    })
+  }, [appName, slotKey])
+  useEffect(() => {
+    const readScope = JSON.stringify([appName, slotKey])
+    if (tailReadScopeRef.current !== readScope) {
+      tailReadScopeRef.current = readScope
+      return
+    }
+    let slots = tailScopesRef.current.get(appName)
+    if (!slots) {
+      slots = new Set()
+      tailScopesRef.current.set(appName, slots)
+    }
+    slots.add(slotKey)
+    for (const tail of sendTails) if (tail.slot) slots.add(tail.slot)
+    for (const slot of slots) {
+      const tails = sendTails.filter(tail => tail.slot === slot)
+      const scope = JSON.stringify([appName, slot])
+      const snapshot = JSON.stringify(tails)
+      if (tailSnapshotsRef.current.get(scope) === snapshot) continue
+      writeEmbedSendTails(appName, slot, tails)
+      tailSnapshotsRef.current.set(scope, snapshot)
+    }
+  }, [appName, slotKey, sendTails])
   const attachments = useEmbedAttachments(api, slotKey, hidden('attach'))
   const { restore: restoreFiles, removeFile } = attachments
   /** Set before every change the user makes to the draft (typing, a chip
@@ -849,12 +901,11 @@ function ChatEmbed({
   const { closePickers, openPickersForText } = pickers
   // A menu open on one session's text must not stay open over the next one's.
   useEffect(() => { closePickers() }, [slotKey, closePickers])
-  // A settled tail with nothing to explain stays in `sendTails` (its restore
-  // is part of the chain) but is not shown; a calm line shows only while its
-  // kept text is still in the composer, checked on every render.
+  // A settled tail stays visible while its restored text remains; when persistence dropped
+  // that text, its marker keeps the calm line visible until composer submit clears it.
   const shownTails = useMemo(
-    () => sendTails.filter(t => !t.hidden && !(t.settled && !calmLineHolds(t, draft))),
-    [sendTails, draft],
+    () => sendTails.filter(t => t.slot === slotKey && !t.hidden && !(t.settled && !(t.restoreDropped ? draft.trim() : calmLineHolds(t, draft)))),
+    [sendTails, slotKey, draft],
   )
   const shownMessages = useMemo<ChatMessage[]>(
     () => shownTails.length === 0 ? messages : [...messages, ...shownTails.map(t => ({ role: t.role, content: t.content, cls: '' }))],
@@ -896,7 +947,7 @@ function ChatEmbed({
    *  ride the `Composer` root (`pastes`). Respects the user's "Show pasted
    *  text in full" chat setting (`showFullPastes`, read above), as the main
    *  composer does. */
-  const pastes = useComposerPastes()
+  const pastes = useComposerPastes(draftSeed.blocks)
   const noteCaret = useCallback(() => {}, [])
   const ime = useMemo(() => ({ isComposing }), [isComposing])
   const pasteEditor = usePasteTokens({
@@ -904,6 +955,16 @@ function ChatEmbed({
     inputRef: textareaRef as React.RefObject<HTMLTextAreaElement>, valueRef: draftRef, valueFromUserRef: draftFromUserRef,
     recordCaret: noteCaret, ime,
   })
+  /** `draftRef` moves at once, so a recovery the same re-prop drains (below)
+   *  merges onto the new slot's draft, not the old one's. */
+  const { install: installPastes } = pastes
+  const restoreSlotDraft = useCallback((stored: SlotDraft) => {
+    draftRef.current = stored.text
+    setDraft(stored.text)
+    installPastes(stored.blocks)
+  }, [setDraft, installPastes])
+  const { flush: flushDraft, sync: syncDraft } = useEmbedSlotDraft({ slotKey, text: draft, blocks: pastes.blocks, seed: draftSeed, restore: restoreSlotDraft })
+  useEffect(() => { if (hostActive) syncDraft() }, [hostActive, syncDraft])
   /** Undo/redo over the draft, the main composer's own (`useUndoHistory`).
    *  Each snapshot carries the paste blocks, so Cmd/Ctrl+Z after deleting a
    *  chip brings back its content and not just the token text, which would
@@ -976,14 +1037,23 @@ function ChatEmbed({
     // which send landed, so that proof never touches the composer: the
     // warning becomes a calm line saying the message is in the conversation
     // and its text is kept, so the user sees why the text is still there.
-    const proofs = sendTails
+    const slotTails = sendTails.filter(t => t.slot === slotKey)
+    const proofs = slotTails
       .filter(t => t.role === 'notice' && !t.settled)
       .map(t => ({ t, by: sendTailProof(t, listMessages, slotKey) }))
       .filter(p => p.by != null)
     if (proofs.length === 0) return
-    let tails = sendTails
+    let tails = slotTails
     let draft = draftRef.current
     for (const { t, by } of proofs) {
+      if (by === 'id' && t.restoreDropped) {
+        const calm = i18nT('appSdk.chatEmbed.delivery_seen_text_kept') as string
+        tails = tails.map(x => (x.sendId === t.sendId
+          ? { ...x, content: calm, settled: true, restoreFiles: undefined }
+          : x))
+        for (const path of t.restoreFiles ?? []) removeFile(path)
+        continue
+      }
       if (by === 'text') {
         // Settled, not removed: its restore stays in the chain a later
         // id-proven retirement replays, so this send's text is never lost.
@@ -991,7 +1061,7 @@ function ChatEmbed({
         // the calm line still holds is read at render (`shownTails`).
         const calm = i18nT('appSdk.chatEmbed.delivery_seen_text_kept') as string
         tails = tails.map(x => (x.sendId === t.sendId
-          ? { ...x, settled: true, ...(x.restore ? { content: calm } : { hidden: true }) }
+          ? { ...x, settled: true, ...(x.restore || x.restoreDropped ? { content: calm } : { hidden: true }) }
           : x))
         continue
       }
@@ -1002,7 +1072,13 @@ function ChatEmbed({
       // copies still in the composer so they are not sent a second time.
       for (const path of t.restoreFiles ?? []) removeFile(path)
     }
-    setSendTails(tails)
+    const judged = new Set(slotTails.map(tail => tail.sendId))
+    const remaining = new Map(tails.map(tail => [tail.sendId, tail]))
+    setSendTails(prev => prev.flatMap(tail => {
+      if (tail.slot !== slotKey || !judged.has(tail.sendId)) return [tail]
+      const next = remaining.get(tail.sendId)
+      return next ? [next] : []
+    }))
     if (draft !== draftRef.current) {
       draftRef.current = draft
       setDraft(draft)
@@ -1062,7 +1138,8 @@ function ChatEmbed({
     const restore = rec.restoreText == null ? undefined : restoreIntoComposer(rec.restoreText, rec.restorePastes)
     // Staged files ride back with the text, so a retry needs no new upload.
     if (rec.restoreFiles?.length) restoreFiles(rec.restoreFiles, rec.restoreResized)
-    setSendTails(prev => [...prev.filter(t => t.sendId !== rec.tail.sendId), { ...rec.tail, restore, restoreFiles: rec.restoreFiles }])
+    const slot = slotKeyRef.current
+    setSendTails(prev => [...prev.filter(t => t.sendId !== rec.tail.sendId || t.slot !== slot), { ...rec.tail, slot, restore, restoreFiles: rec.restoreFiles }])
   }, [restoreIntoComposer, restoreFiles])
 
   /** Whether this instance is still mounted, and which slot it currently
@@ -1255,7 +1332,7 @@ function ChatEmbed({
     const text = draftText.trim()
     if (!text && !files.length) return
     if (override == null) {
-      setSendTails([])
+      setSendTails(prev => prev.filter(t => t.slot !== slotKey))
       setDraft('')
       closePickers()
       pastes.install([])
@@ -1489,8 +1566,8 @@ function ChatEmbed({
           onFileOpen={onFileOpen}
           onArtifactOpen={onArtifactOpen}
           renderers={renderers}
-          // No hand-off: the embed's composer draft is unsaved local state that
-          // the hand-off's navigation to the main chat would discard.
+          // No hand-off: staged files live only in the embed, so navigation to
+          // the main chat would discard them.
           handOff={false}
           transcript={{
             sessionId: `embed:${slotKey}`,
@@ -1500,8 +1577,8 @@ function ChatEmbed({
             initialPlacement: startAtBottom ? 'bottom' : 'top',
             onAtBottomChange: setIsAtBottom,
             scrollerStyle: { paddingTop: 16, paddingBottom: 16, minHeight: 0 },
-            // No hand-off: the embed's composer draft is unsaved local state that
-            // the hand-off's navigation to the main chat would discard.
+            // No hand-off: staged files live only in the embed, so navigation to
+            // the main chat would discard them.
             earlier: { hasMore: canWiden, loading: widening, failed: widenFailed, onLoad: widenFailed ? retryWiden : widen, handOff: false },
             aboveRows: loadFailed ? (
               <div className="mx-4 my-3 flex items-start gap-2">
@@ -1548,8 +1625,8 @@ function ChatEmbed({
         </div>
       )}
 
-      {/* No hand-off: the embed's composer draft is unsaved local state that
-          the hand-off's navigation to the main chat would discard. */}
+      {/* No hand-off: staged files live only in the embed, so navigation to
+          the main chat would discard them. */}
       {stalled && (
         <div className="shrink-0 mx-3 my-2 flex items-start gap-2">
           <ErrorNotice key={reconnectFailures} className="flex-1" testId="chat-embed-stalled" message={i18nT('appSdk.chatEmbed.connection_lost')} />
@@ -1582,7 +1659,7 @@ function ChatEmbed({
         }}
       />
 
-      {/* Text only: a link would navigate away from the unsaved draft. */}
+      {/* Text only: a link would navigate away and discard staged files. */}
       {(fullChatWait || questionWait) && (
         <div
           role="status"
@@ -1625,8 +1702,8 @@ function ChatEmbed({
 
       {attachments.notice && (
         <div className={`shrink-0 px-3 pt-2 ${frameless ? '' : 'border-t border-border bg-bg-accent'}`}>
-          {/* No hand-off: the unsaved composer draft and the staged attachments
-              are local state that the hand-off's navigation would discard. */}
+          {/* No hand-off: staged attachments live only in the embed, so the
+              hand-off's navigation would discard them. */}
           <ErrorNotice
             testId="chat-embed-attach-notice"
             message={attachments.notice}
@@ -1667,7 +1744,7 @@ function ChatEmbed({
             // hatch, or a force stop that drops queued messages) is said
             // without its own "press Stop again": the hint below names what
             // the next press does, so one instruction remains (GPT round 6).
-            // No hand-off: the embed's composer draft is unsaved local state that the hand-off's navigation to the main chat would discard.
+            // No hand-off: staged files live only in the embed, so navigation to the main chat would discard them.
             <ErrorNotice
               testId="chat-embed-stop-error"
               title={!pressHint && stopErrorDetail ? stopError : undefined}
@@ -1721,7 +1798,8 @@ function ChatEmbed({
               ref={setEditorRef}
               rows={1}
               {...composition}
-              onBlur={e => { composition.onBlur(e); pasteEditor.hoverRef.current?.handleMouseLeave() }}
+              onFocus={syncDraft}
+              onBlur={e => { composition.onBlur(e); pasteEditor.hoverRef.current?.handleMouseLeave(); flushDraft() }}
               aria-label={i18nT('appSdk.chatEmbed.chat_message')}
               aria-describedby={pasteEditor.pastePreviewPanelId ?? undefined}
               className={`relative block w-full min-h-[38px] resize-none overflow-y-auto [scrollbar-gutter:stable] ${EMBED_EDITOR_TYPO} bg-transparent border-border rounded-md text-text outline-hidden focus-visible:border-accent transition-colors`}
