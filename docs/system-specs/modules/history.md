@@ -1168,6 +1168,16 @@ side is the irreversible false positive, which nothing undoes.
   its own older history until the retention sweep removed it. They are renamed
   aside (`history_files.stage_archive_removal`) in the same step as the
   transcript unlink, so a refusal of either puts both back, and purged after.
+  The segments are listed with `history_files.archive_segments_listed`
+  (`os.listdir`), not the glob: `Path.glob` yields nothing for a folder it
+  cannot list, so an unreadable `archive/` fails the delete (`False`, with the
+  transcript and its segments kept) instead of reporting success over its text.
+  Names match by the glob's own rule (`fnmatch.translate`, case-insensitive
+  where `Path.glob` is), so the delete takes every segment a reader serves.
+  The transient consolidation delete lists its leftover segments the same way
+  and leaves a linked `archive/` alone, as `delete_session` does. The check for another
+  transcript under a spelling uses `history_files.path_present`, which raises
+  rather than reading a failed `stat` as absent.
   Every spelling of the key (`_cache_key_identities`) whose stem names no
   other transcript is taken, because a legacy Slack file lives under the bare
   `<ts>` while a rewrite archives under the canonical key's spelling; the
