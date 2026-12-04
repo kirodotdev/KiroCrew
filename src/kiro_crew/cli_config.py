@@ -867,7 +867,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         unknown = [k for k in wanted if k not in known]
         # ``--adopt`` is not held, so its own boot load may already have adopted a
         # named auto-adopt row: that key is done, not unknown.
-        # Done means the ledger names it AND config.json no longer stores it: a key
+        # Done means the ledger names it AND config.json does not store it: a key
         # that still holds a value is drift (adopted below) or not drift (refused).
         adopted_now = adopted_superseded() if getattr(args, "adopt", False) else {}
         done = [k for k in unknown if k in adopted_now and stored_value_or_none(raw, k) is None]
