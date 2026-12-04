@@ -880,12 +880,12 @@ def _send(session_key: str, log: Any, kinds: frozenset[str]) -> tuple[str, froze
         return "", frozenset()
     if settled.after != pins and save(session_key, pins, settled.after, log, binding=binding):
         # An expired memory is still sent, so its row names it.
-        sent = {
+        texts = {
             p.ref: row_text(p.kind, p.id, r.text) for p, r in (*settled.entries, *settled.left_out)
         }
         for reason, pin in settled.said:
             if still_bound(binding):
-                memory = sent.get(pin.ref, "") if reason == SAID_EXPIRED else ""
+                memory = texts.get(pin.ref, "") if reason == SAID_EXPIRED else ""
                 _say(session_key, reason, pin, log, memory=memory)
     # The mode is checked once more right before the block leaves.
     if not still_bound(binding):
