@@ -70,6 +70,26 @@ def _docs_only() -> Any:
     return module
 
 
+#: Config that changes what git prints. The same set as ``scripts/git_names.SAFE_CONFIG``
+#: (a test keeps the copies equal). A copy, so the job's first step loads nothing
+#: from outside ``.github/scripts``.
+GIT_OUTPUT_CONFIG = (
+    "color.ui=never",
+    "color.diff=never",
+    "color.grep=never",
+    "core.quotePath=true",
+    "diff.noprefix=false",
+    "diff.mnemonicPrefix=false",
+    "diff.relative=false",
+    "diff.ignoreSubmodules=none",
+    "diff.interHunkContext=0",
+    "diff.renames=true",
+    "i18n.logOutputEncoding=UTF-8",
+    "log.showSignature=false",
+)
+_PINNED = tuple(part for setting in GIT_OUTPUT_CONFIG for part in ("-c", setting))
+
+
 def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) -> list[str] | None:
     """What the merge commit at HEAD changes against its first parent, or None.
 
@@ -79,7 +99,7 @@ def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) 
     try:
         for parent in ("HEAD^1", "HEAD^2"):
             known = subprocess.run(
-                ["git", "rev-parse", "--verify", "--quiet", f"{parent}^{{commit}}"],
+                ["git", *_PINNED, "rev-parse", "--verify", "--quiet", f"{parent}^{{commit}}"],
                 capture_output=True,
                 timeout=30,
                 check=False,
@@ -92,8 +112,11 @@ def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) 
                     file=sys.stderr,
                 )
                 return None
+        # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
+        # a backslash, a control character or a non-ASCII byte.
         out = subprocess.run(
-            ["git", "diff", "--no-renames", "--name-only", "HEAD^1", "HEAD"],
+            ["git", *_PINNED, "diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
+            + ["--name-only", "-z", "HEAD^1", "HEAD"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -108,7 +131,7 @@ def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) 
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"git could not be run: {exc}", file=sys.stderr)
         return None
-    return [line for line in out.splitlines() if line]
+    return [name for name in out.split("\0") if name]
 
 
 def frontend_only(paths: list[str]) -> bool:

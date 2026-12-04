@@ -438,11 +438,11 @@ def brand_repo_seed(tmp_path_factory) -> str:
     run("git", "config", "user.email", "t@example.com")
     run("git", "config", "user.name", "t")
     os.makedirs(os.path.join(root, "scripts"))
-    # The gate delegates its git plumbing to scripts/ratchet_scope.py and
-    # loads it by path relative to itself, so the throwaway repo needs both
-    # files or every diff-scoped run dies at the loader instead of testing
-    # anything.
-    for name in ("check_brand_name.py", "ratchet_scope.py"):
+    # The gate delegates its git plumbing to scripts/ratchet_scope.py and prints
+    # names through scripts/git_names.py, loading both by path relative to
+    # itself, so the throwaway repo needs all three files or every diff-scoped
+    # run dies at the loader instead of testing anything.
+    for name in ("check_brand_name.py", "ratchet_scope.py", "git_names.py"):
         with open(os.path.join(_REPO_ROOT, "scripts", name), encoding="utf-8") as src:
             body = src.read()
         with open(os.path.join(root, "scripts", name), "w", encoding="utf-8") as fh:

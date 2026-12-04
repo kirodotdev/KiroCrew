@@ -125,6 +125,7 @@ import ci_test_data_readers as data_readers  # noqa: E402  (path set immediately
 import ci_test_map as ctm  # noqa: E402
 import ci_test_os_tables as ost  # noqa: E402
 import ci_test_selection_windows as windows  # noqa: E402
+import git_names  # noqa: E402
 
 SCHEMA = 1
 TIERS = ("A", "B", "C", "D", "E", "F", "G")
@@ -270,7 +271,7 @@ def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None
     for parent in sorted(set(fixed) - set(names)):
         terms.append(["-e", parent, "--and", "-e", "import", "--and", "-e", "("])
         terms.append(["-e", parent, "--and", "-e", "\\"])
-    argv = ["git", "grep", "--null", "-I", "-F", *terms[0]]
+    argv = git_names.git_argv("grep", "--null", "-I", "-F", *terms[0])
     for term in terms[1:]:
         argv += ["--or", *term]
     done = subprocess.run(
@@ -280,6 +281,7 @@ def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None
         text=True,
         encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     )
     if done.returncode not in (0, 1):  # 1: no match
         raise subprocess.CalledProcessError(done.returncode, argv, done.stdout, done.stderr)
@@ -315,28 +317,32 @@ def _imports_any(source: str, pairs: set[tuple[str, ...]]) -> bool:
 
 
 def git_test_files(root: Path) -> list[str]:
+    # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
+    # a backslash, a control character or a non-ASCII byte.
     out = subprocess.run(
-        ["git", "ls-files", "--", *ctm.TESTPATHS],
+        git_names.git_argv("ls-files", "-z", "--", *ctm.TESTPATHS),
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     ).stdout
-    return [p for p in out.splitlines() if ctm.is_test_file(p)]
+    return [p for p in out.split("\0") if p and ctm.is_test_file(p)]
 
 
 def rev_parse(ref: str, root: Path) -> str:
     """The commit SHA `ref` names."""
     return subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        git_names.git_argv("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"),
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     ).stdout.strip()
 
 

@@ -462,6 +462,21 @@ class TestProjectTree:
         assert set(on["paths"]) - set(off["paths"]) == {".env", "src/.env.local"}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"])
+    async def test_a_callers_pathspec_mode_lists_a_folder_as_before(
+        self, repo, mock_sel, monkeypatch, mode
+    ):
+        """git refuses ``GIT_LITERAL_PATHSPECS`` beside the glob or icase pathspec mode."""
+        self._ignored_dotfiles_layout(repo)
+        params = {"path": str(repo), "dir": "src", "hidden": "1"}
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            plain = await (await client.get("/api/project/tree", params=params)).json()
+            monkeypatch.setenv(mode, "1")
+            moded = await (await client.get("/api/project/tree", params=params)).json()
+        assert any(p.endswith(".env.local") for p in plain["paths"]), plain
+        assert moded["paths"] == plain["paths"]
+
+    @pytest.mark.asyncio
     async def test_hidden_param_keeps_the_sensitive_fence(self, repo, mock_sel):
         """An ignored dot-file the sensitive-path gate fences stays out with the toggle on."""
         self._ignored_dotfiles_layout(repo)

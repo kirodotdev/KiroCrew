@@ -852,3 +852,15 @@ def test_a_lone_cr_keeps_crlf_bodies_git_did_not_convert(tmp_path, config):
     bodies = wt.browse(wt.Workspace(str(root)), {"op": "git_bodies", "path": "f"})
     assert bodies["old"] == "same\nlast\r"
     assert bodies["new"] == "same\r\nlast\r"
+
+
+@pytest.mark.parametrize("mode", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"])
+def test_a_callers_pathspec_mode_does_not_break_the_literal_git_reads(tmp_path, monkeypatch, mode):
+    """git refuses ``--literal-pathspecs`` beside the glob or icase pathspec mode."""
+    from kiro_crew.remote_session import workspace_tools as wt
+
+    root, _git = _committed_file(tmp_path, "a.txt", "old\n")
+    (root / "a.txt").write_text("new\n", encoding="utf-8", newline="\n")
+    monkeypatch.setenv(mode, "1")
+    bodies = wt.browse(wt.Workspace(str(root)), {"op": "git_bodies", "path": "a.txt"})
+    assert (bodies.get("old"), bodies.get("new")) == ("old\n", "new\n"), bodies
