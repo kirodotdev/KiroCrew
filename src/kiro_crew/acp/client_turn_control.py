@@ -182,10 +182,10 @@ GOOSE_TESTED_RANGE = ((1, 50, 0), (1, 51, 0))
 CODEX_ACP_TESTED_VERSION = "2.3.0"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
-#: The pi-acp release the same lane pins (spawning pi 1.4.0), which the live pi captures
+#: The pi-acp release the same lane pins (spawning pi 1.6.1), which the live pi captures
 #: report. It is 0.0.x, where each patch can break, so the range is that release.
-PI_ACP_TESTED_VERSION = "0.0.34"
-PI_ACP_TESTED_RANGE = ((0, 0, 34), (0, 0, 35))
+PI_ACP_TESTED_VERSION = "0.0.35"
+PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
 
 #: The kiro-cli releases Crew's kiro-cli and KAS relay contract was recorded on. No
 #: lane runs a live kiro-cli (it needs a sign-in), so the range is held to what the
@@ -250,7 +250,7 @@ _NOTICE_NAMES: dict[str, str] = {ACP_BACKEND_KIRO: "kiro-cli"}
 
 
 def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -> str:
-    """``2.x`` for a whole major, ``0.0.34`` for one release, ``2.27.0 to 3.x`` from a
+    """``2.x`` for a whole major, ``0.0.35`` for one release, ``2.27.0 to 3.x`` from a
     release up to a major's end, else ``1.50.x`` for a minor line."""
     if low[1:] == (0, 0) and high == (low[0] + 1, 0, 0):
         return f"{low[0]}.x"
