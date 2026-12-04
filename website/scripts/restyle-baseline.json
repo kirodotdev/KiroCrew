@@ -1,9 +1,6 @@
 {
   "website/src/apps/auto-improvement/SetupPanel.tsx": 1,
   "website/src/apps/crew-companion/SpriteImporter.tsx": 12,
-  "website/src/apps/issue-radar/components/AgentSessionButton.tsx": 2,
-  "website/src/apps/issue-radar/components/AssigneePicker.tsx": 1,
-  "website/src/apps/issue-radar/components/RepoSwitcher.tsx": 3,
   "website/src/components/AgentSelector.tsx": 15,
   "website/src/components/AgentSkillsEditor.tsx": 2,
   "website/src/components/ApprovalModePicker.tsx": 6,

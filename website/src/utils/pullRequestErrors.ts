@@ -19,9 +19,8 @@ const SECRET_NAME_RE = /^BITBUCKET_SERVER_TOKEN(?:_(?:[0-9A-F]{2}){1,259})?$/
  * allowlisted host: `gh auth login --hostname <host>` or `glab auth login
  * --hostname <host>`, one host token and nothing after it. Every surface that
  * renders a `loginCommand` as copyable accepts it only through this check (the
- * PR-mutation envelope below and Issue Radar's coded error envelope in
- * `apps/issue-radar/apiTypes.ts`), so a provider-controlled body cannot
- * smuggle arbitrary text into the command. */
+ * PR-mutation envelope below), so a provider-controlled body cannot smuggle
+ * arbitrary text into the command. */
 export function isHostScopedLoginCommand(value: unknown): value is string {
   return typeof value === 'string' && /^(?:gh|glab) auth login --hostname \S+$/.test(value)
 }

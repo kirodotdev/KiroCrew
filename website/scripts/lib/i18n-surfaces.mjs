@@ -106,7 +106,6 @@ export const SURFACES = [
   //
   // Ordered by measured static-finding density in the backing code, so the one
   // that dominates sits at the front and a `--surface` probe reaches it first.
-  { id: 'issue-radar', url: '/issue-radar', settle: 400 },
   { id: 'dev-fleet', url: '/dev-fleet' },
   { id: 'channels', url: '/channels' },
   { id: 'workflows', url: '/workflows' },

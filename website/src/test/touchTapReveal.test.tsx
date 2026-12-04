@@ -7,7 +7,6 @@
  * click, so the user has to tap twice. Each site below reveals from
  * `onMouseEnter`; each now reads the tap's own pointer type and skips the
  * reveal for `touch`, while a mouse (even on a touch device) still hovers.
- * RefLink's coverage lives with its other tests in IssueRadarRefSheet.test.tsx.
  */
 import { useRef } from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
