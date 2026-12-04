@@ -3192,7 +3192,12 @@ and with a PLAIN append rather than `site.addsitedir`, so the prefix only adds a
 location. Only the committed hash is trusted; pip's `RECORD` and every other file in the
 staging area are not. Each staged file is read once, as a bounded regular file and never
 through a link, and unpacked from those same bytes, and a wheel with no pinned hash, a different hash, or any extra file is refused
-and nothing is promoted. `gateway-site` is sealed read-only to every sandboxed
+and nothing is promoted. Because the staging area is child-writable, the gateway never
+holds a listing the child sized: the promote reads at most `MAX_STAGED_WHEELS` entries,
+and the reset before a download empties the directory one streamed entry at a time
+through no-follow directory descriptors (`reset_staging_dir`), never entering a link,
+and refuses with an error once it passes `MAX_STAGING_ENTRIES` entries or
+`MAX_STAGING_DEPTH` levels, so the step reports the staging area unusable instead. `gateway-site` is sealed read-only to every sandboxed
 child exactly as the `site-packages` directories are (carried on
 `PlanHost.sealed_site_dir_targets` from `_resolved_gateway_site_targets` beside
 `_resolved_site_package_dir_targets`), so the only writer of a directory the gateway imports

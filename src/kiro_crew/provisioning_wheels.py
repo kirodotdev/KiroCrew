@@ -34,6 +34,7 @@ import stat
 import uuid
 import zipfile
 from pathlib import Path
+from typing import Callable
 
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -115,6 +116,13 @@ USEARCH_DISTS: tuple[str, ...] = ("usearch", "numkong")
 #: The largest staged wheel read for verification. The pinned wheels are tens of MiB at
 #: most; anything larger is refused before it is read in full.
 MAX_WHEEL_BYTES = 256 * 1024 * 1024
+
+#: The most entries the gateway reads from a child-writable staging directory. A real
+#: download stages a few wheels; the caps keep a child that fills the directory from
+#: making the unsandboxed gateway hold an unbounded listing in memory.
+MAX_STAGED_WHEELS = 16
+MAX_STAGING_ENTRIES = 10_000
+MAX_STAGING_DEPTH = 8
 
 
 class PromoteError(Exception):
@@ -243,8 +251,17 @@ def promote_staged_wheels(
         raise PromoteError(str(exc)) from exc
     if not staging_dir.is_dir():
         raise PromoteError(f"the staging directory {staging_dir} does not exist")
+    entries: list[Path] = []
+    with os.scandir(staging_dir) as it:
+        for dirent in it:
+            if len(entries) >= MAX_STAGED_WHEELS:
+                raise PromoteError(
+                    f"the staging area holds more than {MAX_STAGED_WHEELS} entries; "
+                    "nothing is promoted"
+                )
+            entries.append(staging_dir / dirent.name)
     wheels: list[Path] = []
-    for entry in sorted(staging_dir.iterdir()):
+    for entry in sorted(entries):
         if is_link_or_junction(entry):
             raise PromoteError(f"unexpected link in the staging area: {entry.name}")
         if entry.is_dir():
@@ -303,32 +320,39 @@ def reset_staging_dir(staging_dir: Path) -> None:
     download produced. Refuses (``OSError``) a staging directory or parent that is a
     link. Where the platform allows, the removal and the ``mkdir`` run relative to a
     descriptor of the parent opened without following a link, so a link swapped in
-    afterwards is not followed either. Best-effort on the removal of leftovers.
+    afterwards is not followed either.
+
+    The directory is child-writable, so the removal walks it one entry at a time and
+    stops with ``OSError`` past :data:`MAX_STAGING_ENTRIES` entries or
+    :data:`MAX_STAGING_DEPTH` levels: the gateway never holds a listing the child sized.
+    Any other failure to remove a leftover is best-effort, and the promote's own checks
+    then refuse what is left.
     """
     root = staging_dir.parent
     mkdirs_owner_only(root)
     _refuse_linked_staging(staging_dir)
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    directory = getattr(os, "O_DIRECTORY", 0)
-    fd_capable = (
-        bool(nofollow and directory)
-        and os.mkdir in os.supports_dir_fd
-        and getattr(shutil.rmtree, "avoids_symlink_attacks", False)
-    )
-    if not fd_capable:
-        try:
-            shutil.rmtree(staging_dir)
-        except OSError:
-            pass
+    budget = [MAX_STAGING_ENTRIES]
+    if not _fd_walk_supported():
+        if staging_dir.is_dir():
+            _empty_tree_by_path(staging_dir, budget, 0)
         mkdirs_owner_only(staging_dir)
         _refuse_linked_staging(staging_dir)
         return
-    fd = os.open(root, os.O_RDONLY | nofollow | directory)
+    fd = os.open(root, _DIR_NOFOLLOW)
     try:
         try:
-            shutil.rmtree(staging_dir.name, dir_fd=fd)
+            sub = os.open(staging_dir.name, _DIR_NOFOLLOW, dir_fd=fd)
+        except FileNotFoundError:
+            sub = None
         except OSError:
-            pass
+            # Not a directory (a planted file or link): remove the name itself.
+            _best_effort(os.unlink, staging_dir.name, dir_fd=fd)
+            sub = None
+        if sub is not None:
+            try:
+                _empty_tree_fd(sub, budget, 0)
+            finally:
+                os.close(sub)
         try:
             os.mkdir(staging_dir.name, 0o700, dir_fd=fd)
         except FileExistsError:
@@ -338,6 +362,97 @@ def reset_staging_dir(staging_dir: Path) -> None:
             raise OSError(errno.ELOOP, f"{staging_dir} is not a directory")
     finally:
         os.close(fd)
+
+
+_DIR_NOFOLLOW = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_DIRECTORY", 0)
+
+
+def _fd_walk_supported() -> bool:
+    """Whether this platform can walk a directory through no-follow descriptors."""
+    return (
+        bool(getattr(os, "O_NOFOLLOW", 0) and getattr(os, "O_DIRECTORY", 0))
+        and os.mkdir in os.supports_dir_fd
+        and os.unlink in os.supports_dir_fd
+        and os.rmdir in os.supports_dir_fd
+        and os.scandir in os.supports_fd
+    )
+
+
+def _best_effort(func: Callable[..., object], *args: object, **kwargs: object) -> bool:
+    """Run one removal; ``True`` when it succeeded."""
+    try:
+        func(*args, **kwargs)
+    except OSError:
+        return False
+    return True
+
+
+def _spend(budget: list[int], depth: int) -> None:
+    """Count one entry against the walk's caps; ``OSError`` past either one."""
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise OSError(
+            errno.E2BIG,
+            f"the staging area holds more than {MAX_STAGING_ENTRIES} entries; " "it is not cleared",
+        )
+    if depth > MAX_STAGING_DEPTH:
+        raise OSError(
+            errno.E2BIG,
+            f"the staging area is nested deeper than {MAX_STAGING_DEPTH} levels; "
+            "it is not cleared",
+        )
+
+
+def _empty_tree_fd(fd: int, budget: list[int], depth: int) -> None:
+    """Remove everything inside the directory open at *fd*, never following a link.
+
+    ``os.scandir`` streams entries, so memory stays flat whatever the directory holds.
+    It makes another pass while the last one removed something, since entries removed
+    mid-listing may hide others; the shared budget ends the walk even if a child keeps
+    adding names. A pass that removes nothing ends it (best-effort).
+    """
+    while True:
+        removed = False
+        with os.scandir(fd) as it:
+            for entry in it:
+                _spend(budget, depth)
+                if entry.is_dir(follow_symlinks=False):
+                    try:
+                        sub = os.open(entry.name, _DIR_NOFOLLOW, dir_fd=fd)
+                    except OSError:
+                        removed |= _best_effort(os.unlink, entry.name, dir_fd=fd)
+                        continue
+                    try:
+                        _empty_tree_fd(sub, budget, depth + 1)
+                    finally:
+                        os.close(sub)
+                    removed |= _best_effort(os.rmdir, entry.name, dir_fd=fd)
+                else:
+                    removed |= _best_effort(os.unlink, entry.name, dir_fd=fd)
+        if not removed:
+            return
+
+
+def _empty_tree_by_path(path: Path, budget: list[int], depth: int) -> None:
+    """:func:`_empty_tree_fd` for a platform without descriptor-relative calls (Windows).
+
+    A link or junction found inside is removed as a name and never entered.
+    """
+    while True:
+        removed = False
+        with os.scandir(path) as it:
+            for entry in it:
+                _spend(budget, depth)
+                child = path / entry.name
+                if is_link_or_junction(child):
+                    removed |= _best_effort(unlink_link_or_junction, child)
+                elif entry.is_dir(follow_symlinks=False):
+                    _empty_tree_by_path(child, budget, depth + 1)
+                    removed |= _best_effort(os.rmdir, child)
+                else:
+                    removed |= _best_effort(os.unlink, child)
+        if not removed:
+            return
 
 
 # shortcut: the table is refreshed by hand from the PyPI JSON API when the pinned

@@ -373,6 +373,91 @@ def test_reset_gives_an_empty_staging_directory(tmp_path: Path) -> None:
     assert staging.is_dir() and not any(staging.iterdir())
 
 
+@pytest.fixture(params=["fd", "path"])
+def _staging_walk(request, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run a reset test through the descriptor walk and through the path walk."""
+    from kiro_crew import provisioning_wheels as pw
+
+    if request.param == "fd" and not pw._fd_walk_supported():
+        pytest.skip("this platform has no descriptor-relative walk")
+    if request.param == "path":
+        monkeypatch.setattr(pw, "_fd_walk_supported", lambda: False)
+    return request.param
+
+
+def test_reset_clears_a_nested_tree_within_the_caps(tmp_path: Path, _staging_walk: str) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "provisioning-staging" / "usearch"
+    leaf = staging
+    for level in range(pw.MAX_STAGING_DEPTH):
+        leaf = leaf / f"d{level}"
+    leaf.mkdir(parents=True)
+    for i in range(5):
+        (leaf / f"f{i}").write_bytes(b"x")
+    pw.reset_staging_dir(staging)
+    assert staging.is_dir() and not any(staging.iterdir())
+
+
+def test_reset_removes_a_link_inside_staging_without_entering_it(
+    tmp_path: Path, _staging_walk: str
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("x", encoding="utf-8")
+    staging = tmp_path / "provisioning-staging" / "usearch"
+    staging.mkdir(parents=True)
+    make_dir_link(staging / "inner", elsewhere)
+    pw.reset_staging_dir(staging)
+    assert not any(staging.iterdir())
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["keep.txt"]
+
+
+def test_reset_refuses_a_staging_area_past_the_entry_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _staging_walk: str
+) -> None:
+    """A child that fills staging makes the reset stop at the cap, not walk it all."""
+    from kiro_crew import provisioning_wheels as pw
+
+    monkeypatch.setattr(pw, "MAX_STAGING_ENTRIES", 20)
+    staging = tmp_path / "provisioning-staging" / "usearch"
+    staging.mkdir(parents=True)
+    for i in range(50):
+        (staging / f"f{i}").write_bytes(b"")
+    with pytest.raises(OSError, match="more than 20 entries"):
+        pw.reset_staging_dir(staging)
+    # The walk stopped at the cap: most of the planted names are still there.
+    assert len(list(staging.iterdir())) >= 50 - 20
+
+
+def test_reset_refuses_a_staging_area_past_the_depth_cap(
+    tmp_path: Path, _staging_walk: str
+) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "provisioning-staging" / "usearch"
+    leaf = staging
+    for level in range(pw.MAX_STAGING_DEPTH + 3):
+        leaf = leaf / f"d{level}"
+    leaf.mkdir(parents=True)
+    with pytest.raises(OSError, match="deeper than"):
+        pw.reset_staging_dir(staging)
+
+
+def test_promote_refuses_a_staging_area_past_the_wheel_cap(tmp_path: Path) -> None:
+    from kiro_crew import provisioning_wheels as pw
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    for i in range(pw.MAX_STAGED_WHEELS + 1):
+        (staging / f"x{i}.whl").write_bytes(b"")
+    with pytest.raises(pw.PromoteError, match="more than"):
+        pw.promote_staged_wheels(staging, tmp_path / "gateway-site", expected_dist="x")
+    assert not (tmp_path / "gateway-site").exists()
+
+
 def test_a_failed_unpack_leaves_nothing_in_the_prefix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
