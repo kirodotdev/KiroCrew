@@ -279,16 +279,29 @@ function Reply({ reply, chip, ts, startOpen }: { reply: Extract<KasStepEntry, { 
   )
 }
 
-function Footer({ transcript, running, waiting }: { transcript: KasStepTranscript; running: boolean; waiting: boolean }) {
+function Footer({
+  transcript,
+  running,
+  waiting,
+  needsYou,
+}: {
+  transcript: KasStepTranscript
+  running: boolean
+  waiting: boolean
+  needsYou: boolean
+}) {
   const now = useNow(running)
   const parts: string[] = []
   if (transcript.credits != null) parts.push(i18nT('apps.workflows.kas.credits', { credits: fmtCredits(transcript.credits) }))
   const elapsed = spanMs(transcript.startedAt, running ? null : transcript.updatedAt, now)
   if (elapsed != null) parts.push(fmtElapsed(elapsed, { wholeSeconds: true }))
-  // A step parked for the person's reply is neither in progress nor done.
+  // A step parked for the person's reply is neither in progress nor done: it
+  // needs them, or it is only paused.
   parts.push(
     waiting
-      ? i18nT('apps.workflows.kas.waiting_reply')
+      ? needsYou
+        ? i18nT('apps.workflows.kas.state_needs_you')
+        : i18nT('apps.workflows.kas.state_paused')
       : running
         ? i18nT('apps.workflows.kas.in_progress')
         : i18nT('apps.workflows.kas.done'),
@@ -427,6 +440,7 @@ export function KasStepChat({
   path = null,
   stepRunning,
   canReply = false,
+  needsYou = false,
   chatTitle,
   agent,
   stepLabel = null,
@@ -443,6 +457,9 @@ export function KasStepChat({
   stepRunning: boolean
   /** The step is parked for the person's next message: enable the composer. */
   canReply?: boolean
+  /** The step waits on the person (`stepNeedsYou`), not only paused: the last
+   *  line says "Needs you" instead of "Paused". */
+  needsYou?: boolean
   /** The parent chat's title, for the breadcrumb; null when unknown. */
   chatTitle: string | null
   /** The step's agent from the run tree, until the transcript names one. */
@@ -546,7 +563,7 @@ export function KasStepChat({
             actions={stepActions}
           />
           {/* The existing credits · elapsed · state line sits UNDER the composer. */}
-          <Footer transcript={transcript} running={running && !canReply} waiting={canReply} />
+          <Footer transcript={transcript} running={running && !canReply} waiting={canReply} needsYou={needsYou} />
         </>
       ) : stepActions ? (
         <div className="sticky bottom-0 z-[1] bg-card flex justify-end pt-2 pb-1 border-t border-border">{stepActions}</div>

@@ -223,6 +223,6 @@ describe('KasRunCard — reconnect and chat', () => {
     )
     expect(button(/respond in chat/i)).toBeEnabled()
     noButton(/open chat/i)
-    expect(screen.getByText(/waiting for an answer: review/i)).toBeInTheDocument()
+    expect(screen.getByText(/needs you: review/i)).toBeInTheDocument()
   })
 })

@@ -774,6 +774,17 @@ form it belongs to; the hand-off to the agent is offered only where the surface
 holds no unsent draft (a launch form's inputs, a question's picked answers, a
 step's reply).
 
+A step that waits on the person has one name, Needs you, the word the run's own
+badge uses (`apps.workflows.kas.state_needs_you`). It waits when Kiro Agent lists
+a question for it, by its node path (`waitingFor: 'input'`) or as a `question`
+with no `toolCallId` from its session (`stepNeedsYou`). The run view's badge, the
+line under its header and the dock's line (`{{step}} · Needs you`), a run card's
+line (`Needs you: {{step}}`), the pause line of a run parked on that answer
+(`{{step}} needs you.`), the step's row and its tag, and the step chat's last line
+all use it. A step that is only paused, because the person paused the run or Kiro
+Agent parked it for another reason, reads Paused on its row and on that last line;
+its reply box stays open (`stepAwaitsReply`), since a reply still drives it on.
+
 Every view reads the client's hooks, so it is redrawn on the socket frames and
 never on a timer; the only timer is the one-second clock of a live run's elapsed
 time (`useNow`). The run view's header and the inline card show a run's steps as

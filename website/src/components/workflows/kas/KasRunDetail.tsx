@@ -29,6 +29,7 @@ import {
   runTitle,
   showNeedsYouPill,
   stepAwaitsReply,
+  stepNeedsYou,
 } from './kasModel'
 import { KasLoopExhaustedControls, KasPauseReasonLine, KasStepDecisionButtons } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
@@ -89,6 +90,7 @@ export function KasRunDetail({
   const step = stepPath ? findNodeByPath(row.nodes, stepPath) : null
   const stepId = step?.id ?? null
   const awaitsReply = stepAwaitsReply(row, step)
+  const needsYou = stepNeedsYou(row, step)
 
   const openParentChat = () => {
     if (!parentSlot) return
@@ -195,6 +197,7 @@ export function KasRunDetail({
           path={stepPath}
           stepRunning={step?.status === 'running'}
           canReply={awaitsReply}
+          needsYou={needsYou}
           chatTitle={chatTitle}
           agent={step?.agent ?? null}
           stepLabel={step?.label ?? null}

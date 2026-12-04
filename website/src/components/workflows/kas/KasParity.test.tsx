@@ -1,7 +1,7 @@
 /**
  * The Kiro Agent parity controls: loop exhausted, mark done / failed (and no
  * Stop on a step), retry / run again, the chat dock, include groups, the plan
- * tree, pause reasons, the question card and "Waiting for your reply". Every
+ * tree, pause reasons, the question card and a step's "Needs you". Every
  * button is asserted to follow `run.actions` / `node.actions`, never the
  * status alone.
  */
@@ -286,7 +286,7 @@ describe('7. pause reason line', () => {
   it('names each reason', () => {
     expect(line('transient_error')).toBe('Paused on a temporary error. Resume to retry.')
     expect(line('retries_exhausted')).toBe('Review failed and used all its retries.')
-    expect(line('awaiting_input')).toBe('Review is waiting for your reply.')
+    expect(line('awaiting_input')).toBe('Review needs you.')
     expect(line('plan_approval')).toBe('Waiting for you to approve the plan.')
     expect(pauseLine(kasLoopExhaustedRow())?.text).toBe('Fix loop reached its iteration limit (3).')
     expect(pauseLine(kasFailedRow({ pause: { reason: 'transient_error' } }))).toBeNull()
@@ -372,11 +372,16 @@ describe('8. question card', () => {
   })
 })
 
-describe('10. waiting for your reply', () => {
-  it('a step that awaits a reply says so in the tree, not "In progress"', () => {
-    const row = kasAwaitingRow()
+describe('10. a step that needs the person', () => {
+  it('a step that waits on a question says "Needs you" in the tree, not "In progress"', () => {
+    // Given: Kiro Agent lists a question from the paused Review step's session
+    const row = kasAwaitingRow({
+      attention: [{ kind: 'question', nodeId: 'review', sessionId: 's-review', nodePath: ['loop', 'review'], since: null, toolCallId: null }],
+    })
+    // When: the run's steps tree is drawn
     renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
-    expect(screen.getByTestId('kas-step-waiting')).toHaveTextContent('Waiting for your reply')
+    // Then: the step's row reads "Needs you"
+    expect(screen.getByTestId('kas-step-waiting')).toHaveTextContent('Needs you')
   })
 
   it('marking a step done or failed leaves its reply draft unsent', async () => {
@@ -403,6 +408,6 @@ describe('10. waiting for your reply', () => {
       <KasRunDetail row={kasAwaitingRow()} approvals={[]} slotKey="chat-abc" selectedNodeId="review" onSelectStep={() => {}} onBack={() => {}} />,
     )
     expect(screen.getByTestId('kas-step-decision')).toBeInTheDocument()
-    expect(screen.getByTestId('kas-pause-reason')).toHaveTextContent('Review is waiting for your reply.')
+    expect(screen.getByTestId('kas-pause-reason')).toHaveTextContent('Review needs you.')
   })
 })

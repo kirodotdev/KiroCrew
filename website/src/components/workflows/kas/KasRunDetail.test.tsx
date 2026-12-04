@@ -136,7 +136,7 @@ describe('KasRunDetail', () => {
       }),
       { approvals: [kasApproval()] },
     )
-    expect(screen.getByTestId('kas-detail-blocking')).toHaveTextContent('Fix — Waiting for an answer')
+    expect(screen.getByTestId('kas-detail-blocking')).toHaveTextContent('Fix · Needs you')
     expect(screen.getByTestId('kas-approval')).toBeInTheDocument()
     await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalledWith('wf-1', 'fix', 'loop/fix'))
   })
