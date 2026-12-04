@@ -805,6 +805,7 @@ async def test_a_killed_copy_finishes_after_restart_with_no_page(env, when, monk
     run = await asyncio.to_thread(
         subprocess.run,
         [sys.executable, "-c", _KILL, str(env.home), job["job_id"], when],
+        cwd=env.home,
         env={**os.environ, "PYTHONPATH": str(REPO / "src")},
         capture_output=True,
         text=True,
