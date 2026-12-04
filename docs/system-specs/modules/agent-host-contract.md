@@ -588,7 +588,10 @@ no `await` to any construction path — the snapshot rides in the `mkdir` hop
 `_spawn` already had (H13). `kirocrew doctor` runs the same resolver per selectable
 backend through `agent_sdk.drivers.acp.agent_spec_mcp_refs`, which reads the mirror
 seam — so a backend projecting outside `providers/mirrors/` (KAS) reads as
-unprojected there — and its no-mirror row carries the same hedged verdict. KAS is
+unprojected there — and its no-mirror row carries the same hedged verdict. Those
+rows run inside one `default_crew_servers.one_pass` block, which opens one
+`build_reuse.one_build()`, so the agents directory is read once for every backend's
+projection rather than once per backend. KAS is
 checked at runtime as well as statically: it composes its array on `AcpRuntime`,
 not at `AcpClient`'s call sites, and `AcpRuntime._guard_unresolved_mcp_refs`, the
 runtime-path twin of `AcpClient`'s, runs the same guard from
