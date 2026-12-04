@@ -21513,6 +21513,9 @@
         "recheck": "Yeniden denetle",
         "retry": "Yeniden dene",
         "speak_every_assistant_reply_automatically": "Her asistan yanıtını otomatik olarak seslendir",
+        "speak_mode_full": "Tam yanıt",
+        "speak_mode_hint": "Otomatik seslendirme ve Sesli oku için geçerlidir. Kısa özet, tamamlanan yanıt hakkında birkaç sesli cümledir; özet oluşturulamazsa yanıtın tamamı seslendirilir.",
+        "speak_mode_summary": "Kısa özet",
         "speech_rate_for_spoken_replies_built_in": "Sesli yanıtların konuşma hızı (yerleşik motor)",
         "speech_rate_for_spoken_replies_polly": "Sesli yanıtların konuşma hızı (Amazon Polly)",
         "speech_to_text": "Konuşmadan Metne",
@@ -21524,7 +21527,8 @@
         "us_east_1": "us-east-1",
         "voice": "Ses",
         "voice_catalogue_unavailable": "Polly ses listesi yüklenemedi. Seçici, yerleşik bir yedek liste gösteriyor.",
-        "voice_from_the_hosts_built_in_speech_engine": "Ana makinenin yerleşik konuşma motorundan ses"
+        "voice_from_the_hosts_built_in_speech_engine": "Ana makinenin yerleşik konuşma motorundan ses",
+        "what_to_speak": "Ne seslendirilsin"
       },
       "weComPanel": {
         "allow_all_bypass_note": "Herkese izin ver açık: yukarıdaki userid listesi atlanıyor. Geri döndüğünüzde kullanılmak üzere saklanır.",
