@@ -1513,6 +1513,9 @@ def integration_home(
     # raise instead of warn, the same discipline the other gateway-booting jobs
     # enforce.
     monkeypatch.setenv("KIROCREW_STRICT_ON_LOOP_PERSIST", "1")
+    # The memory index is on by default; a boot here must not pip-install usearch
+    # into the interpreter running the tests.
+    monkeypatch.setenv("KIROCREW_SKIP_MEMORY_INDEX_INSTALL", "1")
     # The adoption pin table is this test's own (``harness_environment`` sets the
     # same name for a subprocess gateway): absent, so empty, unless the test
     # writes a fixture pin to ``tmp_path / "adoption-pins.json"``. Read once per

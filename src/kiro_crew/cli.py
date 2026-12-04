@@ -69,6 +69,7 @@ from kiro_crew.config.loader import (  # noqa: F401
     build_provider_factory,
 )
 from kiro_crew.config.paths import _default_home, _legacy_home  # noqa: F401
+from kiro_crew.config.superseded_defaults import hold_auto_adoption
 from kiro_crew.constants import (  # noqa: F401
     BANNER,
     MIN_NODE_VERSION,
@@ -322,6 +323,8 @@ def _exit_on_pending_save(entry: Callable[[], None]) -> Callable[[], None]:
         except PendingEditBlocksSave as exc:
             print(f"❌ {exc}", file=sys.stderr)
             raise SystemExit(1) from None
+        finally:
+            hold_auto_adoption(False)  # ``config defaults`` holds it for its own run
 
     return run
 
@@ -797,6 +800,12 @@ def main() -> None:
         from kiro_crew.config.validation import prime_extension_config_keys
 
         prime_extension_config_keys()
+    if args.command == "config" and args.config_action == "defaults" and not args.adopt:
+        # Where the auto-adopting superseded defaults are answered by name: no load
+        # before ``--keep`` or the listing may adopt one, or restamp the file
+        # (released by ``run``). ``--adopt`` writes, and its write restamps the file,
+        # so its boot load adopts every row first, as any other command's does.
+        hold_auto_adoption()
     _setup_cli_logging(args.command, args.verbose)
     platform_compat.log_malloc_arena_cap(arena_cap)
 

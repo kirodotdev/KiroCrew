@@ -81,7 +81,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "sdk_extras.py",
         "browser_harness/install.py",  # pip's log text via _redact_pip_output; not agent egress
         # The memory index's usearch install: pip's stderr goes through
-        # `_redact_pip_stderr` before the gateway log and the owner's bell note.
+        # `_redact_pip_stderr` before the gateway log.
         # It is not an agent-output egress path.
         "dashboard/memory_index_install.py",
         # Pure helper: `_run_apply_child` redacts the tail of the boot-time
