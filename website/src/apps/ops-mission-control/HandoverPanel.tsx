@@ -338,8 +338,7 @@ export default function HandoverPanel() {
                   ? i18nT('apps.opsMissionControl.handoverPanel.sources_did_not_answer_the_last_poll', {
                       sources: [...notAnswering].join(', '),
                     })
-                  : i18nT('apps.opsMissionControl.handoverPanel.at_least_one_source_did_not_answer_the_last_poll')}{' '}
-                {i18nT('apps.opsMissionControl.handoverPanel.until_that_is_fixed_a_quiet_board_is_not_evidenc')}
+                  : i18nT('apps.opsMissionControl.handoverPanel.at_least_one_source_did_not_answer_the_last_poll')}
               </span>
             </p>
           ) : (

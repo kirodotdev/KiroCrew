@@ -215,8 +215,7 @@ export default function SignalsPanel() {
                   ? i18nT('apps.opsMissionControl.signalsPanel.sources_did_not_answer_this_poll', {
                       sources: unhealthySources.join(', '),
                     })
-                  : i18nT('apps.opsMissionControl.signalsPanel.at_least_one_source_did_not_answer_this_poll')}{' '}
-                {i18nT('apps.opsMissionControl.signalsPanel.while_that_is_true_absence_of_a_signal_does_not')}
+                  : i18nT('apps.opsMissionControl.signalsPanel.at_least_one_source_did_not_answer_this_poll')}
               </span>
             </p>
           )
