@@ -20,7 +20,8 @@
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
       "ambient": ["codex-project", "codex-user"],
       "toolless_ambient": [],
-      "crew_tool_bytes_ceiling": 140000
+      "crew_tool_bytes_ceiling": 140037,
+      "note": "140037: the 140000 this harness held plus the pinned_memory tool (#46364) with memory_recall's open mode (#46856) on top; together they take it 37 bytes past 140000 (140037 bytes measured on #46364's head e112338b89f). It drops back to the target once tool specs are deferred (#30603)."
     },
     "opencode": {
       "literal": "Y",
