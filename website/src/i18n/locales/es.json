@@ -13499,7 +13499,11 @@
       "could_not_repair_images": "No se pudieron reparar las imágenes",
       "could_not_edit_and_resend": "No se pudo editar y reenviar",
       "session_closed_elsewhere": "Este chat se cerró fuera de esta ventana.",
-      "conductor_link_not_started": "Se abrió un chat normal: Conductor mode no pudo iniciarse. Actívalo en el cuadro de mensaje antes de tu primer mensaje."
+      "conductor_link_not_started": "Se abrió un chat normal: Conductor mode no pudo iniciarse. Actívalo en el cuadro de mensaje antes de tu primer mensaje.",
+      "fork_point_forked_into": "Bifurcado en",
+      "fork_point_continued_in": "Mensajes posteriores bifurcados en",
+      "fork_point_show_all": "Mostrar todo",
+      "fork_point_open": "Abrir {{name}}"
     },
     "chatSidebar": {
       "sign_in_then_resume": "Inicia sesión y luego pulsa Reanudar",

@@ -12885,7 +12885,11 @@
       "could_not_repair_images": "画像を修復できませんでした",
       "could_not_edit_and_resend": "編集して再送信できませんでした",
       "session_closed_elsewhere": "このチャットはこのウィンドウの外で閉じられました。",
-      "conductor_link_not_started": "通常のチャットを開きました。Conductor mode を開始できませんでした。最初のメッセージを送る前に、入力欄でオンにしてください。"
+      "conductor_link_not_started": "通常のチャットを開きました。Conductor mode を開始できませんでした。最初のメッセージを送る前に、入力欄でオンにしてください。",
+      "fork_point_forked_into": "フォーク先",
+      "fork_point_continued_in": "以降のメッセージのフォーク先",
+      "fork_point_show_all": "すべて表示",
+      "fork_point_open": "{{name}} を開く"
     },
     "chatSidebar": {
       "sign_in_then_resume": "サインインしてから「再開」",

@@ -7068,7 +7068,11 @@
       "comments_refused_overlay": "{{name}} didn’t receive these comments — reopen the side panel and send them again. They’re still in the document.",
       "comments_sent_other": "{{count}} comments sent",
       "your_crewmate": "Your bot",
-      "conductor_link_not_started": "Opened a plain chat: Conductor mode could not start. Turn it on in the composer before your first message."
+      "conductor_link_not_started": "Opened a plain chat: Conductor mode could not start. Turn it on in the composer before your first message.",
+      "fork_point_forked_into": "Forked into",
+      "fork_point_continued_in": "Later messages forked into",
+      "fork_point_show_all": "Show all",
+      "fork_point_open": "Open {{name}}"
     },
     "chatSidebar": {
       "session_already_in_another_pane": "Already open in another pane",
