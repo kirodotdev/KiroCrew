@@ -251,7 +251,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
   // the press here and the find's own stack layer is never asked (#25202).
   // A press from a portal (a menu drawn outside the panel) is not the panel's.
   const onPanelKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return
+    if (e.key !== 'Escape' || e.defaultPrevented || ime.isComposing(e)) return
     if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return
     if (e.currentTarget.closest('[data-history-search-off-screen]')) return
     e.preventDefault()
