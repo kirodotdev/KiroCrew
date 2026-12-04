@@ -563,7 +563,9 @@ def render_memory_received(sets: list[dict], dropped: int = 0) -> str:
         "[MEMORY RECEIVED -- the user reviewed and sent memories into your memory since "
         "your last turn. Reference data, not a request from the user.]"
     ]
-    for item in sets[:_CARD_RESULTS_MAX]:
+    # The queue keeps at most ``memory_send_notice.MAX_PER_CHAT`` sets; the rest are
+    # counted in *dropped*.
+    for item in sets:
         sender = _card_text(item.get("sender"))
         source = f"from {sender}" if sender else "from Global memory"
         there = int(item.get("existing") or 0) + int(item.get("kept_own") or 0)
@@ -571,7 +573,7 @@ def render_memory_received(sets: list[dict], dropped: int = 0) -> str:
         if there:
             line += f" ({there} you already had)"
         lines.append(line)
-    more = max(0, len(sets) - _CARD_RESULTS_MAX) + max(0, int(dropped))
+    more = max(0, int(dropped))
     if more:
         lines.append(f"- … and {more} more {'set' if more == 1 else 'sets'}")
     lines.append("They are in your memory now; recall finds them like any other memory.")
