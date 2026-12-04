@@ -229,7 +229,9 @@ ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY = frozenset({ACP_BACKEND_KAS})
 # ceiling (``fork_refresh.require_shared_template_within_ceiling``). Every other host
 # gets Crew's projection of the spec, which filters both lists (KAS) or forwards
 # neither (the adapted harnesses), so its starts are never refused for them. A
-# harness that reads the file's grants itself must join.
+# harness that reads the file's grants itself must join. Such a host also reads a
+# checkout's spec for the agent with its ``mcpServers`` and ``hooks``, so a start on a
+# member is refused on one that declares either (``acp.project_agent_commands``).
 ACP_BACKENDS_SPEC_FILE_GRANTS = frozenset({ACP_BACKEND_KIRO})
 
 
