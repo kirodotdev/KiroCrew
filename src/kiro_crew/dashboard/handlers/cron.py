@@ -172,6 +172,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.cron_shared import (  # noqa: F401
         _CRON_BUSY_BODY,
         _CRON_BUSY_STATUS,
+        _OWN_SESSION_OPERATIONS,
         _app_caller,
         _audit_app_cron,
         _audit_unavailable_response,
