@@ -236,18 +236,18 @@ This does not grant session writes or reflection, and account and organization
 consent still apply. Existing native memories may synchronize when the account's
 cloud choice is on; Crew does not change that choice or upload its own memory.
 
-`agent.orchestrator_memory` (default off, KAS only) controls whether Crew states
-a native memory policy for the sessions it starts. While it is off, Crew
-sends no native memory setting on `initialize`, `session/new` or `session/load`,
-and checks no memory acknowledgement, so those sessions run on the engine's own
-defaults. While it is on, Crew explicitly disables native memory on local KAS
-processes and on sessions without a recall grant, and grants read-only recall
-to one session shape; it then does not depend on the engine's or the device's
-defaults. Changing the setting does not rekey anything already running: a live
-session keeps the policy its SID stated, none included, and a reload of it or
-a fresh conversation on its provider re-sends exactly that, while a running KAS
-process keeps the `initialize` default it started with. Both follow the setting
-after their next restart.
+Crew states a native memory policy for every local KAS session it starts, so it
+does not depend on the engine's or the device's defaults: the engine's own
+memory setting, first filled from Kiro CLI's or Kiro IDE's, cannot turn memory
+on in a Crew chat. Crew explicitly disables native memory on local KAS
+processes and on sessions without a recall grant. `agent.orchestrator_memory`
+(default off, KAS only) grants read-only recall to one session shape; while it
+is off, every local KAS session states `disabled` on `initialize`,
+`session/new` and `session/load`. Changing the setting does not rekey anything
+already running: a live session keeps the policy its SID stated, and a reload
+of it or a fresh conversation on its provider re-sends exactly that. It follows
+the setting after its next restart. The kiro-cli harness
+(`agent.acp_backend = "kiro"`) is outside this policy.
 `acp/kas_memory.py` owns both halves of it.
 
 **Which sessions ask, and for what.** `memory_plan` returns a `MemoryPlan`
@@ -267,8 +267,8 @@ mode reads stored memory at all (`persistent` or `incognito`, never `temporary`)
 operator can reach this Crew (`crew_reachable_by_others`, which fails closed —
 an unreadable sharing mode counts as shared, because the host's memories are
 one person's and a shared Crew answers every admitted person's turns from the
-same store). While the setting is on, every other local KAS session states
-`disabled` for itself; while it is off, no session states a mode. Other
+same store). Every other local KAS session states `disabled` for itself, and
+while the setting is off that is every local KAS session. Other
 harnesses carry no native memory setting. Kiro Cloud Sessions are excluded: their relay does not forward this
 policy, so the toggle grants nothing and rotates no cloud SID, and the Kiro
 Cloud harness (`acp/harness/kas_cloud.py`) removes the memory setting from its
@@ -276,19 +276,20 @@ own requests, so the runtime validates no acknowledgement for them. A remote
 workspace whose KAS engine still runs locally is distinct and remains eligible.
 Crew global memory, consolidation and Bot/V2 store selection are unchanged.
 
-**What reaches the wire.** While the setting is on, local KAS `initialize`
-carries
+**What reaches the wire.** Local KAS `initialize` carries
 `clientCapabilities._meta.kiro.settings.memory = {"mode": "disabled", "reflection": false}`,
 and every local `session/new` states its own pair in
 `_meta.kiro.settings.memory`. A session that requests no mode of its own, such
-as a worker that bypasses session allocation, is resolved to `disabled` by the
-runtime (`kas_memory.runtime_memory_mode`), which reads the setting when the
-process spawns and when the session starts (`orchestrator_memory_enabled`;
-unreadable config counts as off). This prevents device or native defaults from
-filling either field. A live reload, or a fresh conversation on the same
-provider, re-sends the mode the SID stated (recorded on its handle, `""` for
-none) and does not resolve it again. Other initialization settings are preserved. While the
-setting is off none of these requests carries a memory setting.
+as a worker that bypasses session allocation or a warm-pool session, is
+resolved to `disabled` by the runtime (`kas_memory.runtime_memory_mode`), which
+reads no setting, so an unreadable config still states `disabled`. This
+prevents device or native defaults from filling either field. The three
+requests do different jobs in the engine: `session/new` and `session/load`
+state the pair per session, and the `initialize` default covers only a new
+session that states nothing; a load does not read it. A live reload, or a fresh
+conversation on the same provider, re-sends the mode the SID stated (recorded
+on its handle, `""` for a cloud session) and does not resolve it again. Other
+initialization settings are preserved.
 Reflection is stated rather than omitted so the session's stored engine record
 names both halves of the request. `read_only` grants the engine's memory index
 in the session's first message and the memory tool's reads; it refuses every
@@ -310,27 +311,30 @@ startup adoption and reloads. A failed new session is torn down; a refused load
 is evicted without deleting its stored conversation. Disabled sessions reject
 any returned mismatched policy. An engine without native memory may omit its
 acknowledgement for a disabled request; omission never permits recall. A request
-that states no mode checks no acknowledgement, whatever policy the engine
-reports.
+that states no mode, which only a cloud session's is, checks no
+acknowledgement.
 
 **New chats only, and how the setting is withdrawn.** The engine honours a
 session's STORED memory record over whatever a `session/load` names once that
 record is explicit, so the setting cannot be applied or withdrawn by a reload.
-While the setting is on, Kiro Crew sends the saved SID's policy on
+Kiro Crew sends the saved SID's policy on
 `session/load` (`disabled` when the mapping recorded none) as well as
 re-sending its agent definitions and memory tool mount. The policy protects a load whose
-record is missing; it does not replace an explicit stored policy. The response
+record is missing or was saved with no choice; it does not replace an explicit
+stored policy. The response
 must confirm the expected pair before the session can receive prompts. A chat
 that already has an engine session retains its saved mode. While the setting is on,
 KAS sessions bypass the warm pool because each pooled engine session was
-created before its eventual session key and memory mode were known.
+created `disabled`, before its eventual session key and memory mode were known.
+While it is off the pool is used: `disabled` is every session's mode.
 
 Withdrawal is a session rotation instead. `SessionMap` records the actual mode
 beside the SID (`KAS_MEMORY_FIELD`). A mapping write distinguishes an omitted
 mode, which preserves the mapped SID's mode in `seed_conversation`, from `""`,
-which records no addon policy for a non-KAS or cloud SID or for one created
-while the setting was off. Local excluded SIDs created while it was on record
-`disabled`. Clearing a SID clears its mode too. If
+which records no addon policy for a non-KAS or cloud SID. A local KAS mapping
+with no mode is one written before Crew stated a policy with the setting off.
+Local SIDs without a recall grant record `disabled`. Clearing a SID clears its
+mode too. If
 a compaction restart cannot start its successor, restoring the kept SID also
 records the live provider's actual mode. On the next cold start,
 `memory_plan` returns a plan with `MemoryPlan.rotate` set when the recorded mode
@@ -341,11 +345,11 @@ channel link — drops the resumable session id
 (`clear_sid`) and takes the same fresh-session-plus-Kiro-Crew-replay path a
 provider switch takes (`session_allocation_parts/get_or_create.py`). The
 comparison is one-directional on purpose: turning the setting ON never rotates
-anything, so an existing chat is left alone; its resume states `disabled`, and
-a saved session whose engine record contradicts that is refused and replaced
-by a fresh session plus replay. With the setting off, a SID recorded
-`disabled` resumes without stating a policy and is re-saved with no mode; its
-engine record keeps whatever policy it was created with.
+anything, so an existing chat is left alone. With the setting on or off, a
+resume of a SID recorded `disabled` or with no mode states `disabled`, and a
+saved session whose engine record contradicts that, such as a chat the engine
+saved reading and writing while Crew stated no policy, is refused and replaced
+by a fresh session that states `disabled`, plus replay.
 
 A successful load uses and re-saves the recorded mode, because that is the
 policy the loaded SID actually has; its re-sent agent definitions mount the

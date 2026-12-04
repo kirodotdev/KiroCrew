@@ -14446,7 +14446,7 @@
       "agentBackendTab": {
         "orchestrator_memory_label": "Kiro Memory",
         "orchestrator_memory_description": "個人チャットで Kiro の既存のメモリを使います。変更はエージェントのセッション開始時に適用されます。更新した設定を使うには、新しいチャットを開始してください。",
-        "orchestrator_memory_hint": "{{productName}} の既存のメモリとあわせて Kiro Memory を使い、他の Kiro クライアントに保存されたメモリにアクセスします。ここではこれらのメモリは読み取り専用です。{{productName}} の学習の動作と各 Bot の独立したメモリは変わりません。",
+        "orchestrator_memory_hint": "{{productName}} の既存のメモリとあわせて Kiro Memory を使い、他の Kiro クライアントに保存されたメモリにアクセスします。ここではこれらのメモリは読み取り専用です。{{productName}} の学習の動作と各 Bot の独立したメモリは変わりません。オフの間、ここでの Kiro Agent のチャットは、他の Kiro クライアントのメモリ設定にかかわらず、Kiro のメモリを使いません。",
         "orchestrator_memory_preview": "プレビュー",
         "orchestrator_memory_save_failed": "Kiro Memory の設定を保存できませんでした。もう一度お試しください。",
         "approval_agent_spec": "{{productName}} がそう指定するため、ツールごとに確認します。",
