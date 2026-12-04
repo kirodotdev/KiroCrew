@@ -1198,23 +1198,68 @@ describe('SelectionToolbar — composer mode, drafts and hidden tabs', () => {
     fireEvent.keyUp(target, { key: 'Escape' })
   }
 
-  it('one Escape from outside closes the box and leaves a flyout opened before it for the next press', async () => {
-    // A flyout is a layer on the Escape stack (#25202).
-    function OlderFlyout({ onEscape }: { onEscape: () => void }) {
-      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.flyout)
-      return null
-    }
+  /** Another surface's layer on the Escape stack (#25202), taking every press. */
+  function Layer({ priority, onEscape }: { priority: number; onEscape: () => void }) {
+    useEscapeLayer(true, () => { onEscape() }, priority)
+    return null
+  }
+
+  it('one Escape closes a flyout over the box and keeps the box; the next closes the box, not the panel under it', async () => {
     const flyoutEscape = vi.fn()
-    render(<OlderFlyout onEscape={flyoutEscape} />)
+    const panelEscape = vi.fn()
+    render(<Layer priority={ESCAPE_PRIORITY.panel} onEscape={panelEscape} />)
+    const flyout = render(<Layer priority={ESCAPE_PRIORITY.flyout} onEscape={flyoutEscape} />)
     render(<Harness actions={actions} composer={composer} />)
     await openComposer()
     act(() => { (document.activeElement as HTMLElement | null)?.blur() })
     pressEscape(document.body)
+    await act(async () => {})
+    expect(flyoutEscape).toHaveBeenCalledTimes(1)
+    expect(composer.onClose, 'the press that closed the flyout closes nothing else').not.toHaveBeenCalled()
+    expect(screen.getByTestId('selection-composer')).toBeInTheDocument()
+    flyout.unmount()
+    pressEscape(document.body)
     await waitFor(() => expect(screen.queryByTestId('selection-composer')).toBeNull())
     expect(composer.onClose).toHaveBeenCalledTimes(1)
-    expect(flyoutEscape, 'the press that closed the box closes nothing else').not.toHaveBeenCalled()
+    expect(panelEscape, 'the press that closed the box closes nothing else').not.toHaveBeenCalled()
+  })
+
+  it('leaves a press the chat composer owns (cancelling an optimize) to the composer and keeps the draft', async () => {
+    const confirmDiscard = vi.fn<() => Promise<boolean>>().mockResolvedValue(true)
+    const composerEscape = vi.fn()
+    render(<Layer priority={ESCAPE_PRIORITY.composer} onEscape={composerEscape} />)
+    render(<Harness actions={actions} composer={{ ...composer, confirmDiscard }} />)
+    const input = await openComposer()
+    fireEvent.change(input, { target: { value: 'kept' } })
+    pressMouse(document.body)
+    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
     pressEscape(document.body)
-    expect(flyoutEscape).toHaveBeenCalledTimes(1)
+    await act(async () => {})
+    expect(composerEscape).toHaveBeenCalledTimes(1)
+    expect(confirmDiscard).not.toHaveBeenCalled()
+    expect(input).toHaveValue('kept')
+  })
+
+  it('leaves an Escape pressed in a sheet in front to the sheet\u2019s own layer', async () => {
+    const confirmDiscard = vi.fn<() => Promise<boolean>>().mockResolvedValue(true)
+    const sheetEscape = vi.fn()
+    // A non-modal sheet (Milestones, notifications): a role="dialog" with a flyout layer.
+    function Sheet() {
+      useEscapeLayer(true, () => { sheetEscape() }, ESCAPE_PRIORITY.flyout)
+      return <div role="dialog" aria-label="Sheet" tabIndex={-1} />
+    }
+    render(<Sheet />)
+    render(<Harness actions={actions} composer={{ ...composer, confirmDiscard }} />)
+    const input = await openComposer()
+    fireEvent.change(input, { target: { value: 'kept' } })
+    pressMouse(document.body)
+    const sheet = screen.getByRole('dialog', { name: 'Sheet' })
+    act(() => { sheet.focus() })
+    pressEscape(sheet)
+    await act(async () => {})
+    expect(sheetEscape).toHaveBeenCalledTimes(1)
+    expect(confirmDiscard).not.toHaveBeenCalled()
+    expect(input).toHaveValue('kept')
   })
 
   it('keeps the box and its draft when a field outside claims its own Escape', async () => {

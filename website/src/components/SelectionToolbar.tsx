@@ -1288,9 +1288,10 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
   // handler had run, so a press a dialog, menu or panel had already answered
   // closed the toolbar too. Now it is answered once, on keydown, after the
   // key handlers on the press's way (a field's own Escape), and only when
-  // none of them claimed it. The toolbar is the surface the user opened last
-  // over the page, so it ranks with the menus: a flyout or panel under it
-  // stays open for the next press, and a menu opened over it answers first.
+  // none of them claimed it. It ranks just under the chat composer's layer:
+  // a press the composer owns (cancelling an optimize) is the composer's, and
+  // every flyout, sheet, menu and dialog answers first; the docked panel that
+  // holds the toolbar answers after it.
   //
   // With the composer open but focus elsewhere (a click-away that kept a
   // draft), Escape takes the composer's own path: the discard prompt over a
@@ -1298,17 +1299,18 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
   // toolbar holds no layer: its composer may still be `visible` (a draft kept
   // it open across the switch), and its discard prompt would pop over the
   // tab in front. Left alone: a press inside the composer (`ComposerBox` owns
-  // it), one the IME owns, and one from a dialog in front (the discard prompt
-  // included), which answers it itself.
+  // it) and one the IME owns. A press from a dialog in front (the discard
+  // prompt included) passes, so that dialog's own layer, or its own handler
+  // off the stack, answers it.
   useEscapeLayerAfterHandlers(visible && !suspended, e => {
     if (e.isComposing) return 'yield'
     if (toolbarRef.current?.contains(e.target as Node)) return composerRef.current ? 'yield' : 'pass'
-    if (escapeFromAnotherDialog(e, containerRef.current?.closest('[role="dialog"]') ?? null)) return 'yield'
+    if (escapeFromAnotherDialog(e, containerRef.current?.closest('[role="dialog"]') ?? null)) return 'pass'
     return 'act'
   }, () => {
     if (composerRef.current) void composerEscapeRef.current()
     else setVisible(false)
-  }, { priority: ESCAPE_PRIORITY.menu })
+  }, { priority: ESCAPE_PRIORITY.composer - 1 })
 
   // Cmd/Ctrl+C in an EMPTY input copies the document selection the box is
   // annotating. Focus stole that selection from the browser, so without this

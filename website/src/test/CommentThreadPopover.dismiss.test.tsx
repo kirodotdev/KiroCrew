@@ -15,6 +15,12 @@ import { pressMouse } from './mousePress'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { i18nT } from '../i18n/t'
 
+/** Another surface's layer on the Escape stack (#25202), taking every press. */
+function Layer({ priority, onEscape }: { priority: number; onEscape: () => void }) {
+  useEscapeLayer(true, () => { onEscape() }, priority)
+  return null
+}
+
 const root: ArtifactComment = {
   id: 'r', origin: 'local', scope: 'private', author: 'alex', is_agent: false,
   body: 'a thread', thread_id: 'r', status: 'open', sync_state: 'local_only',
@@ -100,27 +106,31 @@ describe('CommentThreadPopover dismissal', () => {
     host.remove()
   })
 
-  it('one Escape closes the popover and leaves a flyout opened before it for the next press', () => {
-    // A flyout is a layer on the Escape stack (#25202).
-    function OlderFlyout({ onEscape }: { onEscape: () => void }) {
-      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.flyout)
-      return null
-    }
+  it('lets a flyout over it close first, then closes before the docked panel under it', () => {
     const flyoutEscape = vi.fn()
-    render(<OlderFlyout onEscape={flyoutEscape} />)
+    const panelEscape = vi.fn()
+    render(<Layer priority={ESCAPE_PRIORITY.panel} onEscape={panelEscape} />)
+    const flyout = render(<Layer priority={ESCAPE_PRIORITY.flyout} onEscape={flyoutEscape} />)
     const onClose = renderPopover()
     fireEvent.keyDown(screen.getByTestId('outside'), { key: 'Escape' })
+    expect(flyoutEscape).toHaveBeenCalledTimes(1)
+    expect(onClose, 'the press that closed the flyout closes nothing else').not.toHaveBeenCalled()
+    flyout.unmount()
+    fireEvent.keyDown(screen.getByTestId('outside'), { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
-    expect(flyoutEscape, 'the press that closed the popover closes nothing else').not.toHaveBeenCalled()
+    expect(panelEscape, 'the press that closed the popover closes nothing else').not.toHaveBeenCalled()
   })
 
-  it('lets an in-place edit box cancel its edit on Escape and stays open, ahead of a flyout under it', () => {
-    function OlderFlyout({ onEscape }: { onEscape: () => void }) {
-      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.flyout)
-      return null
-    }
-    const flyoutEscape = vi.fn()
-    render(<OlderFlyout onEscape={flyoutEscape} />)
+  it('leaves a press the chat composer owns (cancelling an optimize) to the composer', () => {
+    const composerEscape = vi.fn()
+    render(<Layer priority={ESCAPE_PRIORITY.composer} onEscape={composerEscape} />)
+    const onClose = renderPopover()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(composerEscape).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('lets an in-place edit box cancel its edit on Escape and stays open with the reply', () => {
     const onClose = vi.fn()
     const onEditComment = vi.fn()
     render(
@@ -139,12 +149,11 @@ describe('CommentThreadPopover dismissal', () => {
     expect(screen.queryByRole('textbox', { name: i18nT('components.commentsSidebar.edit_comment_2') })).toBeNull()
     expect(onEditComment).not.toHaveBeenCalled()
     expect(onClose, 'the edit box answered the press').not.toHaveBeenCalled()
-    expect(flyoutEscape).not.toHaveBeenCalled()
     // The reply typed in the popover is still there.
     expect(reply).toHaveValue('my reply')
   })
 
-  it('closes first inside a full-screen modal that holds it, and that modal closes on the next press', () => {
+  it('inside the full-screen preview, leaves Escape to full screen, which answers it', () => {
     // The artifact panel's full-screen preview: an aria-modal dialog with a
     // dialog layer on the Escape stack (#25202), and the popover inside it.
     function FullScreen({ onEscape, children }: { onEscape: () => void; children: React.ReactNode }) {
@@ -165,11 +174,8 @@ describe('CommentThreadPopover dismissal', () => {
     try {
       rerender(<FullScreen onEscape={fullScreenEscape}><div data-testid="inside">doc</div>{popover}</FullScreen>)
       fireEvent.keyDown(screen.getByTestId('inside'), { key: 'Escape' })
-      expect(onClose).toHaveBeenCalledTimes(1)
-      expect(fullScreenEscape, 'one Escape closes only the popover').not.toHaveBeenCalled()
-      rerender(<FullScreen onEscape={fullScreenEscape}><div data-testid="inside">doc</div></FullScreen>)
-      fireEvent.keyDown(screen.getByTestId('inside'), { key: 'Escape' })
       expect(fullScreenEscape).toHaveBeenCalledTimes(1)
+      expect(onClose, 'one Escape answers only full screen').not.toHaveBeenCalled()
     } finally {
       unmount()
     }
