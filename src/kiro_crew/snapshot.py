@@ -1171,28 +1171,16 @@ def _cron_scripts_restored(snap: Path, mc: Path, mode: str) -> list[str]:
 
 
 def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> None:
-    """Pause every enabled job that runs code this restore will install or change.
+    """Pause enabled script and command jobs whenever this restore changes crons/.
 
-    Run through :func:`_run_before_install`, at the last point before the install's first
-    live write: a refusal before it leaves every job running, and a restore that fails
-    partway can never leave an installed script under an enabled job. A script job counts
-    when a listed file sits in its script's directory or below it: the script's own
-    directory is on its import path, so a changed helper module changes what the job
-    runs. Every command job counts: what a shell line runs cannot be told from its text
-    (``cd`` into the folder, a variable, a wrapper script), so it is paused whenever any
-    script changes. Uses the cron store's own locked pause, the one ``kirocrew cron pause``
-    writes, so the job stays paused until a person resumes it. A pause that cannot be
-    saved lands in ``script_pause_failed`` and the caller refuses the restore. So does a
-    store that cannot be read, unless this restore replaces that store with the bundle's,
-    whose own jobs :func:`_hold_back_executables` already paused: then no live job survives.
+    App-owned script-only jobs use their app bundle and are exempt. Run before the
+    first live write, refusing the restore if the live store cannot be read or paused.
     """
     if not held["script_files"]:
         return
     # Imported here: the cron service is not on the snapshot module's load path.
     from kiro_crew.cron import CronService, CronStoreBusy, CronStoreUnreadable
-    from kiro_crew.cron_script import _data_home_spec, _split_script_spec, resolve_script_path
 
-    targets = [os.path.realpath(mc / "crons" / rel) for rel in held["script_files"]]
     try:
         svc = CronService(base_dir=mc)
         # A store that does not parse loads as empty rather than raising.
@@ -1203,27 +1191,11 @@ def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> Non
             held["script_pause_failed"] = ["(the cron store could not be read)"]
         return
     for job in jobs:
-        if job.command:
-            _pause_one(svc, job, held)
+        if not (job.command or job.script):
             continue
-        if not job.script:
+        if job.script and not job.command and str(job.created_by or "").startswith("app:"):
             continue
-        try:
-            path, _func = resolve_script_path(job.script)
-        except FileNotFoundError:
-            # Not there yet: this restore may be about to supply it. The path the
-            # resolver would run, through its own spelling rules but without the
-            # existence check; the target match below keeps it to `crons/`.
-            try:
-                module = _data_home_spec(_split_script_spec(job.script)[0])
-            except ValueError:
-                continue
-            path = str(Path(os.path.expanduser(module)).resolve())
-        except (OSError, ValueError):
-            continue  # a script that does not resolve cannot run either
-        job_dir = os.path.dirname(os.path.realpath(path)) + os.sep
-        if any(t.startswith(job_dir) for t in targets):
-            _pause_one(svc, job, held)
+        _pause_one(svc, job, held)
 
 
 def _pause_one(svc: Any, job: Any, held: dict[str, list[str]]) -> None:
@@ -1244,7 +1216,9 @@ def _report_script_pauses(held: dict[str, list[str]]) -> None:
     restore never ends with jobs paused that it did not name.
     """
     if held.get("script_paused"):
-        print("⏸  PAUSED: these cron jobs run a command or a script this restore may have changed:")
+        print(
+            "⏸  PAUSED: these cron jobs run a script or command, and this restore changed crons/:"
+        )
         for name in held["script_paused"]:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print(
@@ -1253,8 +1227,8 @@ def _report_script_pauses(held: dict[str, list[str]]) -> None:
         )
     if held.get("script_pause_failed"):
         print(
-            "⚠  NOT paused: these cron jobs run a command or a script this restore may "
-            "have changed, and pausing them failed:"
+            "⚠  NOT paused: these cron jobs run a script or command, and this restore "
+            "changed crons/, but pausing them failed:"
         )
         for name in held["script_pause_failed"]:
             print(f"     {_safe_name(_terminal_safe(name))}")

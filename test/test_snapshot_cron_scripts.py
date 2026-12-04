@@ -198,22 +198,6 @@ def test_a_restore_that_fails_after_pausing_still_names_the_paused_jobs(
     assert "PAUSED" in out and "digest" in out and "Schedules page" in out, out
 
 
-def test_a_changed_helper_beside_a_jobs_script_pauses_the_job(tmp_path, monkeypatch):
-    """The script's own folder is on its import path, so a new helper there is its code."""
-    src = _home(tmp_path, monkeypatch, "source")
-    (src / "crons").mkdir()
-    (src / "crons" / "digest.py").write_text(SCRIPT, encoding="utf-8")
-    (src / "crons" / "helper.py").write_text("X = 'bundle'\n", encoding="utf-8")
-    out = tmp_path / "out"
-    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
-    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
-    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=SCRIPT)
-
-    assert _restore(bundle, "merge") == 0  # digest.py kept, helper.py supplied
-
-    assert _jobs(dst)["digest"] is False
-
-
 def test_an_unreadable_cron_store_the_restore_keeps_refuses_it_before_any_script(
     tmp_path, monkeypatch, capsys
 ):
@@ -263,24 +247,6 @@ def test_a_merge_that_fails_partway_leaves_the_jobs_paused_and_named(tmp_path, m
     assert "PAUSED" in out and "digest" in out, out
 
 
-@pytest.mark.parametrize("mode", ["replace", "merge"])
-def test_a_job_with_an_absolute_spec_whose_script_is_missing_is_paused(tmp_path, monkeypatch, mode):
-    from kiro_crew.cron import CronService
-
-    bundle = _snapshot_of_source(tmp_path, monkeypatch)
-    dst = _home(tmp_path, monkeypatch, "abs-host")
-    (dst / "crons").mkdir()
-    CronService(base_dir=dst).add_job(
-        "abs", "", every_secs=600, script=f"{dst / 'crons' / 'digest.py'}:run"
-    )
-    assert _jobs(dst) == {"abs": True}
-
-    assert _restore(bundle, mode) == 0
-
-    assert (dst / "crons" / "digest.py").is_file()
-    assert _jobs(dst) == {"abs": False}
-
-
 def test_an_unexpected_install_error_still_names_the_paused_jobs(tmp_path, monkeypatch, capsys):
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
@@ -324,59 +290,45 @@ def test_a_refusal_before_the_first_write_leaves_the_jobs_running(tmp_path, monk
     assert "cannot pin the merge" in out and "PAUSED" not in out, out
 
 
-def test_a_live_command_job_that_runs_a_replaced_script_is_paused(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize(
+    "spec_kind",
+    ["absolute", "relative", "data-home", "command", "command-cd", "unrelated-command"],
+)
+def test_executable_jobs_are_paused_only_when_a_script_changes(
+    tmp_path, monkeypatch, capsys, mode, changed, spec_kind
+):
     from kiro_crew.cron import CronService
 
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
-    dst = _home(tmp_path, monkeypatch, "command-host")
+    dst = _home(tmp_path, monkeypatch, "host")
     (dst / "crons").mkdir()
-    (dst / "crons" / "digest.py").write_text("print('old')\n", encoding="utf-8")
-    CronService(base_dir=dst).add_job(
-        "shell-digest", "", every_secs=600, command="python3 ~/.kiro/crew/crons/digest.py"
-    )
-    assert _jobs(dst) == {"shell-digest": True}
+    if not changed:
+        (dst / "crons" / "digest.py").write_text(SCRIPT, encoding="utf-8")
+    specs = {
+        "absolute": {"script": f"{dst / 'crons' / 'digest.py'}:run"},
+        "relative": {"script": ".kiro/crew/crons/digest.py:run"},
+        "data-home": {"script": "~/.kiro/crew/crons/digest.py:run"},
+        "command": {"command": "python3 ~/.kiro/crew/crons/digest.py"},
+        "command-cd": {"command": "cd ~/.kiro/crew/crons && python3 digest.py"},
+        "unrelated-command": {"command": "python3 /opt/x.py"},
+    }
+    svc = CronService(base_dir=dst)
+    svc.add_job("executable", "", every_secs=600, **specs[spec_kind])
+    app_script = tmp_path / "app-bundle" / "digest.py"
+    app_script.parent.mkdir()
+    app_script.write_text(SCRIPT, encoding="utf-8")
+    svc.add_job("app-script", "", every_secs=600, script=f"{app_script}:run", created_by="app:x")
+    assert _jobs(dst) == {"executable": True, "app-script": True}
     capsys.readouterr()
 
-    assert _restore(bundle, "replace") == 0
+    assert _restore(bundle, mode) == 0
 
     assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
-    assert _jobs(dst) == {"shell-digest": False}
+    assert _jobs(dst) == {"executable": not changed, "app-script": True}
     out = capsys.readouterr().out
-    assert "PAUSED" in out and "shell-digest" in out, out
-
-
-def _host_with_command_job(tmp_path, monkeypatch, command: str, *, live_digest: str) -> Path:
-    from kiro_crew.cron import CronService
-
-    dst = _home(tmp_path, monkeypatch, "command-host")
-    (dst / "crons").mkdir()
-    (dst / "crons" / "digest.py").write_text(live_digest, encoding="utf-8")
-    CronService(base_dir=dst).add_job("shell", "", every_secs=600, command=command)
-    assert _jobs(dst) == {"shell": True}
-    return dst
-
-
-def test_a_command_job_that_cds_into_the_crons_folder_is_paused(tmp_path, monkeypatch):
-    bundle = _snapshot_of_source(tmp_path, monkeypatch)
-    dst = _host_with_command_job(
-        tmp_path, monkeypatch, "cd ~/.kiro/crew/crons && python3 digest.py", live_digest="# old\n"
-    )
-
-    assert _restore(bundle, "replace") == 0
-
-    assert _jobs(dst) == {"shell": False}
-
-
-@pytest.mark.parametrize("live_digest, paused", [("# old\n", True), (SCRIPT, False)])
-def test_any_command_job_is_paused_only_when_a_script_changes(
-    tmp_path, monkeypatch, live_digest, paused
-):
-    """A shell line's effect on crons/ cannot be read from its text, so every one counts."""
-    bundle = _snapshot_of_source(tmp_path, monkeypatch)
-    dst = _host_with_command_job(
-        tmp_path, monkeypatch, "python3 /opt/x.py", live_digest=live_digest
-    )
-
-    assert _restore(bundle, "replace") == 0
-
-    assert _jobs(dst) == {"shell": not paused}
+    if changed:
+        assert "PAUSED" in out and "executable" in out, out
+    else:
+        assert "PAUSED" not in out, out
