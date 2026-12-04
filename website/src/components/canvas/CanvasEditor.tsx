@@ -24,7 +24,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { InstantTip, useInstantTip } from '../InstantTip'
 import {
-  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, hasText, labelScale, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
+  CONN_INK, DEFAULT_SIZE, alignOf, valignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, hasText, labelScale, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
   type Canvas, type Connector, type Pt, type Shape, type ShapeKind, type Swatch, type TextAlign,
   type EmphasisStyle, emphasisChord, isPlaceholder,
 } from './canvasModel'
@@ -747,6 +747,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         const { align: _old, ...rest } = s
         void _old
         return { ...rest, ...alignOf(s.kind, a) }
+      }),
+    })
+  }
+
+  /** Sit the text of every selected rectangle, ellipse or diamond at the top, or back in the centre. */
+  const setTextTop = (top: boolean) => {
+    const b = canvasRef.current
+    commit({
+      ...b,
+      shapes: b.shapes.map(s => {
+        if (!selected.has(s.id)) return s
+        const { valign: _old, ...rest } = s
+        void _old
+        return { ...rest, ...valignOf(s.kind, top ? 'top' : undefined) }
       }),
     })
   }
@@ -1483,7 +1497,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               onKind={changeKind} onWeight={weight => restyle({ weight: weight === 'medium' ? undefined : weight })}
               onBorder={border => restyle({ border: border === 'solid' ? undefined : border })} onBorderColor={borderColor => restyle({ borderColor, borderHex: undefined })}
               onHex={(hex, final, fresh) => restyleLive({ hex }, final, fresh)} onBorderHex={(borderHex, final, fresh) => restyleLive({ borderHex }, final, fresh)}
-              onAlign={setAlign} onSize={resizeText} onShadow={shadow => restyle({ shadow })} onEmphasis={restyleEmphasis} onDelete={deleteSelection} />}
+              onAlign={setAlign} onTextTop={setTextTop} onSize={resizeText} onShadow={shadow => restyle({ shadow })} onEmphasis={restyleEmphasis} onDelete={deleteSelection} />}
           </ToolbarPlace>
         )
       })()}
@@ -1764,7 +1778,7 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: {
           : {}
   const align: CSSProperties = s.kind === 'sticky' || s.kind === 'text'
     ? { alignItems: 'flex-start', justifyContent: 'flex-start' }
-    : { alignItems: 'center', justifyContent: 'center' }
+    : { alignItems: s.valign === 'top' ? 'flex-start' : 'center', justifyContent: 'center' }
   return (
     <div data-shape-id={s.id} data-testid="canvas-shape" data-kind={s.kind} style={{ ...box, ...shell, ...align }}>
       {s.kind === 'sticky' && (
