@@ -17,7 +17,6 @@ import inspect
 import json
 import os
 import pathlib
-import sys
 import types
 from collections.abc import Container, Iterable
 from unittest.mock import patch
@@ -335,23 +334,6 @@ class TestToollessAgentsAreMarkedAndListedLast:
         assert spawn_tools._toolless_agent_names(rows) == marked
 
 
-_spec_opens: dict = {"root": None, "count": 0}
-
-
-def _count_spec_opens(event: str, args: tuple) -> None:
-    root = _spec_opens["root"]
-    if root is None or event != "open" or not args:
-        return
-    target = args[0]
-    if isinstance(target, (str, bytes, os.PathLike)) and os.fsdecode(target).startswith(root):
-        _spec_opens["count"] += 1
-
-
-# An audit hook cannot be removed, so it is installed once and counts only while a
-# test names a root.
-sys.addaudithook(_count_spec_opens)
-
-
 class TestToollessJudgementReadsTheSnapshot:
     """kirocrew-core builds the roster for every ``tools/list``, one per session start.
     The tool-less judgement reads the specs from the ``parsed_agent_specs`` snapshot,
@@ -368,7 +350,6 @@ class TestToollessJudgementReadsTheSnapshot:
         monkeypatch.setattr(spawn_tools, "_parent_template_for_roster", lambda: "")
         agent_discovery.clear_list_agents_cache()
         yield folder
-        _spec_opens["root"] = None
         agent_discovery.clear_list_agents_cache()
 
     @staticmethod
@@ -380,29 +361,46 @@ class TestToollessJudgementReadsTheSnapshot:
         return path
 
     @staticmethod
-    def _opens_during(folder: pathlib.Path, build) -> int:
-        _spec_opens["count"] = 0
-        _spec_opens["root"] = (str(folder) + os.sep, os.path.realpath(folder) + os.sep)
-        try:
+    def _reads_during(monkeypatch: pytest.MonkeyPatch, folder: pathlib.Path, build) -> int:
+        """How many spec files in *folder* the hardened reader opened while *build* ran.
+
+        Counted at ``_read_spec_bytes``, the pinned open every ``_read_agent_spec``
+        caller reaches, whichever module bound the reader. A spy that delegates, so
+        every read still happens; an audit hook would miss the Windows open, which
+        goes through ``CreateFileW``."""
+        from kiro_crew import agent_discovery
+
+        real = agent_discovery._read_spec_bytes
+        seeded = {path.name for path in folder.iterdir()}
+        read: list[str] = []
+
+        def counting(path: pathlib.Path, *args, **kwargs):
+            name = os.path.basename(os.fspath(path))
+            if name in seeded:
+                read.append(name)
+            return real(path, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(agent_discovery, "_read_spec_bytes", counting)
             build()
-        finally:
-            _spec_opens["root"] = None
-        return _spec_opens["count"]
+        return len(read)
 
     @pytest.mark.parametrize("count", [12, 40])
-    def test_a_second_build_opens_no_spec_file(self, agents: pathlib.Path, count: int) -> None:
+    def test_a_second_build_reads_no_spec_file(
+        self, agents: pathlib.Path, monkeypatch: pytest.MonkeyPatch, count: int
+    ) -> None:
         for i in range(count):
             self._write(agents, f"agent{i:02d}", toolless=i % 3 == 0)
         cold: list[str] = []
-        cold_opens = self._opens_during(
-            agents, lambda: cold.append(spawn_tools._agent_roster_hint())
+        cold_reads = self._reads_during(
+            monkeypatch, agents, lambda: cold.append(spawn_tools._agent_roster_hint())
         )
-        assert cold_opens >= count, f"the counter saw {cold_opens} opens of {count} specs"
+        assert cold_reads >= count, f"the spy saw {cold_reads} reads of {count} specs"
         first = cold[0]
         assert first.startswith(" Valid names right now:"), first
-        opens = self._opens_during(agents, spawn_tools._agent_roster_hint)
-        assert opens == 0, (
-            f"a second roster build with no spec changed opened {opens} files in the "
+        reads = self._reads_during(monkeypatch, agents, spawn_tools._agent_roster_hint)
+        assert reads == 0, (
+            f"a second roster build with no spec changed read {reads} files in the "
             f"agents folder ({count} specs on disk)"
         )
         assert spawn_tools._agent_roster_hint() == first
