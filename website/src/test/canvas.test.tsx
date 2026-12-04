@@ -625,6 +625,54 @@ describe('the canvas', () => {
     expect(screen.queryAllByTestId('connect-dot')).toHaveLength(0)
   })
 
+  it('a shape on top of another keeps its dots while you reach for one, and an arrow starts from them', () => {
+    const back: Shape = { ...sticky('back', -300, -300), w: 1000, h: 1000 }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [back, sticky('a', 0, 0), sticky('b', 800, 0)] }} />)
+    const hover = (x: number, y: number) => act(() => { fireEvent.pointerMove(canvas(), at(x, y)) })
+    const dots = () => screen.queryAllByTestId('connect-dot')
+    const owner = () => dots()[0]?.getAttribute('data-connect')
+    hover(100, 100)
+    expect(owner()).toBe('a')
+    // Off a's right edge the pointer is over the big shape below: a keeps hover, so its dots stay.
+    hover(214, 100)
+    expect(owner()).toBe('a')
+    const dot = dots()[1]
+    act(() => { fireEvent.pointerMove(dot, at(214, 100)) })
+    act(() => { fireEvent.pointerDown(dot, at(214, 100)) })
+    moveTo(900, 100)
+    release(900, 100)
+    expect(latest().connectors).toEqual([expect.objectContaining({ from: 'a', to: 'b', fromSide: 'right' })])
+  })
+
+  it('a shape inside a section keeps its dots when the margin reaches the section title', () => {
+    const section: Shape = { id: 'sec', kind: 'section', x: 0, y: 0, w: 600, h: 500, text: 'To do', color: 'smoke' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [section, sticky('a', 100, 10)] }} />)
+    const hover = (x: number, y: number) => act(() => { fireEvent.pointerMove(canvas(), at(x, y)) })
+    hover(200, 100)
+    hover(200, -14)
+    expect(screen.getAllByTestId('connect-dot')[0].getAttribute('data-connect')).toBe('a')
+  })
+
+  it('hover still moves to a shape above, and to the one below once the pointer comes from it or leaves the margin', () => {
+    const back: Shape = { ...sticky('back', 0, 0), w: 600, h: 600 }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [back, sticky('a', 100, 100)] }} />)
+    const hover = (x: number, y: number) => act(() => { fireEvent.pointerMove(canvas(), at(x, y)) })
+    const owner = () => screen.getAllByTestId('connect-dot')[0].getAttribute('data-connect')
+    hover(500, 500)
+    expect(owner()).toBe('back')
+    // Entering the shape stacked above takes hover; coming back out into its margin does not give it up.
+    hover(200, 200)
+    expect(owner()).toBe('a')
+    // Arriving in a's margin from the shape below does not steal hover from it.
+    hover(500, 500)
+    hover(310, 200)
+    expect(owner()).toBe('back')
+    // Past the margin the pointer is on the shape below, which takes hover.
+    hover(200, 200)
+    hover(400, 200)
+    expect(owner()).toBe('back')
+  })
+
   it('a connector dropped near a side\'s dot pins that side, even just outside the shape', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0), sticky('b', 400, 0)] }} />)
     act(() => { fireEvent.pointerMove(canvas(), at(100, 100)) })

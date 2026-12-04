@@ -28,6 +28,7 @@ from kiro_crew.artifact_store.images import _IMAGE_MIME_EXT, _sniff_image_dimens
 from kiro_crew.artifact_store.model import (
     Artifact,
     ArtifactConflictError,
+    ArtifactReplacedError,
     ArtifactValidationError,
     ImageMetadata,
 )
@@ -157,6 +158,7 @@ def create(
     auto_registered: bool = False,
     goal_report: bool = False,
     created_by_grant: str = "",
+    created_by_app: str = "",
 ) -> Artifact:
     """Persist a new artifact and return it.
 
@@ -190,12 +192,18 @@ def create(
     ``created_by_grant`` names the Crew API grant whose app credential creates the
     artifact (:attr:`Artifact.created_by_grant`). Only
     :mod:`kiro_crew.dashboard.crew_api_artifacts` should set it.
+
+    ``created_by_app`` names the installed app whose own app token creates the
+    artifact (:attr:`Artifact.created_by_app`). Only ``POST /api/artifacts``
+    (:func:`kiro_crew.dashboard.handlers.artifacts.creating_app`) should set it.
     """
     name, content, kind, kind_auto, source, description, tags_list, source_path, source_root = (
         _checked_fields(name, content, kind, source, description, tags, source_path, source_root)
     )
     if not isinstance(created_by_grant, str):
         raise ArtifactValidationError("created_by_grant must be str")
+    if not isinstance(created_by_app, str):
+        raise ArtifactValidationError("created_by_app must be str")
 
     with self._lock:
         slug, collided_with = self._claim_slug(slug, name)
@@ -221,6 +229,7 @@ def create(
             auto_registered=bool(auto_registered),
             goal_report=bool(goal_report),
             created_by_grant=created_by_grant,
+            created_by_app=created_by_app,
             version_kinds={"1": kind},
             webapp_metadata=webapp_metadata,
             slug_collided_with=collided_with,
@@ -384,6 +393,7 @@ def update(
     snapshot: bool = False,
     expected_token: str | None = None,
     snapshot_token: str | None = None,
+    expect_created_at: str | None = None,
 ) -> Artifact:
     """Update an artifact in place. Content writes always update the live
     state (source_path on disk for file-backed artifacts, current.html
@@ -417,6 +427,11 @@ def update(
     the ones it classified. It exists because a dashboard package may never be
     written against a snapshot that has moved on, and that is decided here --
     against the record as this lock finds it -- not by what the caller saw.
+
+    ``expect_created_at`` names the artifact GENERATION the caller decided to
+    change, as it does for :meth:`ArtifactStore.delete`: when the slug now holds
+    another one (deleted and made again meanwhile), this raises
+    :class:`ArtifactReplacedError` and writes nothing.
     """
     slug = _validate_slug(slug)
     for label, value in (
@@ -429,6 +444,12 @@ def update(
             )
     with self._lock:
         art = self._load_meta(slug)
+        if expect_created_at is not None and art.created_at != expect_created_at:
+            raise ArtifactReplacedError(
+                f"artifact {slug} was created at {art.created_at!r}, not "
+                f"{expect_created_at!r}: the artifact under this slug was replaced, "
+                "so nothing was written"
+            )
         # CONTENT IS NOT THE ONLY THING WORTH FENCING, for one kind.
         #
         # A content write is guarded because it replaces bytes. A metadata-only

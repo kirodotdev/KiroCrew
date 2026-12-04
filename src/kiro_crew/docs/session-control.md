@@ -394,7 +394,7 @@ Read-only: it sends nothing and changes nothing.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | yes | Session key, or its exact title |
-| `limit` | no (default 20, max 100) | Max messages to return |
+| `limit` | no (default 20, max 100) | Max messages to return; fewer when long messages would pass the reply size cap: a tail read then keeps the newest, a `since` read the oldest, and its cursor resumes at the first left out |
 | `since` | no | Return messages from this index onward |
 
 Read-only: it sends nothing and changes nothing about the target. This is how you

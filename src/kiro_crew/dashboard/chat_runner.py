@@ -30,6 +30,7 @@ from typing import (  # noqa: F401
 from kiro_crew import (  # noqa: F401
     context_omissions,
     injection_receipts,
+    mcp_apps_kas,
     mcp_apps_render,
     memory_usage,
     model_registry,
@@ -175,7 +176,11 @@ from kiro_crew.dashboard.chat_turn.eager_spawn import (
     schedule_eager_spawn,
     stop_eager_spawns,
 )
-from kiro_crew.dashboard.chat_turn.elicitation_prompt import _on_elicitation_request
+from kiro_crew.dashboard.chat_turn.elicitation_prompt import (  # noqa: F401
+    ELICITATION_AUDIT_TOOL,
+    _on_elicitation_request,
+    _put_elicitation,
+)
 from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
     _client_cwd,
     _snapshot_tool_writes,

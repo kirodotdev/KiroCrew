@@ -462,7 +462,8 @@ server's entry under the old decision and another's under the new one.
 
 Under an enterprise MCP registry, `_refresh_dynamic_fields()` also maintains a
 `"type": "registry"` marker on these managed entries — added when
-`agent.mcp_registry_mode` is declared, and REMOVED when it is not. The marker is
+`agent.mcp_registry_mode` or the security policy's `mcp_registry_mode` declares
+registry mode, and REMOVED when neither does. The marker is
 maintained rather than preserved because it tracks the account the gateway is
 signed in to, not a user preference, and because the client's filter is
 symmetric: outside registry mode a marked entry is the one that gets dropped.
@@ -3315,7 +3316,10 @@ report or monthly review under `Crewmates/<name>/Reports`, as `markdown` or as
 notification linking it. `save_notes` replaces the Bot's own briefing
 (`members/<slug>/briefing.md`, its `[CURRENT ASSIGNMENT]` section) through
 `/api/member/self/notes` (`member_notes.write_member_notes`, the read side's
-pinned, no-follow open), under the same admission as the goal writes. These goal operations are deliberately
+pinned, no-follow open), under the same admission as the goal writes. The
+route pushes one `agents` refresh for the write and records the notes file as
+seen (`agent_folders.announce_briefing`), so the end-of-turn folder check
+does not announce the same write again. These goal operations are deliberately
 NOT in `_USER_TURN_OPERATIONS`: the check-in turns of
 `dashboard/goal_reminder.py` are gateway-authored hidden turns in the
 Bot's own thread, and recording readings and filing reports is what they

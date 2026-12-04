@@ -1603,9 +1603,10 @@ Contract:
   sidebar width and the width to give back when leaving board view
   (`mc-sidebar-width`, `mc-sidebar-width-pre-board`), the board folder
   collapse overrides described above, and the Settings > Display > Sidebar
-  Colors palette, intensity, display mode and default for new sessions
-  (`mc-session-colors-palette`, `mc-session-colors-intensity`,
-  `mc-session-colors-mode`, `mc-session-default-color`) -- are durable, and
+  Colors palette, intensity, display mode, default for new sessions and
+  thread header band (`mc-session-colors-palette`, `mc-session-colors-intensity`,
+  `mc-session-colors-mode`, `mc-session-default-color`,
+  `mc-session-header-band`) -- are durable, and
   so are the Settings > Shortcuts choices: the on/off switch
   (`mc-keyboard-shortcuts`), the macOS digit modifier (`mc-mac-ctrl-digits`),
   the Search everywhere chord (`mc-quicksearch-shortcut`), and the panel
@@ -2106,6 +2107,9 @@ builtin-app adoption markers (`apps.builtin_adoption_state.read_adoption_markers
 asked once per builtin app) and the operator's `registries` rows in
 `apps.registry_pipeline.sources._effective_registries` (asked once per clone-host
 check). Both hand each caller its own copies. Pinned by `test_turn_path_memos.py`.
+`work_preview.remote_dispatch` reads `work_ledger.remote_dispatch` through it too:
+the work tool server asks on every `work_report`, and the gateway on every report,
+ledger write, wake push and patrol tick.
 
 **Content provenance on the cache entry.** Beside the `data` dict and its sidecar, each
 cache entry carries a third fact: the digest of the bytes that data was parsed from.

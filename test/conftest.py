@@ -398,6 +398,7 @@ from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for py
     _forget_third_party_agent_tools,
 )
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_registry_prewarm_window,
     _no_host_ssh_agent_in_registry_git_env,
 )
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -431,6 +432,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_crewmate_worker_slots,
 )
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_seen_notifications_file,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
@@ -449,6 +451,9 @@ from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and
 from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for pytest and importers
     _cutover_spawns_through_dev_fleet_seam,
     _fresh_dev_fleet_service_reads,
+)
+from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_gh_pr_run_workflows,
 )
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
@@ -516,6 +521,7 @@ from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for py
     _reset_session_control_replays,
 )
 from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_mcp_listing_logs,
     _forget_session_listing_memo,
     _forget_session_vector_legs,
 )

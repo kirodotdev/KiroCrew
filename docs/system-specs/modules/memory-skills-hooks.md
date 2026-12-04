@@ -236,18 +236,18 @@ This does not grant session writes or reflection, and account and organization
 consent still apply. Existing native memories may synchronize when the account's
 cloud choice is on; Crew does not change that choice or upload its own memory.
 
-`agent.orchestrator_memory` (default off, KAS only) controls whether Crew states
-a native memory policy for the sessions it starts. While it is off, Crew
-sends no native memory setting on `initialize`, `session/new` or `session/load`,
-and checks no memory acknowledgement, so those sessions run on the engine's own
-defaults. While it is on, Crew explicitly disables native memory on local KAS
-processes and on sessions without a recall grant, and grants read-only recall
-to one session shape; it then does not depend on the engine's or the device's
-defaults. Changing the setting does not rekey anything already running: a live
-session keeps the policy its SID stated, none included, and a reload of it or
-a fresh conversation on its provider re-sends exactly that, while a running KAS
-process keeps the `initialize` default it started with. Both follow the setting
-after their next restart.
+Crew states a native memory policy for every local KAS session it starts, so it
+does not depend on the engine's or the device's defaults: the engine's own
+memory setting, first filled from Kiro CLI's or Kiro IDE's, cannot turn memory
+on in a Crew chat. Crew explicitly disables native memory on local KAS
+processes and on sessions without a recall grant. `agent.orchestrator_memory`
+(default off, KAS only) grants read-only recall to one session shape; while it
+is off, every local KAS session states `disabled` on `initialize`,
+`session/new` and `session/load`. Changing the setting does not rekey anything
+already running: a live session keeps the policy its SID stated, and a reload
+of it or a fresh conversation on its provider re-sends exactly that. It follows
+the setting after its next restart. The kiro-cli harness
+(`agent.acp_backend = "kiro"`) is outside this policy.
 `acp/kas_memory.py` owns both halves of it.
 
 **Which sessions ask, and for what.** `memory_plan` returns a `MemoryPlan`
@@ -267,8 +267,8 @@ mode reads stored memory at all (`persistent` or `incognito`, never `temporary`)
 operator can reach this Crew (`crew_reachable_by_others`, which fails closed —
 an unreadable sharing mode counts as shared, because the host's memories are
 one person's and a shared Crew answers every admitted person's turns from the
-same store). While the setting is on, every other local KAS session states
-`disabled` for itself; while it is off, no session states a mode. Other
+same store). Every other local KAS session states `disabled` for itself, and
+while the setting is off that is every local KAS session. Other
 harnesses carry no native memory setting. Kiro Cloud Sessions are excluded: their relay does not forward this
 policy, so the toggle grants nothing and rotates no cloud SID, and the Kiro
 Cloud harness (`acp/harness/kas_cloud.py`) removes the memory setting from its
@@ -276,19 +276,20 @@ own requests, so the runtime validates no acknowledgement for them. A remote
 workspace whose KAS engine still runs locally is distinct and remains eligible.
 Crew global memory, consolidation and Bot/V2 store selection are unchanged.
 
-**What reaches the wire.** While the setting is on, local KAS `initialize`
-carries
+**What reaches the wire.** Local KAS `initialize` carries
 `clientCapabilities._meta.kiro.settings.memory = {"mode": "disabled", "reflection": false}`,
 and every local `session/new` states its own pair in
 `_meta.kiro.settings.memory`. A session that requests no mode of its own, such
-as a worker that bypasses session allocation, is resolved to `disabled` by the
-runtime (`kas_memory.runtime_memory_mode`), which reads the setting when the
-process spawns and when the session starts (`orchestrator_memory_enabled`;
-unreadable config counts as off). This prevents device or native defaults from
-filling either field. A live reload, or a fresh conversation on the same
-provider, re-sends the mode the SID stated (recorded on its handle, `""` for
-none) and does not resolve it again. Other initialization settings are preserved. While the
-setting is off none of these requests carries a memory setting.
+as a worker that bypasses session allocation or a warm-pool session, is
+resolved to `disabled` by the runtime (`kas_memory.runtime_memory_mode`), which
+reads no setting, so an unreadable config still states `disabled`. This
+prevents device or native defaults from filling either field. The three
+requests do different jobs in the engine: `session/new` and `session/load`
+state the pair per session, and the `initialize` default covers only a new
+session that states nothing; a load does not read it. A live reload, or a fresh
+conversation on the same provider, re-sends the mode the SID stated (recorded
+on its handle, `""` for a cloud session) and does not resolve it again. Other
+initialization settings are preserved.
 Reflection is stated rather than omitted so the session's stored engine record
 names both halves of the request. `read_only` grants the engine's memory index
 in the session's first message and the memory tool's reads; it refuses every
@@ -310,27 +311,30 @@ startup adoption and reloads. A failed new session is torn down; a refused load
 is evicted without deleting its stored conversation. Disabled sessions reject
 any returned mismatched policy. An engine without native memory may omit its
 acknowledgement for a disabled request; omission never permits recall. A request
-that states no mode checks no acknowledgement, whatever policy the engine
-reports.
+that states no mode, which only a cloud session's is, checks no
+acknowledgement.
 
 **New chats only, and how the setting is withdrawn.** The engine honours a
 session's STORED memory record over whatever a `session/load` names once that
 record is explicit, so the setting cannot be applied or withdrawn by a reload.
-While the setting is on, Kiro Crew sends the saved SID's policy on
+Kiro Crew sends the saved SID's policy on
 `session/load` (`disabled` when the mapping recorded none) as well as
 re-sending its agent definitions and memory tool mount. The policy protects a load whose
-record is missing; it does not replace an explicit stored policy. The response
+record is missing or was saved with no choice; it does not replace an explicit
+stored policy. The response
 must confirm the expected pair before the session can receive prompts. A chat
 that already has an engine session retains its saved mode. While the setting is on,
 KAS sessions bypass the warm pool because each pooled engine session was
-created before its eventual session key and memory mode were known.
+created `disabled`, before its eventual session key and memory mode were known.
+While it is off the pool is used: `disabled` is every session's mode.
 
 Withdrawal is a session rotation instead. `SessionMap` records the actual mode
 beside the SID (`KAS_MEMORY_FIELD`). A mapping write distinguishes an omitted
 mode, which preserves the mapped SID's mode in `seed_conversation`, from `""`,
-which records no addon policy for a non-KAS or cloud SID or for one created
-while the setting was off. Local excluded SIDs created while it was on record
-`disabled`. Clearing a SID clears its mode too. If
+which records no addon policy for a non-KAS or cloud SID. A local KAS mapping
+with no mode is one written before Crew stated a policy with the setting off.
+Local SIDs without a recall grant record `disabled`. Clearing a SID clears its
+mode too. If
 a compaction restart cannot start its successor, restoring the kept SID also
 records the live provider's actual mode. On the next cold start,
 `memory_plan` returns a plan with `MemoryPlan.rotate` set when the recorded mode
@@ -341,11 +345,11 @@ channel link — drops the resumable session id
 (`clear_sid`) and takes the same fresh-session-plus-Kiro-Crew-replay path a
 provider switch takes (`session_allocation_parts/get_or_create.py`). The
 comparison is one-directional on purpose: turning the setting ON never rotates
-anything, so an existing chat is left alone; its resume states `disabled`, and
-a saved session whose engine record contradicts that is refused and replaced
-by a fresh session plus replay. With the setting off, a SID recorded
-`disabled` resumes without stating a policy and is re-saved with no mode; its
-engine record keeps whatever policy it was created with.
+anything, so an existing chat is left alone. With the setting on or off, a
+resume of a SID recorded `disabled` or with no mode states `disabled`, and a
+saved session whose engine record contradicts that, such as a chat the engine
+saved reading and writing while Crew stated no policy, is refused and replaced
+by a fresh session that states `disabled`, plus replay.
 
 A successful load uses and re-saves the recorded mode, because that is the
 policy the loaded SID actually has; its re-sent agent definitions mount the
@@ -1777,7 +1781,7 @@ SQLite table `semantic_memory` — structured key-value store with:
 - **Write-time embedding**: `_write_semantic()`'s publication tail embeds `"<key> <value_json>"` after the upsert (outside `_db_lock`, at `PRIORITY_BULK` — nothing blocks on it and the tail is reached from consolidation/import loops; same space-generation contract as `write_lesson`) and persists the struct-packed, un-normalized vector into the row's `embedding` column. The upsert's conflict clause keeps the stored vector when the value is unchanged (a re-affirmation — the tail then skips the redundant embed) and clears it when the value changed, so a row never ranks by a vector for text it no longer holds. `lesson.*` keys are excluded (`write_lesson` owns their vector — raw rule text). `set_semantic_if_absent()` (bulk import) defers embedding to the backfill sweep, like `write_episodic(defer_embedding=True)`. Rows missed while the model was absent — plus rows cleared by `reconcile_embedding_space()` — are repaired by `_backfill_semantic_kv_embeddings()` inside `backfill_missing_embeddings()`.
 - **Audit trail**: `memory_events` table logs every create/update/delete with old+new values, bounded at `_MAX_EVENTS = 10_000`. The dashboard events API recursively redacts credentials and unsafe URLs on response for Global V1, named V1 and private V2. Stored events and their identities remain unchanged.
 
-Retrieval formats `key: value` pairs in a `[Semantic Memory]` block and excludes `lesson.*` keys. With a query it uses `_SEMANTIC_VECTOR_WEIGHT` 0.6 × vector_score + `_SEMANTIC_KEYWORD_WEIGHT` 0.4 × keyword_score; `_stored_similarity_scorer` embeds the query once and reads stored vectors. When the query vector is available, a row without a vector contributes zero on that term; without embeddings, retrieval uses keyword scoring. Explicit identity terms supplement keys and values. V1 startup reads eligible `pref.*` rows through `get_preferences_context`, with the DATA-only wrapper and no query embedding, as protected context bounded by the `prefs_startup` allowance: below the cap the block is complete; past it whole rows are kept in request-relevance order up to the cap, and an omission notice naming the count and pointing at `memory_recall` is always emitted; with `memory.inject_activity` on, the other semantic facts arrive query-ranked in the budgeted `[Memory activity]` block through `get_semantic_context(facts_only=True)`, which embeds the request. On both V1 and V2, `get_semantic_context` skips a fact line that does not fit the remaining `cap` and keeps trying the lower-ranked lines, so one oversized row never empties the rest of the block. With the switch off they are retrieved explicitly through `memory_recall` or the activity-enabled Python reader. V2 also leaves fragment retrieval to `memory_recall`, which has its own total response cap.
+Retrieval formats `key: value` pairs in a `[Semantic Memory]` block and excludes `lesson.*` keys. With a query it uses `_SEMANTIC_VECTOR_WEIGHT` 0.6 × vector_score + `_SEMANTIC_KEYWORD_WEIGHT` 0.4 × keyword_score; `_stored_similarity_scorer` embeds the query once and reads stored vectors. When the query vector is available, a row without a vector contributes zero on that term; without embeddings, retrieval uses keyword scoring. Explicit identity terms supplement keys and values. V1 startup reads eligible `pref.*` rows through `get_preferences_context`, with the DATA-only wrapper and no query embedding, as protected context bounded by the `prefs_startup` allowance: below the cap the block is complete; past it whole rows are kept in request-relevance order up to the cap, and an omission notice naming the count and pointing at `memory_recall` is always emitted; with `memory.inject_activity` on, the other semantic facts arrive query-ranked in the budgeted `[Memory activity]` block through `get_semantic_context(facts_only=True)`, which embeds the request. On both V1 and V2, `get_semantic_context` skips a fact line that does not fit the remaining `cap` and keeps trying the lower-ranked lines, so one oversized row never empties the rest of the block. With the switch off they are retrieved explicitly through `memory_recall` or the activity-enabled Python reader. V2 also leaves fragment retrieval to `memory_recall`, which has its own total response cap. Each line of `memory_recall`'s `semantic_context` and `episodic_context` starts with `memory_recall.context_line_head`: `[memory:<id>]` and, when the row carries an ISO date, `(recorded YYYY-MM-DD)` (a fact's `updated_at`, an episode's `created_at`), so two facts stating one rule under different keys read apart without the JSON evidence; `recall_once`'s `fit` budgets that same head.
 
 The keyword half's ROW side — the regex scan, set build, and Snowball expansion over a row's key and value — depends only on that row's own text, so it is memoized by `_row_stem_tokens`, bounded at `_ROW_STEM_CACHE_SIZE` entries. The memo is keyed on the TEXT rather than on a row key or rowid: an updated value hashes to a different entry, so no write path has an invalidation step to forget and a stale token set can never be served for text the row no longer holds. Only the row side goes through it — query text has one distinct value per user message, so memoizing it would evict the bounded row population the memo exists to keep. This is a separate memo from the per-word `_stem_one` cache (`_STEM_CACHE_SIZE`), which the row memo populates on a miss. A memo entry is a `_RowTokens` — the frozenset itself, carrying the text's distinct `\w+` word count from the same `re.findall` — so lesson ranking's length factor (`_shared_lesson_stems`, through `_row_distinct_words`) reads it instead of re-scanning every lesson on every query; an unmemoized (wide) scan still counts per call. Because the entry is keyed on the text, an edited lesson gets its own count.
 
@@ -1800,7 +1804,7 @@ SQLite table `episodic_memories` — conversation fragments with optional embedd
 - **Fallback ladder**: FAISS (needs faiss + numpy) → `_sqlite_vector_search`, cosine over the stored blobs → FTS5/LIKE keyword search (OR logic on text + tags) when there is no query embedding at all. The middle rung matters: faiss is an optional accelerator, not a declared dependency, so a stock install still gets vector recall from the stored vectors. Inside that rung the per-row dot product itself has two rungs, guarded by `_HAS_NUMPY` exactly as `_stored_similarity_scorer` is: the query vector is converted once outside the row loop, then numpy does the products where it is installed and `struct.unpack` + `sum` does them where it is not. The numpy resident and per-call rungs dot in float32, matching the stored dtype. The FAISS path takes the index's inner product over normalized vectors as `cosine_sim` and resolves the candidate rows by id through `_get_episodic_batch`, with no re-read of the stored vectors; index staleness is handled by the `data_version` drop and the load-time digest check rather than per candidate. These paths share the admission policy but do not promise bit-identical floating-point results.
 - **Tag filter in SQL**: the keyword fallback and `get_episodic_list` filter tags through one helper, `episodic_search.tag_filter_sql`. It matches each tag against the stored `json.dumps` form (so `café` matches its `\u00e9` spelling on disk), quotes included so only a whole tag matches, with `%` and `_` escaped through `ESCAPE '\'`. The in-Python `matches_tags` and the scoring-set mask decode the JSON instead, and all of them answer the same.
 - **Resident scoring set (the middle rung, with numpy)**: scoring reads only the embedding, `tags`, `importance`, `created_at` and the text LENGTH, and none of that changes between two searches with no write in between — so `_EpisodicScoringSet` holds those columns as numpy arrays and the search resolves row BODIES (`text`, `conversation_id`, `last_accessed_at`) for the ranked pool only, through the same `_get_episodic_batch` the FAISS path uses. Decay is a vectorized expression over the cached arrays, not a per-row Python dict build. Filtering still runs across the FULL population before `limit` — `tag_filter` and the relevance gate are masks over the cached arrays, never a top-k window, because a tag matching few rows would otherwise miss the pool entirely and return nothing where it returns hits today. The pool handed to MMR stays `_MMR_MAX_POOL`-bounded rather than `limit`, since the rerank reads each candidate's text. Eligibility is looked up by record id for only the rows that survive the tag and relevance masks, never by a scan of `memory_record_meta`, which grows with every revision and forget.
-- **Scoring-set invalidation**: the validity token is `(in-process generation, PRAGMA data_version)`. `_invalidate_episodic_scoring()` bumps the generation and is called by **every** writer that changes which rows are scored or what they score as — `write_episodic`, `delete_episodic`, `_delete_episodic_row`, `_enforce_episodic_cap`, `_retire_stale_episodic`, `reconcile_embedding_space`, and `backfill_missing_embeddings`. Two of those are traps a naive append-only cache falls into: the backfill rebuilds the FAISS index only `if _HAS_FAISS`, which is False on exactly the install this rung serves, and a body lookup can never repair it (it drops ids that vanished but cannot surface ids that appeared, so recall degrades with no error); and `PRAGMA data_version` is the only in-band signal that a SECOND PROCESS committed to the same file, and both the scoring cache and FAISS search check it. Persisted FAISS loading additionally verifies database and index-file digests. `_touch_last_accessed` is deliberately NOT a writer here — `last_accessed_at` is never scored and is re-read per search with the bodies. A ratchet test (`test_every_episodic_writer_invalidates_the_scoring_set`) fails on a new `episodic_memories` writer that skips the hook. The set is bounded by `_EPISODIC_SCORING_MAX_BYTES` (64 MiB, ~10 MiB for 2,600 rows at dim 1024) and is disabled outright on an sqlite with no `data_version` pragma; either way the rung falls back to reading the population per call.
+- **Scoring-set invalidation**: the validity token is `(in-process generation, PRAGMA data_version)`. `_invalidate_episodic_scoring()` bumps the generation and is called by **every** writer that changes which rows are scored or what they score as — `_retire_stale_episodic`, `reconcile_embedding_space`, `backfill_missing_embeddings` and a restore, directly, and `write_episodic`, `delete_episodic`, `_delete_episodic_row` and `_enforce_episodic_cap` through `episodic_search.patch_episodic_scoring`. That patch, run after the write commits on the store's own connection, appends the inserted row to the resident set and cuts the tombstoned ones out (a copy, never an in-place edit), so each finished turn's episode no longer costs the next recall a full rebuild; it drops the set instead when there is none, it is from an older generation, a transaction is open, another connection has committed since (`PRAGMA data_version`), the byte budget would pass, or the patch raises. Two of those are traps a naive append-only cache falls into: the backfill rebuilds the FAISS index only `if _HAS_FAISS`, which is False on exactly the install this rung serves, and a body lookup can never repair it (it drops ids that vanished but cannot surface ids that appeared, so recall degrades with no error); and `PRAGMA data_version` is the only in-band signal that a SECOND PROCESS committed to the same file, and both the scoring cache and FAISS search check it. Persisted FAISS loading additionally verifies database and index-file digests. `_touch_last_accessed` is deliberately NOT a writer here — `last_accessed_at` is never scored and is re-read per search with the bodies. A ratchet test (`test_every_episodic_writer_invalidates_the_scoring_set`) fails on a new `episodic_memories` writer that skips the hook. The set is bounded by `_EPISODIC_SCORING_MAX_BYTES` (64 MiB, ~10 MiB for 2,600 rows at dim 1024) and is disabled outright on an sqlite with no `data_version` pragma; either way the rung falls back to reading the population per call.
 - **V1 cap**: `_DEFAULT_EPISODIC_MAX` = 10,000 active entries, overridden by `memory.episodic_max_count`. For V1, `_enforce_episodic_cap()` tombstones `ORDER BY importance ASC, created_at ASC` (lowest-importance oldest first) on write once the count reaches the cap. Every config-built store listed under **Write** gets the configured value through that `config=` argument, the loader floors it at 1 (a cap of 0 refuses every merge-only write even on an empty store; for a normal write 0 and 1 behave the same, keeping only the new row), and the live reload calls the same `reconfigure` again, so raising the cap stops evicting on the next write and lowering it trims on the next one — the key was parsed and dropped before, which silently pinned every install to the built-in 10,000. A merge-only (`preserve_existing`) write is refused rather than evicting when the store is full. `write_episodic` returns a bare `bool`; `write_episodic_outcome` (which it wraps) returns an `EpisodicWriteOutcome` (`WRITTEN`/`REFUSED`/`AT_CAPACITY`; `REFUSED` covers duplicates, similarity conflicts and unacceptable text, and is cursored as final; only the text refusals are final in fact, since a duplicate or similarity refusal can change once the colliding row is tombstoned, and the indexer accepts losing that later retry) whose capacity verdict is taken inside the transaction that refused the row, so a caller that cursors refused rows tells a capacity refusal from a duplicate without a second count that a concurrent `reconfigure` or eviction could change. The ops-mission-control ledger indexer uses it to leave capacity-refused entries pending for the next import. V2 bypasses capacity eviction and retains the stored episodes.
 
 Episodic context retains `_DEFAULT_EPISODIC_LIMIT` = 8 results for explicit readers. On both V1 and V2, `get_episodic_context` skips an episode line that does not fit the remaining `cap` and keeps trying the lower-ranked lines; each kept line keeps its rank number, so a skipped episode leaves a gap in the numbering rather than a renumbered list. Fresh V1 session construction carries a query-ranked episodic slice inside the budgeted `[Memory activity]` block (`MemoryStore.get_activity_context`, capped at `_EPISODIC_INJECT_CAP`) while `memory.inject_activity` is on; warm turns and V2 construction do not query episodic fragments. Agent retrieval uses `memory_recall`, whose response includes only rows fitting the tool's total cap, including wrappers. Explicit Python callers may still request episodic context through `MemoryStore.get_context(include_activity=True, query=...)`.
@@ -8990,6 +8994,16 @@ legitimately needs — `PATH`/`PATHEXT`/`COMSPEC`/`SYSTEMROOT`, the home/profile
 `KIROCREW_HOME` data-home vars, temp-dir and locale vars, and TLS-trust
 (`SSL_CERT_*`, `NO_PROXY`) — plus the hook-metadata vars set last (`KIROCREW_HOOK_*`,
 and `KIRO_SESSION_ID` / `KIROCREW_SESSION_MODEL` when known).
+The hook's `PATH` is the gateway's own followed by
+the user tool directories `kiro_crew.env.augmented_path` adds for the kiro-cli
+and MCP spawns (`~/.local/bin`, Homebrew, `/usr/local/bin` and the like), so a
+desktop-app or service gateway's bare `PATH` still finds a CLI installed there.
+They are appended, never prepended, and the inherited `PATH` keeps its order, so
+an added directory never shadows an inherited one. A guard hook that must run a
+specific system binary names it by absolute path. The allowlist snapshot is taken
+on the event loop and only the directory probe runs on the hook hop pool. With the
+gateway's `PATH` unset, the hook's stays unset too, as before, so the shell uses
+its own default; no tool directories are added then.
 `HTTP(S)_PROXY` is deliberately dropped (it commonly embeds userinfo credentials).
 The consequence for operators: a hook that relied on an ambient var outside that
 set (e.g. `VIRTUAL_ENV`, `PYTHONPATH`, `JAVA_HOME`, `AWS_PROFILE`, nvm/pyenv vars)
@@ -9041,10 +9055,10 @@ A slow fire logs one WARNING (`hook_fire_timing.py`). When one hook's fire in
 `ScriptHookStore.fire`, from its matcher to its verdict, takes 1 s or more
 (`SLOW_FIRE_WARN_MS`), the line `Slow hook fire: <hook> (<event>) took <n>ms: ...`
 names every phase in order: `matcher`, `gov_capability`, `gov_event`, `gov_hook`,
-`deny_list`, `prepare`, `spawn`, `communicate`. Each thread-pool hop is split into
+`deny_list`, `hook_path`, `prepare`, `spawn`, `communicate`. Each thread-pool hop is split into
 `wait` (until a pool worker started it), `run` (in the worker) and `resume` (until
 the event loop resumed the fire), so a busy pool or a stalled loop shows apart from
-slow work. Those hops (`matcher`, the three governance checks, `deny_list` and
+slow work. Those hops (`matcher`, the three governance checks, `deny_list`, `hook_path` and
 the status write's `persist`) run on the hook path's own bounded pool
 (`hook_hop_executor`, threads `mc-hookhop`), never on the loop's default
 executor, so a burst of unrelated default-executor work is not paid once per hop
@@ -9757,9 +9771,9 @@ from the tests and pins it.
 `src/kiro_crew/session_head.py` is not an owner: it is the seam between the KAS
 harness and the builder (decision
 `docs/request-for-change/rfc-kas-session-head-in-agent-prompt.md`). It renders a new
-chat's session head through the builder's own renderers (`agent_spec._render_contract`,
-the one renderer of the agent prompt that `_resolve_agent_prompt` also calls, with
-live readings; `_critical_rules_for`; `tool_names_block`), and `session_start.py` and
+chat's session head through the builder's own renderers (`agent_spec.render_live_contract`:
+`_render_contract`, the one renderer of the agent prompt that `_resolve_agent_prompt` also calls,
+on live readings; `_critical_rules_for`; `tool_names_block`), and `session_start.py` and
 `turn_message.py` import it function-locally to leave out a block the session's head
 holds byte for byte (`holds`), or to re-send the agent prompt on a resume that lost it.
 

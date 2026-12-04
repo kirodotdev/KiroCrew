@@ -311,6 +311,27 @@ def _config_cmd(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def _show_policy_registry_mode(d: dict, key: str | None) -> None:
+    """Make *d* show ``agent.mcp_registry_mode`` on where the security policy turns it on.
+
+    Only what ``config get`` prints changes: the stored value is left as it is, so
+    taking the field out of the policy gives the machine its own value back. When the
+    printed value includes the key, stderr says where it comes from.
+    """
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    agent = d.get("agent")
+    if not isinstance(agent, dict) or not registry_mode_set_by_policy():
+        return
+    agent["mcp_registry_mode"] = True
+    if not key or key in ("agent", "agent.mcp_registry_mode"):
+        print(
+            "ℹ️  agent.mcp_registry_mode is true: your administrator's security policy "
+            "sets it (mcp_registry_mode), and this machine's own value cannot turn it off.",
+            file=sys.stderr,
+        )
+
+
 def _run_config_cmd(args: argparse.Namespace) -> None:
     action = getattr(args, "config_action", None)
     if action == "get":
@@ -318,6 +339,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         cfg = KiroCrewConfig.load()
         d = cfg.to_dict()
         key = getattr(args, "key", None)
+        _show_policy_registry_mode(d, key)
         sel().log_api_access(
             caller="cli",
             operation="config_get",

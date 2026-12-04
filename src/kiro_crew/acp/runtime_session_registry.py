@@ -29,6 +29,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import kas_registry_loopback
+from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_start import _split_init_frames
 from kiro_crew.acp.session_frame_queue import set_parked
@@ -186,6 +187,7 @@ def unregister_session(self: AcpRuntime, session_id: str) -> None:
     self._session_activity_at.pop(session_id, None)
     self._mcp_sign_in_ended_hooks.pop(session_id, None)
     self._mcp_consent_hooks.pop(session_id, None)
+    _kas_mcp_apps.forget_app_asks(self, session_id)
     # Its registry loopback record too: a load the host refused is evicted with
     # no handle to tear down, and the fresh session that replaces it on this
     # runtime must not find that record beside its own.
@@ -841,6 +843,7 @@ def _open_mcp_report(self: AcpRuntime, session_id: str, servers: Any) -> McpSess
     """
     report = McpSessionReport(folded_on_arrival=True)
     report.begin_session(servers)
+    report.gateway_stub_names = _kas_mcp_apps.gateway_stub_names(servers)
     self._mcp_reports()[session_id] = report
     return report
 

@@ -861,6 +861,7 @@ class TestCreateWorktreeSync:
         assert sync_env.cleanups == []
 
     def test_sensitive_destination_is_denied(self, sync_env, monkeypatch):
+        monkeypatch.setattr(wt, "is_sensitive_canonical_path", lambda p: True)
         monkeypatch.setattr(wt, "is_sensitive_path", lambda p: True)
         assert wt._create_worktree_sync(sync_env.root, "feat/x") == (
             {"error": "Access denied"},
@@ -1408,7 +1409,7 @@ class TestEndpointValidation:
 
     @pytest.mark.asyncio
     async def test_sensitive_repo_is_audited_and_refused(self, repo_dir, audit, monkeypatch):
-        monkeypatch.setattr(wt, "is_sensitive_path", lambda p: True)
+        monkeypatch.setattr(wt, "is_sensitive_canonical_path", lambda p: True)
         async with TestClient(TestServer(_make_app(str(repo_dir)))) as client:
             resp = await client.post(
                 "/api/worktree/create", json={"repo": str(repo_dir), "branch": "feat/x"}
@@ -1551,14 +1552,16 @@ class TestEndpointGitBoundary:
     async def test_a_sensitive_toplevel_is_audited_and_refused(self, repo_dir, audit, monkeypatch):
         """The SECOND sensitive-path screen: the grant is clean, the toplevel is not.
 
-        ``is_sensitive_path`` must reject only the resolved toplevel here --
+        ``is_sensitive_canonical_path`` must reject only the resolved toplevel here --
         rejecting the granted root as well short-circuits at the earlier screen,
         which answers the same 403 for a different reason and leaves this branch
         unexercised.
         """
         inner = os.path.realpath(str(repo_dir / "inner"))
         monkeypatch.setattr(wt, "_toplevel_probe", lambda p: (inner, ""))
-        monkeypatch.setattr(wt, "is_sensitive_path", lambda p: os.path.realpath(p) == inner)
+        monkeypatch.setattr(
+            wt, "is_sensitive_canonical_path", lambda p: os.path.realpath(p) == inner
+        )
         async with TestClient(TestServer(_make_app(str(repo_dir)))) as client:
             resp = await client.post(
                 "/api/worktree/create", json={"repo": str(repo_dir), "branch": "feat/x"}

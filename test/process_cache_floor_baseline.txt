@@ -68,9 +68,6 @@ apps/builtins/aws_control/backend/routes_parts/common.py::_usage_cache
 apps/builtins/aws_control/crew/runtime/container/common/objects.py::_caller_account
 apps/builtins/aws_control/crew/runtime/container/microvm/hooks.py::_children
 apps/builtins/aws_control/hooks.py::_task
-apps/builtins/code_review_sage/backend/routes.py::_APP_STATE
-apps/builtins/code_review_sage/sage_lib/review_driver.py::_RESOLVED_BASE
-apps/builtins/code_review_sage/sage_lib/review_pool.py::_POOL
 apps/builtins/dev_fleet/fleet_state.py::_CTX_CACHE
 apps/builtins/dev_fleet/fleet_state.py::_CTX_LOG_CACHE
 apps/builtins/dev_fleet/fleet_state.py::_FLEET_INFLIGHT

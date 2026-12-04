@@ -217,6 +217,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BILLING_STAT_HOLDERS,
         _NO_PRIOR_STATS,
         _TURN_BILLED_ATTR,
+        _TURN_BILLED_SO_FAR_ATTR,
         _WRAPPER_WALK_MAX_NODES,
         _attempt_usage,
         _billing_stat_holders,
@@ -225,6 +226,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sum_usage,
         provider_last_turn_usage,
         record_interaction_event,
+        turn_usage_so_far,
         usage_has_billing,
     )
 

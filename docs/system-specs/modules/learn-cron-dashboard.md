@@ -4980,7 +4980,12 @@ lists are the owner's runs. The routes:
   waits for capacity) and `recovering` (it is being retried).
   **Every `depth` number is counted off the one uncapped `count_by_state()`**,
   `depth.recovering` (`recovering + retry_wait`) included, so no two numbers in
-  one response can disagree about how many rows there are. The ROW LISTS are
+  one response can disagree about how many rows there are. One poll takes
+  `count_by_state()`, `oldest_wait_secs()` and `active_rows()` once each
+  (`_ReadOnce`) and hands that reading to both the health monitor and the body,
+  so `counts` and `depth` are one reading too. A read that raises is not kept:
+  the other half asks the store again. Pinned by
+  `test_api_tasks.py::test_summary_poll_reads_each_depth_once`. The ROW LISTS are
   pages: `waiting` comes from the uncapped `active_rows()`, but `retry_wait`
   holds no runtime and so is read by a `list_rows` bounded at `_LANE_SCAN_LIMIT`
   (5000) — and counting `depth.recovering` off THAT would make a page size a
@@ -5986,6 +5991,10 @@ Binary changes without text hunks use a summary with a redacted filename without
 
 `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and `GET /v1/crew/artifacts/{artifact_id}` (`dashboard/crew_api_artifacts.py`, `test_crew_api_artifacts.py`) are in `APP_SERVED_ROUTES` and are registered through `owner_route` with their own keys as `app_route`, so a verified app credential needs `artifacts:write` to create and `artifacts:read` to list or read. They store into the user's own artifact library. The create writes `Artifact.created_by_grant` from the grant of the credential token auth verified, `""` for the machine owner; no body field can set it, and the body takes `name`, `content`, `kind`, `description` and `tags` only. An app may create `text` and `json` (`APP_KINDS`); `markdown`, `html`, `widget` and `svg` are 400 for it, because the dashboard opens `html` and `widget` in a frame that runs scripts, draws `svg` into its own page, and runs a `<mcwidget>` block inside `markdown` in such a frame. The owner may create every kind of the contract's `ArtifactKind`. `kind` left out is `text` for an app and `markdown` for the owner, never a kind sniffed from the content. An app's artifact gets the id `app-` plus 16 random hex digits, so a taken name is never shown to it by a suffixed slug. Content over `artifacts_disk.MAX_CONTENT_BYTES` and a body over that plus 1 MiB are 413; a body without a `Content-Length` is 400. An app lists and reads only the artifacts that carry its own grant, and any other id is the same 404 as one no artifact has; the read judges the record (`ArtifactStore.get_meta`, which reads no body and writes nothing) before `ArtifactStore.get`, and judges the artifact `get` returns again. The owner lists and reads every artifact whose kind is an `ArtifactKind`. The list is ordered by `created_at`, then by id, newest first unless `order=asc`, and paged with `after` and `limit` as `GET /v1/crew/bots` pages. Each answer and each refusal the handler gives writes one audit row with no name, content or tag. The read's action is `crew_api.artifacts.resolve` because `ArtifactStore.get` can write to the record.
 
+`PATCH` and `DELETE /v1/crew/artifacts/{artifact_id}` and `GET /v1/crew/artifacts/{artifact_id}/versions` (`dashboard/crew_api_artifact_changes.py`, `test_crew_api_artifact_changes.py`) are in `APP_SERVED_ROUTES` too, with `artifacts:write` for the first two and `artifacts:read` for the third. Each asks `crew_api_artifacts.judged` first, so an id of another grant, of the owner, missing or malformed is the same 404 before any other check of the route. A change takes `name`, `content`, `description` and `tags` and never a kind; an app changes only an artifact whose kind is still in `APP_KINDS` (400 otherwise), its write names that kind again, and its lifecycle event is recorded with the actor `app`, never `user`, which `member_dashboard` reads as the person. A change of content is a new version (`snapshot=True`), and the store keeps its 50 newest. A delete goes through `ArtifactStore.delete` with `refuse_if_published=True` and the judged `created_at` as `expect_created_at`: a published artifact is 409 `artifact_published` and stays, and an artifact made again under the id meanwhile is not removed. `/versions` lists the kept versions oldest first, each with the time and actor of its own lifecycle event, paged like the list. Each answer and refusal writes one audit row with no name, content or tag.
+
+`GET` and `POST /v1/crew/artifacts/{artifact_id}/comments` (`dashboard/crew_api_artifact_comments.py`, `test_crew_api_artifact_comments.py`) are in `APP_SERVED_ROUTES` too, with `artifacts:read` for the list and `artifacts:write` for a new comment. Each asks `crew_api_artifacts.judged` first, so an id of another grant, of the owner, missing or malformed is the same 404 before the body is read. The list holds, for an app, its own comments and the ones the user and agents wrote, oldest first, never a comment on the published copy (one a publish provider mirrored in, or one the user shared to it) nor a reply in a thread whose root is one, and names each author by kind alone; the owner reads every comment with its author's name. A new comment takes `text` and `parent_id` only, so it cannot resolve, review or reopen a thread; an app's is stored with its grant in `created_by_grant` and the fixed author `app`, local only, and never pushes out a comment that is not its own: on a full artifact the oldest of its own goes, and with none of its own the answer is 403 `comment_limit_reached` and nothing is written. A read and a write name the `created_at` they judged to `list_comments` and `add_comment`, which compare it again under the store's lock, and a reply is written only while its parent is still there, and hangs on that parent's thread root (threads are one level deep), which the caller must read too.
+
 `GET /v1/crew/bots` (`dashboard/crew_api_bots.py`) lists Bots in the contract's `Bot` shape. It is registered through `crew_api_owner.owner_route` with its own key as `app_route` and is in `crew_api_auth.APP_SERVED_ROUTES`, so a verified app credential that holds `bots:read` or `bots:chat` is served and one that holds neither gets 403 `insufficient_scope`. The rules (`test_crew_api_bots.py`):
 
 - An app lists the Bots of its own grant, in the grant's order, for the `grant_id` of the credential token auth verified. A grant with no Bot gives an empty list.
@@ -6972,6 +6981,26 @@ panel's hooks run in the same order as when their statements were inline.
 `website/src/pages/chat/SidePanel.owners.test.tsx` pins the owner set, the
 facade's exports as the owners' own bindings, that no owner imports the facade,
 that no other source module imports an owner, and where the sizing hook is called.
+
+**Closing the chat side panel with Escape** — the panel closes on Escape from
+inside its views, and a bare Escape in the main chat's message box also closes
+it, last: the composer's Escape gate (`optimizeEscape.ts`) first yields to IME
+composition, an Escape that stopped voice read-back, an open picker, a dictation,
+an approval, an open dialog or `[data-escape-owner]` surface (the file preview,
+the chat search) and cancels an in-flight optimize; only a press none of them
+took and nothing marked `defaultPrevented` closes the panel, through the same
+close as the strip's close control, and the gate then marks it
+`defaultPrevented`. The welcome screen's previous-chat suggestions and the
+phone nav drawer answer Escape on the Escape stack ahead of the message box, so
+they close first and the next press closes the panel. The redaction details
+card takes that press on the stack too, but closing it returns focus to its
+tag, so an Escape closes the panel once the message box has focus again. The
+page's hint and link card skip that press and close on the next one; the
+redaction hover preview and the selection toolbar still hide
+on it, and a notification card stays. Only the main chat page passes the close, and only
+while the panel is open, in the desktop column and the narrow-window overlay;
+the side chat, the Bots page and Split View composers do not. Escape still never
+stops a turn.
 
 ### Composer file uploads
 

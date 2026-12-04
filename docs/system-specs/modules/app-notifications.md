@@ -79,7 +79,7 @@ An app reads and acknowledges the notes it pushed, and nothing else, so its page
 
 ## Delivery and event-loop safety
 
-`DashboardState._deliver_note` redacts the note, applies settings, appends it to the in-memory log, broadcasts it, and queues `_persist_notification`. On a running event loop, delivery appends and rewrite mutations share `_notification_io_executor`, a single-worker executor; `DashboardState._rewrite_notifications_async` awaits rewrites for delete, acknowledgement, unacknowledgement, clear, and acknowledge-all paths. Submission order is load-bearing: a rewrite queued after an append cannot be overtaken, preventing deleted rows from reappearing. Snapshot copies prevent later loop-side mutations from changing the data being serialized. `test_dashboard.py::test_deliver_note_offloads_persist_on_running_loop` and `::test_ack_persists_durably_before_return` cover these guarantees; synchronous callers persist inline.
+`DashboardState._deliver_note` redacts the note, applies settings, appends it to the in-memory log, broadcasts it, and queues `_persist_notification`. On a running event loop, delivery appends and rewrite mutations share `_notification_io_executor`, a single-worker executor; `DashboardState._rewrite_notifications_async` awaits rewrites for delete, acknowledgement, unacknowledgement, clear, and acknowledge-all paths. Submission order is load-bearing: a rewrite queued after an append cannot be overtaken, preventing deleted rows from reappearing. Snapshot copies prevent later loop-side mutations from changing the data being serialized. `test_dashboard.py::test_deliver_note_offloads_persist_on_running_loop` and `::test_ack_persists_durably_before_return` cover these guarantees; synchronous callers persist inline. An append reads the file back only when the trim may be due: `_persist_notification` keeps the file's device, inode, size, modification time and line count as it last left them (`_seen_file`), and while the file still matches and grew by exactly the appended row, that row is one more line. A file another writer replaced, truncated or appended to no longer matches and is read again, and the trim still runs on the append that takes the file past twice `_MAX_PERSISTED_NOTIFICATIONS` lines; the append after a trim reads the file once. `test_notification_append_reads.py` pins it.
 
 A `meta` value is merged onto the note with every NaN or infinite float, at any depth, read as `null` (`bus._finite_json`): the push route parses with plain `json.loads`, which accepts both, and one stored as is makes the feed response JSON no browser can parse. `test_notification_meta_nonfinite.py` pins it.
 
@@ -307,6 +307,8 @@ built-in now names (`skill_set_aside`, `slack/gateway_runtime/service_boot.py::_
 with the skill's `name` and the `path` the copy was moved to);
 and the note that Kiro Crew asked KAS to turn its telemetry off and cannot confirm
 it did (`kas_telemetry_unconfirmed`, `agent_sdk/kas_telemetry_notice.py::deliver`);
+and the note that a stored Kiro CLI pick now runs on Kiro Agent
+(`kiro_cli_on_kas`, `kiro_on_kas_notice.py::deliver_when_floor_lands`);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -320,6 +322,7 @@ producer, its English against the catalog and the meta refusal;
 `test_heartbeat_deliver_default.py` pins the heartbeat id and its English title;
 `test_slack_gateway_more_coverage.py` pins the skill set-aside id, its params and its English;
 `test_kas_telemetry_notice.py` pins the KAS telemetry id and its English;
+`test_kiro_on_kas_notice.py` pins the Kiro CLI on Kiro Agent id and its English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 

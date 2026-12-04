@@ -1344,11 +1344,12 @@ async def _acquire_backend(
             if permit is not None:
                 # A fork the OS refused is what congestion looks like from
                 # here; a cancellation or any other failure teaches nothing.
-                permit.settle(
-                    OUTCOME_FAILURE
-                    if isinstance(exc, OSError) and not isinstance(exc, asyncio.CancelledError)
-                    else OUTCOME_NEUTRAL
-                )
+                # Refused for want of memory, processes or files, it is the
+                # host's whichever pool asked.
+                if isinstance(exc, OSError) and not isinstance(exc, asyncio.CancelledError):
+                    permit.settle(OUTCOME_FAILURE, host_pressure=exc.errno in _PRESSURE_ERRNOS)
+                else:
+                    permit.settle(OUTCOME_NEUTRAL)
                 permit.release()
             raise
         if admission is not None and charge is not None and permit is not None:

@@ -12,7 +12,7 @@ the module of its responsibility:
 
 | Owner | Holds |
 |---|---|
-| `session_ledger_layout.py` | the entry type and fold name, every record and control-file bound and file name (the snapshot's bounds stay beside `render_snapshot`), the two errors a write raises, the exact-key identity (`ledger_key`, `_store_name`), the store and control paths, `canonical_slot`, the bounded store lock and the empty record |
+| `session_ledger_layout.py` | the entry type and fold name, every record and control-file bound and file name (the snapshot's bounds stay beside `render_snapshot`), the two errors a write raises, the exact-key identity (`ledger_key`, `_store_name`), the store and control paths (checked once per pass by `resolved_within_once`; `read_state` and `record_update` are each one pass, `kiro_crew.resolved_pass`), `canonical_slot`, the bounded store lock and the empty record |
 | `session_ledger_control.py` | the per-slot control files: the exclusion transaction (`exclude_units`, `unexclude_units`, `LedgerExclusionError`), the legacy carry's claim and tombstone, the ledger, work and panel unit-order logs and the legacy-document reader |
 
 Every name an owner defines still resolves as `kiro_crew.session_ledger.<name>`, and a
@@ -175,7 +175,7 @@ Bounds are applied twice, and the reason is that a file's bytes are not the writ
 
 ## 4. MCP surface and authorization
 
-`mcp_tools.__init__.DOMAIN_MODULES` registers `mcp_tools.ledger`. `session_ledger_read` has no arguments and returns the calling session's folded state and recent event tail. `session_ledger_record` accepts only optional state fields; `validation.SESSION_LEDGER_RECORD_SCHEMA` validates their types and lengths, while `session_ledger.record()` enforces the conditional phase/event rule.
+`mcp_tools.__init__.DOMAIN_MODULES` registers `mcp_tools.ledger`. `session_ledger_read` has no arguments and returns the calling session's folded state and recent event tail. A reply the tool-reply cut (`MAX_RESPONSE_LEN`) would tear is trimmed instead to valid JSON under 90,000 characters (`_READ_BUDGET_CHARS`), measured, parsed and counted after the same `sanitize_string` pass the reply goes through: the longer of `tried` and the event tail loses its oldest entry first, then the oldest artifacts go, each list keeps its newest, and a leading `truncated` key counts what was left out. A reply that fits is unchanged. `session_ledger_record` accepts only optional state fields; `validation.SESSION_LEDGER_RECORD_SCHEMA` validates their types and lengths, while `session_ledger.record()` enforces the conditional phase/event rule.
 
 `mcp_tools.ledger._strict_session_key()` obtains a gateway-authored session identity before either tool calls the loopback routes. This is load-bearing because the lenient resolver can walk a subagent process tree to its parent; rejecting an unverified identity prevents a subagent from reading or overwriting the parent's ledger. `test_mcp_tools_refuse_without_strict_identity` and `test_mcp_tools_pass_the_verified_key_to_transport` enforce that boundary.
 

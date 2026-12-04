@@ -210,6 +210,7 @@
     "app_job_failed": "A scheduled job of this app failed - see Schedule",
     "app_job_running": "A scheduled job of this app is running",
     "app_job_succeeded": "A scheduled job of this app just succeeded",
+    "app_permissions_waiting": "Permissions waiting for approval",
     "bonus_credits": "Bonus credits",
     "builder_id": "Builder ID",
     "check_logs_for_details": "Check logs for details.",
@@ -1779,6 +1780,8 @@
         "workflows_note": "The app ships these workflows and starts them as itself. Their agents follow your approval rules and the limits you set for this app, and get none of {{productName}}'s own tools. The app can see and stop only the runs it started.",
         "members_heading": "This app also adds bots of its own",
         "members_desc": "It can add bots to your crew, give them work and remove them again. It never changes or removes a bot you made or one another app made.",
+        "unattended_heading": "Its own agents also work while nobody watches",
+        "unattended_desc": "Its own agents can run tasks with nobody watching. A tool call runs without a prompt only when the task allows that tool, every file it touches is in the app's own folder and your policy allows it. Every other call is refused and never asked, and every decision is audited.",
         "host_data_heading": "This app can also use your AWS profiles and artifacts",
         "host_data_desc": "{{productName}} does each of these for the app itself, so the app never opens their files.",
         "host_data_aws_profiles_read": "See your saved AWS profiles: their names, regions and AWS account IDs, never their keys. It also sees the names of the profiles in your AWS config files.",
@@ -2019,6 +2022,8 @@
       "approve_sub_agent": "Approve sub-agent: {{name}}",
       "branch": "Branch: {{branch}}",
       "detached_head_at": "Detached HEAD at {{branch}}",
+      "git_branch": "Git branch",
+      "git_commit": "Git commit",
       "message_placeholder": "Message {{bot}}… (/command · @file · $skill)",
       "message_placeholder_terminal": "Message {{bot}}… (/command · @file · $skill · ! shell command)",
       "message_placeholder_crewmate": "Message {{bot}}…",
@@ -3109,7 +3114,9 @@
         "skill_set_aside_title": "Your copy of the skill \"{{name}}\" was set aside",
         "skill_set_aside_body": "It did not match the built-in skill \"{{name}}\", so the built-in version took that name. Your copy was moved to {{path}} and is no longer loaded. To use it again, rename that folder to a name no built-in skill uses, without the leading dot.",
         "kas_telemetry_unconfirmed_title": "{{productName}} asked KAS to turn telemetry off",
-        "kas_telemetry_unconfirmed_body": "Your kiro-cli telemetry is off, so {{productName}} asked the KAS engine to turn its telemetry off too. KAS does not confirm this, so {{productName}} cannot check that it took effect."
+        "kas_telemetry_unconfirmed_body": "Your kiro-cli telemetry is off, so {{productName}} asked the KAS engine to turn its telemetry off too. KAS does not confirm this, so {{productName}} cannot check that it took effect.",
+        "kiro_cli_on_kas_title": "Kiro CLI now runs on Kiro Agent",
+        "kiro_cli_on_kas_body": "Kiro CLI now runs on Kiro Agent, so new sessions already use it. Open Agent Harness to save Kiro Agent as your setting."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -5494,6 +5501,7 @@
       "grants_reconsent_link_open_hosts": "Opened links: lets the app open links to these sites when you click one in a chat message.",
       "grants_reconsent_link_open_full_url": "Whole addresses of opened links: the app also sees the part of a link after ? or #, which can hold a sign-in code.",
       "grants_reconsent_members": "Adding bots of its own to your crew, giving them work and removing them again.",
+      "grants_reconsent_unattended": "Running tasks of its own agents while nobody watches, only with each task's tools and inside the app's own folder.",
       "grants_reconsent_worker_auto_approve": "Approving tool calls in its own background sessions, so they keep working while nobody watches.",
       "worker_auto_approve_desc": "Can approve tool calls in the background sessions it starts itself, never in your chats. Each grant expires, is audited and ends when the app is turned off.",
       "chat_slots_desc": "Runs chat sessions it owns, listed under the app, and can keep them going on a timer. Never your chats.",
@@ -7061,7 +7069,11 @@
       "comments_refused_overlay": "{{name}} didn’t receive these comments — reopen the side panel and send them again. They’re still in the document.",
       "comments_sent_other": "{{count}} comments sent",
       "your_crewmate": "Your bot",
-      "conductor_link_not_started": "Opened a plain chat: Conductor mode could not start. Turn it on in the composer before your first message."
+      "conductor_link_not_started": "Opened a plain chat: Conductor mode could not start. Turn it on in the composer before your first message.",
+      "fork_point_forked_into": "Forked into",
+      "fork_point_continued_in": "Later messages forked into",
+      "fork_point_show_all": "Show all",
+      "fork_point_open": "Open {{name}}"
     },
     "chatSidebar": {
       "session_already_in_another_pane": "Already open in another pane",
@@ -11535,7 +11547,36 @@
       "bot_pause_failed": "Could not pause this bot.",
       "bot_resume_failed": "Could not resume this bot.",
       "bot_pause_state_failed": "Could not check whether this bot is paused.",
-      "bot_paused_schedules_line": "Paused: its Heartbeat, check-ins and own schedules skip until you resume it."
+      "bot_paused_schedules_line": "Paused: its Heartbeat, check-ins and own schedules skip until you resume it.",
+      "bots_pause_menu_label": "Pause or resume bots",
+      "bots_pause_menu": "Pause bots…",
+      "bots_resume_menu": "Resume bots…",
+      "bots_pause_title": "Pause bots",
+      "bots_resume_title": "Resume bots",
+      "bots_pause_loading": "Reading the bots…",
+      "bots_pause_read_failed": "Could not read the bots.",
+      "bots_pause_empty": "Every listed bot is already paused.",
+      "bots_resume_empty": "No listed bot is paused.",
+      "bots_pause_select_all": "Select all",
+      "bots_pause_line_now_one": "The ticked bot's current turn and running workers stop now. A turn waiting on you is left as it is.",
+      "bots_pause_line_now_other": "The ticked bots' current turns and running workers stop now. A turn waiting on you is left as it is.",
+      "bots_pause_line_hold_one": "Until you resume it, it starts no work on its own: messages wait, and its Heartbeat, check-ins and own schedules skip.",
+      "bots_pause_line_hold_other": "Until you resume a bot, it starts no work on its own: messages wait, and its Heartbeat, check-ins and own schedules skip.",
+      "bots_pause_line_not_held_one": "Not held: a scheduled run already going, a schedule that runs several agents in turn, and chats that run this bot elsewhere.",
+      "bots_pause_line_not_held_other": "Not held: a scheduled run already going, a schedule that runs several agents in turn, and chats that run these bots elsewhere.",
+      "bots_resume_line_one": "The bot continues what its pause stopped and sends what waited.",
+      "bots_resume_line_other": "Each bot continues what its pause stopped and sends what waited.",
+      "bots_pause_action_one": "Pause {{count}} bot",
+      "bots_pause_action_other": "Pause {{count}} bots",
+      "bots_resume_action_one": "Resume {{count}} bot",
+      "bots_resume_action_other": "Resume {{count}} bots",
+      "bots_pause_row_busy": "Pausing…",
+      "bots_resume_row_busy": "Resuming…",
+      "bots_pause_result_done": "Paused: {{names}}",
+      "bots_pause_result_finishing": "Paused, still finishing: {{names}}",
+      "bots_pause_result_failed": "Could not pause: {{names}}",
+      "bots_resume_result_done": "Resumed: {{names}}",
+      "bots_resume_result_failed": "Could not resume: {{names}}"
     },
     "telemetryPanel": {
       "window_footer_shards_one": "OTEL sections · period: {{period}} · {{n}} shard · source: <dir/>",
@@ -11975,12 +12016,6 @@
       "max": "Max",
       "medium": "Medium",
       "xhigh": "Extra High"
-    },
-    "scriptLabel": {
-      "cyrillic": "Cyrillic letter",
-      "greek": "Greek letter",
-      "latin": "Latin letter",
-      "other": "character"
     },
     "sttProviders": {
       "downloading_decoder": "Downloading the audio decoder: {{pct}} ({{done}} of {{total}})",

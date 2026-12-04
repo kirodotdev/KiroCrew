@@ -7,7 +7,9 @@ with a checksum skips both boundaries, because the checksum alone decides it. A
 Secret row without one skips a body a documented example writes
 (``xoxb-your-bot-token``, ``sk_live_xxxxxxxx``). Two Secret tokens written with
 nothing between them, the first after a character no Secret token holds, are read
-as a pair (``_glued_pair``).
+as a pair (``_glued_pair``). A Secret token written right after a link token's
+signature or a paired AWS secret key is read with its left boundary waived too
+(``_glued_second``).
 
 Every detector here returns ``(hits, opens)``. ``opens`` lists the start of each unit
 that the text read so far cannot decide yet (``final=False`` only): a token whose run
@@ -165,44 +167,66 @@ def _glued_pair(
         ends = [s + k for k in sorted(last.lengths) if s + k <= hi]
     else:
         ends = list(range(s + last.min, hi + 1))
-    heads = cached(rows, _secret_heads)
     best = -1
     name = row
     for e in ends:
         if e >= n:
             break
-        members = heads.get(text[e])
-        if not members:
+        second = _glued_second(text, e, rows, final, i, opens)
+        if second is None or second[0] <= best or not _reads(text, i, prefix, row, e):
             continue
-        for p, other in members:
-            if not final and n - e < len(p):
-                # The second reading's prefix may still be arriving.
-                if p.startswith(text[e:]):
-                    opens.append(i)
-                continue
-            if not text.startswith(p, e):
-                continue
-            if not final and n - e <= other.max_total:
-                r = run_end(text, e, other.run_chars, other.max_total + 1)
-                if r == n and r - e <= other.max_total:
-                    opens.append(i)
-                    continue
-            f = _match_parts(text, e + len(p), other.parts)
-            if f is None:
-                continue
-            if other.checksum is None and f < n and text[f] in other.right:
-                continue
-            # A second token the loop above reads on its own keeps its own hit.
-            end = e if other.checksum is not None or text[e - 1] not in other.left else f
-            if end <= best:
-                continue
-            if not _reads(text, e, p, other, f) or not _reads(text, i, prefix, row, e):
-                continue
-            best = end
-            name = other if end - e > e - i else row
+        best, other = second
+        name = other if best - e > e - i else row
     if best < 0:
         return None
     return Hit(i, best, name.id, SECRET, "token_format", name.certainty)
+
+
+def _glued_second(
+    text: str, e: int, rows: tuple[FormatRow, ...], final: bool, start: int, opens: list[int]
+) -> tuple[int, FormatRow] | None:
+    """``(end, row)`` of a Secret token of ``rows`` glued at ``e`` to a reading ending there.
+
+    The token starts at ``e`` with no left boundary and must end at its own right
+    boundary (or pass its checksum) and pass its own value check. ``end`` is its end,
+    or ``e`` when :func:`detect_formats` reads it on its own; the furthest is kept.
+    While not final, a token that may still be arriving opens ``start``.
+    """
+    n = len(text)
+    if e >= n:
+        return None
+    best: tuple[int, FormatRow] | None = None
+    for p, other in cached(rows, _secret_heads).get(text[e], ()):
+        if not final and n - e < len(p):
+            # The second reading's prefix may still be arriving.
+            if p.startswith(text[e:]):
+                opens.append(start)
+            continue
+        if not text.startswith(p, e):
+            continue
+        if not final and n - e <= other.max_total:
+            r = run_end(text, e, other.run_chars, other.max_total + 1)
+            if r == n and r - e <= other.max_total:
+                opens.append(start)
+                continue
+        f = _match_parts(text, e + len(p), other.parts)
+        if f is None:
+            continue
+        if other.checksum is None and f < n and text[f] in other.right:
+            continue
+        # A token :func:`detect_formats` reads on its own keeps its own hit.
+        end = e if other.checksum is not None or text[e - 1] not in other.left else f
+        if (best is None or end > best[0]) and _reads(text, e, p, other, f):
+            best = (end, other)
+    return best
+
+
+def _glued_hit(e: int, second: tuple[int, FormatRow] | None) -> list[Hit]:
+    """The hit of a second token :func:`detect_formats` does not read on its own."""
+    if second is None or second[0] == e:
+        return []
+    end, row = second
+    return [Hit(e, end, row.id, SECRET, "token_format", row.certainty)]
 
 
 # ── JOSE ──
@@ -252,7 +276,9 @@ def _jose_plan(
     return multi, link, hold, lefts
 
 
-def detect_jose(text: str, rows: tuple[JoseRow, ...], final: bool) -> tuple[list[Hit], list[int]]:
+def detect_jose(
+    text: str, rows: tuple[JoseRow, ...], final: bool, formats: tuple[FormatRow, ...]
+) -> tuple[list[Hit], list[int]]:
     """JWT/JWE by full-token split; the two-segment link token by a bounded read."""
     hits: list[Hit] = []
     opens: list[int] = []
@@ -298,28 +324,39 @@ def detect_jose(text: str, rows: tuple[JoseRow, ...], final: bool) -> tuple[list
         for row in link:
             if prev and prev in row.left:
                 continue
-            hit = _link_at(text, i, row)
-            if hit is not None:
-                hits.append(hit)
+            hits += _link_at(text, i, row, formats, final, opens)
         i = text.find("eyJ", i + 1)
     return hits, opens
 
 
-def _link_at(text: str, i: int, row: JoseRow) -> Hit | None:
+def _link_at(
+    text: str,
+    i: int,
+    row: JoseRow,
+    formats: tuple[FormatRow, ...],
+    final: bool,
+    opens: list[int],
+) -> list[Hit]:
     (lo1, hi1), (lo2, hi2) = row.segment_lengths
+    n = len(text)
     head_end = run_end(text, i, B64URL, hi1 + 4)
     if not lo1 + 3 <= head_end - i <= hi1 + 3:
-        return None
-    if head_end >= len(text) or text[head_end] != ".":
-        return None
+        return []
+    if head_end >= n or text[head_end] != ".":
+        return []
     sig_end = run_end(text, head_end + 1, B64URL, hi2 + 1)
+    second: tuple[int, FormatRow] | None = None
+    if sig_end < n and text[sig_end] in row.right:
+        # The signature at its longest, then a Secret token glued to it.
+        sig_end = min(sig_end, head_end + 1 + hi2)
+        second = _glued_second(text, sig_end, formats, final, i, opens)
+        if second is None:
+            return []
     if not lo2 <= sig_end - head_end - 1 <= hi2:
-        return None
-    if sig_end < len(text) and text[sig_end] in row.right:
-        return None
+        return []
     if not _jose_ok(row, [text[i:head_end], text[head_end + 1 : sig_end]]):
-        return None
-    return Hit(i, sig_end, row.id, row.tier, "jose", "jose")
+        return []
+    return [Hit(i, sig_end, row.id, row.tier, "jose", "jose"), *_glued_hit(sig_end, second)]
 
 
 # ── AWS secret key by key-ID pairing ──
@@ -355,6 +392,7 @@ def detect_pairs(
     rows: tuple[PairRow, ...],
     key_id_spans: list[tuple[int, int]],
     final: bool,
+    formats: tuple[FormatRow, ...],
 ) -> tuple[list[Hit], list[int]]:
     n = len(text)
     hits: list[Hit] = []
@@ -383,16 +421,22 @@ def detect_pairs(
                     pos = run_end(text, pos, row.chars)
                     continue
                 b = run_end(text, pos, row.chars, row.length + 1 - (pos - a))
+                second: tuple[int, FormatRow] | None = None
                 if b - a > row.length:
                     pos = run_end(text, b, row.chars)
-                    continue
-                pos = b
+                    # The value may end where a Secret token glued to it starts.
+                    b = a + row.length
+                    second = _glued_second(text, b, formats, final, a, opens)
+                    if second is None:
+                        continue
+                else:
+                    pos = b
                 if b == n and not final:
                     opens.append(a)
                     continue
                 if b - a != row.length:
                     continue
-                if b < n and text[b] in row.right:
+                if second is None and b < n and text[b] in row.right:
                     continue
                 value = text[a:b]
                 if row.allow_suffixes and value.endswith(row.allow_suffixes):
@@ -401,6 +445,7 @@ def detect_pairs(
                     continue
                 if key_ids.near(a, b, row.window):
                     hits.append(Hit(a, b, row.id, row.tier, "key_id_pair", "key_id_pair"))
+                    hits += _glued_hit(b, second)
                 elif not final and n < b + row.window + id_len:
                     opens.append(a)
     return hits, opens

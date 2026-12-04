@@ -4,7 +4,7 @@ On Darwin, two callers that both ``os.open(name, flags | O_CREAT, dir_fd=fd)`` a
 absent name can get ``ENOENT`` back: a pure-stdlib probe of six concurrent
 creators measured about 440 failures in 1800 opens, and an exclusive create
 measured none. ``platform_compat.open_create_or_existing`` is the race-safe
-spelling. code_review_sage's layout lock hit this and failed a nightly build.
+spelling.
 
 The scan resolves flags one level deep: a flags NAME is looked up in the same
 function's assignments. The sites below predate the ratchet and each has one

@@ -29,7 +29,13 @@ from kiro_crew.crew_log.projection_unit_mark_cache import (
     _older_unit_mark,
 )
 from kiro_crew.crew_log.schema import Entry
-from kiro_crew.crew_log.store import CrewLog, ReadCursor, ResumePoint, log_exception_text
+from kiro_crew.crew_log.store import (
+    CrewLog,
+    ReadCursor,
+    ResumePoint,
+    log_exception_text,
+    resolved_home_for_pass,
+)
 from kiro_crew.projection import ProjectionRegistry
 
 if TYPE_CHECKING:
@@ -1001,8 +1007,10 @@ def fold_slot_warm_revised(
     # shared cell and then pairs that cell's state with this pass's own seq, and it is
     # the PAIRING that a second pass would break -- see ``_slot_fold_locks``.
     entry = _acquire_fold_lock(key)
-    # One pass is one call to the read budget: every record it decodes counts.
-    with read_budget.fold_scope(slot, name):
+    # One pass is one call to the read budget: every record it decodes counts. As in a
+    # session pass, the data home, the kind root's check and each unit directory's check
+    # run once for the pass (``store_paths.resolved_home_for_pass``).
+    with read_budget.fold_scope(slot, name), resolved_home_for_pass():
         try:
             if cold:
                 entry.lock.acquire()
@@ -1591,7 +1599,7 @@ def seal_slot_fold(slot: str, name: str) -> None:
         return
     entry = _acquire_fold_lock(key)
     try:
-        with entry.lock:
+        with entry.lock, resolved_home_for_pass():
             _fold_slot_warm_locked(name, key, memo.units, slot=slot, allow_cold=False)
             with _slot_memo_guard:
                 held = _slot_memos.get(key)

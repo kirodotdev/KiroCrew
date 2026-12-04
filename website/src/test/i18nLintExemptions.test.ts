@@ -188,7 +188,6 @@ describe('the autolink template placeholder is exempt', () => {
 
 describe('the Unicode code-point prefix is exempt', () => {
   it('stays quiet on U+ before an interpolated hex value', async () => {
-    // Real site: lib/scriptLabel.ts names a refused letter as `U+041E`.
     expect(await lint('export const label = (hex: string) => `U+${hex}`')).toEqual([])
   })
 

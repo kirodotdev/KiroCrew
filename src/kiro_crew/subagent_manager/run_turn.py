@@ -770,6 +770,7 @@ async def _run_inner_impl(
         """Fire Stop for the prompt that just ended; the next prompt when a
         hook continues the child (``stop_hooks.child_stop_continuation``)."""
         nonlocal _final_segment, result_text, _result_file_started
+        await _send_text(_text.release_at_boundary())
         store = self._manager.hook_store
         if store is None:
             return None
@@ -800,6 +801,7 @@ async def _run_inner_impl(
         if result_text:
             result_text += "\n\n"
             if _attempt_has_text:
+                await _send_text(_text.flush())
                 info.streaming_text += "\n\n"
             if _result_file_started:
                 _result_file_started = await self._manager._append_result_chunk(info, "\n\n")
@@ -1099,6 +1101,7 @@ async def _run_inner_impl(
                     # The limit's helper settles this attempt; nothing retries it.
                     raise
                 usage.settle()
+                await _send_text(_text.release_at_boundary())
                 if not acp_error_is_transient(exc):
                     raise
                 # Post-activity: continue instead of re-running. "Activity"
@@ -1284,12 +1287,22 @@ async def _run_inner_impl(
     # result, its file or the parent's report. Redacted as a stream, so a
     # credential split across two thinking chunks never reaches the wire.
     _thinking = StreamRedactor()
+    _text = StreamRedactor()  # its text the same way: a value cut in two is read whole
 
     async def _send_thinking(text: str) -> None:
         if not text:
             return
         info.streaming_thinking = cap_streaming_text(info.streaming_thinking + text)
         await self._manager._fire_event("subagent_thinking", info, {"text": text})
+
+    async def _send_text(text: str) -> None:
+        if not text:
+            return
+        text = _redact(text)  # each piece also read alone, as every chunk was
+        info.streaming_text += text
+        if len(info.streaming_text) > 50_000:
+            info.streaming_text = "…(truncated)\n" + info.streaming_text[-40_000:]
+        await self._manager._fire_event("subagent_chunk", info, {"text": text})
 
     import weakref
 
@@ -1356,6 +1369,8 @@ async def _run_inner_impl(
             # Any sender's frame may sit between two thoughts: release, never flush,
             # so a credential split around it is still read whole.
             await _send_thinking(_thinking.release_at_boundary())
+        if event.kind != EVENT_TEXT_CHUNK and not event.runtime_global:
+            await _send_text(_text.release_at_boundary())
         if event.kind == EVENT_TEXT_CHUNK:
             # The CC/raw provider only learns its served model once the
             # backend answers the first turn — by the first text chunk that
@@ -1389,20 +1404,16 @@ async def _run_inner_impl(
                 # exactly when it is the only copy left.
                 _attempt_has_text = True
                 info.streaming_text = ""
-            # The live partial takes the chunk before the file is
-            # started off the loop, so a Stop landing in that wait still
-            # delivers it.
-            redacted = _redact(event.text)
-            info.streaming_text += redacted
-            if len(info.streaming_text) > 50_000:
-                info.streaming_text = "…(truncated)\n" + info.streaming_text[-40_000:]
+            # The live partial takes what the text stream sends of the chunk
+            # before the file is started off the loop, so a Stop landing in
+            # that wait still delivers that text.
+            await _send_text(_text.feed(event.text) + _text.release_sentence_end())
             if _result_file_started:
                 # A refused append starts the file over on the next
                 # chunk, so a lost chunk leaves no hole mid-file either.
                 _result_file_started = await self._manager._append_result_chunk(info, event.text)
             else:
                 _result_file_started = await self._manager._start_result_file(info, result_text)
-            await self._manager._fire_event("subagent_chunk", info, {"text": redacted})
         elif event.kind == EVENT_THINKING_CHUNK:
             # A thought's last plain word ("now.") goes with its chunk, not after the reply.
             await _send_thinking(_thinking.feed(event.text) + _thinking.release_sentence_end())
@@ -1588,6 +1599,7 @@ async def _run_inner_impl(
                         _refused_text = result_text[-_cut:]
                     result_text = result_text[:-_cut]
                     _final_segment = _final_segment[:-_cut]
+                    _text.reset()
                     info.streaming_text = cap_streaming_text(_redact(result_text))
                     _result_file_started = await self._manager._start_result_file(info, result_text)
         elif event.kind == EVENT_AGENT_SWITCHED:
@@ -1736,11 +1748,13 @@ async def _run_inner_impl(
                     logger.warning("PostToolUse hook error in subagent", exc_info=True)
         elif event.kind == EVENT_COMPLETE:
             _complete_event = event
+            info.stale_idle_secs = getattr(event, "stale_idle_secs", None)
             usage.settle(event)
             break
 
-    # The run's end lands whatever the thinking redactor still holds.
+    # The run's end lands whatever the thinking and text redactors still hold.
     await _send_thinking(_thinking.flush())
+    await _send_text(_text.flush())
 
     # A provider may finish without an explicit completion event. Its
     # current prompt stats are still the authoritative billing record.

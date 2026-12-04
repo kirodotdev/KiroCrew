@@ -98,8 +98,12 @@ def scan(
     armour_hits, armour_opens, blocks = detect_armour(text, table.armour, final, armour_from)
 
     for detected in (
-        detect_pairs(text, table.pairs, key_ids, final) if key_ids or not final else _NONE,
-        detect_jose(text, table.jose, final),
+        (
+            detect_pairs(text, table.pairs, key_ids, final, table.formats)
+            if key_ids or not final
+            else _NONE
+        ),
+        detect_jose(text, table.jose, final, table.formats),
         (armour_hits, armour_opens),
         detect_known_keys(text, table.known_keys, final, low),
         detect_urls(

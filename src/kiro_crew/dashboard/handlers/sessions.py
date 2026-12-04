@@ -1784,7 +1784,7 @@ async def _alert_on_cached_reading(state: DashboardState) -> None:
     takes them, and judged by the GET's rule (:func:`_reading_not_servable`) on a fresh
     :func:`_vault_owns_usage` verdict: a reading the GET would not serve is not checked.
     That identity names the account the alert record is kept for. Off, with no identity
-    read, while ``telemetry.plan_alert_pcts`` is empty. Never raises.
+    read, while ``telemetry.plan_alert_pcts`` is empty and ``day_spike_factor`` is 0. Never raises.
     """
     usage, vault_fp, user_id = _usage_cache, _usage_cache_vault_fp, _usage_cache_user_id
     try:

@@ -53,6 +53,8 @@ from kiro_crew.messaging.outbound_files import (
     hide_local_refs,
 )
 from kiro_crew.messaging.renderer import (
+    THINKING,
+    OutputEvent,
     Renderer,
     chunk_text,
     count_redaction_tags,
@@ -102,6 +104,7 @@ from kiro_crew.slack.renderer_stream_debt import StreamDebtNotice
 from kiro_crew.slack.renderer_stream_renewal import StreamRenewal
 from kiro_crew.slack.renderer_thinking import ThinkingReply
 from kiro_crew.slack.renderer_tool_outcomes import ToolOutcomes
+from kiro_crew.slack.renderer_typing_status import TypingStatus
 from kiro_crew.slack.reply_pieces import (  # noqa: F401 -- re-exported
     _NARRATION_MAX_CHARS,
     _SPLIT_HEADROOM,
@@ -524,6 +527,7 @@ class SlackRenderer(
     StreamRenewal,
     ThinkingReply,
     ToolOutcomes,
+    TypingStatus,
     Renderer,
 ):
     """Renders abstract output events onto a Slack thread.
@@ -1426,13 +1430,15 @@ class SlackRenderer(
         details = "\n".join(part for part in (pieces[-1], *after) if part)
         await self._append_task(task_id, title, status, details=details)
 
+    async def dispatch(self, event: OutputEvent) -> None:
+        if event.kind != THINKING:
+            # It may post a reply, and a reply clears the reasoning status.
+            self._end_typing_run()
+        await super().dispatch(event)
+
     async def on_thinking(self, text: str) -> None:
         # Thinking is surfaced via the thread status indicator, not the stream.
-        # Best-effort: MUST NOT raise. Decoration only.
-        try:
-            await self.slack.set_thread_status(self.channel, self.thread_ts or "", "is_typing")
-        except Exception:
-            logger.warning("Slack set_thread_status failed — skipping status", exc_info=True)
+        await self._send_typing_status()
         # When enabled, accumulate the reasoning so it can be posted as a Thinking
         # thread reply above the answer (honors slack.show_thinking, matching
         # native). When disabled, reasoning is never accumulated or surfaced.

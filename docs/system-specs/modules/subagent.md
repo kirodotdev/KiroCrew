@@ -354,6 +354,8 @@ figure and the unreadable-host fallback), dispatched per operating system (see
 `check_memory_available`:
 
 - **Linux** — `/proc/meminfo` `MemAvailable`, then clamped by cgroup headroom.
+  `check_memory_available` does both reads, and `_available_memory_gb()` returns
+  its figure, so one reading walks the cgroup tree once.
   `/proc/self/cgroup` and `/proc/self/mountinfo` locate the process's v1/v2
   memory controller, including bind mounts. The tightest readable headroom
   across its cgroup and visible ancestors binds; each limit uses usage from
@@ -1372,7 +1374,8 @@ exception: a conductor's own workers. For a caller that holds a work-ledger boar
 `caller_worker_rows` adds a `workers` list, one row per open item on that board
 whose worker's binding file names that board and item (`read_binding`), keyed by the
 caller's own `item_id` and carrying `rss_mb`, `procs`, `test_mb` (the largest
-test-runner tree, from one `/proc` child map on Linux, else `null`), `turn`
+test-runner tree, on Linux from one `/proc` child map that the call reads once
+for all its rows, else `null`), `turn`
 (`busy`/`idle`) and `volume_free_pct` of the worker's working directory. A session
 bound to another board is never listed, a remote item is skipped, and a shared
 runtime withholds `procs` and `test_mb` as above
@@ -3736,7 +3739,7 @@ The pre-cap decision carries TWO independent bounds, ownership and VISIBILITY, a
 
 A terminal outcome, once recorded on disk, is not erased by a later tombstone write that carries none. `write_tombstone` REPLACES the file and only its `**extra` can supply `outcome`, so a caller with no opinion about the outcome — a delivery acknowledgement is the ordinary one — would otherwise drop what an earlier write recorded, and `classify_persisted_ending` would fall back to deriving an outcome from `cause`, where `delivered` derives `completed`. A user stop reaped and then acknowledged would read as a success. The carry-forward lives at the single write rather than in each call site's argument list.
 
-`died` is carried on the same grounds and through the same read, with one difference: every write stamps it, so the carry is what keeps the field meaning the run's ENDING rather than the moment of the most recent bookkeeping write. The read is taken on exactly ONE condition, `outcome` absent, and that condition is load-bearing rather than incidental: a caller supplying an outcome is recording an ending, so its own fresh stamp IS that ending and there is nothing to carry, while widening the condition to "`died` absent" would take the read on every such caller — including the sync writers reached from a coroutine, where this function's synchronous file I/O must not land. A panel card's duration is the run's, and a delivery acknowledgement lands whenever the parent got round to the result. Where no write happened at the ending at all the carry has nothing to preserve — the queued and digest-held paths skip `mark_delivered` at completion (`_defer_queued_delivery`, settled later by the drain), so the acknowledgement is their FIRST tombstone and its stamp is the delivery wait. The run's own `result.txt` is the completion evidence that survives there: the run appends it as its output streams, and its ending writes it last: a claimed completed ending rewrites it whole from memory after post-processing (or removes it, for an answer with no text), and any other ending caps it in place from `_run`'s `finally`, while delivery and retention only read or remove it. `_panel_record` therefore reports `elapsed` to the EARLIER of the tombstone's `died` and that file's last write, and a run with no file -- no output, or a whole answer with no text, even when an earlier attempt streamed some -- falls back to the tombstone. Only the duration uses it. The record's own retention window stays on the latest timestamp, because a run whose result reached its parent moments ago belongs in the panel whenever it happens to have finished.
+`died` is carried on the same grounds and through the same read, with one difference: every write stamps it, so the carry is what keeps the field meaning the run's ENDING rather than the moment of the most recent bookkeeping write. The read is taken on exactly ONE condition, `outcome` absent, and that condition is load-bearing rather than incidental: a caller supplying an outcome is recording an ending, so its own fresh stamp IS that ending and there is nothing to carry, while widening the condition to "`died` absent" would take the read on every such caller — including the sync writers reached from a coroutine, where this function's synchronous file I/O must not land. A panel card's duration is the run's, and a delivery acknowledgement lands whenever the parent got round to the result. Where no write happened at the ending at all the carry has nothing to preserve — the queued and digest-held paths skip `mark_delivered` at completion (`_defer_queued_delivery`, settled later by the drain), so the acknowledgement is their FIRST tombstone and its stamp is the delivery wait. The run's own `result.txt` is the completion evidence that survives there: the run appends it as its output streams, and its ending writes it last: a claimed completed ending rewrites it whole from memory after post-processing (or removes it, for an answer with no text), and any other ending caps it in place from `_run`'s `finally`, while delivery and retention only read or remove it. `_panel_record` therefore reports `elapsed` to the EARLIER of the tombstone's `died` and that file's last write, and a run with no file -- no output, or a whole answer with no text, even when an earlier attempt streamed some -- falls back to the tombstone. Only the duration uses it. The record's own retention window stays on the latest timestamp, because a run whose result reached its parent moments ago belongs in the panel whenever it happens to have finished. `_panel_record` reads `tombstone.json` once and hands that reading to `classify_persisted_ending`, so a record's `died`, retention window and outcome come from one version of the file and a poll opens it once per run folder.
 
 That carry-forward adds a disk READ to a function that already wrote, so it sharpens an obligation the write already carried: `write_tombstone` is synchronous and must not run on the gateway's event loop. The invariant is REACHABILITY, not enclosure — a sync helper called from a coroutine still runs on the loop — so every path that takes this disk READ crosses an offload. Five of them do so explicitly: `mark_delivered` on the delivery path and on a leaked process's acknowledged delivery, the two `gateway_restart` writes in orphan reconciliation and orphan notification, and the digest-hold settlement, which is itself a coroutine for this reason and whose re-entry guard still holds because the id swap precedes every await. The settlement carries a SECOND obligation the others do not, and it follows from that same swap: the held deliveries are detached from `info` irrevocably, so the batch is handed to ONE `settle_delivered_batch` worker operation rather than awaited per delivery. A per-delivery await makes every one after the first a cancellation point, `CancelledError` is not an `Exception` and so escapes the per-delivery guard, and nothing re-arms the deliveries already taken off `info` — each one then keeps no `delivered` tombstone, which is the marker restart reconciliation uses to EXCLUDE a folder, so it replays as a duplicate completion. Handed over whole, the worker finishes the batch whether or not its waiter is still waiting. The batch takes the `SubagentDelivery` records rather than bare ids because the tombstone carries the run's terminal usage: settling by id alone would write a `delivered` tombstone with no `elapsed` or `credits`, so a held wave member would show no usage in the panel while its siblings carry theirs. That batch writes through the `mark_delivered` the MANAGER resolved, passed in as `writer`: the manager's modules take their names from the facade, the facade is the single point anything substituting the write replaces, and a batch reaching past it would be the one delivery path ignoring the substitution. The drained queue offloads with its own `await asyncio.to_thread(mark_delivered, agent_id, elapsed=…, credits=…)`, the same pattern; it stays per delivery because its deliveries come from its caller rather than from detached state, and because each one must first await its own teardown gate on the loop. Note the namespace: a manager method whose name ends in `_impl` executes with the FACADE's globals, so inside one the module's own private alias is not defined and the offload must name `asyncio`. The remaining `write_tombstone` callers pass an explicit `outcome`, take no read, and keep their existing behaviour — which means they still write synchronously on the loop. That is scoped deliberately, not claimed as covered: such coroutine call sites remain in `subagent_manager/run_lifecycle.py`, `run_turn.py`, `cancellation.py` and `terminal.py`, the structural test's `WRITERS`/`MODULES` sets do not reach them, and offloading them is separate work.
 
@@ -3867,6 +3870,18 @@ per-sub-agent completion note. Dashboard chat only.
   says the output is not a finished result. The dispatch is never refused and
   its reply carries no note: whether a task needs writes is not decidable from
   its prose, and the narration arrives in the completion, not the dispatch.
+- **A watchdog-ended turn** retains `end_turn` and the completed outcome for
+  compatibility. The completion's `stale_idle_secs` is carried on `SubagentInfo`;
+  `stale_turn_end_note` formats `run_record.STALE_TURN_END_NOTE`.
+  The lone completion and each wave member warn how many seconds the run stopped
+  producing output, that the watchdog ended the turn, and that unfinished files
+  or steps require artifact verification. `GET /api/spawn/{id}` carries the note
+  as `stale_turn_end`; `spawn_sub_agents` and `spawn_status` preserve it outside
+  the result's truncation. The run records `stale_idle_secs` in `state.json`
+  in the same write as `result_complete`, so after a gateway restart the
+  rebuilt completion notice and `GET /api/spawn/{id}` carry the same warning.
+  Other completions carry no such warning. No retry is
+  started, since earlier tool calls may already have taken effect.
 - **A leaked final tool call** — a run can end on a normal `end_turn` with its
   last tool call written into its text instead of run. The run reads the text
   streamed after its last tool call (a `tool_call` frame or the run's own
@@ -5113,6 +5128,15 @@ text is kept in `SubagentInfo.streaming_thinking`, bounded by `cap_streaming_tex
 and never joined to the result, its file or the parent's report. It goes only to sub-agent
 subscribers, and the card draws it collapsed above Output, client-side only (no
 snapshot replays it). No channel gateway receives sub-agent frames, so none sees it.
+The run's text goes through a second `StreamRedactor` per run as its thinking does
+(a plain sentence end goes out with its chunk, any other frame but a co-tenant's and
+each prompt's end release only what cannot begin a credential, and a Stop-hook
+continuation and the run's end land the rest), and each piece it sends is read alone
+too, as every chunk was, so a link or credential cut across two `subagent_chunk`
+texts reaches the card hidden as whole-text redaction hides it, within the stream's hold
+(a link longer than it can still arrive in pieces). `SubagentInfo.streaming_text`,
+which the reconnect snapshot and a stopped run's partial read, carries what that
+stream sent, so a run stopped mid-word leaves out only the text the stream still held.
 
 Native kiro-cli `subagent`/`use_subagent` crews run inside the parent's
 kiro-cli process rather than as Kiro Crew-owned sessions. Kiro Crew surfaces
@@ -5320,8 +5344,9 @@ Until a write succeeds, each chunk starts the file with everything the attempt
 has streamed so far, not with that chunk alone, so a refused first write leaves
 no hole at the head of the fragment a restart finds. That write grows with the
 answer, so it runs off the loop in a worker drained like a state write
-(`_start_result_file`), and the live partial takes the chunk before it, so a
-Stop landing in that wait still delivers the chunk. Later chunks append in the
+(`_start_result_file`), and the live partial takes what the run's text stream
+sends of the chunk before it, so a Stop landing in that wait still delivers that
+text (not the run the stream still holds). Later chunks append in the
 same kind of worker (`_append_result_chunk`), each awaited before the next, so
 they land in order and the loop never resolves the run folder or opens the
 file. An append the disk refuses sends the next chunk back to that start

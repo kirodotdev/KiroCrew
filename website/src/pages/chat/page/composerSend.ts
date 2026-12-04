@@ -2,7 +2,7 @@ import { useRef, useEffect, useCallback, type MutableRefObject, type Dispatch, t
 import { refusalMessage } from '../shared-crew/overloadCopy'
 import { baseRevisionFor, clearSendRaceNotice, isSendRaceConflict, noteSendRevision, sendIdempotencyKey, setSendRaceNotice } from '../../../api/sendRace'
 import { baseRevisionForPress } from '../../../hooks/sharedCrew/sendRevisionSeed'
-import { noteComposerSent } from '../shared-crew/typingSignal'
+import { noteComposerInput, noteComposerSent } from '../shared-crew/typingSignal'
 import { isComposerLocked, noteComposerLocked } from '../../../api/typingLease'
 import type { CapacityResponse } from '../../../api/sharedCrew'
 import type { UseMessageQuote } from '../../../chat-core/composer/useMessageQuote'
@@ -474,7 +474,7 @@ export function useComposerSend({
           // draft now on screen, is not the command and stays. "On screen" is
           // composerSlotRef, as the steer hand-back reads it.
           if (composerMountedRef.current && composerSlotRef.current === uiSlot) {
-            if (inputRef.current.trim() === raw && pasteBlocksRef.current === slashPastes) { setInput(''); setPasteBlocks([]) }
+            if (inputRef.current.trim() === raw && pasteBlocksRef.current === slashPastes) { setInput(''); setPasteBlocks([]); noteComposerInput(true) }
           } else if (uiSlot && (drafts.current[uiSlot] ?? '').trim() === raw) {
             // The parked draft held the command's words, and no composer commit
             // will see it emptied, so its dictation mark goes with it here.
@@ -502,6 +502,7 @@ export function useComposerSend({
     if (kq && !optionText) {
       knowledgeFetchRef.current.searchKnowledge(kq)
       setInput('')
+      noteComposerInput(true)
       // Not a send: the staged quote stays staged for the real one.
       restageOrPark()
       return false
