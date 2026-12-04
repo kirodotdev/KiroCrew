@@ -82,9 +82,9 @@ async def test_a_pages_fetch_signs_the_api_origin_it_names(rows: Any) -> None:
         {"requestId": "R2", "errorReason": "BlockedByClient"}
     ]
     assert relay.methods("Page.navigate") == []
-    # The provider never sees the URL the page built.
+    # The provider gets the URL the page built, marked as the page's.
     ((target, origin, url, _site),) = provider.asked
-    assert (target.reason, origin, url) == ("page_request", API, "")
+    assert (target.reason, origin, url) == ("page_request", API, _sso(API))
     (cookie,) = relay.methods("Storage.setCookies")[0]["cookies"]
     assert cookie["url"] == API and "domain" not in cookie and cookie["secure"] is True
     assert sign_in_guard.told(guard.take(TAB)) == {
@@ -109,15 +109,18 @@ async def test_any_page_may_name_a_listed_origin_even_one_off_the_lists() -> Non
 
 
 @pytest.mark.asyncio
-async def test_the_page_built_sign_in_url_never_reaches_the_provider() -> None:
+async def test_the_page_built_sign_in_url_reaches_the_provider_but_never_the_browser() -> None:
     relay, provider = Relay(), PageProvider()
     guard = _guard(relay, provider)
     built = _sso(API)
     await guard.on_event(TAB, SID, _request(built, "XHR"))
-    assert provider.read == [built]  # read only for the name it carries
+    assert provider.read == [built]
+    # Marked as the page's: the provider runs it only when it signs that same origin.
     ((target, _origin, url, _site),) = provider.asked
-    assert (target.reason, url) == ("page_request", "")
+    assert (target.reason, url) == ("page_request", built)
+    # The browser itself never opens it, nor is the request re-sent.
     assert all(built not in repr(sent) for sent in relay.sent)
+    assert relay.methods("Fetch.continueRequest") == [] and relay.methods("Page.navigate") == []
 
 
 @pytest.mark.asyncio
@@ -153,7 +156,8 @@ async def test_an_origin_off_the_domain_lists_is_signed_for_itself() -> None:
     guard = _page_guard(relay, provider)
     await guard.on_event(TAB, SID, _fetch("https://api.other.org"))
     ((target, origin, url, _site),) = provider.asked
-    assert (target.reason, origin, url) == ("page_request", "https://api.other.org", "")
+    assert (target.reason, origin) == ("page_request", "https://api.other.org")
+    assert url == _sso("https://api.other.org")
     (cookie,) = relay.methods("Storage.setCookies")[0]["cookies"]
     assert cookie["url"] == "https://api.other.org" and "domain" not in cookie
 

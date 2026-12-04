@@ -1924,14 +1924,19 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `browser_harness.sign_in_guard`, on Kiro's Chromium with the opt-in on, on the
   relay's own session of each agent tab. `sign_in_hosts()` answers from memory;
   `sign_in_for_origin` runs in a worker thread bounded at 15 s, `target.reason`
-  `navigate`, `renew` or `page_request` (an empty sign-in URL: start at the origin).
+  `navigate`, `renew` or `page_request` (a sign-in URL the page built: run it only
+  when its redirect names that same origin, else start at the origin).
   Its *origin* is not checked against `domains()` or `browser.credentials.domains`,
   which scope the bulk `cookies()` pull and decide only whether a host's own 3xx
-  sign-in URL is handed on (a host off them gets an empty one with `page_request`,
-  and a provider without `page_request_origin` signs no such host), and may be a host a page moved the tab
+  sign-in URL is handed on unmarked (a host off them hands it on marked
+  `page_request`, and a provider without `page_request_origin` signs no such host), and may be a host a page moved the tab
   to or named, so the provider MUST refuse an origin its own sign-in service does
   not serve. It answers `{"ok": True, "cookies": [...]}` (the site's
-  own cookies for that one origin) or `{"ok": False, "reason": <code>, "message":
+  own cookies for that one origin; for a sign-in whose result is a one-time
+  `id_token` or `code` in the URL it may also, or instead, name a `landing` URL,
+  which only the agent's `navigate` re-open opens, on the origin's host or the host
+  that op asked for, through the caller's URL gate, with its `id_token`, `code` and
+  `state` values masked in the op's result) or `{"ok": False, "reason": <code>, "message":
   ...}` with a reason from a fixed generic set (`not_signed_in`,
   `device_check_failed`, `signer_missing`, `signer_timeout`, `refused`, `other`).
   The agent, the live card and the SEL see the host, the outcome and the code,
