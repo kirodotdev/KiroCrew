@@ -652,31 +652,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 state, request_app, _requested_key, acquisition_judged, exc
             )
         return web.json_response({"error": str(exc)}, status=409)
-    from kiro_crew.dashboard.session_control_parts.session_revive import UNVERIFIED_CREATOR
+    # Stamp the cron creator and reconcile its witness, in the synchronous window
+    # after the mint (admission admitted the cron above); a helper, for the cap (R6-2).
+    from kiro_crew.dashboard.chat_api.cron_send_attribution import attribute_cron_send
 
-    if cron_creator and (created_in_send or getattr(slot, "_created_by", "") == UNVERIFIED_CREATOR):
-        # Attribute the slot to the cron that opened it, inside the synchronous
-        # window after the mint, as session_control.create_session does for an
-        # agent cron's child. Also lift a restore-held fence (``unverified:creator``)
-        # on a slot the cron is REOPENING from an earlier run: the restore holds a
-        # plain cron stamp as unverified, and ``cron_creator_admission`` (above) has
-        # already corroborated the persisted stamp against the gateway witness before
-        # admitting the cron here, so the cron is the confirmed creator (R6-2). A slot
-        # attributed to anyone else never reaches this line -- admission refuses it.
-        slot._created_by = cron_creator
-    if cron_creator or created_in_send:
-        # Reconcile the gateway-only witness with the slot's creator: a cron send
-        # or a cron-created slot records it; a new non-cron slot drops any witness a
-        # prior cron left on the key, so a reused key cannot inherit it
-        # (``cron_slot_witness`` / ``metadata_codec._read_created_by``, R6-2). The
-        # write fsyncs, so it runs off the event loop; the slot is already stamped.
-        from kiro_crew import cron_slot_witness
-
-        await asyncio.to_thread(
-            cron_slot_witness.reconcile_slot_witness,
-            slot.key,
-            str(getattr(slot, "_created_by", "") or ""),
-        )
+    await attribute_cron_send(slot, cron_creator, created_in_send)
 
     # App ownership (App Kit §5.2): deny-by-default for app tokens, which keep their own slots; the
     # sessionApproval grant (verdict already read) sends one turn, a response option click too, into

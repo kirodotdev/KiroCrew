@@ -1098,9 +1098,16 @@ async def test_a_cron_closes_its_session_after_a_gateway_restart(
 
         await gw.restart()
         _register_script_job(gw)
-        assert gw.state._slots[key]._created_by == f"cron:{_JOB_ID}"
+        # R6-2: the restore holds a plain cron stamp as `unverified:creator` (the
+        # codec reads no witness file on the loop), so a forged stamp on the owner's
+        # own tab cannot survive a restart. The gateway witness, written when the
+        # cron opened this slot, is what lets the cron's next action lift the fence.
+        assert gw.state._slots[key]._created_by == "unverified:creator"
 
         with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            # The close is that next action: it goes through the own-slot route
+            # guard, which lifts the held fence against the witness and admits the
+            # cron, so a session the job opened is still the job's to close.
             assert await asyncio.to_thread(ctx.close_session, key) == {"ok": True}
 
         assert key not in gw.state._slots

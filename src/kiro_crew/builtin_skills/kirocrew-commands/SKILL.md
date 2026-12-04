@@ -182,7 +182,7 @@ Browsing is not a `kirocrew` subcommand.
 | `kirocrew cron adopt JOB_ID --session-of SESSION` | Give the job an owning chat session (manages it, gets its results); `--release` clears it |
 | `kirocrew cron adopt-tabs --list` | List cron tabs opened before this version; `--all` or a slot name confirms them (host-only) |
 | `kirocrew cron trigger JOB_ID` | Trigger a job immediately |
-| `kirocrew cron history JOB_ID` | A job's past runs, newest first (read-only); `-n N` (default 20), `--status error`, `--run RUN_ID` for one full trace, `--json`, `--all` for every job |
+| `kirocrew cron history JOB_ID` | A job's past runs, newest first (read-only); `-n N` (default 20), `--status error` (only failed runs), `--run RUN_ID` for one full trace, `--json`. Use `--all` without JOB_ID to read every job |
 | `kirocrew cron preview SCRIPT` | Run a script cron locally with real MCP tools; notifications and session and crew-log calls are printed, not made |
 | `kirocrew cron preview SCRIPT -m "msg" -e K=V` | Preview with an input message / extra env vars |
 
