@@ -114,6 +114,8 @@ describe('TerminalTabsView header: Hide button, Fullscreen menu row', () => {
     const hide = screen.getByTestId('terminal-hide')
     expect(hide).toHaveAccessibleName('Hide terminal panel')
     expect(hide).toHaveAttribute('title', 'Hide terminal panel')
+    // A visible word, not an icon alone.
+    expect(hide).toHaveTextContent('Hide')
     expect(screen.queryByRole('button', { name: /fullscreen/i })).toBeNull()
     await userEvent.click(hide)
     expect(isBottomTerminalOpen()).toBe(false)
