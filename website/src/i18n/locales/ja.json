@@ -15734,7 +15734,17 @@
         "canvas_unavailable": "このブラウザーではグラフを描画できません。検索と「記憶」タブは引き続き使えます。",
         "fit_view": "全体を表示",
         "keyboard_hint": "矢印キーでメモリー間を移動し、Enter キーで開きます。",
-        "hold_space_to_pan": "Space キーを押したままで移動"
+        "hold_space_to_pan": "Space キーを押したままで移動",
+        "build_title_other": "{{formatted}} 件のメモリーを配置しています",
+        "build_phase_load": "機密保護ルールを読み込む",
+        "build_phase_read": "メモリーを読み込む",
+        "build_phase_group": "トピックに分類",
+        "build_phase_name": "トピックに名前を付ける",
+        "build_phase_link": "関連するメモリーをつなぐ",
+        "build_phase_save": "レイアウトを保存",
+        "build_phase_titles": "タイトルを準備",
+        "build_phase_done": "{{phase}}（完了）",
+        "build_count": "{{done}} / {{total}}"
       },
       "memoryTab": {
         "actions": "アクション",

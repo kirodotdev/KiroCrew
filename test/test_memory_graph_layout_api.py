@@ -1081,6 +1081,8 @@ async def test_a_build_an_earlier_gateway_left_is_removed_when_a_new_build_start
     left.write_bytes(b"half a build")
     journal = Path(f"{left}-journal")
     journal.write_bytes(b"j")
+    status = Path(f"{left}{memory_graph_files.PROGRESS_SUFFIX}")
+    status.write_bytes(b'{"phase": "read", "rows": 30}')
     monkeypatch.setattr(memory_graph_service.gl, "REBUILD_DRIFT", -1.0)
     monkeypatch.setattr(memory_graph_service.gl, "spawn_rebuild", lambda *_a: _HeldBuild())
 
@@ -1090,6 +1092,7 @@ async def test_a_build_an_earlier_gateway_left_is_removed_when_a_new_build_start
     assert memory_graph_service.graph_for(Path(tier._db_path))._build is not None
     assert not left.exists()
     assert not journal.exists()
+    assert not status.exists()
     assert (store_dir / memory_graph_files.GRAPH_LAYOUT_FILE).exists()
 
 

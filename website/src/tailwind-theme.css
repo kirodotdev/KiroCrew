@@ -262,6 +262,13 @@
      as the destination and not as a passing flash. */
   --animate-msg-landed: msg-landed 5s ease-out forwards;
   --animate-float: float 3s ease-in-out infinite;
+  /* A wait bar that learns its amount: the sweep fades out, and the fill
+     appears only once it is gone, so the two are never seen one after the
+     other (memoryGraph/GraphLoading.tsx). */
+  --animate-bar-leave: bar-leave .18s ease-out forwards;
+  --animate-bar-enter: bar-enter .12s ease-out .18s backwards;
+  @keyframes bar-leave { to { opacity: 0 } }
+  @keyframes bar-enter { from { opacity: 0 } }
 
   @keyframes rise { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: translateY(0) } }
   @keyframes slide-up { from { opacity: 0; transform: translateY(12px) } to { opacity: 1; transform: translateY(0) } }

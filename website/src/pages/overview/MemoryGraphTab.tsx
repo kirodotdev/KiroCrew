@@ -29,6 +29,7 @@ import { NodeCache, PAGE_ROWS, gridStep, tilesFor } from './memoryGraph/nodeCach
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
+import { graphBuildSteps } from './memoryGraph/graphBuildSteps'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { easeOut, lerp, litFrom, litLinkAlpha, litMark, litScale, litTopic, mixMarks, type Fade, type Lit, type Mark } from './memoryGraph/graphLight'
 
@@ -1341,10 +1342,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // A failed Refresh over a graph already drawn keeps the canvas (and its renderer) and says so above it.
   if (failed && !ready) return <Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
     {isError ? <ErrorNotice askAgent testId="memory-graph-load-error" title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} messagePlacement="below" className="w-full" />
-      : <GraphLoading />}
+      : <GraphLoading progress={overview?.progress} />}
     <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
   </div></Card>
-  if (!overview || overview.status === 'building') return <Card>{title}<GraphLoading /></Card>
+  if (!overview || overview.status === 'building') return <Card>{title}<GraphLoading progress={overview?.progress} steps={graphBuildSteps(overview)} /></Card>
   if (!ready) return <Card>{title}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p></Card>
 
   const counts = { fact: totals.fact || 0, directive: totals.lesson || 0, episode: totals.episode || 0 }

@@ -15734,7 +15734,17 @@
         "canvas_unavailable": "이 브라우저에서는 그래프를 그릴 수 없습니다. 검색과 기억 탭은 계속 사용할 수 있습니다.",
         "fit_view": "전체 보기",
         "keyboard_hint": "화살표 키로 메모리 사이를 이동하고 Enter 키로 엽니다.",
-        "hold_space_to_pan": "Space 키를 누른 채 이동"
+        "hold_space_to_pan": "Space 키를 누른 채 이동",
+        "build_title_other": "메모리 {{formatted}}개 배치 중",
+        "build_phase_load": "기밀 보호 규칙 불러오기",
+        "build_phase_read": "메모리 읽기",
+        "build_phase_group": "주제별로 묶기",
+        "build_phase_name": "주제 이름 짓기",
+        "build_phase_link": "관련 메모리 연결",
+        "build_phase_save": "레이아웃 저장",
+        "build_phase_titles": "제목 준비",
+        "build_phase_done": "{{phase}}, 완료",
+        "build_count": "{{done}} / {{total}}"
       },
       "memoryTab": {
         "actions": "작업",
