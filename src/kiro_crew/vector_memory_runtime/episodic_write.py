@@ -96,9 +96,12 @@ def duplicate_episode_id(self: VectorMemoryStore, text: str) -> str | None:
         predicate, value = "text = ?", text
     else:
         predicate, value = "LOWER(SUBSTR(text, 1, 80)) = ?", text[:80].lower()
-    row = self._fetch_one_locked(
-        f"SELECT id FROM episodic_memories WHERE is_deleted = 0 AND {predicate}", (value,)
-    )
+    # A plain locked read, as the writer's dedup always was: the patch of the
+    # resident scoring set is the only writer-side caller of ``_fetch_one_locked``.
+    with self._db_lock:
+        row = self.db.execute(
+            f"SELECT id FROM episodic_memories WHERE is_deleted = 0 AND {predicate}", (value,)
+        ).fetchone()
     return str(row[0]) if row is not None else None
 
 
