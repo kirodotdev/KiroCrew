@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 258 | 42 | 158 | 11 | 24 | 23 |
+| **All features** | 257 | 42 | 157 | 11 | 24 | 23 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -42,7 +42,7 @@ under `scenarios/` says how the lane checks it.
 | Artifacts (`artifacts`) | 10 | 1 | 5 | 0 | 3 | 1 |
 | File viewer & project files (`files`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
-| Apps & App Store (`apps`) | 13 | 3 | 5 | 0 | 4 | 1 |
+| Apps & App Store (`apps`) | 12 | 3 | 4 | 0 | 4 | 1 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Dev Fleet (`dev-fleet`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
@@ -62,7 +62,7 @@ under `scenarios/` says how the lane checks it.
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 153 · P3 58. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 152 · P3 58. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -242,7 +242,6 @@ Priorities: P0 10 · P1 37 · P2 153 · P3 58. Deduped from 387 raw records.
 | P0 | `apps-discover` | As a user, I want to browse the App Store storefront, open an app's detail page and enable it, so that the app appears in my sidebar and I can extend the dashboard. | `/apps` | apps-installed | smoke | 4 |
 | P1 | `app-command-bar-launch` | As a keyboard user, I want to press Cmd/Ctrl+K, type a command, and jump to an app or setting, so that I navigate without leaving the keyboard. | `/chat` | rich | smoke | 3 |
 | P1 | `apps-library` | As a user, I want installed apps as launchpad tiles with rail pinning and disabled apps in their own section below, so that I can launch and organise apps. | `/apps/library` | apps-installed | smoke | 3 |
-| P2 | `app-file-explorer-browse` | As a user, I want to open a directory on the gateway host and read a file in a tab, so that I can inspect files without leaving the dashboard. | `/file-explorer` | rich | nightly | 4 |
 | P2 | `app-workflows-validate-run` | As an orchestrator, I want to validate a dynamic-workflow script and run it, so that I watch phases and agent events stream without arbitrary Python executing. | `/workflows` | apps-installed | nightly | 5 |
 | P2 | `apps-detail` | As a user, I want one app's manifest, config, permissions and uninstall in one page, so that I can audit and manage it. | `/apps/library` | apps-installed | nightly | 3 |
 | P2 | `apps-installed-app-page` | As a user, I want an app's own UI served inside the dashboard and builtin apps to claim their own top-level routes, so that I use them without leaving. | `/apps` | apps-installed | nightly | 2 |

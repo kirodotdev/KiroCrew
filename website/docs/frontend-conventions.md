@@ -723,7 +723,7 @@ alone. That fallback states the failure through an inline `ErrorNotice` beside
 a chip that copies the on-disk path. The notice offers no agent hand-off: the
 renderer also previews unsaved drafts (the Meetings app's note Preview), and the
 navigation would unmount one. Every surface that
-provides `BasePathCtx` gets this (the file preview, the file explorer); outside
+provides `BasePathCtx` gets this (the file preview); outside
 them (chat, artifacts) a leading-slash path stays absolute only.
 
 To SHOW a gateway path's file name, use `pathBasename` (and
@@ -1235,7 +1235,7 @@ A builtin page still renders while its app is off, and the app's proxied API
 Throw `toApiError` from the page's fetch helpers so the code survives, test it
 with `isAppNotEnabledError` (`src/api/apiError.ts`), and show the disabled-app
 copy (`components.appHost.this_app_is_disabled`) with a way to Apps instead of
-the call's error. File Explorer and Workflows do this.
+the call's error. Workflows does this.
 
 ## Crew capability drafts
 

@@ -328,25 +328,6 @@
         "setup_searched_region": "No drive found in {{region}}. Only this region was searched, so a drive in another region of this account will not show here."
       }
     },
-    "fileExplorer": {
-      "fileExplorerPage": {
-        "link_open_failed": "Couldn’t open {{path}}.",
-        "link_target_missing": "There is no file or folder at that path.",
-        "link_target_relative": "Can’t open {{path}}: links need a full path.",
-        "link_target_unsupported": "That path is not a file or a folder."
-      },
-      "fileViewer": {
-        "copy_path_2": "Copy path: {{path}}",
-        "more_options": "More options"
-      },
-      "searchPanel": {
-        "capped": "(capped)",
-        "search_failed": "search failed",
-        "search_in": "Search in {{name}}",
-        "search_in_2": "Search in {{name}}...",
-        "searching": "searching..."
-      }
-    },
     "issueRadar": {
       "workspace": {
         "selected_issue_hidden_by_filters": "The selected issue is hidden by the active filters.",

@@ -3,16 +3,16 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 158,
+    "nightly": 157,
     "native-only": 11,
     "needs-secret": 24,
     "excluded": 23,
-    "total": 258
+    "total": 257
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
-    "P2": 153,
+    "P2": 152,
     "P3": 58
   },
   "per_feature": {
@@ -123,7 +123,7 @@
     },
     "apps": {
       "smoke": 3,
-      "nightly": 5,
+      "nightly": 4,
       "native-only": 0,
       "needs-secret": 4,
       "excluded": 1
@@ -3376,34 +3376,6 @@
         "apps-library-installed-fixture-app"
       ],
       "component": "website/src/pages/apps/LibraryPage.tsx"
-    },
-    {
-      "id": "app-file-explorer-browse",
-      "feature": "apps",
-      "title": "Files: open a folder, browse the tree, and read a file",
-      "user_story": "As a user, I want to open a directory on the gateway host and read a file in a tab, so that I can inspect files without leaving the dashboard.",
-      "start_url": "/file-explorer",
-      "entry_path": "Enable Files > Rail > Files > path bar > open folder > click file in tree",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Read-only backend on an auto port proxied at /apps/file-explorer/api; reachable paths limited to home, /tmp, /opt. git/ripgrep optional."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 4,
-      "rationale": "Fully local and read-only; separate backend process and filesystem fixture make it a nightly check rather than smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/file_explorer/app.json",
-        "src/kiro_crew/apps/builtins/file_explorer/server.py",
-        "website/src/apps/file-explorer/FileExplorerPage.tsx",
-        "website/src/apps/file-explorer/PathBar.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-file-explorer-browse"
-      ],
-      "component": "website/src/apps/file-explorer/FileExplorerPage.tsx"
     },
     {
       "id": "app-workflows-validate-run",

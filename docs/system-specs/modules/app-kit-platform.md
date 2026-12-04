@@ -916,8 +916,9 @@ page without naming the app. A `BuiltinAppEntry` in
 parameter its page reads a path from. `website/src/apps/pathOpener.ts` takes the
 first such entry whose app `appNavTarget` routes to that entry's own route, which
 means enabled, not orphaned and not AppHost-routed, and builds
-`<route>?<param>=<encoded path>`. The Files app's row is the one that declares it
-today (`path`). With no such entry it takes the first installed or adopted record in
+`<route>?<param>=<encoded path>`. No registry row declares one: the Files app ships
+from its own repository and declares `path` in its manifest (below). With no such
+entry it takes the first installed or adopted record in
 the `['apps']` list (`origin` other than `builtin`) whose manifest's first
 `ui.pages[]` entry declares `opensPathParam` (seam level 21, `UIPage.opensPathParam`,
 1 to 64 of `A-Z a-z 0-9 _ -`, refused otherwise by `AppManifest.validate` and
@@ -935,15 +936,16 @@ row is absent. The link carries only a path the person chose from the menu, and 
 app's backend gates every path it reads, so the field grants nothing. The adoption pin
 tool counts it at level 21 (§33).
 
-The Files app is held apart from the core on both sides.
+Files ships no wheel copy: it runs from its repository at the commit its pin row names
+(§ 33), and that repository owns its backend, its page and their tests. Its backend
+reaches core only through the backend SDK (§ 40), and its page declares
+`opensPathParam` (above), so the file viewer's **Open in Files** still finds it.
 `test/test_core_file_explorer_decoupling.py` fails on any module under
 `src/kiro_crew` outside `apps/builtins/`, or any script under `scripts/`, that
 imports `kiro_crew.apps.builtins.file_explorer` or names `file_explorer` /
-`file-explorer` in a non-docstring string. `website/src/apps/file-explorer/fileExplorerBoundary.test.ts`
-fails on any dashboard module outside `src/apps/file-explorer/` except
-`builtinRegistry.ts` that imports from it. What the two share is core code the app
-imports (`hooks/useDebouncedValue.ts`, `utils/parentDir.ts`), and the app pins its
-copy of the core file-read endpoint's binary-extension set in its own `tests/`.
+`file-explorer` in a non-docstring string, and on a wheel copy of the app. The app
+pins its copy of the core file-read endpoint's binary-extension set in its own
+`tests/`.
 
 Code Review Sage ships no wheel copy: it runs from its repository at the commit its pin
 row names (§ 33), and that repository owns its backend, its page, its skills, its reviewer
@@ -9874,7 +9876,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth and Code Review Sage the fourteenth. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth and Files the fifteenth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can. A release with no copy

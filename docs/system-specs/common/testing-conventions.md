@@ -2022,13 +2022,11 @@ measures, never above.
      The floor pins neither `Path.home()` nor `$HOME` either, so a path built from
      either without going through a resolver is also yours.
 
-     Two exclusions are excluded for **opposite** reasons, and the distinction
-     matters: the launchd paths are excluded because another fixture already
-     redirects them, while the file browser's allow-list root
-     `file_explorer/server._HOME` must **never** be redirected — it is a
-     security anchor whose whole point is naming the real home. **Stub the reader,
-     never move the anchor.** Redirecting a matcher so a test can pass makes it assert
-     against a pattern that no longer matches the thing it protects.
+     The launchd paths are excluded because another fixture already redirects them.
+     A binding that is a security anchor, whose whole point is naming the real home,
+     must **never** be redirected either. **Stub the reader, never move the anchor.**
+     Redirecting a matcher so a test can pass makes it assert against a pattern that
+     no longer matches the thing it protects.
 
 - **Tests MUST NOT derive an expected value from the repo's declared version.**
   `kiro_crew.__version__` is an input the checkout controls, not a constant: a release
@@ -3658,8 +3656,8 @@ Two things about the HOST decided the outcome of a full run before any test did:
 - **`TMPDIR`/`TEMP` must not sit under `~/.kiro` or inside a checkout.** Every temp root
   in the suite derives from it, so `tmp_path` inherits its ANCESTRY: under
   `~/.kiro/crew/workspace` the isolation floor's own self-tests fail (the pinned home is
-  "a real home path"), the file-explorer and design-tweak suites classify every fixture
-  as sensitive or as inside a project, and a walk that runs to the filesystem root finds
+  "a real home path"), the app suites that fence a data home classify every fixture as
+  sensitive or as inside a project, and a walk that runs to the filesystem root finds
   the checkout's `.venv`. About a hundred false reds, none of them defects. An agent
   shell here pre-seeds exactly that (`TEMP` under `~/.kiro/crew/scratch`); export a
   short neutral root (`C:\kc-tmp`, `/tmp/kc`) before a full run.

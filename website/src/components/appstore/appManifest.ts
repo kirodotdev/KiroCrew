@@ -112,21 +112,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.devFleet.manifest.use_case_1'],
     configuration: ['apps.devFleet.manifest.configuration_1'],
   },
-  'file-explorer': {
-    displayName: 'apps.fileExplorer.manifest.display_name',
-    description: 'apps.fileExplorer.manifest.description',
-    pageLabel: 'apps.fileExplorer.manifest.page_label',
-    highlights: [
-      'apps.fileExplorer.manifest.highlight_1',
-      'apps.fileExplorer.manifest.highlight_2',
-      'apps.fileExplorer.manifest.highlight_3',
-      'apps.fileExplorer.manifest.highlight_4',
-      'apps.fileExplorer.manifest.highlight_5',
-      'apps.fileExplorer.manifest.highlight_6',
-    ],
-    useCases: ['apps.fileExplorer.manifest.use_case_1'],
-    configuration: ['apps.fileExplorer.manifest.configuration_1'],
-  },
   'issue-radar': {
     displayName: 'apps.issueRadar.manifest.display_name',
     description: 'apps.issueRadar.manifest.description',
