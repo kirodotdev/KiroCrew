@@ -250,6 +250,18 @@ _SHORT_SLOT_NAME_RE = re.compile(r"chat-\d+")
 _DASHBOARD_SLOT_STEM_RE = re.compile(r"dashboard_(chat-\d+)-(\d+)")
 
 
+def _filed_in_folder(sessions: list[dict], folder_id: str) -> list[dict]:
+    """The rows filed in exactly *folder_id*, newest close first.
+
+    A sub-folder's rows are not its parent's. The sort key is the row's
+    ``closed_at`` while it is closed, else its ``modified``: a close can leave the
+    file's mtime where it was, so the mtime alone misorders closes.
+    """
+    filed = [s for s in sessions if s.get("folder_id") == folder_id]
+    filed.sort(key=lambda s: float(s.get("closed_at", s.get("modified")) or 0), reverse=True)
+    return filed
+
+
 def _sessions_named(
     canonical_key: Callable[[str], str], sessions: list[dict], name: str
 ) -> list[dict]:
@@ -283,15 +295,17 @@ async def api_sessions(request: web.Request) -> web.Response:
         open. Opt-in, not the default: the full inventory is what the memory
         "Consolidate all" action and the command palette's recents read, and
         both would silently skip the user's active conversations if this
-        endpoint decided on their behalf. Only the caller rendering the
-        complement of the open tabs asks for it.
+        endpoint decided on their behalf. Only the callers listing what the
+        open tabs do not hold ask for it: the sidebar's Older-sessions pane and
+        a folder menu's Recently closed submenu.
       - ``user_only``: when truthy, drop sessions whose key is in a machine-only
         namespace (see :data:`_MACHINE_NAMESPACES`). Opt-in for the same reason as
         ``exclude_open``: a subagent or workflow transcript is still a session the
         memory-consolidation and recents callers must see. Only the sidebar's
-        Older-sessions pane asks, because it is the surface that presents these
-        rows as a LIST OF CONVERSATIONS — and a machine transcript carries no
-        title, so it renders its own storage key as the row label there.
+        Older-sessions pane and a folder menu's Recently closed submenu ask,
+        because they present these rows as a LIST OF CONVERSATIONS — and a
+        machine transcript carries no title, so it renders its own storage key
+        as the row label there.
         The same flag drops a NEVER-USED session: no title and no row besides
         its metadata line. That is a tab opened and closed without a message
         (for example the blank tab the chat page opens when no tab is left).
@@ -311,6 +325,13 @@ async def api_sessions(request: web.Request) -> web.Response:
         the crew-scoped reads on a hub require it. Opt-in, like the others:
         the dashboard's own History browser must still list a restricted
         session, since keeping it is the point.
+      - ``folder_id``: a sidebar folder's id. Keeps only the sessions filed in
+        exactly that folder (not its sub-folders), judged first, and orders them
+        by one key, newest first: a closed row's ``closed_at`` (epoch seconds, on
+        a row only while its transcript says ``closed``), else its ``modified``.
+        A folder menu's **Recently closed** submenu reads it with ``limit=5``,
+        ``exclude_open`` and ``user_only``. Opt-in: without it the rows and their
+        order are what they are for every other caller.
 
     Returns ``{sessions, total, has_more}`` for pagination.
     """
@@ -345,6 +366,9 @@ async def api_sessions(request: web.Request) -> web.Response:
     log = state.conversation_log
     lister = log.list_sessions if request_app else log.list_sessions_indexed
     all_sessions = await asyncio.to_thread(lister)
+    if "folder_id" in request.query:
+        # First, so the per-row work below reads only this folder's rows.
+        all_sessions = _filed_in_folder(all_sessions, request.query["folder_id"])
     if exclude_incognito:
         # BEFORE paging, so ``limit`` counts eligible rows and a restricted
         # session at the head of the list cannot hide an eligible one behind it.

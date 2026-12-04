@@ -150,8 +150,9 @@ def _account_dir(home: str) -> Path:
 class ContextTokenStore:
     """Disk-backed ``context_token`` cache keyed by account + peer.
 
-    iLink requires echoing the peer's latest ``context_token`` on every
-    outbound message; persistence gives reply continuity across restarts.
+    Outbound messages echo the peer's latest ``context_token``, and a send iLink
+    rejects with ``-2`` is retried once without it; persistence gives reply
+    continuity across restarts.
     """
 
     def __init__(self, home: str) -> None:
@@ -223,9 +224,11 @@ class WeixinSendError(RuntimeError):
     """
 
     def __init__(self, endpoint: str, code: Any, payload: Dict[str, Any]) -> None:
-        super().__init__(f"iLink {endpoint} rejected the message: code={code}")
+        errmsg = str(payload.get("errmsg") or "")[:200]
+        super().__init__(f"iLink {endpoint} rejected the message: code={code} errmsg={errmsg!r}")
         self.endpoint = endpoint
         self.code = code
+        self.errmsg = errmsg
         self.payload = payload
 
 
@@ -370,6 +373,18 @@ class WeixinClient:
             message["context_token"] = context_token
         resp = await self._post(EP_SEND_MESSAGE, {"msg": message}, timeout_ms=API_TIMEOUT_MS)
         code = protocol_error_code(resp)
+        if code == RATE_LIMIT_ERRCODE and "context_token" in message:
+            # iLink answers a stale context token with the same -2 code, and a
+            # send without the token still reaches the peer.
+            logger.warning(
+                "weixin: sendmessage rejected with code=%s errmsg=%r; "
+                "retrying once without the stored context_token",
+                code,
+                str(resp.get("errmsg") or "")[:200],
+            )
+            del message["context_token"]
+            resp = await self._post(EP_SEND_MESSAGE, {"msg": message}, timeout_ms=API_TIMEOUT_MS)
+            code = protocol_error_code(resp)
         if code is not None:
             raise WeixinSendError(EP_SEND_MESSAGE, code, resp)
         return resp

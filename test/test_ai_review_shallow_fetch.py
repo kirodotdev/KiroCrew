@@ -19,6 +19,7 @@ the origin, which is what GitHub computes.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -427,7 +428,7 @@ def test_the_gpt_reviewer_is_told_the_two_dot_range(world) -> None:
         f = o.tmp / "codex-prompt.md"
         f.write_text(text + "\n", encoding="utf-8")
         res = subprocess.run(
-            ["bash", "-c", sed.replace("/tmp/codex-prompt.md", str(f))],
+            ["bash", "-c", sed.replace("/tmp/codex-prompt.md", shlex.quote(str(f)))],
             env={**os.environ, "MERGE_BASE": "m" * 40, "BASE_SHA": "b" * 40, "HEAD": "h" * 40},
             check=True,
             capture_output=True,

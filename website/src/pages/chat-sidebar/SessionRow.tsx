@@ -28,6 +28,7 @@ import SessionActionsMenu from '../../components/SessionActionsMenu'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { RemoteCrewChip } from '../../components/RemoteCrewChip'
 import { DndDraggable, DndDroppable } from '../../components/dnd'
+import { RowInsertionLine } from './dnd/targets'
 import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { ChatTag } from '../../types'
@@ -1522,11 +1523,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               not by the tint alone. */}
           {isCrewParent && <span className="sr-only" data-testid="crew-parent-hint">{i18nT('components.crewMode.parent_row_hint')}</span>}
           {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key && (
-            <span
-              data-testid={isPinned ? 'pinned-session-insertion' : 'manual-session-insertion'}
-              aria-hidden="true"
-              className={`absolute left-3 right-3 h-0.5 rounded-full bg-accent pointer-events-none z-20 ${(isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex) ? '-bottom-[1px]' : '-top-[1px]'}`}
-            />
+            <RowInsertionLine pinned={isPinned} joining={isPinned && activeDraggedPinnedIndex < 0}
+              below={isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex} />
           )}
           {/* Held-modifier digit badge: while the chat-jump modifier is down,
            *  the first nine sessions in shortcut order show the digit that

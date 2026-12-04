@@ -129,3 +129,12 @@ def test_an_app_jobs_chat_still_reads_as_started_by_that_schedule():
     trigger = trigger_of(created_by=_APP_IDENTITY, origin="cron")
     assert trigger is not None
     assert (trigger.kind, trigger.name) == ("scheduled", "coordinator")
+
+
+def test_a_person_only_route_admits_the_app_job_on_its_own_chat():
+    from kiro_crew.dashboard import sandboxed_internal_caller as sic
+
+    state = SimpleNamespace(crons=_Crons())
+    slot = SimpleNamespace(_created_by=_APP_IDENTITY)
+    assert sic._cron_opened("cron:cccc3333", slot, state)
+    assert not sic._cron_opened("cron:dddd4444", slot, state)

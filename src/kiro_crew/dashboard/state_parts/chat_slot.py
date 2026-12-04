@@ -69,6 +69,7 @@ class _ChatSlot:
         "title",
         "backend",
         "trigger_skills",
+        "context_withheld",
         "app_agent_owner",
         "_model_withheld",
         "_model_withheld_for",
@@ -309,6 +310,9 @@ class _ChatSlot:
         "_lock",
         "forked_from",
         "forked_from_created_at",
+        "fork_point_mid",
+        "fork_point_ts",
+        "fork_direction",
         "_fork_lock",
         "_model_pick_lock",
         "_tab_id",
@@ -457,6 +461,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_session.py.
     backend: str
     trigger_skills: tuple[str, ...] | None
+    context_withheld: frozenset[str]
     app_agent_owner: str
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
@@ -546,6 +551,9 @@ class _ChatSlot:
     _origin: str
     forked_from: str | None
     forked_from_created_at: str
+    fork_point_mid: str | None
+    fork_point_ts: str | None
+    fork_direction: str | None
     _fork_lock: asyncio.Lock
     _model_pick_lock: asyncio.Lock
     _tab_id: str

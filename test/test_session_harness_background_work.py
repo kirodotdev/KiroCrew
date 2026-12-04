@@ -478,6 +478,8 @@ def _session_with_launch(launch: tuple[float, str] | None):
     sess.semaphore = MagicMock()
     sess.semaphore.locked.return_value = False
     sess.provider.background_launch = lambda: launch
+    # Its turn ended long before the RSS tick reads it (``RSS_SETTLE_SECS``).
+    sess.last_used = float("-inf")
     return sess
 
 

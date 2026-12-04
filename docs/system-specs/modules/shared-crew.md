@@ -382,13 +382,15 @@ local subject keeps its subject as its label.
 human and machine principals seen on authorized requests, with first and last
 sighting and a device count (a digest per node, at most `MAX_DEVICES`). Unknown
 and system principals are not recorded. `people.people_view` builds the People
-body: it merges that record with the creators recorded on persisted sessions
-and with the people the local Tailscale daemon lists, in that order, so a person
-keeps the first row they have. The route builds that body in a worker thread
+body: it merges that record with the creators recorded on persisted sessions,
+with the people the local Tailscale daemon lists and with the people a persisted
+session names as having written in it besides its creator (the catalog row's
+`other_participants`, see *Participants*), in that order, so a person keeps the first row
+they have. The route builds that body in a worker thread
 (see *Session list query*). Each row names its `sources`
-(`observed`, `session_creator`, `tailscale_share`), so an observation is never
-presented as membership, and carries `is_owner` (the row's principal is one of
-`owner.owner_principal_ids`). An owner viewing always has a row, and the owner's
+(`observed`, `session_creator`, `tailscale_share`, `session_participant`), so an
+observation is never presented as membership, and carries `is_owner` (the row's
+principal is one of `owner.owner_principal_ids`). An owner viewing always has a row, and the owner's
 local-token rows fold into one, matched by principal id because a creator read
 back from public attribution carries no provenance. Only the owner's People lists
 `tailscale_share` rows: the daemon names every user this machine can see, ordinary
@@ -409,7 +411,10 @@ row has null `first_seen_at` and `last_seen_at`, `devices` 0 and
 plain https one, `member.profile_pic_url`. They need no Tailscale API key and no
 `allowed_logins`. The daemon read runs off the event loop under a 6 s budget and is
 cached 15 s (`CACHE_TTL_SECS`); a failure yields no such rows and never fails the
-route. `directory.state` is `unavailable` because this build has no
+route. A `session_participant` row lists a non-owner writer no other source names,
+so after a restart People still lists a teammate who only wrote in sessions someone
+else created; it is display only, with null `first_seen_at` and `last_seen_at`,
+`devices` 0 and `sessions_created` 0. `directory.state` is `unavailable` because this build has no
 authoritative assigned-user directory. Per-person `usage` is `null`, and
 `usage_available` false, until the admission layer registers a reader
 (`people.register_usage_source`). `usage_off` is true when no reader is registered
@@ -444,8 +449,8 @@ The connection sources are not exclusive: the mode body's `sources`
 `people` counts the distinct principals this process saw come in through the
 source, read from the provenance the server derived (`crew_mode.viewer_via`). A
 person the Tailscale daemon lists who never connected has not come in, and a
-session creator carries no provenance, so neither is counted; the count resets on
-restart with the observed list. A gateway that sends no `sources` gets them in the
+session creator or participant carries no provenance, so none of them is counted;
+the count resets on restart with the observed list. A gateway that sends no `sources` gets them in the
 browser from its setup paths and mode (`sharedCrewMode.connectionSources`), each
 counted from the People rows of that source.
 
@@ -455,8 +460,8 @@ preview is on (`shared_crew_preview`), the mode is read and not `personal`, and
 someone besides the owner has joined: a non-owner People row this Crew saw on an
 authorized request since it started (`sources` holds `observed`;
 `sharedCrewUi.someoneJoined`). A row known only as a session's creator (a Slack
-sender), an unused invite or a directory entry has not joined. The observed list
-is in memory, so after a restart these surfaces return once a teammate connects
+sender) or participant, an unused invite or a directory entry has not joined. The
+observed list is in memory, so after a restart these surfaces return once a teammate connects
 again. One rule decides it for every surface
 (`sharedCrewMode.showsTeamAttribution`, read through `useTeamAttribution` and
 `useSharedCrewListView`); with the preview off the browser reads no mode or People
@@ -1210,6 +1215,16 @@ blank the list. A personal Crew, one that cannot attribute, one with the preview
 off or one nobody else has joined hides the section, the chip and the bylines
 (`useSharedCrewListView`, `SharedCrewBylineContext`; see People and setup modes).
 
+The chat page reads a row the same way when it falls back to the first chat on
+its own (`pages/chat/sharedCrewLanding.ts`, through the filter's own key,
+`slotCreatorKey` in `api/sharedCrewMode.ts`): with the mode `network`, attribution
+usable and an identified viewer, whatever the preview says, it skips every row
+another person started and opens the first other row, or creates a chat when
+none is left. Only that fallback waits for the capabilities and mode reads,
+bounded by `FEATURE_PREVIEW_LOCK_WAIT_MS`; a chat the person picked, a link, the
+stored, hinted or recent chat, the landing after a close and a personal Crew pick
+as before.
+
 ### Audit
 
 `ActionRecord` audits a consequential shared action: session create, message,
@@ -1720,7 +1735,7 @@ start refused, logged at ERROR at start) rather than running unlimited.
 |---|---|---|
 | `admission_enabled` | false | fair admission; off is the single-operator default |
 | `principal_concurrency` | 4 | root executions one person runs at once (1 to 256) |
-| `crew_concurrency` | 0 | root executions Crew-wide; 0 is the session start gate's automatic width (0 to 1024) |
+| `crew_concurrency` | 0 | root executions Crew-wide; 0 is no Crew-wide limit (`NO_CREW_LIMIT`, 1024), so each person's own limit binds first (0 to 1024) |
 | `containment_enabled` | true | per-person slices, applied only while admission is on |
 | `hard_limits` | false | refuse work when the slices cannot be enforced |
 | `tailnet_direct` | false | also listen on this machine's Tailscale addresses; only a literal `true` turns it on |
@@ -1880,6 +1895,11 @@ principals with a finite time survive, and their labels go through
 read it, never presence or a permission. The slot projection and the owner's
 `GET /api/members` row carry `participants` (creator first, then most recent) and
 `participants_dropped`; the roster reads the live slot only, never a transcript.
+The catalog row carries the stored people other than the creator as
+`other_participants`, each read the same way
+(`participants.other_participants_from_meta`); it is absent when there are none,
+so a session only its creator wrote in lists as before. People lists them (see
+*Observed collaborators*).
 The session row draws up to three initials chips after the
 creator byline under the byline's rule, then "+N" counting the rest and the
 dropped; where that line floats beside the title (agent name off) and is too
@@ -2121,7 +2141,7 @@ that never learned a revision sends none and is not compared.
 | `GET /api/auth/me` | gains `principal` (`Principal.to_public_dict`) |
 | `GET /api/shared-crew/sessions?creator=&q=&cursor=&limit=` | `SessionPage`; each item carries `attribution` |
 | `GET /api/shared-crew/people` | observed collaborators with usage (`is_owner` per row, `tailscale_share` rows), and the directory state. With the preview off it reads no session catalogue and no Tailscale daemon, so it lists no session creators and no sharees, only people this process saw; the dashboard does not request it then |
-| `GET /api/shared-crew/mode` | the mode body (§2 People and setup modes), with `viewer_via` and `owner_label`. With the preview off it reads no session catalogue, so no session creator makes the mode `network`; it is `network` then only through a set-up sharing path, a relay team Crew or another person seen on a request, which is what `sharedCrewInUse` reads from the cache the chat strip fills (the strip reads the mode with the preview off, once per chat) |
+| `GET /api/shared-crew/mode` | the mode body (§2 People and setup modes), with `viewer_via` and `owner_label`. With the preview off it reads no session catalogue, so no session creator makes the mode `network`; it is `network` then only through a set-up sharing path, a relay team Crew or another person seen on a request, which is what `sharedCrewInUse` reads from the cache the chat strip fills (the strip reads the mode with the preview off, once per chat). The chat page's fallback to the first chat issues the same read before it picks (`useSharedCrewLanding`) |
 | `GET` / `PUT /api/shared-crew/preview` `{enabled}` | owner only, registered with the preview off: `{enabled, active, env_override, restart_required}` (Release gate) |
 | `GET /api/shared-crew/capacity` | `CapacityResponse` for the viewer |
 | `GET /api/shared-crew/work?session_key=` | public `AcceptedWork` list |

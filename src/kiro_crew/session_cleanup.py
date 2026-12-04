@@ -41,7 +41,9 @@ from kiro_crew.session_rss_rebound import (
     RssHold,
     RssRecycle,
     judge_rss_reading,
+    last_release_by_pid,
     prune_rss_records,
+    reading_settling,
     rss_recycle_reason,
 )
 from kiro_crew.watchdog import SessionWatchdog
@@ -812,6 +814,7 @@ class SessionCleanup:
         # Cached within the tick only: the next tick re-measures, as the tree grows.
         rss_by_pid: dict[int, int] = {}
         if candidates and measure is not None:
+            released = last_release_by_pid((pid, s.last_used) for _k, pid, s in candidates)
             for key, pid, session in candidates:
                 rss = rss_by_pid.get(pid)
                 if rss is None:
@@ -819,6 +822,9 @@ class SessionCleanup:
                     rss = await loop.run_in_executor(executor, measure, pid)
                     rss_by_pid[pid] = rss
                     _spare.note_rss_measured(pid, rss)
+                ceiling, quiet = _spare.rss_limit_for(self, pid), now - released[pid]
+                if reading_settling(key, quiet, rss, ceiling, self._deps.logger):
+                    continue
                 limit = _spare.rss_limit_for(self, pid, rss)
                 # ``None`` leaves the session running: it is under the ceiling, its
                 # runtime's own footprint is over it, or recycling it cannot help.

@@ -788,16 +788,26 @@ describe('OverflowMenu — app-contributed rows (contributes.fileMenuItems)', ()
  * which opens the file in its own tabbed tree via the `?path=` deep link.
  */
 describe('OverflowMenu — Open in Files', () => {
-  /** The Files builtin as `GET /api/apps` reports it: natively routed, no `ui.entry`. */
+  /**
+   * The Files app as `GET /api/apps` reports it once the gateway adopted it from its
+   * former built-in: its own bundle, the pin's legacy route, and the path parameter
+   * its first page declares.
+   */
   const FILES_APP = {
     name: 'file-explorer',
     displayName: 'Files',
     enabled: true,
-    origin: 'builtin',
-    manifest: { ui: { pages: [{ route: '/file-explorer', label: 'Files', icon: 'FolderTree' }] } },
+    origin: 'registry',
+    adoption: { state: 'adopted', legacyNav: { route: '/file-explorer', icon: 'FolderTree' } },
+    manifest: {
+      ui: {
+        entry: 'dist/index.mjs',
+        pages: [{ route: '/apps/file-explorer', label: 'Files', opensPathParam: 'path' }],
+      },
+    },
   }
   const seedApps = (apps: unknown[]) => queryClient.setQueryData(['apps'], apps)
-  const rowName = i18nT('components.markdownPanel.open_in_app', { app: i18nT('apps.fileExplorer.manifest.page_label') })
+  const rowName = i18nT('components.markdownPanel.open_in_app', { app: 'Files' })
 
   function UrlProbe() {
     const loc = useLocation()
@@ -826,8 +836,8 @@ describe('OverflowMenu — Open in Files', () => {
     expect(screen.queryByRole('menuitem', { name: rowName })).not.toBeInTheDocument()
   })
 
-  it('is absent for an AppHost-routed build of the app, since only the native page reads ?path=', () => {
-    seedApps([{ ...FILES_APP, manifest: { ui: { ...FILES_APP.manifest.ui, entry: 'ui/index.js' } } }])
+  it('is absent when the page declares no path parameter, since nothing would read ?path=', () => {
+    seedApps([{ ...FILES_APP, manifest: { ui: { ...FILES_APP.manifest.ui, pages: [{ route: '/apps/file-explorer', label: 'Files' }] } } }])
     openWith()
     expect(screen.queryByRole('menuitem', { name: rowName })).not.toBeInTheDocument()
   })

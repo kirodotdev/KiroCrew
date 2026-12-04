@@ -17,7 +17,7 @@
         "resume": {}
       }
     },
-    "agent_version": "1.19.1",
+    "agent_version": "1.19.6",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -47,7 +47,7 @@
         },
         "title": "write",
         "tool_call_id": "call_1_0",
-        "tool_input": "{\n  \"content\": \"hello\\n\",\n  \"filePath\": \"<cwd>/probe.txt\"\n}",
+        "tool_input": "{\n  \"filePath\": \"<cwd>/probe.txt\",\n  \"content\": \"hello\\n\"\n}",
         "tool_kind": "edit",
         "wire_title": "write"
       }
@@ -103,7 +103,7 @@
         },
         "title": "edit",
         "tool_call_id": "call_2_0",
-        "tool_input": "{\n  \"filePath\": \"<cwd>/probe.txt\",\n  \"newString\": \"hello world\",\n  \"oldString\": \"hello\"\n}",
+        "tool_input": "{\n  \"filePath\": \"<cwd>/probe.txt\",\n  \"oldString\": \"hello\",\n  \"newString\": \"hello world\"\n}",
         "tool_kind": "edit",
         "wire_title": "edit"
       }
@@ -123,7 +123,7 @@
         },
         "title": "edit",
         "tool_call_id": "call_2_0",
-        "tool_input": "{\n  \"filePath\": \"<cwd>/probe.txt\",\n  \"newString\": \"hello world\",\n  \"oldString\": \"hello\"\n}",
+        "tool_input": "{\n  \"filePath\": \"<cwd>/probe.txt\",\n  \"oldString\": \"hello\",\n  \"newString\": \"hello world\"\n}",
         "tool_kind": "edit",
         "wire_title": "edit"
       }

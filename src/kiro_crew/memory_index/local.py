@@ -75,6 +75,15 @@ _SCHEMA = (
 )
 
 
+def _usearch_missing() -> str:
+    """``""`` when usearch can be imported here, else the reason (no import is run)."""
+    import importlib.util
+
+    if importlib.util.find_spec("usearch") is not None:
+        return ""
+    return "usearch is not installed (the memory-index extra)"
+
+
 def _usearch() -> Any:
     try:
         from usearch.index import Index  # deferred: a native module, imported on first use
@@ -272,6 +281,11 @@ class _LocalBuild(BuildHandle):
 class LocalIndex:
     name: ClassVar[str] = "local"
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_VECTOR, CAP_TERMS, CAP_FILTERS})
+
+    @staticmethod
+    def missing_dependency() -> str:
+        """Why this backend cannot open here, or ``""``; see ``registry.missing_dependency``."""
+        return _usearch_missing()
 
     def __init__(self) -> None:
         self._lock = threading.RLock()

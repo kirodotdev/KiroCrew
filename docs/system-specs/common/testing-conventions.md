@@ -1344,6 +1344,28 @@ field that the lookup walks past, so the default answers instead and `.json()`
 accepts a body production refuses. That is the very divergence the borrow removes, so
 `multidict` is a declared direct dependency rather than `aiohttp`'s transitive one.
 
+The same rule covers **any test that hands a fake `aiohttp` session to a vendor SDK**,
+not only channel clients: pass `FakeWireSession` (for example as
+`AsyncWebClient(session=...)`), never a hand-written response class. `setup.cfg`
+allows a range of SDK releases and CI installs the newest, so the SDK is free to
+start calling a response method a hand-written class lacks. slack-sdk 3.49.0 began
+calling `raise_for_status()` on every response; a fake without it raised
+`AttributeError` inside the SDK before the post was made, and the same twelve
+`test_send_message_session_link.py` cases went red on every pull request while
+production, on a real response, was unaffected.
+
+```python
+# WRONG: models the response by hand; breaks when the SDK reads one more method
+class _Resp:
+    status = 429
+    async def json(self): return {"ok": False, "error": "ratelimited"}
+
+# RIGHT: aiohttp's own read side answers, whatever the SDK calls on it
+wire = FakeWireSession()
+wire.route("POST", "chat.postMessage", WireResponse({"ok": False}, status=429))
+client = AsyncWebClient(token="t", session=wire)
+```
+
 #### Third-party HTTP test doubles: declined for this harness
 
 `aioresponses` was evaluated as a replacement and **declined**. Recorded so the
@@ -1430,7 +1452,7 @@ floor is under your file before you decide what to isolate yourself:
 | Your test lives in | It inherits |
 |---|---|
 | `test/` | the rootdir `conftest.py` **and** `test/conftest.py` |
-| `src/kiro_crew/apps/builtins/**/tests/` (one level down for most apps, deeper for `aws_control/crew/packaging/tests/`) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement` and `code_review_sage`) |
+| `src/kiro_crew/apps/builtins/**/tests/` (one level down) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement`) |
 | `src/kiro_crew/apps/builtins/**/*_tests/` (today only `aws_control/crew/runtime/container_tests/`) | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
 
 The **rootdir `conftest.py` is the host-mutation floor**: everything in it protects the
@@ -2000,13 +2022,11 @@ measures, never above.
      The floor pins neither `Path.home()` nor `$HOME` either, so a path built from
      either without going through a resolver is also yours.
 
-     Two exclusions are excluded for **opposite** reasons, and the distinction
-     matters: the launchd paths are excluded because another fixture already
-     redirects them, while the file browser's allow-list root
-     `file_explorer/server._HOME` must **never** be redirected — it is a
-     security anchor whose whole point is naming the real home. **Stub the reader,
-     never move the anchor.** Redirecting a matcher so a test can pass makes it assert
-     against a pattern that no longer matches the thing it protects.
+     The launchd paths are excluded because another fixture already redirects them.
+     A binding that is a security anchor, whose whole point is naming the real home,
+     must **never** be redirected either. **Stub the reader, never move the anchor.**
+     Redirecting a matcher so a test can pass makes it assert against a pattern that
+     no longer matches the thing it protects.
 
 - **Tests MUST NOT derive an expected value from the repo's declared version.**
   `kiro_crew.__version__` is an input the checkout controls, not a constant: a release
@@ -2647,7 +2667,7 @@ Two things the survey CANNOT tell you, both of which misled the first pass:
   operated on whatever repository contained the process CWD — the real checkout's
   `.git/info`. An empty path is not "no repository"; refuse it (`pr_watchers` now returns
   early when no clone is configured).
-- **Fixed `/tmp/<name>` paths race across files.** `test_review_pool.py` wrote `/tmp/x`
+- **Fixed `/tmp/<name>` paths race across files.** One suite wrote `/tmp/x`
   and `test_deploy_round3_fixes.py` `rmtree`'d it; under xdist whichever ran second
   decided the other's outcome. There is no fixed name that is safe under `-n auto`; use
   `tmp_path`, and monkeypatch the constant at its defining module when production owns
@@ -3636,8 +3656,8 @@ Two things about the HOST decided the outcome of a full run before any test did:
 - **`TMPDIR`/`TEMP` must not sit under `~/.kiro` or inside a checkout.** Every temp root
   in the suite derives from it, so `tmp_path` inherits its ANCESTRY: under
   `~/.kiro/crew/workspace` the isolation floor's own self-tests fail (the pinned home is
-  "a real home path"), the file-explorer and design-tweak suites classify every fixture
-  as sensitive or as inside a project, and a walk that runs to the filesystem root finds
+  "a real home path"), the app suites that fence a data home classify every fixture as
+  sensitive or as inside a project, and a walk that runs to the filesystem root finds
   the checkout's `.venv`. About a hundred false reds, none of them defects. An agent
   shell here pre-seeds exactly that (`TEMP` under `~/.kiro/crew/scratch`); export a
   short neutral root (`C:\kc-tmp`, `/tmp/kc`) before a full run.

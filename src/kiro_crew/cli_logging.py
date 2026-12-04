@@ -577,37 +577,63 @@ def _chat_console_filter(record: logging.LogRecord) -> bool:
     return _kept_on_console(record, "kiro_crew.cli_chat")
 
 
-class _DoctorConsoleFilter(logging.Filter):
-    """The ``kirocrew doctor`` terminal without ``-v``; counts what it keeps off it."""
+class _CountingConsoleFilter(logging.Filter):
+    """The ``kirocrew doctor`` or ``kirocrew cloud`` terminal without ``-v``; counts
+    what it keeps off it."""
 
     held_back = 0
     lowest_held = logging.CRITICAL
 
+    def __init__(self, own: str) -> None:
+        super().__init__()
+        self.own = own
+
     def filter(self, record: logging.LogRecord) -> bool:
-        if _kept_on_console(record, "kiro_crew.cli_doctor"):
+        if _kept_on_console(record, self.own):
             return True
         self.held_back += 1
         self.lowest_held = min(self.lowest_held, record.levelno)
         return False
 
+    @property
+    def flag(self) -> str:
+        """The flag that shows them: -v sets INFO whatever agent.log_level says, so a
+        DEBUG record needs -vv."""
+        return "-vv" if self.lowest_held < logging.INFO else "-v"
+
+
+def _held_back_by(own: str) -> _CountingConsoleFilter | None:
+    """The console filter for logger *own*'s command, when it kept any record off."""
+    for handler in logging.getLogger().handlers:
+        for f in handler.filters:
+            if isinstance(f, _CountingConsoleFilter) and f.own == own and f.held_back:
+                return f
+    return None
+
 
 def print_doctor_held_back_line() -> None:
     """Doctor's last line, when its console filter kept any record off the terminal."""
-    held = next(
-        (
-            f
-            for handler in logging.getLogger().handlers
-            for f in handler.filters
-            if isinstance(f, _DoctorConsoleFilter)
-        ),
-        None,
-    )
-    if held is not None and held.held_back:
-        # -v sets INFO whatever agent.log_level says, so a DEBUG record needs -vv.
-        flag = "-vv" if held.lowest_held < logging.INFO else "-v"
+    held = _held_back_by("kiro_crew.cli_doctor")
+    if held is not None:
         print(
             f"{held.held_back} log record(s) went only to gateway.log; "
-            f"`kirocrew {flag} doctor` shows them"
+            f"`kirocrew {held.flag} doctor` shows them"
+        )
+
+
+def print_cloud_held_back_line() -> None:
+    """Cloud's last line, when its console filter kept any record off the terminal.
+
+    On stderr, where those records would have gone: a verb's stdout can be a document
+    (``iam-policy``). It names the file, where those records already are: rerunning a
+    verb such as ``launch`` to see them changes AWS.
+    """
+    held = _held_back_by("kiro_crew.cli_cloud")
+    if held is not None:
+        print(
+            f"{held.held_back} log record(s) went only to {config_dir() / 'gateway.log'}; "
+            f"with `kirocrew {held.flag} cloud` they also show on the terminal",
+            file=sys.stderr,
         )
 
 
@@ -795,14 +821,16 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
     else:
         target_logger.addHandler(fh)
 
-    # The chat terminal is the conversation and doctor's is its report: without -v
-    # each shows our errors only. After the file handler, so a log file that cannot
-    # open keeps the full echo.
-    if command in ("chat", "doctor") and verbose == 0:
+    # The chat terminal is the conversation, and doctor's and cloud's are their
+    # reports: without -v each shows our errors only. After the file handler, so a
+    # log file that cannot open keeps the full echo.
+    if command in ("chat", "doctor", "cloud") and verbose == 0:
         for handler in logging.getLogger().handlers:
             if type(handler) is logging.StreamHandler:
                 handler.addFilter(
-                    _chat_console_filter if command == "chat" else _DoctorConsoleFilter()
+                    _chat_console_filter
+                    if command == "chat"
+                    else _CountingConsoleFilter(f"kiro_crew.cli_{command}")
                 )
 
     # Install secret redaction filter — scrubs Bearer tokens from all kiro_crew

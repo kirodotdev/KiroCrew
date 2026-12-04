@@ -86,6 +86,10 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/context.py", "recent"),
         ("kiro_crew/context_assembly/turn_message.py", "recent"),
         ("kiro_crew/dashboard/channel_slots.py", "read_messages"),
+        # The conductor mode lock: a yes/no "has a user message" over the chat's
+        # own transcript, so a switch through any of its tabs is judged alike; no
+        # rows leave.
+        ("kiro_crew/dashboard/chat_api/agent_switch.py", "read_oldest_first"),
         # The chat handlers' resume, resume-window and slot-detail owners, composed
         # into chat_handlers: the same resume, reconcile and render reads it made.
         ("kiro_crew/dashboard/chat_api/resume.py", "read_messages_chained"),

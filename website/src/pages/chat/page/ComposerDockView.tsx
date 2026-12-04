@@ -144,6 +144,9 @@ interface ComposerDockViewProps {
   composerDraft: ComposerDraftStore
   historySuggestions: SessionInfo[]
   showHistorySuggestions: boolean
+  /** Closes the chat side panel: the message box's unclaimed Escape does,
+   *  while the panel is open on the main chat page. */
+  closeSidePanel?: () => void
   chatConfig: ChatConfig
   agentDropdown: boolean
   agentDropdownRef: RefObject<HTMLDivElement>
@@ -372,7 +375,7 @@ interface ComposerDockViewProps {
  */
 export default function ComposerDockView({
   embedded, forkUnavailable = false, mode, activeSlot, connected, dispatch, navigate, provider, activityOpen, composerBusy, contextPct, contextTokens, knowledgeFetch, messages, pendingFollowup,
-  pendingQuestion, projectLocked, restoredQuestionNotice, sentMessages, slotRunning, slotStopping, composerDraft, historySuggestions, showHistorySuggestions, chatConfig, agentDropdown,
+  pendingQuestion, projectLocked, restoredQuestionNotice, sentMessages, slotRunning, slotStopping, composerDraft, historySuggestions, showHistorySuggestions, closeSidePanel, chatConfig, agentDropdown,
   agentDropdownRef, agentFilter, agentInputRef, defaultAgent, defaultAgentFailed, effectiveAgents, filteredAgents, installedAgents, setAgentDropdown, setAgentFilter, toggleDefaultAgent,
   codexPairModels, filteredModels, hiddenModelsQ, ownModelsFailed, ownModelsFetching, retryOwnModels, modelsBackend, jevRouteOn, modelDropdown, modelDropdownRef, modelFilter, modelInputRef, modelPickerConfigured, modelPickerReturnsFocusRef, setModelDropdown,
   setModelFilter, onAgentListKeyDown, onModelListKeyDown, anchorModelBtn, modelBtnRect, messageQuote, onJumpToQuote, applyAutomationChange, automation, automationCreationReady, automationOpen,
@@ -906,6 +909,7 @@ export default function ComposerDockView({
               onAutomationChange={applyAutomationChange}
               onOptimizeResult={handleOptimizeResult}
               onOptimizingChange={handleOptimizingChange}
+              onCloseSidePanel={activityOpen && !embedded ? closeSidePanel : undefined}
               memoryMode={currentSlot?.memory_mode ?? 'persistent'}
               sentMessages={sentMessages}
               onEditLastRequest={handleEditLastRequest}

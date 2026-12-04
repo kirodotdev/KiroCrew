@@ -77,6 +77,14 @@ applies. If the chat's agent is not running when an app calls its server, the ap
 is told to send a message in the chat to resume it. KAS sessions in a Kiro cloud
 sandbox do not render apps from the engine's servers.
 
+When a server asks you something during an app's call (an MCP elicitation, such
+as a form to fill in or a link to open), the question appears as a card at the
+end of the chat, even when the agent is idle, and the app's call waits for your
+answer. It names the server and the tool the app called. If the call ends first,
+or you don't answer within the chat's approval window, the question is cancelled.
+If the server needs you to sign in, its **Authorize** banner appears in the chat
+the same way, and the app's call is retried once you have signed in.
+
 Optionally, to render apps in the right side panel instead of inline, turn on
 **Settings → Chat → Side panel → "MCP Apps in Side Panel."** No restart or refresh
 needed.

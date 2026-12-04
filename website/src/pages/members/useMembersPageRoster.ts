@@ -16,6 +16,7 @@ import { api, type MemberRosterRow } from '../../api/client'
 import { membersRosterQuery } from '../../api/membersQuery'
 import { AUTONUDGE_LOOPS_QUERY_KEY } from '../../components/autoNudgeLoop'
 import { useQuery } from '@tanstack/react-query'
+import { shallowEqual } from 'react-redux'
 import { useAppSelector } from '../../store'
 import { selectAutomationForSlot } from '../../store/chatSlice'
 import {
@@ -154,6 +155,24 @@ export type MembersPageRosterRead = ReturnType<typeof useMembersPageRoster>
 /** How many hidden crewmates the roster's hidden line names; the rest are counted. */
 const HIDDEN_NAMES_MAX = 3
 
+/** The records *automations* holds for *slotKeys*, under the keys the store
+ *  uses, so `selectAutomationForSlot` answers the same over either map. The
+ *  page selects this, compared with `shallowEqual`, in place of the whole
+ *  map: every loop or monitor frame of any session gives the whole map a new
+ *  identity, and a frame about a session that is not on the roster must not
+ *  render the page and every row again. */
+function automationsOfSlots(
+  automations: Record<string, AutomationRecord>,
+  slotKeys: readonly string[],
+): Record<string, AutomationRecord> {
+  const picked: Record<string, AutomationRecord> = {}
+  for (const key of slotKeys) {
+    const record = selectAutomationForSlot({ chat: { automations } }, key)
+    if (record) picked[key] = record
+  }
+  return picked
+}
+
 interface MembersPageRosterSignalsOptions {
   rosterRead: MembersPageRosterRead
   rosterView: MembersPageRosterView
@@ -187,7 +206,15 @@ export function useMembersPageRosterSignals({ rosterRead, rosterView, slotKeyOf 
     refetchOnReconnect: true,
   })
   const patrol = useMemo(() => ({ failed: patrolQuery.isError }), [patrolQuery.isError])
-  const liveAutomations = useAppSelector((s) => s.chat.automations)
+  // Only the records of the roster's own slots: a frame about any other
+  // session's loop or monitor leaves this selection, and the page, as it was.
+  // Keyed by `slotKeyOf`, so a thread slot confirmed later under a new key
+  // rebuilds the selection for it.
+  const rosterSlotKeys = useMemo(() => members.map((m) => slotKeyOf(m)).filter(Boolean), [members, slotKeyOf])
+  const liveAutomations = useAppSelector(
+    (s) => automationsOfSlots(s.chat.automations, rosterSlotKeys),
+    shallowEqual,
+  )
   const legacyAutomations = useMemo(() => {
     const records: Record<string, AutomationRecord> = {}
     if (patrolQuery.data === undefined || patrolQuery.isError) return records

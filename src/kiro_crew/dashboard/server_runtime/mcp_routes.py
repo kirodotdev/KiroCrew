@@ -897,6 +897,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_get("/api/artifacts/{slug}", api_artifact_detail)
     app.router.add_get("/api/artifacts/{slug}/asset", api_artifact_asset)
     app.router.add_get("/api/artifacts/{slug}/docx", api_artifact_docx)
+    from kiro_crew.dashboard.handlers.artifacts import (
+        api_canvas_asset_read,
+        api_canvas_asset_upload,
+    )
+
+    app.router.add_post("/api/artifacts/{slug}/assets", api_canvas_asset_upload)
+    app.router.add_get("/api/artifacts/{slug}/assets/{name}", api_canvas_asset_read)
     app.router.add_patch("/api/artifacts/{slug}", api_artifact_update)
     app.router.add_delete("/api/artifacts/{slug}", api_artifact_delete)
     app.router.add_post("/api/artifacts/{slug}/settle", api_artifact_settle_blank)

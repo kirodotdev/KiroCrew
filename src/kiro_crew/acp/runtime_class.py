@@ -448,6 +448,9 @@ class AcpRuntime:
         # Per session, the hook offered its consent frame before it is queued, so
         # a link that lands between turns reaches the chat -- see set_mcp_consent_hook.
         self._mcp_consent_hooks: dict[str, Callable[[JsonRpcMessage], bool]] = {}
+        # Per (session, app tool call), the route that takes the elicitations an
+        # MCP App view's calls raise off the queue -- see AppChannel.ask_route.
+        self._mcp_app_ask_routes: dict[tuple[str, str], Callable[[JsonRpcMessage], None]] = {}
         if model is not None:
             if not MODEL_ID_RE.fullmatch(model):
                 raise ValueError(

@@ -987,7 +987,8 @@ async def test_a_parameter_outside_what_the_contract_allows_is_refused(client, q
     [
         ({}, {}),
         ({"since": "0"}, {}),
-        ({"conversation": UNKNOWN}, {"Accept": "text/event-stream"}),
+        # The instance stream is not built as SSE either.
+        ({"since": "0"}, {"Accept": "text/event-stream"}),
     ],
 )
 async def test_the_parts_not_built_yet_are_a_422(client, query, headers) -> None:
@@ -1187,10 +1188,7 @@ def test_the_spec_says_what_is_served_and_what_is_not() -> None:
     assert OPERATION["x-crew-status"] == "available"
     assert OPERATION["x-crew-available-to"] == "owner"
     assert OPERATION["x-crew-stability"] == "preview"
-    assert OPERATION["x-crew-not-served-yet"] == {
-        "request-headers": ["Last-Event-ID"],
-        "response-headers": QUOTA,
-    }
+    assert OPERATION["x-crew-not-served-yet"] == {"response-headers": QUOTA}
     # Every event type the route writes is one the contract names.
     named = OPERATION["responses"]["200"]["content"]["text/event-stream"]["x-crew-sse-events"]
     assert set(event_records.TYPES) <= set(named)

@@ -448,6 +448,24 @@ class TestDeployPinsTheRef:
 
         assert "KirocrewRef" not in _overrides(captured["argv"])
 
+    @pytest.mark.parametrize("tag, said", [("", 1), ("v0.7.0", 0)], ids=["miss", "hit"])
+    def test_probe_miss_tells_the_caller_main_stands(self, monkeypatch, tag, said) -> None:
+        """The CLI's terminal shows no internal record, so a miss reaches it as a sentence."""
+        _real_deploy(monkeypatch, {})
+        monkeypatch.setattr(ec2, "resolve_public_ref", lambda repo="": tag)
+        notes: list[str] = []
+
+        ec2.deploy(
+            tag="t1",
+            tier=sizes.default_tier(),
+            profile="dev",
+            region="us-east-1",
+            on_main_fallback=notes.append,
+        )
+
+        assert len(notes) == said
+        assert all("development build from main" in note for note in notes)
+
     def test_undecided_probe_creates_nothing(self, monkeypatch) -> None:
         captured: dict = {}
         _real_deploy(monkeypatch, captured)

@@ -191,6 +191,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/workflows/runs/{run_id}/agents/{agent_id}/transcript"): RouteAccess(
         "workflows.step_transcript.read", UNSTABLE
     ),
+    # Owner dashboard or internal caller (artifacts_parts/canvas_assets.py); a restricted
+    # session is refused. Writes one picture into a store-owned canvas's assets folder.
+    ("POST", "/api/artifacts/{slug}/assets"): RouteAccess(
+        "artifacts.canvas_asset.upload", UNSTABLE
+    ),
+    # Gateway auth middleware: 403 without a token; reads one stored picture of a canvas.
+    ("GET", "/api/artifacts/{slug}/assets/{name}"): RouteAccess(
+        "artifacts.canvas_asset.read", UNSTABLE
+    ),
     # Machine owner only (dashboard/handlers/yolo_ack.py); 403 for anyone else.
     ("GET", "/api/chat/yolo-ack"): RouteAccess("chat.yolo_ack.read", UNSTABLE),
     # Machine owner only; writes the owner's yolo_ack.json record.
@@ -260,6 +269,25 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/artifacts"): RouteAccess("crew_api.artifacts.create", PREVIEW),
     ("GET", "/v1/crew/artifacts"): RouteAccess("crew_api.artifacts.list", PREVIEW),
     ("GET", "/v1/crew/artifacts/{artifact_id}"): RouteAccess("crew_api.artifacts.resolve", PREVIEW),
+    # The same two checks (crew_api_artifact_changes). Contract test:
+    # test_crew_api_artifact_changes.py.
+    ("PATCH", "/v1/crew/artifacts/{artifact_id}"): RouteAccess(
+        "crew_api.artifacts.update", PREVIEW
+    ),
+    ("DELETE", "/v1/crew/artifacts/{artifact_id}"): RouteAccess(
+        "crew_api.artifacts.delete", PREVIEW
+    ),
+    ("GET", "/v1/crew/artifacts/{artifact_id}/versions"): RouteAccess(
+        "crew_api.artifacts.versions.list", PREVIEW
+    ),
+    # The same two checks (crew_api_artifact_comments). Contract test:
+    # test_crew_api_artifact_comments.py.
+    ("GET", "/v1/crew/artifacts/{artifact_id}/comments"): RouteAccess(
+        "crew_api.artifacts.comments.list", PREVIEW
+    ),
+    ("POST", "/v1/crew/artifacts/{artifact_id}/comments"): RouteAccess(
+        "crew_api.artifacts.comments.create", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.

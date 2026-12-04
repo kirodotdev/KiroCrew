@@ -507,7 +507,7 @@ def identified_mcp_call(event: AcpEvent) -> tuple[str, str] | None:
 
     The second is the ``_meta`` identity the frame carried, cached and inherited the same
     way (``mcp_identity_trusted``). It exists because rawInput is NOT a universal
-    channel: goose sends ``rawInput`` as ``{"": "{}"}`` and states the identity in
+    channel: goose's ``rawInput`` is the tool's own arguments and it states the identity in
     ``_meta.goose.toolCall`` instead, so a reader that only knew rawInput found no
     identity on a harness that had published one. Same trust class either way -- both are
     harness-resolved and unreachable by the model -- which is why the fallback is a

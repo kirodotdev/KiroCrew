@@ -307,6 +307,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
 
   // Display
+  'display.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],
   'display.command-completion': ['terminal autocomplete', 'shell completion', 'tab completion'],
   'display.copy-on-select': ['terminal copy on select', 'select to copy in terminal'],
   'display.ctrl-c-and-ctrl-v-copy-and-paste': ['terminal copy paste', 'paste in terminal', 'ctrl c interrupts'],

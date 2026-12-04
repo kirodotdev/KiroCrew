@@ -379,6 +379,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
 # Per-test resets of process-global kiro_crew.acp state.
 from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
     _end_skill_projections_a_test_left,
+    _forget_acp_plain_caches,
     _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
     _kas_projection_relays_no_runner_auth_env,
@@ -398,6 +399,7 @@ from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for py
     _forget_third_party_agent_tools,
 )
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_registry_prewarm_window,
     _no_host_ssh_agent_in_registry_git_env,
 )
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -422,6 +424,9 @@ from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
 )
+from conftest_resets_crew_log_caches import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_crew_log_tracing_caches,
+)
 from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_capability_reads,
     _fresh_crew_mode_conductor,
@@ -429,8 +434,10 @@ from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
+    _reset_roster_goal_facts,
 )
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_dashboard_plain_caches,
     _forget_seen_notifications_file,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
@@ -520,6 +527,7 @@ from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for py
     _reset_session_control_replays,
 )
 from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_mcp_listing_logs,
     _forget_session_listing_memo,
     _forget_session_vector_legs,
 )

@@ -28,6 +28,7 @@ from kiro_crew.cloud.login_target import (
     KiroLoginTarget,
     LoginTargetError,
     discover_local_identity,
+    lapsed_local_vault_sign_in,
     target_from_whoami,
 )
 from kiro_crew.deploy.engine import resolve_aws_bin
@@ -124,6 +125,8 @@ def _resolve_login_target(args: argparse.Namespace, *, inherit: bool) -> "KiroLo
                 "--identity-provider URL --idp-region REGION to name it, or "
                 "--no-inherit-identity to sign the crew in as Builder ID"
             )
+        if not ident and (lapsed := lapsed_local_vault_sign_in()):
+            ui.warn(lapsed)
         inherited_target = target_from_whoami(ident)
         if inherited_target is None:
             raise LoginTargetError(

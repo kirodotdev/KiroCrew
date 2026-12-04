@@ -38,10 +38,15 @@ The named tests are those of the changed test files that fail with the productio
 hunks reverted; a control test that passes both ways is not named and stays valid.
 
 A revert that turns no test red is ``uncaught`` and makes the verdict NOT_PROVEN, unless
-every path it reverted is prose or a frontend test and no test opened one of them: that
-revert reads ``unprovable``, and a change whose reverts are all unprovable exits 10 as a
-test-only change. A test that opens one either catches its revert, which proves the
-change, or leaves it ``uncaught``.
+every path it reverted is prose, a frontend test or a media file (an image or a
+recording) and no test opened one of them: that revert reads ``unprovable``, and a change
+whose reverts are all unprovable exits 10 as a test-only change. A test that opens one
+either catches its revert, which proves the change, or leaves it ``uncaught``.
+
+A binary file, such as a screenshot, is reverted whole in both modes, and a renamed file
+is reverted as a rename, so its former path comes back. With ``--per-hunk``, a file's
+rename, mode change and content are each reverted on their own, so a test that catches
+one cannot vouch for the others. A file replaced by a link, or the reverse, is one revert.
 
 Exit 11 is for a change whose only tests are frontend tests AND whose production files are
 all under ``website/``. A backend fix that carries a frontend test exits 10 with no line:
@@ -224,6 +229,8 @@ REASON_TIMED_OUT = "prove.py timed out"
 # A hunk header carries the post-image start line, which is what identifies the
 # hunk to a human reading the report.
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+_RENAME_PREFIXES = ("similarity index ", "rename from ", "rename to ")
+_MODE_PREFIXES = ("old mode ", "new mode ")
 
 
 # Variables that point git at a repository other than the one in ``cwd``. A parent git
@@ -269,12 +276,17 @@ def _git_env() -> dict[str, str]:
 
     Location variables are removed, and ``GIT_CONFIG_PARAMETERS`` too: it is what a parent
     ``git -c key=value`` exports to its children, so keeping it would carry that caller's
-    one-off config (a hooks path, say) into the proof. The rest of the caller's config is
-    kept: it may hold ``safe.directory`` or an identity. The exec vectors are pinned in
-    argv by ``_git_argv``, not here.
+    one-off config (a hooks path, say) into the proof. ``GIT_DIFF_OPTS`` goes too: it
+    overrides any ``-U`` in argv, and a diff with no context lines is a patch git apply
+    refuses. The rest of the caller's config is kept: it may hold ``safe.directory`` or an
+    identity. The exec vectors are pinned in argv by ``_git_argv``, not here.
     """
     env = _without_git_location(dict(os.environ))
     env.pop("GIT_CONFIG_PARAMETERS", None)
+    env.pop("GIT_DIFF_OPTS", None)
+    # git refuses `--literal-pathspecs` beside the glob or icase pathspec mode.
+    for mode in ("GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+        env.pop(mode, None)
     return env
 
 
@@ -315,9 +327,12 @@ def _git_apply(args: list[str], patch: str, cwd: Path) -> subprocess.CompletedPr
     Bytes, not ``text=True``: on Windows a text-mode pipe writes every ``\\n``
     as ``\\r\\n``, and a patch rewritten that way does not match LF files, so
     every hunk fails to apply.
+
+    ``--whitespace=nowarn``: the caller's ``apply.whitespace`` could refuse, or rewrite,
+    a hunk that brings back trailing whitespace.
     """
     r = subprocess.run(
-        _git_argv(["apply", *args, "-"]),
+        _git_argv(["apply", "--whitespace=nowarn", *args, "-"]),
         cwd=str(cwd),
         input=_encode(patch),
         capture_output=True,
@@ -364,6 +379,19 @@ def is_doc_path(path: str) -> bool:
 
 _FRONTEND_TEST_RE = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$")
 _CONFIG_SUFFIXES = (".json", ".yml", ".yaml", ".toml", ".ini", ".cfg")
+_MEDIA_SUFFIXES = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".ico",
+    ".bmp",
+    ".webm",
+    ".mp4",
+    ".mov",
+)
 
 
 def is_frontend_test_path(path: str) -> bool:
@@ -374,27 +402,33 @@ def is_frontend_test_path(path: str) -> bool:
     )
 
 
+def is_media_path(path: str) -> bool:
+    """True for an image or a recording: a screenshot or screen capture, or a shipped icon."""
+    return path.lower().endswith(_MEDIA_SUFFIXES)
+
+
 def needs_no_python_test(path: str) -> bool:
-    """True for prose and frontend tests: a change to one needs no Python test of its own.
+    """True for prose, frontend tests and media: a change to one needs no Python test.
 
     Such a path is still reverted, and the run watches whether a test opens it. A test
     that does is taken to test it, so a revert it misses reads ``uncaught``; a revert of
-    only such paths that no test opened reads ``unprovable``.
+    only such paths that no test opened reads ``unprovable``.  That is how a screenshot
+    beside a test change reads test-only while a shipped icon a test reads can be proven.
     """
-    return is_doc_path(path) or is_frontend_test_path(path)
+    return is_doc_path(path) or is_frontend_test_path(path) or is_media_path(path)
 
 
 def is_docs_or_config(path: str) -> bool:
-    """True for prose and configuration."""
-    return is_doc_path(path) or path.lower().endswith(_CONFIG_SUFFIXES)
+    """True for prose, media and configuration."""
+    return is_doc_path(path) or is_media_path(path) or path.lower().endswith(_CONFIG_SUFFIXES)
 
 
 def is_frontend_only(changed: list[str]) -> bool:
     """True when every production path in *changed* is under ``website/``.
 
-    A path is production unless it is a frontend test, prose or configuration. A backend
-    fix that happens to carry a frontend test is not frontend-only, so "prove.py runs
-    Python only" would not be the reason its Python change goes unproven.
+    A path is production unless it is a frontend test, prose, media or configuration.
+    A backend fix that happens to carry a frontend test is not frontend-only, so "prove.py
+    runs Python only" would not be the reason its Python change goes unproven.
     """
     production = [p for p in changed if not is_frontend_test_path(p) and not is_docs_or_config(p)]
     return all(p.replace(os.sep, "/").startswith("website/") for p in production)
@@ -424,39 +458,127 @@ def classify(paths: list[str]) -> tuple[list[str], list[str]]:
     return prod, tests
 
 
-def split_hunks(patch: str) -> list[tuple[str, str]]:
-    """Split a unified diff into one applyable patch per hunk.
+def _post_image_path(lines: list[str]) -> Optional[str]:
+    """The path one ``diff --git`` block's file has after the change, read exactly.
 
-    Returns (label, patch_text) pairs, where the label is ``path:line`` of the
-    hunk's post-image start so a report can name which hunk went uncaught.  Each
-    emitted patch repeats its file's header, because ``git apply`` needs the
-    header to locate the target.
+    A rename names it on its ``rename to`` line. Otherwise both halves of the
+    ``diff --git a/<path> b/<path>`` line name it, so the line splits in the middle,
+    even when the path itself holds `` b/``. None when the line does not split that
+    way, as for a name git quotes.
     """
-    out: list[tuple[str, str]] = []
-    header: list[str] = []
-    path = ""
-    hunk: list[str] = []
-    label = ""
+    for line in lines[1:]:
+        if line.startswith("rename to "):
+            renamed = line[len("rename to ") :].rstrip("\n")
+            return None if renamed.startswith('"') else renamed
+        if line.startswith(("@@", "GIT binary patch")):
+            break
+    names = lines[0][len("diff --git ") :].rstrip("\n")
+    path = names[len("a/") : len("a/") + (len(names) - len("a/ b/")) // 2]
+    return path if names == f"a/{path} b/{path}" else None
 
-    def flush() -> None:
-        if hunk and header:
-            out.append((label, "".join(header) + "".join(hunk)))
 
-    for line in patch.splitlines(keepends=True):
-        if line.startswith("diff --git "):
-            flush()
-            hunk, header, label = [], [line], ""
-            path = line.rstrip("\n").split(" b/")[-1]
-        elif line.startswith("@@"):
-            flush()
-            hunk = [line]
-            m = _HUNK_RE.match(line)
-            label = f"{path}:{m.group(1)}" if m else path
-        elif hunk:
-            hunk.append(line)
+def _is_type_change(deleted: list[str], added: list[str]) -> bool:
+    """Whether two consecutive ``diff --git`` blocks are git's type change of one path.
+
+    git prints a file replaced by a link or a gitlink, or the reverse, as a delete and
+    then an add under one ``diff --git a/<path> b/<path>`` line. Two such lines are
+    equal only for the same path, while a rename's line can equal another file's.
+    """
+    return (
+        len(deleted) > 1
+        and len(added) > 1
+        and deleted[0] == added[0]
+        and deleted[1].startswith("deleted file mode ")
+        and added[1].startswith("new file mode ")
+    )
+
+
+def _reverts_of_file(path: str, lines: list[str]) -> list[tuple[str, str, str]]:
+    """Build independently applicable reverts for one ``diff --git`` block.
+
+    A separated mode change or content is headed at the file's exact post-image path,
+    so it reverts this file and no other whose name ends the same way.
+    """
+    target = _post_image_path(lines) or path
+    hunk_starts = [at for at, line in enumerate(lines) if line.startswith("@@")]
+    binary_at = next((at for at, line in enumerate(lines) if line == "GIT binary patch\n"), None)
+    content_at = hunk_starts[0] if hunk_starts else binary_at
+    header = lines if content_at is None else lines[:content_at]
+    rename = [line for line in header[1:] if line.startswith(_RENAME_PREFIXES)]
+    mode = [line for line in header[1:] if line.startswith(_MODE_PREFIXES)]
+    content_present = bool(hunk_starts) or binary_at is not None
+    change_count = bool(rename) + bool(mode) + content_present
+    out: list[tuple[str, str, str]] = []
+
+    if change_count > 1:
+        if rename:
+            out.append((f"{path} (rename)", path, lines[0] + "".join(rename)))
+        if mode:
+            mode_header = f"diff --git a/{target} b/{target}\n"
+            out.append((f"{path} (mode)", path, mode_header + "".join(mode)))
+        if binary_at is not None:
+            index = next((line for line in header if line.startswith("index ")), "")
+            content_header = f"diff --git a/{target} b/{target}\n" + index
         else:
-            header.append(line)
-    flush()
+            content_header = f"diff --git a/{target} b/{target}\n--- a/{target}\n+++ b/{target}\n"
+    else:
+        content_header = "".join(header)
+
+    ranges = zip(hunk_starts, hunk_starts[1:] + [len(lines)])
+    for start, end in ranges:
+        match = _HUNK_RE.match(lines[start])
+        label = f"{path}:{match.group(1)}" if match else path
+        out.append((label, path, content_header + "".join(lines[start:end])))
+    if binary_at is not None:
+        out.append((path, path, content_header + "".join(lines[binary_at:])))
+    elif not content_present and change_count <= 1:
+        out.append((path, path, "".join(lines)))
+    return out
+
+
+def split_hunks(patch: str) -> list[tuple[str, str, str]]:
+    """Split a git diff so each revert carries one independently testable change.
+
+    Returns ``(label, path, patch_text)`` triples, where a hunk's label is
+    ``path:line`` of its post-image start. A separate rename is labelled
+    ``<path> (rename)`` and a separate mode change ``<path> (mode)``. They are
+    separate because a test that catches one change says nothing about another.
+
+    A type change, which git prints as a delete and then an add of one path, stays one
+    revert because the delete cannot be reverted onto the path its add left: git reports
+    "already exists in working directory". A separated binary block keeps its full index
+    line because git apply refuses a binary patch without one.
+    """
+    blocks: list[tuple[str, list[str]]] = []
+    block: list[str] = []
+    path = ""
+
+    # Split on "\n" only: git ends a diff line there, and a line of a file it diffs as
+    # text can hold a carriage return, a form feed or another character splitlines()
+    # breaks on. A piece after one of them that starts with "@@" would open a false hunk
+    # and cut the real one short.
+    for line in re.findall(r"[^\n]*\n|[^\n]+\Z", patch):
+        if line.startswith("diff --git "):
+            if block:
+                blocks.append((path, block))
+            block = [line]
+            path = line.rstrip("\n").split(" b/")[-1]
+        else:
+            block.append(line)
+    if block:
+        blocks.append((path, block))
+
+    out: list[tuple[str, str, str]] = []
+    at = 0
+    while at < len(blocks):
+        path, lines = blocks[at]
+        following = blocks[at + 1][1] if at + 1 < len(blocks) else []
+        if _is_type_change(lines, following):
+            out.append((path, path, "".join(lines + following)))
+            at += 2
+        else:
+            out.extend(_reverts_of_file(path, lines))
+            at += 1
     return out
 
 
@@ -635,6 +757,45 @@ def write_record(
     return path
 
 
+def changed_paths(repo: Path, merge_base: str, commit: str) -> tuple[list[str], dict[str, str]]:
+    """The paths *commit* changes since *merge_base*, and the former path of each renamed one.
+
+    A rename is listed by its new path, and its former path is kept apart: the production
+    diff needs both to pair them as a rename.  ``-z`` prints each path verbatim; line
+    output C-quotes a non-ASCII name, and the quoted spelling is neither a test path nor a
+    file git can revert.  ``--find-renames`` keeps a caller's diff.renames=false from
+    listing a rename as a delete and an add, and ``--ignore-submodules=none`` keeps a
+    caller's diff.ignoreSubmodules=all from hiding a changed gitlink.
+    """
+    fields = _git_ok(
+        [
+            "diff",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            "--ignore-submodules=none",
+            merge_base,
+            commit,
+        ],
+        repo,
+    ).split("\0")
+    changed: list[str] = []
+    renamed_from: dict[str, str] = {}
+    at = 0
+    while at + 1 < len(fields):
+        status = fields[at]
+        if status.startswith(("R", "C")):
+            former, path = fields[at + 1], fields[at + 2]
+            if status.startswith("R"):
+                renamed_from[path] = former
+            at += 3
+        else:
+            path = fields[at + 1]
+            at += 2
+        changed.append(path)
+    return changed, renamed_from
+
+
 def dirty_among(changed: list[str], repo: Path) -> list[str]:
     """Changed paths that also carry uncommitted edits.
 
@@ -643,8 +804,21 @@ def dirty_among(changed: list[str], repo: Path) -> list[str]:
     the same shape of false pass this script exists to prevent, so it is refused
     rather than warned about.
     """
-    out = _git_ok(["status", "--porcelain", "--", *changed], repo) if changed else ""
-    return [ln[3:].strip() for ln in out.splitlines() if ln.strip()]
+    if not changed:
+        return []
+    # Literal, or a path holding `[`, `*` or `?` also matches a file not under proof.
+    # `-z` names each path verbatim; a rename's entry is followed by its former path.
+    fields = _git_ok(
+        ["--literal-pathspecs", "status", "--porcelain", "-z", "--", *changed], repo
+    ).split("\0")
+    dirty: list[str] = []
+    at = 0
+    while at < len(fields):
+        entry = fields[at]
+        at += 2 if {"R", "C"} & set(entry[:2]) else 1
+        if len(entry) > 3:
+            dirty.append(entry[3:])
+    return dirty
 
 
 def resolve_base(repo: Path, base: str) -> str:
@@ -780,11 +954,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
     if not merge_base:
         raise EnvironmentError(f"no merge base between {base} and HEAD")
 
-    # `-z` prints each path verbatim; line output C-quotes a non-ASCII name,
-    # and the quoted spelling is neither a test path nor a file git can revert.
-    changed = [
-        p for p in _git_ok(["diff", "--name-only", "-z", merge_base, commit], repo).split("\0") if p
-    ]
+    changed, renamed_from = changed_paths(repo, merge_base, commit)
     prod, tests = classify(changed)
 
     if not tests:
@@ -818,8 +988,32 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             + ", ".join(stale)
         )
 
-    # Unquoted headers: `split_hunks` reads each hunk's path from `diff --git`.
-    patch = _git_ok(["-c", "core.quotepath=false", "diff", merge_base, commit, "--", *prod], repo)
+    # A renamed file's former path goes in the diff too, so git pairs the two as a rename
+    # and the revert brings the former path back instead of only deleting the new one.
+    paths_of = {p: [p, renamed_from[p]] if p in renamed_from else [p] for p in prod}
+    paths_to_revert = [p for path in prod for p in paths_of[path]]
+    # Unquoted headers: `split_hunks` reads each hunk's path from `diff --git`. `--binary`
+    # puts a binary file's contents in the patch, which `git apply` needs to revert it.
+    # The other flags keep the caller's diff settings out of the patch: a color,
+    # diff.external, a textconv filter, diff.noprefix and diff.context make a patch
+    # `git apply` cannot read, diff.renames=copies one with a copy it cannot reverse,
+    # diff.submodule one with non-patch prose, and diff.ignoreSubmodules one that hides
+    # a changed gitlink. diff.interHunkContext and diff.renames change how --per-hunk
+    # splits the patch. `--literal-pathspecs`: a path holding `[`, `*` or `?` would also
+    # match another file, whose hunks would then be reverted as production code.
+    patch = _git_ok(
+        ["-c", "core.quotepath=false", "--literal-pathspecs", "diff", "--binary"]
+        + ["--no-color", "--no-ext-diff"]
+        + ["--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--unified=3"]
+        + [
+            "--inter-hunk-context=0",
+            "--find-renames",
+            "--submodule=short",
+            "--ignore-submodules=none",
+        ]
+        + [merge_base, commit, "--", *paths_to_revert],
+        repo,
+    )
     if not patch.strip():
         return {
             "verdict": "NOTHING_TO_PROVE",
@@ -827,7 +1021,12 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             "reason": "production diff is empty",
         }
 
-    mutations = split_hunks(patch) if per_hunk else [("all production hunks", patch)]
+    # (label, paths, patch): applying the patch in reverse reverts those paths.
+    mutations: list[tuple[str, list[str], str]] = (
+        [(label, paths_of.get(path, [path]), text) for label, path, text in split_hunks(patch)]
+        if per_hunk
+        else [("all production hunks", paths_to_revert, patch)]
+    )
     if per_hunk and not mutations:
         raise EnvironmentError("could not split the production diff into hunks")
 
@@ -856,7 +1055,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
         read_by_a_test = set(read_opened(baseline_report))
 
         results: list[dict[str, Any]] = []
-        for idx, (label, mutation) in enumerate(mutations):
+        for idx, (label, reverted_paths, mutation) in enumerate(mutations):
             applied = _git_apply(["-R"], mutation, worktree)
             if applied.returncode != 0:
                 raise EnvironmentError(f"could not revert {label}: {applied.stderr.strip()}")
@@ -868,7 +1067,6 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
 
             failures, errors, total = read_outcome(report)
             failed = read_failed_ids(report)
-            reverted_paths = [label.rsplit(":", 1)[0]] if per_hunk else prod
             needs_no_proof = read_by_a_test.isdisjoint(reverted_paths) and all(
                 needs_no_python_test(p) for p in reverted_paths
             )
@@ -911,7 +1109,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             )
         elif not caught:
             verdict, code = "NOTHING_TO_PROVE", EXIT_NOTHING_TO_PROVE
-            reason = "test-only change: no test reads the prose or frontend tests it changes"
+            reason = "test-only change: no test reads the prose, frontend tests or media it changes"
         else:
             verdict, code = "PROVEN", EXIT_PROVEN
             reason = "an assertion failed with the bug reintroduced"
@@ -950,7 +1148,8 @@ def main() -> int:
     ap.add_argument(
         "--per-hunk",
         action="store_true",
-        help="revert one production hunk at a time and name the uncaught ones",
+        help="revert one production change at a time (a hunk, rename or mode change) "
+        "and name the uncaught ones",
     )
     args = ap.parse_args()
 

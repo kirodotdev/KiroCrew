@@ -294,6 +294,25 @@ class TestBudgetCancelledRowsLast:
         assert _cloned(calls) == ["app-02", "app-03", "app-00", "app-01"]
 
     @pytest.mark.asyncio
+    async def test_an_installed_row_the_budget_cancelled_waits_behind_untried_rows(
+        self, monkeypatch
+    ):
+        """An installed row normally goes first. Once the budget has cancelled it, it
+        goes behind the rows not yet tried, so slow installed rows cannot take every
+        slot on every batch. An unmarked installed row still goes first."""
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        monkeypatch.setattr(reg_mod, "_PREWARM_CONCURRENCY", 1)
+        rows = _rows(3)
+        for row in rows[1:]:
+            reg_mod._write_installed_manifest_cache(row, MANIFEST_ONE)
+        reg_mod._write_prewarm_budget_mark(rows[2])
+        calls = _fake_fetch(monkeypatch, ART_ONE, MANIFEST_ONE)
+
+        assert await _prewarm_owner_tier_store_assets(reg, rows) == 3
+
+        assert _cloned(calls) == ["app-01", "app-00", "app-02"]
+
+    @pytest.mark.asyncio
     async def test_an_outer_cancel_marks_no_row(self, monkeypatch):
         """Only the batch budget marks a row: a prewarm cancelled from outside, as a
         gateway shutdown mid cold load does, leaves its in-flight row unmarked."""

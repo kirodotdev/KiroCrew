@@ -120,6 +120,27 @@ describe('slot list rows signal app embeds', () => {
     expect(onChange).toHaveBeenCalledTimes(1)
   })
 
+  it('under slots:user, signals a listed user-origin row and not a cron-origin one, read from the store', async () => {
+    const ws = await mountOpen()
+    const rows = [
+      ...IDLE,
+      { key: 'user-tab', title: 'Mine', last_ts: TS, origin: 'user', messages: 0, running: false, queue_depth: 0 },
+      { key: 'cron-tab', title: 'Job', last_ts: TS, origin: 'cron', messages: 0, running: false, queue_depth: 0 },
+    ] as unknown as ChatSlot[]
+    act(() => { ws.frame({ type: 'slots', data: rows }) })
+    const push = createAppSlotPush('watcher-app', ['slots:user'])
+    const userTab = vi.fn()
+    const cronTab = vi.fn()
+    push.watch('user-tab', { onChange: userTab, onConnection: vi.fn() })
+    push.watch('cron-tab', { onChange: cronTab, onConnection: vi.fn() })
+    const moved = rows.map(s => (s.key === 'user-tab' || s.key === 'cron-tab') ? { ...s, messages: 1 } : s)
+    act(() => { ws.frame({ type: 'slots', data: moved }) })
+    expect(userTab).toHaveBeenCalledTimes(1)
+    expect(cronTab).not.toHaveBeenCalled()
+    expect(push.connected('user-tab')).toBe(true)
+    expect(push.connected('cron-tab')).toBe(false)
+  })
+
   it('a slot_patch row reaches the signal, which moves only on a watched field', async () => {
     const ws = await mountOpen()
     const onChange = vi.fn()

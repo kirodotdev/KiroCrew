@@ -690,7 +690,9 @@ describe('the memory graph over every memory', () => {
     vi.mocked(api.memoryGraphSearch).mockResolvedValue(hits(many.filter((_, i) => !left(i) || i < 10), 0) as never)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'other' } })
     expect(await screen.findByText('alpha · 360', {}, { timeout: 3000 })).toBeTruthy()
-    expect(screen.queryByText(/^beta/)).toBeNull()
+    // beta's name fades out over its own exit (MOTION_MS of real time), which can
+    // still be running when alpha's new count lands: wait for it to leave.
+    await waitFor(() => expect(screen.queryByText(/^beta/)).toBeNull(), { timeout: 3000 })
   })
 
   it('fades into the lit set and back out when the search is cleared, in steps', async () => {
@@ -1704,6 +1706,35 @@ describe('the memory graph over every memory', () => {
     }
     expect(Math.hypot(g.view.x - start.x, g.view.y - start.y)).toBeGreaterThan(40)
     finger('pointerup', window, 228, 232)
+  })
+
+  it.each(['kind', 'relayout'] as const)('keeps a one-finger pan going through a %s that drops the selection', async change => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    try {
+      const g = await drawn()
+      const clock = cameraClock()
+      const canvas = screen.getByTestId('memory-graph-canvas')
+      finger('pointerdown', canvas, 300, 200)
+      finger('pointermove', window, 290, 200)
+      await clock.frame(16)
+      // Something that clears the selection lands while the finger is still down.
+      if (change === 'kind') fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
+      else {
+        vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'L2' } as never)
+        vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L2', nodes: NODES, cursor: null } as never)
+        await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      }
+      await clock.frame(16)
+      const before = g.view.x
+      for (let i = 1; i <= 5; i++) { finger('pointermove', window, 290 - 10 * i, 200); await clock.frame(16) }
+      // The pan is the user's own move: the view still follows the finger.
+      expect(g.view.x).toBeLessThan(before - 20)
+      finger('pointerup', window, 240, 200)
+    } finally {
+      tab.unmount()
+      client.clear()
+    }
   })
 
   it('holds every name on its mark while a finger rests mid-pan, and places them again once it lifts', async () => {
