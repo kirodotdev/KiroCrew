@@ -51,32 +51,6 @@ logger = logging.getLogger("kiro_crew.session_map")
 _SLACK_MARK = "slack_owner_dm_mark"
 
 
-def _slack_row_link(entry: dict) -> tuple[ChannelLink, str] | None:
-    """The row's Slack thread as a link plus its mark, ``None`` when it names no thread."""
-    ts = entry.get("slack_thread_ts")
-    if not ts:
-        return None
-    mark = entry.get(_SLACK_MARK)
-    return (
-        ChannelLink(
-            channel_type=SLACK_NAMESPACE, channel_id=entry.get("slack_channel_id"), thread_id=ts
-        ),
-        mark if isinstance(mark, str) else "",
-    )
-
-
-def _note_room(key: str, link: ChannelLink | None, mark: str = "") -> None:
-    """Record a room fact for *key* when *link* is not the owner's verified DM.
-
-    Called by every link writer, before it changes the row, for the link it writes and
-    for the one it replaces or clears, so a crash after this call and before the save
-    leaves "was a room", never a clean session (see :mod:`kiro_crew.room_facts`).
-    """
-    from kiro_crew import room_facts
-
-    room_facts.note_link(key, link, mark)
-
-
 class ConversationOwnershipConflict(RuntimeError):
     """Raised when a second session tries to bind a conversation already held.
 
@@ -210,9 +184,6 @@ def _evict_rival_claimants(self: SessionMap, key: str, thread_ts: str) -> list[s
     evicted: list[str] = []
     for other_key, other_entry in self._data.items():
         if other_key != key and other_entry.get("slack_thread_ts") == thread_ts:
-            outgoing = _slack_row_link(other_entry)
-            if outgoing is not None:
-                _note_room(other_key, *outgoing)
             other_entry.pop(_SLACK_MARK, None)
             other_entry.pop("slack_thread_ts", None)
             other_entry.pop("slack_channel_id", None)
@@ -261,19 +232,8 @@ def set_slack_link(
     """
     key = canonical_key(key)
     entry = self._data.get(key)
-    # Room facts first, before anything changes: the link being replaced and the one
-    # being written. *owner_dm_mark* is the gateway's mark for the new link, minted
-    # only by ``dashboard.chat_slack.link_slot_to_slack``; it lands with the link.
-    outgoing = _slack_row_link(entry) if entry else None
-    if outgoing is not None:
-        _note_room(key, *outgoing)
-    if thread_ts:
-        _note_room(
-            key,
-            ChannelLink(channel_type=SLACK_NAMESPACE, channel_id=channel_id, thread_id=thread_ts),
-            owner_dm_mark
-            or (outgoing[1] if outgoing and outgoing[0].thread_id == thread_ts else ""),
-        )
+    # *owner_dm_mark* is the gateway's mark for the new link, minted only by
+    # ``dashboard.chat_slack.link_slot_to_slack``; it lands in the same write.
     evicted = self._evict_rival_claimants(key, thread_ts) if thread_ts else []
     if entry:
         if (
@@ -360,9 +320,6 @@ def clear_slack_link(self: SessionMap, key: str) -> bool:
     entry = self._data.get(canonical_key(key))
     if not entry:
         return False
-    outgoing = _slack_row_link(entry)
-    if outgoing is not None:
-        _note_room(canonical_key(key), *outgoing)
     old_ts = entry.get("slack_thread_ts")
     had_link = bool(old_ts or entry.get("slack_channel_id"))
     if old_ts and self._thread_to_session.get(old_ts) == key:
@@ -540,9 +497,6 @@ def set_mirror_link(
     # rides inside ``mirror`` but describes who the location was admitted
     # for, not where it is -- is still the same binding.
     previous = entry.get("mirror")
-    if isinstance(previous, dict):
-        _note_room(key, ChannelLink.from_dict(previous))
-    _note_room(key, link)
     same_target = isinstance(previous, dict) and ChannelLink.from_dict(previous) == link
     if not same_target or not entry.get("mirror_nonce"):
         entry["mirror_nonce"] = self._new_binding_nonce()
@@ -812,7 +766,6 @@ def clear_mirror_links_at(
         entry = self._data.get(key)
         if entry is None:  # pragma: no cover - keys come from _data itself
             continue
-        _note_room(key, ChannelLink.from_dict(entry["mirror"]))
         inbound = self._inbound_binding(entry)
         entry.pop("mirror", None)
         entry.pop("mirror_nonce", None)
@@ -862,8 +815,6 @@ def clear_mirror_link(
         entry = self._data.get(row_key)
         if not entry or entry.get("mirror") is None:
             continue
-        if isinstance(entry.get("mirror"), dict):
-            _note_room(canon, ChannelLink.from_dict(entry["mirror"]))
         inbound = self._inbound_binding(entry)
         entry.pop("mirror", None)
         entry.pop("mirror_nonce", None)

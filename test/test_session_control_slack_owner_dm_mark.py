@@ -1,12 +1,11 @@
-"""A dashboard chat whose link the gateway opened in the owner's own DM may conduct; a room never.
+"""A dashboard chat whose Slack link the gateway opened in the owner's own DM may conduct.
 
 The gateway marks a Slack thread it posts as a NEW anchor in the configured owner's
 DM (``dashboard.chat_slack.link_slot_to_slack``: the auto-link hook and the default
-Connect). Every link a writer writes, replaces or clears that is not the owner's
-verified DM records a sticky room fact for the session (``room_facts``), which
-unlinking, pruning, deleting and takeover never remove. One test per row of the
-link-writer table in ``docs/system-specs/modules/session-control.md`` and per way the
-fact could be lost.
+Connect). The exemption reads only the link row as it is now: the mark must verify
+for this session, channel, thread and owner. Every other Slack link is not exempt.
+One test per row of the link-writer table in
+``docs/system-specs/modules/session-control.md``.
 """
 
 from __future__ import annotations
@@ -19,29 +18,22 @@ from test_session_control_owner_dm import open_ledger_gate  # noqa: F401 - fixtu
 from test_session_control_owner_dm import (
     DISCORD_DM_CONVERSATION,
     DISCORD_DM_PAIRING,
-    TELEGRAM_DM_CONVERSATION,
-    TELEGRAM_DM_PAIRING,
     _key,
     _ledger_gate,
-    _mirrored_slot,
     _owner_discord,
-    _owner_telegram,
     _state,
 )
 
-from kiro_crew import room_facts
 from kiro_crew.dashboard import chat_slack
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.state import SlotOrigin
-from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.owner_dm_mark import sign_owner_dm_mark
 
 OWNER = "U0OWNER01"
 OWNER_DM = "D0OWNERDM01"
 ANCHOR = "1796324248.053789"
 NOT_VERIFIED = "the outbound mirror is not on a verified owner-DM surface"
-ROOM = "the outbound mirror points somewhere other than this conversation"
 
 
 def _slack_state(tmp_path, monkeypatch):
@@ -75,10 +67,6 @@ def _creates(state, slot) -> bool:
     return True
 
 
-def _room(slot) -> bool:
-    return room_facts.pointed_at_room(effective_session_key(slot))
-
-
 # ── Row 1: the one minter, a new anchor the gateway posts in the owner's DM. ──
 
 
@@ -88,7 +76,6 @@ def test_a_new_anchor_in_the_owners_dm_is_marked_and_conducts(tmp_path, monkeypa
     slot = _tab(state)
     _link(state, slot)
     assert sc.owner_dm_refusal(state, slot) == ""
-    assert not _room(slot)
     assert _creates(state, slot)
     key, refusal = _ledger_gate(state, _key(slot))
     assert refusal is None and key == slot.key
@@ -101,37 +88,34 @@ def test_connect_to_dm_by_name_is_the_same_anchor(tmp_path, monkeypatch):
     assert sc.owner_dm_refusal(state, slot) == ""
 
 
-def test_the_inbound_rewrite_of_the_same_thread_is_not_a_room(tmp_path, monkeypatch):
+def test_the_inbound_rewrite_of_the_same_thread_keeps_the_mark(tmp_path, monkeypatch):
     """The inbound registry and the turn entry re-write the same coordinates each turn."""
     state = _slack_state(tmp_path, monkeypatch)
     slot = _tab(state)
     _link(state, slot)
     state.sessions.set_slack_link(effective_session_key(slot), ANCHOR, OWNER_DM)
-    assert not _room(slot)
     assert sc.owner_dm_refusal(state, slot) == ""
 
 
-# ── Rows 2-10: every other way a Slack link is made is a room. ──
+# ── Rows 2-10: every other way a Slack link is made is not exempt. ──
 
 
-def test_connect_to_a_channel_is_a_room(tmp_path, monkeypatch):
+def test_connect_to_a_channel_is_not_exempt(tmp_path, monkeypatch):
     state = _slack_state(tmp_path, monkeypatch)
     slot = _tab(state)
     _link(state, slot, channel="C0PUBLIC01")
-    assert _room(slot)
     assert not _creates(state, slot)
 
 
-def test_a_link_to_an_existing_thread_is_a_room(tmp_path, monkeypatch):
+def test_a_link_to_an_existing_thread_is_not_exempt(tmp_path, monkeypatch):
     state = _slack_state(tmp_path, monkeypatch)
     slot = _tab(state)
     _link(state, slot, existing_thread="1786300000.000200")
-    assert _room(slot)
     assert not _creates(state, slot)
 
 
 @pytest.mark.parametrize("writer", ["link_slack", "persisted", "set_slack_link"])
-def test_other_slack_writers_are_rooms(tmp_path, monkeypatch, writer):
+def test_other_slack_writers_are_not_exempt(tmp_path, monkeypatch, writer):
     """Import, resume, bot join (``link_slack``); channel claim and code channel
     (``_link_slack_persisted``); the inbound registry (``set_slack_link``)."""
     state = _slack_state(tmp_path, monkeypatch)
@@ -143,7 +127,6 @@ def test_other_slack_writers_are_rooms(tmp_path, monkeypatch, writer):
             state._link_slack_persisted(slot, slot.key, ANCHOR, OWNER_DM)
     else:
         state.sessions.set_slack_link(effective_session_key(slot), ANCHOR, OWNER_DM)
-    assert _room(slot)
     assert sc.owner_dm_refusal(state, slot) != ""
     assert not _creates(state, slot)
 
@@ -164,7 +147,6 @@ def test_a_planted_or_moved_mark_does_not_verify(tmp_path, monkeypatch, tamper):
     }[tamper]
     state.sessions.set_slack_link(key, ANCHOR, OWNER_DM, owner_dm_mark=forged)
     assert sc.owner_dm_refusal(state, slot) != ""
-    assert _room(slot)
 
 
 def test_an_owner_change_invalidates_the_mark(tmp_path, monkeypatch):
@@ -185,7 +167,7 @@ def test_an_unattended_tab_is_never_exempt(tmp_path, monkeypatch):
     )
 
 
-# ── Owner DM to owner DM is not a room (the normal path). ──
+# ── Owner DM to owner DM, and the normal reconnect. ──
 
 
 def test_the_owners_slack_dm_then_the_owners_discord_dm_conducts(tmp_path, monkeypatch):
@@ -197,171 +179,79 @@ def test_the_owners_slack_dm_then_the_owners_discord_dm_conducts(tmp_path, monke
     # Both still bound: two audiences, refused as before.
     assert sc.owner_dm_refusal(state, slot) != ""
     state.sessions.clear_slack_link(effective_session_key(slot))
-    assert not _room(slot)
     assert sc.owner_dm_refusal(state, slot) == ""
 
 
 def test_an_unlink_and_a_new_anchor_in_the_owners_dm_conducts(tmp_path, monkeypatch):
-    state = _slack_state(tmp_path, monkeypatch)
-    slot = _tab(state)
-    _link(state, slot)
-    state.sessions.clear_slack_link(effective_session_key(slot))
-    state.slack_client.post_message = AsyncMock(return_value="1796324300.000100")
-    _link(state, slot)
-    assert not _room(slot)
-    assert sc.owner_dm_refusal(state, slot) == ""
-
-
-# ── F3: a relink after a room, on Slack, Discord and Telegram. ──
-
-
-def test_a_slack_relink_after_a_channel_thread_is_refused(tmp_path, monkeypatch):
+    """Also the upgrade path: an unmarked link is reconnected in the owner's DM."""
     state = _slack_state(tmp_path, monkeypatch)
     slot = _tab(state)
     _link(state, slot, channel="C0PUBLIC01")
+    assert not _creates(state, slot)
     state.sessions.clear_slack_link(effective_session_key(slot))
     state.slack_client.post_message = AsyncMock(return_value="1796324300.000100")
     _link(state, slot)
-    assert sc.owner_dm_refusal(state, slot) == ROOM
-    assert not _creates(state, slot)
+    assert sc.owner_dm_refusal(state, slot) == ""
+    assert _creates(state, slot)
+
+
+# ── The current row only: what moves it off the marked thread ends the exemption. ──
 
 
 @pytest.mark.parametrize(
-    ("register", "pairing", "dm"),
+    "relink",
     [
-        (_owner_discord, DISCORD_DM_PAIRING, DISCORD_DM_CONVERSATION),
-        (_owner_telegram, TELEGRAM_DM_PAIRING, TELEGRAM_DM_CONVERSATION),
+        ("C0PUBLIC01", "1796324300.000100"),  # a channel thread
+        (OWNER_DM, "1786300000.000200"),  # an existing thread, even in the owner's DM
     ],
-    ids=["discord", "telegram"],
+    ids=["channel-thread", "existing-thread"],
 )
-def test_a_tab_relinked_to_the_owners_dm_is_not_exempt(
-    tmp_path, monkeypatch, register, pairing, dm
-):
-    """A tab that mirrored a room first and is then pointed at the owner's DM -- mid-turn
-    or later -- is never admitted: the words its turn acts on came from that room."""
-    state = _state(tmp_path, monkeypatch)
-    register(state, dm_pairings=pairing)
-    slot = _mirrored_slot(state, "chat-conductor", ChannelLink(dm.channel_type, channel_id="-1009"))
-    state.sessions.set_mirror_link(slot_history_key(slot), dm)
-    assert sc.owner_dm_refusal(state, slot) == ROOM
+def test_a_relink_mid_turn_ends_the_exemption_at_the_next_gate_call(tmp_path, monkeypatch, relink):
+    """The gate reads the live row on every call, so a turn that started exempt is
+    refused at its next create once the chat points anywhere else."""
+    state = _slack_state(tmp_path, monkeypatch)
+    slot = _tab(state)
+    _link(state, slot)
+    assert _creates(state, slot)
+    channel, thread = relink
+    state.sessions.set_slack_link(effective_session_key(slot), thread, channel)
+    assert sc.owner_dm_refusal(state, slot) == NOT_VERIFIED
     assert not _creates(state, slot)
 
 
-def test_a_tab_only_ever_mirrored_to_the_owners_dm_is_exempt(tmp_path, monkeypatch):
-    state = _state(tmp_path, monkeypatch)
-    _owner_discord(state, dm_pairings=DISCORD_DM_PAIRING)
-    slot = _mirrored_slot(state, "chat-conductor", DISCORD_DM_CONVERSATION)
-    state.sessions.clear_mirror_link(slot_history_key(slot))
-    state.sessions.set_mirror_link(slot_history_key(slot), DISCORD_DM_CONVERSATION)
-    assert sc.owner_dm_refusal(state, slot) == ""
-
-
-# ── Ways the fact could be lost: none of them removes it. ──
-
-
-def _tainted(tmp_path, monkeypatch):
-    """A tab that was linked to a channel thread and then unlinked."""
+def test_a_relink_back_to_the_marked_thread_is_not_exempt(tmp_path, monkeypatch):
+    """The mark dies with the link it was minted for; relinking to the same thread
+    by its coordinates (``!link-to-dashboard``, an existing-thread Connect) brings no
+    new mark."""
     state = _slack_state(tmp_path, monkeypatch)
     slot = _tab(state)
-    _link(state, slot, channel="C0PUBLIC01")
-    state.sessions.clear_slack_link(effective_session_key(slot))
-    assert _room(slot)
-    return state, slot
-
-
-def _relink_in_owner_dm(state, slot):
-    state.slack_client.post_message = AsyncMock(return_value="1796324300.000100")
     _link(state, slot)
-    return sc.owner_dm_refusal(state, slot)
-
-
-def test_the_fact_survives_an_unlink(tmp_path, monkeypatch):
-    state, slot = _tainted(tmp_path, monkeypatch)
-    assert _relink_in_owner_dm(state, slot) == ROOM
-
-
-def test_the_fact_survives_a_startup_prune_and_a_restart(tmp_path, monkeypatch):
-    state, slot = _tainted(tmp_path, monkeypatch)
-    store = state.sessions.get_slack_link.__self__
-    store.prune()
-    room_facts.reset_for_tests()  # a new process reads the file again
-    from kiro_crew.dashboard.session_control_parts.link_history_clause import install_classifier
-
-    install_classifier(state)
-    assert _room(slot)
-    assert _relink_in_owner_dm(state, slot) == ROOM
-
-
-def test_the_fact_survives_a_session_delete(tmp_path, monkeypatch):
-    state, slot = _tainted(tmp_path, monkeypatch)
-    store = state.sessions.get_slack_link.__self__
-    store.delete(effective_session_key(slot))
-    assert _relink_in_owner_dm(state, slot) == ROOM
-
-
-def test_the_fact_survives_a_takeover_by_another_session(tmp_path, monkeypatch):
-    """The thread is handed to another tab (handoff, rival eviction): both keep their facts."""
-    state = _slack_state(tmp_path, monkeypatch)
-    first = _tab(state, "chat-first")
-    _link(state, first, channel="C0PUBLIC01")
-    second = _tab(state, "chat-second")
-    state.link_slack(second.key, ANCHOR, "C0PUBLIC01")
-    assert state.sessions.get_slack_link(effective_session_key(first)) == ("", "")
-    assert _room(first) and _room(second)
-    assert _relink_in_owner_dm(state, first) == ROOM
-
-
-def test_the_fact_survives_a_restore_of_the_session_map(tmp_path, monkeypatch):
-    """A session map restored from a backup taken before the room link holds no row
-    for it; the fact is in its own file, which a map restore does not replace."""
-    state = _slack_state(tmp_path, monkeypatch)
-    slot = _tab(state)
-    _link(state, slot, channel="C0PUBLIC01")
-    store = state.sessions.get_slack_link.__self__
     key = effective_session_key(slot)
-    # The restored map: the row as it was before the link, i.e. none.
-    store._data.pop(key, None)
-    store._thread_to_session.clear()
-    slot._slack_linked = False
-    slot._slack_thread_ts = ""
-    slot._slack_channel = ""
-    state._slack_to_slot.clear()
-    room_facts.reset_for_tests()
-    from kiro_crew.dashboard.session_control_parts.link_history_clause import install_classifier
-
-    install_classifier(state)
-    assert _room(slot)
-    assert _relink_in_owner_dm(state, slot) == ROOM
+    state.sessions.set_slack_link(key, "1796324300.000100", "C0PUBLIC01")
+    state.sessions.set_slack_link(key, ANCHOR, OWNER_DM)
+    assert sc.owner_dm_refusal(state, slot) == NOT_VERIFIED
 
 
-def test_a_row_from_before_the_upgrade_keeps_its_answer_until_it_changes(tmp_path, monkeypatch):
-    """Upgrade: no fact exists for a pre-upgrade row; a mirror on the owner's DM keeps
-    today's answer, and the first post-upgrade write records the link it replaces."""
-    state = _state(tmp_path, monkeypatch)
-    _owner_discord(state, dm_pairings=DISCORD_DM_PAIRING)
-    room_facts.set_classifier(lambda *a: True)  # the pre-upgrade build recorded nothing
-    slot = _mirrored_slot(state, "chat-conductor", ChannelLink("discord", channel_id="-1009"))
-    from kiro_crew.dashboard.session_control_parts.link_history_clause import install_classifier
-
-    install_classifier(state)
-    assert not _room(slot)
-    state.sessions.set_mirror_link(slot_history_key(slot), DISCORD_DM_CONVERSATION)
-    assert _room(slot)
-    assert sc.owner_dm_refusal(state, slot) == ROOM
-
-
-def test_an_unreadable_or_full_store_turns_the_exemption_off(tmp_path, monkeypatch):
+def test_a_restored_row_without_the_mark_is_not_exempt(tmp_path, monkeypatch):
+    """A row restored from a backup, or written before the upgrade, has no mark."""
     state = _slack_state(tmp_path, monkeypatch)
     slot = _tab(state)
     _link(state, slot)
+    store = state.sessions.get_slack_link.__self__
+    store._data[effective_session_key(slot)].pop("slack_owner_dm_mark")
+    assert sc.owner_dm_refusal(state, slot) == NOT_VERIFIED
+    assert not _creates(state, slot)
+
+
+def test_an_owner_lookup_that_misses_refuses_that_call_only(tmp_path, monkeypatch):
+    state = _slack_state(tmp_path, monkeypatch)
+    slot = _tab(state)
+    _link(state, slot)
+    key = effective_session_key(slot)
+    mark = state.sessions.slack_owner_dm_mark(key)
+    assert mark
+    state.owner_id = None
+    assert sc.owner_dm_refusal(state, slot) == NOT_VERIFIED
+    assert state.sessions.slack_owner_dm_mark(key) == mark
+    state.owner_id = OWNER
     assert sc.owner_dm_refusal(state, slot) == ""
-    monkeypatch.setattr(room_facts, "_full", True)
-    assert sc.owner_dm_refusal(state, slot) == ROOM
-
-
-def test_only_keys_that_could_be_exempt_are_recorded():
-    assert room_facts.could_be_exempt("dashboard:chat-1")
-    assert room_facts.could_be_exempt("chat-1")
-    assert room_facts.could_be_exempt("discord:kirocrew:direct:123:gen1")
-    assert not room_facts.could_be_exempt("discord:kirocrew:group:9:gen1")
-    assert not room_facts.could_be_exempt("slack:1796324248.053789")

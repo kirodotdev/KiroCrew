@@ -576,9 +576,6 @@ def _reset_kept_grants() -> None:
     chat_trust_restart = sys.modules.get("kiro_crew.dashboard.chat_trust_restart")
     if chat_trust_restart is not None:
         chat_trust_restart._reset_for_tests()
-    room_facts = sys.modules.get("kiro_crew.room_facts")
-    if room_facts is not None:
-        room_facts.reset_for_tests()
 
 
 @per_test_guard
