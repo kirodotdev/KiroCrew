@@ -26,6 +26,7 @@ from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _caller_key,
     _contained_channel_caller,
     _readmit_caller,
+    _refuse_non_internal,
     _worker_binding,
 )
 from kiro_crew.dashboard.handlers.work_ledger_recording import (
@@ -151,6 +152,9 @@ async def api_work_report(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first report's reply rather than a
     second report (``session_control_replay``).
     """
+    refused = _refuse_non_internal(request, "work_report")
+    if refused is not None:
+        return refused
     return await session_control_replay.once(
         request, "work_report", lambda: _work_report(request), readmit=_readmit_caller
     )

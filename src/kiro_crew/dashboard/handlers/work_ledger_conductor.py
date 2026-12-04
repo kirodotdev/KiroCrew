@@ -35,6 +35,7 @@ from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _code_channel_caller,
     _own_ledger,
     _readmit_caller,
+    _refuse_non_internal,
 )
 from kiro_crew.dashboard.handlers.work_ledger_read import (
     _MAX_EVENT_TAIL,
@@ -539,6 +540,9 @@ async def api_work_ledger_record(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first write's reply rather than a
     second write (``session_control_replay``).
     """
+    refused = _refuse_non_internal(request, "work_ledger_record")
+    if refused is not None:
+        return refused
     return await session_control_replay.once(
         request,
         "work_ledger_record",

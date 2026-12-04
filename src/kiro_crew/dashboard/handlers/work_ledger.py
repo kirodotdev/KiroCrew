@@ -86,6 +86,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _own_ledger,
         _reaches_a_channel,
         _readmit_caller,
+        _refuse_non_internal,
         _worker_binding,
         caller_admission_with_route,
         contained_channel_caller,

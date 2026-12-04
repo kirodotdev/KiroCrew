@@ -9,8 +9,10 @@ answers a resend from the first post's kept reply (``session_control_replay.once
 
 Driven end to end: the real tool, the real loopback client, the gateway's own runner,
 and the real routes and store. The stall is the board lock, held by the test, which
-is what a slower ledger write ahead of this one does. Only a lost post's client
-timeout is shortened; a resend keeps the wait the tool gives it.
+is what a slower ledger write ahead of this one does. Each test names the posts
+whose reply it loses, by write and attempt, and only those get a shortened client
+timeout; every other post keeps the wait the tool gives it. The last two tests call
+a route's gate directly, without the server.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew import mcp_core, mcp_work, mcp_work_once
 from kiro_crew import work_ledger as wl
+from kiro_crew.dashboard import session_control_replay as replay
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.slowloris import build_hardened_runner
 from kiro_crew.mcp_core_parts import gateway
@@ -109,13 +112,23 @@ async def _bound_item() -> str:
 
 
 class _Gateway:
-    """What the test server saw: each post's attempt as it arrived, each status as it ended."""
+    """What the test server saw: each post's ``(action, attempt)`` as it arrived, and
+    each reply's status and text as it ended."""
 
     def __init__(self) -> None:
         self.arrived: list[tuple[str, int]] = []
         self.finished: list[int] = []
-        #: Attempts whose client gives up after ``_LOST_S``.
-        self.lose: set[int] = {0}
+        self.replies: list[tuple[int, str]] = []
+        #: The ``(action, attempt)`` posts whose client gives up after ``_LOST_S``.
+        #: Keyed on the write as well as the attempt: each write of a verdict and its
+        #: close starts at attempt 0, and only the lost one may be cut short.
+        self.lose: set[tuple[str, int]] = set()
+
+
+def _write_of(body: dict[str, Any] | None) -> tuple[str, int]:
+    """A post's ``(action, attempt)``; a report carries no action."""
+    body = body or {}
+    return str(body.get("action") or "report"), int(body.get(mcp_work_once.ATTEMPT_FIELD) or 0)
 
 
 @pytest_asyncio.fixture
@@ -127,14 +140,14 @@ async def gw(monkeypatch):
     async def _internal(request: web.Request, handler: Any) -> web.StreamResponse:
         # What ``token_auth`` sets for a verified internal-secret caller.
         request["internal_auth"] = True
-        body = await request.json()
-        seen.arrived.append((body.get("action") or "report", body[mcp_work_once.ATTEMPT_FIELD]))
+        seen.arrived.append(_write_of(await request.json()))
         try:
             resp = await handler(request)
         except BaseException:
             seen.finished.append(-1)
             raise
         seen.finished.append(resp.status)
+        seen.replies.append((resp.status, getattr(resp, "text", None) or ""))
         return resp
 
     app = web.Application(middlewares=[_internal])
@@ -156,7 +169,7 @@ async def gw(monkeypatch):
     def _post(
         path: str, body: dict | None = None, *, session_key: str | None = None, timeout: float = 30
     ) -> dict:
-        if (body or {}).get(mcp_work_once.ATTEMPT_FIELD) in seen.lose:
+        if _write_of(body) in seen.lose:
             timeout = _LOST_S
         return _REAL_POST(path, body, session_key=session_key, timeout=timeout)
 
@@ -172,18 +185,20 @@ def _tool(name: str, args: dict[str, Any]) -> asyncio.Future[str]:
     return asyncio.ensure_future(asyncio.to_thread(mcp_work._call_tool_inner, name, args))
 
 
-async def _first_reply_lost(seen: _Gateway, name: str, args: dict[str, Any]) -> str:
+async def _first_reply_lost(
+    seen: _Gateway, name: str, args: dict[str, Any], *, write: str = ""
+) -> str:
     """Call *name* while a slower write holds the board, until its resend arrives.
 
-    The first post's reply is lost; the resend waits on that post, which finishes once
-    the test lets go of the lock.
+    The reply of *write*'s first post (by default the call's own action, or
+    ``report``) is lost; the resend waits on that post, which finishes once the test
+    lets go of the lock. Every other post keeps the wait the tool gives it.
     """
+    lost = write or str(args.get("action") or "report")
+    seen.lose = {(lost, 0)}
     async with routes._board_lock(CONDUCTOR):
         call = _tool(name, args)
-        await async_wait_until(
-            lambda: any(attempt == 1 for _action, attempt in seen.arrived),
-            describe=lambda: seen.arrived,
-        )
+        await async_wait_until(lambda: (lost, 1) in seen.arrived, describe=lambda: seen.arrived)
     return await await_until(call, what=f"the {name} call")
 
 
@@ -239,7 +254,7 @@ async def test_a_conductor_write_whose_first_reply_was_lost_is_recorded_once(gw,
 async def test_when_every_reply_is_lost_the_tool_says_it_may_still_be_recorded(gw):
     """No resend gets an answer in time either; the report still lands once."""
     item_id = await _bound_item()
-    gw.lose = set(range(mcp_work_once.MAX_ATTEMPTS))
+    gw.lose = {("report", attempt) for attempt in range(mcp_work_once.MAX_ATTEMPTS)}
     sent = {"status": "question", "summary": "repro ready; options A/B/C"}
 
     async with routes._board_lock(CONDUCTOR):
@@ -263,7 +278,7 @@ async def test_a_close_with_a_verdict_lands_both_writes_once(gw, monkeypatch):
     monkeypatch.setattr(mcp_work, "_strict_caller", lambda: (CONDUCTOR, ""))
     args = {"action": "close", "item_id": item_id, "state": "accepted", "verdict": "pass"}
 
-    reply = await _first_reply_lost(gw, "work_ledger_record", args)
+    reply = await _first_reply_lost(gw, "work_ledger_record", args, write="verdict")
 
     assert reply.startswith(f"Recorded close. item={item_id} state=accepted"), reply
     assert gw.arrived == [("verdict", 0), ("verdict", 1), ("close", 0)]
@@ -272,6 +287,63 @@ async def test_a_close_with_a_verdict_lands_both_writes_once(gw, monkeypatch):
         "close",
     ]
     assert len(_events(item_id, "verdict")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_resend_from_a_caller_refused_since_the_first_post_gets_no_replay(gw, monkeypatch):
+    """The resend passes the caller gate again: a kept reply never reaches a session
+    the gate now refuses, here one switched to a restricted mode between the posts."""
+    item_id = await _bound_item()
+    sent = {"status": "question", "summary": "repro ready; options A/B/C"}
+    gw.lose = {("report", 0)}
+    real_lock = routes._board_lock
+    queued = asyncio.Event()
+
+    def _lock(slot: str) -> Any:
+        # The first post asks for the board only after it passed the caller gate.
+        queued.set()
+        return real_lock(slot)
+
+    async with real_lock(CONDUCTOR):
+        monkeypatch.setattr(routes, "_board_lock", _lock)
+        call = _tool("work_report", sent)
+        await await_until(queued, what="the first post reaching the board lock")
+        await async_wait_until(lambda: ("report", 1) in gw.arrived, describe=lambda: gw.arrived)
+        monkeypatch.setattr(routes, "_is_restricted_session", lambda *a: True)
+    reply = await await_until(call, what="the work_report call")
+
+    await async_wait_until(lambda: len(gw.replies) == 2, describe=lambda: gw.replies)
+    # The first post's 200 (its client already gone) and the resend's refusal.
+    assert sorted(status for status, _text in gw.replies) == [200, 403], gw.replies
+    refused = json.loads(next(text for status, text in gw.replies if status == 403))
+    assert refused["code"] == "restricted_session", refused
+    assert "replay" not in refused, refused
+    # The first post landed; the tool, told nothing about it, does not call it failed.
+    assert reply.startswith("Error: no reply from the gateway after 2 tries"), reply
+    assert _events(item_id, "report") == [("question", sent["summary"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route, path",
+    [
+        (routes.api_work_report, "/api/work-ledger/report"),
+        (routes.api_work_ledger_record, "/api/work-ledger/record"),
+    ],
+)
+async def test_a_caller_without_the_internal_secret_keeps_no_reply(route, path):
+    """Refused before the replay table is touched, so it cannot fill the shared table."""
+    app = web.Application()
+    app["state"] = _state()
+    request = make_mocked_request("POST", path, app=app, headers={"X-Session-Key": WORKER})
+    body = {"status": "progress", "summary": "s", "request_id": "a" * 32, "request_attempt": 0}
+    request.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
+
+    resp = await route(request)
+
+    assert resp.status == 403
+    assert json.loads(resp.text)["code"] == "internal_auth_required"
+    assert not replay._kept
 
 
 @pytest.mark.asyncio
