@@ -64,6 +64,7 @@ export const UI_CONDITIONS = {
   // checked against its render site.
   // Sessions sidebar
   board_missing_state_lanes: 'one of the Board view’s default status columns was removed (this appears only then)',
+  has_session_favorites: 'at least one session favorite is saved (Save as favorite in a session’s ⋮ menu, or Settings → Chat → Favorite sessions)',
   // Composer
   response_running: 'the open session is answering right now',
   message_box_empty: 'nothing is waiting to send: no text in the message box and no attached file (with either, this place holds Queue or Steer instead)',

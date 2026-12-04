@@ -287,3 +287,30 @@ async def test_memory_switch_recreate_resolves_a_project_folder_agent(tmp_path, 
         body = await response.json()
     assert body["agent"] == "project-only"
     assert state._slots[body["key"]].project == str(project)
+
+
+@pytest.mark.asyncio
+async def test_a_create_that_names_its_project_resolves_a_project_folder_agent(
+    tmp_path, monkeypatch
+):
+    """A saved favorite carries the project its agent template is read from."""
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(
+        "kiro_crew.config.loader._materialized_kiro_agent",
+        lambda name, project_dir=None: (
+            name if name == "project-only" and project_dir == str(project) else ""
+        ),
+    )
+    state = _turn_state(tmp_path, monkeypatch)
+    app = _make_app_with_agent_routes(state)
+    request = {"agent": "project-only", "agent_kind": "template", "memory_mode": "temporary"}
+    async with TestClient(TestServer(as_owner(app))) as client:
+        refused = await client.post("/api/chat/slots", json=request)
+        assert refused.status == 409, await refused.text()
+        assert (await refused.json())["code"] == "agent_choice_unavailable"
+        response = await client.post("/api/chat/slots", json={**request, "project": str(project)})
+        assert response.status == 200, await response.text()
+        body = await response.json()
+    assert body["agent"] == "project-only"
+    assert state._slots[body["key"]].project == str(project)

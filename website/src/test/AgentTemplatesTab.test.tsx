@@ -1181,14 +1181,15 @@ describe('AgentTemplatesTab — the default custom agent bar (#18411)', () => {
     // bar without a second request, and a pick seeds that same entry.
     mockApi.defaultAgent.mockImplementation(() => new Promise(() => {}))
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    qc.setQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey, { default_agent: 'default', default_template: 'atlas', overridden: false })
+    qc.setQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey, { default_agent: 'default', default_template: 'atlas', default_template_stamp: 'atlas', overridden: false })
     render(<QueryClientProvider client={qc}><MemoryRouter><AgentTemplatesTab /></MemoryRouter></QueryClientProvider>)
     await waitFor(() => expect(trigger()).toHaveTextContent('atlas'))
     expect(mockApi.defaultAgent).not.toHaveBeenCalled()
     await pick('reviewer')
     await waitFor(() => expect(screen.getByTestId('default-template-saved')).toBeInTheDocument())
-    // The refetch never answers: the seeded shared entry is what the select shows.
-    expect(qc.getQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey)).toEqual({ default_agent: 'default', default_template: 'reviewer', overridden: false })
+    // The refetch never answers: the seeded shared entry is what the select shows,
+    // and its stamp moved with it, so Save as favorite meanwhile reads the new default.
+    expect(qc.getQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey)).toEqual({ default_agent: 'default', default_template: 'reviewer', default_template_stamp: 'reviewer', overridden: false })
     expect(trigger()).toHaveTextContent('reviewer')
     const defaultKeys = qc.getQueryCache().getAll().map(q => q.queryHash).filter(h => h.includes('default'))
     expect(defaultKeys).toEqual([JSON.stringify(defaultAgentQuery.queryKey)])

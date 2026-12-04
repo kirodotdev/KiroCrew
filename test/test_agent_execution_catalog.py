@@ -174,6 +174,45 @@ async def test_catalog_uses_requesting_project_and_preserves_scope(catalog, tmp_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "user, key, expected",
+    [
+        # The owner's read of a chat names the agent and the project its rows were
+        # listed for, as the slot holds them (a trailing space kept, a field the
+        # slot lacks answered empty).
+        (
+            "catalog-owner",
+            "dashboard:chat-spaced",
+            {"agent": "reviewer", "agent_kind": "template", "project": "SPACED"},
+        ),
+        ("catalog-owner", "dashboard:chat-empty", {"agent": "", "agent_kind": "", "project": ""}),
+        # No chat, or a reader who sees masked values, gets none of it.
+        ("catalog-owner", None, None),
+        ("someone-else", "dashboard:chat-spaced", None),
+    ],
+)
+async def test_the_owners_chat_read_names_the_binding_it_listed(
+    catalog, tmp_path, user, key, expected
+):
+    spaced = f"{tmp_path} "
+    catalog.state._slots["chat-spaced"] = SimpleNamespace(
+        project=spaced, agent="reviewer", agent_kind="template", _app=""
+    )
+    catalog.caller.user = user
+    headers = {"X-Session-Key": key} if key else {}
+    async with TestClient(TestServer(catalog.app)) as client:
+        response = await client.get("/api/agents/catalog", headers=headers)
+        assert response.status == 200
+        body = await response.json()
+    if expected is None:
+        assert "session_source" not in body
+    else:
+        if expected["project"] == "SPACED":
+            expected = {**expected, "project": spaced}
+        assert body["session_source"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "case, scoped",
     [
         ("owner", True),

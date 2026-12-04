@@ -6913,6 +6913,94 @@ The turn's text loses kiro-cli's complete `[STEERING steer-…]` acks (`messagin
 
 ### Frontend (React SPA)
 
+The **Favorite sessions** editor and the **New chat with favorite** menu show
+the saved agent ID in each favorite's summary. A named favorite shows its
+summary below its label; an unnamed one shows agent · model on its first line
+and effort · memory mode on the second (`favoriteRowLines`). Both lines wrap
+rather than truncate, so two favorites that differ only there never read the
+same. The editor writes the whole list, so each add, edit, move and remove is
+applied to the list read fresh from `GET /api/dashboard/config` just before the
+write, never to the page's cached copy: a favorite another tab saved
+meanwhile survives, and the changed row is found there again by value. The
+write names the list it was built on (`session_favorites_base`); the PUT
+compares it with the stored list under the config locks and, when another save
+changed it in between, writes nothing and answers 409
+`session_favorites_changed`, and the editor applies its change again to a fresh
+read (`saveFavorites`, three tries). Such a write carries two full lists, so
+the PUT's body cap is the shared 64 KB plus twice
+`SESSION_FAVORITES_MAX_JSON_BYTES`, the most bytes one accepted list takes as
+JSON. It counts every character at 12 bytes, the surrogate-pair escape a
+client such as Python's `json.dumps` sends for one outside the Basic
+Multilingual Plane, so a full list saves rather than answering 413 whichever
+client spelled it. A favorites list `config.local.json` sets is refused with
+409 `config_overlay_owned` before the base is compared, as every overlay-owned
+dashboard key is, so the editor reports the overlay instead of retrying. The
+list holds each favorite once (`session_favorite_key`: every field, the label
+included), so that lookup is exact: the editor drops a repeat before it writes,
+`PUT /api/dashboard/config` refuses one with field `<index>.duplicate`, and the
+load-time coercer keeps a repeated favorite's first copy. A Bot and an agent
+template of one saved name read the same, so where the shown list holds both,
+each of those rows names its kind, and two projects of one folder name (two
+checkouts called `service`) each show their whole path (`favoriteClashes`). Opening the add or edit form loads the agent roster
+for the picker and offers Retry beside the draft if that read fails. A favorite
+records no harness: the menu lists every favorite enabled, and a pick sends its
+model to the create as a hand-picked model goes, whichever harness is active.
+The create menu leaves **New chat with favorite** out while none is saved, as
+it leaves **New chat in folder** out with no folder; a failed favorites read
+still draws it, with Retry. **Manage favorites…** navigates to Settings ▸ Chat ▸
+Favorite sessions. **Save as favorite** (`?favorite_from=<slot key>`) prefills
+the form from that session's row in the slot store only, opens nothing when the
+row is not there or the list already holds 20 (the page's limit hint shows),
+and the param is dropped once read. A session stamped with the default
+template (an agent-less New) saves as "the default agent", with no agent and no
+project, so a per-chat session folder never becomes every later chat's; the
+stamp is compared with `default_template_stamp` from `GET
+/api/config/default-agent`, the name the spec declares, since
+`agent.default_agent` may spell its file stem. A template the session's
+catalog lists with `scope: "project"` is never taken for that stamp, even under
+the default's name: it is the project's own spec and keeps its agent and
+project. A session on any other agent template saves a `project` only when that
+session's own agent catalog (read by its slot key) lists the template with
+`scope: "project"`, a project spec that may shadow a global one of the same
+name: the one case the template that runs needs that directory. The agent,
+its kind and the project saved are the catalog's `session_source`, the chat's
+binding as its slot held it when those rows were listed (sent on the owner's
+read of a chat only), never the slot row in the store, which can be older or
+newer than the catalog while the chat moves; so a template's scope, its name
+and its directory always come from one answer, and an answer without the field
+saves no project. A Bot that
+shares the name neither counts nor hides the template, as the name-folded
+roster does. The prefill waits for that catalog and `GET
+/api/config/default-agent`, and a failed catalog read saves no project. A pick
+sends it with `projectAtCreate`, which skips the default folder and
+the previous chat's directory, and the server checks it as it checks any create
+that names a project. The loader keeps `project` only on a `template` favorite,
+only as an absolute path, and as written (it trims every other field); the
+summary names its folder after the agent, and picking another agent in the
+form drops it. A relayed pane (`isRelayedPane`) leaves such favorites out of the
+create menu, since the create route binds no project for one. A favorite's
+`model` is any id the model list advertises, up to 255 characters with no
+control character, as the create route takes any string. A framed or embedded pane (popout,
+desktop agent, `/embed/`; `isFramedOrEmbeddedPath`) offers neither **Save as
+favorite** nor **Manage favorites…**, since both lead to Settings, which such a
+pane does not show. A stored `memory_mode` of `persistent` is refused like any
+unknown mode. When the form names a model that takes no reasoning effort
+(`modelSupportsEffort`: older Haiku, the third-party families), the effort
+picker offers only the default and says the setting does not apply; picking
+such a model clears the level, and a level already saved on one stays visible
+and blocks Save until it is cleared. With no model chosen, or `auto`, every
+level is offered and kept: the model is picked when the chat starts, whether
+it takes the level there depends on the harness, and the chat's own effort
+control says so when the running model leaves it unapplied. Past the 20-row
+cap the loader counts the stored rows it drops without keeping their keys,
+and says one over-long list once (`_OVERFLOW_WARNED` holds only the last one
+reported). In the create menu, a pick
+with Cmd/Ctrl (plus Shift for the active tab) opens the chat as a tab through
+`createTabModeForClick` when the sidebar has a tab strip, and the rows say the
+gateway is connecting rather than offline while the first socket opens. A list
+of favorites longer than its box fades at the bottom (`MORE_BELOW_MASK`), with
+**Manage favorites…** outside the faded box.
+
 Redaction details cards hand keyboard focus from their opener into the card
 after its reveal. The reply's `RedactionProvider` records that opener; a delayed
 handoff runs only while the same card is open and focus is still on that opener

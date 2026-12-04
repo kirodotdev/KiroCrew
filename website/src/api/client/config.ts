@@ -315,10 +315,11 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     saveAgentConfig: (config: object) => put('/api/agent/config', { config }).then(j),
     // One readout for both defaults: `default_agent` is the default crewmate,
     // `default_template` the template a session runs when nothing names one
-    // (the effective name, a deleted template's fallback included).
+    // (the effective name, a deleted template's fallback included), and
+    // `default_template_stamp` the name an agent-less slot is stamped with.
     // `overridden` says config.local.json pins the template, so a template
     // write is refused; `override_path` names that file (owner only).
-    defaultAgent: () => fetch('/api/config/default-agent').then(j) as Promise<{ default_agent: string; default_template: string; overridden: boolean; override_path?: string }>,
+    defaultAgent: () => fetch('/api/config/default-agent').then(j) as Promise<{ default_agent: string; default_template: string; default_template_stamp?: string; overridden: boolean; override_path?: string }>,
     /** The default for NEW SESSIONS is a template (`agent.default_agent`); a
      *  crewmate alias sets the roster's default crewmate instead. `agent_kind`
      *  names which the caller means when a template and a crewmate share a name. */

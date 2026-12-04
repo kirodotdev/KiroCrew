@@ -54,6 +54,18 @@ import { registerModuleStateReset } from '../lib/moduleStateReset'
  *   across a scope switch like `displayAgents`. Display-only: the session list
  *   reads it to mark a session whose agent has a same-name crewmate/custom-agent
  *   pair with the memory it runs on.
+ * @returns `templateScopes` — every template row the catalog listed, name to the
+ *   scope it resolves from (`project` or `global`; a project template shadows a
+ *   global one of its name), read before any fold or filter: a member of the
+ *   same name does not hide one (as it does in `agents`), and neither does being
+ *   a conductor (as it does in `choices`). For callers that ask where a template
+ *   of a name comes from in this scope, not what a picker offers.
+ * @returns `sessionSource` — the chat's agent, agent kind and project as the
+ *   server held them when it listed these very rows (the owner's read of a chat
+ *   only; null otherwise or before a read). Set and cleared together with the
+ *   rows, so the two always come from one answer: a caller that pairs a
+ *   template's scope with an agent and a directory reads them here, not from a
+ *   slot row that may be older or newer than the catalog.
  * @returns `error` — the catalog fetch FAILED, as distinct from an install that
  *   genuinely has one agent. The two used to be the same observation: the fetch
  *   swallowed its rejection and left `agents` empty, so every caller rendered a
@@ -101,6 +113,29 @@ function readCatalog(sessionKey?: string): ReturnType<typeof api.agentCatalog> {
 
 /** `next` unless it is structurally equal to `prev`, in which case `prev`. */
 function keepIfEqual(prev: KiroCrewAgent[], next: KiroCrewAgent[]): KiroCrewAgent[] {
+  return jsonEqual(prev, next) ? prev : next
+}
+
+/** A chat's binding as the catalog listed it: its agent, agent kind and project. */
+export interface SessionSource {
+  agent: string
+  /** '' for a kind the client does not know, as a slot row with none has. */
+  agent_kind: '' | 'member' | 'template'
+  project: string
+}
+
+/** The catalog's `session_source`, each field a string ('' when absent); null when
+ *  the answer carries none (no chat named, or a reader who sees masked values). */
+function readSource(raw: unknown): SessionSource | null {
+  if (!raw || typeof raw !== 'object') return null
+  const text = (v: unknown) => (typeof v === 'string' ? v : '')
+  const r = raw as Record<string, unknown>
+  const kind = r.agent_kind === 'member' || r.agent_kind === 'template' ? r.agent_kind : ''
+  return { agent: text(r.agent), agent_kind: kind, project: text(r.project) }
+}
+
+/** `prev` when it holds the same binding as `next`, so a re-read changes no identity. */
+function sameSource(prev: SessionSource | null, next: SessionSource | null): SessionSource | null {
   return jsonEqual(prev, next) ? prev : next
 }
 
@@ -163,6 +198,7 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
   const lastTrigger = useRef(refreshTrigger)
   const lastReloadTick = useRef(reloadTick)
   const loadedOnce = useRef(false)
+  const [sessionSource, setSessionSource] = useState<SessionSource | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -184,6 +220,7 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
       lastKey.current = sessionKey
       lastProject.current = projectDir
       setChoices(NO_CHOICES)
+      setSessionSource(null)
       // The previous scope's verdict says nothing about this one.
       setError(false)
     }
@@ -204,6 +241,8 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
       // held array then keeps every memo downstream of it, including the
       // sidebar's per-row shell, so an unchanged roster re-renders no row.
       setChoices(prev => keepIfEqual(prev, rows))
+      // In the same batch as the rows: the binding they were listed for.
+      setSessionSource(prev => sameSource(prev, readSource(d.session_source)))
       setDisplayChoices(prev => keepIfEqual(prev, rows))
       setDefaultAgent(d.default_agent || '')
       setError(false)
@@ -233,6 +272,10 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
   }, [refreshTrigger, sessionKey, projectDir, reloadTick])
 
   const agents = useMemo(() => foldByName(choices), [choices])
+  const templateScopes = useMemo<ReadonlyMap<string, string>>(
+    () => new Map(choices.filter(c => c.selection_kind === 'template').map(c => [c.name, c.scope ?? ''] as const)),
+    [choices],
+  )
   const displayAgents = useMemo(() => foldByName(displayChoices), [displayChoices])
   // Filtered AFTER the fold, so hiding a member from the pop-up never changes
   // which row a bare name resolves to for the name-only consumers.
@@ -250,7 +293,7 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
     [displayChoices, memberChoices, defaultWorkspace, crewCatalogKey, crewMode],
   )
 
-  return { agents, displayAgents, choices: pickerChoices, displayChoices: displayPickerChoices, defaultAgent, error, reload, reloading }
+  return { agents, displayAgents, choices: pickerChoices, displayChoices: displayPickerChoices, templateScopes, sessionSource, defaultAgent, error, reload, reloading }
 }
 
 /**
