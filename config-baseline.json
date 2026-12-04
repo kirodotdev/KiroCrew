@@ -564,7 +564,7 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: company SSO start URL",
-      "help": "The IAM Identity Center access portal URL the Company SSO sign-in form starts filled in with, such as https://your-company.awsapps.com/start. The form stays editable, and the URL this browser last submitted still comes first. Empty uses the edition's default; the public build has none, so the field starts empty. A URL sign-in would refuse is ignored.",
+      "help": "The IAM Identity Center access portal URL the Company SSO sign-in form starts filled in with, such as https://your-company.awsapps.com/start. The form stays editable, and the URL of this browser's last successful company sign-in still comes first. Empty uses the edition's default; the public build has none, so the field starts empty. A URL sign-in would refuse is ignored.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
