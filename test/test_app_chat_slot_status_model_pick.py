@@ -181,3 +181,73 @@ def test_a_slot_the_app_does_not_own_answers_no_status_at_all():
     slot._model_pick_gen = 9
     slot._queue = [{"content": SECRET, "_on_consumed": _callback}]
     assert ChatSlotSDK(APP).status(_State(slot), slot.key) is None
+
+
+# ── the gateway's own slot, its writers and the status together ─────────────
+
+
+@pytest.fixture
+def real_slot(tmp_path, monkeypatch):
+    """A slot of the gateway's own registry, stamped with the app, and its state."""
+    from chat_test_helpers import _make_state
+
+    # The picker's id rule and the session reset are the set_model tests' subject;
+    # here they only have to let the pick land.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_handlers._model_rejected_reason", lambda model, **_kw: None
+    )
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.session_control.arm_model_switch_reset", lambda state, slot: None
+    )
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot(name=f"{APP}-worker", app=APP)
+    return state, slot
+
+
+def test_the_gateways_slot_answers_each_field_from_its_own_writers(real_slot):
+    state, slot = real_slot
+    sdk = ChatSlotSDK(APP)
+
+    def read() -> dict[str, Any]:
+        status = sdk.status(state, slot.key)
+        assert status is not None
+        return {
+            field: status[field]
+            for field in (
+                "model_pick_generation",
+                "model_pick_by_runtime",
+                "model_withheld",
+                "retry_queued",
+            )
+        }
+
+    start = read()
+    assert start == {
+        "model_pick_generation": 0,
+        "model_pick_by_runtime": False,
+        "model_withheld": None,
+        "retry_queued": False,
+    }
+    # The app's own pick, through set_model.
+    assert sdk.set_model(state, slot, "probe-model-a") == ""
+    assert read()["model_pick_generation"] == 1
+    assert read()["model_pick_by_runtime"] is False
+    # The provider switch's own write, as server_runtime/config_watch.py makes it.
+    slot.model = ""
+    slot._model_pick_gen += 1
+    slot._model_runtime_pick_gen = slot._model_pick_gen
+    assert (read()["model_pick_generation"], read()["model_pick_by_runtime"]) == (2, True)
+    # A person's pick after it, and the session's verdict on that model.
+    slot.model = "probe-model-b"
+    slot._model_pick_gen += 1
+    slot.record_model_withheld(True)
+    assert read()["model_pick_by_runtime"] is False
+    assert read()["model_withheld"] is True
+    # The runner's retry of a message sent with a consumption callback.
+    fired: list[bool] = []
+    slot.queue_insert(0, SECRET, on_consumed=fired.append)
+    assert read()["retry_queued"] is True
+    assert SECRET not in repr(sdk.status(state, slot.key))
+    slot.queue_pop(0)
+    assert read()["retry_queued"] is False
+    assert fired == []
