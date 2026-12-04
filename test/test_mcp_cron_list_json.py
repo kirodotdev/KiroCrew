@@ -21,7 +21,9 @@ So the tests here pin three things:
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
 from unittest.mock import patch
 
 import pytest
@@ -338,6 +340,26 @@ class TestValidationSurface:
         spec = next(t for t in mcp_cron._list_tools() if t["name"] == "cron_list")
         assert "json" in spec["inputSchema"]["properties"]
         assert "history_available" in spec["inputSchema"]["properties"]["json"]["description"]
+
+
+class TestOneRefusedJobKeepsTheRest:
+    """A job the gateway refuses (gone after a one-shot run) is skipped, not fatal."""
+
+    def test_the_other_jobs_history_is_still_read(self) -> None:
+        def _open(req, timeout):
+            if "/api/crons/gone/" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+            return io.BytesIO(json.dumps({"runs": [{"summary": "ok"}]}).encode())
+
+        with (
+            patch.object(mcp_cron, "resolve_serving_port", return_value=5476),
+            patch.object(mcp_cron, "read_local_secret", return_value="s3"),
+            patch.object(mcp_cron, "loopback_urlopen", side_effect=_open),
+        ):
+            stats, reason = mcp_cron._fetch_history_stats(["gone", "kept"])
+        assert set(stats) == {"kept"}
+        assert stats["kept"]["runs"] == 1
+        assert reason == "the gateway refused the run-history read for gone (HTTP 403)"
 
 
 class TestTheHistoryReadNamesTheCaller:
