@@ -29,6 +29,7 @@ export const CARD_KINDS = [
   'crewmate.check_ins',
   'crewmate.dashboard_page',
   'crewmate.memory',
+  'memory.send',
   'template.update',
   'template.mcp_server',
   'mcp.install',
@@ -70,7 +71,7 @@ export interface CardChange {
   /** A memory card's row: its place in the bot's list, what it does, and whether it is ticked. */
   index?: number
   memory_kind?: 'fact' | 'episode' | 'directive'
-  action?: 'delete' | 'edit'
+  action?: 'delete' | 'edit' | 'send'
   included?: boolean
 }
 
@@ -301,6 +302,10 @@ export function applyCardUpdate(queryClient: QueryClient, card: unknown): void {
   if (card.kind === 'crewmate.memory' && (card.status === 'applied' || card.status === 'partial') && typeof card.params?.store === 'string') {
     void queryClient.invalidateQueries({ queryKey: ['memory-records', card.params.store] })
     void queryClient.invalidateQueries({ queryKey: ['member-memory', card.params.store] })
+    for (const prefix of MEMORY_QUERY_PREFIXES) void queryClient.invalidateQueries({ queryKey: prefix })
+  }
+  // A Send started a copy into another bot's memory: that bot's lists and copy rows.
+  if (card.kind === 'memory.send' && card.status !== 'pending') {
     for (const prefix of MEMORY_QUERY_PREFIXES) void queryClient.invalidateQueries({ queryKey: prefix })
   }
 }

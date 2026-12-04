@@ -3,7 +3,7 @@ import { Archive, Clock, Square } from 'lucide-react'
 
 import ErrorNotice from '../../components/ErrorNotice'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
-import { fmtPercent } from '../../i18n/format'
+import { fmtNumber, fmtPercent } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { noticeKindOf } from '../../lib/systemNotice'
@@ -246,9 +246,34 @@ function MemoryChangeNotice({ message }: { message: ChatMessage }) {
   return <NoticeCard content={memoryChangeNoticeText(message)} tone="info" />
 }
 
+/** A `memory_received` row: who sent memories into this bot's memory, and how many. */
+export function memoryReceivedNoticeText(message: ChatMessage): string {
+  const raw = message.meta?.memory_received as Record<string, unknown> | undefined
+  if (!raw) return message.content
+  const n = (k: string) => (typeof raw[k] === 'number' ? (raw[k] as number) : 0)
+  const there = n('existing') + n('kept_own')
+  const count = n('copied') + there
+  const sender = typeof raw.sender === 'string' ? raw.sender : ''
+  const first = sender
+    ? i18nT('components.changeCards.memory_received_from', { name: sender, count, formatted: fmtNumber(count) })
+    : i18nT('components.changeCards.memory_received_global', { count, formatted: fmtNumber(count) })
+  if (!there) return first
+  // Sentences ending in a full-width stop join with no space (zh, ja).
+  const gap = /[。！？]$/.test(first) ? '' : ' '
+  return `${first}${gap}${i18nT('components.changeCards.memory_received_existing', { count: there, formatted: fmtNumber(there) })}`
+}
+
+function MemoryReceivedNotice({ message }: { message: ChatMessage }) {
+  useLanguageGeneration()
+  return <NoticeCard content={memoryReceivedNoticeText(message)} tone="info" />
+}
+
 export function SystemNoticeRow({ message, disclosureKey }: { message: ChatMessage; disclosureKey?: string }) {
   if (noticeKindOf(message) === 'memory_change') {
     return <MemoryChangeNotice message={message} />
+  }
+  if (noticeKindOf(message) === 'memory_received') {
+    return <MemoryReceivedNotice message={message} />
   }
   if (noticeKindOf(message) === 'compaction') {
     return (

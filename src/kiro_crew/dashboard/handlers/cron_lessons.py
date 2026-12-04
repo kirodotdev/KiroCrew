@@ -1381,6 +1381,7 @@ async def api_lessons(request: web.Request) -> web.Response:
         tier: tuple[str, str | None] | None = None,
         applies: object = None,
         source: object = None,
+        key: object = None,
     ) -> dict:
         """One sanitization chokepoint for every branch of this endpoint.
 
@@ -1440,6 +1441,10 @@ async def api_lessons(request: web.Request) -> web.Response:
             result["applies"] = authored_applies
         if isinstance(source, str) and source.strip():
             result["source"] = _redact_memory_field(source.strip())[:64]
+        # A vector row's memory key (``lesson.<hash>``): how a memory.send card
+        # names the lesson. A JSONL row has none.
+        if isinstance(key, str) and key:
+            result["key"] = key
         if contains_volatile_lesson_fact(rule, negative):
             result["withheld_reason"] = "volatile_session_fact"
         return result
@@ -1533,6 +1538,7 @@ async def api_lessons(request: web.Request) -> web.Response:
                 raw_scope,
                 applies=raw_applies,
                 source=e.get("source"),
+                key=e.get("key"),
             )
         )
     # The population is measured by the rows THIS list renders: everything

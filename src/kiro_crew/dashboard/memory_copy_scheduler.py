@@ -503,6 +503,19 @@ class CopyScheduler:
             self._requeue(key, PAUSE_SECS)
         else:
             self._done(key)
+            if after["phase"] in ("done", "ended"):
+                await self._tell_receiver(tier, after)
+
+    async def _tell_receiver(self, tier: Any, job: dict) -> None:
+        """Tell the receiving bot once that a ``memory.send`` card's copy ended."""
+        from kiro_crew.dashboard import memory_send_notice
+
+        try:
+            note = await self._worker.call(jobs.take_note, tier, job["job_id"])
+            if note is not None:
+                await memory_send_notice.post(self._state, note, job)
+        except Exception:  # noqa: BLE001 -- the copy is committed; only the notice is lost
+            logger.debug("memory send notice skipped", exc_info=True)
 
     async def _failed(self, key: tuple[str, str], exc: BaseException) -> None:
         if jobs.busy(exc):
