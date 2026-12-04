@@ -30,6 +30,8 @@ import { useChatPopouts } from '../hooks/useChatPopouts'
 import { SessionRefStageContext } from './sessionRefStage'
 
 import { uiLocation } from '../uiLocations/uiLocation'
+import SaveAsFavoriteItem from './SaveAsFavoriteItem'
+import { useInRouterContext } from 'react-router-dom'
 import { i18nT } from '../i18n/t'
 import { slotRowByKey } from '../store/slotIndex'
 import { isMateManaged } from '../utils/mateFolders'
@@ -198,6 +200,9 @@ export default function SessionActionsMenu({
   const { open: openTagPopover } = useTagPopover()
   const newFolderMove = useNewFolderMove()
   const canStageSessionRef = React.useContext(SessionRefStageContext)
+  // "Save as favorite" navigates to Settings, which needs a router; a host
+  // without one (an embedded pane) leaves the row out.
+  const inRouter = useInRouterContext()
 
   // Store-derived per-slot state: the canonical live source, matching exactly
   // what the action handlers read at call time (so a label never drifts from
@@ -319,6 +324,7 @@ export default function SessionActionsMenu({
       <Item key="pin" {...offlineMenuRow(connected, i18nT('utils.offline.change_pin'), isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin'), () => togglePin(slotKey))} {...uiLocation('sessions.row-menu.pin')}>
         <Pin size={13} className="shrink-0 text-muted" /> {isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin')}
       </Item>,
+      inRouter && <SaveAsFavoriteItem key="save-favorite" Item={Item} slotKey={slotKey} />,
       // Per-row mute, keyed to THIS row's slotKey (not the active tab), so a
       // background session can be silenced while the user works elsewhere.
       <Item key="mute" {...offlineMenuRow(connected, i18nT('utils.offline.change_mute'), isMuted ? i18nT('components.sessionActionsMenu.unmute') : i18nT('components.sessionActionsMenu.mute'), () => toggleMuted(slotKey))}>

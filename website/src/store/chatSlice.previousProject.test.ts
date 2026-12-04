@@ -2,9 +2,9 @@ import { configureStore } from '@reduxjs/toolkit'
 
 /* `dashboard.new_chat_previous_project`: a create sends `previous_slot` (the chat open
  * when it started) only at an entry point that asks (`previousProject: true`), only
- * when this create already read the config and it says on or passed its own
- * non-persistent memory mode, only with a chat open and no project of its own. A
- * persistent plain New with the setting off sends what it sent before. */
+ * when the config it read says on (a create naming persistent reads it for this) or
+ * it passed its own non-persistent memory mode, only with a chat open and no project
+ * of its own. A persistent plain New with the setting off sends what it sent before. */
 
 const api = vi.hoisted(() => ({
   createChatSlot: vi.fn(),
@@ -52,7 +52,8 @@ describe('createSlot previous chat working directory', () => {
     ['setting on, the first-message create', true, 'OLD', { mode: '', startModeDefault: true }, undefined],
     ['setting on, a named project (a linked folder "+")', true, 'OLD', { ...IN, folder_id: 'f1', project: '/repo' }, undefined],
     ['setting on, a recreate', true, 'OLD', { ...IN, projectFromSlot: 'OLD' }, undefined],
-    ['setting on, an explicit persistent memory mode (no config read)', true, 'OLD', { ...IN, memory_mode: 'persistent' }, undefined],
+    ['setting on, an explicit persistent memory mode (a favorite saved on it)', true, 'OLD', { ...IN, memory_mode: 'persistent' }, 'OLD'],
+    ['setting off, an explicit persistent memory mode', false, 'OLD', { ...IN, memory_mode: 'persistent' }, undefined],
     ['setting off, New incognito with a chat open', false, 'OLD', { memory_mode: 'incognito', defaultFolder: true, startModeDefault: true, previousProject: true }, 'OLD'],
     ['setting off, a folder "+" New temporary, unlinked folder', false, 'OLD', { ...IN, folder_id: 'f1', memory_mode: 'temporary' }, 'OLD'],
     ['setting off, New incognito with no chat open', false, null, { memory_mode: 'incognito', previousProject: true }, undefined],

@@ -88,7 +88,9 @@ from kiro_crew.config.sections import (  # noqa: F401
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
     PREFERRED_LANGUAGES,
+    SESSION_FAVORITES_MAX,
     link_pattern_url_ok,
+    session_favorite_from_raw,
 )
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401

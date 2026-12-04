@@ -423,7 +423,9 @@ def test_sessions_in_english_and_chinese() -> None:
     assert en["title"] == "Sessions" and zh["title"] == "会话"
     assert zh["prose_locale"] == "en" and "prose_locale" not in en
     assert en["related"] == ["composer"]
-    by_id = {e["id"]: e for e in en["entries"]}
+    # The area spans more than one page, so read every page of it.
+    en_entries, _ = _listing("sessions", "en")
+    by_id = {e["id"]: e for e in en_entries}
     older = by_id["chat.older-sessions"]
     assert older["path"] == "Sessions > Older Sessions" and older["tier"] == "curated"
     assert older["needs"] == [
@@ -440,13 +442,15 @@ def test_sessions_in_english_and_chinese() -> None:
     zh_ids = {e["id"]: e for e in zh["entries"]}
     assert zh_ids["chat.older-sessions"]["path"].startswith("会话 > ")
     # A menu's items follow the menu.
-    order = [e["id"] for e in en["entries"]]
+    order = [e["id"] for e in en_entries]
     menu = order.index("sessions.create-menu")
-    assert order[menu + 1 : menu + 4] == [
+    items = [i for i in order if i.startswith("sessions.create-menu.")]
+    assert {
         "sessions.create-menu.incognito",
         "sessions.create-menu.new-folder",
         "sessions.create-menu.temporary",
-    ]
+    } <= set(items)
+    assert order[menu + 1 : menu + 1 + len(items)] == items
 
 
 def test_a_live_data_label_is_a_description_never_a_label() -> None:
