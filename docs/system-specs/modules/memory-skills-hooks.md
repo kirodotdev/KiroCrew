@@ -2634,7 +2634,12 @@ a selection of one page is one read), following the cursor over pages of at most
 2,000 (`PAGE_CAP`). Tiles are read nearest the middle of the view first, and each
 tile is drawn as it arrives: nothing waits for the full set. Nothing is drawn
 under the dots: a topic shows as its dots and its name alone, on the canvas's
-own background, so a tile that has not landed yet is empty canvas. A row that
+own background, so a tile that has not landed yet is empty canvas. A topic's
+name stands on one of its drawn memories, so a topic with none drawn yet has no
+name. A pass that starts with nothing drawn (no tile read and no held picture,
+so the first read of a store) shows the tab's loading line ("Loading graph
+data...") over the canvas's top left until that pass ends, so a half-read view
+reads as loading; a re-read with memories drawn shows none. A row that
 gains a vector is placed again and leaves its old slot empty until the next
 full build ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)).
 The tab keeps the last store's tiles while it is

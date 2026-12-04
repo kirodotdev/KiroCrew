@@ -296,6 +296,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const [tick, setTick] = useState(0)
   /** A node, search or box read that failed, with the step that tries it again. */
   const [liveError, setLiveError] = useState<{ error: unknown; retry: () => void; tiles?: true } | null>(null)
+  /** The first read of the store is under way: the tab's loading line shows over
+   *  the canvas until that pass ends. A re-read with memories drawn shows nothing. */
+  const [firstRead, setFirstRead] = useState(!firstCache)
   /** The canvas could not load or start (no WebGL, a failed chunk). */
   const [canvasError, setCanvasError] = useState<unknown>(null)
   /** Bumped by Refresh, so the search runs again too. */
@@ -729,7 +732,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const away = (t: Tile) => Math.hypot((t.box[0] + t.box[2]) / 2 - cx, (t.box[1] + t.box[3]) / 2 - cy)
     const queue = tiles.filter(t => !cacheRef.current.fresh(`${kindKey}|${t.key}`) && !inflight.current.has(`${kindKey}|${t.key}`))
       .sort((a, b) => away(a) - away(b))
-    if (!queue.length) { if (!inflight.current.size) pruneTiles(); return }
+    if (!queue.length) { if (!inflight.current.size) { pruneTiles(); setFirstRead(false) } return }
+    // A pass that starts with nothing drawn (no tile read, no held picture) is a
+    // first read: the half-drawn view says it is still loading until the pass ends.
+    if (!cacheRef.current.tileCount && !holdRef.current) setFirstRead(true)
     pass.running = true
     const readTile = async (tile: Tile) => {
       const key = `${kindKey}|${tile.key}`
@@ -767,7 +773,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (gen === fetchGen.current && missing) setLiveError({ error, retry: fetchVisible, tiles: true })
     }).finally(() => {
       pass.running = false
-      if (gen === fetchGen.current) pruneTiles()
+      if (gen === fetchGen.current) { pruneTiles(); if (!pass.again) setFirstRead(false) }
       // A tab that unmounted (its canvas destroyed) starts no new pass.
       if (pass.again) { pass.again = false; if (cosmosRef.current) liveFns.current.fetchVisible() }
     })
@@ -1458,6 +1464,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       {opened && <MemoryGraphDetail store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(opened.cluster)} phone={phone}
         onClose={() => setOpened(null)} onRefresh={reload} onForgotten={() => forgotten(opened.id)} />}
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
+        {firstRead && canvasError == null && <p role="status" data-testid="memory-graph-reading" className="m-0 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-muted shadow-sm">
+          {i18nT('pages.overview.memoryGraphTab.loading_graph_data')}
+        </p>}
         {/* How many memories are lit, said once, where the box count is. */}
         {lit && !picked && <div role="status" data-testid="memory-graph-lit" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">
           {i18nT('memoryPage.graph_found', { count: lit.total, formatted: fmtNumber(lit.total) })}

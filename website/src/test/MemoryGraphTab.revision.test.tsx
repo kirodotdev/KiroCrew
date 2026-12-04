@@ -828,4 +828,25 @@ describe('the fixes of the first CI round', () => {
     for (let i = 0; i < 10; i++) await act(async () => {})
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2)
   })
+
+  it('says the graph is loading while its first read runs, and not on a re-read with memories drawn', async () => {
+    let answer = { ...overview(), revision: 'R1' }
+    vi.mocked(api.memoryGraphOverview).mockImplementation((() => Promise.resolve(answer)) as never)
+    const held: (() => void)[] = []
+    vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(r => { held.push(() => r({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null })) })) as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    onTestFinished(() => { tab.unmount(); client.clear() })
+    await waitFor(() => expect(held).toHaveLength(1), LAZY_INIT)
+    expect(screen.getByTestId('memory-graph-reading')).toBeTruthy()
+    await act(async () => { for (const r of held.splice(0)) r() })
+    await drawn()
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-reading')).toBeNull())
+    // The store changed: its tiles are read again with every memory still drawn.
+    answer = { ...overview(), revision: 'R2' }
+    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await waitFor(() => expect(held).toHaveLength(1), LAZY_INIT)
+    expect(screen.queryByTestId('memory-graph-reading')).toBeNull()
+    expect(graph().positions.length).toBe(6)
+  })
 })
