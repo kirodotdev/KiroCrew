@@ -788,30 +788,39 @@ def send_block(session_key: str, log: Any = None, kinds: frozenset[str] = frozen
     said once in the chat. A failed read of the list or the store sends nothing and
     changes nothing, and so does a chat whose memory another provider serves.
     """
+    return _send(session_key, log, kinds)[0]
+
+
+def _send(session_key: str, log: Any, kinds: frozenset[str]) -> tuple[str, frozenset[str]]:
+    """:func:`send_block`'s text and the keys of the lessons it carries whole."""
     log = _log(log)
     try:
         binding = chat_binding(session_key, log)
         pins = load(session_key, log)
         if not pins.pins or not kinds:
-            return ""
+            return "", frozenset()
         if pins.store != binding.store:
             # Pins taken while the chat read another store name none of this one's.
-            return ""
+            return "", frozenset()
         vectors = _vectors_for(binding.store)
         if vectors is None:
-            return ""
+            return "", frozenset()
         settled = _settle(pins, vectors, now=time.time(), kinds=kinds)
     except Refused:
-        return ""
+        return "", frozenset()
     except Exception:
         logger.warning("pinned memory: not sent for %s", session_key, exc_info=True)
-        return ""
+        return "", frozenset()
     if settled.after != pins and save(session_key, pins, settled.after, log, binding=binding):
         for reason, pin in settled.said:
             if still_bound(binding):
                 _say(session_key, reason, pin, log)
     # The mode is checked once more right before the block leaves.
-    return render(settled.entries, settled.left_out) if still_bound(binding) else ""
+    if not still_bound(binding):
+        return "", frozenset()
+    # Only what is sent whole: a pin left out by the size guard stays in the ranked block.
+    sent = frozenset(pin.id for pin, _ in settled.entries if pin.kind in LESSON_KINDS)
+    return render(settled.entries, settled.left_out), sent
 
 
 # ── Per-process memory ──
@@ -859,10 +868,20 @@ def compaction_block(session_key: str, kinds: frozenset[str] = frozenset(KINDS))
 
     *kinds* are the kinds the prompt build's context groups admit.
     """
+    return compaction_send(session_key, kinds)[0]
+
+
+def compaction_send(
+    session_key: str, kinds: frozenset[str] = frozenset(KINDS)
+) -> tuple[str, frozenset[str]]:
+    """:func:`compaction_block`'s text and the keys of the lessons it sends whole.
+
+    The caller leaves those lessons out of the ranked lessons block of the same prompt.
+    """
     remember_render(session_key, kinds)
     if configured_mode() == MODE_OFF:
-        return ""
-    return send_block(session_key, kinds=kinds)
+        return "", frozenset()
+    return _send(session_key, None, kinds)
 
 
 def midturn_text(session_key: str) -> str:
