@@ -9,7 +9,7 @@ import { slotChannelNamespace } from '../../../utils/channelOrigin'
 import { deriveToolCallTitle, parseToolArgs } from '../../../utils/toolCallTitle'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
 import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
-import { readyQueueDepth } from '../sessionLane'
+import { readyQueueDepth, turnRunning } from '../sessionLane'
 import { isUntitledSession } from '../../../utils/sessionDisplayTitle'
 
 export type RunState = 'running' | 'idle' | 'done' | 'blocked' | 'waiting' | 'needs_input' | 'stopped'
@@ -128,7 +128,7 @@ export interface CommandCenterSources {
  *  dispatched workers are running is still moving, so its own idle reply's
  *  `[OPTIONS:]` line is not a pause that waits on the person. */
 export function openedSessionRunning(slots: readonly ChatSlot[], key: string): boolean {
-  return slots.some(s => s.key !== key && !!s.running && (s.created_by === key || crewRootOf(s) === key))
+  return slots.some(s => s.key !== key && turnRunning(s) && (s.created_by === key || crewRootOf(s) === key))
 }
 
 /** `{root: n}` for each Crew Mode root with n workers whose tool approval waits. */
@@ -348,7 +348,7 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
   // message waits to run; those slot flags keep the session running.
   const nodes: RunNode[] = slots.map((s, index) => ({
     id: `session:${s.key}`, kind: 'session', ref: s.key, slot: s.key, title: s.title && !isUntitledSession(s) ? s.title : '', ordinal: index + 1,
-    state: s.needs_input || s.pending_approval || (crewWaiting[s.key] ?? 0) > 0 || mateWaiting[s.key] ? 'needs_input' : s.running || s.subagents_running || readyQueueDepth(s) > 0 ? 'running' : 'idle',
+    state: s.needs_input || s.pending_approval || (crewWaiting[s.key] ?? 0) > 0 || mateWaiting[s.key] ? 'needs_input' : s.running && s.admission_queued && !s.subagents_running ? 'waiting' : s.running || s.subagents_running || readyQueueDepth(s) > 0 ? 'running' : 'idle',
     detail: s.todo?.current || undefined,
   }))
   const agentIds = new Set<string>()

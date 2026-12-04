@@ -975,7 +975,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           {/* Shared Crew: who sent this, when it was someone other than the viewer. */}
           <MessageByline meta={meta} slotKey={slotKey} continuesRun={continuesRun} />
           {/* Shared Crew: the host is holding this send for capacity. */}
-          {showQueuedSend && slotKey && <QueuedSendLabel slotKey={slotKey} />}
+          {showQueuedSend && slotKey && <QueuedSendLabel slotKey={slotKey} meta={meta} />}
           {pendingSend && (
             /* The plain send's counterpart to the steer line below: same slot,
                same muted weight, same pulse for a wait still open (a late echo

@@ -19,6 +19,11 @@ describe('ChatFooter', () => {
 
   // The indicator must survive the WHOLE turn, including the gap after a tool
   // completes — it must not blink out mid-turn.
+  it('shows nothing while the turn still waits in fair admission', () => {
+    const { container } = render(<ChatFooter {...base} running={true} admissionQueued lastRole="user" />)
+    expect(container.innerHTML).toBe('')
+  })
+
   it('stays visible while a tool is running', () => {
     const { container } = render(<ChatFooter {...base} running={true} state="tool_running" lastRole="user" />)
     expect(container.querySelector('.csb4')).toBeInTheDocument()

@@ -1474,10 +1474,26 @@ and counted in `queued` capacity, but never dispatched. The queue entry carries 
 work id (`admission_entry.QUEUED_WORK_META_KEY`); the session's drain runs the turn
 as that work (`turn_gate.queued_work`, `AdmissionService.start_parked`), which takes
 its place in the fair queue then. Messages a drain merges into one turn end with that
-turn's outcome (`extra.merged_into`). A parked message's expiry is a check-in: while
-its queue card exists it waits on; once the card is gone it ends `cancelled`
-(`queue_entry_gone`). A card cancelled through the work API, or whose sender was
-removed, does not run.
+turn's outcome (`extra.merged_into`).
+
+Parked message states. Who owns a parked message's work decides who may end it;
+`sweep_parked` follows this table on every tick, re-reading `is_parked` before it acts
+on each ticket because its snapshot goes stale across an `_end`:
+
+| State | Tell | Owner | The sweep |
+|---|---|---|---|
+| Being sent | parked, `Ticket.stamped` false | the send (`admit`, then the route that stamps or refuses) | waits one `queue_expiry` from the reservation (`Ticket.enqueued_at`), then treats it as a send that never finished |
+| In the queue | stamped, the probe finds the card | the card, that is, the person | never ends it; renews an expiry that passed |
+| Left the queue | stamped, card gone, not handed off | nobody | ends it `cancelled` (`queue_entry_gone`) at once |
+| Handed off | `Ticket.handed_off` (`turn_gate.queued_work` → `note_handed_off`) | the turn starting it | ends it once the expiry the hand-off renewed passes |
+| No longer parked | started, merged as a follower | scheduler, turn, primary | never touches it |
+
+`stamp_queued_work` sets `Ticket.stamped` (`note_stamped`); the bounded queue-id cache
+is not read for it. With no probe, a parked message expires on `expires_at`. A
+person's cancel, admission turned off and restart reconcile may also end any of these.
+Leaving the queue frees its place at once, so repeated cancels cannot fill
+`principal_queue`. A card cancelled through the work API, or whose sender was removed,
+does not run.
 
 Capacity lives in memory (the scheduler and the live table); the store is the
 durable record. When any admission write fails (promotion, the pre-start
@@ -1542,8 +1558,28 @@ Starvation bound: with `P` principals holding eligible queued work, a continuous
 eligible principal is admitted within `(P - 1) * (quantum + max_weight - 1)`
 admissions of others, which is `P - 1` with the defaults. Every admitted root ends
 within its run deadline, so the wall-clock wait is at most
-`ceil(P / crew_active)` root deadlines; work that would wait past `queue_expiry`
-expires `queue_expired`, reported, never hidden.
+`ceil(P / crew_active)` root deadlines. A message a person sent from an open chat waits
+for capacity as long as that chat is open. Which work that is gets decided once, at
+admission, and kept only in memory: the chat send route marks a person's own send
+(`admission_entry.PERSON_SEND_KEY`, never set for an app, a script cron or an agent),
+and the drain marks a turn admitted afresh for queue entries that people wrote
+(`turn_gate._queued_people`). That work's `Ticket.wait_while` reads `slot_is_live` for
+its chat, and the three places that end queued work for its age skip it while that
+holds (`Ticket.waits`, read by `FairScheduler.expire` and `_promote`). So it starts
+when capacity frees, or ends on the next tick once its chat closes, or when a Stop
+cancels it, and it keeps its place in line. Other queued work (a channel reply, an
+app, cron or agent-started turn, a turn whose chat closed) that would wait past
+`queue_expiry` expires `queue_expired`, reported, never hidden. A restart still ends
+queued chat turns: the mark is not stored. While a chat turn waits
+the slot reports `admission_queued`: the queued message shows what it waits on with the
+live running count, and the chat shows no working indicator, run clock or sidebar
+"Thinking" for it. The slot's `running` stays true (the turn is in flight), so every
+dashboard place that shows a session or Bot as running reads `sessionLane.turnRunning`
+(or `hasRunningWork` / `onlyWaitsForAdmission`, built on it), never `running` alone:
+the sidebar row and its Bot word, the compact live dot, the crew header, the Workers
+panel's lead row, `openedSessionRunning` and the Bot avatar. Places that mean "in
+flight" keep `running`: the close warning, the In progress filter, the active sort, the
+stale fold and the board's Working lane.
 
 Who is charged. The initiator, read from `request[ACTOR_REQUEST_KEY]`
 (`admission_gate.actor_budget`); never the session creator. The owner's local token
