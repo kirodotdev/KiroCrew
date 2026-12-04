@@ -77,6 +77,11 @@ applies. If the chat's agent is not running when an app calls its server, the ap
 is told to send a message in the chat to resume it. KAS sessions in a Kiro cloud
 sandbox do not render apps from the engine's servers.
 
+When a sub-agent the engine runs (the **KAS sub-agents** feature preview) calls a
+tool that has an app, the app appears in the chat among the turn's steps, above
+the reply. Its header names the sub-agent before the server and tool, and the
+app's own calls work as they do for the agent's.
+
 When a server asks you something during an app's call (an MCP elicitation, such
 as a form to fill in or a link to open), the question appears as a card at the
 end of the chat, even when the agent is idle, and the app's call waits for your

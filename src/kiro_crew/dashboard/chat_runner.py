@@ -309,7 +309,11 @@ from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _persistable_session_policy,
     _slot_is_trusted,
 )
-from kiro_crew.dashboard.chat_turn.tool_results import _on_child_tool_finished, _on_tool_result
+from kiro_crew.dashboard.chat_turn.tool_results import (
+    _on_child_tool_finished,
+    _on_tool_result,
+    _render_subagent_app,
+)
 from kiro_crew.dashboard.chat_turn.tool_rows import (
     _MAX_TCID_SOURCES,
     _on_tool_call,
@@ -1442,6 +1446,10 @@ async def _run_chat(
             elif event.kind == EVENT_SUBAGENT_ACTIVITY:
                 await _on_subagent_activity(turn, event)
                 await _on_child_tool_finished(turn, event)
+                # Last: an MCP App the finished call names gets a row of its own.
+                # Its awaits (record load, view fetch, claim) are ones a Stop can
+                # cut, so it runs after the call's audit and hooks above.
+                await _render_subagent_app(turn, event)
             elif event.kind == EVENT_COMPLETE:
                 await _settle_echo_hold(turn)
                 _flow = await _on_complete(turn, event)
