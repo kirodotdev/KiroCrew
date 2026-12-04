@@ -1557,6 +1557,7 @@ Each extracted relation becomes a directed edge:
 - Only created between entities extracted from the **same chunk**
 - Edge types: `owns | uses | works_on | part_of | calls | depends_on`
 - Stored in SQLite `entity_relations` table + in-memory graph
+- A document's detail read (`GET /api/knowledge/items/{id}`, `_item_detail`) returns every relation of each entity the document mentions, with both ends' names joined in that entity's one relations statement, so a hub entity's thousands of relations cost one statement, not two name lookups each; an end with no entity row is shown by its id
 
 #### Cross-Chunk Connections
 
