@@ -19161,6 +19161,8 @@
         "applying": "लागू किया जा रहा है…",
         "auto": "स्वतः",
         "chat_bubbles_or_cli_style_line_by_line_output": "चैट बबल्स या CLI-शैली में पंक्ति-दर-पंक्ति आउटपुट",
+        "color_thread_header": "थ्रेड हेडर को रंगें",
+        "color_thread_header_hint": "चैट के शीर्षक बार को सेशन के रंग से रंगें। बंद करने पर केवल रंग वाला बिंदु रहता है।",
         "choose_a_color_palette_for_your_sidebar_sessions": "अपने साइडबार सेशन के लिए एक रंग पैलेट चुनें।",
         "color": "रंग {{n}}",
         "create_theme": "थीम बनाएँ",

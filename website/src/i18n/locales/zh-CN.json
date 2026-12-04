@@ -18636,6 +18636,8 @@
         "applying": "正在应用…",
         "auto": "自动",
         "chat_bubbles_or_cli_style_line_by_line_output": "聊天气泡或 CLI 风格的逐行输出",
+        "color_thread_header": "为对话标题栏着色",
+        "color_thread_header_hint": "用会话颜色为对话标题栏着色。关闭后只保留颜色圆点。",
         "choose_a_color_palette_for_your_sidebar_sessions": "为侧边栏会话选择配色方案。",
         "color": "颜色 {{n}}",
         "create_theme": "创建主题",

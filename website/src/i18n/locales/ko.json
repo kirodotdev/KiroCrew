@@ -18636,6 +18636,8 @@
         "applying": "적용 중…",
         "auto": "자동",
         "chat_bubbles_or_cli_style_line_by_line_output": "채팅 말풍선 또는 CLI 방식의 줄 단위 출력",
+        "color_thread_header": "스레드 헤더에 색상 적용",
+        "color_thread_header_hint": "채팅 제목 표시줄을 세션 색상으로 칠합니다. 끄면 색상 점만 남습니다.",
         "choose_a_color_palette_for_your_sidebar_sessions": "사이드바 세션에 사용할 색상 팔레트를 선택하세요.",
         "color": "색상 {{n}}",
         "create_theme": "테마 만들기",

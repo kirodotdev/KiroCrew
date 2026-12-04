@@ -19686,6 +19686,8 @@
         "applying": "Aplicando…",
         "auto": "Automático",
         "chat_bubbles_or_cli_style_line_by_line_output": "Bolhas de chat ou saída linha por linha no estilo CLI",
+        "color_thread_header": "Colorir o cabeçalho da conversa",
+        "color_thread_header_hint": "Tinge a barra de título do chat com a cor da sessão. Desativado, fica só o ponto colorido.",
         "choose_a_color_palette_for_your_sidebar_sessions": "Escolha uma paleta de cores para as sessões na barra lateral.",
         "color": "Cor {{n}}",
         "create_theme": "Criar tema",

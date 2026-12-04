@@ -19161,6 +19161,8 @@
         "applying": "Wird angewendet…",
         "auto": "Automatisch",
         "chat_bubbles_or_cli_style_line_by_line_output": "Chat-Sprechblasen oder zeilenweise Ausgabe im CLI-Stil",
+        "color_thread_header": "Thread-Kopfzeile einfärben",
+        "color_thread_header_hint": "Färbt die Titelleiste des Chats in der Sitzungsfarbe. Ausgeschaltet bleibt nur der Farbpunkt.",
         "choose_a_color_palette_for_your_sidebar_sessions": "Wähle eine Farbpalette für deine Seitenleisten-Sitzungen.",
         "color": "Farbe {{n}}",
         "create_theme": "Theme erstellen",

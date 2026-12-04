@@ -1603,9 +1603,10 @@ Contract:
   sidebar width and the width to give back when leaving board view
   (`mc-sidebar-width`, `mc-sidebar-width-pre-board`), the board folder
   collapse overrides described above, and the Settings > Display > Sidebar
-  Colors palette, intensity, display mode and default for new sessions
-  (`mc-session-colors-palette`, `mc-session-colors-intensity`,
-  `mc-session-colors-mode`, `mc-session-default-color`) -- are durable, and
+  Colors palette, intensity, display mode, default for new sessions and
+  thread header band (`mc-session-colors-palette`, `mc-session-colors-intensity`,
+  `mc-session-colors-mode`, `mc-session-default-color`,
+  `mc-session-header-band`) -- are durable, and
   so are the Settings > Shortcuts choices: the on/off switch
   (`mc-keyboard-shortcuts`), the macOS digit modifier (`mc-mac-ctrl-digits`),
   the Search everywhere chord (`mc-quicksearch-shortcut`), and the panel

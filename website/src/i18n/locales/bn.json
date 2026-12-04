@@ -19161,6 +19161,8 @@
         "applying": "প্রয়োগ করা হচ্ছে…",
         "auto": "স্বয়ংক্রিয়",
         "chat_bubbles_or_cli_style_line_by_line_output": "চ্যাট বাবল বা CLI-স্টাইলে লাইন-বাই-লাইন আউটপুট",
+        "color_thread_header": "থ্রেড হেডার রঙ করো",
+        "color_thread_header_hint": "সেশনের রঙে চ্যাটের শিরোনাম বার রঙ করো। বন্ধ থাকলে শুধু রঙের বিন্দুটি থাকে।",
         "choose_a_color_palette_for_your_sidebar_sessions": "আপনার সাইডবারের সেশনগুলোর জন্য একটি কালার প্যালেট বেছে নিন।",
         "color": "রঙ {{n}}",
         "create_theme": "থিম তৈরি করো",

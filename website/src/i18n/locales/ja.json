@@ -18636,6 +18636,8 @@
         "applying": "適用中…",
         "auto": "自動",
         "chat_bubbles_or_cli_style_line_by_line_output": "チャットバブルまたは CLI スタイルの行ごとの出力",
+        "color_thread_header": "スレッドのヘッダーに色を付ける",
+        "color_thread_header_hint": "チャットのタイトルバーをセッションの色で着色します。オフにすると色のドットだけが残ります。",
         "choose_a_color_palette_for_your_sidebar_sessions": "サイドバーセッションのカラーパレットを選択してください。",
         "color": "カラー {{n}}",
         "create_theme": "テーマを作成",
