@@ -31,6 +31,11 @@ export const BasePathCtx = createContext<string | null>(null)
  */
 export const ChatProjectDirCtx = createContext<string | null>(null)
 
+/** The chat slot a transcript's reads of local files are made on behalf of,
+ *  sent as `?slot=` so the gateway can refuse a chat that runs on a remote
+ *  environment (its files are not this machine's). Null outside a chat. */
+export const ChatSlotCtx = createContext<string | null>(null)
+
 /**
  * When true, markdown images render as small previews (a compact thumbnail the
  * user can still click to open the full-size lightbox) instead of the default
