@@ -1218,6 +1218,14 @@ class WebSocketHub:
         self._owner._ws_clients.append(ws)
         if owner:
             self._owner._owner_ws_clients.add(ws)
+        # Before any await: a non-owner joining mid-card reads each running card's text
+        # so far, so the card's next slice cannot finish a value it never read.
+        try:
+            if not redaction_audience.socket_reads_as_owner(ws, self._owner._owner_ws_clients):
+                cards = self._owner_method("native_subagent_snapshots", list)()
+                redaction_audience.seed_card_streams(ws, cards)
+        except Exception:
+            self._log.debug("card streams not seeded for a joining socket", exc_info=True)
         self._serving_loop_provider()
         if owner and self._fold_watch_listeners:
             # A new owner socket is legacy until it is flagged capable.

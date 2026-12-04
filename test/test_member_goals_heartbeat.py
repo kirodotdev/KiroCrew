@@ -834,3 +834,27 @@ def test_a_stopping_gateway_loads_no_thread(_floor_monkeypatch) -> None:
     _floor_monkeypatch.setattr(goal_reminder, "gateway_stopping", lambda: True)
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == goal_reminder.STOPPING_SKIP
     assert loads == []
+
+
+def test_a_wake_while_the_bot_is_paused_skips_and_owes_nothing(
+    _floor_monkeypatch, tmp_path
+) -> None:
+    from crew_pause_store import isolate_pause_store
+
+    from kiro_crew import crew_pause
+
+    isolate_pause_store(_floor_monkeypatch, tmp_path / "crew-pause.json")
+    state = FakeState()
+    slug, slot = _armed(state)
+    sent: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k))
+    )
+    _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: True)
+    crew_pause.pause(slot.key, [], [])
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "skipped: the Bot is paused"
+    assert sent == []
+    # Resume runs nothing that was skipped; the next wake starts its own turn.
+    crew_pause.resume(slot.key)
+    assert crew_pause.record(slot.key) is None and sent == []
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"

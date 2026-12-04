@@ -192,6 +192,10 @@ export function useCrewWorkerSummary(root: string): {
   workers: CrewWorker[] | undefined; failed: boolean; savedTitle: string
   /** Pause all stands on this crew (the latest read said so). */
   paused: boolean
+  /** The root's own pause stands: `paused`, less a root a Resume released. */
+  rootPaused: boolean
+  /** When the pause record began, while `rootPaused`; '' otherwise. */
+  pausedAt: string
   /** The last list a read gave, kept through a failed poll (the cache's data),
    *  with the open live rows the store carries on its own. */
   lastWorkers: CrewWorker[] | undefined
@@ -213,7 +217,8 @@ export function useCrewWorkerSummary(root: string): {
   // A route the gateway does not serve is no data, not a failed read: the row
   // shows what the live rows say and raises no notice.
   const failed = query.isError && !routeNotServed(query.error)
-  return { workers: failed ? (live.length ? live : undefined) : lastWorkers, failed, savedTitle, lastWorkers, paused: !!query.data?.paused, closedOmitted: query.data?.closed_omitted ?? 0 }
+  const rootPaused = !!query.data?.paused && !query.data.paused.root_released
+  return { workers: failed ? (live.length ? live : undefined) : lastWorkers, failed, savedTitle, lastWorkers, paused: !!query.data?.paused, rootPaused, pausedAt: rootPaused ? query.data?.paused?.paused_at || '' : '', closedOmitted: query.data?.closed_omitted ?? 0 }
 }
 
 /** Open one of a root's sessions -- a worker, or the root itself -- in the main

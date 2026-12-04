@@ -38,6 +38,7 @@ import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { X } from 'lucide-react'
 import { signInCommand, signInSentence } from './signInCommand'
+import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
 import { gatedRead } from './readGate'
 import { createSystemEndpoints } from './client/system'
@@ -510,7 +511,7 @@ const EXCHANGE_UNREACHABLE: PasteExchange = {
   ownerOk: false,
 }
 
-async function exchangePastedToken(token: string): Promise<PasteExchange> {
+export async function exchangePastedToken(token: string): Promise<PasteExchange> {
   try {
     const r = await fetch('/api/auth/me?token=' + encodeURIComponent(token), {
       credentials: 'include',
@@ -638,11 +639,8 @@ function showSessionExpiredBanner(lead?: string): void {
       if (!ok) {
         // A link this gateway cannot verify may belong to another Kiro Crew this
         // address reaches, which minting another link here cannot fix.
-        failure.textContent = signInSentence(
-          code === 'invalid_signature'
-            ? i18nT('api.client.sign_in_url_not_verified_here')
-            : i18nT('api.client.token_not_accepted'),
-        )
+        if (code === 'invalid_signature') showNotVerifiedHere(failure)
+        else failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
         input.focus()
         return
       }

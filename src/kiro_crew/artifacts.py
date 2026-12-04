@@ -561,6 +561,17 @@ class ArtifactStore:
                 meta.live_dirty = True
             return meta
 
+    def get_meta(self, slug: str) -> Artifact:
+        """Return an artifact's record without its content, and write nothing.
+
+        For a caller that must decide whether it may read an artifact before any of
+        it is opened: unlike :meth:`get` it reads no body and no linked file, and
+        backfills no event log.
+        """
+        slug = _validate_slug(slug)
+        with self._lock:
+            return self._load_meta(slug)
+
     # The live ``source_path`` pointer: ``kiro_crew.artifacts_source_link``.
     allowed_source_roots = _artifacts_source_link.allowed_source_roots
     _try_read_source_path = _artifacts_source_link._try_read_source_path

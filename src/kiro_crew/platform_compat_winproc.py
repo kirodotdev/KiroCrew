@@ -16,7 +16,7 @@ import contextlib
 import ctypes.util
 import logging
 from ctypes import wintypes
-from typing import Callable, Mapping
+from typing import Callable, Iterator, Mapping
 
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.platform_compat_descendants import (
@@ -648,6 +648,41 @@ async def descendant_termination_handles_async(
             for handle in worker.result().values():
                 close_process_handle(handle)
         raise
+
+
+@contextlib.contextmanager
+def windows_lineage_tree_pids(pid: int) -> Iterator[set[int] | None]:
+    """*pid* and its lineage-validated Windows descendants, or None when unreadable.
+
+    The tree :func:`descendant_termination_handles` certifies: what
+    ``proc_rss_tree_mb_for_pid`` sums. Its handles stay open until the ``with``
+    block exits, so no member's PID can be reused while the caller reads it. None
+    off Windows, when *pid* cannot be anchored by an exact handle (gone, refused or
+    recycled), and when the walk fails: never the root alone in place of a tree it
+    could not read.
+    """
+    if not IS_WINDOWS or type(pid) is not int or pid <= 1:
+        yield None
+        return
+    root_handle = _open_process_termination_handle(pid)
+    if root_handle is None:
+        yield None
+        return
+    descendants: dict[int, int] = {}
+    tree: set[int] | None = None
+    try:
+        identity = _windows_process_handle_identity(root_handle)
+        if identity is not None and identity[0] == pid:
+            try:
+                descendants = descendant_termination_handles(pid, root_handle=root_handle)
+                tree = {pid, *descendants}
+            except Exception:
+                tree = None
+        yield tree
+    finally:
+        for handle in descendants.values():
+            close_process_handle(handle)
+        close_process_handle(root_handle)
 
 
 # ---------------------------------------------------------------------------

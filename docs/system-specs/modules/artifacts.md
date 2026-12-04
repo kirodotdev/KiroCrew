@@ -336,6 +336,7 @@ in-app-browser hand-off below applies.
 | `tags` | string[] | ≤ 16 labels, each a well-formed tag (see [Validation & Limits](#validation--limits)) stored in its NFC spelling |
 | `version` | int | Latest snapshot version; bumps when a content change is snapshotted |
 | `content_token` | string | Optimistic-concurrency token for the current store-backed content: 256 random bits as 64-char lowercase hex, rotated on every content write (`ArtifactStore._rotate_content_token_locked`). A current store-backed read echoes it back as `expected_token` on a conditional save (see [HTTP](#http)); a malformed value is dropped and reassigned on the next current read. Absent for untokened legacy records and live file-backed artifacts |
+| `created_by_app` | string | The installed app whose own app token created the artifact: written only by a genuine create on `POST /api/artifacts`, from the app claim token auth verified (`creating_app`), never from a body field, and kept across every later write. Absent for every other creator (the owner, the dashboard, an agent, the internal-secret transport) and for a `source_path` dedup, which updates an existing artifact. A non-string value loads as no app's. It is what lets that app delete the artifact (`DELETE /api/apps/{name}/artifacts/{slug}`); an artifact saved before the field existed carries none, so no app may delete it that way |
 | `created_at` / `updated_at` | string | ISO 8601 UTC microseconds |
 
 ## Public API
@@ -376,7 +377,7 @@ and are imported from their owner.
 
 | Owner | Responsibility |
 |---|---|
-| `kiro_crew.artifacts` | `ArtifactStore` itself: construction and the shared per-root lock, the change listener, `get` and `read_image_bytes`, `list`, and the per-record metadata verbs (pin, webapp expiry, `delete`, impressions, publication, fork metadata and folder), with the member bindings of the owners below. Also the `slug_is_well_formed` predicate, the `get_default_store` / `get_default_folder_store` singletons, and the re-export of every moved name |
+| `kiro_crew.artifacts` | `ArtifactStore` itself: construction and the shared per-root lock, the change listener, `get`, `get_meta` (the record alone: no body, no linked file, no write) and `read_image_bytes`, `list`, and the per-record metadata verbs (pin, webapp expiry, `delete`, impressions, publication, fork metadata and folder), with the member bindings of the owners below. Also the `slug_is_well_formed` predicate, the `get_default_store` / `get_default_folder_store` singletons, and the re-export of every moved name |
 | `kiro_crew.artifacts_disk` | How a store keeps artifacts on disk: the directory layout and slug claiming, the fenced file IO (`_read_text` / `_write_text` / `_read_bytes` / `_write_bytes`) and its pinned, durable primitives, the meta / version / image-asset writes, the lifecycle event append, version listing and pruning, the meta scan and the pinned `rmtree`. Also the caps (`MAX_VERSIONS`, `MAX_CONTENT_BYTES`, `MAX_COMMENTS_PER_ARTIFACT`, `MAX_EVENTS_PER_ARTIFACT`, `MAX_AUTO_WIDGET_ARTIFACTS`), the clock (`_now_iso`), the content token and the content check |
 | `kiro_crew.artifacts_source_link` | The live `source_path` pointer: its allowed roots, the descriptor-pinned read and the write-back, and `relocate` |
 | `kiro_crew.artifacts_writes` | Content writes: `create`, `create_image`, `update` and `settle_blank`, and the `kirocrew.artifact.created` counter |
@@ -534,7 +535,7 @@ doc stored as `widget` renders as raw inner HTML).
 | Tool | Purpose |
 |---|---|
 | `artifact_save` | Create a new artifact, returns slug; optional `folder` (id or `/`-separated human path, mkdir -p) files it in one call |
-| `artifact_get` | Read content + metadata (optionally a specific version) |
+| `artifact_get` | Read content + metadata (optionally a specific version). A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps its closing re-emit hint or reference link |
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
@@ -589,10 +590,11 @@ with a message before any request, and a given N always reads that version.
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/api/artifacts` | `?tag&kind&q` filters + `?folder=` scoping (absent = all; empty = unfiled/root; id = that folder) + `?session=` scoping (same absent/empty distinction; validated like `origin_session_key`) + `?pinned=` (tri-state — unrecognized values don't scope); returns `{artifacts: […], output_cap}`. Each listed record carries `sweepable`, the auto-widget sweep's own `_is_sweepable_auto_widget` verdict, and `output_cap` is `MAX_AUTO_WIDGET_ARTIFACTS`, the count the sweep keeps |
-| `POST` | `/api/artifacts` | JSON body — creates, returns full artifact + content; optional `folder` key (id or human path, mkdir -p) |
+| `POST` | `/api/artifacts` | JSON body — creates, returns full artifact + content; optional `folder` key (id or human path, mkdir -p). A create by an app's own token records and answers `created_by_app` |
 | `GET` | `/api/artifacts/{slug}` | Returns full artifact + content. A store read that is refused or fails (`ArtifactError`, `OSError`) answers 500 with a JSON `{error}`, as do `/versions/{n}` and `/events` |
 | `PATCH` | `/api/artifacts/{slug}` | Partial update; MCP-authenticated content updates snapshot by default, dashboard saves snapshot only with `snapshot: true`; optional `folder` key is metadata-only. A random `content_token` is stored with the artifact and replaced on every content write. An optional `expected_token` from a prior read makes a store-backed content write conditional: `409 {error, code: "artifact_conflict", current_token}` and nothing written when another content write landed since that read, `400` when malformed. A live file-backed artifact serves no token |
 | `DELETE` | `/api/artifacts/{slug}` | Permanent delete |
+| `DELETE` | `/api/apps/{name}/artifacts/{slug}` | An app's delete of an artifact its own token created (`apps/own_artifacts_routes.py`): the same delete, for the app's own token only, and only for an artifact whose `created_by_app` is `{name}`. See [app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level) |
 | `PATCH` | `/api/artifacts/{slug}/pin` | Star/unstar — body `{pinned: bool}` (strictly boolean; non-booleans rejected). Metadata-only, no version bump |
 | `PATCH` | `/api/artifacts/{slug}/relocate` | Point a file-backed artifact at a validated `source_path`; dashboard HTTP surface only (the `artifact_move` MCP tool moves folders instead) |
 | `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`. Registered before the `/{slug}` dynamic route |
@@ -779,12 +781,12 @@ code for a responsibility goes to its module:
 | Owner | Responsibility |
 |---|---|
 | `record_serialization.py` | What a route sends back: `_serialize`, the session title it shows, and the redactors (`_redact_text`, webapp and SEL audit metadata, `_redact_remote_response`) |
-| `route_plumbing.py` | The request plumbing every route shares: JSON and error responses (`_json_response` sends a stored `Infinity` / `NaN` as `null`, so a hand-edited `meta.json` never makes a reply invalid JSON), the owner gate (`_non_owner_refusal`), the capped JSON body read, the saving session's key and source, `_audit`, the live-refresh broadcast, the off-loop store runner, folder-reference resolution and `_publish_governance_denied` |
+| `route_plumbing.py` | The request plumbing every route shares: JSON and error responses (`_json_response` sends a stored `Infinity` / `NaN` as `null`, so a hand-edited `meta.json` never makes a reply invalid JSON), the owner gate (`_non_owner_refusal`), the capped JSON body read, the saving session's key and source, the app whose own token is saving (`creating_app`), `_audit`, the live-refresh broadcast, the off-loop store runner, folder-reference resolution and `_publish_governance_denied` |
 | `library_reads.py` | The read routes: `GET /api/artifacts` with its filters, search snippets and content and snippet caches, and an artifact's detail, asset, versions and event log |
 | `session_documents.py` | `GET /api/artifacts/session-docs` and `POST /api/artifacts/materialize` |
 | `dashboard_package_gate.py` | The `kind="dashboard"` write gate create and update consult: the binding refusals, the promote verdict and the stored-snapshot classification |
 | `create_update.py` | `POST /api/artifacts` and `PATCH /api/artifacts/{slug}` |
-| `item_lifecycle.py` | Settling a blank, delete, recording a lifecycle event and relocating `source_path` |
+| `item_lifecycle.py` | Settling a blank, delete (`delete_artifact`, which an app's delete of its own artifact runs too), recording a lifecycle event and relocating `source_path` |
 | `publish_sharing.py` | Publish, sharing updates, unpublish, refresh, reprobe, pull-latest, upstream status, overwrite-remote and the publish-provider list |
 | `artifact_folders.py` | The folder routes and icons, moving an artifact into a folder, pinning, and the publication withdrawal a folder delete runs |
 | `artifact_comments.py` | Comments on a local artifact |
@@ -1008,8 +1010,9 @@ own, because the store lock is not the lock publication state is decided under. 
 decisive one is `publish_sync.publication_guard`, the per-slug lock every path holds when
 it reads whether an artifact has a live publication and then ACTS on that reading. The
 cascade holds it across BOTH the withdrawal and the destruction of each artifact, so a
-publish cannot land between them. It is taken in exactly three places -- `publish`, the
-single-artifact delete route, and the folder-cascade route -- and `unpublish` is
+publish cannot land between them. It is taken in exactly four places -- `publish`, the
+single-artifact delete route, the folder-cascade route, and the Crew API's
+`DELETE /v1/crew/artifacts/{artifact_id}` -- and `unpublish` is
 deliberately not one of them: it clears a record after a network withdrawal while holding
 no guard, so there the identity comparison below is the ONLY thing standing between it and
 clearing a newcomer's handle. The registry backing the guard is refcounted: the count is
@@ -2322,6 +2325,32 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   with inline styles and `data:` images) precedes every page byte. `WidgetThumb` takes `goalReport` as a required prop, so every
   thumbnail, the Drive library's included, names the frame it opens in. No `dangerouslySetInnerHTML` without
   DOMPurify; no inline event handlers.
+- **An artifact a Crew API app created names its grant, and is never a frame
+  kind.** It carries `created_by_grant`, the grant id, set only at create time by
+  `dashboard/crew_api_artifacts.py` from the verified credential and kept across
+  every later write; every other artifact has `""`. That field decides which
+  artifacts the app lists and reads. An app creates only `text` and `json`,
+  which the dashboard draws as code or as a JSON tree: `html` and `widget` open
+  in a frame that runs scripts, `svg` is drawn into the page, and the markdown
+  renderer runs a `<mcwidget>` block in such a frame, so none of those is open
+  to an app. The dashboard shows such an
+  artifact like any other and does not name the app. An app's change of such an
+  artifact keeps its kind and is recorded with the actor `app`, never `user`; an
+  app deletes one through `delete(refuse_if_published=True)`, so a published one
+  stays.
+- **An artifact an installed app created names the app, and only that app's own
+  delete reaches it by that name.** A create through `POST /api/artifacts` with
+  an app's own token records `created_by_app`, the app claim token auth verified
+  (`route_plumbing.creating_app`: never the internal secret, whose holder may be
+  any process in an agent sandbox, never a dashboard user or a Crew API grant,
+  and never a body field). `DELETE /api/apps/{name}/artifacts/{slug}` deletes an
+  artifact through `item_lifecycle.delete_artifact` only for the app `{name}`'s
+  own token, only while the owner's enable for it stands, and only when the
+  record names `{name}`, held to the generation that record was read from. The
+  person's artifacts, another app's, one saved before the field existed and one
+  whose mark or record cannot be read are refused, each with a denial row
+  ([app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level)). It does not change what
+  `/api/artifacts/*` admits or what the owner may delete.
 - **The detail frame is sized to its document, and promoted to its own
   compositing layer.** Both are corrections to shapes that only misbehave on iOS
   WebKit, so both are invisible in a desktop dev loop and both are pinned by
@@ -2790,7 +2819,10 @@ session as untouched: storage can then be older than what the composer holds.
 source_path dedup-bump paths), content-carrying PATCH (Save / Snapshot /
 MCP update / revert — metadata-only PATCHes do NOT emit), delete
 (`deleted: true`), relocate, and pull-latest (when the pull actually landed a
-new snapshot). Fire-and-forget.
+new snapshot). The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
+`/v1/crew/artifacts` emit the same event under the same rules. Fire-and-forget.
+A Crew API change does not run the dashboard PATCH's `auto_sync` push: content an app
+wrote reaches a published copy only through a snapshot the owner's own surfaces take.
 
 **Live refresh — file-backed artifacts** — the funnel above only covers
 mutations that pass through a handler, so an agent (or any other tool) writing
@@ -2982,7 +3014,14 @@ in `sessionStorage` (`utils/composerDraftStore.ts`) under
 discarding it. Posting shows a saving state; a failed post keeps the text in the
 box for a retry; a post refused after the composer closed shows a banner quoting
 the passage. Kinds that cannot anchor a comment (`json`, `svg`, images) get Copy
-only on a selection.
+only on a selection. In the file view's Markdown preview a selection also offers
+Copy as Markdown (`selectedMarkdownSource` in `components/markdownPanelSourcePos.ts`):
+beside Copy on the plain row, and in a row of its own under the comment box, whose
+group keeps Copy and close. It copies the source lines the selection covers; a
+code block it reaches into comes with its fences (the block's `data-source-lines`,
+or the `data-sourcepos` of a fence the block assembler leaves to react-markdown),
+while a diagram or diff block, which marks no source lines, adds none of its own
+at either end of the selection. Copy still copies the rendered text.
 
 ## Not built
 

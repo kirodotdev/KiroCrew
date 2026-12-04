@@ -1316,6 +1316,8 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ),
         ({"permissions": {"members": True}}, {}, {"app.json permissions.members": 36}),
         ({"permissions": {"members": "true"}}, {}, {}),
+        ({"permissions": {"unattended": True}}, {}, {"app.json permissions.unattended": 44}),
+        ({"permissions": {"unattended": 1}}, {}, {}),
         (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},

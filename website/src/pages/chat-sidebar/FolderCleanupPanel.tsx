@@ -7,6 +7,7 @@ import { cronJobsQuery } from '../../api/cronJobsQuery'
 import { invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
 import ErrorNotice from '../../components/ErrorNotice'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
+import TruncatedText from '../../components/TruncatedText'
 import { Btn, PanelSectionHeader } from '../../components/ui'
 import { joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
@@ -189,7 +190,7 @@ export default function FolderCleanupPanel({ folders, root, slots = [], onClose 
               const path = `${folderPath(folders, s.folder_id ?? '')} / ${sessionDisplayTitle(s)}`
               return (
                 <div key={s.key} className="text-[12px] text-muted py-0.5 px-1">
-                  <div className="truncate" title={path}>{path}</div>
+                  <TruncatedText full={path} className="block" />
                   {notes[i] && <div className="text-[11px] text-warn" data-testid="folder-cleanup-busy">{notes[i]}</div>}
                   {workerCountFailed(s.key) && (
                     // Wrapped, so the hand-off takes its own line in this narrow row.
@@ -224,7 +225,7 @@ export default function FolderCleanupPanel({ folders, root, slots = [], onClose 
                 <div className="max-h-40 overflow-y-auto rounded-md border border-border bg-bg-elevated p-1.5" data-testid="folder-cleanup-list">
                   {rows.map(r => (
                     <div key={r.id} className="flex items-center gap-1 text-[12px] text-muted py-0.5 px-1">
-                      <span className="truncate" title={r.path}>{r.path}</span>
+                      <TruncatedText full={r.path} />
                       {archived[r.id] ? (
                         <span
                           className="ml-auto shrink-0 inline-flex items-center gap-0.5 text-[11px] opacity-60"

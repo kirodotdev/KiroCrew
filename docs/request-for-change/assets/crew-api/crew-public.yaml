@@ -231,8 +231,8 @@ paths:
         `text.format: json_schema` and `reasoning.summary` are phase 2 and open per agent as capabilities reports;
         when the agent does not support one, 422 capability_unavailable. When json_schema validation fails the whole
         turn is failed with error.code structured_output_invalid. In the preview, a turn that fair admission refuses
-        answers 200 with status failed and the capacity message. Proposed amendments, 2026-11-26, waiting for a
-        maintainer''s sign-off: (1) A turn that continues a conversation is given the conversation''s earlier
+        answers 200 with status failed and the capacity message. Amendments, 2026-11-26, accepted by a
+        maintainer on 2026-12-02: (1) A turn that continues a conversation is given the conversation''s earlier
         turns as context ahead of its input: the turns that completed and are stored, with their texts as stored
         (redacted), and without the `instructions` of an earlier turn. A turn that failed, was cancelled, was cut
         short or was not stored is not given. (2) The earlier turns and the new input together must fit one
@@ -409,8 +409,8 @@ paths:
         be resumed. Retention: stored responses (with the stream events used to resume), the event index, resolved
         approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days`
         in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the
-        retention period this returns 404 not_found. Proposed amendments, 2026-11-25, waiting for a maintainer''s
-        sign-off: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of
+        retention period this returns 404 not_found. Amendments, 2026-11-25, accepted by a maintainer on
+        2026-12-02: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of
         each of its deltas is stored and the same events are made from it again when the stream is read. A turn
         that was answered as JSON has no stream to store; its stream is built from the stored Response. (2) A
         turn that is still running reads in_progress with no output, and with stream=true its two opening events
@@ -419,7 +419,7 @@ paths:
         parameters do not allow is 400 invalid_request. (5) A turn whose reply text is larger than
         1 MiB (UTF-8), or whose input texts and ignored field names together, as sent, are larger than 1 MiB, is answered
         as ever and is not stored: reading it returns 404 not_found. The limits are the same for a turn answered
-        as JSON and one answered as a stream. Proposed amendment, 2026-11-26, waiting for a maintainer''s sign-off:
+        as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02:
         (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation''s
         latest turn ended, and reads 404 not_found once the conversation''s retention is over; its input items follow
         the same rule.'
@@ -573,7 +573,7 @@ paths:
       - src/kiro_crew/dashboard/chat_api/slot_detail.py:803 (the slot window)
       x-crew-coverage: done
       x-crew-stability: preview
-      description: 'Proposed amendments, 2026-11-25, waiting for a maintainer''s sign-off: (1) `instructions` is not
+      description: 'Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) `instructions` is not
         an input item and is not listed. (2) An input item keeps the role it was sent with, `developer` and `system`
         included. (3) A query value the parameters do not allow, or an `after` that names no item of this response,
         is 400 invalid_request.'
@@ -721,7 +721,7 @@ paths:
       x-crew-coverage: done
       x-crew-stability: preview
       description: 'The conversation is tagged with the grant id. The external id is conv_, never the internal session
-        key. Proposed amendments, 2026-11-26, waiting for a maintainer''s sign-off: (1) A conversation is kept
+        key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept
         30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the
         retention a stored response already has. Admitting a continuation checks that it has not expired,
         then renews retention for the conversation and its listed turns before reading history; completion
@@ -797,7 +797,7 @@ paths:
       x-crew-coverage: done
       x-crew-stability: preview
       description: 'OpenAI has no such endpoint; Crew adds it. A delegated credential lists only conversations opened
-        under its grant. Proposed amendments, 2026-11-26, waiting for a maintainer''s sign-off: (1) The list
+        under its grant. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) The list
         holds every conversation of the caller that is still kept, the ones a turn started for itself included
         (a POST /v1/responses that named no conversation). (2) The order is by `created_at`, then by id; `desc`,
         the default, is newest first. A conversation keeps its place while turns run in it. (3) `after` is a
@@ -867,7 +867,7 @@ paths:
       - src/kiro_crew/dashboard/chat_api/slot_detail.py:803 (api_chat_slot_detail)
       x-crew-coverage: done
       x-crew-stability: preview
-      description: 'Proposed amendments, 2026-11-26, waiting for a maintainer''s sign-off: (1) `crew.title` is
+      description: 'Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `crew.title` is
         null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent
         before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise;
         needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq`
@@ -940,7 +940,7 @@ paths:
       - None; new work.
       x-crew-coverage: done
       x-crew-stability: preview
-      description: 'Proposed amendments, 2026-11-26, waiting for a maintainer''s sign-off: (1) `metadata` replaces
+      description: 'Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `metadata` replaces
         the conversation''s metadata whole: a pair the request does not send is removed, and `{}` removes them
         all. (2) An update is not a turn: it does not renew the conversation''s retention, which still counts
         from its latest turn. (3) A conversation can be updated while a turn runs in it.'
@@ -1019,8 +1019,8 @@ paths:
       x-crew-coverage: done
       x-crew-stability: preview
       description: 'A delegated credential can delete only conversations opened under its grant; others get 404.
-        409 response_in_progress while a turn is running. Proposed amendments, 2026-11-26, waiting for a
-        maintainer''s sign-off: (1) Deleting a conversation deletes the stored responses of the turns that ran
+        409 response_in_progress while a turn is running. Amendments, 2026-11-26, accepted by a
+        maintainer on 2026-12-02: (1) Deleting a conversation deletes the stored responses of the turns that ran
         in it. Afterwards the conversation, each of those responses and their input items read 404 not_found,
         and a turn that names the conversation or one of those responses is 404 not_found. (2) A turn asked
         for in the conversation while the delete is in progress is 409 response_in_progress.'
@@ -1092,7 +1092,7 @@ paths:
       - src/kiro_crew/dashboard/chat_api/slot_detail.py:803 (the slot window)
       x-crew-coverage: done
       x-crew-stability: preview
-      description: 'Proposed amendments, 2026-11-26, waiting for a maintainer''s sign-off: (1) The history is
+      description: 'Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) The history is
         the conversation''s stored turns in the order they ran: for each turn its input items, then its reply.
         `asc` is that order and `desc`, the default, is its reverse. The texts are the stored ones, which are
         redacted. (2) A turn that failed, was cancelled or was cut short is listed too, and each of its items
@@ -1441,9 +1441,9 @@ paths:
         turn.completed. Not served yet: the instance
         stream (a request with no `conversation`) and the SSE form (`Accept: text/event-stream`) are 422
         capability_unavailable; the `bot` parameter is not read; the other event types are not sent; the event
-        retention setting and the ceilings on concurrent streams are not built. Proposed amendments, 2026-11-27,
-        waiting for a maintainer''s sign-off: (1) A conversation''s `seq` counts the events the gateway wrote for
-        that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
+        retention setting and the ceilings on concurrent streams are not built. Amendments, 2026-11-27,
+        accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation''s
+        `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
         kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a
         conversation made before the gateway served this operation has no earlier events. (3) message.created is
         sent when its turn ends, for each item of the turn
@@ -2112,6 +2112,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/ArtifactList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -2125,9 +2127,22 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:read
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/artifacts_parts/library_reads.py:291 (api_artifacts_list)
       x-crew-coverage: done
+      description: 'An app credential lists only the artifacts its own grant created. The machine owner lists
+        every artifact whose kind is an ArtifactKind. The list is ordered by creation time, then by id; desc,
+        the default, is newest first. after must name an id of this caller''s own list, else 400
+        invalid_request (amendment, proposed).'
       x-crew-stability: preview
     post:
       operationId: post_v1_crew_artifacts
@@ -2177,9 +2192,31 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:write
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        request-headers:
+        - Idempotency-Key
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/artifacts_parts/create_update.py:77
       x-crew-coverage: done
+      description: 'The content is stored as sent. Amendments, proposed: (1) An app credential may create text
+        and json only, and kind defaults to text for it; any other kind is 400 invalid_request and nothing is
+        stored, because the dashboard opens html and widget in a frame that runs scripts, draws svg into its own
+        page, and runs a widget block inside markdown in such a frame. The machine owner may create every
+        ArtifactKind, and kind defaults to markdown for it. (2) An artifact an app credential creates gets an
+        id the gateway draws at random, never one made from its name. (3) The body takes name, content, kind,
+        description and tags only; any other field is 400 invalid_request. content is at most 25 MiB in UTF-8,
+        the artifact store''s limit, and is 413 payload_too_large above it. A body without a Content-Length is 400
+        invalid_request, and a body over the content limit plus 1 MiB is 413 payload_too_large before it is read.
+        name is at most 200 characters, description 2000, and tags at most 16 of 64 characters each, the
+        artifact store''s limits; past them, 400 invalid_request. The answer carries no content.'
       requestBody:
         required: true
         content:
@@ -2236,6 +2273,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/Artifact
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -2251,9 +2290,23 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:read
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:759
       x-crew-coverage: done
+      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the
+        owner or an agent created, and an id no artifact has are the same 404 not_found. An artifact stays in the
+        user''s Kiro Crew when its grant is revoked or runs out, and no other grant reads it. (2) A version that
+        is not a whole number from 1 is 400 invalid_request; a version the artifact does not keep is 404
+        not_found.'
       x-crew-stability: preview
     patch:
       operationId: patch_v1_crew_artifacts_artifact_id
@@ -2310,6 +2363,15 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:write
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:761
       x-crew-coverage: done
@@ -2319,6 +2381,14 @@ paths:
           application/json:
             schema:
               $ref: ./components.yaml#/components/schemas/UpdateArtifactRequest
+      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the owner or an
+        agent created, and an id no artifact has are the same 404 not_found. (2) The body takes name, content,
+        description and tags only, at least one of them; any other field, kind included, is 400 invalid_request.
+        The limits are the create''s: content at most 25 MiB in UTF-8 (413 payload_too_large), a body without a
+        Content-Length 400 invalid_request, a body over the content limit plus 1 MiB 413 payload_too_large before
+        it is read. (3) An app credential changes only an artifact whose kind is text or json; one whose kind is
+        now another is 400 invalid_request and is not changed. A change never changes the kind. (4) A change of
+        content is a new version, and the store keeps the 50 newest. The answer carries no content.'
       x-crew-stability: preview
     delete:
       operationId: delete_v1_crew_artifacts_artifact_id
@@ -2366,6 +2436,33 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          description: '409: artifact_published. Carries X-Crew-Quota-* on delegated-credential requests.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                artifact_published:
+                  summary: The artifact is published; the owner withdraws the published copy first.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: artifact_published
+                      message: The artifact is published; the owner withdraws the published copy first.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -2375,11 +2472,25 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:write
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - None; new work.
       x-crew-coverage: done
-      description: Only an artifact this grant created can be deleted, together with its versions and comments;
-        the user's own artifacts are 404. The deletion is recorded in the user's "capabilities from apps" panel.
+      description: 'Only an artifact this grant created can be deleted, together with its versions and comments; the user''s
+        own artifacts are 404. The deletion is recorded in the user''s "capabilities from apps" panel. Amendments,
+        proposed: (1) For an app credential, an artifact another grant created, one the owner or an agent created,
+        and an id no artifact has are the same 404 not_found, answered before the published check below. (2) A
+        published artifact is 409 artifact_published and is not deleted, for every caller: its publication record
+        is the only handle that can withdraw the published copy, and the owner withdraws it first. (3) The
+        "capabilities from apps" panel is not built, so the deletion is recorded in the gateway''s audit log only.'
       x-crew-stability: preview
   /v1/crew/artifacts/{artifact_id}/versions:
     get:
@@ -2420,6 +2531,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/ArtifactVersionList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -2435,9 +2548,24 @@ paths:
       x-crew-tier: public
       x-crew-scope: artifacts:read
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:764
       x-crew-coverage: done
+      description: 'Amendments, proposed: (1) For an app credential, an artifact another grant created, one the owner or an
+        agent created, and an id no artifact has are the same 404 not_found. (2) The list holds the versions the
+        store keeps, its 50 newest, oldest first. created_at and source come from the version''s own entry in the
+        artifact''s history; a version whose entry the history no longer keeps reads created_at 0 and no source,
+        and an app''s own change reads source app. after names a version number of this list, else 400
+        invalid_request.'
       x-crew-stability: preview
   /v1/crew/artifacts/{artifact_id}/comments:
     get:

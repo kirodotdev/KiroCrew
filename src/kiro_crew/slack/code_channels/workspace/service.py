@@ -1695,7 +1695,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             if _activation_admits(binding):
                 # Asked again: the bar's work above takes seconds.
                 await self._publish_resource(record, binding)
-                await publishing.publish_pr_status(self, record, binding)
+                unread = board is None and (passing or self._board_still_admitted(binding))
+                await publishing.publish_pr_status(self, record, binding, board, unread=unread)
         except Exception:
             # The channel's own steps need git and gh; the board needs neither,
             # so their failure never keeps the board from going out.
@@ -1729,9 +1730,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             held = board is None
             # The PR tabs before the board, so the board (and its Workers tab)
             # can link each one; the channel's own PR gets its tab with no board.
-            # It never raises. (The Code tab, published above, can displace a PR
-            # tab at the cap; :func:`.publishing.call` then runs one more pass so
-            # the board drops that link.)
+            # It never raises.
             await self._publish_pr_tabs(binding, record, board)
             if board is not None and self._publish_board is not None:
                 # The board's pointers live on the channel's surface record,
@@ -1838,7 +1837,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         """Native pull-request tabs for the channel's newest open PRs (:mod:`..tabs`).
 
         The channel's own PR and its workers' -- the ones the context bar and the
-        board show, from this same pass -- at most two, newest first.
+        board show, from this same pass -- newest first, up to Slack's limit.
         """
         if record.slack_off:
             return

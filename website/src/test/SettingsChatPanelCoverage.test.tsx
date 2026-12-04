@@ -17,6 +17,13 @@
 // here driveable as real role="option" nodes.
 vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-ui/react-select'))
 
+// The phone-layout case flips this; every other case is a desktop window.
+const layout = vi.hoisted(() => ({ phone: false }))
+vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/useIsMobile')>()),
+  useIsMobile: () => layout.phone,
+}))
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -108,7 +115,7 @@ import { ApiError } from '../api/apiError'
 import { markModelsAuthRequired, markModelsDegraded } from '../providers/modelListHealth'
 import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
 import { resolveDefaultMemoryMode } from '../api/queryClient'
-import { MAX_MESSAGE_FONT_SIZE } from '../pages/chat/ChatSettings'
+import { CONTENT_WIDTH, MAX_MESSAGE_FONT_SIZE } from '../pages/chat/ChatSettings'
 import { DURABLE_PREF_KEYS } from '../lib/uiPrefs'
 import { useSettingHighlight } from '../hooks/useSettingHighlight'
 
@@ -461,6 +468,31 @@ describe('ChatPanel — Messages', () => {
     const group = await screen.findByRole('radiogroup', { name: 'Content Width' })
     fireEvent.click(within(group).getByRole('radio', { name: 'Full' }))
     await waitFor(() => expect(storedChat().contentWidth).toBe('full'))
+  })
+
+  it('in the phone layout keeps the Content Width control and shows the phone line under it', async () => {
+    layout.phone = true
+    try {
+      wrap()
+      const group = await screen.findByRole('radiogroup', { name: 'Content Width' })
+      // The control stays: the choice still applies when this browser is in the desktop layout.
+      const widths = Object.keys(CONTENT_WIDTH)
+      expect(widths.length).toBeGreaterThan(0)
+      const radios = within(group).getAllByRole('radio')
+      expect(radios).toHaveLength(widths.length)
+      for (const width of widths) {
+        expect(within(group).getByRole('radio', { name: i18nT(`pages.settings.chatPanel.${width}`) })).toBeVisible()
+      }
+      expect(screen.getByText(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeInTheDocument()
+    } finally {
+      layout.phone = false
+    }
+  })
+
+  it('off the phone layout shows no phone line', async () => {
+    wrap()
+    await screen.findByRole('radiogroup', { name: 'Content Width' })
+    expect(screen.queryByText(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeNull()
   })
 
   it('steps the message font size up and down from the default', async () => {

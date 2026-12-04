@@ -23,6 +23,7 @@ from kiro_crew.apps.builtins.dev_fleet import live as live_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
+from kiro_crew.gateway_cutover import target as cutover_target_mod
 
 # These Dev Fleet make-live / cancel / sync / build tests assert POSIX-only
 # behaviour that has no Windows equivalent: os.geteuid, the ``.venv/bin`` layout
@@ -292,6 +293,28 @@ def _reset_make_live_committed_latch():
     live_mod._MAKE_LIVE_COMMITTED = False
     yield
     live_mod._MAKE_LIVE_COMMITTED = False
+
+
+@pytest.fixture(autouse=True)
+def _cutover_targets_the_fleet(_floor_monkeypatch):
+    """Answer the cutover's target check from the fleet's worktree lookup.
+
+    Core's cutover asks the gateway's own check (``target.verify_cutover_target``),
+    which runs the trusted git against the checkout the gateway runs from. These
+    tests shape their targets through Dev Fleet's discovery stubs
+    (``repository._discover_worktrees`` and ``_find_worktree_by_path``), so here the
+    check resolves a path the way the fleet does: a worktree it discovered, by path,
+    and ``unknown_path`` otherwise. The check itself is pinned by
+    ``test_gateway_cutover_target.py``.
+    """
+
+    async def _fleet_target(path: str) -> tuple[Path | None, str, str]:
+        found, err = await repository_mod._find_worktree_by_path(path)
+        if found is None:
+            return None, "unknown_path", err or f"path is not a known worktree: {path!r}"
+        return Path(found["path"]), "", ""
+
+    _floor_monkeypatch.setattr(cutover_target_mod, "verify_cutover_target", _fleet_target)
 
 
 @pytest.fixture(autouse=True)

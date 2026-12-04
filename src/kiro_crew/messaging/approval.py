@@ -420,29 +420,44 @@ def _redact_all(text: str) -> str:
     return out
 
 
-def approval_input_lines(tool_input: str) -> str:
-    """The prompt's lines for a tool's arguments, as Markdown; ``""`` for no input.
+def approval_input_text(tool_input: str) -> str | None:
+    """A tool's arguments as a prompt shows them literally; ``""`` for no input.
 
-    *tool_input* (the request's own redacted input) is screened, cut to
-    ``APPROVAL_INPUT_CHARS`` and shown in a code block as written, its line breaks,
-    indentation and runs of spaces kept, so its markup does not render, no
-    backtick in it can close the block and no ``<thinking>`` tag in it is removed
-    as reasoning by a channel's converter. A code block reads as exactly what the
-    tool gets, so the input is shown only when the screen left it as the plain
-    redactor does; when markup hid a key, the screen emits the rendered form, which
-    drops link targets and markup the tool still gets, and :data:`INPUT_HIDDEN`
-    stands in for it, as it does for a control or format character, such as a bidi
-    override, which would make the block read other than what the tool gets.
+    *tool_input* (the request's own redacted input) is screened and cut to
+    ``APPROVAL_INPUT_CHARS``, its line breaks, indentation and runs of spaces kept.
+    A literal display reads as exactly what the tool gets, so the input is shown
+    only when the screen left it as the plain redactor does; when markup hid a key,
+    the screen emits the rendered form, which drops link targets and markup the
+    tool still gets. ``None`` then, and for a control or format character, such as
+    a bidi override, which would make the text read other than what the tool gets:
+    the caller shows :data:`INPUT_HIDDEN` instead.
     """
     if not tool_input.strip():
         return ""
     shown = bounded_scan(tool_input, _screened)
     if shown != bounded_scan(tool_input, _redact_all):
-        return INPUT_HIDDEN
+        return None
     if len(shown) > APPROVAL_INPUT_CHARS:
         shown = shown[: APPROVAL_INPUT_CHARS - 1].rstrip() + "…"
-    if _has_hidden_chars(shown):
+    return None if _has_hidden_chars(shown) else shown
+
+
+def approval_input_lines(tool_input: str) -> str:
+    """The prompt's lines for a tool's arguments, as Markdown; ``""`` for no input."""
+    return approval_input_block(approval_input_text(tool_input))
+
+
+def approval_input_block(shown: str | None) -> str:
+    """*shown*, an :func:`approval_input_text` answer, as Markdown.
+
+    A code block, so its markup does not render, no backtick in it can close the
+    block and no ``<thinking>`` tag in it is removed as reasoning by a channel's
+    converter; :data:`INPUT_HIDDEN` for ``None``, ``""`` for ``""``.
+    """
+    if shown is None:
         return INPUT_HIDDEN
+    if not shown:
+        return ""
     # Zero-width spaces the approver cannot see: after a backtick that meets
     # another, and after every "<", so no tag reads as a reasoning block.
     shown = _BACKTICK_PAIR_RE.sub("`\u200b", shown).replace("<", "<\u200b")

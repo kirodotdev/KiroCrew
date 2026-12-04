@@ -42,9 +42,10 @@ from typing import Awaitable, Callable
 #: (it heartbeats at a third of the TTL, through its own lock queueing and the
 #: ``git worktree remove`` itself); a forgotten lease therefore expires on its own,
 #: while a live one never lapses mid-removal. The gateway refuses a NEW lease while a
-#: cutover is in flight or a start from its worktree is running in the gateway
-#: (``_POD_STARTS``), and the cutover and ``_restart_gateway`` refuse ``busy`` while any
-#: lease is live.
+#: cutover is in flight, a start from its worktree is running in the gateway
+#: (``_POD_STARTS``) or a restart of the gateway is claimed or pending
+#: (:mod:`kiro_crew.restart_pending`); the cutover refuses ``busy``, and every restart
+#: ``removal_in_progress``, while any lease is live.
 _REMOVAL_LEASE_TTL_SECS = 30.0
 _REMOVAL_LEASE_RENEW_SECS = _REMOVAL_LEASE_TTL_SECS / 3
 #: How long a LAPSED lease (expired without release) keeps blocking cutovers and restarts.

@@ -63,7 +63,10 @@ from kiro_crew.acp.liveness import (
     VERDICT_WORKING,
 )
 from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
-from kiro_crew.acp.session_handle_native_children import AUTO_REJECT_MISSING_SECURITY_CONTEXT
+from kiro_crew.acp.session_handle_native_children import (
+    AUTO_REJECT_MISSING_SECURITY_CONTEXT,
+    flush_closed_child_text,
+)
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.session_handle_watchdog import INTERACTIVE_POLICY_WAIT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
@@ -1375,6 +1378,9 @@ async def _dispatch_events(
                         # And its sub-agent calls' activity; a co-tenant's
                         # roster restarts no timer of this session's.
                         self.note_subagent_frame()
+                    # A child this roster closes puts its held text on its card first.
+                    for _held_text in flush_closed_child_text(self, subs):
+                        yield _held_text
                     yield AcpEvent(
                         kind=EVENT_SUBAGENT_LIST,
                         subagents=subs,
@@ -1490,11 +1496,9 @@ async def _dispatch_events(
                     # was observed, and a child whose tool frame was lost or
                     # differently spelled must not read as "did nothing".
                     self._prompt_or_tool_seen = True
-                    yield AcpEvent(
-                        kind=EVENT_SUBAGENT_ACTIVITY,
-                        sub_session_id=ssid,
-                        text=redact_text(su_text),
-                    )
+                    # Through the child's own redactor, as the plain spelling's route.
+                    for _child_text in self._child_text_activity(ssid, su_text):
+                        yield _child_text
             elif action == "mcp_oauth_request":
                 request = self._accept_oauth_request(msg)
                 if request is None:

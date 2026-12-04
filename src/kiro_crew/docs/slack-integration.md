@@ -633,9 +633,17 @@ exactly as with the switch off, and the page says why under the switch.
   A button answers only the people who may use Kiro Crew; anyone else is told so
   privately. Comments people leave on the **Plan** tab reach the channel's agent as
   feedback from the person who wrote them.
-  The channel's newest open pull requests (its own and its workers', at most two) each
-  get Slack's own pull request tab, named **PR #N**; a PR that merges or closes loses
-  its tab. A conductor channel also gets a **Workers** tab: each worker with what it
+  The channel's newest open pull requests (its own and its workers', up to Slack's
+  limit of 10) each get Slack's own pull request tab, named **PR #N**; a PR that
+  merges or closes loses its tab. Slack loads a pull request tab only for a pull
+  request on github.com, and only once the Slack Code GitHub App is installed on the
+  GitHub organization and approved in Slack; until then the tab is there but empty,
+  and the **Code** tab still shows the diff. The channel's status in Slack's sidebar
+  sums up all of these pull requests: blocked when an open one has failing checks (or
+  the channel's own has a review asking for changes or a merge conflict), else open
+  when one is ready for review, draft when every open one is a draft, merged when none
+  is open and one merged, closed when all were closed.
+  A conductor channel also gets a **Workers** tab: each worker with what it
   is doing right now, its pull request and tests, **Open in dashboard** and, while it
   works, **Stop** (after you confirm, it stops that helper agent's current turn and the
   agents it started; the conductor and the other workers keep going, and nothing keeps
@@ -646,9 +654,12 @@ exactly as with the switch off, and the page says why under the switch.
   The board links the Workers and Code tabs and each pull request to its tab, and the
   wrap-up links the Code and pull request tabs. The context bar's links still open
   GitHub: Slack's context bar cannot link a tab. When the channel already has Slack's
-  maximum of five tabs, the agent's tab it updated least recently makes room for a new
-  one, then (only for the Plan, Code or Workers tab) the oldest pull request tab; the
-  Plan, Code and Workers tabs and tabs others added are never removed. The channel's
+  maximum number of tabs, the agent's tab it updated least recently makes room for a
+  new one; the Plan, Code and Workers tabs and tabs others added are never removed.
+  Slack counts pull request tabs on their own, so one never makes room for another
+  kind of tab. When Slack says the channel's pull request tabs are full (another
+  app's count too), a tab of ours for an older pull request that is no longer seen
+  open makes room for a newer one; otherwise the newer one waits. The channel's
   pull request is also its linked resource in Slack, and the work board is its live
   summary until the wrap-up replaces it. If Slack stops accepting the channel's updates
   (it is no longer a code channel, or Kiro Crew is no longer its agent), the dashboard
@@ -728,7 +739,7 @@ can name, create or archive a channel.
 |---|---|
 | `code_channel_rename` | Renames the channel and its session (1-200 characters). |
 | `code_channel_set_status` | Sets the session status: `processing`, `active` or `suspended`. `suspended` means the agent asked the people in the channel something and waits for the answer; it stays after the turn ends, and the next turn clears it. |
-| `code_channel_set_view` | Adds or updates a view tab: a self-contained `html` page (up to 1 MB, nothing external loads; ask for a preview of a page or site and the agent sends it here as one), a display-only `block_kit` surface (up to 50 blocks, no buttons or inputs), or `diff`, which opens the channel's Code tab now (the channel's own changes and its helper agents' commits): ask to see the diff, or pick a "Show me the diff" option, and the agent opens it there instead of pasting it, or sends it as an html view when the Code tab has nothing to show. The same `view_key` updates the same tab; a channel holds up to five tabs. |
+| `code_channel_set_view` | Adds or updates a view tab: a self-contained `html` page (up to 1 MB, nothing external loads; ask for a preview of a page or site and the agent sends it here as one), a display-only `block_kit` surface (up to 50 blocks, no buttons or inputs), or `diff`, which opens the channel's Code tab now (the channel's own changes and its helper agents' commits): ask to see the diff, or pick a "Show me the diff" option, and the agent opens it there instead of pasting it, or sends it as an html view when the Code tab has nothing to show. The same `view_key` updates the same tab; Slack limits how many tabs a channel holds. |
 | `code_channel_publish_plan_canvas` | Creates or replaces the channel's plan canvas from markdown and shows it as the **Plan** tab. Members can comment on it. |
 | `code_channel_read_plan_canvas` | Reads the plan canvas back: its current markdown and the open comments on it. Use it after a restart or when the plan is no longer in the agent's context. |
 | `code_channel_set_context_bar` | Sets the agent's own items on the context bar, after the repo, branch, PR and CI items Kiro Crew keeps there (five items in all; the keys `repo`, `folder`, `branch`, `pr` and `ci` are taken). Each item has a key, a label, an optional icon and an optional `https` link. An empty list clears them. |

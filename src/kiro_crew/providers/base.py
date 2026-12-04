@@ -10,7 +10,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable
 from functools import cached_property
-from typing import TYPE_CHECKING, AsyncContextManager, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, AsyncContextManager, Literal, Protocol, runtime_checkable
 
 # Event kinds — re-exported from the single source of truth
 from kiro_crew.acp.types import (  # noqa: F401
@@ -1182,6 +1182,15 @@ class LLMProvider(ABC):
         """Have *hook* given each MCP consent link that reaches this session between turns.
 
         Only a KAS session receives a consent link this way; any other provider ignores this.
+        """
+        return None
+
+    def kas_mcp_app_channel(self) -> Any:
+        """The channel an MCP App view of this session reaches its KAS server through.
+
+        A ``kiro_crew.acp.kas_mcp_apps.AppChannel`` when the session runs on a KAS
+        process whose handshake declared ``mcpApps``; None for any other provider,
+        which renders apps only through the gateway.
         """
         return None
 
