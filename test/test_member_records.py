@@ -31,6 +31,7 @@ from kiro_crew.dashboard import (
     crew_api_approval_records,
     crew_api_conversations,
     crew_api_event_records,
+    crew_api_idempotency,
     crew_api_response_records,
     local_authorization,
 )
@@ -137,6 +138,7 @@ def test_the_spelled_names_match_their_owners() -> None:
         crew_api_conversations.CONVERSATIONS_KIND,
         crew_api_event_records.EVENTS_KIND,
         app_turn_transcripts.KIND,
+        crew_api_idempotency.IDEMPOTENCY_KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,
