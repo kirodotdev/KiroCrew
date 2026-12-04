@@ -8,6 +8,7 @@ reads, which the config watcher sees from every writer. Both push ``agents``.
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -19,6 +20,9 @@ from kiro_crew.config.live import ConfigChange
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.state import DashboardState
+
+#: How long the overlap test waits on a handshake it unblocks itself, so a miss fails at that line.
+_HANDSHAKE_DEADLINE_SECS = 30.0
 
 
 def test_a_spec_file_written_since_the_last_turn_end_is_announced_once(tmp_path, monkeypatch):
@@ -72,6 +76,56 @@ def test_a_crewmate_rewriting_its_own_notes_file_is_announced(tmp_path, monkeypa
     briefing.write_text("Notes the crewmate wrote with its own file tool.")
     assert turn_end() == [("agents",)]
     assert turn_end() == []
+
+
+def test_a_notes_write_announced_during_a_turn_end_check_is_announced_once(tmp_path, monkeypatch):
+    user, mate = tmp_path / "agents", tmp_path / "mates"
+    for folder in (user, mate):
+        folder.mkdir()
+    briefing = tmp_path / "ada-briefing.md"
+    briefing.write_text("Old notes.")
+    monkeypatch.setattr(agent_discovery, "_kiro_agents_dir", lambda: user)
+    monkeypatch.setattr(paths_mod, "mate_agents_dir", lambda: mate)
+    monkeypatch.setattr(members, "member_briefing_path", lambda slug: briefing)
+    state = DashboardState.__new__(DashboardState)
+    state._slots = {"member-ada": SimpleNamespace(project=None)}
+    pushed: list[tuple[str, ...]] = []
+    state.push_refresh = lambda *kinds: pushed.append(kinds)  # type: ignore[method-assign]
+    asyncio.run(agent_folders.announce_moved(state))
+    pushed.clear()
+
+    signatures = agent_folders._signatures
+
+    async def overlap() -> None:
+        # The turn end's stat is taken, then holds in the executor until the write is announced.
+        loop, stat_taken, release = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
+
+        def held_signatures(*args):
+            try:
+                return signatures(*args)
+            finally:
+                loop.call_soon_threadsafe(stat_taken.set)
+                released.append(release.wait(_HANDSHAKE_DEADLINE_SECS))
+
+        monkeypatch.setattr(agent_folders, "_signatures", held_signatures)
+        turn_end = asyncio.create_task(agent_folders.announce_moved(state))
+        try:
+            await asyncio.wait_for(stat_taken.wait(), _HANDSHAKE_DEADLINE_SECS)
+            briefing.write_text("Notes the save_notes route wrote, a different length.")
+            await agent_folders.announce_briefing(state, "ada")
+        finally:
+            release.set()
+        await asyncio.wait_for(turn_end, _HANDSHAKE_DEADLINE_SECS)
+
+    released: list[bool] = []
+    asyncio.run(overlap())
+    assert released == [True], "the turn end's stat was not released"
+    assert pushed == [("agents",)], "the turn end announced a write its route had announced"
+    newer = agent_folders._briefing_signature("ada")
+    assert state._agent_folder_signatures[("briefing", "ada")] == newer
+    monkeypatch.setattr(agent_folders, "_signatures", signatures)
+    asyncio.run(agent_folders.announce_moved(state))
+    assert pushed == [("agents",)], "the next turn end announced the same write again"
 
 
 def test_a_config_write_to_a_key_the_catalog_reads_is_announced():
