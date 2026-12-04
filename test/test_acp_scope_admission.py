@@ -60,11 +60,11 @@ _IN = "0::/user.slice/user-1000.slice/user@1000.service/agents.slice/{unit}\n"
 
 
 @pytest.fixture(autouse=True)
-def _manager_up(monkeypatch: pytest.MonkeyPatch) -> None:
+def _manager_up(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """An exit at admission reads the user manager; keep that read off the host."""
     from kiro_crew.acp import user_manager_exit
 
-    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "running")
+    _floor_monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "running")
 
 
 def _sleeper(clock: ManualClock) -> Any:
