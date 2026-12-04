@@ -1272,7 +1272,12 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
 `INCOGNITO_MEMORY_MODES` in `history_derivation.py`), and redact their output:
 
 - `search_chat_history` — keyword lookup over past transcripts (ranked snippets). When the meaning leg answers, each hit's heading names its match kind (`text match`, or `meaning match (may not contain your words)`), a meaning hit's snippet is its chunk, and the reply carries the meaning coverage note while the index is incomplete. The tool text tells the agent it may describe the thread in its own words or give its identifier.
-- `get_chat_session` — read one full transcript by `session_key`.
+- `get_chat_session` — read one full transcript by `session_key`. With `tool_call_id` it reads the
+  session's tab chain through the `list_sessions` log (`_chain_log`), which marks that log's chain
+  index stale first: the rebuild stats every transcript and re-reads the metadata line only of
+  those whose stamp moved, so a chain member another writer just added is found, and a repeat
+  read opens only the transcripts of the session it reads. A log built for each call would read
+  every transcript's metadata line.
 - `list_sessions` — browse/overview counterpart to search: returns recent
   sessions newest-first (title, owning agent, message count, last-active and created times in UTC) built
   on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). The process keeps one
