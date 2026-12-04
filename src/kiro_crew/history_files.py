@@ -7,16 +7,18 @@ housekeeping writes use.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time as _time
 from datetime import datetime
 from pathlib import Path
 
-from kiro_crew.atomic_write import fsync_dir
+from kiro_crew.atomic_write import fsync_dir, rename_with_retry
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.messaging.link import canonical_key, is_legacy_slack_key, legacy_key
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
@@ -428,6 +430,56 @@ def archive_segment_stem(name: str) -> str | None:
     return split[0] if split else None
 
 
+def stage_archive_removal(adir: Path, stem: str) -> list[tuple[Path, Path]]:
+    """Move every archive segment of transcript *stem* aside, for a delete.
+
+    Each segment is renamed to a name the segment glob and the retention sweep
+    do not match, so no reader serves it as history from here on. Returns the
+    ``(original, staged)`` pairs. A rename that fails moves the earlier ones
+    back and raises, so a refused stage leaves the archive as it was. So does an
+    archive directory that cannot be listed: :func:`archive_segments_listed`
+    raises where a glob would report no segments.
+    """
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for segment in archive_segments_listed(adir, stem):
+            # Short and independent of the segment's own name, which may already
+            # be near the filesystem's name limit; the pair keeps the original.
+            staged = segment.with_name(f".deleting-{os.getpid()}-{secrets.token_hex(8)}")
+            try:
+                rename_with_retry(segment, staged)
+            except FileNotFoundError:
+                # The retention sweep removed it after the glob: already gone.
+                continue
+            moved.append((segment, staged))
+    except OSError:
+        restore_staged_archive(moved)
+        raise
+    return moved
+
+
+def restore_staged_archive(moved: list[tuple[Path, Path]]) -> None:
+    """Put segments :func:`stage_archive_removal` moved aside back, best effort."""
+    for original, staged in moved:
+        try:
+            rename_with_retry(staged, original)
+        except OSError:
+            logger.warning("archive segment left aside at %s", staged, exc_info=True)
+
+
+def purge_staged_archive(moved: list[tuple[Path, Path]]) -> None:
+    """Delete staged segments once their transcript is gone.
+
+    A segment that cannot be removed is an orphan for an operator: its name no
+    longer matches the segment glob, so it is never served as history.
+    """
+    for _original, staged in moved:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("staged archive segment %s not removed", staged, exc_info=True)
+
+
 def archive_segments_of(adir: Path, stem: str) -> list[Path]:
     """The segments of transcript *stem* in archive directory *adir*, as a list.
 
@@ -445,3 +497,46 @@ def archive_segments_of(adir: Path, stem: str) -> list[Path]:
         if split and len(split[0]) == len(stem):
             kept.append(p)
     return kept
+
+
+def archive_segments_listed(adir: Path, stem: str) -> list[Path]:
+    """The segments of transcript *stem* in *adir*, for a delete: an unreadable folder raises.
+
+    :func:`archive_segments_of` globs, and ``Path.glob`` yields nothing for a
+    directory it cannot list, which a delete would read as "no segments" and
+    report success over the chat's archived text. This lists with
+    ``os.listdir``, so only an absent *adir* is empty and any other ``OSError``
+    reaches the caller. Names are matched by the same rule the glob applies,
+    ``fnmatch.translate`` of ``<stem>__*.jsonl``, case-insensitive exactly where
+    ``Path.glob`` is (``os.path.normcase`` folds case), so a delete takes every
+    segment a reader would serve; then the same last-delimiter owner check.
+    """
+    try:
+        names = os.listdir(adir)
+    except FileNotFoundError:
+        return []
+    flags = 0 if os.path.normcase("Aa") == "Aa" else re.IGNORECASE
+    matcher = re.compile(fnmatch.translate(f"{stem}{ARCHIVE_SEGMENT_DELIMITER}*.jsonl"), flags)
+    kept = []
+    for name in names:
+        if not matcher.match(name):
+            continue
+        split = archive_segment_split(name[: -len(".jsonl")])
+        if split and len(split[0]) == len(stem):
+            kept.append(adir / name)
+    return kept
+
+
+def path_present(path: Path) -> bool:
+    """Whether *path* exists, raising when that cannot be told.
+
+    ``Path.exists`` answers ``False`` for errors other than absence on newer
+    Pythons, and a delete that branches on the answer must not read "could not
+    look" as "not there". Absent (or under a non-directory) is ``False``; any
+    other ``OSError`` raises.
+    """
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
