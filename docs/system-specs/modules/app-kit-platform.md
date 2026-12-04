@@ -12989,7 +12989,12 @@ a message whose turn failed before it was consumed (`chat_turn/turn_ledgers.py`,
 (`retry_queued`). The entry, its text and the callbacks are never returned. These are read
 from the slot the gateway holds after the same ownership check, so a slot that is not the
 app's answers no status at all, and a rebuilt slot (closed and resumed, archived and
-restored) is a new object whose generation starts again. `set_title` stores the
+restored) is a new object whose generation starts again. Publishing the generation makes
+its writers' rule an App Kit contract: a deliberate pick bumps it, a pick the picker rolls
+back puts it back (`chat_api/slot_model.py`), the runtime's respelling of a pin leaves it,
+and the gateway's own model write stamps `_model_runtime_pick_gen` with the generation it
+produced. A writer added later keeps that rule;
+`test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.

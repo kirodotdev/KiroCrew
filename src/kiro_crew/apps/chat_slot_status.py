@@ -162,10 +162,4 @@ def slot_status(slot: Any) -> dict[str, Any]:
     return status
 
 
-__all__ = [
-    "STATUS_ROW_FIELDS",
-    "STATUS_SLOT_FIELDS",
-    "model_pick_state",
-    "retry_queued",
-    "slot_status",
-]
+__all__ = ["STATUS_ROW_FIELDS", "STATUS_SLOT_FIELDS", "slot_status"]
