@@ -2227,7 +2227,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   an agent's) carries no marker and is written as sent, placeholders and all. The
   marker was chosen over a caller check or a new route because it is what the
   merge needs anyway (it names the one read whose placeholders can be paired),
-  adds no field, and cannot be present on a save that main's editor builds.
+  adds the `placeholders_token` field, and cannot be present on a save that main's editor builds.
   The merge also needs, each pinned by a route test
   (`TestMergeScope`): a dashboard save (never an agent's), of a stored `canvas`
   (not a `json` record), that sets no `kind`, whose `expected_token` is the stored
@@ -2235,7 +2235,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   anything (`TestMarkedSaveOverACanvasThatHidesNothing`): the editor keeps its
   marker while its page holds text from a masked read, so an undo of the deletion
   of the last hidden value sends a placeholder with no value behind it, and that
-  is refused (400 `masked_merge_refused`), never stored with a "Saved". Literal
+  is refused (400 `masked_merge_restored`), never stored with a "Saved". Literal
   placeholder text the store already held stays. A save without the marker over
   such a canvas is still written as sent. A marked save is also refused when the
   stored canvas cannot be read, and when the read filter cuts the stored text
@@ -2284,7 +2284,14 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   typed after it, still scores closest to its own), so a text is also refused,
   with `masked_merge_copied`, when the words before and after its placeholders
   only add to or cut from another hidden text's by at least as many characters
-  as they share with its own. A text with no
+  as they share with its own, unless the edit keeps all of its own words
+  (typing around the placeholder), in which case only a strictly better fit
+  elsewhere refuses it (`TestPastedThenEditedNote`). Known limit: a page that
+  holds a credential it typed gets 200 when the typed text equals the value
+  stored in that slot and 400 otherwise, so a save can confirm a whole-value
+  guess for that slot. Refusing both would also refuse the page keeping its own
+  typed credential after a save, the case this merge exists for; the caller is
+  the owner's own dashboard session and already sends the text it typed. A text with no
   placeholder left deletes its values. Anything
   else is refused, never guessed: one of several removed, a placeholder moved,
   copied or pasted into another shape, an edit between two placeholders, or an

@@ -234,14 +234,19 @@ def _origin_unproven(text: str, path: _Path, hidden: dict[_Path, tuple[str, str]
     edit's placeholders are matched against each hidden note's: a note explains them
     when they only add to or cut from that note's, and by as many characters as the
     two keep in common. The edit is refused when another note explains them at least
-    as well as its own does. A note whose masked form is this one's own is no rival:
-    the two cannot be told apart, so no value could land under the other's words.
+    as well as its own does, or strictly better when the edit keeps all of its own
+    words (typing around the placeholder is the ordinary edit, and a tie cannot show
+    it came from another note). A note whose masked form is this one's own is no
+    rival: the two cannot be told apart, so no value could land under the other's words.
     """
     own = hidden[path][0]
     now = _TAG_RE.split(text)
     mine = _explained(own, now)
+    runs = _TAG_RE.split(own)
+    keeps = len(runs) == len(now) and _in_order(runs[0], now[0]) and _in_order(runs[-1], now[-1])
     return any(
-        (theirs := _explained(masked, now)) is not None and (mine is None or theirs >= mine)
+        (theirs := _explained(masked, now)) is not None
+        and (mine is None or theirs > mine or (theirs == mine and not keeps))
         for p, (masked, _value) in hidden.items()
         if p != path and masked != own
     )
