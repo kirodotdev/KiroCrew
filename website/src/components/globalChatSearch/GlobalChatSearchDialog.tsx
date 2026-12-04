@@ -5,11 +5,12 @@
  *  bot, speaker and date. Choosing a message opens its chat (the same resume the
  *  sidebar and the palette use) and asks the chat page to scroll to that message
  *  through `pendingMessageJump`, which pages back to an older message as the
- *  pins' jump does. */
+ *  pins' jump does. Each hit that has a timestamp also offers "Copy link": the
+ *  same message link the chat's own "Copy link to message" gives. */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Bot, MessageSquare, Search, User } from 'lucide-react'
+import { Bot, Check, Link2, MessageSquare, Search, User } from 'lucide-react'
 
 import { api } from '../../api/client'
 import type { MessageSearchHit, MessageSearchParams, MessageSearchResult } from '../../api/client'
@@ -19,10 +20,13 @@ import { resumeFromHistory } from '../../store/chatSlice'
 import { focusComposerForResumedSession } from '../../pages/chat/composerFocus'
 import { requestMessageJump } from '../../lib/pendingMessageJump'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
+import { useDoneFlash } from '../../hooks/useDoneFlash'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { i18nT } from '../../i18n/t'
 import { timeAgo } from '../../utils/timeAgo'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { copySessionLink } from '../../utils/shareUrl'
+import { linkSlotKey } from '../../utils/sessionKeys'
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog'
 import SimpleSelect from '../SimpleSelect'
 import ErrorNotice from '../ErrorNotice'
@@ -72,6 +76,9 @@ function GlobalChatSearchBody() {
   const [when, setWhen] = useState<WhenPreset>('any')
   const [active, setActive] = useState(0)
   const [openError, setOpenError] = useState(false)
+  // The hit whose link was just copied, and whether the last copy was refused.
+  const [copied, flashCopied] = useDoneFlash<string>()
+  const [copyError, setCopyError] = useState(false)
   const seenAgents = useRef(new Set<string>())
   const listRef = useRef<HTMLDivElement>(null)
   const openingRef = useRef(false)
@@ -105,7 +112,7 @@ function GlobalChatSearchBody() {
     () => results.flatMap(result => result.hits.map(hit => ({ result, hit }))),
     [results],
   )
-  useEffect(() => { setActive(0) }, [flat])
+  useEffect(() => { setActive(0); setCopyError(false) }, [flat])
   useEffect(() => {
     listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [active])
@@ -117,6 +124,16 @@ function GlobalChatSearchBody() {
     // Asked before the resume, as the ⌘⇧T reopen asks: a page holding unsaved
     // work keeps it unless the user agrees to leave, and nothing is resumed then.
     guardedLeave(() => startOpen(item), '/chat')
+  }
+
+  const copyLink = ({ result, hit }: FlatHit) => {
+    const id = `${result.key}:${hit.index}`
+    // A ranked row carries the transcript stem (`dashboard_chat-…`, `cron_<id>`); `?sid=` names the slot key.
+    copySessionLink(linkSlotKey(result.key), result.title, hit.ts, undefined, hit.mid).then(ok => {
+      if (!mountedRef.current) return
+      setCopyError(!ok)
+      if (ok) flashCopied(id)
+    }, () => { if (mountedRef.current) setCopyError(true) })
   }
 
   const startOpen = (item: FlatHit) => {
@@ -209,6 +226,22 @@ function GlobalChatSearchBody() {
           ]}
         />
       </div>
+      {/* Outside the scrolling list, so a copy on a hit far down it is still told. A success is
+          spoken here too; the button's check icon shows it to sighted users. */}
+      <div role="status" aria-live="polite">
+        {copyError && (
+          <div className="px-3 py-2 border-b border-border">
+            <ErrorNotice
+              variant="inline"
+              message={i18nT('pages.chat.pins.copy_link_failed')}
+              askAgent
+              onHandoff={closeGlobalChatSearch}
+              testId="global-chat-search-copy-error"
+            />
+          </div>
+        )}
+        <p className="sr-only">{copied ? i18nT('pages.chat.pins.copied') : ''}</p>
+      </div>
       <div
         id="global-chat-search-results"
         ref={listRef}
@@ -251,22 +284,38 @@ function GlobalChatSearchBody() {
               index += 1
               const mine = index
               const isActive = mine === active
+              const id = `${result.key}:${hit.index}`
               return (
-                <button
-                  type="button"
-                  key={`${result.key}:${hit.index}`}
-                  role="option"
-                  aria-selected={isActive}
-                  data-active={isActive}
-                  onMouseEnter={() => setActive(mine)}
-                  onClick={() => openHit({ result, hit })}
-                  className={`w-full flex items-start gap-2 text-left rounded-md px-2 py-1.5 text-[13px] cursor-pointer ${isActive ? 'bg-accent-subtle text-text' : 'hover:bg-bg-hover'}`}
-                >
-                  {hit.role === 'user'
-                    ? <User className="lucide-inline mt-0.5 shrink-0 text-muted" aria-label={i18nT('components.globalChatSearch.role_you')} />
-                    : <Bot className="lucide-inline mt-0.5 shrink-0 text-muted" aria-label={i18nT('components.globalChatSearch.role_bot')} />}
-                  <span className="min-w-0 break-words">{highlightRanges(hit.snippet, query)}</span>
-                </button>
+                <div key={id} className="relative">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    data-active={isActive}
+                    onMouseEnter={() => setActive(mine)}
+                    onClick={() => openHit({ result, hit })}
+                    className={`w-full flex items-start gap-2 text-left rounded-md pl-2 ${hit.ts ? 'pr-9' : 'pr-2'} py-1.5 text-[13px] cursor-pointer ${isActive ? 'bg-accent-subtle text-text' : 'hover:bg-bg-hover'}`}
+                  >
+                    {hit.role === 'user'
+                      ? <User className="lucide-inline mt-0.5 shrink-0 text-muted" aria-label={i18nT('components.globalChatSearch.role_you')} />
+                      : <Bot className="lucide-inline mt-0.5 shrink-0 text-muted" aria-label={i18nT('components.globalChatSearch.role_bot')} />}
+                    <span className="min-w-0 break-words">{highlightRanges(hit.snippet, query)}</span>
+                  </button>
+                  {/* A hit with no `ts` has nothing the link could resolve, so it gets no action. */}
+                  {hit.ts && (
+                    <button
+                      type="button"
+                      // Keeps the search field focused: ↑ ↓ and Enter still work after a copy.
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => copyLink({ result, hit })}
+                      title={copied === id ? i18nT('pages.chat.pins.copied') : i18nT('pages.chat.pins.copy_link')}
+                      aria-label={i18nT('pages.chat.pins.copy_link')}
+                      className="absolute right-1.5 top-1.5 p-1 rounded text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
+                    >
+                      {copied === id ? <Check size={14} className="text-ok" aria-hidden /> : <Link2 size={14} aria-hidden />}
+                    </button>
+                  )}
+                </div>
               )
             })}
             {result.hit_count > result.hits.length && (

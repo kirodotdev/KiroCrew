@@ -101,7 +101,7 @@ import BuiltinAppRoute from './apps/BuiltinAppRoute'
 import { MobileNavRailContext, MobileRosterBarContext, type MobileNavRailOptions } from './components/MobileNavRailContext'
 import ShortcutsModal from './components/ShortcutsModal'
 import QuickSearchSurface from './components/QuickSearchSurface'
-import GlobalChatSearchDialog from './components/globalChatSearch/GlobalChatSearchDialog'
+import GlobalChatSearchHost from './components/globalChatSearch/GlobalChatSearchHost'
 import ReportProblemModal from './components/ReportProblemModal'
 import KiroAccountModal from './components/KiroAccountModal'
 import { AccountAvatar, ACCOUNT_AVATAR_TOUCH_PX } from './components/AccountAvatar'
@@ -1129,7 +1129,7 @@ export default function App() {
       openShortcuts={toggleShortcutsModal}
     />
     {/* Search all chats (⌘⇧F / Ctrl+Shift+F, the sidebar button). */}
-    <GlobalChatSearchDialog />
+    <GlobalChatSearchHost />
     {/* A registered theme's decorative overlays, and the composer clip on the
         decor slot (shell/RegisteredThemeOverlays.tsx). */}
     <RegisteredThemeOverlays colorTheme={colorTheme} overlays={branding?.overlays} slot={decorSlot} />
