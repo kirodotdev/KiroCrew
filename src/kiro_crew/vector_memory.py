@@ -1512,6 +1512,7 @@ class VectorMemoryStore:
         lesson_fold: str = "off",
         relevance_rule: str = "off",
         lesson_topic_index: str = "off",
+        exclude_keys: frozenset[str] = frozenset(),
     ) -> str:
         """Format lessons for prompt injection, most relevant first."""
         from kiro_crew import recall_pool as _recall_pool  # circular import at module level
@@ -1531,6 +1532,7 @@ class VectorMemoryStore:
                 lesson_fold,
                 relevance_rule,
                 lesson_topic_index,
+                exclude_keys,
             )
             pooled = _recall_pool.offload(self, "lessons", job_args)
             if pooled is not None:
@@ -1549,6 +1551,7 @@ class VectorMemoryStore:
             lesson_fold=lesson_fold,
             relevance_rule=relevance_rule,
             lesson_topic_index=lesson_topic_index,
+            exclude_keys=exclude_keys,
         )
 
     def turn_lessons(
