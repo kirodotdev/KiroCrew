@@ -275,7 +275,10 @@ class FakeGateway:
             state = self.states[self.i]
             text = state.get("text", "")
             turn = [{"role": state.get("role", "assistant"), "content": text}] if text else []
-            return {"messages": [{"role": "user", "content": "go"}] + turn}
+            return {
+                "messages": [{"role": "user", "content": "go"}] + turn,
+                **state.get("detail", {}),
+            }
         if path == "/api/ask-question/pending":
             return {"pending": self.states[self.i].get("cards", [])}
         return {}
@@ -995,6 +998,43 @@ def test_queued_subagents_keep_the_run_busy(monkeypatch):
     gw = FakeGateway([queued, queued, queued, REPLY])
     r = _run(_opts(until_done=True, caps={"idle_grace": 1}), gw, monkeypatch)
     assert r.status == "done" and gw.i == 3
+
+
+@pytest.mark.parametrize("kinds", [["subagents"], ["subagents_queued"], ["workflow"], ["unknown"]])
+def test_the_slot_reads_activity_keeps_the_run_busy(monkeypatch, kinds):
+    # The list row reads idle, as it does for a finished agent whose report has not
+    # reached the chat yet, but the slot read says the chat still owns work.
+    owns = {"row": {}, "text": "spawned", "detail": {"activity": kinds}}
+    loop_only = dict(REPLY, detail={"activity": ["automation"]})
+    gw = FakeGateway([owns, owns, loop_only])
+    r = _run(_opts(), gw, monkeypatch)
+    # One slot read per poll: the run ended at the third poll, the loop-only one.
+    polls = sum(1 for call in gw.calls if call[:2] == ("GET", f"/api/chat/slots/{ROOT}"))
+    assert (r.status, r.completed, polls) == ("done", True, 3)
+
+
+def test_an_error_row_ends_the_run_while_the_slot_read_names_work(monkeypatch):
+    # The turn failed while a synthesis stays armed: the work holds only the done
+    # exits, so the run ends on the error row at the first poll, as on main.
+    failed = {
+        "row": {},
+        "role": "error",
+        "text": "Not signed in.",
+        "detail": {"activity": ["synthesis"]},
+    }
+    gw = FakeGateway([failed])
+    r = _run(_opts(), gw, monkeypatch)
+    polls = sum(1 for call in gw.calls if call[:2] == ("GET", f"/api/chat/slots/{ROOT}"))
+    assert (r.status, polls) == ("not_signed_in", 1)
+
+
+def test_owns_work_reads_only_the_slot_reads_activity():
+    assert h.owns_work({"activity": ["subagents"]}) is True
+    assert h.owns_work({"activity": ["automation", "turn"]}) is True
+    assert h.owns_work({"activity": ["automation"]}) is False
+    assert h.owns_work({"activity": []}) is False
+    # An older gateway omits the field: the list row and the fixed window still answer.
+    assert h.owns_work({"messages": [], "running": False}) is False
 
 
 def test_stop_reads_the_slot_list_again_for_children_made_since_the_last_poll(monkeypatch):

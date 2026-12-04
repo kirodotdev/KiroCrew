@@ -132,6 +132,169 @@ async def test_a_grammar_only_pin_refuses_a_malformed_id(config_file, pin, value
     assert _stored(config_file, pin) is None
 
 
+# The id Claude Code on Bedrock advertises and the Default Model picker offers: the
+# inference profile's ARN, 94 characters, five colons before the slash and a
+# context-window suffix.
+_BEDROCK_ARN = (
+    "arn:aws:bedrock:us-east-1:123456789012:inference-profile/"
+    "global.anthropic.claude-fable-5-2[1m]"
+)
+_BEDROCK_ARNS = (
+    _BEDROCK_ARN,
+    "arn:aws:bedrock:us-east-1:123456789012:inference-profile/"
+    "us.anthropic.claude-sonnet-4-20250514-v1:0",
+    "arn:aws:bedrock:eu-central-1:123456789012:application-inference-profile/abc123def456",
+    "arn:aws-us-gov:bedrock:us-gov-west-1::foundation-model/"
+    "anthropic.claude-3-5-sonnet-20241022-v2:0",
+    "arn:aws-cn:bedrock:cn-north-1:123456789012:inference-profile/cn.anthropic.claude-x",
+    "arn:aws-eusc:bedrock:eusc-de-east-1:123456789012:inference-profile/eu.anthropic.claude-x",
+    "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-v2:1:200k",
+)
+_ARN_HEAD = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/"
+# An ARN of exactly the field's length, so the bound is tested from both sides.
+_BEDROCK_ARNS += (_ARN_HEAD + "m" * (256 - len(_ARN_HEAD)),)
+# Each breaks ONE rule of the ARN form, so the ARN branch admits nothing else: a
+# well-formed head with a bad resource, a bad head with a good resource, a Unicode
+# digit where an ASCII one belongs, and an ARN past the field's length.
+_NOT_A_BEDROCK_ARN = (
+    _ARN_HEAD,
+    _ARN_HEAD + "-model",
+    _ARN_HEAD + ".model",
+    _ARN_HEAD + "a/b",
+    _ARN_HEAD + "model[high]",
+    _ARN_HEAD + "model[1m][1m]",
+    _ARN_HEAD + "model:",
+    _ARN_HEAD + "model:0:1:2",
+    _ARN_HEAD + "model;id",
+    _ARN_HEAD + "model$(id)",
+    _ARN_HEAD + "model name",
+    _ARN_HEAD + "model[1m]\n",
+    _ARN_HEAD + "model[1m] ",
+    _ARN_HEAD + "mo\x00del",
+    "-" + _BEDROCK_ARN,
+    " " + _BEDROCK_ARN,
+    "arn:aws:bedrock:us-east-1:12345:inference-profile/model",
+    "arn:aws:bedrock:us-east-1:12345678901a:inference-profile/model",
+    "arn:aws:bedrock:us-east-1::inference-profile/model",
+    "arn:aws:bedrock:us-east-1:123456789012:foundation-model/model",
+    "arn:aws:bedrock:us-east-1:123456789012:custom-model/model",
+    "arn:aws:bedrock:US-EAST-1:123456789012:inference-profile/model",
+    "arn:aws:bedrock::123456789012:inference-profile/model",
+    "arn:aws:iam::123456789012:role/model",
+    "arn:aws:sagemaker:us-east-1:123456789012:inference-profile/model",
+    "arn:gcp:bedrock:us-east-1:123456789012:inference-profile/model",
+    "ARN:aws:bedrock:us-east-1:123456789012:inference-profile/model",
+    "arn:aws:bedrock:us-east-\u0661:123456789012:inference-profile/model",
+    "arn:aws:bedrock:us-east-1:\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660\u0661\u0662:inference-profile/model",
+    _ARN_HEAD + "m" * 200,
+    _ARN_HEAD + "m" * 500,
+)
+# The bare and qualified branches keep the 64-character bound they had before the
+# field grew to fit an ARN.
+_OVERLONG_NAMES = ("a" * 65, "provider/" + "m" * 56)
+_ALL_MODEL_PINS = (*_MODEL_PINS, *_GRAMMAR_ONLY_PINS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pin", _ALL_MODEL_PINS)
+async def test_a_pin_saves_the_bedrock_arn_its_picker_offers(config_file, pin):
+    """With the claude backend on Bedrock the picker lists the inference profile's
+    ARN; the pin stores it as sent."""
+    data = {**_BASE_CONFIG, "agent": {"acp_backend": "claude"}}
+    config_file.write_text(json.dumps(data), encoding="utf-8")
+    async with TestClient(TestServer(_app())) as client:
+        resp = await _patch(client, pin, _BEDROCK_ARN)
+        assert resp.status == 200, await resp.text()
+    assert _stored(config_file, pin) == _BEDROCK_ARN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", _BEDROCK_ARNS)
+async def test_every_bedrock_arn_form_saves(config_file, value):
+    async with TestClient(TestServer(_app())) as client:
+        resp = await _patch(client, _CHAT_DEFAULT_PIN, value)
+        assert resp.status == 200, await resp.text()
+    assert _stored(config_file, _CHAT_DEFAULT_PIN) == value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", (*_NOT_A_BEDROCK_ARN, *_OVERLONG_NAMES))
+async def test_the_arn_branch_admits_nothing_else(config_file, value):
+    async with TestClient(TestServer(_app())) as client:
+        resp = await _patch(client, _CHAT_DEFAULT_PIN, value)
+        assert resp.status == 400, await resp.text()
+    assert _stored(config_file, _CHAT_DEFAULT_PIN) is None
+
+
+@pytest.mark.asyncio
+async def test_the_wake_judge_pin_refuses_a_bedrock_arn(config_file):
+    """The judge's gate scrubs any id with a ``/``, so its pin keeps refusing it."""
+    async with TestClient(TestServer(_app())) as client:
+        resp = await _patch(client, _WAKE_JUDGE_PIN, _BEDROCK_ARN)
+        assert resp.status == 400
+    assert _stored(config_file, _WAKE_JUDGE_PIN) is None
+
+
+def _claude_app_advertising(*ids):
+    """A PATCH app whose one live provider is a claude session advertising *ids*."""
+    from types import SimpleNamespace
+
+    rows = [{"modelId": m, "name": m, "description": ""} for m in ids]
+    session = SimpleNamespace(
+        client=SimpleNamespace(backend="claude"), available_models=lambda: rows
+    )
+    app = _app()
+    app["state"] = SimpleNamespace(sessions=SimpleNamespace(active_providers=lambda: [session]))
+    return app
+
+
+@pytest.mark.asyncio
+async def test_a_validated_pin_judges_the_arn_against_the_live_catalog(config_file):
+    """Entitlement reads the ARN as advertised: the one the session lists saves, a
+    well-formed ARN the session does not list is refused."""
+    other = _ARN_HEAD + "global.anthropic.claude-other-model[1m]"
+    data = {**_BASE_CONFIG, "agent": {"acp_backend": "claude"}}
+    config_file.write_text(json.dumps(data), encoding="utf-8")
+    async with TestClient(TestServer(_claude_app_advertising(_BEDROCK_ARN))) as client:
+        resp = await _patch(client, "agent.role_models.subagent", _BEDROCK_ARN)
+        assert resp.status == 200, await resp.text()
+        resp = await _patch(client, "agent.fallback_model", other)
+        assert resp.status == 400
+        assert "not available on your account" in await resp.text()
+    assert _stored(config_file, "agent.role_models.subagent") == _BEDROCK_ARN
+    assert _stored(config_file, "agent.fallback_model") is None
+
+
+def test_every_model_pin_fits_the_arn():
+    """The tier, app and listed pins all take the one field length, so no pin's
+    picker offers an ARN its own field cuts off."""
+    from kiro_crew.config.sections import DECISION_MODEL_ROUTE_TIERS
+    from kiro_crew.dashboard.handlers.core import _APP_MODEL_SPEC, _EDITABLE_CONFIG
+
+    specs = [_EDITABLE_CONFIG[pin] for pin in _ALL_MODEL_PINS] + [
+        _EDITABLE_CONFIG[f"decisions.model_route.{tier}"] for tier in DECISION_MODEL_ROUTE_TIERS
+    ]
+    specs.append(_APP_MODEL_SPEC)
+    assert {spec["max_len"] for spec in specs} == {_EDITABLE_CONFIG[_CHAT_DEFAULT_PIN]["max_len"]}
+    # The field is as long as the model-name validator lets an ARN be, so a pin
+    # and a spawn never disagree on one by length alone.
+    from kiro_crew.validation import _QUALIFIED_MODEL_MAX_CHARS
+
+    assert _EDITABLE_CONFIG[_CHAT_DEFAULT_PIN]["max_len"] == _QUALIFIED_MODEL_MAX_CHARS
+    assert all(len(arn) <= _EDITABLE_CONFIG[_CHAT_DEFAULT_PIN]["max_len"] for arn in _BEDROCK_ARNS)
+    assert _EDITABLE_CONFIG[_WAKE_JUDGE_PIN]["max_len"] < len(_BEDROCK_ARN)
+
+
+def test_the_name_grammar_a_light_spawn_rechecks_takes_the_saved_arn():
+    """``spawn._light_tier`` re-reads ``agent.role_models.subagent_light`` through
+    ``_MODEL_NAME_RE`` before a light run; a pin that saved must pass it, or the
+    save would be accepted and the run would drop it."""
+    from kiro_crew.validation import _MODEL_NAME_RE
+
+    assert all(_MODEL_NAME_RE.fullmatch(arn) for arn in _BEDROCK_ARNS)
+    assert not any(_MODEL_NAME_RE.fullmatch(value) for value in _NOT_A_BEDROCK_ARN)
+
+
 @pytest.mark.parametrize("pin", (*_MODEL_PINS, *_GRAMMAR_ONLY_PINS))
 def test_every_model_pin_shares_the_tier_grammar(pin):
     """One pattern for every validated model pin, so a picker cannot offer an id
@@ -156,7 +319,10 @@ async def test_the_extraction_pin_saves_what_its_picker_offers_on_any_harness(co
     from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
 
     assert "validate_fn" not in _EDITABLE_CONFIG[_EXTRACTION_PIN]
-    assert _EDITABLE_CONFIG[_EXTRACTION_PIN]["max_len"] == 64
+    assert (
+        _EDITABLE_CONFIG[_EXTRACTION_PIN]["max_len"]
+        == _EDITABLE_CONFIG[_CHAT_DEFAULT_PIN]["max_len"]
+    )
     data = {**_BASE_CONFIG, "agent": {"acp_backend": "codex"}}
     config_file.write_text(json.dumps(data), encoding="utf-8")
 

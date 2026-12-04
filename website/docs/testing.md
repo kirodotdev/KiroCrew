@@ -32,6 +32,9 @@ One trap worth knowing before you trust a green run:
 - **`npm test` is wider than it looks.** It runs the Electron suite as well as the
   website suite, and the `pretest` hook runs a jscpd duplication check first, so
   `npm test` can fail on copy-paste before a single test executes.
+- **One vitest spec needs Python.** `src/test/releasesFixtures.feedNotes.test.ts`
+  runs `scripts/feed_release_notes.py`, so `python3` (or `PYTHON=<interpreter>`)
+  must be on PATH.
 
 ## Choosing a layer
 

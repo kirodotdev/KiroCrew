@@ -55,6 +55,9 @@ import { PREVIEW_EXPAND_EVENT } from '../components/WebPreviewPanel'
 import { useMobileConnect } from '../components/mobileConnect'
 import { useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
 import { useMotionValue, useTransform } from 'framer-motion'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
+import { isEditableElement } from '../utils/editableTarget'
 import { useDrawerSwipe, animateDrawer, registerDrawerTargets, takeOverDrawer, safeAreaLeft } from '../hooks/useDrawerSwipe'
 import { useTopbarCollapse } from '../lib/useTopbarCollapse'
 import { usePersistedBool } from '../hooks/usePersistedBool'
@@ -1065,13 +1068,21 @@ export function useAppShell() {
   useEffect(() => { if (isMobile) closeMobileNavDrawer() }, [location.pathname]) // eslint-disable-line react-hooks/exhaustive-deps
   // Escape closes the open drawer — the keyboard's dismissal path. The scrim's
   // click-to-dismiss is pointer-only (it is aria-hidden and unfocusable, so a
-  // full-screen tab stop never appears in the tab order).
-  useEffect(() => {
-    if (!isMobile || mobileNavPhase !== 'open') return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeMobileNavDrawer() }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [isMobile, mobileNavPhase, closeMobileNavDrawer])
+  // full-screen tab stop never appears in the tab order). It answers through the
+  // Escape stack (#25202), ranked with the flyouts, so a menu opened inside the
+  // drawer closes first, and a layer under the drawer (an optimize in flight)
+  // never also hears the press. A text field inside the drawer (a folder
+  // rename) keeps its own Escape, and so do a dialog, IME composition and a
+  // Radix menu (a row's right-click menu), which answers Escape from its own
+  // document listener that a take here would not stop.
+  useEscapeLayer(isMobile && mobileNavPhase === 'open', e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, null)) return 'yield'
+    const t = e.target
+    if (t instanceof Element && t.closest('[data-escape-owner], [role="menu"]')) return 'yield'
+    if (isEditableElement(t) && t instanceof Node && mobileNavPanelRef.current?.contains(t)) return 'yield'
+    closeMobileNavDrawer()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
   // Reset mobile nav state when leaving mobile viewport
   // Leaving mobile: drop the panel with no slide (no drawer exists on desktop).
   useEffect(() => { if (!isMobile) { setMobileNavPhase('closed'); takeOverDrawer(mobileNavX) } }, [isMobile, mobileNavX])

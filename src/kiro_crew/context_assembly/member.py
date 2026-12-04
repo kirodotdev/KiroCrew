@@ -203,7 +203,8 @@ def _fit_member_guides_into_envelope(
 
     out: list[int] = []
     notice = None
-    for index in reversed([i for i, (source, _) in enumerate(documents) if source in guides]):
+    guide_indices = [i for i, (source, _) in enumerate(documents) if source in guides]
+    for index in reversed(guide_indices):
         out.insert(0, index)
         used -= costs[index]
         notice = _notice(out, used)
@@ -216,6 +217,15 @@ def _fit_member_guides_into_envelope(
         given_back = _notice(rest, used + costs[index]) if rest else None
         if given_back is not None:
             out, used, notice = rest, used + costs[index], given_back
+    from kiro_crew import context_omissions
+
+    context_omissions.record(
+        context_omissions.MEMBER_GUIDES,
+        "cap",
+        omitted=len(out),
+        total=len(guide_indices),
+        budget_chars=cap,
+    )
     logger.warning(
         "essential context for member %s is over its %d-character limit; %d guide(s) left out: %s",
         owner,

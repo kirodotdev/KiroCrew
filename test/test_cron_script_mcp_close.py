@@ -147,7 +147,7 @@ def test_a_capture_file_that_cannot_be_deleted_is_logged_at_warning(tmp_path, mo
 
 def test_a_failed_stop_never_replaces_the_calls_own_error(monkeypatch):
     class StuckClient:
-        def __init__(self, server, session_key=""):
+        def __init__(self, server, session_key="", answer_by=None):
             pass
 
         def call_tool(self, tool, args):

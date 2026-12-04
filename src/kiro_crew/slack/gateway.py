@@ -548,6 +548,7 @@ from kiro_crew.slack.gateway_runtime.cron_fire import (
     _CronCapture,
     _job_is_an_apps,
     _job_owning_app,
+    _skips_for_paused_bot,
 )
 from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _CRON_FAILURE_DETAIL_CAP,

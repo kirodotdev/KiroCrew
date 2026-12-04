@@ -65,11 +65,11 @@ of the whole run, and the report reads each run's newest attempt only:
 would else fall back. A git status letter (`A`, `D`, `M`, `R`) counts the
 changed docs and frontend paths whose readers took the place of a fall-back
 (`scripts/ci_test_data_readers.py`); `added_test` counts the test files the
-diff adds. Any key of letters and underscores is kept as written, so a cause
-the scorer names later needs no change here. A verdict written before the
-scorer had the field reads as none, and so does a run row without it. The
-summary splits the `select` runs and every miss by it, so a cause that lets
-misses through shows before selection is turned on.
+diff adds and `added_source` the modules. Any key of letters and underscores
+is kept as written, so a cause the scorer names later needs no change here. A
+verdict written before the scorer had the field reads as none, and so does a
+run row without it. The summary splits the `select` runs and every miss by it,
+so a cause that lets misses through shows before selection is turned on.
 
 `unknown` and `timings` are the verdict's own too, kept as written and summed
 up in the summary (`scripts/ci_test_selection_ledger_measures.py`).
@@ -1379,8 +1379,8 @@ def summarize(rows: list[Row], failures: list[Row], tiers: dict[str, Row]) -> st
         f"Runs excluded: {sum(skipped.values())}"
         + "".join(f"; {cell(reason)}: {n}" for reason, n in sorted(skipped.items()))
         + ".",
-        "Fitted runs by what their verdict covered, a status of a docs or frontend path "
-        f"or an added test file (a run counts under each it has): none {sum(1 for r in fitted if not r.get('covered'))}"
+        "Fitted runs by what their verdict covered, a status of a docs or frontend path, "
+        f"an added test file or module (a run counts under each it has): none {sum(1 for r in fitted if not r.get('covered'))}"
         + "".join(f"; {cell(status)}: {n}" for status, n in sorted(by_status.items()))
         + ".",
         "",

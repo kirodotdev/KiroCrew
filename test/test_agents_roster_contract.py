@@ -112,6 +112,9 @@ WITHHELD_RECORD_FIELDS = frozenset(
         # Same home and same reason: the owner's Workers can conduct switch,
         # read at each worker's session start (``members.conducting_worker_session``).
         "worker_conducts",
+        # The Bot's empty-chat prompts: shipped on GET /api/members (the chat's own
+        # read), not here, so the crew editor does not round-trip them.
+        "starters",
     }
 )
 

@@ -1671,7 +1671,12 @@ the inherited `PATH` keeps first claim on every name and an `ssh` found only in
 those dirs is never exec'd. Before building that env, each spawn re-runs the
 provenance walk for `session-manager-plugin` and `aws`, so a dir holding a
 refused copy stays off the child's `PATH` whether or not an SSM check ran first,
-and a repaired copy is back at the next spawn without a restart. The SSM
+and a repaired copy is back at the next spawn without a restart. Each spawn starts
+with the env that call returned with its argv; the supervised ssh tunnel takes
+both from one worker-thread step (`_SshTunnel._spawn_argv_env`) and builds no
+second env on the event loop. That holds for one start of a tunnel object at a
+time; every connection attempt builds its own object. The SSM tunnel's env is
+built after its argv, in that same step. The SSM
 transport's `aws` child also drops the
 gateway's Python interpreter settings (`sandbox.without_python_env`), because
 aws-cli v1 is Python; the ssh children keep them, since a `ProxyCommand` can run
@@ -4355,7 +4360,13 @@ child is re-pointed after its parent reconnects on a new port.
 
 **Cycle guard.** A stable `gateway_id` (one random id per `KIROCREW_HOME`, minted on
 first read, exposed on `/api/health` behind the same direct-local gate as `version`)
-is what tells two dashboard ports apart. After a chained forward comes up, the hub
+is what tells two dashboard ports apart. People see it too, as its first 8
+characters: `kirocrew token` prints the prefix of the minting gateway's id on stderr
+beside its sign-in URL, and the sign-in banner names the serving gateway's prefix
+when it refuses a pasted URL whose signature it cannot verify (only when
+`/api/health` sees the browser as direct-local), so a person can tell which Kiro
+Crew a URL is for ([cli](cli.md), [dashboard-token-auth](dashboard-token-auth.md)).
+After a chained forward comes up, the hub
 reads the far end's id: equal to its own, or to any ancestor's, and the forward is
 torn down and the connect refused. Ids are compared, never `ssh_host` strings -- one
 machine answers to many spellings, so a string comparison would refuse unrelated

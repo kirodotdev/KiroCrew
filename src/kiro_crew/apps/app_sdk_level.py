@@ -244,6 +244,20 @@ is the data-home snapshot, always redacted by the snapshot format's own egress p
 ``export.sessions`` the chat sessions (and kiro-cli's session files on request), each file
 redacted; ``export.conversations`` adds kiro-cli's conversation tables, table-scoped and
 redacted, under core's own credential-read audit.
+
+Level 42 adds the dashboard SDK's ``ChatPanel`` ``hide`` prop,
+the parts of the panel's chat an app can remove (the follow-up option chips); the backend
+gains nothing at that level.
+
+Level 43 adds to ``ctx.turns.pool().run`` a tool allowlist that only narrows the app's
+own agent's tools, a step cap and a credit cap that stop the task, and the credits and
+steps on ``PooledTurn``.
+
+Level 44 adds ``permissions.unattended`` (shown at install, held on an update that adds
+it): a pooled task run ``unattended=True`` has a call approved without a prompt only when
+its tool is on the allowlist, every path it touches is inside the task's work dir and
+``POLICY ∩ PROFILE`` does not deny it, under a grant of its own, and every other call is
+refused and never asked.
 """
 
-APP_SDK_LEVEL = 41
+APP_SDK_LEVEL = 44

@@ -62,7 +62,11 @@ starts that server. On an MCP registry-governed install
 `secret://` reference is resolved for them while that mode is on, and Kiro
 Crew does not start such a server. Turning on routing for it does not change
 that. Only a server the organization's MCP registry lists runs in that mode:
-remove the server, or ask the registry's administrator to list it.
+remove the server, or ask the registry's administrator to list it. A listed
+server does not get a vault value either: nothing resolves a `secret://`
+reference in its env, a `"type": "registry"` entry in `~/.kiro/crew/mcp.json`
+or `~/.kiro/settings/mcp.json` included, so while that mode is on no
+`secret://` reference is resolved for any of your MCP servers.
 
 ## Signing in to a website from the vault
 

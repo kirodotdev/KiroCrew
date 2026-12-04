@@ -12,8 +12,8 @@ Instance fields written: ``_claude_inline_settings``, ``_claude_local_settings_e
 ``_claude_settings_shared``, ``_claude_settings_written``, ``_claude_tools_withheld_reason``,
 ``_permission_surface_share_validated``, ``claude_mode_pinned_notice``.
 
-Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_model``, ``_permission_mode``,
-``_seed_owner``, ``_session_key``, ``_work_dir``.
+Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_claude_write_asks``,
+``_model``, ``_permission_mode``, ``_seed_owner``, ``_session_key``, ``_work_dir``.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from kiro_crew.acp.claude_settings_sources import (
     other_sources_define_available_models,
     user_models_a_family_entry_covers,
 )
+from kiro_crew.acp.client_claude_file_asks import _prepare_claude_write_asks
 from kiro_crew.acp.client_claude_session import (
     _CLAUDE_SCHEDULER_ASK_RULES,
     _prepare_claude_credential_asks,
@@ -43,7 +44,7 @@ from kiro_crew.acp.session_mcp import session_mcp_deny_rules
 from kiro_crew.acp.spec_tools_allowlists import claude_ask_rules, session_allowlist_spec
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import is_sensitive_canonical_path
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
@@ -82,10 +83,14 @@ def _claude_settings_usable(path: Path) -> bool:
     somewhere the project does not own.
 
     So a symlink at either component is REFUSED rather than followed, as is a
-    sensitive resolved target (the same guard
-    :func:`~kiro_crew.agent_discovery._read_agent_spec` applies to agent specs).
-    Refusing means exactly that: no seed. Nothing the user put there is read,
-    rewritten or removed -- which is already true of every path, link or not.
+    sensitive resolved target. That target is judged on
+    :func:`security.is_sensitive_canonical_path`, as
+    :func:`~kiro_crew.agent_discovery._read_agent_spec` judges agent specs: every
+    caller runs this off the event loop, where that gate answers inline, so a
+    resolver pool that misses its budget under load cannot refuse a healthy folder
+    as if it held a link or a protected file. Refusing means exactly that: no seed.
+    Nothing the user put there is read, rewritten or removed -- which is already
+    true of every path, link or not.
 
     The residual is stated in the caller's warning rather than papered over: a
     session on a refused path runs without Crew's seed, so it gets no
@@ -107,7 +112,7 @@ def _claude_settings_usable(path: Path) -> bool:
         # RuntimeError is pathlib's signal for a symlink LOOP, which a project
         # directory is one ``ln -s`` away from.
         return False
-    return not is_sensitive_path(str(real))
+    return not is_sensitive_canonical_path(str(real))
 
 
 def _share_settings_seed_if_identical(
@@ -336,6 +341,11 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     # the sensitive-path floor at Crew's gate in every permission mode.
     credential_asks = getattr(self, "_claude_credential_asks", ())
     ask_rules.extend(rule for rule in credential_asks if rule not in ask_rules)
+    # Then the write-protected asks, built the same way: a file edit of one of Crew's
+    # static write-protected rows then reaches the write floor in every mode.
+    write_asks = getattr(self, "_claude_write_asks", ())
+    present = set(ask_rules)
+    ask_rules.extend(rule for rule in write_asks if rule not in present)
     perms["ask"] = ask_rules
     data["permissions"] = perms
     # Namespace-keyed (claude_code here), the registry index this backend's ids
@@ -461,7 +471,8 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
        narrows would widen the tool surface. ``permissions.ask`` carries
        :data:`_CLAUDE_SCHEDULER_ASK_RULES`, so Claude Code's own cron and
        wake-up calls reach the host as ``session/request_permission``, and the
-       credential-path asks, so a file-tool call on a credential path does too.
+       credential-path and write-protected asks, so a file-tool call on a
+       credential path, or a file edit of a write-protected row, does too.
     3. The resolved ``model`` once the backend has actually advertised a list,
        and ``availableModels`` only when, in addition, another settings source
        (user, project or managed) defines ``availableModels``. The adapter
@@ -1082,10 +1093,12 @@ async def _seed_session_settings(self: ClaudeAcpClient) -> None:
 
     A seed that cannot be written costs model/permission fidelity, not the
     session: the adapter falls back to its own settings sources, and tool calls
-    still route through the host gate. The credential-path ask rules the payload
-    and the session envelope carry are built first, whatever becomes of the file.
+    still route through the host gate. The credential-path and write-protected ask
+    rules the payload and the session envelope carry are built first, each on its own,
+    whatever becomes of the file.
     """
     await _prepare_claude_credential_asks(self)
+    await _prepare_claude_write_asks(self)
     try:
         await asyncio.to_thread(self._write_claude_local_settings)
     except (OSError, ValueError, TypeError):

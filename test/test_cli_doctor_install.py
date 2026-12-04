@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from git_maintenance_helpers import git_maintenance_off_entries
 
 from conftest import make_dir_link
 from kiro_crew import cli_doctor, extras
@@ -502,8 +504,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "main",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "0",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "0",
                 }
             ),
         )
@@ -519,8 +525,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "main",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "42",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "42",
                 }
             ),
         )
@@ -540,8 +550,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "fix/some-feature",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "798",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "798",
                 }
             ),
         )
@@ -569,8 +583,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): evil,
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "3",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "3",
                 }
             ),
         )
@@ -595,8 +613,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "main",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): None,
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): None,
                 }
             ),
         )
@@ -616,8 +638,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "fix/some-feature",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): None,
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): None,
                 }
             ),
         )
@@ -638,7 +664,7 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "develop",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): None,
+                    ("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"): None,
                 }
             ),
         )
@@ -647,6 +673,48 @@ class TestSourceCheckout:
         assert "develop" in out
         assert "could not determine default branch" in out
         assert "main" not in out
+
+    def test_a_local_branch_named_origin_main_does_not_hide_the_distance(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        # Real git: a short `origin/main` would read the local branch of that name,
+        # which sits at HEAD, and report a checkout one commit behind as up to date.
+        for name, value in {
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }.items():
+            monkeypatch.setenv(name, value)
+        for name, value in git_maintenance_off_entries(os.environ).items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(
+            cli_doctor.platform_compat, "trusted_git_bin", lambda: shutil.which("git")
+        )
+        upstream, clone = tmp_path / "upstream", tmp_path / "clone"
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", *args],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                cwd=tmp_path,
+            )
+
+        git("init", "-q", "-b", "main", str(upstream))
+        git("-C", str(upstream), "commit", "-q", "--allow-empty", "-m", "one")
+        git("clone", "-q", str(upstream), str(clone))
+        git("-C", str(upstream), "commit", "-q", "--allow-empty", "-m", "two")
+        git("-C", str(clone), "fetch", "-q", "origin")
+        git("-C", str(clone), "branch", "origin/main", "HEAD")
+
+        cli_doctor._doctor_source_checkout(clone)
+
+        assert "main, 1 commit(s) behind origin" in capsys.readouterr().out
 
     def test_not_a_git_checkout_is_not_applicable(self, monkeypatch, tmp_path, capsys) -> None:
         # Tarball installs (cloud/EC2) have no .git — mirror the update

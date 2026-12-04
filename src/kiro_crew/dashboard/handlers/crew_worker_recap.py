@@ -72,12 +72,21 @@ def _redacted(fields: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _crew_item(root: str, members: Iterable[str], worker: str) -> Any:
-    """*worker*'s item: the root's own ledger first, then each crew member's. BLOCKING."""
+    """*worker*'s item: the root's own ledger first, then each crew member's. BLOCKING.
+
+    Most members own no ledger, and an absent store holds no item, so a board whose
+    store is absent, the root's included, is passed on one stat
+    (``crew_workers._store_present``) instead of a conductor read and a work-item listing.
+    """
     from kiro_crew import session_ledger
 
     key = session_ledger.ledger_key(worker)
     for board in dict.fromkeys([root, *members]):
-        if board and board != worker:
+        if (
+            board
+            and board != worker
+            and crew_workers._store_present(session_ledger.ledger_key(board))
+        ):
             item = crew_workers._ledger_work_items(board).get(key)
             if item is not None:
                 return item

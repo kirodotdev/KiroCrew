@@ -18,7 +18,7 @@ import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useReturnInsertsNewline } from '../../hooks/useComposerSendMode'
 import { applySearchHighlights, clearSearchHighlights } from '../../utils/domHighlight'
 import { containedSelectionRange } from '../../utils/selectionContainment'
-import { type PasteBlock, expandAll as expandPasteTokens } from '../../utils/pasteTokens'
+import { type PasteBlock, expandAll as expandPasteTokens, formatToken } from '../../utils/pasteTokens'
 
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -492,11 +492,11 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     chips.forEach(chip => {
       const seq = Number(chip.getAttribute('data-paste-seq'))
       const block = bySeq.get(seq)
-      if (block) chip.replaceWith(document.createTextNode(block.content))
+      if (block) chip.replaceWith(document.createTextNode(formatToken(block)))
     })
     const tmp = document.createElement('div')
     tmp.appendChild(frag)
-    const text = tmp.textContent ?? ''
+    const text = expandPasteTokens(tmp.textContent ?? '', pastes)
     if (!text) return
     e.clipboardData.setData('text/plain', text)
     e.preventDefault()

@@ -754,6 +754,13 @@ view is the machine owner's. A teammate's owner socket carries
 reads: the hub's fan-out, its awaited owner deliveries (`deliver_ws_owners`: question,
 change and guide cards), the connect snapshot, the browser-live snapshot and the
 subagent replay all send it every frame redacted in full while the switch is off.
+A chat reply's slices and a native sub-agent card's text slices reach such a socket
+through one stream redactor per slot or card instead, so a credential cut across two
+slices is read whole (`redaction_audience.for_socket`); a card's stream is seeded
+from the card's text so far on a socket that joins while it runs, ends at its
+done frame, or at its slot's `chat_done` when it holds nothing, and a snapshot of the
+card leaves it running. A card whose text the socket withheld at the per-socket bound
+of streams stays withheld there until its done frame, which carries its result.
 The same edges hand a teammate the plain copy of a chat the host could not start
 for want of an OS sandbox, whatever the switch reads: no backend
 (`SandboxUnavailableError`) or a launcher that failed as the agent started
@@ -1741,9 +1748,9 @@ grants access or frees a slot. Draft text is never sent.
 `presence.PresenceRegistry` implements it in memory. `dashboard.ws` reads the
 connection's principal once, from `request[ACTOR_REQUEST_KEY]` on the upgrade
 request (Unknown when none was published), and hands each `shared_crew.activity`
-frame to `presence.handle_activity_frame`, which reads only `session_key` and
-`activity`, admits dashboard-user sockets only, and only for a session the gateway
-has open. A refused frame (too soon, malformed, registry full) changes nothing and
+frame to `presence.handle_activity_frame`, which reads only `session_key`,
+`activity` and the content-free `draft` flag, admits dashboard-user sockets only,
+and only for a session the gateway has open. A refused frame (too soon, malformed, registry full) changes nothing and
 is never answered with an eviction of someone else's entry. Disconnect and expiry
 push a fresh `shared_crew.presence` frame for every session they changed; the
 socket's status tick sweeps stale entries.
@@ -1754,6 +1761,31 @@ user's own edits), not from the draft store: the store keeps one identity and a
 session switch writes it too. The collab strip's `usePresenceReporter` listens to
 that content-free signal and sends `typing`, then `viewing` after
 `TYPING_HOLD_MS` without a keystroke.
+
+#### Waiting for a draft
+
+Presence also says, per connection and without content, whether that tab's draft
+in the session is open, in every Crew, a personal one included. Each accepted
+report states it: `typing` or `"draft": "open"` keeps it open, and any other
+report closes it (`"draft": "empty"` is applied even inside the spacing). It lapses
+with the entry (`PRESENCE_TTL_SECONDS`), goes with the socket, and stops counting
+`DRAFT_IDLE_SECONDS` (60) after the connection's last `typing` report, so a missed
+close cannot hold an app for longer. Only a person counts
+(`typing_lease.can_hold`). The reporter puts `draft: 'open'` on every frame, the
+keep-alive included, from a tab that has drafted since its last empty-draft
+report, and forgets that on a session switch or remount: a restored draft counts
+only once the person edits it. A composer the page clears itself (a slash command
+or a knowledge search that takes the text) reports the draft empty. Nothing pushes
+the flag.
+
+`GET /api/chat/slots` reads it live into each row as `owner_drafting`. It is not
+on the pushed slot frames, which no lapse would refresh. An app or automation
+`POST /api/chat` that sets `"hold_for_draft": true` is answered `409
+{"error", "code": "owner_drafting", session_key, retry_after}` with a matching
+`Retry-After` header (1 to 5 seconds) while a draft is open there, before the send
+race, so nothing is accepted or queued; the caller retries. Any non-boolean value
+is a 400 `invalid_hold_for_draft`, checked before a slot is made. A send without
+the field, and every send a person makes, is never held (`dashboard.draft_hold`).
 
 Who else is in the open session shows once, as initials chips at the end of the
 composer's context row (`SessionPresence`, with the other chips beside the model
@@ -1955,7 +1987,8 @@ Rules:
    409 `{"error", "code": "composer_locked", session_key, holder (public), lease}`
    and nothing is accepted. A steer into a running turn passes, and Stop is a
    separate route, so a locked collaborator can still steer or stop the turn that
-   is running. An app or automation send has no composer and is not held.
+   is running. An app or automation send has no composer and is not held by
+   the lease; it may ask to wait for a draft (*Waiting for a draft*).
    First-submit-wins (below) stays the backstop for the moment a lease ends.
 6. A personal Crew never locks: the only person is the operator, who is always
    the holder's own person. The session creator has no priority; there are no

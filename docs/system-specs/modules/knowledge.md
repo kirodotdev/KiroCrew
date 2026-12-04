@@ -474,7 +474,17 @@ property, 0 = unbounded), capped in turn by the watcher's global
 `knowledge.sweep_chunk_budget`. A folder still gets ingested in full; the budget only
 decides how fast. It applies to the confirm- and resume-triggered scans as well as the sweep,
 because the confirm scan is the largest burst — nothing is ingested yet, so every
-discovered file is new.
+discovered file is new. The sweep serves folder sources **least-recently-attempted
+first**, by the same order key as the single-file loop below. A folder is stamped
+(`sweep_attempted_at`) and moves to the back only when its scan charged chunks to the
+sweep (`chunks_ingested > 0`), including a scan that charged and then reported an
+error, so a busy folder that spends the whole global budget cannot starve the folders
+added after it. An idle scan, or one that raised before charging, starves no one and
+is not stamped: an idle folder's sources row is left untouched, so its `updated_at`,
+which orders the sources list and the Library's by-source listing, does not move on
+every sweep. Paused and `pending_confirmation` rows are skipped before the scan and
+keep their place. A key later than the sweep's start (a bundle imported from another
+clock) counts as never attempted, so it cannot hold a row at the back for good.
 
 The watcher's **single-file `local_file` loop draws from the same global counter**,
 and the two populations **alternate which spends the budget first** on the sweep
@@ -711,7 +721,7 @@ Vectors are comparable only to vectors from the same model at the same width. Th
 
 **Re-embed scheduling class.** `rebuild_embeddings(..., pace: bool = True)` sets the class every embed in the loop runs at on the one shared inference slot, and **attendance** decides it, not corpus size — the same rule vector memory's paced sweep applies. The paced default embeds at `PRIORITY_BULK` on the reduced `memory.embedding_bulk_threads` pool and idles between rows per `memory.embedding_bulk_duty`, so a caller that forgets the argument gets the quiet behaviour. The watcher's unattended self-heal (`_run_reembed_job`) relies on that default, so a multi-hour rebuild yields to interactive embeds and to memory's paced sweeps. The dashboard-triggered rebuild (`_rebuild_embeddings_job`) passes `pace=False`: a user clicked it and is polling the job row, so it embeds at `PRIORITY_NORMAL` with the full pool and never idles. `InProcessEmbedder.embed` / `embed_for_item` forward a priority to the backend and default to `PRIORITY_NORMAL`.
 
-**Citation enrichment** — `_attach_source_locations` batch-fetches `source_locations` (adds `section_title`, `chunk_range`, `anchor`); `_attach_citation_sources` adds `source_type`/`source_name`/`source_uri` plus the most specific per-document locator: `file_path` for folder/vault sources (from `folder_file_state`), `artifact_slug`/`artifact_name` for the aggregate artifact source (deep-links `/artifacts/<slug>`), and for the aggregate agent source the hit's `source_uri` is replaced with the document's own stored locator (from `agent_item_state.source_uri`) — the aggregate's `agent://` is a control uri, not a citation, and stands only for legacy rows whose column is NULL. Missing/unmapped sources degrade cleanly (extra keys simply absent).
+**Citation enrichment** — `_attach_source_locations` batch-fetches `source_locations` (adds `section_title`, `chunk_range`, `anchor`); `_attach_citation_sources` adds `source_type`/`source_name`/`source_uri` plus the most specific per-document locator: `file_path` for folder/vault sources (from `folder_file_state`), `artifact_slug`/`artifact_name` for the aggregate artifact source (deep-links `/artifacts/<slug>`), and for the aggregate agent source the hit's `source_uri` is replaced with the document's own stored locator (from `agent_item_state.source_uri`) — the aggregate's `agent://` is a control uri, not a citation, and stands only for legacy rows whose column is NULL. Missing/unmapped sources degrade cleanly (extra keys simply absent). The three state lookups share `_state_rows_naming`, which matches each row's `item_ids` against the result ids inside SQLite (the ids passed as one JSON parameter through `json_each`, as `_count_item_mentions` does), so a search hands Python only the rows naming its results rather than every row of a large source; without JSON1 it falls back to reading and decoding every row of the source.
 
 The retrieval benchmark builds a disposable corpus with one embedding callable
 for both ingestion and queries. It explicitly uses `ANY_EMBEDDING_SPACE` because

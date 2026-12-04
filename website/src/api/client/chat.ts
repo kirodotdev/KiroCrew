@@ -291,11 +291,15 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       fetch('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/' + encodeURIComponent(worker) + '/recap').then(j),
     /** Pause all: stop the root's turn and every running crew member's, hold the
      *  crew until Resume all (`POST .../crew-workers/pause`). */
-    crewPause: (root: string): Promise<{ ok: boolean; paused: boolean; stopped: string[] }> =>
+    crewPause: (root: string): Promise<{ ok: boolean; paused: boolean; stopped: string[]; not_stopped: string[] }> =>
       post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/pause').then(j),
     /** Resume all: continue exactly what the pause stopped (`POST .../crew-workers/resume`). */
     crewResume: (root: string): Promise<{ ok: boolean; paused: boolean; resumed: Record<string, string>; failed?: string[] }> =>
       post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/resume').then(j),
+    /** Write a note chip's label into *slot* as the person's note, starting no turn
+     *  (`POST .../note` with `optionAction: "note"`, which marks the row as a chip pick). */
+    postOptionNote: (slot: string, label: string): Promise<{ ok: boolean; appended: boolean; visibleDeferred: boolean }> =>
+      post('/api/chat/slots/' + encodeURIComponent(slot) + '/note', { content: label, source: 'follow-up chip', optionAction: 'note' }).then(j),
     /** One Crew Mode root's timeline: a lane per session, bars from recorded
      *  transcript rows only (`GET /api/chat/slots/{root}/crew-timeline`). */
     crewTimeline: (root: string): Promise<CrewTimeline> =>

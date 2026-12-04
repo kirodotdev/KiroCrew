@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror, mcp_apps_render, session_directive  # noqa: F401
-from kiro_crew.acp import kas_memory
+from kiro_crew.acp import kas_mcp_apps, kas_memory  # noqa: F401
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback
 from kiro_crew.acp.harness_tool_names import (  # noqa: F401
@@ -141,8 +141,8 @@ def build_session_new_params(
     different backends, so they never both apply.
 
     ``kas_memory_mode`` states native memory with reflection off; ``""`` sends
-    no memory setting. While ``agent.orchestrator_memory`` is on, local KAS
-    sessions pass ``disabled`` unless recall is granted
+    no memory setting. Local KAS sessions pass ``disabled`` unless
+    ``agent.orchestrator_memory`` grants recall
     (:func:`~kiro_crew.acp.kas_memory.runtime_memory_mode`).
     """
     params: dict[str, Any] = {

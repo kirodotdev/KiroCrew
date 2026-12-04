@@ -360,12 +360,19 @@ def _third_party_manifest(name: str) -> AppManifest | None:
 
 
 def _third_party_names(installed: list[str]) -> list[str]:
-    """The *installed* names that are not first party, not adopted, and no shipped app's."""
-    trusted = _first_party_apps()
+    """The *installed* names that are not first party, not adopted, and no shipped app's.
+
+    A shipped app's name is never third party, so the first-party names, which read
+    every built-in's install record, are read only when some other name is asked.
+    """
     # Adopted candidates come from shipped_tools(), so shipped names already exclude them.
     # Its apps add a deleted copy's pin-frozen name; it reads no record, so no get_app.
     shipped = frozenset(_shipped_first_party_roots()) | {t.app for t in shipped_tools()}
-    return [n for n in installed if n not in trusted and n not in shipped]
+    rest = [n for n in installed if n not in shipped]
+    if not rest:
+        return []
+    trusted = _first_party_apps()
+    return [n for n in rest if n not in trusted]
 
 
 def is_third_party(name: str) -> bool:

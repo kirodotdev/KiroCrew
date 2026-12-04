@@ -3,10 +3,10 @@ title: Fence pasted code with its language in the chat composer
 status: in-progress
 author: amadsalmon, with Kiro Crew
 created: 2026-11-30
-last-audited: 2026-11-30
-audited-at: d5c026312f
+last-audited: 2026-12-02
+audited-at: 38515703db
 doc-pr: 45155
-implementation-prs: []
+implementation-prs: [45232]
 tracking-issues: [45150]
 supersedes: []
 superseded-by: []
@@ -16,11 +16,11 @@ superseded-by: []
 
 **Status:** in-progress. A maintainer's approval of this document's pull request is
 the design sign-off [#45150](https://github.com/kirodotdev/KiroCrew/issues/45150)
-waits for. The change is built on the branch `feat/fence-pasted-code`, whose pull
-request is not open yet; nothing of it is on main. It changes what a paste does by
-default in every standard composer, so the First Principles lane needs this
-decision on the base branch before that pull request lands. Every symbol below was
-read at `d5c026312f`.
+waits for. The change is built in
+[#45232](https://github.com/kirodotdev/KiroCrew/pull/45232); nothing of it is on
+main. It changes what a paste does by default in every standard composer, so the
+First Principles lane needs this decision on the base branch before that pull
+request lands. Every symbol below was read at `38515703db`.
 
 ## Summary
 
@@ -30,7 +30,8 @@ markdown code fence tagged with its language: a pasted Python class goes in as
 message shows the code as a code block with its indentation, colours, language
 label and Copy button. Prose pastes do not change. The detector fences only what
 it is sure of and leaves everything else plain, so a miss gives today's behaviour.
-Cmd/Ctrl+Shift+V pastes plain for one paste, and one undo removes the paste.
+Cmd/Ctrl+Shift+V pastes plain for one paste, and Settings › Chat › Paste Code as a
+Code Block (on by default) turns fencing off; one undo removes the paste.
 
 ## Motivation
 
@@ -88,8 +89,6 @@ in #45150 shows the chip. To get it right today, the sender types
 - Changing when a paste becomes a chip, or how a chip looks. The chip decision is
   recorded in [#12627](https://github.com/kirodotdev/KiroCrew/pull/12627)
   (`rfc-inline-paste-composer.md`).
-- A setting to turn fencing off. The open question below asks whether one is
-  wanted.
 - Edit & resend, queued-message edit, and Slack, Telegram and other channel
   inputs. They keep plain paste.
 
@@ -112,7 +111,8 @@ the only one that can read the source editor's language.
 
 The rules run in this order, and the first one that decides wins.
 
-1. **Raw paste.** After Cmd/Ctrl+Shift+V the detector does not run.
+1. **Raw paste or setting off.** After Cmd/Ctrl+Shift+V, or while Paste Code as a
+   Code Block (`fencePastedCode`) is off, the detector does not run.
 2. **Too short.** A paste of fewer than 3 non-blank lines stays plain.
 3. **Already inside a fence.** If the draft before the caret leaves a fence open,
    the paste stays plain. The scan follows CommonMark's marker and run-length
@@ -162,9 +162,13 @@ load.
 
 ### Escape hatches
 
+- **Paste Code as a Code Block**, in Settings › Chat › Composer beside "Show
+  Pasted Text in Full", on by default. Turned off, a code paste goes in as plain
+  text, exactly as before this change. The composer reads it when the paste
+  happens, so a change applies to the next paste.
 - **Cmd/Ctrl+Shift+V** (Cmd+Option+Shift+V on macOS) pastes one paste as plain
-  text: no chip and no fence. The description of "Show Pasted Text in Full" says
-  that this chord also skips the code block, in every locale.
+  text: no chip and no fence. The help text of Paste Code as a Code Block names
+  this chord, in every locale.
 - **Undo.** One Ctrl/Cmd+Z removes the whole paste, fence included, in both
   composer engines.
 - **Expanding the chip** shows the fence lines, which can be deleted by hand.
@@ -196,6 +200,8 @@ criteria:
   all-blank paste is left to the browser; Cmd/Ctrl+Shift+V gives plain text; one
   undo restores the draft as it was before the paste; and a paste inside an open
   fence, with a forward or a reversed selection, stays plain.
+- With Paste Code as a Code Block off, a code paste goes in as plain text, as a
+  chip and in full, in the textarea and Lexical composers.
 - A fenced block survives a draft save and restore, and an `expandAll` followed by
   `recollapsePastes` returns the chip.
 - An opened sent chip with fenced `python` content draws a read-only code block
@@ -214,9 +220,9 @@ Messages sent before this change keep their plain chips. The fence lives in the
 existing `PasteBlock.content` string, so drafts, stored transcripts and the
 backend's paste metadata check (`src/kiro_crew/dashboard/chat_paste_meta.py`,
 which only requires each block's content to appear in the message) read it as
-before. No setting, stored field or API changes. One i18n string changes: the
-`show_pasted_text_in_full_desc` description. A `git revert` of the implementation
-pull request restores plain paste.
+before. One chat setting is added, `fencePastedCode` in `mc-chat-config`; an absent
+value reads as on. Two i18n strings are added and none changes. No API changes. A
+`git revert` of the implementation pull request restores plain paste.
 
 ## Security considerations
 
@@ -247,7 +253,6 @@ reads one more clipboard type, `vscode-editor-data`, only for its `mode` field.
 
 ## Open questions
 
-1. **On by default with no setting.** Fencing is on in every standard composer,
-   with Cmd/Ctrl+Shift+V as the per-paste way out and no toggle. A maintainer may
-   prefer a toggle beside "Show Pasted Text in Full"; the implementation adds one
-   only if asked.
+1. **On by default, with a setting.** Settled: a maintainer asked for a Chat
+   setting that is on by default, beside "Show Pasted Text in Full", and the
+   implementation adds it as Paste Code as a Code Block.

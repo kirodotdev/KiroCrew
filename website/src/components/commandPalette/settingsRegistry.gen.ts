@@ -68,7 +68,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Kiro Memory",
     "labelKey": "pages.developer.agentBackendTab.orchestrator_memory_label",
     "description": "Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.",
-    "hint": "Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged.",
+    "hint": "Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged. While this is off, Kiro Agent chats here use no Kiro memories, whatever memory setting other Kiro clients have.",
     "tab": "agent",
     "type": "toggle",
     "occurrence": 1,
@@ -1238,6 +1238,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.compact-idle-chats-before-cache-expiry",
+    "label": "Compact Idle Chats Before Cache Expiry",
+    "labelKey": "pages.settings.chatPanel.idle_compaction",
+    "description": "Summarizes a long chat that you leave idle, so your next message in it costs less. Each summary costs about as much as one or two replies in that chat, even if you never return.",
+    "hint": "After each reply, a chat's history stays in a cache, a short-term copy that makes your next message cheaper. That copy lasts 5 minutes to 1 hour, depending on the Agent Harness. If that time is not known for the Agent Harness, its chats are not summarized. If a dashboard chat stays idle until just before the copy expires, it is summarized once. Your next message then sends the short summary instead of the full history. Only chats whose context is at least Idle Compaction Minimum Context full are summarized. The summary keeps less detail from early in the chat. Each summary is an extra model call and costs about as much as one or two replies in that chat, even if you never return. When the cost of a reply is known, it shows below the reply. The total cost is lower only for long chats that you return to. If you return just after a summary starts, you wait for it to finish, up to the Compaction Time Limit plus about 20 seconds (5 minutes by default).",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.idle_compaction"
+  },
+  {
     "id": "chat.compaction-time-limit-seconds",
     "label": "Compaction Time Limit (seconds)",
     "labelKey": "pages.settings.chatPanel.compaction_wait_budget",
@@ -1507,6 +1521,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.idle-compaction-minimum-context",
+    "label": "Idle Compaction Minimum Context (%)",
+    "labelKey": "pages.settings.chatPanel.idle_compaction_min_context",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.idle_compaction_min_context_pct"
+  },
+  {
     "id": "chat.include-subfolder-contents-in-folder-counts",
     "label": "Include Subfolder Contents in Folder Counts",
     "labelKey": "pages.settings.chatPanel.folder_count_includes_subfolders",
@@ -1660,6 +1686,17 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "The model “Optimize prompt” runs on. 'Same as Background' runs it on the model your background work uses; pick a model to run only Optimize prompt on it.",
     "tab": "chat",
     "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "composer"
+    }
+  },
+  {
+    "id": "chat.paste-code-as-a-code-block",
+    "label": "Paste Code as a Code Block",
+    "labelKey": "pages.settings.chatPanel.paste_code_as_code_block",
+    "tab": "chat",
+    "type": "toggle",
     "occurrence": 1,
     "params": {
       "sub": "composer"
@@ -2886,6 +2923,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "display.color-the-thread-header",
+    "label": "Color the thread header",
+    "labelKey": "pages.settings.displayPanel.color_thread_header",
+    "hint": "Tint the chat's title bar with the session color. Off keeps only the color dot.",
+    "tab": "display",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sidebar"
     }
   },
   {

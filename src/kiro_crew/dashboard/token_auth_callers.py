@@ -21,6 +21,7 @@ from typing import Any, Sequence, cast
 
 from aiohttp import web
 
+from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim
 from kiro_crew.dashboard.origin import is_proxied_request, request_is_unix_socket
 from kiro_crew.dashboard.token_auth_paths import _deny, _log_auth
 from kiro_crew.executors import subprocess_executor
@@ -617,6 +618,10 @@ def derive_caller_app(
         owner = str(getattr(linked, "_app", "") or "") if linked is not None else ""
         if owner:
             return owner
+        # A local grant's turn whose slot is gone: the key still says it was a
+        # grant's, so the caller is never read as the person.
+        if slot is None and linked is None and (gone := gone_grant_claim(sk)):
+            return gone
     # Third lookup, for a cron key, in the CRON registry. A cron created by an
     # app is tagged ``created_by="app:<name>"`` (``CronSDK``), so the owner is a
     # matter of record rather than a guess -- and a cron often has no dashboard

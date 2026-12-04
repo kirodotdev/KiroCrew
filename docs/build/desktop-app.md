@@ -271,16 +271,21 @@ at the record's `node_bin` path, probing each slice through `arch -arm64` /
 `arch -x86_64`. A slice probe that times out is rerun once: the slice that is
 not the host's runs under Rosetta, whose first translation of the new binary
 can outlast the 30-second probe on a loaded runner, and the rerun starts from
-Rosetta's cache. The universal build then runs `kas_bundle.trim_for_shipping`:
+Rosetta's cache. The universal build and every Windows build then run
+`kas_bundle.trim_for_shipping`:
 the Node distribution keeps only its binary and `LICENSE` (the engine never
 spawns the distribution's npm, npx or corepack), and the engine loses its C/C++
 sources, headers, source maps and web-tree-sitter's debug build. No reader
-re-hashes the extracted tree, so the record stays valid. A single-arch build
-stages the tree untrimmed, exactly as `kirocrew kas install` lays it down. The
+re-hashes the extracted tree, so the record stays valid. On Windows the trim
+keeps npm's deepest files out of the install, where an update could not move
+them (#41296), and the staged tree is then measured with
+`packaging/check_windows_path_budget.py --prefix 'resources\backend-dist\kas'`.
+Any other single-arch build stages the tree untrimmed, exactly as
+`kirocrew kas install` lays it down. The
 universal staged tree holds only regular files and directories; the universal
 macOS build fails on any symlink or hardlink in it, because the signing service
 refuses a universal bundle with shared trees.
-After the staging (and a universal build's trim), `packaging/kas_notices.py`
+After the staging and any trim, `packaging/kas_notices.py`
 writes that `THIRD-PARTY-NOTICES.txt`: Node's `LICENSE` and every npm package in
 the engine's `node_modules` with the license and notice files at its package
 root (paths relative to the version directory). A package with no license file
@@ -291,8 +296,15 @@ includes; any other fails the build. The engine's own package is listed with its
 compiled into a package's binaries keeps its license and notice texts in
 subfolders of that package's folder, one per project, and the notices file
 includes them under the package: onnxruntime's own `ThirdPartyNotices.txt`,
-DirectML and node-addon-api for `onnxruntime-node`, and each grammar
-`@unit-mesh/treesitter-artifacts` builds its WebAssembly files from. The
+DirectML and node-addon-api for `onnxruntime-node`, each grammar
+`@unit-mesh/treesitter-artifacts` builds its WebAssembly files from, and the
+emscripten runtime libraries built into the WebAssembly files of
+`web-tree-sitter` (with ICU, whose UTF-8/16 macros the tree-sitter runtime
+compiles in) and `z3-solver`. Each `@vscode/ripgrep-*` package's folder keeps
+ripgrep's license and a `crates.txt` that lists the crates and the PCRE2
+library its build for that platform compiles into `rg`, with the license files
+each ships; `@cedar-policy/cedar-wasm`'s keeps a `crates.txt` of the crates.io
+crates in cedar's `Cargo.lock` that its WebAssembly file compiles in. The
 platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
 and `test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
@@ -902,7 +914,10 @@ restart first proves again that the same pid is still the orphan on the port
 through this decision), then runs `kirocrew stop --port <port>`, the command
 the other warning names. It has no `--expect-pid`, which needs a pidfd macOS
 does not have; the CLI still signals only a Kiro Crew listener on that port
-and refuses a gateway the desktop app runs. The shell then waits for the port
+and refuses a gateway the desktop app runs. While that gateway reports a worktree
+removal or a cutover's writes in progress, the CLI stops nothing and exits 75
+([cli](../system-specs/modules/cli.md) → Stop Command), which the shell treats as a
+stop that left the orphan on the port. The shell then waits for the port
 to clear and for the old process to exit, and starts the bundled backend. A
 stop that leaves the orphan on the port surfaces the start-failure dialog,
 naming its pid. Unknown owners, remote tunnels, separate CLI installs, same or
@@ -1722,6 +1737,17 @@ graceful, pre-update and tree-kill stops), `reconnect.js` (the liveness
 recoveries that reconnect to an external or adopted gateway instead of killing
 it), and `user-restart.js` (Settings → About's Restart gateway).
 
+The incumbent snapshot (`snapshotGatewayPortPids`) names the port's listener
+pids, or `null` when it cannot. Its callers refuse on `null`, among them the
+proven Windows home-gateway check in `holder-decision.js` and the manual-quit
+takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
+through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
+or failed run does not decide; a run that names no listener is not retried, and
+two failed runs still give `null`. The local-token mint in `token-sources.js`
+reads the port through `mintPortPids`: on Windows that is its own two attempts
+of 5 s, which reject with how the last one failed, and on macOS and Linux it is
+this snapshot.
+
 - Ensures `KIROCREW_HOME` (default `~/.kiro/crew`, overridable via the
   `KIROCREW_HOME` env var) exists, then spawns the backend with
   `["gateway", "--no-open"]`. If a real pre-move `~/.kirocrew` directory exists,
@@ -1785,7 +1811,14 @@ it), and `user-restart.js` (Settings → About's Restart gateway).
   been reused, and a read that times out on a busy machine must not shrink the
   tree kill to the parent alone. Every other Windows kill (a port holder, an
   adopted gateway, the graceful stop's bounded tree kill) still goes through
-  `windowsTaskkill`, which refuses unless the command line is trusted.
+  `windowsTaskkill`, which refuses unless the command line is trusted. When the
+  graceful stop's tree kill rejects, the launch log gets `gateway tree kill
+  failed for pid=<pid>: <code>; falling back to a single-pid kill` before that
+  kill, which can leave the gateway's children running. `<code>` is taskkill's
+  exit code, its spawn error code, the signal its own 5 second bound sent, or
+  `refused` when `windowsTaskkill` refused before running taskkill; never the
+  error's message, which carries taskkill's path and output. Pinned by
+  `website/electron/test/gateway-stop.test.js`.
 - When the other release family's app (Kiro Crew vs Kiro Crew Nightly) holds the
   port, macOS
   offers **Quit <other> & Continue**. When the holder is that family's macOS

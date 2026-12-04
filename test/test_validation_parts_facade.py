@@ -56,7 +56,8 @@ _BASE_DEFINED = frozenset("""
     ARTIFACT_POST_COMMENT_SCHEMA ARTIFACT_REPLY_COMMENT_SCHEMA ARTIFACT_REVERT_SCHEMA
     ARTIFACT_SAVE_SCHEMA ARTIFACT_SLUG_RE ARTIFACT_UPDATE_SCHEMA ARTIFACT_VERSIONS_SCHEMA
     ARTIFACT_WEBAPP_METADATA_MAX_BYTES ASK_QUESTION_SCHEMA ASK_WAIT_SLICE_SECS
-    AUTONUDGE_STOP_SCHEMA BROADCAST_RESPONSE_MARGIN_SECS BROADCAST_TARGET_ALLOWANCE_SECS
+    AUTONUDGE_STOP_SCHEMA BEDROCK_MODEL_ARN_PATTERN BROADCAST_RESPONSE_MARGIN_SECS
+    BROADCAST_TARGET_ALLOWANCE_SECS
     CHANNEL_ID_RE CHANNEL_MAX_LEN CHAT_FOLDER_CREATE_SCHEMA CHAT_FOLDER_DELETE_SCHEMA
     CHAT_FOLDER_MOVE_SCHEMA CHAT_FOLDER_MOVE_SESSION_SCHEMA
     CHAT_FOLDER_TREE_SCHEMA CHAT_FOLDER_UPDATE_SCHEMA CHAT_RENAME_SCHEMA
@@ -153,7 +154,8 @@ _BASE_DEFINED = frozenset("""
     _validate_hook_has_action _validate_hook_regex _validate_hook_update
     _validate_monitor_runtime _validate_session_set_model
     _validate_set_project _validate_webapp_metadata_shape _validate_work_artifacts
-    _validate_work_report bounded_session_id build_tool_response clamp_query_offset clamp_report
+    _validate_work_record _validate_work_report
+    bounded_session_id build_tool_response clamp_query_offset clamp_report
     clamp_to_max_len coerce_mcp_tool_args coerce_mcp_tool_args_json_schema format_ask_answers
     infer_use_case is_registered_agent_name is_valid_followup_branch judge_is_off
     normalize_lesson_category normalize_theme_consent_sha normalize_unicode sanitize_json_values

@@ -32,7 +32,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT
-from kiro_crew.llm_helpers import acp_error_is_throttle
+from kiro_crew.llm_helpers import acp_error_is_throttle, acp_error_needs_sign_in
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -92,8 +92,9 @@ def _answer_text_only(segment_text: str, notice_chunks: list[str]) -> str:
     itself guarded on this same accumulator being non-empty, so a notice-only
     turn emitted nothing at all.
 
-    Only the post-compaction gate needs to distinguish a notice from the turn's
-    own ANSWER, so the subtraction happens here, at that single call site, and
+    The post-compaction gate and the record of a cron run a Continue finished
+    (``turn_stats._turn_context_usage``) need to tell a notice from the turn's
+    own ANSWER, so the subtraction happens here, for those two callers, and
     nowhere else. Each recorded chunk is removed ONCE: they are the exact
     strings that were appended, so this reconstructs what the turn contributed
     of its own rather than pattern-matching prose.
@@ -300,6 +301,12 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
 
+    A sign-in failure on a harness that is neither KAS nor kiro-cli
+    (``llm_helpers.acp_error_needs_sign_in``: ``AcpAuthRequired``, a
+    ``sign_in_needed`` frame or an expired-token code) carries
+    ``sign_in_required`` right after the two sign-in kinds above, so every
+    signed-out row says what it is; its prose keeps the harness's own remedy.
+
     Ahead of all but the entitlement verdict, a start the declared-name resolver
     refused over contested specs (an ``AmbiguousAgentSpecError`` anywhere in the
     cause chain) carries ``agent_spec_ambiguous`` with the agent and its files
@@ -337,6 +344,12 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         return {**meta, **_kas_signed_out_notice(str(exc))}
     if getattr(exc, "auth_required", False):
         return {"kind": AUTH_REQUIRED_KIND, **_kas_signed_out_notice(str(exc))}
+    # Any other harness that says it is signed out, read from typed data only:
+    # the row keeps its own remedy, and the kind says what the row is.
+    if acp_error_needs_sign_in(exc):
+        from kiro_crew.dashboard.chat_utils_injected_rows import SIGN_IN_REQUIRED_KIND
+
+        return {"kind": SIGN_IN_REQUIRED_KIND}
     if getattr(exc, "usage_limit", False):
         return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc)}
     if getattr(exc, "image_dimension_wedge", False) is True:

@@ -25,7 +25,7 @@ from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_schema, memory_v2
 from kiro_crew.config.memory_sections import relevance_rule_mode_from
-from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE
+from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE, stop_if_abandoned
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_relevance
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.user_json import strict_json_equal
@@ -783,10 +783,16 @@ def delete_semantic(
     source: str,
     *,
     expect_value_json: str | None = None,
+    refuse_source: str | None = None,
     superseded_by: str | None = None,
     supersede_reason: str | None = None,
 ) -> bool:
     """Tombstone a semantic memory entry with its full prior revision.
+
+    Pass *refuse_source* to keep a row whose stored writer is that value, or is
+    unknown (empty or NULL): the delete answers ``False`` for it. The check rides
+    in the same UPDATE as *expect_value_json*, so a same-body re-save that changes
+    only the writer cannot land between a read and the delete.
 
     Pass *expect_value_json* to make this a COMPARE-AND-DELETE: the row is
     tombstoned only while its stored body is still that value, and the answer is
@@ -852,10 +858,14 @@ def delete_semantic(
         ).fetchone()
         if row is None:
             return False
-        guard = "" if expect_value_json is None else " AND value_json = ?"
-        params: tuple[object, ...] = (
-            (now, key) if expect_value_json is None else (now, key, expect_value_json)
-        )
+        guard = ""
+        params: tuple[object, ...] = (now, key)
+        if expect_value_json is not None:
+            guard += " AND value_json = ?"
+            params += (expect_value_json,)
+        if refuse_source is not None:
+            guard += " AND source IS NOT NULL AND source != '' AND source != ?"
+            params += (refuse_source,)
         cursor = store.db.execute(
             f"UPDATE {store._sem_rel} SET is_deleted=1, updated_at=? "
             f"WHERE key=?{guard}{store._sem_guard}",
@@ -1405,10 +1415,13 @@ def semantic_candidates_v2(
     found = _index_rows.fact_candidates(store, query_text, query_embedding, instructed=instructed)
     with store._db_lock:
         store._check_recall_query(recall_query)
-        rows = _index_rows.fact_rows(store, found)
+    # Read from a read snapshot, outside the store lock, as the episode scan is.
+    stop_if_abandoned(0)
+    rows = _index_rows.fact_rows(store, found)
     identities = store._fact_identities()
     selected = []
-    for raw in store._eligible_rows(rows, "fact"):
+    for scanned, raw in enumerate(store._eligible_rows(rows, "fact")):
+        stop_if_abandoned(scanned)
         row = dict(raw)
         blob = row.get("embedding")
         comparable = query_embedding is not None and blob and len(blob) == len(query_embedding) * 4

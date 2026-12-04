@@ -15,7 +15,7 @@ import { useThemeEditor, ThemeEditorPanel } from '../../components/themeEditor'
 import Modal from '../../components/Modal'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { isElectron } from '../../lib/electron'
-import { setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity } from '../../store/dashboardSlice'
+import { setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand } from '../../store/dashboardSlice'
 import { useSessionPalette } from '../../hooks/useSessionPalette'
 import { PALETTE_NAMES, INTENSITY_NAMES, paletteSlot } from '../../utils/sessionColors'
 import type { DefaultColorSetting, PaletteName, IntensityName, SessionColorMode } from '../../utils/sessionColors'
@@ -288,6 +288,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   const { paletteColors: colors, colorMode, paletteName, intensity, boost } = useSessionPalette()
   const defaultColor = useAppSelector(s => s.dashboard.sessionDefaultColor) as DefaultColorSetting
   const defaultSlot = typeof defaultColor === 'number' ? paletteSlot(defaultColor, colors.length) : null
+  const headerBand = useAppSelector(s => s.dashboard.sessionHeaderBand !== false)
 
   // Recency-tint count is persisted server-side (dashboard.recent_tint_count) via the shared
   // kirocrewConfig query, so the choice follows the user across browsers/restarts.
@@ -1575,6 +1576,12 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             value={colorMode}
             options={[{ value: 'tint', label: i18nT('pages.settings.displayPanel.color_mode_solid_tint') }, { value: 'gradient', label: i18nT('pages.settings.displayPanel.color_mode_gradient') }]}
             onChange={v => dispatch(setSessionColorsMode(v as SessionColorMode))}
+          />
+          <SettingsToggle
+            label={i18nT('pages.settings.displayPanel.color_thread_header')}
+            hint={i18nT('pages.settings.displayPanel.color_thread_header_hint')}
+            checked={headerBand}
+            onChange={v => dispatch(setSessionHeaderBand(v))}
           />
           <SettingsStepper
             label={i18nT('pages.settings.displayPanel.highlight_recent_sessions')}

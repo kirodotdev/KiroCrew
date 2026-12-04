@@ -927,7 +927,9 @@ engine instead ([aws-control.md](aws-control.md)).
   expired with no refresh token, and a vault that cannot be read, keeps the spawn
   Crew-owned and reports "not signed in"; only an empty vault hands it to
   kiro-cli. Removing the Crew sign-in (`kirocrew kas logout`) is how a user goes
-  back to kiro-cli's.
+  back to kiro-cli's. For a vault that cannot be read, doctor's `crew vault:` line
+  (`auth/bridge.describe_vault_identity`) reads `sign-in vault could not be read ->
+  NOT usable -- sign in again or sign out`, so the cause is not left to a log record.
 - The card says which account sessions run as when kiro-cli is signed in too. It reads
   `GET /api/kas-login/sources` (`dashboard/handlers/kas_login_sources.py`), which sits
   on the dashboard listener behind the same token check as `GET /api/kas-login` and
@@ -1143,7 +1145,9 @@ engine instead ([aws-control.md](aws-control.md)).
   finds the next spawn on the bundle route and no usable Crew sign-in, never in KAS
   machine mode, whose engine reads the host's token file; false when any of that
   cannot be worked out. A relay that kiro-cli's own login starts never
-  gets the prompt. It leaves as soon as the shared status reads authenticated.
+  gets the prompt, also when a sign-in would move new chats to the built-in
+  engine (`sign_in_moves_to_engine`): Settings offers that sign-in.
+  It leaves as soon as the shared status reads authenticated.
 - **First run offers the full-screen sign-in, with a Skip.** On a page load whose
   first resolved `GET /api/kiro-prerequisite` (one the LTS paths do not answer with
   their own screen) reported `initial_setup_complete: false`, `KiroPrerequisiteGate`
@@ -1224,6 +1228,11 @@ engine instead ([aws-control.md](aws-control.md)).
     notice. A relay pinned to kiro-cli's launcher that Crew's vault does not answer
     runs on kiro-cli's sign-in alone, so its row leaves `crew_sign_in` out.
   - The bundle route keeps `auth_required` and Crew's Sign in button alone.
+  - Any other harness that reports itself signed out
+    (`llm_helpers.acp_error_needs_sign_in`) gets the row kind `sign_in_required`
+    (`chat_utils_injected_rows.SIGN_IN_REQUIRED_KIND`), so a consumer can tell a
+    sign-in stop from other errors without matching the prose. The dashboard draws
+    it as a plain error row with the harness's own remedy, as before.
 
   The dashboard draws the `kiro_cli_sign_in` row as one line and the welcome
   screen's two labelled commands with copy buttons

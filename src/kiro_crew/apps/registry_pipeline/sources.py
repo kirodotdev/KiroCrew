@@ -595,6 +595,49 @@ def _registry_trust_tier_of(reg: Any) -> str:
     return _TRUST_INDEX
 
 
+def _registry_grantable(registry_name: str) -> bool:
+    """Whether a Settings grant would still lift *registry_name* to ``owner``.
+
+    True only for a served config row that is not granted yet and whose name and
+    repository are not a build-pinned registry's: those are the rows
+    :func:`_registry_trust_tier_of` lifts on an operator grant, and the ones the
+    Settings > Security > Registry trust panel can grant. Any lookup failure is
+    False, so a refusal that cannot tell names no grant.
+    """
+    if not registry_name:
+        return False
+    try:
+        wanted = _registry_identity_key(registry_name)
+        reg = next(
+            (
+                c
+                for c in _effective_registries()
+                if _registry_identity_key(c.name or c.repo) == wanted
+            ),
+            None,
+        )
+        if reg is None:
+            return False
+        pinned = _pinned_registries()
+        if wanted in {_registry_identity_key(p.name or p.repo) for p in pinned}:
+            return False
+        row_repo = _strip_git_target_userinfo(getattr(reg, "repo", "") or "")
+        if row_repo and any(
+            _same_git_target(row_repo, _strip_git_target_userinfo(p.repo)) for p in pinned
+        ):
+            return False
+        return not _operator_granted_owner(reg)
+    except PlatformCompositionError:
+        raise
+    except Exception:
+        logger.debug(
+            "grantable lookup failed for %r",
+            _strip_git_target_userinfo(registry_name),
+            exc_info=True,
+        )
+    return False
+
+
 def _sel_credential_decision(
     operation: str, git_url: str, *, granted: bool, reason: str = ""
 ) -> None:

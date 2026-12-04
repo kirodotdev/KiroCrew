@@ -19,7 +19,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from chat_test_helpers import _make_state
+from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_app, _make_state
 from overload_fakes import mock_ctx, mock_sessions, settle_depth_emits
 
 from kiro_crew import ledger_wake, mcp_dashboard
@@ -407,6 +408,9 @@ async def test_session_activity_tracks_real_subagent_producers(tmp_path, monkeyp
                 )[child.key]
                 assert row["activity"] == [] and row["running"] is False
                 assert row["status"] == "idle"
+                async with TestClient(TestServer(_make_app(state))) as client:
+                    parked = await (await client.get(f"/api/chat/slots/{child.key}")).json()
+                assert parked.get("activity") == [] and parked["running"] is False
                 release_approval.set()
             await await_until(gap, what="the inner done-to-outer finalization gap")
             assert info.done and manager.running_agents_for(parent) == []
@@ -458,6 +462,12 @@ async def test_session_activity_tracks_real_subagent_producers(tmp_path, monkeyp
         for response in (read, summary):
             assert response["activity"] == expected
             assert response["running"] is row["running"]
+        # The slot read an app polls carries the same list while the child's own turn
+        # flag stays down: only ``activity`` says the work is not over.
+        async with TestClient(TestServer(_make_app(state))) as client:
+            detail = await (await client.get(f"/api/chat/slots/{child.key}")).json()
+        assert detail.get("activity") == expected
+        assert detail["running"] is False
         assert manager.has_current_execution_for("dashboard_other") is False
     finally:
         manager._shutting_down = True

@@ -635,6 +635,9 @@ def find_contradiction_candidates(
                 "similarity": sim,
                 "applies": _lesson_applies(decoded),
                 "value_json": existing["value_json"],
+                # The row's writer, so the sweep can refuse to let a model verdict
+                # retire a lesson a person saved on purpose.
+                "source": existing.get("source"),
             }
         )
     candidates.sort(key=lambda x: x["similarity"], reverse=True)
@@ -714,7 +717,7 @@ def count_lessons(store: VectorMemoryStore) -> int:
     seconds per client) must not pull every lesson row into memory just to
     ``len()`` it. Same predicate and ``_db_lock`` serialization as
     ``get_lessons``, so it is safe from executor threads and the loop
-    alike and always agrees with ``len(get_lessons())``. Every recall reports it, so the
+    alike and always agrees with ``len(get_lessons())``. The status paths poll it, so the
     answer is kept until a write moves the store's change token (:mod:`count_cache`).
     """
 
@@ -725,6 +728,26 @@ def count_lessons(store: VectorMemoryStore) -> int:
         return int(rows[0]["n"]) if rows else 0
 
     return _count_cache.cached_count(store, "lessons", count)
+
+
+def count_session_lessons(store: VectorMemoryStore, project_dir: str | Path | None) -> int:
+    """The lessons a session on *project_dir* may be shown.
+
+    The same rows :func:`get_lessons_context` counts as its ``Showing N of M
+    lessons`` total: eligible now, decoding to non-empty text, and in scope for
+    *project_dir*. :func:`count_lessons` counts every stored row instead, so a
+    reply carrying both would give two totals for one word. Eligibility is judged
+    at recall time (validity windows, a recall's ``as_of``), so this is not kept
+    in the count cache. Reads only ``key`` and ``value_json``, not the embedding
+    blobs ``get_lessons()`` carries.
+    """
+    with store._db_lock:
+        rows = store._fetch_all_locked(
+            "SELECT key, value_json FROM semantic_memory "
+            "WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+        )
+        lesson_rows = store._eligible_rows(rows, "directive")
+    return len(_renderable_entries(lesson_rows, project_dir))
 
 
 def has_any_decodable_lesson(store: VectorMemoryStore) -> bool:

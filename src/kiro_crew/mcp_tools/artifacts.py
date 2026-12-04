@@ -51,6 +51,8 @@ from kiro_crew.validation import (
     ARTIFACT_SAVE_SCHEMA,
     ARTIFACT_UPDATE_SCHEMA,
     ARTIFACT_VERSIONS_SCHEMA,
+    MAX_RESPONSE_LEN,
+    sanitize_string,
     validate_tool_args,
 )
 
@@ -262,7 +264,6 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
         meta_lines.append(f"description: {d['description']}")
     if d.get("tags"):
         meta_lines.append(f"tags: {', '.join(d['tags'])}")
-    out_body = "\n".join(meta_lines) + "\n\n--- content ---\n" + content
     # Append a re-emit hint for widgets so the agent has the exact tag
     # string it should use when surfacing the artifact in chat. Without
     # this the slug rule from the artifacts skill is easy to overlook
@@ -271,10 +272,56 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
     # the slug in front of it twice and still emitted without it.
     kind = d.get("kind", "widget")
     if kind == "widget":
-        out_body += "\n\n" + mcp_core._artifact_reemit_hint(d.get("slug", "?"), d.get("name", ""), kind)
+        tail = "\n\n" + mcp_core._artifact_reemit_hint(d.get("slug", "?"), d.get("name", ""), kind)
     else:
-        out_body += "\n\n" + mcp_core._artifact_ref_link(d.get("slug", "?"), d.get("name", ""))
-    return out_body
+        tail = "\n\n" + mcp_core._artifact_ref_link(d.get("slug", "?"), d.get("name", ""))
+    return _fit_reply(meta_lines, content, tail)
+
+
+def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
+    """Join an ``artifact_get`` reply, keeping it under the tool-reply cut.
+
+    A reply that fits is returned whole. Past the cut, only the head of the
+    content is kept and a ``content:`` line in the metadata says so, because
+    ``sanitize_response`` would keep only the head anyway and drop the closing
+    hint or link with it, and a Bot that saved that copy back with
+    ``artifact_update`` would lose the artifact's tail.
+    """
+    sep = "\n\n--- content ---\n"
+    reply = "\n".join(meta_lines) + sep + content + tail
+    # Measured as ``sanitize_response`` will see it: NFC can lengthen text (at
+    # most threefold), so a raw length under the cap does not mean it fits.
+    if len(reply) * 3 <= MAX_RESPONSE_LEN or len(sanitize_string(reply)) <= MAX_RESPONSE_LEN:
+        return reply
+    # Each part is measured in the form the reader gets. Every seam in the reply
+    # is a newline, and sanitizing joins nothing across a newline, so the
+    # sanitized reply is exactly the sum of its sanitized parts.
+    content = _sanitized_between_lines(content)
+
+    def head(shown: int) -> str:
+        return (
+            "\n".join(meta_lines)
+            + f"\ncontent: only the first {shown} of {len(content)} characters are shown, the "
+            "most one tool reply holds; artifact_update with this text would save only this part"
+            + sep
+        )
+
+    # Sized with the full length in the notice, which has at least as many digits.
+    room = MAX_RESPONSE_LEN - len(sanitize_string(head(len(content)) + ".")) + 1
+    room -= len(sanitize_string("." + tail)) - 1
+    # Re-sanitized because a shaping mark kept for its right-hand neighbour is
+    # dropped once the cut leaves a newline there.
+    shown = _sanitized_between_lines(content[: max(0, room)])
+    return head(len(shown)) + shown + tail
+
+
+def _sanitized_between_lines(text: str) -> str:
+    """``text`` as ``sanitize_string`` leaves it when it sits between two newlines.
+
+    The ASCII sentinels give its edges the neighbours a newline would, and stop
+    the edge trim, which applies only to the ends of the whole reply.
+    """
+    return sanitize_string("." + text + ".")[1:-1]
 
 
 def artifact_update(name: str, args: dict[str, Any]) -> str:

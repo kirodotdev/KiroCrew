@@ -1014,7 +1014,11 @@ class _WarmMintRuntime:
             # Attach before spawn so a cancelled/failed spawn still carries the only path its
             # cleanup may remove. The marker remains provisional until spawn returns a PID.
             setattr(runtime, _WARM_RUNTIME_DIR_ATTR, str(work_dir))
-            await asyncio.wait_for(runtime.spawn(), timeout=_WARM_SPAWN_TIMEOUT_SECONDS)
+            # Imported here so the warm facade binds no new name.
+            from kiro_crew.sandbox_delegation import connect_helper_spawn
+
+            with connect_helper_spawn(work_dir):
+                await asyncio.wait_for(runtime.spawn(), timeout=_WARM_SPAWN_TIMEOUT_SECONDS)
             await asyncio.to_thread(_bind_warm_generation, runtime, work_dir)
             # No await between the ownership marker landing and the handover: the runtime,
             # plan and reaper become visible as one event-loop-atomic state transition.
@@ -1050,11 +1054,7 @@ class _WarmMintRuntime:
         )
         return plan
 
-    async def _abandon_spawn_locked(
-        self,
-        runtime: Any,
-        work_dir: Path | None = None,
-    ) -> None:
+    async def _abandon_spawn_locked(self, runtime: Any, work_dir: Path | None = None) -> None:
         """Undo a spawn attempt that never became this object's process.
 
         Reached from a ``finally``, so it covers cancellation as well as failure. A process
