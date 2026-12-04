@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         AcpError,
         Any,
         CronJob,
+        CronTurnStoppedEarly,
         GatewayOrchestrator,
         SessionClosingError,
         ToolApprovalPolicy,
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
         _cron_failure_attribution,
         _cron_note_released_session,
         _cron_reclaimed_first_turn,
+        _cron_stopped_early,
         _cron_stream_with_posttoken_resume,
         _cron_turn_backs_off,
         _cron_turn_closing_defers,
@@ -596,6 +598,16 @@ async def _cron_run_sequence(
                         )
                     except Exception:
                         logger.debug("usage row (cron seq) persist failed", exc_info=True)
+                    # A step the engine stopped early is a failed step: the run ends
+                    # here, alerted and counted as when a step raises.
+                    _seq_stopped = _cron_stopped_early(
+                        _seq_stop["reason"],
+                        teardown=(
+                            self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
+                        ),
+                    )
+                    if _seq_stopped:
+                        raise CronTurnStoppedEarly(f"Sequence step {agent!r}: {_seq_stopped}")
                 except Exception as _seq_exc:
                     if _seq_reload_cause is None and _cron_turn_reloads(
                         _seq_exc, prompt_dispatched=_seq_dispatched

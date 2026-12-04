@@ -79,6 +79,12 @@ from kiro_crew import (
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.acp.client import AcpError, AcpProcessDied
 from kiro_crew.agent_sdk import AgentTurnUsage
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    STOP_REASON_MAX_TOKENS,
+    STOP_REASON_MAX_TURN_REQUESTS,
+    STOP_REASON_REFUSAL,
+    classify_stop_reason,
+)
 from kiro_crew.agent_sdk.mcp_problems import (
     UNATTENDED_MCP_WAIT_SECS,
     declared_mcp_not_ready_change,
@@ -354,6 +360,7 @@ from kiro_crew.messaging.dispatch import (
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.driver import directive_event_observer
 from kiro_crew.messaging.egress import channel_egress_parts, send_channel_parts
+from kiro_crew.messaging.empty_turn_copy import STEP_LIMIT_WHAT
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.link import (
     CHANNEL_SESSION_NAMESPACES,
@@ -569,7 +576,9 @@ from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _NO_RESPONSE,
     _SUCCESS_REMINDER_SECS,
     _VOLATILE_RE,
+    CronTurnStoppedEarly,
     _annotate_partial_block,
+    _cron_stopped_early,
     _dedup_text,
     _GateTally,
     _result_hash,

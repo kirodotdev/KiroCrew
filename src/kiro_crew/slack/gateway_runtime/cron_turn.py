@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         _cron_failure_attribution,
         _cron_note_released_session,
         _cron_reclaimed_first_turn,
+        _cron_stopped_early,
         _cron_stream_with_posttoken_resume,
         _cron_turn_backs_off,
         _cron_turn_closing_defers,
@@ -509,6 +510,12 @@ async def _cron_run_single(
         # finally must NOT restore the re-injection flag -- only for a
         # succeeded stop reason.
         _turn_landed = stop_reason_landed(_turn_stop["reason"])
+        # A turn the engine stopped early returns its text as an answer; the run
+        # failed. Its text stays the result, after the reason.
+        _stopped_early = _cron_stopped_early(
+            _turn_stop["reason"],
+            teardown=self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else "",
+        )
         if _turn_landed:
             # This turn's release confirms what it received inline; a turn the
             # deadline, a stop or a reap ends first never gets here.
@@ -536,6 +543,8 @@ async def _cron_run_single(
         # refusal, and a run that lost a call never hashes equal to
         # one that did not.
         result_text = _annotate_partial_block(result_text, _gate)
+        if _stopped_early:
+            result_text = f"{_stopped_early}\n\n{result_text}"
         # The spec notices for this run's session, as a dashboard chat says them.
         # The same notices lead every run, so the dedup key is taken without them.
         # The MCP warning prints only when its set changes, so the key carries
@@ -619,7 +628,22 @@ async def _cron_run_single(
         # and a key that moves with it never suppresses.
         rh = _result_hash(_dedup_text(_dedup_source, _gate, empty_reply=_empty_reply))
 
-        _gate_counted = _apply_gate_verdict(job, _gate)
+        if _stopped_early:
+            # Counted here instead of by the gate verdict, whose last arm records
+            # a success, so a capped turn whose calls were refused counts once.
+            _gate_counted = True
+            job.last_status = "error"
+            job.last_error = _stopped_early
+            job.record_failure()
+            if job.auto_paused:
+                logger.warning(
+                    "Cron '%s': auto-paused after %d consecutive failures",
+                    job.name,
+                    job.consecutive_failures,
+                )
+            await self._alert_cron_failure(job, _stopped_early)
+        else:
+            _gate_counted = _apply_gate_verdict(job, _gate)
 
         # Session cleanup happens in finally block
         return await self._deliver_cron_agent_result(
