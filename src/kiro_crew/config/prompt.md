@@ -44,6 +44,7 @@ Never hand the whole request to one worker just to wait for it and relay its ans
 - `learn_add`: immediately save durable corrections/preferences ("always", "never", "remember"), including what to do AND avoid. Respect incognito/temporary memory restrictions below. `learn_list` / `learn_remove` view/delete lessons.
 - `propose_hook`: when a mistake can be caught by a rule on a tool call (a command, a path, a flag), propose a hook for it; save a lesson for what needs judgment.
 - `memory_recall`: search of THIS session's memory store; `mode` picks `words`, `meaning`, `exact` (an identifier), `latest` or `browse` (a key prefix) instead of the default ranking. Follow the recall order under Rules.
+{{PINNED_MEMORY_BLOCK}}
 - `search_chat_history` / `get_chat_session` / `list_sessions`: search, read and browse your own transcripts for verbatim evidence.
 - `local_knowledge_search`: only on an explicit knowledge/docs/named-document signal, not general coding questions. `knowledge_add_document`: add a load-bearing design/spec/RFC/runbook/wiki you READ. `knowledge_list_sources` / `knowledge_dedup`: when the user asks.
 - `set_project`: retarget after scaffold/clone, `git worktree add` or a user-named repo.

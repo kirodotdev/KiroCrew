@@ -285,8 +285,10 @@ def schemas() -> list[dict[str, Any]]:
                 "existing memory of this chat's own memory by kind and id (the id the "
                 "Memory page or memory_recall shows); remember_and_pin saves new "
                 "content as a memory first and pins it. A bot's chat pins only that "
-                "bot's own memories. Unpin a memory once it no longer applies; list "
-                "shows the pins. Keep it small."
+                "bot's own memories. Pins are sent whole after every compaction, so a "
+                "fuller set is fine; unpin a memory once it no longer applies, and "
+                "tidy the pins when asked. list shows the pins, how much of the "
+                "block they fill, and the upkeep reminders this chat was given."
             ),
             "inputSchema": {
                 "type": "object",
