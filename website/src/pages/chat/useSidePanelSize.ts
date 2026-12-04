@@ -87,10 +87,11 @@ export function sidePanelEffectiveWidth(
 
 /** The panel's size state, for `SidePanel`. Each input is the `SidePanel` prop
  *  of the same name, with its default applied (see `SidePanelProps`). */
-export function useSidePanelSize({ slot, slotOwner, persistSlot, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth }: {
+export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth }: {
   slot: string
   slotOwner?: string
   persistSlot?: string
+  widthKey?: string
   defaultWidth: number
   extraReserveW: number
   canDockBottom: boolean
@@ -142,13 +143,20 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, defaultWidth, e
     const target = started || (owner && owner === ownerRef.current ? slotRef.current : '')
     return target && (persistRef.current === undefined || target === persistRef.current) ? target : ''
   }
+  // A host with a `widthKey` of its own (the Bots page) keeps ONE width under
+  // that key whatever the slot, so it is held in the map under '' and stored
+  // with an empty slot, which reads and writes that key alone: never a per-slot
+  // key, never the bare seed the chats share.
+  const widthKeyRef = useRef(widthKey); widthKeyRef.current = widthKey
+  const widthBase = widthKey || SIDE_PANEL_WIDTH_KEY
+  const widthSlot = widthKey ? '' : dimSlot
   const [widthBySlot, setWidthBySlot] = useState<Record<string, number>>({})
   const width = useMemo(
-    () => ownDim(widthBySlot, dimSlot) ?? loadSidePanelDim({ base: SIDE_PANEL_WIDTH_KEY, slot: dimSlot, min: MIN_W, fallback: defaultWidth }),
-    [widthBySlot, dimSlot, MIN_W, defaultWidth],
+    () => ownDim(widthBySlot, widthSlot) ?? loadSidePanelDim({ base: widthBase, slot: widthSlot, min: MIN_W, fallback: defaultWidth }),
+    [widthBySlot, widthSlot, widthBase, MIN_W, defaultWidth],
   )
   const setWidth = useCallback((w: number) => {
-    const target = dimSlotRef.current
+    const target = widthKeyRef.current ? '' : dimSlotRef.current
     setWidthBySlot(m => ({ ...m, [target]: w }))
   }, [])
   const widthRef = useRef(width); widthRef.current = width
@@ -316,9 +324,11 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, defaultWidth, e
       // The chat's own key AND the bare key, so a new chat opens at this size.
       // The in-memory size is set too: a chat re-keyed onto mid-drag may hold
       // an older drag's size there, which would otherwise shadow the saved one.
-      const target = releaseSlot()
+      // A host's own `widthKey` takes the drag alone, whatever the slot.
+      const ownKey = widthKeyRef.current
+      const target = ownKey ? '' : releaseSlot()
       const w = dragWRef.current
-      saveSidePanelDim({ base: SIDE_PANEL_WIDTH_KEY, slot: target, value: w })
+      saveSidePanelDim({ base: ownKey || SIDE_PANEL_WIDTH_KEY, slot: target, value: w })
       setWidthBySlot(m => ({ ...m, [target]: w }))
       setDragSlot(null)
     },
