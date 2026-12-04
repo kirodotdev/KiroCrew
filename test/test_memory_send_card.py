@@ -446,6 +446,42 @@ async def test_the_card_undo_still_works_after_the_page_moved_the_run_on(
     assert (await asyncio.to_thread(_alice_keys, env)) == set()
 
 
+@pytest.mark.parametrize("unchecked, retried", [(2, True), (0, False)])
+@pytest.mark.asyncio
+async def test_the_card_undo_retries_copies_an_earlier_undo_could_not_check(
+    env, card_store, alice_chat, monkeypatch, unchecked, retried
+):
+    """An Undo that ended with copies it could not check leaves them in alice's
+    memory; the card's Undo tries them again instead of settling as undone."""
+    ids = _seed(env.tiers["member-bob"])
+    rec = await _propose(env, card_store, _params(ids, skip=[1, 2]))
+    client = await _client(env, card_store)
+    try:
+        ((status, _),) = await _press(client, rec)
+        assert status == 200
+        await _run_scheduler(env)
+        real_get, real_start = copy_routes.jobs.get, copy_routes.jobs.start_undo
+        started: list[str] = []
+
+        def ended_with_unchecked(store, job_id, *args, **kwargs):
+            shown = real_get(store, job_id, *args, **kwargs)
+            undo = {**shown["undo"], "left": 0, "unchecked": unchecked}
+            return {**shown, "phase": "undone", "state": "undone", "undo": undo}
+
+        def spy(store, job_id, *args, **kwargs):
+            started.append(job_id)
+            return real_start(store, job_id, *args, **kwargs)
+
+        monkeypatch.setattr(copy_routes.jobs, "get", ended_with_unchecked)
+        monkeypatch.setattr(copy_routes.jobs, "start_undo", spy)
+        rec = card_store.get(rec["id"])
+        ((status, _),) = await _press(client, rec, op="undo")
+    finally:
+        await client.close()
+    assert status == 200
+    assert bool(started) is retried
+
+
 @pytest.mark.asyncio
 async def test_undo_works_after_the_sender_moved_to_another_memory(
     env, card_store, alice_chat, monkeypatch

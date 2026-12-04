@@ -438,7 +438,10 @@ async def api_memory_copy_job_undo(request: web.Request) -> web.Response:
         if request.get(REQ_CARD_MEMORY_SEND_UNDO) is True and shown is not None:
             # A card holds the run its Send saw, which another Undo or a restore
             # moves on: the card's Undo means "undo this copy" as the job is now.
-            if shown["phase"] in ("undoing", "undone"):
+            # An undone job with copies its undo could not check is tried again.
+            if shown["phase"] == "undoing" or (
+                shown["phase"] == "undone" and not jobs.removable(shown["phase"], shown["undo"])
+            ):
                 return shown
             at_run, at_epoch = shown["run"], shown["store_epoch"]
         if shown is not None and shown["store_epoch"] == at_epoch and check(None) is not None:
