@@ -31,7 +31,6 @@ NOTICE_KIND = "memory_received"
 #: and the chat's next block says how many it missed.
 MAX_PENDING = 256
 MAX_PER_CHAT = 12
-_NAME_MAX = 80
 
 _lock = threading.Lock()
 #: Chat key -> ``{"sets": [...], "dropped": n}``. A chat whose sets were all evicted
@@ -44,12 +43,6 @@ def reset() -> None:
     """Forget every unread block (tests)."""
     with _lock:
         _pending.clear()
-
-
-def _name(value: object) -> str:
-    """A display name as one plain line: brackets defused, clipped."""
-    text = " ".join(str(value or "").split()).replace("[", "(").replace("]", ")")
-    return text if len(text) <= _NAME_MAX else text[: _NAME_MAX - 1] + "…"
 
 
 def _counts(job: dict) -> dict[str, int]:
@@ -106,7 +99,10 @@ async def post(state: Any, note: dict, job: dict) -> None:
     slot_key = await asyncio.to_thread(_thread_slot_key, str(note.get("to") or ""))
     if not slot_key:
         return
-    sender = _name(await asyncio.to_thread(_sender_label, str(note.get("sender") or "")))
+    from kiro_crew.context_blocks import _card_text
+
+    # One line, brackets defused: the same guard the receiver's block applies.
+    sender = _card_text(await asyncio.to_thread(_sender_label, str(note.get("sender") or "")))
     counts = _counts(job)
     payload = {"sender": sender, **counts}
     with _lock:
