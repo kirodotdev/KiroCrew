@@ -38,7 +38,14 @@ UNIT = "acp-legacy-1"
 LATER_UNIT = "acp-legacy-2"
 LEGACY = "radar/recorded"
 #: The smallest payload the ``radar/recorded`` declaration accepts.
-RADAR = {"crew_id": "c1", "owner": "o", "repo": "r", "number": 7}
+RADAR = {
+    "crew_id": "c1",
+    "owner": "o",
+    "repo": "r",
+    "number": 7,
+    "event": "claimed #7",
+    "event_kind": "claim",
+}
 OWN = (f"app:{APP}/recorded", f"app:{APP}", {"n": 1})
 #: Names a hang only; every awaited call here finishes on its own signal.
 _BOUND = 30.0
