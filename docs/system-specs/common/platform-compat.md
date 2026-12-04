@@ -640,9 +640,15 @@ refuses there closes the store and raises `TaskStoreUnavailable`, which each ope
 already handles off the loop as a store that cannot open (the manager's reopen
 backoff), rather than leaving the start to the loop. A store built any other way
 (the doctor's diagnostic reader, tests) builds its writer on first use.
-`TaskStore.close()` shuts it down with `cancel_futures`. Other stdlib
-pools outside `kiro_crew.executors` are still stdlib `ThreadPoolExecutor`s until each
-is checked for a loop-thread submit.
+`TaskStore.close()` shuts it down with `cancel_futures`. The loop also submits to two
+more one-worker writers, built on first use: the notification log's
+(`_notification_io_executor()`, the `notif-io` thread), where
+`NotificationCoordinator.deliver` queues each stored notification with
+`run_in_executor`, and the member event log's (`eventlog_hooks.io_executor()`, the
+`eventlog-io` thread), where a loop-side member row queues its append through
+`eventlog_hooks.submit`. Neither owner shuts its pool down; the exit hook below joins
+their queued writes. Other stdlib pools outside `kiro_crew.executors` are still stdlib
+`ThreadPoolExecutor`s until each is checked for a loop-thread submit.
 
 All of them are `enqueue_only_pool.EnqueueOnlyThreadPoolExecutor`
 (`configure_default_executor` installs it as the default executor). Its `submit` takes
@@ -688,13 +694,15 @@ forced exit), which runs neither hook, so this governs the processes that exit
 normally: CLI commands, child processes and tests.
 
 Every other pool keeps the stdlib executor: those built outside `kiro_crew.executors`
-(the spawn pool aside) and the two inside `subprocess_pool.SubprocessPoolExecutor`. A
-loop-thread `run_in_executor` on one of them still takes the process-wide lock.
+(the spawn pool and the three one-worker writers above aside) and the two inside
+`subprocess_pool.SubprocessPoolExecutor`. A loop-thread `run_in_executor` on one of
+them still takes the process-wide lock.
 
 The guards are `test/test_loop_thread_pool_lock.py` (with that lock held by another
 thread, `asyncio.to_thread`, a gateway-loop `create_subprocess_exec` (the child's exit
 status arrives, on the Windows CI shards through a real Proactor loop) and a
-loop-thread `run_in_executor` on every `kiro_crew.executors` pool complete; a built
+loop-thread `run_in_executor` on every `kiro_crew.executors` pool, a task-store call,
+a notification write and a member event-log append complete; a built
 pool's getter returns while another thread holds `executors._lock`, as a first build
 does across its starts), `test/test_executors.py` (a getter whose first worker cannot
 start raises, and the next call builds the pool), `test/test_push_branch_gate.py`
