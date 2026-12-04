@@ -291,7 +291,7 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 # the decision above is codex's alone and this membership carries its own: a member
 # DM thread on opencode holds the session-control tools.
 #
-# Captured through ``AcpClient`` on opencode 1.19.1, the lane's pin:
+# Captured through ``AcpClient`` on opencode 1.19.6, the lane's pin:
 # ``test/fixtures/acp_frames/opencode/member-dispatch-live.jsonl``. On a member key
 # the client appended the entry, the model's ``session_status`` call raised a
 # permission request, and once approved the server answered it.
