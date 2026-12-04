@@ -253,13 +253,13 @@ _both_paths = pytest.mark.parametrize(("next_frame", "opening", "reply"), _PATHS
 
 
 @pytest.fixture(autouse=True)
-def _a_clean_daemon(monkeypatch: pytest.MonkeyPatch):
+def _a_clean_daemon(_floor_monkeypatch: pytest.MonkeyPatch):
     """No target entry from the host's env, no declared env to read, empty registries."""
     for name in list(os.environ):
         if name.startswith(("KIROCREW_MCP_TARGET_", "MC_MCP_TARGET_")):
-            monkeypatch.delenv(name)
-    monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: {})
-    monkeypatch.setattr(gw, "resolve_secret_uris", lambda env, home: (env, []))
+            _floor_monkeypatch.delenv(name)
+    _floor_monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: {})
+    _floor_monkeypatch.setattr(gw, "resolve_secret_uris", lambda env, home: (env, []))
     gw._CONN_INDEX.clear()
     gw._STUB_PROBES.clear()
     yield
