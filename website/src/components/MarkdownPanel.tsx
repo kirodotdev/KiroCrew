@@ -178,6 +178,12 @@ import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
 import { useScrollMemory } from '../hooks/useScrollMemory'
 import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { overlayCaptionClearancePx } from '../lib/electron'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+
+/** The docked panel's Escape layer ranks below every other layer, the
+ *  composer's included. shortcut: a local value; use `ESCAPE_PRIORITY.panel`
+ *  once #46871, which adds it for the artifact panel, is on main. */
+const DOCKED_PANEL_ESCAPE_PRIORITY = ESCAPE_PRIORITY.composer - 10
 
 /**
  * File types that render through a dedicated viewer instead of a text editor.
@@ -1084,6 +1090,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   useEffect(() => { handleSaveRef.current = handleSave }, [handleSave])
 
   const splitRowRef = useRef<HTMLDivElement>(null)
+  // The panel's header bar and its full-screen overlay: with the split row,
+  // where a press counts as aimed at the panel (see the Escape layer below).
+  const headerRef = useRef<HTMLDivElement>(null)
+  const fullscreenRef = useRef<HTMLDivElement | null>(null)
   const [railNarrow, setRailNarrow] = useState(false)
   useEffect(() => {
     const el = splitRowRef.current
@@ -1220,43 +1230,85 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // same for `requestNavigate`: its outcome is the `nav` call.
   useImperativeHandle(ref, () => ({ requestClose: (opts) => { void guardedClose(opts?.beforePrompt) }, requestNavigate: (nav) => { void guardedNavigate(nav) } }), [guardedClose, guardedNavigate])
 
+  // Escape answers through the shared Escape stack (#25202), so a press the
+  // panel acts on is consumed and nothing else also answers it.
+  //
+  // A background tab is mounted but invisible, so it holds no layer: Escape
+  // would close — or raise a discard prompt for — a document the user cannot
+  // see. The whole local dashboard is equally invisible while a remote Crew is
+  // showing. A docked panel ranks below every other layer, the composer's
+  // included: it stays open while the user works around it, so anything opened
+  // over or beside it answers first. Full screen is a modal over everything,
+  // so it then ranks with the dialogs.
+  //
+  // The layer yields (acts on nothing, consumes nothing):
+  //   - while the discard-confirm dialog is open: the dialog's own handler
+  //     dismisses it, and re-running the guard here would re-open the dialog
+  //     the same keystroke just closed;
+  //   - on a held key's auto-repeats, which are not a next press: they would
+  //     close the document right behind the find bar;
+  //   - while the annotation box is open: the toolbar closes it (and hands the
+  //     selection back) on its own; the panel must not ALSO close or prompt;
+  //   - for a field inside the panel (the code editor above all, the Files
+  //     rail's filter), which keeps its Escape.
+  //
+  // An open find bar owns Escape wherever the focus sits: after a click on a
+  // match arrow or back in the document the key starts outside its input, and
+  // closing the document there would throw the reader's place away (#28747).
+  // Leaving full screen goes through the same draft guard as its exit button.
+  //
+  // A press from outside the panel (the chat composer above all, or an open
+  // menu or listbox, in the panel or not) still closes the file, but only
+  // after that surface's own key handlers have run, as when this listened on
+  // document bubble: the stack's capture listener would otherwise answer
+  // first, and a picker in the composer that closes on Escape (the prompt
+  // stash list) would lose the press to the file. So the layer yields such a
+  // press and answers it on document bubble, once it is clear no handler on
+  // the way stopped it or claimed it with preventDefault.
+  const escapeAfterRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => escapeAfterRef.current?.(), [])
+  const answerEscape = (): void => {
+    if (findOpen) closeFind()
+    else if (fullscreen) void guardDraft(() => setFullscreen(false))
+    else void guardedClose()
+  }
+  useEscapeLayer(active && !crewHidden, e => {
+    if (confirmOpen || e.repeat || composerOpenRef.current) return 'yield'
+    const path = e.composedPath()
+    const target = path[0] instanceof Element ? path[0] : null
+    const onPage = !target || target === document.body || target === document.documentElement
+    const inPanel = [splitRowRef.current, headerRef.current, fullscreenRef.current].some(el => el != null && path.includes(el))
+    if (onPage || (inPanel && !target.closest('[role="menu"], [role="listbox"]'))) {
+      if (!findOpen && !fullscreen && isEditableTarget(e) && path.includes(splitRowRef.current!)) return 'yield'
+      answerEscape()
+      return 'take'
+    }
+    escapeAfterRef.current?.()
+    const after = (ev: KeyboardEvent) => {
+      if (ev !== e) return
+      done()
+      if (e.defaultPrevented) return
+      e.preventDefault()
+      answerEscape()
+    }
+    // A press stopped on the way never reaches document bubble: drop the
+    // listener once the press is over.
+    const timer = setTimeout(() => done(), 0)
+    const done = () => { clearTimeout(timer); document.removeEventListener('keydown', after); escapeAfterRef.current = null }
+    document.addEventListener('keydown', after)
+    escapeAfterRef.current = done
+    return 'yield'
+  }, fullscreen ? ESCAPE_PRIORITY.dialog : DOCKED_PANEL_ESCAPE_PRIORITY)
+
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      // A background tab is mounted but invisible, so neither key may reach it:
-      // Escape would close — or raise a discard prompt for — a document the user
-      // cannot see, and Cmd+S would let a hidden dirty editor answer a save the
-      // user aimed at the tab in front of them. The whole local dashboard is
-      // equally invisible while a remote Crew is showing.
+      // A background tab's hidden dirty editor must not answer a save the user
+      // aimed at the tab in front of them, nor while a remote Crew is showing.
       if (!active || crewHidden) return
-      // While the discard-confirm dialog is open, the keyboard belongs to it.
-      // Escape dismisses it via the dialog's own handler (re-running the guard
-      // here would re-open the dialog the same keystroke just closed), and the
-      // save shortcut must not fire — a mid-dialog Cmd+S would persist the very
-      // draft the user is about to confirm discarding.
+      // While the discard-confirm dialog is open, the keyboard belongs to it:
+      // a mid-dialog Cmd+S would persist the very draft the user is about to
+      // confirm discarding.
       if (confirmOpen) return
-      // An open annotation box owns Escape: the toolbar closes it (and hands the
-      // selection back) on its own; the panel must not ALSO close or prompt.
-      // Leaving full screen goes through the same draft guard as its exit
-      // button: a typed image box comment whose box lost focus would otherwise
-      // go inert with its text out of reach.
-      // An open find bar owns Escape the same way, wherever the focus sits: its
-      // input answers the key itself and stops it, but after a click on a match
-      // arrow or back in the document the key starts outside it, and closing
-      // the document there would throw the reader's place away (#28747). The
-      // next Escape, with the bar gone, closes the document as before. A held
-      // key's auto-repeats are not a next press: they would close the document
-      // right behind the find bar, so only the first keydown of a press acts.
-      if (e.key === 'Escape') {
-        if (e.repeat) return
-        if (composerOpenRef.current) return
-        if (findOpen) { closeFind(); return }
-        if (fullscreen) { void guardDraft(() => setFullscreen(false)); return }
-        // Only a field inside the panel (the code editor above all, the Files
-        // rail's filter) keeps its Escape: one outside it, the chat composer
-        // included, still closes the file.
-        if (isEditableTarget(e) && e.composedPath().includes(splitRowRef.current!)) return
-        void guardedClose()
-      }
       // Own the save chord whenever the editor is active, not only when dirty:
       // the editor-local capture handler in PierreEditorImpl exists only after
       // its lazy chunk resolves and only sees keydowns targeting its own
@@ -1274,7 +1326,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     }
     document.addEventListener('keydown', h)
     return () => document.removeEventListener('keydown', h)
-  }, [active, guardedClose, guardDraft, editing, dirty, fullscreen, confirmOpen, crewHidden, findOpen, closeFind])
+  }, [active, editing, dirty, confirmOpen, crewHidden])
 
   // The first edit of a clean buffer fences the disk. A read still in flight
   // describes a buffer the user has now typed into: if the user saves before it
@@ -1379,7 +1431,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
            (grid-rows transition — compositor-friendly in Electron, unlike
            height auto) with the editor options and Save / Cancel so the
            main bar never crowds. */
-        <div className="shrink-0 border-b border-border">
+        <div ref={headerRef} className="shrink-0 border-b border-border">
           <div className="relative flex items-center gap-2 h-[38px] px-3">
             <FileText size={14} className="text-muted shrink-0" />
             <FileHeaderBreadcrumb filePath={filePath} onFolderOpen={onFolderOpen} />
@@ -1512,7 +1564,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       // role="dialog"/aria-modal container legitimately owns keyboard handling.
       // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
       <div className="fixed inset-0 z-[9999] bg-bg flex flex-col p-safe" role="dialog" aria-modal="true" aria-label={i18nT('components.markdownPanel.full_screen_file_preview')}
-        ref={el => { if (el && !el.dataset.focused) { el.dataset.focused = '1'; const first = el.querySelector<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])'); first?.focus() } }}
+        ref={el => { fullscreenRef.current = el; if (el && !el.dataset.focused) { el.dataset.focused = '1'; const first = el.querySelector<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])'); first?.focus() } }}
         onKeyDown={e => {
           if (e.key !== 'Tab') return
           const focusable = e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])')

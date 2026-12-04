@@ -72,7 +72,6 @@ const PREDATES_STACK = [
   'components/InfoTip.tsx',
   'components/InlineStyledConfirm.tsx',
   'components/InstantTip.tsx',
-  'components/MarkdownPanel.tsx',
   'components/RedactionCards.tsx',
   'components/SelectionToolbar.tsx',
   'components/SessionControlHost.tsx',

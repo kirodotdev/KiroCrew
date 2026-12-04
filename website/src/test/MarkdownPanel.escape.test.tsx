@@ -7,9 +7,10 @@
  * Escape from a control that is not a field, or from outside the panel (the chat
  * composer beside it included: it yields the key to an open file), still closes it.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest'
-import { forwardRef, useImperativeHandle } from 'react'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { forwardRef, useImperativeHandle, useState, type ReactNode } from 'react'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PierreEditorHandle } from '../pierre'
@@ -63,5 +64,83 @@ describe('MarkdownPanel — Escape in the code editor (#23975)', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
     fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(2)
+  })
+})
+
+/** A lower layer on the Escape stack, ranked as a flyout. */
+function Flyout({ log }: { log: string[] }) {
+  const [open, setOpen] = useState(true)
+  useEscapeLayer(open, () => { log.push('flyout'); setOpen(false); return 'take' }, ESCAPE_PRIORITY.flyout)
+  return null
+}
+
+/** Stand-in composer: its React key handler logs the press and then does what
+ *  `mode` says, the way the prompt stash list stops the press it closes on. */
+function Composer({ log, mode }: { log: string[]; mode: 'watch' | 'stop' | 'claim' }) {
+  return (
+    <textarea aria-label="Message" onKeyDown={e => {
+      if (e.key !== 'Escape') return
+      log.push('composer')
+      if (mode === 'stop') e.stopPropagation()
+      if (mode === 'claim') e.preventDefault()
+    }} />
+  )
+}
+
+describe('MarkdownPanel — Escape through the Escape stack (#25202)', () => {
+  // A listener that acts only on a press nobody claimed (the notification
+  // banner): window bubble, skips a defaultPrevented Escape.
+  let unclaimed: (e: KeyboardEvent) => void
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, status: 200, headers: { get: () => null }, json: async () => ({}), text: async () => '',
+    })))
+  })
+  afterEach(() => { window.removeEventListener('keydown', unclaimed) })
+
+  async function mount(log: string[], extra: ReactNode) {
+    unclaimed = e => { if (e.key === 'Escape' && !e.defaultPrevented) log.push('unclaimed') }
+    window.addEventListener('keydown', unclaimed)
+    render(
+      <MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MarkdownPanel embedded filePath="/proj/app.py" content={'print(1)\n'} onSave={async () => {}} onClose={() => log.push('panel')} />
+        {extra}
+      </QueryClientProvider></MemoryRouter>,
+    )
+    await screen.findByTestId('pierre-editor')
+  }
+
+  it('closes the top layer first, then the file, and the file consumes its press', async () => {
+    const log: string[] = []
+    await mount(log, <Flyout log={log} />)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(log).toEqual(['flyout'])
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(log).toEqual(['flyout', 'panel'])
+  })
+
+  it('lets the composer see a press from it first, then closes the file once', async () => {
+    const log: string[] = []
+    await mount(log, <Composer log={log} mode="watch" />)
+    fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Escape' })
+    expect(log).toEqual(['composer', 'panel'])
+  })
+
+  it('leaves the file open when a composer handler stops the press', async () => {
+    const log: string[] = []
+    await mount(log, <Composer log={log} mode="stop" />)
+    fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Escape' })
+    expect(log).toEqual(['composer'])
+    // The press it gave up on leaves nothing armed for the next one.
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(log).toEqual(['composer', 'panel'])
+  })
+
+  it('leaves the file open when a composer handler claims the press', async () => {
+    const log: string[] = []
+    await mount(log, <Composer log={log} mode="claim" />)
+    fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Escape' })
+    expect(log).toEqual(['composer'])
   })
 })
