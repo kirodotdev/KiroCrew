@@ -32,6 +32,9 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.config import live
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.sections import KiroCrewAgentConfig
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, ScriptHookResult, ToolHookResult
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
 from kiro_crew.slack import handler
@@ -260,5 +263,52 @@ async def test_a_turn_is_gated_by_the_agent_its_session_runs_after_a_default_swi
     _write_spec("allow", matcher="", name="new-default")
     client = await _answer(tmp_path, backend, agent="new-default", started=started)
     assert runs == ["guard"]
+    client.reject_tool.assert_awaited_once_with("r1")
+    client.approve_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_session_started_under_a_crew_bot_name_is_gated_by_its_template(
+    tmp_path, runs, sel_rows, monkeypatch
+):
+    """A linked chat's session may start under a Crew Bot's own name, which has no spec."""
+    cfg = KiroCrewConfig.load()
+    cfg.agents["crew-bot"] = KiroCrewAgentConfig(kiro_agent=_AGENT)
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    _write_spec("guard", matcher="")
+    client = await _answer(tmp_path, ACP_BACKEND_GOOSE, started="crew-bot")
+    assert runs == ["guard"]
+    client.reject_tool.assert_awaited_once_with("r1")
+    client.approve_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_started_name_with_its_own_spec_is_gated_by_it_though_a_bot_shares_it(
+    tmp_path, runs, sel_rows, monkeypatch
+):
+    """A session started under a template keeps it when a Crew Bot has the same key."""
+    cfg = KiroCrewConfig.load()
+    cfg.agents[_AGENT] = KiroCrewAgentConfig(kiro_agent="unguarded")
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    _write_spec("guard", matcher="")
+    _write_spec("allow", matcher="", name="unguarded")
+    client = await _answer(tmp_path, ACP_BACKEND_GOOSE)
+    assert runs == ["guard"]
+    client.reject_tool.assert_awaited_once_with("r1")
+    client.approve_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_started_spec_refuses_though_a_bot_shares_its_name(
+    tmp_path, runs, sel_rows, monkeypatch
+):
+    """A started name's own spec that cannot be read still refuses, whatever Bot shares it."""
+    cfg = KiroCrewConfig.load()
+    cfg.agents[_AGENT] = KiroCrewAgentConfig(kiro_agent="unguarded")
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    _write_spec("guard", raw="{not json")
+    _write_spec("allow", matcher="", name="unguarded")
+    client = await _answer(tmp_path, ACP_BACKEND_GOOSE)
+    assert runs == []
     client.reject_tool.assert_awaited_once_with("r1")
     client.approve_tool.assert_not_awaited()
