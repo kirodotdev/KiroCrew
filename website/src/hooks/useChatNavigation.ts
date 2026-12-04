@@ -4,6 +4,7 @@ import type { ChatMessage } from '../types'
 import { extractChatLinks, type ExtractedLink } from '../utils/extractChatLinks'
 import { api } from '../api/client'
 import { isSystemNoticeKind } from '../lib/systemNotice'
+import { perMessage } from '../utils/perMessage'
 import { TURN_OPENER_ROLES } from '../pages/chat/groupDisplayItems'
 
 export interface ChatSection {
@@ -41,33 +42,19 @@ function compactText(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
-/** Per message object, because `sections` asks every row again on each streamed
- *  frame and store rows are replaced, never edited in place: a user row's
- *  compact prompt and label (null when it has no text), and an assistant row's
- *  text when it can be the turn's reply (null for a notice or an empty row). */
-const promptByRow = new WeakMap<ChatMessage, { prompt: string; label: string } | null>()
-const replyByRow = new WeakMap<ChatMessage, string | null>()
+/** Per message object (`perMessage`), because `sections` asks every row again on
+ *  each streamed frame: a user row's compact prompt and label (null when it has
+ *  no text), and an assistant row's text when it can be the turn's reply (null
+ *  for a notice or an empty row). */
+const promptOf = perMessage(m => {
+  const prompt = compactText(m.content || '')
+  return prompt ? { prompt, label: prompt.slice(0, 60) + (prompt.length > 60 ? '…' : '') } : null
+})
 
-function promptOf(m: ChatMessage): { prompt: string; label: string } | null {
-  let shown = promptByRow.get(m)
-  if (shown === undefined) {
-    const content = m.content || ''
-    const prompt = content.trim() ? compactText(content) : null
-    shown = prompt === null ? null : { prompt, label: prompt.slice(0, 60) + (prompt.length > 60 ? '…' : '') }
-    promptByRow.set(m, shown)
-  }
-  return shown
-}
-
-function replyTextOf(m: ChatMessage): string | null {
-  let text = replyByRow.get(m)
-  if (text === undefined) {
-    const body = m.content || ''
-    text = isSystemNoticeKind(m.kind ?? (m.meta?.kind as string | undefined)) || !body.trim() ? null : body
-    replyByRow.set(m, text)
-  }
-  return text
-}
+const replyTextOf = perMessage(m => {
+  const body = m.content || ''
+  return isSystemNoticeKind(m.kind ?? (m.meta?.kind as string | undefined)) || !body.trim() ? null : body
+})
 
 /** Extract ~3 lines of context around a URL from the message text */
 function extractContext(text: string, url: string): string {

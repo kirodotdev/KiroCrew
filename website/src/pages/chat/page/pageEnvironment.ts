@@ -16,6 +16,7 @@ import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
 import { useComposerArrivals } from '../../../utils/composerSendHolds'
 import { useMoveSlotToFolder } from '../../../hooks/useMoveSlotToFolder'
 import { setFileDraft } from '../../../utils/chatFileDrafts'
+import { perMessage } from '../../../utils/perMessage'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { crewModeView } from '../../../lib/crewMode'
 import { useCrewMode } from '../../../hooks/usePreviewFlag'
@@ -26,18 +27,14 @@ import { useGuidePredicate, useGuideSelection } from '../../../guide/guidePredic
 import { fetchDashboardConfig } from '../../../api/dashboardConfigQuery'
 
 /** Each message's own `plan_task_id` marker ('' when it has none), kept per
- *  message object: store rows are replaced, never edited in place, and the walk
- *  below runs again on each streamed frame until a row matches. */
-const planTaskIdByRow = new WeakMap<ChatMessage, string>()
+ *  message object (`perMessage`): the walk below runs again on each streamed
+ *  frame until a row matches. */
+const planTaskIdOfRow = perMessage(m => m.content?.match(/<!-- plan_task_id:(\S+) -->/)?.[1] ?? '')
 
 /** The task id of the first message carrying a `<!-- plan_task_id:… -->` marker, or ''. */
 export function planTaskIdOf(messages: readonly ChatMessage[]): string {
   for (const m of messages) {
-    let id = planTaskIdByRow.get(m)
-    if (id === undefined) {
-      id = m.content?.match(/<!-- plan_task_id:(\S+) -->/)?.[1] ?? ''
-      planTaskIdByRow.set(m, id)
-    }
+    const id = planTaskIdOfRow(m)
     if (id) return id
   }
   return ''

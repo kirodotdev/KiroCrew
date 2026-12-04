@@ -893,8 +893,9 @@ Three habits belong to the same concern:
   settled events only, or rows swap under the pointer while several sessions work.
 - **Derive per message, not per frame.** A derivation over the whole transcript
   that reads message text (the navigation links, the turn list, the Web Preview
-  signal, the plan task id) keeps each message's own result per message object,
-  so a streamed frame reads only the message it replaced. Store rows are
+  signal, the plan task id) keeps each message's own result per message object
+  through `perMessage` (`src/utils/perMessage.ts`), so a streamed frame reads
+  only the message it replaced. Store rows are
   replaced, never edited in place, so a changed message is scanned again.
 
 ## Animations

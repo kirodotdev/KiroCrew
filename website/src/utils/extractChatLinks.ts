@@ -1,5 +1,6 @@
 import type { ChatMessage } from '../types'
 import { isHiddenReplyAt } from '../app-sdk/turnPolicyBlock'
+import { perMessage } from './perMessage'
 
 export type LinkType = 'cr' | 'issue' | 'other'
 
@@ -61,14 +62,10 @@ interface MessageLinks {
   found: Omit<ExtractedLink, 'msgIdx'>[]
 }
 
-/** Kept per message object: store rows are replaced, never edited in place, so
- *  a streamed frame scans only the row it replaced. The dedupe stays in
- *  `extractChatLinks`, since it depends on the rows before this one. */
-const linksByRow = new WeakMap<ChatMessage, MessageLinks>()
-
-function linksOf(msg: ChatMessage): MessageLinks {
-  const cached = linksByRow.get(msg)
-  if (cached) return cached
+/** Kept per message object (`perMessage`), so a streamed frame scans only the
+ *  row it replaced. The dedupe stays in `extractChatLinks`, since it depends on
+ *  the rows before this one. */
+const linksOf = perMessage((msg): MessageLinks => {
   const text = msg.content || ''
   const found: MessageLinks['found'] = []
 
@@ -90,10 +87,8 @@ function linksOf(msg: ChatMessage): MessageLinks {
     found.push({ url, type, label: fallbackLabel(url, type) })
   }
 
-  const scan = { checkHidden: msg.role === 'assistant' && typeof msg.content === 'string', found }
-  linksByRow.set(msg, scan)
-  return scan
-}
+  return { checkHidden: msg.role === 'assistant' && typeof msg.content === 'string', found }
+})
 
 export function extractChatLinks(messages: ChatMessage[]): ExtractedLink[] {
   const seen = new Set<string>()

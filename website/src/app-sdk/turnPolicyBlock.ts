@@ -1,6 +1,7 @@
 import type { ChatMessage } from '../types'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
 import { isHiddenInvisibleAssistantRow } from '../utils/invisibleText'
+import { perMessage } from '../utils/perMessage'
 
 /** Mirrors `chat_utils.HOST_DECLINE_CAUSE_META_KEY` (Python); the value is the decline's cause. */
 const HOST_DECLINE_CAUSE_META_KEY = 'host_decline_cause'
@@ -59,32 +60,15 @@ export function turnHadPolicyBlock(messages: readonly ChatMessage[], index: numb
   return blocked
 }
 
-/** Each row's own answers, kept per message object: store rows are replaced,
- *  never edited in place, and the whole-transcript walks ask every row again on
- *  each streamed frame. An assistant row is `shown`, `hidden` (invisible-only
- *  text) or `steer-only` (hidden only when its turn drops the Steered chip). */
-type RowHidden = 'shown' | 'hidden' | 'steer-only'
-const rowHiddenByRow = new WeakMap<ChatMessage, RowHidden>()
-const toolBlockedByRow = new WeakMap<ChatMessage, boolean>()
+/** Each row's own answers, kept per message object (`perMessage`). An assistant
+ *  row is `shown`, `hidden` (invisible-only text) or `steer-only` (hidden only
+ *  when its turn drops the Steered chip). */
+const rowHiddenOf = perMessage((m): 'shown' | 'hidden' | 'steer-only' => {
+  if (!isHiddenInvisibleAssistantRow(m, { steerChip: false })) return 'shown'
+  return isHiddenInvisibleAssistantRow(m) ? 'hidden' : 'steer-only'
+})
 
-function rowHiddenOf(m: ChatMessage): RowHidden {
-  let hidden = rowHiddenByRow.get(m)
-  if (hidden === undefined) {
-    if (!isHiddenInvisibleAssistantRow(m, { steerChip: false })) hidden = 'shown'
-    else hidden = isHiddenInvisibleAssistantRow(m) ? 'hidden' : 'steer-only'
-    rowHiddenByRow.set(m, hidden)
-  }
-  return hidden
-}
-
-function isToolBlockedNotice(m: ChatMessage): boolean {
-  let blocked = toolBlockedByRow.get(m)
-  if (blocked === undefined) {
-    blocked = parseRecoveryMessage(m.content ?? '')?.kind === 'tool_blocked'
-    toolBlockedByRow.set(m, blocked)
-  }
-  return blocked
-}
+const isToolBlockedNotice = perMessage(m => parseRecoveryMessage(m.content ?? '')?.kind === 'tool_blocked')
 
 /**
  * True when assistant row `m` draws nothing on a surface that shows file chips:
