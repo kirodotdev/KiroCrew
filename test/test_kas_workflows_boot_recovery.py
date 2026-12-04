@@ -27,9 +27,9 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture(autouse=True)
-def _tmp_path_is_a_recent_project(monkeypatch, tmp_path):
+def _tmp_path_is_a_recent_project(_floor_monkeypatch, tmp_path):
     """Boot recovery lists only confined folders; tmp_path sits outside the home root."""
-    monkeypatch.setattr(
+    _floor_monkeypatch.setattr(
         "kiro_crew.kas_workflows.project_root.recent_project_dirs", lambda: [str(tmp_path)]
     )
 
