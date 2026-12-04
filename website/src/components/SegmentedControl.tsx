@@ -62,9 +62,9 @@ interface SegmentedControlProps<T extends string = string> {
    * Pin the control to its icon-only form — every segment keeps its icon, only
    * the selected one keeps its label. For a row that must fit a phone while its
    * parent hugs its content, where the measured collapse above cannot help
-   * (that measurement reads this control's own width and always answers
-   * "plenty of room"). Wins over `collapse`, since it is a decision the caller
-   * has already made.
+   * (that measurement reads this control's own width, so it answers with the
+   * dropdown or a form that keeps changing). Wins over `collapse`, since it is
+   * a decision the caller has already made.
    */
   compact?: boolean
   /**
