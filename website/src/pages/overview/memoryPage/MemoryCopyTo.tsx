@@ -499,7 +499,7 @@ export function useMemoryCopy(source: string, onCopied?: () => void) {
     {readLines}
     {pressLine}
     {/* A press refused because a copy of the pair is running: a failed request, said once. */}
-    {blocked && <ErrorNotice impact="partial" message={t('memoryPage.copy_busy', { store: named(blocked.target_store) })} askAgent />}
+    {blocked && <ErrorNotice message={t('memoryPage.copy_busy', { store: named(blocked.target_store) })} askAgent />}
     {rows.map(row => <JobRow key={row.job.job_id} job={row.job} from={from} readFailed={row.readFailed} targetName={row.targetName} onReply={onReply} />)}
   </div> : null
   // A press whose Start has not answered holds Copy to…, so one press makes one job.

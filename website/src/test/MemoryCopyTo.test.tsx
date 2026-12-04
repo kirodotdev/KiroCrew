@@ -253,6 +253,8 @@ describe('the same press sent twice', () => {
     await act(async () => { await start(JUNIPER, { selection: SELECTION, count: 20 }) })
     const line = tx('copy_busy', { store: 'juniper' })
     expect(await screen.findByText(line)).toBeVisible()
+    // A pressed action that failed: announced as an alert, not a polite status.
+    expect(screen.getByText(line).closest('[role="alert"]')).not.toBeNull()
     expect(buttons(await rowOf())).toEqual([])
     api.memoryCopyJobsOutgoing.mockResolvedValue(out(doneView({ revision: 9 })))
     await act(async () => { await vi.advanceTimersByTimeAsync(WATCH_MS + 50) })
