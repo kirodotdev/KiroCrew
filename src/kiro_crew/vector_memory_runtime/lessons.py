@@ -989,6 +989,7 @@ def get_lessons_context(
     lesson_fold: str = "off",
     relevance_rule: str = "off",
     lesson_topic_index: str = "off",
+    exclude_keys: frozenset[str] = frozenset(),
 ) -> str:
     """Format lessons for prompt injection, most relevant first.
 
@@ -1039,6 +1040,9 @@ def get_lessons_context(
             ``shadow`` records the index on the receipt and adds nothing;
             ``enforce`` adds the index of the rules the budget left out after the
             rule block. What the rule block keeps is the same under every mode.
+        exclude_keys: lesson keys already sent whole in the same prompt (the
+            session's pinned memory). They are left out before ranking, so their
+            budget goes to the next lessons and they are not counted as omitted.
     """
     # Scope is applied BEFORE the counts are taken, so a lesson withheld as
     # out-of-scope is not reported as "omitted" -- omitted means "did not fit
@@ -1056,6 +1060,8 @@ def get_lessons_context(
             # against the stale vector. Explicit recall retries in ``recall``.
             recall_query = _RecallQuery(None, None, None)
         lesson_rows = store._eligible_rows(store.get_lessons(), "directive")
+        if exclude_keys:
+            lesson_rows = [row for row in lesson_rows if row.get("key") not in exclude_keys]
         fold_mode = lesson_fold_mode_from(lesson_fold) if background else _lesson_fold.MODE_OFF
         # Read with the rows, under the same lock, so the vectors and the space
         # they are compared in come from one snapshot.

@@ -238,7 +238,7 @@ def lessons_parts(
     # The session's pinned memory goes first and whole (spec: memory-skills-hooks,
     # Pinned memory). It is not part of the rule budget, so the ranked block below
     # is the one session start sent.
-    _reminders = pinned_memory_part(
+    _reminders, _pinned_keys = pinned_memory_send(
         session_key=session_key, blocks_reads=blocks_reads, context_groups=context_groups
     )
     if _reminders:
@@ -276,6 +276,9 @@ def lessons_parts(
         query_text=query_text,
         session_key=session_key,
         reserved=len(_reminders),
+        # A lesson the pinned block just sent whole is not ranked again: no second
+        # copy, and its budget goes to the next lesson.
+        exclude_keys=_pinned_keys,
     )
     if _lessons_ctx:
         per_turn = ctx.KiroCrewConfig.load().memory.inject_lessons_per_turn
@@ -301,15 +304,28 @@ def pinned_memory_part(
     context_groups: frozenset[str] | None,
 ) -> str:
     """The session's pinned memory in its re-sent frame, ``""`` when there is none."""
-    block = _reminders_block(
+    return pinned_memory_send(
+        session_key=session_key, blocks_reads=blocks_reads, context_groups=context_groups
+    )[0]
+
+
+def pinned_memory_send(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+) -> tuple[str, frozenset[str]]:
+    """:func:`pinned_memory_part` and the keys of the lessons it sends whole."""
+    block, keys = _reminders_send(
         session_key=session_key,
         blocks_reads=blocks_reads,
         context_groups=context_groups,
         send=True,
     )
     if not block:
-        return ""
-    return "[REINJECTED AFTER COMPACTION — pinned memory]\n" + block + "[END REINJECTED]\n\n"
+        return "", frozenset()
+    framed = "[REINJECTED AFTER COMPACTION — pinned memory]\n" + block + "[END REINJECTED]\n\n"
+    return framed, keys
 
 
 def _reminders_block(
@@ -319,6 +335,22 @@ def _reminders_block(
     context_groups: frozenset[str] | None,
     send: bool,
 ) -> str:
+    """:func:`_reminders_send`'s block alone."""
+    return _reminders_send(
+        session_key=session_key,
+        blocks_reads=blocks_reads,
+        context_groups=context_groups,
+        send=send,
+    )[0]
+
+
+def _reminders_send(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+    send: bool,
+) -> tuple[str, frozenset[str]]:
     """The pinned memory block, under the gates of the blocks each kind belongs to.
 
     Nothing on a read-blocked turn. A pinned lesson needs the lessons group and a
@@ -330,7 +362,7 @@ def _reminders_block(
     from kiro_crew import pinned_memory
 
     if not session_key:
-        return ""
+        return "", frozenset()
     kinds: frozenset[str] = frozenset()
     if not blocks_reads:
         groups = ctx._config_scoped_groups(context_groups)
@@ -340,8 +372,8 @@ def _reminders_block(
             kinds |= pinned_memory.MEMORY_KINDS
     if not kinds or not send:
         pinned_memory.remember_render(session_key, kinds)
-        return ""
-    return pinned_memory.compaction_block(session_key, kinds)
+        return "", frozenset()
+    return pinned_memory.compaction_send(session_key, kinds)
 
 
 def note_reminders_gate(

@@ -6350,7 +6350,15 @@ pin anything.
      `context_assembly/turn.py` → `lessons_parts`, ahead of the owner preferences. It is
      not part of the rule budget: the learned-corrections block that follows is the one
      session start sent, and only its protected room shrinks by the block's size
-     (`compaction_lessons_block(reserved=...)`); and on a full session start that is not
+     (`compaction_lessons_block(reserved=...)`). A lesson this block sent whole is left
+     out of that ranked block by key (`pinned_memory.compaction_send` returns the sent
+     lesson keys, `get_lessons_context(exclude_keys=...)` drops them before ranking, on
+     both vector paths and through the recall child's job arguments), so it is not sent
+     twice and its share of the rule or findings budget goes to the next lesson. A pin
+     the 30,000-character guard left out, or a deleted one, was not sent and stays
+     rankable. Pinned facts and episodes free nothing there: that block holds lessons
+     only. The full session start below does not de-duplicate: its rule block is built
+     before the pinned block and ranked separately; and on a full session start that is not
      a slim resume or a minimal turn (`context_assembly/turn_message.py`, through
      `turn.pinned_memory_part`), because a context rebuild such as a context-cap trim
      starts one under the same session key and re-sends none of the parts above;
