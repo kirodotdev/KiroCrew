@@ -1144,13 +1144,6 @@
       "hint": "Turn off to drop the agent name; where the rest of that line fits, it moves up beside the title"
     },
     {
-      "id": "chat.show-all-bots-in-my-sessions",
-      "label": "Show all bots in my Sessions",
-      "tab": "chat",
-      "route": "/settings/chat/sessions?highlight=key%3Adashboard.show_bot_sessions_in_list",
-      "configKey": "dashboard.show_bot_sessions_in_list"
-    },
-    {
       "id": "chat.show-context-percentage",
       "label": "Show Context Percentage",
       "tab": "chat",
@@ -1163,6 +1156,14 @@
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.show-context-tokens",
       "hint": "Display used and total tokens next to the context progress bar"
+    },
+    {
+      "id": "chat.show-every-bot-s-sessions-in-sessions",
+      "label": "Show every bot's sessions in Sessions",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=key%3Adashboard.show_bot_sessions_in_list",
+      "description": "Sessions your bots open for their work also show on the Sessions page, each in its bot's folder.",
+      "configKey": "dashboard.show_bot_sessions_in_list"
     },
     {
       "id": "chat.show-full-titles-while-scrolling",

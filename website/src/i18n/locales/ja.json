@@ -21220,8 +21220,11 @@
       "profile_dashboard_card_send_failed_off": "ワンクリック送信をオフにできませんでした。オンのままです。もう一度お試しください。",
       "goals_loading": "目標を読み込んでいます…",
       "goals_load_failed": "目標を読み込めませんでした。",
-      "bot_sessions_all_switch": "すべての bot をセッションに表示",
-      "bot_sessions_this_switch": "{{name}} をセッションに表示",
+      "bot_sessions_all_switch": "すべての bot のセッションを「セッション」に表示",
+      "bot_sessions_all_switch_desc": "bot が作業のために開いたセッションも、「セッション」ページにそれぞれの bot のフォルダーで表示されます。",
+      "bot_sessions_this_switch": "{{name}} のセッションを「セッション」に表示",
+      "bot_sessions_this_switch_desc": "{{name}} が作業のために開いたセッションも、「セッション」ページの {{name}} フォルダーに表示されます。",
+      "bot_sessions_this_switch_all_on": "{{place}} ですべての bot に対してオンになっています。",
       "goals_save_failed": "変更を保存できませんでした。もう一度お試しください。",
       "goals_page_gone": "この項目は別の場所で削除されたため、保存できません。残したい場合はテキストをコピーしてください。",
       "goals_page_gone_draft": "保存されていないテキスト",
@@ -22346,7 +22349,7 @@
       "composer_approval_mode": "メッセージ入力欄のコントロール行にある承認モードの選択ボタンです。調べものだけを確認なしで実行するか、自分のメモリ、チャット、スキル、ナレッジの検索も実行するか、このセッションを信頼するか、すべて自動承認するか（YOLO）を設定します。",
       "composer_project_aws_profile": "プロジェクトピッカーの下部にある AWS プロファイルの行です。ピッカーはメッセージ入力欄の下のフォルダーボタンで開きます。このチャットのフォルダーと、そのフォルダーの新しいチャットが使う AWS プロファイルを示します。開くと AWS Control アプリに登録したプロファイル、または aws.project_profiles でフォルダーに紐づけたプロファイルを選べます。別のプロファイル名の入力や、ゲートウェイ自身の AWS サインインへの切り替えもできます。コンピューターの AWS 設定にしかないプロファイルは表示されません。どちらにもプロファイルがないとこの行は表示されないので、AWS Control → アカウントを追加 → 選択したものを登録で登録します。ドキュメントの Configuration ページ、An AWS profile per project の節で説明しています。",
       "composer_voice_input": "メッセージ入力欄のマイクボタンです。押すと入力の代わりに音声で話せます。タッチスクリーンではキーボードと長押しで話すモードを切り替えます。",
-      "members_bot_sessions_switch": "bot のプロフィールカードの「セッション」タブ上部にあるスイッチです。ラベルにはその bot の名前が入ります。オンにすると、その bot のセッションがあなた自身のセッション一覧にも表示されます。"
+      "members_bot_sessions_switch": "bot のプロフィールカードの「セッション」タブ上部にあるスイッチです。ラベルにはその bot の名前が入ります。オンにすると、その bot が開いたセッションも「セッション」ページにその bot のフォルダーで表示されます。既定はオフです。"
     }
   },
   "sessionEnvironments": {
