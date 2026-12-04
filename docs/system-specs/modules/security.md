@@ -6841,12 +6841,23 @@ each probe; self-managed calls carry an explicit empty `GITLAB_TOKEN` scrub
 sentinel through environment construction so the shared minimal-environment
 builder cannot reintroduce the ambient token. GitHub, GitLab,
 and Azure execute only validated absolute `gh`/`glab`/`az` binaries with minimal
-provider-scoped environments. GitLab and Azure monitor probes always require the
-protected canonical system-owned policy because their child processes receive
-provider credentials; an agent-replaceable same-user Homebrew or user-local binary
-cannot receive those credentials. GitHub retains its established same-user resolver,
-and operators can opt every shared provider CLI into protected resolution with
-`KIROCREW_PROVIDER_BIN_STRICT=1`. The shared CLI transport
+provider-scoped environments. Which binary every monitor (GitHub pull request and
+workflow run, GitLab) may run is one decision,
+`monitoring.provider_cli.monitors_require_system_cli`, for the two CLIs the
+[decision](../../decisions/2026-12-03-pull-request-monitors-run-a-user-owned-gh-or-glab-by-default.md)
+names (`_RELAXABLE_MONITOR_CLIS`); every other monitor CLI keeps the protected policy.
+For `gh` and `glab`, off, the default, it is the
+same-user rule the dashboard's provider surfaces use, so a user-owned install such
+as a link in a package manager's bin directory works. On, it is the protected
+canonical system-owned policy: root-owned, symlink-free and unwritable by this
+account through every parent. The owner turns it on with the config key
+`monitoring.require_system_cli` (`kirocrew config set`; a hand edit of `config.json`
+waits for review; read-only on the Advanced page), and `KIROCREW_PROVIDER_BIN_STRICT=1` turns it on together with every other shared
+provider CLI; a config that cannot be read in full answers on. The residual risk of
+the default is recorded in [security-deep-dive](../../architecture/security-deep-dive.md):
+a same-user write to the resolved binary hands it the monitor's provider credentials.
+The remote session's git login lending keeps the protected policy unconditionally
+(`remote_session/git_gateway.py`). The shared CLI transport
 strips ambient SSH and
 language-runtime injection variables (including Python, virtualenv, Conda, and
 Node search paths), replaces inherited `PATH` with the platform's trusted system

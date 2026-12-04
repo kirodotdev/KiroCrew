@@ -71,6 +71,9 @@ READONLY_REASONS: dict[str, str] = {
     "agent.subagent_timeout_secs": WHY_SAFETY,
     "mcp.honour_auto_approve": WHY_SAFETY,
     "mcp.protect_kiro_permission_rules": WHY_SAFETY,
+    # Which gh and glab a monitor runs with the owner's sign-in; turning it
+    # off loosens what the monitors run, so it is set outside the dashboard.
+    "monitoring.require_system_cli": WHY_SAFETY,
     "hooks.batch_write_guard": WHY_SAFETY,
     "skills.project_skills_enabled": WHY_SAFETY,
     "skills.generate_scripts": WHY_SAFETY,

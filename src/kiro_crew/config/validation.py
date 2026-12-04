@@ -307,6 +307,13 @@ def _actual_type_name(value: object) -> str:
 #:   ``security.paths._permission_rule_rows`` keeps the fence on; the section's
 #:   other settings read their defaults.
 #:
+#: * ``monitoring`` (the section): ``require_system_cli`` defaults to off, so a
+#:   ``monitoring`` that is not an object, repaired to absent, would drop a stored
+#:   ``true`` and let the monitors run a user-owned provider CLI. Preserved,
+#:   ``_coerced_section`` records ``monitoring`` as degraded and
+#:   ``monitoring.provider_cli.monitors_require_system_cli`` answers on; the
+#:   section's other settings read their defaults.
+#:
 #: * ``tunnel.relay_enabled``: unset (the default) hosts a Crew that has a team
 #:   key or a workload identity, so repairing a quoted ``"false"`` to absent would
 #:   turn such a Crew ON. Preserved, the value is not a boolean, and the section
@@ -338,6 +345,7 @@ _FAIL_CLOSED_PATHS = frozenset(
         "hooks.confirm_tools",
         "mcp_gateway",
         "mcp",
+        "monitoring",
         "tunnel.relay_enabled",
         "tunnel.relay_lease_region",
     }

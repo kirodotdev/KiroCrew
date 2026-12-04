@@ -1163,6 +1163,7 @@ A second notification, off by default, tells you once per day when today's credi
 | Key | Description | Default |
 |-----|-------------|---------|
 | `monitoring.budget_notice_pct` | The share of a structured watch's budget at which its wake names what is used. Once its agent turns, tokens or runtime reach this many percent, the wake carries one line with each bound's used and total, so the agent can raise the budget with `monitor_update` before the watch stops. Accepts 1 to 99; `0` and any other value leave the wake unchanged. Read on every wake, so no restart is needed | `0` |
+| `monitoring.require_system_cli` | When on, PR and workflow monitors run only a `gh` or `glab` installed for the whole system, which only an administrator can change, at a path with no symbolic links. When off, they also run one you installed yourself, such as one in your home directory. Turn it on with `kirocrew config set monitoring.require_system_cli true`; `KIROCREW_PROVIDER_BIN_STRICT=1` also turns it on. | `false` |
 
 ### Security event log
 
