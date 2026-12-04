@@ -11214,7 +11214,7 @@
     "adv_title": "Advanced",
     "adv_admission": "Fair admission",
     "adv_principal": "Concurrent tasks per person",
-    "adv_crew": "Concurrent tasks, whole Crew (0 = auto)",
+    "adv_crew": "Concurrent tasks, whole Crew (0 = no limit)",
     "adv_typing": "Typing lock idle (seconds)",
     "adv_direct": "Direct tailnet link",
     "setup_ssm": "AWS SSM",

@@ -23037,7 +23037,7 @@
     "adv_title": "詳細",
     "adv_admission": "公平な受け付け",
     "adv_principal": "1人あたりの同時タスク数",
-    "adv_crew": "Crew 全体の同時タスク数（0 = 自動）",
+    "adv_crew": "Crew 全体の同時タスク数（0 = 上限なし）",
     "adv_typing": "入力ロックの待機時間（秒）",
     "adv_direct": "tailnet 直接リンク",
     "setup_ssm": "AWS SSM",

@@ -24139,7 +24139,7 @@
     "adv_title": "Avancé",
     "adv_admission": "Admission équitable",
     "adv_principal": "Tâches simultanées par personne",
-    "adv_crew": "Tâches simultanées de toute la Crew (0 = auto)",
+    "adv_crew": "Tâches simultanées de toute la Crew (0 = sans limite)",
     "adv_typing": "Verrou de saisie inactif (secondes)",
     "adv_direct": "Lien direct tailnet",
     "setup_ssm": "AWS SSM",

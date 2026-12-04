@@ -24139,7 +24139,7 @@
     "adv_title": "Avanzate",
     "adv_admission": "Ammissione equa",
     "adv_principal": "Attività simultanee per persona",
-    "adv_crew": "Attività simultanee dell’intera Crew (0 = auto)",
+    "adv_crew": "Attività simultanee dell’intera Crew (0 = nessun limite)",
     "adv_typing": "Blocco digitazione inattivo (secondi)",
     "adv_direct": "Link diretto tailnet",
     "setup_ssm": "AWS SSM",

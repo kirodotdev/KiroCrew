@@ -24139,7 +24139,7 @@
     "adv_title": "Avançado",
     "adv_admission": "Admissão justa",
     "adv_principal": "Tarefas simultâneas por pessoa",
-    "adv_crew": "Tarefas simultâneas de toda a Crew (0 = auto)",
+    "adv_crew": "Tarefas simultâneas de toda a Crew (0 = sem limite)",
     "adv_typing": "Bloqueio de digitação inativo (segundos)",
     "adv_direct": "Link direto da tailnet",
     "setup_ssm": "AWS SSM",

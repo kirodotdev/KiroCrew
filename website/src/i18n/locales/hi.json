@@ -23588,7 +23588,7 @@
     "adv_title": "उन्नत",
     "adv_admission": "निष्पक्ष प्रवेश",
     "adv_principal": "प्रति व्यक्ति एक साथ कार्य",
-    "adv_crew": "पूरे Crew के एक साथ कार्य (0 = स्वचालित)",
+    "adv_crew": "पूरे Crew के एक साथ कार्य (0 = कोई सीमा नहीं)",
     "adv_typing": "टाइपिंग लॉक निष्क्रिय (सेकंड)",
     "adv_direct": "सीधा tailnet लिंक",
     "setup_ssm": "AWS SSM",
