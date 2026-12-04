@@ -1144,9 +1144,12 @@ The dev settings of the list of remote Crews you can open through the Kiro relay
 
 A notification when the credits used on your plan cross percentages you choose, for example 50, 80 and 100. There is no settings page for it yet; use `kirocrew config set telemetry.plan_alert_pcts "[50, 80, 100]"`. Each percentage is told once per plan period and account: a plan period ends when the plan's reset date changes, and each account keeps its own list, so a switch to another account and back does not repeat a notice. A reading that cannot be tied to an account sends no alert. A jump over two percentages at once sends one notice, for the higher one. The reading is taken when the dashboard refreshes the credit pill, so the dashboard has to be open for an alert to arrive. The notice goes to the notification bell on the Agent channel. What was already told is kept in `plan-credit-alerts.json` beside `config.json`, under a digest of the account rather than its e-mail, so a restart does not repeat it. When that file cannot be read or written (say another program holds it open), that refresh's check is skipped and the file is left as it is, so nothing already told is forgotten; the next refresh tries again, and a warning is logged each time.
 
+A second notification, off by default, tells you once per day when today's credits run far above your recent average: set `telemetry.day_spike_factor` to `3` and it fires when today's credits reach three times the average of the last 7 days you used any. The credits are the whole machine's, so the day it was told is kept at the top of `plan-credit-alerts.json`, and the check runs only when the dashboard refreshes the credit pill, as the percentage alert does. Like that alert, it skips a refresh whose reading belongs to another sign-in.
+
 | Key | Description | Default |
 |-----|-------------|---------|
 | `telemetry.plan_alert_pcts` | The percentages of your plan's credits at which to notify. A list of numbers above 0 and at most 1000; anything else in the list is ignored. Empty means no alerts. Read on every credit refresh, so a change needs no restart | `[]` |
+| `telemetry.day_spike_factor` | Notify once a day when the credits you have used today reach this many times your average over the last 7 days, counting the days you used any (at least 3 of them, and at least 5 credits today). A number above 0, for example `3`; anything else reads as 0. 0 means off. Read on every credit refresh, so a change needs no restart | `0` |
 
 ### Power
 
