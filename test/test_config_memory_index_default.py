@@ -329,3 +329,15 @@ def test_adopting_another_key_by_name_still_turns_the_index_on(home):
     assert "warm_set_cap" not in _on_disk(home).get("instances", {})
     assert KiroCrewConfig.load().memory.index.mode == "on"
     assert "mode" not in _on_disk(home)["memory"]["index"]
+
+
+def test_adopting_the_row_by_name_reports_it_adopted(home, capsys):
+    """The boot load adopts it first; the command then says so instead of failing."""
+    _write(home, _older_config())
+
+    _cli(home, "config", "defaults", "--adopt", KEY)
+
+    assert "mode" not in _on_disk(home)["memory"]["index"]
+    assert SD.adopted_superseded() == {KEY: "off"}
+    out = capsys.readouterr()
+    assert KEY in out.out and "Not holding" not in out.err

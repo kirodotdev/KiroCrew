@@ -865,6 +865,15 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
     if wanted:
         known = {e.dotted_key for e in drifted} | {c.dotted_key for c, _ in coerced}
         unknown = [k for k in wanted if k not in known]
+        # ``--adopt`` is not held, so its own boot load may already have adopted a
+        # named auto-adopt row: that key is done, not unknown.
+        adopted_now = adopted_superseded() if getattr(args, "adopt", False) else {}
+        for key in [k for k in unknown if k in adopted_now]:
+            print(f"✅ {adoption_summary(key, adopted_now[key])}")
+        unknown = [k for k in unknown if k not in adopted_now]
+        wanted = [k for k in wanted if k not in adopted_now]
+        if not wanted and not unknown:
+            return
         if unknown:
             print(
                 "❌ Not holding a superseded default or a coerced value: " + ", ".join(unknown),
