@@ -143,17 +143,17 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
         return (
           <li key={h.id} className={`py-3 ${p.rowMuted(h) ? 'opacity-50' : ''}`} data-testid="hooks-phone-item">
             <div className="flex flex-col gap-2">
-            {/* The switch and the menu float at the end of the name's first line, so a
-                long name wraps under them instead of leaving a strip empty beside it.
-                The group is 44px and the line 22px: the -11px margins centre it on that
-                line and keep its hit area without making the line taller. While
-                "Delete?" shows, the group keeps its full height below the line, so a
-                long name's second line wraps beside that bordered button, not under it.
-                The -14px
-                right margin puts the menu's dots, not its empty hit area, on the
-                content edge that the toolbar's last button ends on. */}
-            <div className="flow-root" data-testid="hooks-phone-head">
-              <span className={`float-right -mt-[11px] ${armed ? '' : '-mb-[11px]'} -mr-[14px] ml-1 flex items-center gap-1`} data-testid="hooks-phone-trail">
+            {/* The name wraps in its own column and the switch and the menu sit beside
+                its first line, so every line of the name ends at the same edge and
+                nothing else uses the space under the switch. The group is 44px and the
+                line 22px: the -11px margins centre it on that line and keep its hit area
+                without making the line taller. While "Delete?" shows, the group keeps its
+                full height below the line, so that bordered button never reaches the
+                chips. The -14px right margin puts the menu's dots, not its empty hit area,
+                on the content edge that the toolbar's last button ends on. */}
+            <div className="flex items-start gap-1" data-testid="hooks-phone-head">
+              <span className="min-w-0 flex-1 text-[15px] font-medium leading-[22px] text-text [overflow-wrap:anywhere]" data-testid="hooks-phone-name">{h.name}</span>
+              <span className={`-mt-[11px] ${armed ? '' : '-mb-[11px]'} -mr-[14px] flex shrink-0 items-center gap-1`} data-testid="hooks-phone-trail">
               {armed && (
                 <Btn
                   ref={confirmRef}
@@ -201,7 +201,6 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
                 </DropdownMenuContent>
               </DropdownMenu>
               </span>
-              <span className="block text-[15px] font-medium leading-[22px] text-text [overflow-wrap:anywhere]" data-testid="hooks-phone-name">{h.name}</span>
             </div>
               <div className="flex flex-wrap items-center gap-1" data-testid="hooks-phone-chips">{p.eventFor(h)}{p.statusFor(h)}</div>
               {h.command && <PhoneCommand command={h.command} />}
