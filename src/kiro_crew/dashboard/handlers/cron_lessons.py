@@ -816,9 +816,14 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     # One chat row per write that changed the store; the recorder drops every
     # other outcome, and a caller with no chat of its own draws nothing.
     # ``pin_follows`` is sent by ``pinned_memory``'s remember_and_pin, whose pin then
-    # draws the one row for the action. Outside LEARN_ADD_SCHEMA, so learn_add cannot
-    # send it, and it only ever removes a display row.
-    if body.get("pin_follows") is not True:
+    # draws the one row for the action. Only a new lesson with a key leaves its row to
+    # the pin: with no key nothing is pinned, and a lesson merged into a stored one may
+    # already be pinned, so those keep their own row. Outside LEARN_ADD_SCHEMA, so
+    # learn_add cannot send it, and it only ever removes a display row.
+    pin_draws_row = (
+        body.get("pin_follows") is True and bool(saved_key) and str(outcome) == "inserted"
+    )
+    if not pin_draws_row:
         await _surface_lesson_saved(
             request, state, sk, rule, outcome, saved_key, store=_lesson_silo
         )
