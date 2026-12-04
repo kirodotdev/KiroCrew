@@ -19,7 +19,7 @@ Instance fields written: ``_activated_model``, ``_agent_accepts_image``,
 ``_spawn_start_token``, ``_spawned``, ``_start_time``, ``_stderr_task``, ``_work_dir_ready``.
 
 Instance fields read: ``_agent``, ``_available_mode_ids``, ``_batch_window``,
-``_channel_id``, ``_extra_env``, ``_model``, ``_modes_advertised``, ``_sandbox_mode``, ``_saw_scope_refused``,
+``_channel_id``, ``_extra_env``, ``_model``, ``_modes_advertised``, ``_sandbox_mode``,
 ``_scratch_dir``, ``_session_key``, ``_session_mcp_snapshot``, ``_shared_scratch``,
 ``_stderr_lines``, ``_stdin_stalled``, ``_windows_tree_cleanup_failed``, ``_work_dir``,
 ``last_prompt_stats``, ``memory_mode``.
@@ -842,7 +842,9 @@ async def _admit_scope(self: AcpClient) -> float:
         scope_admission.log_stage(
             admission, bound_s=bound, pid=pid, unit=unit, returncode=rc, log=logger
         )
-        raise AcpProcessDied(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
+        death = AcpProcessDied(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
+        death.scope_start_refused = await user_manager_exit.manager_unavailable()
+        raise death
     scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit, log=logger)
     if admission.outcome == scope_admission.TIMEOUT:
         raise AcpScopeNotAdmitted(scope_admission.timeout_message(unit, pid, bound))
@@ -1489,8 +1491,10 @@ async def ensure_ready(self: AcpClient) -> None:
                     ) from exc
                 if attempt == 0:
                     logger.warning("ACP init failed (%s), retrying with fresh process...", exc)
-                    # Read before the reset, which clears the latch with the ring.
-                    refused = getattr(self, "_saw_scope_refused", False)
+                    # The handshake rewords the admission death and keeps it as cause.
+                    refused = any(
+                        getattr(e, "scope_start_refused", False) for e in (exc, exc.__cause__)
+                    )
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
                     if refused:

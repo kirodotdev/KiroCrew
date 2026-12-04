@@ -50,6 +50,14 @@ _TRANSPORT_LINE = "Failed to start transient scope unit: Transport endpoint is n
 _POSIX_LAUNCHER_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX launcher only")
 
 
+@pytest.fixture(autouse=True)
+def _manager_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An exit at admission reads the user manager; keep that read off the host."""
+    from kiro_crew.acp import user_manager_exit
+
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "running")
+
+
 class _Stop(Exception):
     """Raised by a stubbed ``initialize`` wait to end the handshake there."""
 
@@ -419,16 +427,16 @@ async def test_ensure_ready_retries_a_death_during_admission_once_as_before(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("line, settles", [(_TRANSPORT_LINE, 1), ("kiro-cli: boom", 0)])
+@pytest.mark.parametrize("word, settles", [("stopping", 1), ("", 1), ("running", 0)])
 async def test_ensure_ready_retries_a_refused_scope_after_the_manager_settles(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, settles: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str, settles: int
 ) -> None:
     from kiro_crew.acp import user_manager_exit
 
     client = AcpClient(work_dir=tmp_path)
     seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
-    client._saw_scope_refused = line == _TRANSPORT_LINE
     _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: word)
     settle = AsyncMock(return_value=user_manager_exit.SETTLED)
     monkeypatch.setattr(user_manager_exit, "settle", settle)
 

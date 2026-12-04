@@ -54,6 +54,7 @@ from kiro_crew.acp import (
 from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import (
     scope_admission,
+    user_manager_exit,
 )
 from kiro_crew.acp._dispatch import agent_version_from_init
 from kiro_crew.acp.agent_env import agent_env_overlay
@@ -515,8 +516,9 @@ async def _admit_scope(runtime: AcpRuntime) -> float:
         rc, tail = await scope_admission.exit_evidence(runtime)
         scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit, returncode=rc)
         death = AcpRuntimeDead(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
-        # The sink's latch, not the ring: a restricted session keeps no stderr lines.
-        death.scope_start_refused = bool(getattr(runtime, "_saw_scope_refused", False))
+        # Decided by the manager's state, not by systemd-run's words, which change
+        # with how far the manager's exit got (``acp.user_manager_exit``).
+        death.scope_start_refused = await user_manager_exit.manager_unavailable()
         raise death
     scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit)
     if admission.outcome == scope_admission.TIMEOUT:

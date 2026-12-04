@@ -2,10 +2,10 @@
 
 With linger off, logind stops the account's ``user@<uid>.service`` at its last logout.
 The manager kills the runtimes in its scopes, and while its exit runs it refuses
-every new scope (``Failed to start transient scope unit: ... is destructive``). The
-killed chat's recovery respawns inside that window. These tests pin that such a start
-is retried once after the exit, that no other death is, and that both start drivers
-take the same path. The wait's clock and sleep are injected; nothing here sleeps.
+every new scope, and for a moment after it no bus answers. The killed chat's
+recovery respawns inside that window. These tests pin that such a start is retried
+once after the exit, whatever systemd-run printed, that a scope refused by a manager
+that is up is not, and that both start drivers take the same path. The wait's clock and sleep are injected; nothing here sleeps.
 """
 
 from __future__ import annotations
@@ -42,11 +42,37 @@ def _refused() -> AcpRuntimeDead:
 
 
 # --------------------------------------------------------------------------- #
-# The refusal is recognised from systemd-run's own line, and only from it.
+# The refusal is recognised by the manager's state, never by systemd-run's words.
 # --------------------------------------------------------------------------- #
 
+#: What ``systemd-run --user --scope`` prints when it cannot make the scope, by how far
+#: the manager's exit got. The first four were produced on AL2023 (systemd 252) at the
+#: account's last logout; the rest are read from systemd's ``src/run/run.c`` and
+#: ``src/shared/bus-wait-for-jobs.c`` (v219 for AL2, v245/v249/v252/v255 for Ubuntu
+#: 20.04-24.04 and AL2023). None of them is read: the decision ignores stderr.
+_SCOPE_FAILURE_LINES = {
+    "destructive": _DESTRUCTIVE,
+    "bus_refused": "Failed to connect to bus: Connection refused",
+    "bus_gone": "Failed to connect to bus: No such file or directory",
+    "bus_denied": "Failed to connect to bus: Permission denied",
+    "bus_old_systemd": "Failed to create bus connection: No such file or directory",
+    "bus_terminated": "Warning! D-Bus connection terminated.",
+    "job_cancelled": f"Job for {_UNIT} canceled.",
+    "wait_failed": "Failed to wait for response: Connection reset by peer",
+    "policy": f"Failed to start transient scope unit: Unit {_UNIT} has a bad unit file setting.",
+}
+#: ``is-system-running``'s word at the exit, and whether no scope could be made then.
+_MANAGER_WORDS = [
+    ("stopping", True),
+    ("", True),
+    ("starting", True),
+    ("offline", True),
+    ("running", False),
+    ("degraded", False),
+]
 
-def _runtime_with_exited_scope(tmp_path: Path, refused: bool) -> tuple[AcpRuntime, MagicMock]:
+
+def _runtime_with_exited_scope(tmp_path: Path, line: str) -> tuple[AcpRuntime, MagicMock]:
     rt = AcpRuntime(work_dir=tmp_path / "wd")
     proc = MagicMock()
     proc.stdin = MagicMock()
@@ -56,16 +82,19 @@ def _runtime_with_exited_scope(tmp_path: Path, refused: bool) -> tuple[AcpRuntim
     rt._process = proc
     rt._pid = UNALLOCATABLE_PID
     rt._scope_unit = _UNIT
-    rt._saw_scope_refused = refused
+    rt._stderr_lines = [line]
     return rt, proc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("refused", [True, False])
-async def test_an_exit_at_admission_carries_the_sinks_refusal_latch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: bool
+@pytest.mark.parametrize("word, refused", _MANAGER_WORDS)
+@pytest.mark.parametrize(
+    "line", list(_SCOPE_FAILURE_LINES.values()), ids=list(_SCOPE_FAILURE_LINES)
+)
+async def test_a_runtime_exit_at_admission_is_refused_exactly_when_the_manager_is_not_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, word: str, refused: bool
 ) -> None:
-    rt, proc = _runtime_with_exited_scope(tmp_path, refused)
+    rt, proc = _runtime_with_exited_scope(tmp_path, line)
 
     async def _gone(_pid: int) -> str:
         proc.returncode = 1
@@ -82,6 +111,7 @@ async def test_an_exit_at_admission_carries_the_sinks_refusal_latch(
         "wait_for_admission",
         functools.partial(_REAL_WAIT, read_cgroup=_gone, clock=clock.monotonic, sleep=_sleep),
     )
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: word)
 
     with pytest.raises(AcpRuntimeDead) as raised:
         await finished(rt_launch._admit_scope(rt), "the scope admission")
@@ -90,49 +120,60 @@ async def test_an_exit_at_admission_carries_the_sinks_refusal_latch(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("line, latched", [(_DESTRUCTIVE, True), ("kiro-cli: boom", False)])
-async def test_the_runtime_sink_latches_the_refusal_for_a_session_that_keeps_no_stderr(
-    line: str, latched: bool
+@pytest.mark.parametrize("word, refused", _MANAGER_WORDS)
+@pytest.mark.parametrize(
+    "line", list(_SCOPE_FAILURE_LINES.values()), ids=list(_SCOPE_FAILURE_LINES)
+)
+async def test_a_client_exit_at_admission_is_refused_exactly_when_the_manager_is_not_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, word: str, refused: bool
 ) -> None:
-    from types import SimpleNamespace
-
-    from kiro_crew.acp import runtime_liveness
-
-    reader = asyncio.StreamReader()
-    reader.feed_data(f"noise\n{line}\n".encode())
-    reader.feed_eof()
-    runtime = SimpleNamespace(
-        _process=SimpleNamespace(stderr=reader),
-        recording_allowed=False,
-        _acp_backend="",
-        _stderr_lines=[],
-        _first_session_ready=False,
-        _saw_auth_failure=False,
-        _saw_sandbox_init_failure=False,
-        _saw_delegate_launch_failure=False,
-        _saw_kas_engine_refusal=False,
-        _saw_scope_refused=False,
-    )
-    await finished(runtime_liveness._drain_stderr(runtime), "the stderr drain")
-    assert runtime._stderr_lines == [], "a restricted session keeps no stderr"
-    assert runtime._saw_scope_refused is latched
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("line, latched", [(_DESTRUCTIVE, True), ("kiro-cli: boom", False)])
-async def test_the_client_sink_latches_the_refusal_for_a_session_that_keeps_no_stderr(
-    tmp_path: Path, line: str, latched: bool
-) -> None:
+    from kiro_crew.acp import client_start
     from kiro_crew.acp.client import AcpClient
+    from kiro_crew.acp.transport_errors import AcpProcessDied
 
     client = AcpClient(work_dir=tmp_path)
     client.memory_mode = "temporary"
-    reader = asyncio.StreamReader()
-    reader.feed_data(f"noise\n{line}\n".encode())
-    reader.feed_eof()
-    await finished(client._drain_stderr(reader), "the stderr drain")
-    assert list(client._stderr_lines) == [], "a restricted session keeps no stderr"
-    assert client._saw_scope_refused is latched
+    client._stderr_lines.append(line)
+    proc = MagicMock()
+    proc.returncode = None
+    proc.pid = UNALLOCATABLE_PID
+    client._process = proc
+    client._scope_unit = _UNIT
+
+    async def _gone(_pid: int) -> str:
+        proc.returncode = 1
+        raise FileNotFoundError("/proc/<pid>/cgroup")
+
+    clock = ManualClock(monotonic_start=1000.0)
+
+    async def _sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(
+        scope_admission,
+        "wait_for_admission",
+        functools.partial(_REAL_WAIT, read_cgroup=_gone, clock=clock.monotonic, sleep=_sleep),
+    )
+    monkeypatch.setattr(client, "_settle_stderr", AsyncMock())
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: word)
+
+    with pytest.raises(AcpProcessDied) as raised:
+        await finished(client_start._admit_scope(client), "the scope admission")
+
+    assert raised.value.scope_start_refused is refused
+
+
+@pytest.mark.asyncio
+async def test_the_manager_is_read_off_the_event_loop_once() -> None:
+    reads: list[str] = []
+
+    def _state() -> str:
+        reads.append("read")
+        return "stopping"
+
+    assert await finished(user_manager_exit.manager_unavailable(_state), "the read") is True
+    assert reads == ["read"]
 
 
 # --------------------------------------------------------------------------- #
@@ -246,7 +287,21 @@ async def test_a_second_refusal_is_the_error(
 ) -> None:
     rt, calls = _scripted_runtime(tmp_path, monkeypatch, _refused(), _refused())
 
-    with pytest.raises(AcpRuntimeDead):
+    with pytest.raises(AcpRuntimeDead) as raised:
+        await finished(rt.spawn(), "the spawn")
+
+    assert calls == ["spawn", "settle", "revive", "spawn"]
+    assert raised.value.scope_start_refused is True
+    assert "loginctl enable-linger" in str(raised.value), "a dead end names the way forward"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_dies_otherwise_keeps_its_own_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt, calls = _scripted_runtime(tmp_path, monkeypatch, _refused(), AcpRuntimeDead("crashed"))
+
+    with pytest.raises(AcpRuntimeDead, match="^crashed$"):
         await finished(rt.spawn(), "the spawn")
 
     assert calls == ["spawn", "settle", "revive", "spawn"]

@@ -684,9 +684,6 @@ class AcpClient:
         self.accepts_elicitation: bool = False
         self._pending_elicitations: dict[str | int, ElicitationRequest] = {}
         self._stderr_lines: deque[str] = deque(maxlen=20)
-        # Whether this process's systemd-run printed its scope refusal, latched by
-        # ``_drain_stderr`` whatever ``memory_mode`` says, cleared with the ring.
-        self._saw_scope_refused = False
         # Latched on this process's FIRST non-thinking text chunk, tool call or
         # tool result, cleared with the rest of the process state on respawn:
         # the registration-throttle death classification is refused once work

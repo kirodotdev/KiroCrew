@@ -12,7 +12,7 @@ Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_death_reason``, ``_death_summary``, ``_death_tail``, ``_private_state_dir``,
 ``_process_tree_confirmed_dead``, ``_kas_extract_broken_message``, ``_kas_extract_server_path``,
 ``_saw_auth_failure``, ``_saw_delegate_launch_failure``, ``_saw_kas_engine_refusal``,
-``_saw_sandbox_init_failure``, ``_saw_scope_refused``, ``_scratch_dir``, ``_stall_turn_sessions``, ``_stderr_lines``,
+``_saw_sandbox_init_failure``, ``_scratch_dir``, ``_stall_turn_sessions``, ``_stderr_lines``,
 ``_stdin_stall_death``, ``chat_joinable``.
 
 Instance fields read: ``_acp_backend``, ``_answer_tasks``, ``_broken_kas_server_path``,
@@ -458,6 +458,5 @@ async def _revive_after_failed_start(self: AcpRuntime) -> bool:
     self._saw_delegate_launch_failure = False
     self._kas_extract_server_path = ""
     self._saw_kas_engine_refusal = False
-    self._saw_scope_refused = False
     runtime_death.retract(self)
     return True

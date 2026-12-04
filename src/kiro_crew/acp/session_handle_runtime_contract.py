@@ -36,8 +36,9 @@ class AcpRuntimeDead(AcpRuntimeError):
     wrote nothing.
 
     ``scope_start_refused`` is True when the child exited during scope admission
-    because the user manager refused its scope (``acp.user_manager_exit``), so the
-    agent never ran and one more start is safe. Set only by ``_admit_scope``.
+    while the user manager was not up (``acp.user_manager_exit``), so no scope could
+    be made, the agent never ran, and one more start is safe. Set only by
+    ``_admit_scope``.
     """
 
     scope_start_refused = False

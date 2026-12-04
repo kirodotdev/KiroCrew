@@ -549,7 +549,9 @@ host such as a Cloud Desktop).
 
 An install made before `service install` turned linger on gets that step once from
 the gateway where polkit allows it (`service/linger_keep.py`), and never again. While the
-manager's exit runs, it refuses new scopes, and a start it refused is retried once,
+manager's exit runs, and for a moment after it, no new scope can be made. A start that
+died during scope admission while the manager was not up (read from
+`systemctl --user is-system-running`, never from systemd-run's words) is retried once,
 after the exit, through the same probe (`acp/user_manager_exit.py`). That retry starts
 unscoped only when the probe already reports no manager.
 

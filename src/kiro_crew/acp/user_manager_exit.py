@@ -4,16 +4,22 @@ Every scoped spawn asks the account's user systemd manager for a transient scope
 (``sandbox_slice.cgroup_scope_argv``). When logind stops that manager (the account's
 last logout with linger off, a restart of ``user@<uid>.service``,
 ``loginctl terminate-user``), it kills the runtimes in its scopes, and for the few
-seconds its exit runs it refuses every new scope: ``systemd-run`` prints
-``Failed to start transient scope unit: ... is destructive`` and exits 1. A killed
-chat's recovery respawns inside exactly that window, so it fails at scope admission,
-although a start a few seconds later works: under the next manager, or unscoped once
-the manager is gone (the probe's existing fallback).
+seconds its exit runs, and for a moment after it, no new scope can be made:
+``systemd-run`` exits 1 before it runs the agent. A killed chat's recovery respawns
+inside exactly that window, so it fails at scope admission, although a start a few
+seconds later works: under the next manager, or unscoped once the manager is gone
+(the probe's existing fallback).
 
-Both stderr sinks latch :data:`REFUSED_SCOPE_LINE` whatever the session keeps
-(``_saw_scope_refused``), and :func:`settle` waits, under a bound, while the
-manager reports ``stopping``. Both start drivers then start once more: ``AcpRuntime`` through :func:`spawn_riding_out_manager_exit`, and
-``AcpClient`` in the retry its ``ensure_ready`` already makes.
+What ``systemd-run`` prints then depends on how far the exit got (a transaction
+refused as destructive, a bus that refuses or is gone, a job cancelled), so
+the refusal is not recognised by its words. It is recognised by what it means: the
+start died during scope admission, before the agent ran in its scope, and the user
+manager is not up (:func:`manager_unavailable`). A scope refused by a manager that
+is up (a bad property, a cgroup limit, a policy) is not this case and is not retried.
+:func:`settle` then waits, under a bound, while the manager reports ``stopping``.
+Both start drivers start once more: ``AcpRuntime`` through
+:func:`spawn_riding_out_manager_exit`, and ``AcpClient`` in the retry its
+``ensure_ready`` already makes.
 """
 
 from __future__ import annotations
@@ -32,8 +38,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.acp.runtime")
 
-#: ``systemd-run``'s own line when the manager refuses the scope (any reason).
-REFUSED_SCOPE_LINE = "Failed to start transient scope unit:"
+#: ``is-system-running`` words of a manager that is up and answering. Any other word,
+#: or none (no bus), is a manager that cannot make a scope now.
+MANAGER_UP_STATES = frozenset({"running", "degraded"})
 
 #: How long :func:`settle` waits for an exiting manager to finish. A manager stops
 #: its units in parallel; one seen with every chat and MCP server in it took 6 s.
@@ -65,6 +72,14 @@ def manager_state() -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
     return (res.stdout or "").strip()
+
+
+async def manager_unavailable(state: Callable[[], str] | None = None) -> bool:
+    """Whether the user manager cannot make a scope now: stopping, starting, or gone.
+
+    Read once, on a worker thread, only after a start died during scope admission.
+    """
+    return await asyncio.to_thread(state or manager_state) not in MANAGER_UP_STATES
 
 
 def _expire_probe() -> None:
@@ -113,8 +128,8 @@ async def spawn_riding_out_manager_exit(runtime: AcpRuntime) -> None:
     repeats no work. The retry waits for the manager to settle (:func:`settle`), and
     runs only after :meth:`~AcpRuntime._revive_after_failed_start` cleared the first
     start's death, and never on a remote-workspace handle, whose relay the failed
-    start closed. A second refusal propagates: two refusals across one manager exit
-    are not that exit.
+    start closed. A second refusal propagates, with the sandbox's own words for a
+    user manager that is not running appended, so the error says how to keep it.
     """
     try:
         await runtime._spawn_admitted()
@@ -132,4 +147,13 @@ async def spawn_riding_out_manager_exit(runtime: AcpRuntime) -> None:
             )
             raise
         logger.info("acp_cold_start stage=scope_refused outcome=retry settle=%s", outcome)
-        await runtime._spawn_admitted()
+        try:
+            await runtime._spawn_admitted()
+        except AcpRuntimeDead as second:
+            if not second.scope_start_refused:
+                raise
+            from kiro_crew.sandbox_cgroup import _CGROUP_LINGER_REMEDY
+
+            again = AcpRuntimeDead(f"{second}; {_CGROUP_LINGER_REMEDY}")
+            again.scope_start_refused = True
+            raise again from second
