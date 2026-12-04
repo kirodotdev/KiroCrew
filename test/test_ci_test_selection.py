@@ -215,10 +215,10 @@ def test_bounded_returns_the_value_or_reraises_the_error() -> None:
 
 
 def test_module_names_and_grep_patterns() -> None:
-    assert cts.module_name("src/kiro_crew/acp/mod.py") == "kiro_crew.acp.mod"
-    assert cts.module_name("src/kiro_crew/acp/__init__.py") == "kiro_crew.acp"
-    assert cts.module_name("test/acp_client_helpers.py") == "acp_client_helpers"
-    assert cts.module_name("README.md") is None
+    assert cts.ctm.module_name("src/kiro_crew/acp/mod.py") == "kiro_crew.acp.mod"
+    assert cts.ctm.module_name("src/kiro_crew/acp/__init__.py") == "kiro_crew.acp"
+    assert cts.ctm.module_name("test/acp_client_helpers.py") == "acp_client_helpers"
+    assert cts.ctm.module_name("README.md") is None
     fixed, confirm, wrapped = cts.name_patterns(["kiro_crew.acp.mod", "helpers"])
     assert fixed == ["helpers", "kiro_crew.acp", "kiro_crew.acp.mod"]
     assert cts.name_patterns([]) == ([], re.compile(r"(?!)"), re.compile(r"(?!)"))
