@@ -83,12 +83,13 @@ describe('BotSessionsPanelTab Escape order', () => {
     return null
   }
 
-  function mountOpen(extra?: ReactNode) {
+  function mountOpen(extra?: ReactNode, before?: ReactNode) {
     const onOpenKey = vi.fn()
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const store = createTestStore({ dashboard: { slots: [{ key: 'chat-live', title: 'Live task', mate_root: ROOT, project: '/w/live', messages: 1, running: false }] } } as never)
     render(
       <QueryClientProvider client={qc}><Provider store={store}>
+        {before}
         <BotSessionsPanelTab root={ROOT} mateName="Ada" liveSlots={[]} slotsLoaded openKey="chat-live"
           onOpenKey={onOpenKey} onOpenInChat={vi.fn()} />
         {extra}
@@ -113,6 +114,20 @@ describe('BotSessionsPanelTab Escape order', () => {
     expect(onOpenKey).toHaveBeenCalledWith(null)
     // The docked panel below the session never saw a press aimed inside it.
     expect(log).toEqual(['menu'])
+  })
+
+  it('asks the composer\'s layer first even when it registered before the session\'s', async () => {
+    // The stack re-registers every layer when a hidden local Crew comes back,
+    // children first, so the composer's optimize-cancel layer can end up older
+    // than the session's. At equal priority the newer one would answer first.
+    const log: string[] = []
+    const onOpenKey = mountOpen(undefined, <Layer name="optimize cancel" priority={ESCAPE_PRIORITY.composer} log={log} />)
+    const box = await screen.findByLabelText('session composer')
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(log).toEqual(['optimize cancel'])
+    expect(onOpenKey).not.toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(onOpenKey).toHaveBeenCalledWith(null)
   })
 
   it('goes Back on an Escape from the chat box only after the composer\'s own key handlers pass on it', async () => {
