@@ -3,6 +3,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { editRuleViewer, mayEdit, type EditRuleViewer } from './editRule'
 import type { CrewModeResponse } from './sharedCrewMode'
+import { messageAuthor } from './sharedCrewUi'
 
 /** The table the gateway's `test_shared_crew_edit_rule.py` runs on the real identities. */
 const FIXTURE = path.resolve(__dirname, '../../../test/fixtures/shared_crew_edit_rule.json')
@@ -61,5 +62,11 @@ describe('edit rule (shared table with the gateway)', () => {
   it('leaves every row editable until the mode route answers, or when an older gateway sends no edit_rule', () => {
     expect(mayEdit(null, AUTHORS.teammate_tailnet)).toBe(true)
     expect(editRuleViewer({ viewer_ids: ['p_x'] } as unknown as CrewModeResponse)).toBeNull()
+  })
+  it('keeps a relay teammate\'s row theirs after a live queue or steer row normalizes its author', () => {
+    // queue.ts and chatStream.ts build the live row's author with messageAuthor.
+    const live = { author: messageAuthor(AUTHORS.teammate_relay) }
+    expect(mayEdit(viewer('owner_local', false), live)).toBe(false)
+    expect(mayEdit(viewer('owner_local', false), { author: messageAuthor(AUTHORS.teammate_relay_legacy) })).toBe(true)
   })
 })
