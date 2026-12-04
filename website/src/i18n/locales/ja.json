@@ -10061,6 +10061,17 @@
         "this_gate_blocks_force_approval_true": "このゲートはブロックされています。force_approval=true。"
       }
     },
+    "appDetailStartup": {
+      "title": "ダッシュボードの読み込み時に実行",
+      "on": "有効",
+      "needs_approval": "承認が必要",
+      "denied": "実行されていません",
+      "approve": "ターミナルで承認または再承認",
+      "withdraw": "ターミナルで承認を取り消す",
+      "terminal_hint": "{{productName}} を実行しているマシンで、ダッシュボード外のターミナルからこのコマンドを実行してください。その後「再確認」を選択してください。",
+      "update_note": "承認はインストール済みのアプリファイルに適用されます。更新でファイルが変わった場合は、再承認してください。",
+      "check_again": "再確認"
+    },
     "appDetailPage": {
       "use_cases": "使用例",
       "configuration": "設定",

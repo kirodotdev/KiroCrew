@@ -10277,6 +10277,17 @@
         "this_gate_blocks_force_approval_true": "Dieses Gate blockiert. force_approval=true."
       }
     },
+    "appDetailStartup": {
+      "title": "Beim Laden des Dashboards ausführen",
+      "on": "Aktiv",
+      "needs_approval": "Genehmigung erforderlich",
+      "denied": "Nicht aktiv",
+      "approve": "Im Terminal genehmigen oder erneut genehmigen",
+      "withdraw": "Genehmigung im Terminal zurückziehen",
+      "terminal_hint": "Führe dies auf dem Rechner aus, auf dem {{productName}} läuft, in einem Terminal außerhalb des Dashboards. Wähle danach „Erneut prüfen“.",
+      "update_note": "Die Genehmigung gilt für die installierten App-Dateien. Genehmige erneut, wenn ein Update diese ändert.",
+      "check_again": "Erneut prüfen"
+    },
     "appDetailPage": {
       "after_installation_run": "Führe nach der Installation aus:",
       "api_access": "API-Zugriff",

@@ -10493,6 +10493,17 @@
         "this_gate_blocks_force_approval_true": "Esta barrera bloquea. force_approval=true."
       }
     },
+    "appDetailStartup": {
+      "title": "Ejecutar al cargar el panel",
+      "on": "Activado",
+      "needs_approval": "Requiere aprobación",
+      "denied": "Sin ejecutar",
+      "approve": "Aprobar o volver a aprobar en un terminal",
+      "withdraw": "Retirar la aprobación en un terminal",
+      "terminal_hint": "Ejecuta esto en el equipo que aloja {{productName}}, en un terminal fuera del panel. Después, selecciona Comprobar de nuevo.",
+      "update_note": "La aprobación cubre los archivos instalados de la aplicación. Vuelve a aprobarlos cuando una actualización los cambie.",
+      "check_again": "Comprobar de nuevo"
+    },
     "appDetailPage": {
       "after_installation_run": "Después de la instalación, ejecuta:",
       "api_access": "Acceso a la API",
