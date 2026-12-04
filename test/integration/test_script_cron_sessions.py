@@ -1115,6 +1115,42 @@ async def test_a_cron_closes_its_session_after_a_gateway_restart(
         assert meta.get("closed") is True, meta
 
 
+@pytest.mark.asyncio
+async def test_a_host_cron_forks_its_own_tab_after_a_restart_then_sends_to_the_child(
+    gateway_boot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host (unsandboxed) cron's first action after a restart is a fork of its own
+    tab, then a send to the child.
+
+    After a restart the source tab is held (``unverified:creator``). A HOST cron does
+    not pass the own-slot route guard that lifts the fence, so ``api_chat_slot_fork``
+    must lift it against the gateway witness before deciding the child's stamp; else
+    the child is a plain tab with no witness and the cron is refused on its own fork
+    (regression guard, R6-2).
+    """
+    from kiro_crew import cron_slot_witness
+
+    _place_cron_calls(monkeypatch, "host")
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        key = await _cron_opens(gw, "Host fork")
+        await gw.restart()
+        _register_script_job(gw)
+
+        forked = await _cron_post(gw, f"/api/chat/slots/{key}/fork", {})
+        body = await forked.text()
+        assert forked.status == 200, body
+        child = json.loads(body)["key"]
+        assert gw.state._slots[child]._created_by == f"cron:{_JOB_ID}"
+        assert (
+            await asyncio.to_thread(cron_slot_witness.witnessed_cron_creator, child)
+            == f"cron:{_JOB_ID}"
+        )
+
+        sent = await _cron_post(gw, "/api/chat?ws=1", {"slot": child, "message": "next"})
+        assert sent.status == 200, await sent.text()
+
+
 # ── the session-control switch and a cron's own slot ──
 
 #: The own-slot routes of ``sandboxed_internal_caller.OWN_SLOT_ROUTES``, as

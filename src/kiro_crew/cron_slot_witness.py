@@ -154,8 +154,10 @@ def reconcile_slot_witness(slot_key: str, created_by: str) -> None:
         return
     if not witnessed_cron_creator(slot_key):
         return
+    # Neutralise fail-CLOSED with ONE atomic replace to a value that names no cron,
+    # BEFORE trying to unlink: a single replace cannot leave a cron-named value behind,
+    # so a refused delete (a Windows sharing lock, a read-only store) still fails
+    # closed, whereas unlink-first leaves the old ``cron:`` value readable when the
+    # recreate is refused (finding R6-2). Then drop the file to stay sparse.
+    record_cron_slot_creator(slot_key, created_by or _REUSED_BY_NON_CRON)
     forget_cron_slot_creator(slot_key)
-    if witnessed_cron_creator(slot_key):
-        # The unlink did not take (a refused removal): neutralise the value so no
-        # ``cron:`` caller can match it, rather than leave the old cron's key readable.
-        record_cron_slot_creator(slot_key, created_by or _REUSED_BY_NON_CRON)

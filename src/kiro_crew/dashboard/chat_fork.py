@@ -641,6 +641,17 @@ async def api_chat_slot_fork(
 
     # A cron forking a slot it opened gets a cron's child, as ``slot_create`` makes it.
     cron_creator = await cron_slot_creator(request)
+    if cron_creator:
+        # After a restart the source tab is held (``unverified:creator``) until an
+        # action lifts its fence. A HOST (unsandboxed) cron does not pass the own-slot
+        # route guard that lifts it, so lift here before the creator compare, or the
+        # cron forks a NON-cron child of its own tab and is then locked out of it
+        # (``session_revive.restore_held_cron_slot`` -- a witness match only, R6-2).
+        from kiro_crew.dashboard.session_control_parts.session_revive import (
+            restore_held_cron_slot,
+        )
+
+        await restore_held_cron_slot(source.slot, source.slot.key, cron_creator)
     if getattr(source.slot, "_created_by", "") != cron_creator:
         cron_creator = ""
     to_template = await conductor_root_fork_template(source.slot, source.execution)

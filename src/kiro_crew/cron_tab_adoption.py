@@ -101,8 +101,12 @@ def adopt_cron_tabs(log: Any, slot_keys: "list[str] | None" = None) -> list[str]
     that is not already stamped by a cron. Host-side; blocking file IO.
     """
     from kiro_crew import cron_slot_witness
+    from kiro_crew.dashboard.state import _normalize_slot_key
 
-    want = None if slot_keys is None else {str(k) for k in slot_keys}
+    # A caller names a tab the way `--list` shows it (a display name such as
+    # "Cron: nightly report"); fold each to the persisted slot key so the by-name
+    # lookup matches, as the chat routes fold a requested slot name.
+    want = None if slot_keys is None else {_normalize_slot_key(str(k)) for k in slot_keys}
     adopted: list[str] = []
     for tab in held_cron_tabs(log):
         if want is not None and tab.slot_key not in want:

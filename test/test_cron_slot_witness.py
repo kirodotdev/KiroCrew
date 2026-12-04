@@ -276,6 +276,23 @@ class TestHeldPreUpgradeTabs:
         assert cron_slot_witness.witnessed_cron_creator("cron-nightly") == ""
         assert cron_slot_witness.witnessed_cron_creator("workflow-run1") == ""
 
+    def test_adopt_by_display_name_matches_the_folded_slot_key(self, tmp_path, monkeypatch):
+        # A caller names a tab the way `--list` shows it ("Cron: nightly report"), not
+        # its folded key; adoption folds the argument the same way, so the by-name
+        # lookup matches (Opus finding: the doc's quoted-name example adopted nothing).
+        from kiro_crew.dashboard.state import _normalize_slot_key
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        slot_key = _normalize_slot_key("Cron: nightly report")
+        assert not slot_key.casefold().startswith(("cron-", "workflow-"))  # colon, not reserved
+        _write_transcript(tmp_path, slot_key, "cron:nightly")
+        log = ConversationLog(base_dir=tmp_path)
+
+        adopted = cron_tab_adoption.adopt_cron_tabs(log, ["Cron: nightly report"])
+
+        assert adopted == [slot_key]
+        assert cron_slot_witness.witnessed_cron_creator(slot_key) == "cron:nightly"
+
 
 class TestAdoptTabsCliIsHostOnly:
     """`kirocrew cron adopt-tabs` refuses an in-sandbox (non-owner) caller.
