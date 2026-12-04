@@ -12,14 +12,10 @@ from __future__ import annotations
 import json
 import re
 
+import artifacts_handlers_helpers
 import pytest
-from artifacts_handlers_helpers import (
-    _json_body,
-)
 from artifacts_handlers_helpers import (  # noqa: F401 -- fixtures are requested by name
-    _request as _base_request,
-)
-from artifacts_handlers_helpers import (
+    _json_body,
     isolated_store_fixture,
     patch_restricted_fixture,
 )
@@ -34,7 +30,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _r
 
 def _request(*, app: str = "", **kwargs):
     """The shared request mock, as the owner's dashboard call (an empty ``app`` claim) unless *app* names a token."""
-    req = _base_request(**kwargs)
+    req = artifacts_handlers_helpers._request(**kwargs)
     req.get = lambda key, default=None: app if key == "app" else default
     return req
 
