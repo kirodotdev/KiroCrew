@@ -204,11 +204,11 @@ def read_progress(path: Path) -> dict:
 
 
 #: Each phase's share of a build's time from the child's first status write to
-#: the titles' commit, in :data:`PHASES` order. Measured with the trace of
-#: ``build_sidecar`` on a copy of a real 22,244-memory store (one thread, warm
-#: disk, two runs, 2026-12-03) after the redaction chain's load moved to the
-#: child's start (:func:`kiro_crew.memory_graph_redact.warm`); see the shares the
-#: same trace gives on synthetic stores in the change that set them.
+#: the titles' commit, in :data:`PHASES` order. Measured by timing each phase of
+#: ``build_sidecar`` on a copy of a real 22,244-memory store (one
+#: thread, warm disk), with the redaction chain loaded before the first write
+#: (:func:`kiro_crew.memory_graph_redact.warm`). Stores of long texts spend more
+#: of the build naming topics, where the share holds still.
 SPANS = {
     PHASE_READ: 0.36,
     PHASE_GROUP: 0.11,
