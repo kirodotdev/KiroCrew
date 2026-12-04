@@ -596,11 +596,28 @@ class TestLogin:
     def test_a_rate_limited_lookup_prints_its_own_line_and_not_a_failed_sign_in(
         self, home_store, fake_service, capsys
     ):
+        fake_service.polls = [
+            {
+                "status": "error",
+                "code": "profile_lookup_throttled",
+                "refusal": {"status": 400, "type": "ThrottlingException"},
+            }
+        ]
+        assert cli_kas.kas_cmd(_parse("login")) == 1
+        err = capsys.readouterr().err.strip()
+        assert len(err.splitlines()) == 1
+        assert "(HTTP 400, ThrottlingException)" in err
+        assert "code:" not in err.lower()
+        assert "sign-in failed" not in err
+
+    def test_a_rate_limited_lookup_with_no_status_prints_no_empty_brackets(
+        self, home_store, fake_service, capsys
+    ):
         fake_service.polls = [{"status": "error", "code": "profile_lookup_throttled"}]
         assert cli_kas.kas_cmd(_parse("login")) == 1
-        captured = capsys.readouterr()
-        assert captured.err.strip() == cli_kas_login._THROTTLED_LINE
-        assert "code:" not in captured.err.lower()
+        err = capsys.readouterr().err.strip()
+        assert len(err.splitlines()) == 1
+        assert "(" not in err and "{detail}" not in err
 
     @pytest.mark.parametrize(
         "refusal",

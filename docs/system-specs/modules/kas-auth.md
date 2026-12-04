@@ -516,7 +516,7 @@ the same notice, the card shows the status and the type as they came
 poll answered, so no request failed: the notice's hand-off to the agent is given a
 `system` report with the poll's code, the headline and that line.
 `kirocrew kas login` prints one line with the
-same two. A `profile_lookup_failed` with no `refusal`, or with a status outside
+same two, on its rate-limited line too when `refusal` is there. A `profile_lookup_failed` with no `refusal`, or with a status outside
 those three classes, keeps the "Sign-in failed" screen and the CLI's plain text.
 
 One poll of an SSO-OIDC login runs at a time (`_PendingOidcLogin.polling`): while one
