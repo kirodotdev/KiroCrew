@@ -36,13 +36,13 @@ def _request(*, app: str = "", **kwargs):
 
 
 @pytest.fixture(autouse=True)
-def _owner_admitted(monkeypatch):
+def _owner_admitted(_floor_monkeypatch):
     """The owner gate is not under test here: admit the call, so only the ``app`` claim differs."""
 
     async def admit(_request, _operation):
         return None
 
-    monkeypatch.setattr(route_plumbing, "require_owner_dashboard_request", admit)
+    _floor_monkeypatch.setattr(route_plumbing, "require_owner_dashboard_request", admit)
 
 
 def restore_masked_values(stored: str, incoming: str) -> str:

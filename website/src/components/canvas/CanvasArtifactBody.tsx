@@ -452,7 +452,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   const notices = (
     <>
       {editable && maskedRead && state !== 'conflict' && state !== 'failed' && (
-        <div data-testid="canvas-masked-note" className="text-xs text-text">
+        <div data-testid="canvas-masked-note" className="text-[12px] text-text">
           {t('components.canvas.masked_saved_note')}
         </div>
       )}
