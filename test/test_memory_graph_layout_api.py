@@ -1177,6 +1177,24 @@ async def test_malformed_queries_are_refused(env, query):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rowid", [10**20, -(10**20)])
+async def test_a_cursor_row_id_past_the_integer_range_is_refused(env, rowid):
+    _seed(_tier(env, "default"), 30)
+    await _ready(env, "default")
+    first = await _get(env, api.api_memory_graph_nodes, "default", bbox=EVERYWHERE, limit="10")
+    gen, weight, _rowid = first["cursor"].split(":", 2)
+    response = await api.api_memory_graph_nodes(
+        request(
+            env,
+            query={"store": "default", "bbox": EVERYWHERE, "cursor": f"{gen}:{weight}:{rowid}"},
+            owner=True,
+        )
+    )
+    assert response.status == 400
+    assert "cursor is not one this route returned" in response.text
+
+
+@pytest.mark.asyncio
 async def test_a_non_owner_cannot_read_the_graph(env):
     for handler in (
         api.api_memory_graph_overview,

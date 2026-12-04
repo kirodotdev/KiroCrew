@@ -805,6 +805,25 @@ def test_a_cursor_from_older_weights_reads_the_box_again(two_topics) -> None:
     assert set(seen) == set(ids)
 
 
+@pytest.mark.parametrize("rowid", [10**20, -(10**20), 2**63, -(2**63) - 1])
+def test_a_cursor_row_id_past_the_sqlite_integer_range_is_malformed(two_topics, rowid) -> None:
+    side, *_ = two_topics
+    _first, cursor = side.nodes_in_box(EVERYWHERE, limit=13)
+    assert cursor is not None
+    gen, weight, _rowid = cursor.split(":", 2)
+    with pytest.raises(ValueError):
+        side.nodes_in_box(EVERYWHERE, limit=13, cursor=f"{gen}:{weight}:{rowid}")
+
+
+def test_a_cursor_row_id_at_the_integer_edges_still_pages(two_topics) -> None:
+    side, *_ = two_topics
+    _first, cursor = side.nodes_in_box(EVERYWHERE, limit=13)
+    assert cursor is not None
+    gen, weight, _rowid = cursor.split(":", 2)
+    for rowid in (-(2**63), 2**63 - 1):
+        side.nodes_in_box(EVERYWHERE, limit=13, cursor=f"{gen}:{weight}:{rowid}")
+
+
 def test_box_page_is_capped(two_topics) -> None:
     side, *_ = two_topics
     page, _ = side.nodes_in_box(EVERYWHERE, limit=10**9)
