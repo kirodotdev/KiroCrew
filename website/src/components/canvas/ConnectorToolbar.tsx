@@ -54,7 +54,9 @@ export default function ConnectorToolbar({ conn, onChange, onLabel, onDelete }: 
       {sep}
       {arrowModes.map(a => <Toggle key={a.arrows} on={arrows === a.arrows} label={a.label} onClick={() => onChange({ arrows: a.arrows })}>{a.icon}</Toggle>)}
       {sep}
-      <Toggle on={!!conn.label} label={t('components.canvas.line_label')} onClick={onLabel}><Type size={15} /></Toggle>
+      <button type="button" aria-label={t('components.canvas.line_label')} title={t('components.canvas.line_label')} onClick={onLabel} className="flex h-7 w-7 items-center justify-center rounded-lg text-text hover:bg-bg-hover">
+        <Type size={15} />
+      </button>
       {sep}
       <button type="button" aria-label={t('components.canvas.delete_connector')} title={t('components.canvas.delete')} onClick={onDelete} className="rounded-lg p-1.5 text-muted hover:bg-bg-hover hover:text-text">
         <Trash2 size={14} />

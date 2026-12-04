@@ -87,7 +87,6 @@ describe('typing a line label', () => {
   it('the toolbar button and Enter open the field with the current label; the pill is hidden under it', () => {
     render(<Harness initial={board('no')} />)
     selectLine()
-    expect(screen.getByLabelText('Line label').getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(screen.getByLabelText('Line label', { selector: 'button' }))
     expect(field().value).toBe('no')
     expect(screen.queryByTestId('canvas-connector-label')).toBeNull()
@@ -139,5 +138,37 @@ describe('typing a line label', () => {
     const left = parseFloat(screen.getByTestId('conn-seg').style.left)
     // Without a label the 24px-wide handle is centred on the segment's middle.
     expect(Math.abs(left + 12 - (212 + 188) / 2 - 120)).toBeGreaterThan(20)
+  })
+})
+
+describe('line label and the next gesture', () => {
+  function Harness({ initial }: { initial: Canvas }) {
+    const [b, setB] = useState(initial)
+    ;(Harness as unknown as { last: Canvas }).last = b
+    return <div style={{ width: 1200, height: 800 }}><CanvasEditor canvas={b} onChange={setB} /></div>
+  }
+  const latest = () => (Harness as unknown as { last: Canvas }).last
+  const at = (x: number, y: number) => ({ clientX: x + 120, clientY: y + 100, button: 0, pointerId: 1 })
+
+  it('pressing elsewhere keeps the typed label, and undoing the next drag leaves it', () => {
+    render(<Harness initial={board()} />)
+    act(() => { fireEvent.pointerDown(screen.getByTestId('canvas-connector'), at(300, 100)) })
+    fireEvent.click(screen.getByLabelText('Line label', { selector: 'button' }))
+    fireEvent.change(screen.getByTestId('canvas-connector-label-input'), { target: { value: 'yes' } })
+    const canvas = screen.getByTestId('canvas-editor')
+    act(() => { fireEvent.pointerDown(canvas, at(100, 100)) })
+    act(() => { fireEvent.pointerMove(window, at(100, 160)) })
+    act(() => { fireEvent.pointerUp(window, at(100, 160)) })
+    expect(latest().connectors[0].label).toBe('yes')
+    expect(latest().shapes[0].y).toBeGreaterThan(0)
+    act(() => { fireEvent.keyDown(canvas, { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0].y).toBe(0)
+    expect(latest().connectors[0].label).toBe('yes')
+  })
+
+  it('a curve\'s label sits on the curve, not on its control polygon', () => {
+    const pts = [{ x: 0, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 1000 }, { x: 0, y: 1000 }]
+    expect(routeMidpoint(pts, true)).toEqual({ x: 300, y: 500 })
+    expect(routeMidpoint(pts)).not.toEqual({ x: 300, y: 500 })
   })
 })

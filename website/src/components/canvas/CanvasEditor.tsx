@@ -517,7 +517,10 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   const updateConn = (id: string, patch: Partial<Connector>) => {
     const b = canvasRef.current
-    commit({ ...b, connectors: b.connectors.map(c => (c.id === id ? { ...c, ...patch } : c)) })
+    const next = { ...b, connectors: b.connectors.map(c => (c.id === id ? { ...c, ...patch } : c)) }
+    commit(next)
+    // A gesture that starts in this same event reads the document the edit leaves.
+    canvasRef.current = next
   }
 
   const duplicateSelection = () => {
@@ -633,6 +636,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     liveColour.current = false
     liveAlt.current = null
     setEditing(null)
+    setLabeling(null)
     setDrag(null)
   }, [epoch])
 
@@ -707,8 +711,10 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     // The right button opens the menu (onContextMenu); it never starts a drag.
     if (e.button === 2) return
     // Ending an edit can remove an empty text box or sticky, so the press reads the
-    // document that leaves rather than the one this render was given.
-    const doc = editing ? endEdit() : canvas
+    // document that leaves rather than the one this render was given. A label being
+    // typed is committed by the focus move, so it is read after that.
+    if (labeling) (document.activeElement as HTMLElement | null)?.blur()
+    const doc = editing ? endEdit() : labeling ? canvasRef.current : canvas
     root.current?.focus({ preventScroll: true })
     const world = toWorld(e.clientX, e.clientY)
     const panning = readOnly || tool === 'hand' || spaceDown || e.button === 1
@@ -1196,7 +1202,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
                   strokeDasharray={c.dashed ? `${CONNECTOR_STROKE * 3} ${CONNECTOR_STROKE * 2.5}` : undefined}
                   markerEnd={arrows !== 'none' ? 'url(#canvas-arrow)' : undefined} markerStart={arrows === 'both' ? 'url(#canvas-arrow)' : undefined}
                   style={{ pointerEvents: 'none' }} />
-                {c.label && labeling !== c.id && <ConnectorLabel text={c.label} points={route.points} />}
+                {c.label && labeling !== c.id && <ConnectorLabel text={c.label} points={route.points} curve={c.line === 'curve'} />}
               </g>
             )
           })}
@@ -1304,7 +1310,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
                 onDelete={() => { commit({ ...canvasRef.current, connectors: canvasRef.current.connectors.filter(k => k.id !== c.id) }); setSelectedConn(null) }} />
             </ToolbarPlace>
             {labeling === c.id && (
-              <ConnectorLabelEditor key={c.id} value={c.label ?? ''} at={toScreen(routeMidpoint(route.points))} zoom={view.zoom}
+              <ConnectorLabelEditor key={c.id} value={c.label ?? ''} at={toScreen(routeMidpoint(route.points, c.line === 'curve'))} zoom={view.zoom}
                 onDone={text => {
                   setLabeling(null)
                   if (text !== null && labelFrom(text) !== c.label) updateConn(c.id, { label: labelFrom(text) })

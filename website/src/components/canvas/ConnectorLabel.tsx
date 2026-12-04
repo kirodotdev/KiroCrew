@@ -11,9 +11,16 @@ export const LABEL_SIZE = 11
 const PAD_X = 6
 const LABEL_H = 18
 
-/** The point halfway along the polyline through *points*. */
-export function routeMidpoint(points: Pt[]): Pt {
+/**
+ * The point halfway along the polyline through *points*. A *curve*'s points are a
+ * cubic Bézier's end and control points, so its middle is the curve's t = 0.5 point.
+ */
+export function routeMidpoint(points: Pt[], curve = false): Pt {
   if (points.length === 0) return { x: 0, y: 0 }
+  if (curve && points.length === 4) {
+    const [a, c1, c2, b] = points
+    return { x: (a.x + 3 * c1.x + 3 * c2.x + b.x) / 8, y: (a.y + 3 * c1.y + 3 * c2.y + b.y) / 8 }
+  }
   const lengths = points.slice(1).map((p, i) => Math.hypot(p.x - points[i].x, p.y - points[i].y))
   let left = lengths.reduce((a, b) => a + b, 0) / 2
   for (let i = 0; i < lengths.length; i++) {
@@ -49,8 +56,8 @@ export function clearOfLabel(p: Pt, q: Pt, mid: Pt | null, gap: number): Pt {
   return { x: p.x + ((q.x - p.x) * to) / len, y: p.y + ((q.y - p.y) * to) / len }
 }
 
-export default function ConnectorLabel({ text, points }: { text: string; points: Pt[] }) {
-  const at = routeMidpoint(points)
+export default function ConnectorLabel({ text, points, curve = false }: { text: string; points: Pt[]; curve?: boolean }) {
+  const at = routeMidpoint(points, curve)
   const lines = text.split('\n')
   const { w, h } = labelSize(text)
   return (

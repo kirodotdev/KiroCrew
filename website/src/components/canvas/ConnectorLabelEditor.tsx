@@ -8,6 +8,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { useImeGuard } from '../../hooks/useImeGuard'
+
 import type { Pt } from './canvasModel'
 import { LABEL_SIZE } from './ConnectorLabel'
 
@@ -29,6 +31,7 @@ export function labelFrom(text: string): string | undefined {
 
 export default function ConnectorLabelEditor({ value, at, zoom, onDone }: Props) {
   const { t } = useTranslation()
+  const ime = useImeGuard()
   // A field holds one line; a label written with line breaks is edited as one.
   const [text, setText] = useState(value.replace(/\s*\n\s*/g, ' '))
   const ref = useRef<HTMLInputElement>(null)
@@ -44,14 +47,14 @@ export default function ConnectorLabelEditor({ value, at, zoom, onDone }: Props)
   }, [])
   return (
     <input ref={ref} data-canvas-ui data-testid="canvas-connector-label-input" aria-label={t('components.canvas.line_label')}
-      value={text} onChange={e => setText(e.target.value)} onBlur={() => finish(text)}
+      value={text} onChange={e => setText(e.target.value)} {...ime.bindComposition<HTMLInputElement>({ onBlur: () => finish(text) })}
       onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
       onKeyDown={e => {
         e.stopPropagation()
-        if (e.key === 'Enter') { e.preventDefault(); finish(text) }
+        if (e.key === 'Enter') { if (ime.claimEnter(e)) { e.preventDefault(); finish(text) } }
         else if (e.key === 'Escape') { e.preventDefault(); finish(null) }
       }}
-      className="absolute rounded-md border-2 border-accent bg-bg-elevated text-center text-text outline-none"
+      className="focus-ring absolute rounded-md border-2 border-accent bg-bg-elevated text-center text-text outline-none"
       style={{
         left: at.x, top: at.y, transform: 'translate(-50%, -50%)', zIndex: 8,
         fontSize: LABEL_SIZE * zoom, height: 20 * zoom + 4, padding: `0 ${6 * zoom}px`,
