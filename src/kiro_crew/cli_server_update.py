@@ -508,7 +508,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
         # name would then fill only FETCH_HEAD, leaving the pin below unresolved.
         fetch_ref = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
     # What every message below names as the upstream, and the ref the pin reads.
-    upstream = release_tag or f"origin/{branch}"
+    upstream = release_tag or f"origin/{branch}"  # short-origin-ok: printed, never run
     upstream_ref = f"refs/tags/{release_tag}" if release_tag else f"refs/remotes/origin/{branch}"
     # Every printed retry repeats the release path's flag, or it would run the main path.
     release_opt = f" --release {release}" if release_tag else ""

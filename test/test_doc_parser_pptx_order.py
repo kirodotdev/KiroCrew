@@ -230,3 +230,17 @@ def test_malformed_manifest_ids_do_not_resolve_an_orphan_part(tmp_path):
     result = doc_parser.extract_text(str(path))
     assert "ORPHAN TEXT" not in result
     assert result == "--- Slide 1 ---\nGood content"
+
+
+def test_part_name_with_trailing_content_is_not_a_slide_without_a_presentation(tmp_path):
+    """Best-effort order keeps real slide names and skips one with trailing text."""
+    path = tmp_path / "bare.pptx"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("ppt/slides/slide2.xml", b"<x/>")
+        archive.writestr("ppt/slides/slide1.xml", b"<x/>")
+        archive.writestr("ppt/slides/slide3.xml\n", b"<x/>")
+    with zipfile.ZipFile(path) as zf:
+        assert doc_parser._pptx_slide_order(zf) == [
+            (1, "ppt/slides/slide1.xml"),
+            (2, "ppt/slides/slide2.xml"),
+        ]

@@ -69,6 +69,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
     ("POST", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.change", UNSTABLE),
+    # The app's own token only, and only an artifact that token's app created
+    # (apps/own_artifacts_routes.py).
+    ("DELETE", "/api/apps/{name}/artifacts/{slug}"): RouteAccess(
+        "apps.artifacts.delete_own", UNSTABLE
+    ),
     # Owner dashboard only (apps/browser_recipes_routes.py); only narrows the approvals.
     ("POST", "/api/browser/recipe-watch-off"): RouteAccess(
         "apps.browser_recipes.watch_off", UNSTABLE
@@ -247,6 +252,24 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/approvals"): RouteAccess("crew_api.public_approvals.list.resolve", PREVIEW),
     ("GET", "/v1/crew/approvals/{approval_id}"): RouteAccess(
         "crew_api.public_approvals.resolve", PREVIEW
+    ),
+    # A verified app credential that holds the route's artifacts scope, or the owner
+    # gate and then the machine owner alone (crew_api_artifacts). An app sees only what
+    # its own grant created. The read is ``.resolve``: ``ArtifactStore.get`` can write
+    # to the artifact's record. Contract test: test_crew_api_artifacts.py.
+    ("POST", "/v1/crew/artifacts"): RouteAccess("crew_api.artifacts.create", PREVIEW),
+    ("GET", "/v1/crew/artifacts"): RouteAccess("crew_api.artifacts.list", PREVIEW),
+    ("GET", "/v1/crew/artifacts/{artifact_id}"): RouteAccess("crew_api.artifacts.resolve", PREVIEW),
+    # The same two checks (crew_api_artifact_changes). Contract test:
+    # test_crew_api_artifact_changes.py.
+    ("PATCH", "/v1/crew/artifacts/{artifact_id}"): RouteAccess(
+        "crew_api.artifacts.update", PREVIEW
+    ),
+    ("DELETE", "/v1/crew/artifacts/{artifact_id}"): RouteAccess(
+        "crew_api.artifacts.delete", PREVIEW
+    ),
+    ("GET", "/v1/crew/artifacts/{artifact_id}/versions"): RouteAccess(
+        "crew_api.artifacts.versions.list", PREVIEW
     ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the

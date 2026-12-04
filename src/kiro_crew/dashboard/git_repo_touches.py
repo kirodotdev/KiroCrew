@@ -37,7 +37,7 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.platform.tool_paths import edit_target_candidates, edit_target_strings, is_edit_call
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import is_sensitive_canonical_path
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
@@ -368,7 +368,7 @@ def resolve_repo_roots(candidates: Iterable[str], anchor: str = "") -> TouchCand
             roots.remove(root)
             roots.append(root)
             continue
-        if is_sensitive_path(root):
+        if is_sensitive_canonical_path(root):
             continue
         if not _path_fits(root):
             roots.truncated = True

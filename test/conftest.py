@@ -431,6 +431,8 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_crewmate_worker_slots,
 )
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_seen_notifications_file,
+    _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
 )
@@ -449,6 +451,12 @@ from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for py
     _cutover_spawns_through_dev_fleet_seam,
     _fresh_dev_fleet_service_reads,
 )
+from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_gh_pr_run_workflows,
+)
+from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_history_archive_segment_memo,
+)
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
 )
@@ -465,6 +473,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _no_backend_sandbox,
     _no_first_sight_measure,
     _no_mcp_auto_share,
+    _project_mcp_walk_stays_in_basetemp,
     _reset_live_broker_manager,
     _reset_managed_server_tool_spellings,
     _reset_mcp_folder_scope_folders,
@@ -495,6 +504,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_running_build,
+    _reset_restart_pending_holds,
 )
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
@@ -543,6 +553,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _clean_sender_trust_grants,
     _clean_slack_thread_state,
     _enterprise_bypass,
+    _no_board_host_name_lookup,
     _reset_channel_handler_locks,
     _reset_channel_handler_threads,
     _reset_code_channel_audience,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, NODE_BUDGET, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, showsNodes, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor } from '../pages/overview/memoryGraph/graphView'
+import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, NODE_BUDGET, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, showsNodes, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor, scanOnScreen } from '../pages/overview/memoryGraph/graphView'
 import { KIND_SIZE, oklchToRgb, topicColors } from '../pages/overview/memoryGraph/graphColors'
 
 const size = { width: 800, height: 600 }
@@ -16,6 +16,31 @@ describe('when the memory graph opens a cluster into memories', () => {
 })
 
 describe('memory graph labels', () => {
+  it('stands a topic name on its memory nearest the centre, keeps the one it stood on while it is on screen, and skips a topic with none', () => {
+    const at = (x: number, y: number) => ({ x, y })
+    // An identity camera on an 800 x 600 canvas: layout (x, y) is screen (400 + x, 300 - y).
+    const view = { cx: 0, cy: 0, k: 1 }
+    const mem = (id: string, cluster: number, p: { x: number; y: number }) => ({ id, cluster, x: p.x - 400, y: 300 - p.y })
+    // Topic 2's memories lie just past each edge; topic 9 has a memory on screen but no centre.
+    const off = [at(-5, 300), at(805, 300), at(400, -5), at(400, 605)].map((p, i) => mem(`off${i}`, 2, p))
+    const items = [mem('a', 0, at(130, 100)), mem('b', 0, at(110, 100)), mem('c', 1, at(400, 300)), ...off, mem('lone', 9, at(500, 500))]
+    const centres = new Map([[0, at(100, 100)], [1, at(390, 300)], [2, at(600, 300)]])
+    const fresh = scanOnScreen(items, view, size, centres, new Map(), 10)
+    expect([...fresh.anchors.keys()].sort()).toEqual([0, 1])
+    expect(fresh.anchors.get(0)).toEqual({ id: 'b', at: at(110, 100) })
+    expect(fresh.count).toBe(4)
+    expect(fresh.seen.map(s => s.n.id)).toEqual(['a', 'b', 'c', 'lone'])
+    for (const p of [at(0, 0), at(800, 600)]) expect(scanOnScreen([mem('edge', 0, p)], view, size, centres, new Map(), 10).count).toBe(1)
+    expect(scanOnScreen(items, view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toEqual({ id: 'a', at: at(130, 100) })
+    expect(scanOnScreen(items.slice(1), view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toMatchObject({ id: 'b' })
+    // The nearest so far is what a later memory is compared with: 30, 10, then 20 px from the centre keeps the one at 10.
+    const three = [mem('far', 0, at(130, 100)), mem('nearest', 0, at(110, 100)), mem('mid', 0, at(120, 100))]
+    expect(scanOnScreen(three, view, size, centres, new Map(), 10).anchors.get(0)?.id).toBe('nearest')
+    // Only the first `keep` are listed; all are counted and anchored; a skipped one is neither.
+    const few = scanOnScreen(items, view, size, centres, new Map(), 1, n => n.id === 'b')
+    expect([few.count, few.seen.map(s => s.n.id), few.anchors.get(0)?.id, few.anchors.get(1)?.id]).toEqual([3, ['a'], 'a', 'c'])
+  })
+
   const width = () => 120
   it('never draws two labels that touch, nor the same text twice', () => {
     const cands = [

@@ -1,17 +1,19 @@
-"""Dev Fleet's in-gateway cutover routes and pointer-state broker.
+"""Dev Fleet's in-gateway routes, and its backend's client of core's live-target routes.
 
-Why the cutover lives in the gateway process, in one paragraph: ``live_target.json``
+Why the pointer stays out of the backend, in one paragraph: ``live_target.json``
 decides which checkout the gateway ``execve``s into next, so it is bind-masked from
 every sandboxed process. Dev Fleet's backend is one, and its ``npm ci`` / build
 children share its namespace (a nested sandbox is denied by design) — a carve-out for
 the backend was a carve-out for any worktree's lifecycle script. So the pointer stays
-masked, the cutover moved into the gateway behind the dashboard OWNER's own request,
-and the backend reads pointer state through ``GET /api/apps/dev-fleet/live-target``
-with its App Kit token, which is allowed to read and refused every write.
+masked, the cutover is core's owner-only ``POST /api/gateway/live-target/cutover``,
+and the backend reads pointer state through core's ``GET /api/gateway/live-target``
+and holds removal leases through its lease route, with its App Kit token.
 
-These tests pin the boundary: who may write, who may read, that the backend never
-serves the pointer routes any more, and that a broker outage is a loud refusal on the
-destructive paths rather than a silent "nothing is live".
+These tests pin the copy's side of that boundary: the in-gateway namespace serves only
+the pod token and the release worktree, the backend never serves a pointer route, its
+client speaks the core routes, and a broker outage is a loud refusal on the destructive
+paths rather than a silent "nothing is live". The core routes themselves are pinned by
+``test_gateway_cutover_routes.py``.
 """
 
 from __future__ import annotations
@@ -48,21 +50,16 @@ class TestRegistration:
         expected = {(r.method, r.resource.canonical) for r in direct.router.routes()}
         assert expected <= mounted, sorted(expected - mounted)
 
-    def test_register_routes_mounts_exactly_the_eight(self) -> None:
+    def test_register_routes_mounts_exactly_the_two(self) -> None:
+        """No cutover, restart, pointer read or lease of its own: those are core's."""
         app = web.Application()
         gateway_routes.register_routes(app)
         mounted = sorted(
             (r.method, r.resource.canonical) for r in app.router.routes() if r.method != "HEAD"
         )
         assert mounted == [
-            ("DELETE", "/api/apps/dev-fleet/live-target/removal-lease"),
-            ("GET", "/api/apps/dev-fleet/live-target"),
             ("POST", "/api/apps/dev-fleet/create-release-worktree"),
-            ("POST", "/api/apps/dev-fleet/live-target/removal-lease"),
-            ("POST", "/api/apps/dev-fleet/make-live"),
             ("POST", "/api/apps/dev-fleet/pod-token"),
-            ("POST", "/api/apps/dev-fleet/restart-gateway"),
-            ("PUT", "/api/apps/dev-fleet/live-target/removal-lease"),
         ]
 
     def test_the_backend_no_longer_serves_the_pointer_routes(self) -> None:
@@ -108,33 +105,12 @@ def enabled(monkeypatch):
 
 @pytest.fixture
 def recorded(monkeypatch):
-    """Replace the cutover/restart/state functions with recorders."""
+    """Record the repository discovery and silence the audit sink."""
     calls: dict[str, Any] = {}
-
-    async def _make_live(path, dry_run=False, expected_staged=None, *, undo=False):
-        calls["make_live"] = (path, dry_run, expected_staged)
-        calls["make_live_undo"] = undo
-        return {"ok": True, "cutover": True, "target": path}
-
-    async def _restart():
-        calls["restart"] = True
-        return {"ok": True, "start_id": "1"}
-
-    async def _state(*, fresh=False):
-        calls["state_fresh"] = fresh
-        return live.PointerState(
-            live="/wt/live",
-            staged="/wt/staged",
-            staged_cancel_available=True,
-            previous="/wt/previous",
-        )
 
     async def _ensure():
         calls["discovered"] = True
 
-    monkeypatch.setattr(live, "_make_live", _make_live)
-    monkeypatch.setattr(live, "_restart_gateway", _restart)
-    monkeypatch.setattr(live, "pointer_state", _state)
     monkeypatch.setattr(gateway_routes.repository, "ensure_main_repo_discovered", _ensure)
     monkeypatch.setattr(gateway_routes, "sel", lambda: _NullSel())
     return calls
@@ -151,132 +127,7 @@ async def _client(app) -> TestClient:
     return client
 
 
-class TestTheWriteRoutesAreOwnerOnly:
-    @pytest.mark.asyncio
-    async def test_owner_human_can_make_live(self, enabled, recorded) -> None:
-        client = await _client(_make_app(principal_app=""))
-        try:
-            resp = await client.post(
-                "/api/apps/dev-fleet/make-live",
-                json={"path": "/wt/next", "dry_run": False, "expected_staged": None},
-            )
-            assert resp.status == 200
-            body = await resp.json()
-            assert body["ok"] is True
-            assert recorded["make_live"] == ("/wt/next", False, None)
-            assert recorded["discovered"] is True, "the gateway must discover the repo first"
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_an_unconfigured_checkout_is_a_409_not_a_500(
-        self, enabled, recorded, monkeypatch
-    ) -> None:
-        """Discovery can finish with NO checkout resolved (a packaged install with Dev
-        Fleet enabled and nothing configured); the cutover's own worktree lookup then
-        raises ``RepoUnavailable``. That is the documented setup state, answered with
-        the same 409 a failed discovery gets — never an unhandled 500."""
-
-        async def _raise(path, dry_run, *, expected_staged=None, undo=False):
-            raise gateway_routes.repository.RepoNotConfigured("no checkout configured")
-
-        monkeypatch.setattr(live, "_make_live", _raise)
-        client = await _client(_make_app(principal_app=""))
-        try:
-            resp = await client.post(
-                "/api/apps/dev-fleet/make-live",
-                json={"path": "/wt/next", "dry_run": False, "expected_staged": None},
-            )
-            assert resp.status == 409
-            body = await resp.json()
-            assert body["ok"] is False and body["code"] == "repo_not_configured"
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_dev_fleets_own_app_token_is_refused_for_the_write(
-        self, enabled, recorded
-    ) -> None:
-        """The credential the backend holds is readable by its build children, so it
-        buys no write — not even for the app that owns the route."""
-        client = await _client(_make_app(principal_app="dev-fleet"))
-        try:
-            resp = await client.post("/api/apps/dev-fleet/make-live", json={"path": "/wt/next"})
-            assert resp.status == 403
-            assert "make_live" not in recorded
-            resp = await client.post("/api/apps/dev-fleet/restart-gateway", json={})
-            assert resp.status == 403
-            assert "restart" not in recorded
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_another_apps_token_is_refused_for_the_write(self, enabled, recorded) -> None:
-        client = await _client(_make_app(principal_app="md-notebook"))
-        try:
-            resp = await client.post("/api/apps/dev-fleet/make-live", json={"path": "/wt/next"})
-            assert resp.status == 403
-            assert "make_live" not in recorded
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_a_non_owner_human_is_refused(self, enabled, recorded) -> None:
-        client = await _client(_make_app(principal_app="", user="guest", owner_id="owner"))
-        try:
-            resp = await client.post("/api/apps/dev-fleet/make-live", json={"path": "/wt/next"})
-            assert resp.status in (401, 403)
-            assert "make_live" not in recorded
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_body_contract_is_unchanged_from_the_backend_route(
-        self, enabled, recorded
-    ) -> None:
-        client = await _client(_make_app(principal_app=""))
-        try:
-            r = await client.post("/api/apps/dev-fleet/make-live", json={"path": ""})
-            assert r.status == 400 and "path" in (await r.json())["error"]
-            r = await client.post(
-                "/api/apps/dev-fleet/make-live", json={"path": "/x", "dry_run": "yes"}
-            )
-            assert r.status == 400 and "dry_run" in (await r.json())["error"]
-            r = await client.post(
-                "/api/apps/dev-fleet/make-live", json={"path": "/x", "expected_staged": "a\x00b"}
-            )
-            assert r.status == 400 and (await r.json())["code"] == "invalid_expected_staged"
-            assert "make_live" not in recorded
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_undo_is_validated_and_passed_through(self, enabled, recorded) -> None:
-        """The one-level undo rides the same owner-only route: a non-bool
-        is refused, undo and expected_staged are mutually exclusive, and a valid undo
-        reaches the cutover as its keyword."""
-        client = await _client(_make_app(principal_app=""))
-        try:
-            r = await client.post(
-                "/api/apps/dev-fleet/make-live", json={"path": "/wt/main", "undo": "yes"}
-            )
-            assert r.status == 400 and (await r.json())["code"] == "invalid_undo"
-            r = await client.post(
-                "/api/apps/dev-fleet/make-live",
-                json={"path": "/wt/main", "undo": True, "expected_staged": "/wt/feature"},
-            )
-            assert r.status == 400
-            assert (await r.json())["code"] == "undo_conflicts_with_expected_staged"
-            assert "make_live" not in recorded
-            r = await client.post(
-                "/api/apps/dev-fleet/make-live", json={"path": "/wt/main", "undo": True}
-            )
-            assert r.status == 200
-            assert recorded["make_live"] == ("/wt/main", False, None)
-            assert recorded["make_live_undo"] is True
-        finally:
-            await client.close()
-
+class TestADisabledApp:
     @pytest.mark.asyncio
     async def test_disabled_app_has_no_routes(self, recorded, monkeypatch) -> None:
         """A disabled app answers 404 on every gateway route — and each such answer is a
@@ -292,63 +143,21 @@ class TestTheWriteRoutesAreOwnerOnly:
         monkeypatch.setattr(gateway_routes, "sel", lambda: _Sel())
         client = await _client(_make_app(principal_app=""))
         try:
-            r = await client.post("/api/apps/dev-fleet/make-live", json={"path": "/x"})
+            r = await client.post("/api/apps/dev-fleet/pod-token", json={"name": "feat"})
             assert r.status == 404 and (await r.json())["code"] == "app_not_enabled"
-            r = await client.get("/api/apps/dev-fleet/live-target")
+            r = await client.post("/api/apps/dev-fleet/create-release-worktree")
             assert r.status == 404
         finally:
             await client.close()
         assert [(r["operation"], r["outcome"], r["resources"]) for r in rows] == [
-            ("dev_fleet_gateway_route_disabled", "denied", "/api/apps/dev-fleet/make-live"),
-            ("dev_fleet_gateway_route_disabled", "denied", "/api/apps/dev-fleet/live-target"),
+            ("dev_fleet_gateway_route_disabled", "denied", "/api/apps/dev-fleet/pod-token"),
+            (
+                "dev_fleet_gateway_route_disabled",
+                "denied",
+                "/api/apps/dev-fleet/create-release-worktree",
+            ),
         ]
-        assert "make_live" not in recorded
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("bad", ["\x00", "a\x00b", "", 7])
-    async def test_malformed_expected_staged_is_refused_before_make_live(
-        self, enabled, recorded, bad
-    ) -> None:
-        """A NUL byte in expected_staged would reach Path.resolve() and raise into a
-        500; the route refuses it (and the other malformed shapes) with a 400 before
-        _make_live ever runs — the same gate the backend route carried."""
-        client = await _client(_make_app(principal_app=""))
-        try:
-            r = await client.post(
-                "/api/apps/dev-fleet/make-live", json={"path": "/w/x", "expected_staged": bad}
-            )
-            assert r.status == 400
-            assert "expected_staged" in (await r.json())["error"]
-            assert "make_live" not in recorded
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_dry_run_and_expected_staged_are_forwarded(self, enabled, recorded) -> None:
-        client = await _client(_make_app(principal_app=""))
-        try:
-            r = await client.post(
-                "/api/apps/dev-fleet/make-live",
-                json={"path": "/w", "dry_run": True, "expected_staged": "/w/staged"},
-            )
-            assert r.status == 200
-            assert recorded["make_live"] == ("/w", True, "/w/staged")
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_unparseable_body_is_a_400(self, enabled, recorded) -> None:
-        client = await _client(_make_app(principal_app=""))
-        try:
-            r = await client.post(
-                "/api/apps/dev-fleet/make-live",
-                data=b"{not json",
-                headers={"Content-Type": "application/json"},
-            )
-            assert r.status == 400
-            assert "make_live" not in recorded
-        finally:
-            await client.close()
+        assert "discovered" not in recorded
 
 
 class TestThePodTokenRoute:
@@ -455,50 +264,6 @@ class TestThePodTokenRoute:
             await client.close()
 
 
-class TestTheReadBroker:
-    @pytest.mark.asyncio
-    async def test_dev_fleets_token_may_read(self, enabled, recorded) -> None:
-        client = await _client(_make_app(principal_app="dev-fleet"))
-        try:
-            r = await client.get("/api/apps/dev-fleet/live-target?fresh=1")
-            assert r.status == 200
-            assert await r.json() == {
-                "ok": True,
-                "live": "/wt/live",
-                "staged": "/wt/staged",
-                "staged_cancel_available": True,
-                "previous": "/wt/previous",
-                "live_verified": True,
-            }
-            assert recorded["state_fresh"] is True
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_a_dashboard_user_may_not_read(self, enabled, recorded) -> None:
-        """The read answers with unredacted checkout paths and has exactly one
-        consumer — the backend's broker. The dashboard reads the redacted fleet
-        payload instead, so a plain dashboard principal (owner or guest) is refused."""
-        for user in ("owner", "guest"):
-            client = await _client(_make_app(principal_app="", user=user))
-            try:
-                r = await client.get("/api/apps/dev-fleet/live-target")
-                assert r.status == 403, (user, r.status)
-                assert "state_fresh" not in recorded
-            finally:
-                await client.close()
-
-    @pytest.mark.asyncio
-    async def test_another_apps_token_may_not_read(self, enabled, recorded) -> None:
-        client = await _client(_make_app(principal_app="md-notebook"))
-        try:
-            r = await client.get("/api/apps/dev-fleet/live-target")
-            assert r.status == 403
-            assert "state_fresh" not in recorded
-        finally:
-            await client.close()
-
-
 class TestTheBackendClient:
     """``GatewayPointerBroker`` against a fake gateway: token exchange, caching,
     re-exchange on a refused token, and loud failure."""
@@ -525,7 +290,7 @@ class TestTheBackendClient:
 
         app = web.Application()
         app.router.add_post("/api/apps/dev-fleet/token", token)
-        app.router.add_get("/api/apps/dev-fleet/live-target", state)
+        app.router.add_get(pointer_broker.POINTER_ROUTE, state)
         return app, seen
 
     @pytest.mark.asyncio
@@ -644,7 +409,7 @@ class TestLiveModuleSeam:
 
         live.install_pointer_provider(provider)
         try:
-            result = await live._make_live("/wt/x")
+            result = await live.make_live("/wt/x")
             assert result == {
                 "ok": False,
                 "code": "wrong_process",
@@ -802,31 +567,17 @@ class TestRemovalLeasesInTheGateway:
 
         monkeypatch.setattr(live, "_make_live_inner", _inner)
         live.acquire_removal_lease("/wt/victim")
-        result = await live._make_live("/wt/other")
+        result = await live.make_live("/wt/other")
         assert result["ok"] is False and result["code"] == "busy"
 
     @pytest.mark.asyncio
     async def test_dry_run_ignores_leases(self, clean_leases, monkeypatch) -> None:
-        async def _inner(
-            path, dry_run=False, expected_staged=None, *, undo=False, target_check=None
-        ):
+        async def _inner(path, dry_run=False, expected_staged=None, *, undo=False):
             return {"ok": True, "dry_run": dry_run}
 
         monkeypatch.setattr(live, "_make_live_inner", _inner)
         live.acquire_removal_lease("/wt/victim")
-        assert await live._make_live("/wt/other", dry_run=True) == {"ok": True, "dry_run": True}
-
-    @pytest.mark.asyncio
-    async def test_restart_gateway_refuses_while_a_removal_is_leased(
-        self, clean_leases, monkeypatch
-    ) -> None:
-        def _boom():
-            raise AssertionError("the service backend must not be consulted")
-
-        monkeypatch.setattr(live, "_gateway_backend", _boom)
-        live.acquire_removal_lease("/wt/victim")
-        result = await live._restart_gateway()
-        assert result["ok"] is False and "removal is in progress" in result["error"]
+        assert await live.make_live("/wt/other", dry_run=True) == {"ok": True, "dry_run": True}
 
     @pytest.mark.asyncio
     async def test_gateway_local_removal_lease_context(self, clean_leases) -> None:
@@ -1027,7 +778,7 @@ class TestRemovalLeasesFromTheBackend:
         app = web.Application()
         app.router.add_post("/api/apps/dev-fleet/token", token)
         for method in ("POST", "PUT", "DELETE"):
-            app.router.add_route(method, "/api/apps/dev-fleet/live-target/removal-lease", lease)
+            app.router.add_route(method, pointer_broker.LEASE_ROUTE, lease)
         client = await _client(app)
         try:
             broker = pointer_broker.GatewayPointerBroker(
@@ -1048,148 +799,6 @@ class TestRemovalLeasesFromTheBackend:
             ("PUT", {"token": "stale"}),
             ("DELETE", {"token": "cap-9"}),
         ]
-
-
-class TestTheLeaseRoutes:
-    @pytest.mark.asyncio
-    async def test_dev_fleet_token_may_lease_renew_and_release(self, enabled, clean_leases) -> None:
-        client = await _client(_make_app(principal_app="dev-fleet"))
-        try:
-            r = await client.post(
-                "/api/apps/dev-fleet/live-target/removal-lease", json={"path": "/wt/a"}
-            )
-            body = await r.json()
-            assert r.status == 200 and body["ok"] and body["granted"]
-            cap = body["token"]
-            assert isinstance(cap, str) and cap
-            assert live.removal_in_progress()
-            r = await client.put(
-                "/api/apps/dev-fleet/live-target/removal-lease", json={"token": cap}
-            )
-            assert (await r.json()) == {"ok": True, "renewed": True}
-            # A path-only or wrong-token release changes nothing.
-            r = await client.delete(
-                "/api/apps/dev-fleet/live-target/removal-lease", json={"token": "/wt/a"}
-            )
-            assert r.status == 200 and live.removal_in_progress()
-            r = await client.delete(
-                "/api/apps/dev-fleet/live-target/removal-lease", json={"token": cap}
-            )
-            assert r.status == 200
-            assert not live.removal_in_progress()
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_accepted_reads_and_lease_calls_leave_a_sel_record(
-        self, enabled, recorded, clean_leases, monkeypatch
-    ) -> None:
-        """`_deny` records the refusals; the ACCEPTED side of the same authorization
-        decision must be recorded too — one row per pointer read and per lease
-        acquire / renew / release, naming the fact, with the capability token never
-        written to the log."""
-        rows: list[dict] = []
-
-        class _Sel:
-            def log_api_access(self, **kw):
-                rows.append(kw)
-
-        monkeypatch.setattr(gateway_routes, "sel", lambda: _Sel())
-        client = await _client(_make_app(principal_app="dev-fleet"))
-        try:
-            await client.get("/api/apps/dev-fleet/live-target")
-            r = await client.post(
-                "/api/apps/dev-fleet/live-target/removal-lease", json={"path": "/wt/a"}
-            )
-            cap = (await r.json())["token"]
-            await client.put("/api/apps/dev-fleet/live-target/removal-lease", json={"token": cap})
-            await client.put(
-                "/api/apps/dev-fleet/live-target/removal-lease", json={"token": "stale"}
-            )
-            await client.delete(
-                "/api/apps/dev-fleet/live-target/removal-lease", json={"token": cap}
-            )
-        finally:
-            await client.close()
-        facts = [(r["operation"], r["outcome"]) for r in rows]
-        assert facts == [
-            ("dev_fleet_live_target_read", "read"),
-            ("dev_fleet_removal_lease", "granted"),
-            ("dev_fleet_removal_lease", "renewed"),
-            ("dev_fleet_removal_lease", "lapsed"),
-            ("dev_fleet_removal_lease", "released"),
-        ]
-        assert all(r["source"] == "dev_fleet_gateway" for r in rows)
-        assert rows[1]["resources"] == "/wt/a"
-        assert not any(cap in str(r) for r in rows), "the capability must never reach the log"
-
-    @pytest.mark.asyncio
-    async def test_another_apps_token_may_not_lease(self, enabled, clean_leases) -> None:
-        client = await _client(_make_app(principal_app="md-notebook"))
-        try:
-            for method, body in (
-                ("POST", {"path": "/wt/a"}),
-                ("PUT", {"token": "x"}),
-                ("DELETE", {"token": "x"}),
-            ):
-                r = await client.request(
-                    method, "/api/apps/dev-fleet/live-target/removal-lease", json=body
-                )
-                assert r.status == 403
-            assert not live.removal_in_progress()
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("user", ["owner", "slack-guest"])
-    async def test_a_dashboard_human_may_not_lease(self, enabled, clean_leases, user) -> None:
-        """A lease latches ``busy`` on the owner-only cutover and restart, so the read
-        broker's principal set (any dashboard user) is too wide here: a Slack-allowlisted
-        non-owner holding a plain dashboard token must not be able to deny the owner's
-        Make Live indefinitely. Only the backend's own app token may lease."""
-        client = await _client(_make_app(principal_app="", user=user))
-        try:
-            for method, body in (
-                ("POST", {"path": "/wt/a"}),
-                ("PUT", {"token": "x"}),
-                ("DELETE", {"token": "x"}),
-            ):
-                r = await client.request(
-                    method, "/api/apps/dev-fleet/live-target/removal-lease", json=body
-                )
-                assert r.status == 403, (method, r.status)
-                assert (await r.json())["code"] == "forbidden"
-            assert not live.removal_in_progress()
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_lease_is_refused_not_errored_during_a_cutover(
-        self, enabled, clean_leases
-    ) -> None:
-        client = await _client(_make_app(principal_app="dev-fleet"))
-        try:
-            async with live._MAKE_LIVE_LOCK:
-                r = await client.post(
-                    "/api/apps/dev-fleet/live-target/removal-lease", json={"path": "/wt/a"}
-                )
-                assert r.status == 200
-                assert (await r.json()) == {"ok": True, "granted": False, "token": None}
-        finally:
-            await client.close()
-
-    @pytest.mark.asyncio
-    async def test_lease_bodies_are_validated(self, enabled, clean_leases) -> None:
-        client = await _client(_make_app(principal_app="dev-fleet"))
-        try:
-            for bad in ({"path": ""}, {"path": "a\x00b"}, {"path": 3}, {}):
-                r = await client.post("/api/apps/dev-fleet/live-target/removal-lease", json=bad)
-                assert r.status == 400
-            for bad in ({"token": ""}, {"token": 3}, {}):
-                r = await client.put("/api/apps/dev-fleet/live-target/removal-lease", json=bad)
-                assert r.status == 400
-        finally:
-            await client.close()
 
 
 class TestThePreSpawnGate:
@@ -1410,7 +1019,7 @@ class TestFleetViewDegradesWithRowsDuringAnOutage:
 
 
 class TestCreateReleaseWorktreeRouteIsOwnerOnly:
-    """POST /create-release-worktree is a dashboard-owner action, like make-live.
+    """POST /create-release-worktree is a dashboard-owner action, like the pod token.
 
     The checkout reads the repo's own config and follows ``include.path``, so it has
     to run at the gateway's strict tier; an app token (readable by the backend's

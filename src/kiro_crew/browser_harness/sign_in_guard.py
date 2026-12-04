@@ -24,12 +24,21 @@ blocked, and reported as ``page_request_blocked`` unless it signs (below).
 
 **Which origin.** The origin of the URL whose response redirected (or, for a
 script that went to the sign-in host itself, the page the tab is on), never the
-sign-in URL. It must be ``https``, in BOTH ``domains()`` and
-``browser.credentials.domains``, not a sign-in host, and either the host the agent's
-own ``navigate`` asked for (:meth:`SignInGuard.begin`), a host that an HTTP redirect
-of that navigation's own requests led to from a listed host it may sign
-(:meth:`SignInGuard._follow_chain`), or a host already signed in this browser context
-(a renewal). Anything else is ``origin_not_requested``.
+sign-in URL. It must be ``https`` and not a sign-in host; no domain list narrows it
+(``domains()`` and ``browser.credentials.domains`` only scope the bulk cookie pull
+and the sweep). It is either the host the agent's own ``navigate`` asked for
+(:meth:`SignInGuard.begin`), a host that an HTTP redirect of that navigation's own
+requests led to from a host it may sign (:meth:`SignInGuard._follow_chain`), or a
+host already signed in this browser context (a renewal). Any other host is one the
+tab's page moved to by itself (a script, a meta refresh, a link): with the
+provider's ``page_request_origin`` (below) it is signed for itself,
+``via=page_move``; without it, it is ``origin_not_requested``. With that method, a
+sign-in URL the page built (a script that went to the sign-in host itself) never
+reaches the provider: it gets ``""`` and ``target.reason == "page_request"`` and
+starts its own sign-in at the origin. A URL a host's own HTTP 3xx answer named is
+handed on as it is only for a host in both domain lists; a host off them wrote that
+URL itself, so it is treated as page-built too, and a provider without the method
+signs no such host.
 
 **A page's own request.** A main-frame ``fetch`` or XHR to a sign-in host is failed,
 and signs nothing unless the provider has the OPTIONAL third method
@@ -76,6 +85,8 @@ SIGN_METHOD = "sign_in_for_origin"
 PAGE_REQUEST_METHOD = "page_request_origin"
 #: ``target.reason`` of a sign a page's own request started.
 REASON_PAGE_REQUEST = "page_request"
+#: The ``via`` of a sign for a host the tab's page moved to by itself.
+VIA_PAGE_MOVE = "page_move"
 #: The resource types of a page's own request (``fetch``, ``XMLHttpRequest``).
 _PAGE_REQUEST_TYPES = frozenset({"Fetch", "XHR"})
 
@@ -120,7 +131,13 @@ REASON_TEXT = {
     "nav_failed": "signed in, but the page was not opened again; open it yourself",
     "moved_on": "signed in; the page was left where the last action took it",
     "resubmit": "signed in; the form was not sent, so send it again",
+    "reopen_cap": (
+        "signed in after the most re-opens one navigate makes, "
+        "so the page was not opened again; open it yourself"
+    ),
 }
+#: The reason of a new host that signed only after ``sign_in.REOPENS_MAX`` re-opens.
+REOPEN_CAP = "reopen_cap"
 #: The ``origin_not_requested`` note for the one case opening the site cures: the host
 #: was neither asked for nor signed in this context.
 _OPEN_IT_NOTE = (
@@ -322,7 +339,8 @@ class SignInGuard:
 
     *relay* is the :class:`~kiro_crew.browser_harness.relay.CdpRelay`; *provider*
     the edition's; *hosts* :func:`declared_hosts`; *allowed* the effective
-    ``browser.credentials.domains`` and *declared* the provider's ``domains()``.
+    ``browser.credentials.domains`` and *declared* the provider's ``domains()``, which
+    only the sweep reads.
     """
 
     relay: Any
@@ -397,6 +415,10 @@ class SignInGuard:
     #: Tabs waiting on each sign in ``_inflight``.
     _waiters: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     _pending: dict[str, set[asyncio.Task[None]]] = field(default_factory=dict)
+    #: Tab -> how many signs have started on it, and the event a waiter for the next
+    #: one holds (:meth:`next_sign`).
+    _signs_started: dict[str, int] = field(default_factory=dict)
+    _sign_started: dict[str, asyncio.Event] = field(default_factory=dict)
     _outcomes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     # ── the relay's hooks ──
@@ -484,7 +506,9 @@ class SignInGuard:
             and event.get("resourceType") in _PAGE_REQUEST_TYPES
             and callable(getattr(self.provider, PAGE_REQUEST_METHOD, None))
         ):
-            task = asyncio.ensure_future(self._sign_page_request(target_id, sign_in_url))
+            # Taken now, before any await: a sign during the agent's navigate re-runs it.
+            during = target_id in self._navigating
+            task = asyncio.ensure_future(self._sign_page_request(target_id, sign_in_url, during))
         elif action == "sign" and event.get("frameId") == target_id:
             # Taken now, before any await: an op that starts meanwhile is a move.
             bounce = (self._ops.get(target_id, 0), target_id in self._navigating)
@@ -500,6 +524,10 @@ class SignInGuard:
             pending = self._pending.setdefault(target_id, set())
             pending.add(task)
             task.add_done_callback(pending.discard)
+            self._signs_started[target_id] = self._signs_started.get(target_id, 0) + 1
+            started = self._sign_started.pop(target_id, None)
+            if started is not None:
+                started.set()
         reason = "Aborted" if event.get("responseStatusCode") is not None else "BlockedByClient"
         await self._answer(
             session_id, "Fetch.failRequest", {"requestId": request_id, "errorReason": reason}
@@ -517,8 +545,8 @@ class SignInGuard:
         """While the agent's own ``navigate`` runs, a main-frame HTTP redirect in that
         navigation's own chain, answered by a host the op may sign (the one it asked
         for, or one an earlier redirect in it added), adds the host it leads to, when
-        both hosts are ``https`` and each passes :meth:`_allowed_now`: both domain
-        lists, never a sign-in host, the ceiling.
+        both hosts are ``https`` and each passes :meth:`_allowed_now`: never a sign-in
+        host, the switch, the ceiling.
 
         The chain is one request at a time: its first answer is the one to the URL the
         op asked for, and each next one is the answer to the exact URL the last
@@ -526,7 +554,7 @@ class SignInGuard:
         (another URL, a ``POST``, an earlier page's own navigation) is not this
         navigation's and adds nothing. The first answer of the chain that does not
         extend it ends it for the rest of the op: a page that loads (and may then move
-        itself, even to the same URL), or a redirect from or to a host off the lists.
+        itself, even to the same URL), or a redirect from or to a host it may not sign.
         Only the op's own re-open of its URL (:meth:`restart_chain`) starts it again.
         The bounce to a sign-in host leaves it as it is, since that answer is failed and
         the navigation goes nowhere. A frame adds nothing. An added host is signed only
@@ -635,14 +663,34 @@ class SignInGuard:
         self._navigating.discard(target_id)
         self._navigate_url.pop(target_id, None)
         self._chain_next.pop(target_id, None)
+        self._signs_started.pop(target_id, None)
+        self._sign_started.pop(target_id, None)
         for task in self._pending.pop(target_id, set()):
             task.cancel()
 
-    async def settle(self, target_id: str) -> None:
-        """Wait (bounded) for a sign in flight on *target_id*'s tab."""
+    async def settle(self, target_id: str, timeout: float | None = None) -> None:
+        """Wait (bounded, and by *timeout* when shorter) for a sign in flight on
+        *target_id*'s tab."""
         tasks = set(self._pending.get(target_id, ()))
         if tasks:
-            await asyncio.wait(tasks, timeout=SIGN_IN_PROVIDER_S + 2)
+            bound = SIGN_IN_PROVIDER_S + 2
+            await asyncio.wait(tasks, timeout=bound if timeout is None else min(bound, timeout))
+
+    def signs_started(self, target_id: str) -> int:
+        """How many signs have started on *target_id*'s tab so far."""
+        return self._signs_started.get(target_id, 0)
+
+    async def next_sign(self, target_id: str, after: int, timeout: float) -> bool:
+        """Wait up to *timeout* for a sign to start on *target_id*'s tab once
+        :meth:`signs_started` passed *after*; whether one did."""
+        if self.signs_started(target_id) > after:
+            return True
+        started = self._sign_started.setdefault(target_id, asyncio.Event())
+        try:
+            await asyncio.wait_for(started.wait(), max(0.0, timeout))
+        except asyncio.TimeoutError:
+            pass
+        return self.signs_started(target_id) > after
 
     def take(self, target_id: str) -> list[dict[str, Any]]:
         """The outcomes on *target_id* since the last take."""
@@ -751,18 +799,22 @@ class SignInGuard:
             outcome["during_navigate"] = True  # the op's navigate re-runs (``sign_in``)
         self._record(target_id, outcome)
 
-    async def _sign_page_request(self, target_id: str, sign_in_url: str) -> None:
+    async def _sign_page_request(self, target_id: str, sign_in_url: str, during: bool) -> None:
         """A main-frame ``fetch`` or XHR of *target_id*'s page went to a sign-in host:
         sign in the origin the provider's ``page_request_origin`` reads from that URL.
 
         Any page the caller's URL gate passes may name one. The named origin must be a
-        bare ``https://host``, not a sign-in host, in both domain lists, and pass the
-        caller's URL gate, the live settings and the ceiling. The page's URL is only
+        bare ``https://host``, not a sign-in host, and pass the caller's URL gate, the
+        live settings and the ceiling. The page's URL is only
         read for that name: the provider gets no sign-in URL (``""``) and starts its own
-        sign-in at the origin. The request stays failed and nothing is re-opened; the
-        page's own retry carries the cookie. A refused name is reported as
-        ``page_request_blocked``, as without the method; a host asked within the
-        window, or in flight, is neither asked again nor reported."""
+        sign-in at the origin. The request stays failed and the guard re-opens nothing.
+        A sign that lands while the agent's ``navigate`` runs (*during*) is marked so,
+        and that op opens its page again (``sign_in.run_op``, bounded), for a page that
+        asks only once; otherwise the page's own retry carries the cookie. The request
+        itself is never re-sent: after its cross-origin redirect to the sign-in host
+        the browser sends it with ``Origin: null``, which an API refuses. A refused
+        name is reported as ``page_request_blocked``, as without the method; a host
+        asked within the window, or in flight, is neither asked again nor reported."""
 
         def refused() -> None:
             self._note_page_request(target_id, host_of(sign_in_url))
@@ -774,7 +826,7 @@ class SignInGuard:
         host = host_of(named)
         origin = f"https://{host}"
         # A well-formed host name only: a backslash or other character a browser
-        # reads as a separator must never pass the domain lists by its suffix.
+        # reads as a separator must never name one host and sign another.
         valid = bool(_HOST.fullmatch(host)) and not host.replace(".", "").isdigit()
         if not valid or not isinstance(named, str) or named.rstrip("/") != origin:
             return refused()
@@ -816,6 +868,8 @@ class SignInGuard:
         finally:
             if self._page_inflight.get(key) is shared:
                 del self._page_inflight[key]
+        if during and outcome["outcome"] == OUTCOME_SIGNED_IN:
+            outcome = {**outcome, "during_navigate": True}  # the op's navigate re-runs
         self._record(target_id, outcome)
 
     async def _sign_named(
@@ -902,21 +956,50 @@ class SignInGuard:
             return {**told, "outcome": OUTCOME_HELD, "reason": None}
         if who is None or not self.active:
             return {**told, "reason": "origin_not_requested"}
-        if not (
+        # A host the tab's page moved to by itself (a script, a meta refresh, a link):
+        # signed for itself, when the provider can start a sign-in at an origin. The
+        # provider gets the sign-in URL only when that host's own HTTP response named
+        # it (a 3xx ``Location``); a page that went to the sign-in host itself built
+        # that URL, so the sign-in starts at the origin instead.
+        moved = not (
             host in self._requested.get(target_id, ())
             or host in self._requested.get(who, ())
             or (context, host) in self._signed
-        ):
+        )
+        can_start = callable(getattr(self.provider, PAGE_REQUEST_METHOD, None))
+        if moved and not can_start:
             return {**told, "reason": "origin_not_requested", "message": _OPEN_IT_NOTE}
+        # The domain lists do not pick which host is signed; they pick only whose
+        # own 3xx ``Location`` the provider may run: a host off them built that
+        # URL itself, as a page would, so the sign-in starts at its origin instead, and
+        # a provider that cannot start at an origin signs no such host.
+        listed = credentials.domain_allowed(host, self.declared) and credentials.domain_allowed(
+            host, await self._domains_now()
+        )
+        if not listed and not can_start:
+            return {**told, "reason": "origin_not_requested"}
+        if moved:
+            told["via"] = VIA_PAGE_MOVE
         signed_at = self._signed.get((context, host))
         if signed_at is not None and time.monotonic() - signed_at < RENEW_WINDOW_S:
             return {**told, "reason": "still_redirected"}
         generation = self.generation
-        cookies, reason, message = await self._ask(target_id, context, origin, sign_in_url, event)
+        # A script that went to the sign-in host itself built that URL, and so did a host
+        # off the lists: a provider that can start at the origin is never handed it. A
+        # listed host's own 3xx ``Location`` is.
+        built = can_start and (event.get("responseStatusCode") is None or not listed)
+        cookies, reason, message = await self._ask(
+            target_id,
+            context,
+            origin,
+            "" if built else sign_in_url,
+            event,
+            why=REASON_PAGE_REQUEST if built else "",
+        )
         if reason is not None:
             return {**told, "reason": reason, **({"message": message} if message else {})}
         # Asked again after the provider's wait: a takeover, the switch turned off, or
-        # a domain removed meanwhile wins over the answer. The awaited read first,
+        # the ceiling or URL gate tightened meanwhile wins over the answer. The awaited read first,
         # then the flags it could have raced with.
         who, unheld = await self._authorizer(key, target_id, origin, page_url)
         if not unheld:
@@ -979,16 +1062,24 @@ class SignInGuard:
         return dotted and not listed and credentials._covers_any(_bare(domain.strip()), self.hosts)
 
     def _allowed(self, host: str) -> bool:
-        """May *host* be signed at all: not a sign-in host, in both domain lists."""
-        return (
-            bool(host)
-            and host not in self.hosts
-            and credentials.domain_allowed(host, self.declared)
-            and credentials.domain_allowed(host, self.allowed)
-        )
+        """May *host* be signed at all: a host, and not a sign-in host. No domain list
+        narrows it: a host is signed only for itself, through the provider, which
+        decides whether its sign-in service answers for that host."""
+        return bool(host) and host not in self.hosts
+
+    async def _domains_now(self) -> tuple[str, ...]:
+        """``browser.credentials.domains`` as it is now when a reader is wired, else the
+        last applied; ``()`` (nothing listed) when it cannot be read."""
+        if self.settings_of is None:
+            return self.allowed
+        try:
+            now = await asyncio.to_thread(self.settings_of, self.provider)
+        except Exception:  # noqa: BLE001 - settings that cannot be read list nothing
+            return ()
+        return tuple(now.domains)
 
     async def _allowed_now(self, target_id: str, host: str) -> bool:
-        """:meth:`_allowed`, against the settings as they are now when a reader is wired,
+        """:meth:`_allowed`, while the sign-in switch is on now when a reader is wired,
         and only while the governance ceiling allows browsing (the gateway's and the
         owning chat's): a sign runs outside any op's own gate."""
         if target_id not in self._callers:
@@ -1002,7 +1093,7 @@ class SignInGuard:
             now = await asyncio.to_thread(self.settings_of, self.provider)
         except Exception:  # noqa: BLE001 - settings that cannot be read allow nothing
             return False
-        return now.enabled and credentials.domain_allowed(host, now.domains)
+        return bool(now.enabled)
 
     async def _ask(
         self,

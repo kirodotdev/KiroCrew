@@ -111,18 +111,16 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     import asyncio
     import contextlib
 
-    from kiro_crew import crew_mode, crew_pause
+    from kiro_crew import bot_pause, crew_pause
     from kiro_crew.dashboard.handlers.crew_pause import (
         _ROOT_LOCKS,
         drain_held_queue,
         memory_ready_for_drain,
     )
 
-    if crew_pause.root_paused(slot.key) and crew_mode.slot_is_crew_mode_root(slot):
-        return web.json_response(
-            {"error": "this crew is paused; resume it from the Board", "code": "crew_paused"},
-            status=409,
-        )
+    paused_text = bot_pause.paused_text(slot, "turn")
+    if crew_pause.root_paused(slot.key) and crew_pause.slot_is_pause_root(slot):
+        return web.json_response({"error": paused_text, "code": "crew_paused"}, status=409)
     released: dict[str, dict[str, Any]] = {}
     async with contextlib.AsyncExitStack() as root_locks:
         if not request.get("app", "") and crew_pause.holds_turn(slot.key):
@@ -143,13 +141,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 # Its card, or the Continue's own recovery entry, would only park,
                 # and a parked entry owes nothing after a restart: it stays paused,
                 # record unchanged, for Resume all.
-                return web.json_response(
-                    {
-                        "error": "this crew is paused; resume it from the Board",
-                        "code": "crew_paused",
-                    },
-                    status=409,
-                )
+                return web.json_response({"error": paused_text, "code": "crew_paused"}, status=409)
             # Until this Continue is decided no other write spends the room the
             # release frees on a memory-only owed turn: a refusal puts it back.
             root_locks.enter_context(crew_pause.continuing(slot.key))

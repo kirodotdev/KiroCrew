@@ -20,6 +20,8 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
 import { useDocumentImeLatch, useImeGuard } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
 import { builtInEngineOn } from './FirstRunSignInHold'
 /**
@@ -517,30 +519,32 @@ export default function OnboardingFlow({
     return () => window.removeEventListener('resize', onResize)
   }, [open, step, positionFor])
 
-  // Escape on the ANCHORED popover steps (3-5). Those steps are non-modal, so
-  // they are exempt from the Tab trap below — but Escape still has to mean
-  // "skip all", because the rule is global: one keystroke abandons the rest of
-  // first run from any point. Split out rather than folded into the trap effect
-  // so the popovers gain the key binding without gaining a focus trap.
-  // Neither key binding applies while its Crew is hidden behind a remote one
+  // Escape means "skip all" on every step, because the rule is global: one
+  // keystroke abandons the rest of first run from any point. It answers through
+  // the page-wide Escape stack (#25202), so one press skips the tour and does
+  // not also close a flyout or menu open beside it. The centered Customize
+  // modals (steps 1-2) rank as dialogs, so the newer of a modal and a menu
+  // answers; the anchored popovers (steps 3-5) are non-modal and rank with
+  // flyouts, as the Explore sheet does. A press is frozen while a save is in flight (same
+  // reason the Skip button is disabled): `finish` awaits a profile PATCH, so a
+  // second Escape would re-enter it and report the skip twice. Neither key
+  // binding applies while its Crew is hidden behind a remote one
   // (components/overlayRoot): "skip all" would abandon first run unseen.
   const crewHidden = useLocalCrewHidden()
-  useEffect(() => {
-    if (!open || crewHidden || step <= 2) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault()
-      // Same freeze as the modal steps: `finish` awaits a profile PATCH, so a
-      // second Escape mid-flight would re-enter it and report the skip twice.
-      if (!savingProfile) skipAll()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [open, crewHidden, step, skipAll, savingProfile])
+  // The page stays usable beside a tour popover, so a modal the user opens
+  // from it is in front of the tour: its Escape is the modal's, not a skip.
+  // So is a press from inside another dialog in front, and an Escape that
+  // ends IME composition.
+  useEscapeLayer(open, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, step <= 2 ? dialogRef.current : null)) return 'yield'
+    if (step > 2 && document.querySelector('[aria-modal="true"]')) return 'yield'
+    if (!savingProfile) skipAll()
+    return 'take'
+  }, step <= 2 ? ESCAPE_PRIORITY.dialog : ESCAPE_PRIORITY.flyout)
 
-  // Modal-step a11y (website/AGENTS.md): move focus into the dialog, trap Tab,
-  // and dismiss on Escape. Applies to the centered Customize modals (steps 1-2);
-  // the anchored popovers (steps 3-5) are non-modal and exempt.
+  // Modal-step a11y (website/AGENTS.md): move focus into the dialog and trap
+  // Tab (Escape is the layer above). Applies to the centered Customize modals
+  // (steps 1-2); the anchored popovers (steps 3-5) are non-modal and exempt.
   useEffect(() => {
     if (!open || crewHidden || step > 2) return
     const node = dialogRef.current
@@ -572,13 +576,6 @@ export default function OnboardingFlow({
       getFocusable()[0]?.focus()
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        // Dismissal is frozen while a save is in flight (same reason the
-        // Skip button is disabled): the PATCH payload is already snapshotted.
-        if (!savingProfile) skipAll()
-        return
-      }
       if (e.key !== 'Tab') return
       const items = getFocusable()
       if (items.length === 0) return

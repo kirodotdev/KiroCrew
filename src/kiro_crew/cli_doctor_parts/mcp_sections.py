@@ -407,7 +407,15 @@ def _doctor_mcp_tools(
         if server.status == "ok":
             count = len(server.tools)
             noun = "tool" if count == 1 else "tools"
-            print(f"  {ref}: ✅ {count} {noun}")
+            if server.probe_mode == "declared":
+                # No handshake ran: the list is the package's own declaration
+                # (mcp_discovery_probe), so the server is not shown as proven.
+                print(
+                    f"  {ref}: ⚠️  {count} {noun} "
+                    "(declared list; the server was not started to check it)"
+                )
+            else:
+                print(f"  {ref}: ✅ {count} {noun}")
             continue
         head, _, detail = (server.error or "unknown error").partition("\n")
         print(f"  {ref}: ❌ {head or 'unknown error'}")

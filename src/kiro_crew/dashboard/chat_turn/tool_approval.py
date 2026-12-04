@@ -20,13 +20,6 @@ from kiro_crew.dashboard.deny_override import (
     override_offer_key,
     slot_deny_waivers,
 )
-from kiro_crew.dashboard.state import DENY_CAUSE_POLICY
-from kiro_crew.deny_guidance import (
-    DENY_CLASS_AWS_CREDENTIAL,
-    DENY_CLASS_SSO_CREDENTIAL,
-    classify_deny,
-    resolve_credential_tool_hint,
-)
 from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
@@ -208,28 +201,6 @@ def _project_hook_files_notice() -> str:
         "does not run commands from a project checkout. Your own ~/.kiro/hooks "
         "files still run."
     )
-
-
-#: Deny classes a credential-vending MCP server can actually resolve. Only these
-#: justify the capability-manager lookup: the hint is appended for them alone, so
-#: probing on any other refusal would spend a subprocess to produce a string
-#: nothing reads.
-_CREDENTIAL_HINT_CLASSES = frozenset({DENY_CLASS_AWS_CREDENTIAL, DENY_CLASS_SSO_CREDENTIAL})
-
-
-async def _credential_tool_hint_for(reason: str, cause: str, subject: str = "") -> str:
-    """The host's credential-vendor hint, when *reason* is a refusal it can answer.
-
-    Gated on the class rather than resolved unconditionally because the lookup
-    shells out to the edition's package manager. A refusal is already a bad moment
-    to add latency to, and for every non-credential class the result would be
-    discarded by :func:`build_refusal_steer_notice` anyway.
-    """
-    if cause != DENY_CAUSE_POLICY:
-        return ""
-    if classify_deny(reason, subject) not in _CREDENTIAL_HINT_CLASSES:
-        return ""
-    return await resolve_credential_tool_hint()
 
 
 def _slot_is_trusted(slot: Any) -> bool:
@@ -566,7 +537,9 @@ async def _name_grant_refusal_for(event: object) -> Refusal | None:
     command = shell_command_for_event(event)
     if command is None:
         return None
-    return await _name_grant_refusal_off_loop(command)
+    return await _name_grant_refusal_off_loop(
+        command, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+    )
 
 
 def _audit_name_grant_refusal(
@@ -1475,7 +1448,10 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             # canonical `mcp-trust:v1:...` identity rather than a
             # command. There is no program name to vouch for there,
             # so that tier stays unchanged.
-            _tp_shim = await _name_grant_refusal_off_loop(_tp_command)
+            _tp_shim = await _name_grant_refusal_off_loop(
+                _tp_command,
+                shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+            )
             if _tp_shim:
                 # The CODE, not the detail and not the pattern: both
                 # are derived from user/agent input, and a log sink is
@@ -1654,7 +1630,13 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # / ``core.hooksPath`` name a program there that no text
         # classifier sees. A git command falls through to the card.
         _tr_read_only = is_read_only_bash(cmd) and not command_invokes_git(cmd)
-        _tr_shim = await _name_grant_refusal_off_loop(cmd) if _tr_read_only else None
+        _tr_shim = (
+            await _name_grant_refusal_off_loop(
+                cmd, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+            )
+            if _tr_read_only
+            else None
+        )
         if _tr_shim is not None:
             logger.warning("trust-reads not applied: %s", _tr_shim.log_text)
             _audit_name_grant_refusal(

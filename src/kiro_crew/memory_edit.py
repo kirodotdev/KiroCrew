@@ -227,9 +227,10 @@ def _operation(raw: Any) -> dict:
     raise MemoryEditError("Unsupported editing operation.")
 
 
-def _record(row: Any) -> dict:
+def _record(row: Any, facets: dict | None = None) -> dict:
+    """*row* with its revision hash, which also covers *facets*, axes the record does not carry."""
     value = dict(row)
-    value["revision"] = hashlib.sha256(_json(value).encode()).hexdigest()
+    value["revision"] = hashlib.sha256(_json({**value, **(facets or {})}).encode()).hexdigest()
     return value
 
 
@@ -299,7 +300,8 @@ def _rows(
     if store._lineage == memory_schema.LINEAGE_CREW:
         sql = (
             f"SELECT b.*, p.derived_from, p.source AS _source, p.updated_at AS _updated, "
-            f"p.surface AS _surface, p.crew AS _crew{search_meta} "
+            f"p.surface AS _surface, p.crew AS _crew, p.scope AS _scope, "
+            f"p.session_key AS _session_key{search_meta} "
             f"FROM ({sql}) b JOIN memory_items p ON p.id = "
             f"CASE WHEN b.kind='episode' THEN b.id ELSE 'key:' || b.id END{search_join} ORDER BY b.kind,b.id"
         )
@@ -348,10 +350,15 @@ def _rows(
                 "_m_revision",
                 "_m_updated",
                 "_m_source_ref",
-                "_surface",
-                "_crew",
             ):
                 record.pop(column, None)
+            # A facet stamp can change these without touching the value or updated_at,
+            # so the revision covers them; the record itself does not carry them.
+            facets = {
+                column: record.pop(column)
+                for column in ("_surface", "_crew", "_scope", "_session_key")
+                if column in record
+            }
             record["source"] = record.pop("_source", record["source"] or meta.get("source_ref", ""))
             record["updated_at"] = record.pop("_updated", record["updated_at"])
             if (
@@ -362,7 +369,7 @@ def _rows(
                 record["updated_at"] = meta.get("updated_at", record["updated_at"])
             record["metadata"] = meta
             record["email_addresses"] = meta.get("email_addresses", [])
-            assembled = _record(record)
+            assembled = _record(record, facets)
             # After the revision hash: strength moves with the day, the record does not.
             if decays and row["kind"] == "episode":
                 assembled["decay"] = memory_decay.record_decay(store, row, now)

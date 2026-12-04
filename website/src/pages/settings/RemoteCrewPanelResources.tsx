@@ -17,6 +17,7 @@ import { Btn } from '../../components/ui'
 import { SettingsStepper } from '../../components/settings'
 import ErrorNotice from '../../components/ErrorNotice'
 import { paneOriginFor } from '../../lib/paneCache'
+import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { useAppSelector } from '../../store'
 import { WARM_SET_CAP_AUTO_CEILING } from '../../utils/remoteCrew'
 import { i18nT } from '../../i18n/t'
@@ -149,8 +150,8 @@ export function RemoteCrewUsageRow() {
       )
     }
     read()
-    const timer = setInterval(read, USAGE_POLL_MS)
-    return () => { live = false; clearInterval(timer) }
+    const stop = pollWhileVisible(read, USAGE_POLL_MS)
+    return () => { live = false; stop() }
   }, [bridge, origins])
   if (typeof bridge !== 'function') return null
   return (

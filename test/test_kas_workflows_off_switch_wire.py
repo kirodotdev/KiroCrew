@@ -325,7 +325,7 @@ async def test_the_workflow_setting_rides_beside_the_memory_setting(monkeypatch)
     # Both write ``_meta.kiro.settings``; neither may replace the other's key.
     from kiro_crew.acp import kas_memory
 
-    async def _disabled(_backend, _mode):
+    def _disabled(_backend, _mode):
         return kas_memory.MODE_DISABLED
 
     monkeypatch.setattr(kas_memory, "runtime_memory_mode", _disabled)

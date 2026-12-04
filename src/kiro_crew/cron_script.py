@@ -31,6 +31,7 @@ import sys
 import sys as _sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -83,6 +84,18 @@ from kiro_crew.sandbox import (
     wrap_argv,
 )
 from kiro_crew.security import redact
+
+#: The most of a script's timeout a local MCP call leaves unused, and the share of
+#: the timeout that most may not pass. After a call is given up on, its server is
+#: stopped with no grace and the script's own ``except`` runs; both, and the child's
+#: start-up before its clock is read, must fit before the parent kills the run.
+_LOCAL_CALL_RESERVE_SECS = 10.0
+_LOCAL_CALL_RESERVE_SHARE = 0.25
+
+
+def _local_call_window(timeout: float) -> float:
+    """Seconds from the child's start in which a local MCP server must answer a call."""
+    return timeout - min(_LOCAL_CALL_RESERVE_SECS, timeout * _LOCAL_CALL_RESERVE_SHARE)
 
 
 def _new_envelope_tag() -> str:
@@ -276,6 +289,10 @@ def run_script_sandboxed(
             "import base64, json, os, types\n"
         )
     launcher = prelude + (
+        # The child's own clock, read before anything slow: a local MCP call must be
+        # answered within ``_local_call_window`` of here, inside the parent's kill.
+        "import time\n"
+        "_kc_started = time.monotonic()\n"
         # A granted run receives {body_b64, secrets} over STDIN, before any
         # other work: the verified bytes are executed directly (no pathname to
         # swap between verification and exec), and the secrets enter
@@ -328,7 +345,9 @@ def run_script_sandboxed(
         "    _kc_emit({'status': 'error', 'error': 'Function not found'})\n"
         "    sys.exit(0)\n"
         f"job = types.SimpleNamespace(id={job_id!r}, message={job_message!r})\n"
-        "ctx = ScriptContext(job=job)\n"
+        "ctx = ScriptContext(\n"
+        f"    job=job, _mcp_answer_by=_kc_started + {_local_call_window(timeout)!r}\n"
+        ")\n"
         "try:\n"
         "    fn(ctx)\n"
         "    _envelope = {'status': 'ok'}\n"
@@ -773,13 +792,24 @@ def _resolve_command_shell() -> str | None:
     return None
 
 
-# Per-shell-path memoization for the POSIX-strict probe. The probe itself
-# spawns a child, so caching it means each candidate is fingerprinted at most
-# once per gateway process; a subsequent command cron with the same resolved
-# shell does no extra work.
-_POSIX_STRICT_CACHE: dict[str, bool] = {}
+# Per-shell-path memoization for the POSIX-strict probe: ``True`` for a shell
+# that passed, kept for the life of the gateway process, or the ``_now()`` at
+# which its last probe failed. The probe itself spawns a child, so a passing
+# candidate is fingerprinted at most once per process and a subsequent command
+# cron with the same resolved shell does no extra work. A failure is believed
+# only for ``_POSIX_STRICT_RETRY_SECS``: the probe fails for reasons that pass
+# on their own (its timeout on a busy host, a fork refused with EAGAIN, a sandbox
+# launch that fails once, an interpreter ENOENT outliving run_limited's retry
+# budget), and a failure kept for the process life refused every later command
+# cron until a restart, each refusal counting toward the job's auto-pause limit.
+_POSIX_STRICT_CACHE: dict[str, bool | float] = {}
+# How long a failed probe is believed before the shell is probed again. Each
+# round costs up to two sandboxed children per shell, so a host whose probe
+# always fails pays one round per shell per interval, not one per cron run.
+_POSIX_STRICT_RETRY_SECS = 300.0
+_now = time.monotonic
 # Shells that need `+B` to stop brace-expanding, recorded BY THE PROBE so the
-# executor runs the form the probe proved. Separate from the boolean cache above
+# executor runs the form the probe proved. Separate from the verdict cache above
 # because "is this shell usable" and "how must it be invoked" are two answers,
 # and collapsing them is what let the probe and the executor drift apart.
 _BRACE_OFF_SHELLS: dict[str, bool] = {}
@@ -794,7 +824,10 @@ _BRACE_OFF_FLAG = "+B"
 # cache and then failed transiently would pop the brace-off record a first probe
 # had just proved, and the first caller's executor would read the plain form and
 # run with brace expansion ON. A cache hit is the steady state, so the lock is
-# contended only on each shell's first probe.
+# contended only on each shell's first probe and, while a shell keeps failing,
+# on one re-probe round per ``_POSIX_STRICT_RETRY_SECS``; a round can hold it
+# for two children's timeouts and ENOENT backoffs, which concurrent command
+# crons wait out.
 _SHELL_PROBE_LOCK = threading.Lock()
 
 
@@ -848,12 +881,22 @@ def _shell_is_posix_strict(shell: str) -> bool:
     trusted-path lookup in ``_resolve_command_shell``. If a future change ever
     widens that resolver to consult PATH again, the sandbox wrap here still
     denies an agent-planted shim the un-isolated execution it would need.
+
+    A pass is cached for the life of the process. A failure is cached for
+    ``_POSIX_STRICT_RETRY_SECS`` and then probed again, under the same lock, so
+    a failure that passes on its own does not refuse command crons until a
+    gateway restart. A sandbox backend ``detect_backend`` cached as ``none`` is
+    not such a failure: unless ``agent.sandbox_allow_unsandboxed_exec`` lets the
+    probe run unconfined, ``wrap_argv`` refuses every re-probe on it until a
+    restart, which is why ``_no_command_shell_message`` says so.
     """
 
     with _SHELL_PROBE_LOCK:
         cached = _POSIX_STRICT_CACHE.get(shell)
-        if cached is not None:
-            return cached
+        if cached is True:
+            return True
+        if cached is not None and _now() - cached < _POSIX_STRICT_RETRY_SECS:
+            return False
         for brace_off in (False, True):
             if _probe_one_form(shell, brace_off):
                 # Record the form only once it has PASSED, and record nothing on the
@@ -865,7 +908,7 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
-        _POSIX_STRICT_CACHE[shell] = False
+        _POSIX_STRICT_CACHE[shell] = _now()
         return False
 
 
@@ -951,9 +994,13 @@ def _no_command_shell_message() -> str:
         "command past what the storage-time vet gate checked). Neither passed on "
         "this host: the shell is missing, expands braces even with `+B`, or the "
         "OS sandbox refused to start the probe. Use a script cron or an LLM "
-        "`message` cron until that is fixed. The probe result is kept for the "
-        "life of the gateway process, so restart the gateway after fixing the "
-        "shell."
+        "`message` cron until that is fixed. A failed probe is believed for "
+        f"{int(_POSIX_STRICT_RETRY_SECS // 60)} minutes and then run again by the "
+        "next command cron, so a fixed shell or a probe that failed once (a "
+        "timeout on a busy host, a refused fork) needs no gateway restart. A "
+        "sandbox backend that failed its own check is different: that result is "
+        "kept until the gateway restarts, so once the sandbox works, restart Kiro "
+        "Crew (`kirocrew restart`, or quit and reopen the app)."
     )
 
 

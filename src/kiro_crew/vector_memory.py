@@ -339,7 +339,9 @@ def _semantic_scoring_max_bytes() -> int:
     floor = _SEMANTIC_SCORING_MAX_BYTES
     ceiling = _SEMANTIC_SCORING_CEILING_MULTIPLE * floor
     try:
-        from kiro_crew.subagent import _available_memory_gb
+        # The standalone reader answers from the owner without loading the sub-agent
+        # manager (about 1,000 modules), and follows a patch of the facade.
+        from kiro_crew.subagent_standalone import _available_memory_gb
 
         available_gb = _available_memory_gb()
     except Exception:  # pragma: no cover - defensive; the probe must never raise here
@@ -1102,6 +1104,7 @@ class VectorMemoryStore:
         source: str,
         *,
         expect_value_json: str | None = None,
+        refuse_source: str | None = None,
         superseded_by: str | None = None,
         supersede_reason: str | None = None,
     ) -> bool:
@@ -1111,6 +1114,7 @@ class VectorMemoryStore:
             key,
             source,
             expect_value_json=expect_value_json,
+            refuse_source=refuse_source,
             superseded_by=superseded_by,
             supersede_reason=supersede_reason,
         )

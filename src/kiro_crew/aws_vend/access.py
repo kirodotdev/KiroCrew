@@ -92,15 +92,16 @@ async def answer(session_key: str, args: Any) -> dict[str, Any]:
     where = f"profile={normal['profile'] or '-'}"
     approval = state.take_approval(session_key, normal)
     if approval is None:
-        detail = state.unresolved_detail(normal)
-        if detail == resolve.NOT_SERVED:
-            return _refuse(session_key, where, detail, "not_served")
-        if detail is not None:
+        ask = state.unresolved(normal)
+        if ask is not None and not ask.served:
+            reason = f"{ask.detail} {resolve.NOT_SERVED_STEP}"
+            return _refuse(session_key, where, reason, "not_served")
+        if ask is not None:
             return _refuse(
                 session_key,
                 where,
                 f"{profile_label(normal['profile'])} did not resolve on this host"
-                + (f" ({redact(detail)[:300]})" if detail else "")
+                + (f" ({redact(ask.detail)[:300]})" if ask.detail else "")
                 + f". {resolve.OWNER_STEP}",
                 "not_resolved",
             )

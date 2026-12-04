@@ -22,8 +22,8 @@ import { KindPills } from './memoryPage/KindPills'
 import type { KindTab } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
-  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, screenRectToBox, showsNodes, drawnInBox, DRAW_MARGIN, followOffset,
-  morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type View,
+  FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, NODE_BUDGET, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, showsNodes, drawnInBox, DRAW_MARGIN, followOffset,
+  morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, PAGE_ROWS, gridStep, tilesFor } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
@@ -70,6 +70,11 @@ export const MOTION_GRACE_MS = 250
 const REFRESH_RANK = { camera: 0, tiles: 1, reset: 2 } as const
 /** Longest the last picture is kept while a re-read's tiles come in. */
 const HOLD_MAX_MS = 15_000
+/** About how often the tab reads all its memories again whatever the `revision`
+ *  says, checked at each poll on the tab's own clock, which runs only while the
+ *  tab does. That read asks the server to reconcile first, so a write that
+ *  bypasses Kiro Crew's own memory writers shows within it. */
+const REREAD_AFTER_MS = 10 * 60_000
 /** Tile reads in flight at once. */
 const FETCH_LANES = 4
 /** The zoom controls' corner (bottom-3 right-3, Fit above a vertical +/− group),
@@ -151,6 +156,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cacheRef = useRef(new NodeCache())
   const colorsRef = useRef<GraphColors | null>(null)
   const hoveredRef = useRef<number | null>(null)
+  /** The shown set cosmos.gl last picked a point against: at a press, and at each new
+   *  hover. Its click passes that pick's index, so a set that changes between the
+   *  press and the click must not be read with it. */
+  const pickedShownRef = useRef<Shown | null>(null)
   const reduced = useReducedMotion()
   /** The light a memory read spreads (graphActivityRunner). */
   const activityRef = useRef<ActivityRunner | null>(null)
@@ -238,15 +247,22 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   focusRef.current = focusId
   const [tick, setTick] = useState(0)
   /** A node, search or box read that failed, with the step that tries it again. */
-  const [liveError, setLiveError] = useState<{ error: unknown; retry: () => void } | null>(null)
+  const [liveError, setLiveError] = useState<{ error: unknown; retry: () => void; tiles?: true } | null>(null)
   /** The canvas could not load or start (no WebGL, a failed chunk). */
   const [canvasError, setCanvasError] = useState<unknown>(null)
   /** Bumped by Refresh, so the search runs again too. */
   const [reloads, setReloads] = useState(0)
 
+  /** The next overview read asks the server to reconcile first: set by Refresh
+   *  and the periodic full re-read, never by a plain poll. */
+  const reconcileRef = useRef(false)
   const overviewRead = useQuery({
     queryKey: ['memory-graph', 'overview', store],
-    queryFn: () => api.memoryGraphOverview(store),
+    queryFn: () => {
+      if (!reconcileRef.current) return api.memoryGraphOverview(store)
+      // Cleared once answered, so a read that was cancelled and asked again still asks.
+      return api.memoryGraphOverview(store, { reconcile: true }).then(r => { reconcileRef.current = false; return r })
+    },
     // The first open of a store starts its layout build: check again until it is in.
     refetchInterval: q => (q.state.data?.status === 'building' ? 1000 : false),
   })
@@ -267,6 +283,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   totalRef.current = selectedTotal
   /** The full build the drawn positions came from; a reply from another one means it moved. */
   const layoutRef = useRef(overview?.layout)
+  /** The overview `revision` the cached nodes were read under; cleared to read them again. */
+  const revisionRef = useRef(overview?.revision)
+  /** When the tab last started reading all its memories (the tab's one clock). */
+  const readAtRef = useRef(0)
+  /** A tile read failed: its notice shows only while a tile in view is missing.
+   *  `nodes` says the view draws memories; over clusters no tile is missing. */
+  const settleTileNotice = useCallback((nodes: boolean) => {
+    const visible = neededTiles(viewRef.current, sizeRef.current, kindsRef.current, boundsRef.current, totalRef.current, true)
+    if (!nodes || visible.tiles.every(t => cacheRef.current.has(`${visible.kindKey}|${t.key}`))) setLiveError(e => (e?.tiles ? null : e))
+  }, [])
 
   // ---- drawing -------------------------------------------------------------
 
@@ -321,6 +347,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     }
     return w
   }, [])
+  /** The memory each topic name stood on in the last placement (scanOnScreen), by topic. */
+  const topicAnchorRef = useRef(new Map<number, string>())
   const placeOverlay = useCallback((keepPrevious = false) => {
     const shown = shownRef.current, view = viewRef.current, size = sizeRef.current
     // A topic is named over its cluster in a deeper shade of the cluster's colour, as data maps do.
@@ -334,8 +362,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const lit = fadeRef.current.to
     // The names on screen now: a settle keeps them first and adds others only where there is room.
     const shownIds = new Set(labelsRef.current.map(l => l.id))
-    const topics = () => {
-      const named = clusters.filter(c => c.label && c.count > 0 && (!lit || lit.clusters.has(c.id)))
+    // `anchors` stands each name on a drawn memory of its topic instead of the topic's
+    // centre, and leaves out a topic with none on screen.
+    const topics = (anchors?: Map<number, TopicAnchor>) => {
+      const named = clusters.filter(c => c.label && c.count > 0 && (!lit || lit.clusters.has(c.id)) && (!anchors || anchors.has(c.id)))
       const order = topicOrder(named, view, size, boundsRef.current, zoom)
       const px = topicPx(size.width)
       return named.map((c, i) => {
@@ -343,26 +373,26 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const lines = topicLinesFor(hits ? litTopic(c.label!, fmtNumber(hits)) : c.label!, line => widthOf(line, px, true), topicLinePx(size.width), 2 * c.r * view.k)
         // A name already shown keeps its place while its cluster stays in view and big enough.
         const keep = shownIds.has(`c${c.id}`) && 2 * c.r * view.k >= KEEP_TOPIC_PX
-        return { id: `c${c.id}`, at: toScreen(view, size, c), text: lines.join(' '), lines, rank: -order[i] + (keep ? KEEP_RANK : 0), kept: keep, px, color: tint.get(c.id), centred: true, room: 2 * c.r * view.k }
+        const a = anchors?.get(c.id)
+        return { id: `c${c.id}`, at: a?.at ?? toScreen(view, size, c), anchor: a?.id, text: lines.join(' '), lines, rank: -order[i] + (keep ? KEEP_RANK : 0), kept: keep, px, color: tint.get(c.id), centred: true, room: 2 * c.r * view.k }
       })
     }
     let cands: LabelCandidate[]
     let marks: ScreenMark[] = []
+    // In the memories view a topic's name stands on one of its memories on screen:
+    // its centre may lie between them (a small topic's, or any zoomed in close).
+    let anchors: Map<number, TopicAnchor> | undefined
     if (shown.mode === 'clusters') cands = topics()
     else {
       const markPx = dotPx(view, size, boundsRef.current)
       // Only what is on screen is counted and named: cutting a label for each of
       // tens of thousands of memories cost a settle hundreds of ms on a phone.
       // While a set is lit, only its hits are named.
-      const seen: { n: GraphNodeRow; at: { x: number; y: number } }[] = []
-      for (const n of shown.items) {
-        if (lit && !lit.glow.has(n.id)) continue
-        const at = toScreen(view, size, n)
-        if (at.x >= 0 && at.y >= 0 && at.x <= size.width && at.y <= size.height) seen.push({ n, at })
-        if (seen.length > DENSE_LABELS) break
-      }
+      const scan = scanOnScreen(shown.items, view, size, new Map(clusters.map(c => [c.id, toScreen(view, size, c)])), topicAnchorRef.current, DENSE_LABELS + 1, lit ? n => !lit.glow.has(n.id) : undefined)
+      const seen = scan.seen
+      anchors = scan.anchors
       // A dense view names its topics; single memories get names once few are on screen.
-      if (seen.length > DENSE_LABELS) cands = topics()
+      if (scan.count > DENSE_LABELS) cands = topics(anchors)
       else {
         // Each memory is named by its short title over at most two lines, never
         // cut: one that does not fit, or would cover others, is left unnamed.
@@ -381,10 +411,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const grid = labelGrid(size, topicLinePx(size.width), nameH)
     const placed = placeLabels(cands, size, budget, widthOf, marks, marks.length ? undefined : grid, avoid)
     // A sparse view can have no title that fits; keep naming its topics then.
-    const next = placed.length ? placed : placeLabels(topics(), size, MAX_LABELS, widthOf, [], grid, avoid)
+    const next = placed.length ? placed : placeLabels(topics(anchors), size, MAX_LABELS, widthOf, [], grid, avoid)
     // A camera move may leave every topic anchor off screen before any title
     // fits. Hold the last names until there is a replacement, not an empty set.
-    if (next.length || !keepPrevious) setLabels(next)
+    if (next.length || !keepPrevious) {
+      topicAnchorRef.current = new Map(next.flatMap(l => (l.anchor ? [[Number(l.id.slice(1)), l.anchor] as const] : [])))
+      setLabels(next)
+    }
   }, [clusters, setLabels, widthOf])
 
   const linksRef = useRef<DrawnLink[]>([])
@@ -526,8 +559,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /**
    * Show clusters or nodes for the current view. Entering the node view opens
    * each cluster: its nodes start at the cluster's centre and move to their own
-   * places (instant with reduced motion). False when a running motion made it wait:
-   * it then runs at the motion's end, and its caller must not act as if it had run.
+   * places (instant with reduced motion). False when it waited: for a running motion
+   * (it then runs at the motion's end) or for a re-read's hold that keeps the last
+   * picture; its caller must not act as if it had run.
    */
   const refreshShown = useCallback((reason: 'camera' | 'tiles' | 'reset' = 'reset'): boolean => {
     const g = cosmosRef.current
@@ -554,7 +588,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // picture stays until every tile in view is back, so the graph never shows
     // a few tiles of the whole; then each mark moves from where it was.
     const hold = holdRef.current
-    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return true
+    if (hold && performance.now() - hold.at < HOLD_MAX_MS && nodeLevel && before.mode === 'nodes' && !tiles.tiles.every(cached)) return false
     holdRef.current = null
     // Lights index the drawn memories of one build: another build's marks start dark.
     const newBuild = drawnLayoutRef.current !== undefined && drawnLayoutRef.current !== layoutRef.current
@@ -679,9 +713,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     swapFrame.current = window.setTimeout(swap, wait)
   }, [])
   const fetchVisible = useCallback(() => {
+    const nodes = wholeRef.current || showsNodes(viewRef.current, sizeRef.current, clusters)
+    // Every view change asks the notice rule first, even while a pass is in flight.
+    settleTileNotice(nodes)
     const pass = passRef.current
     if (pass.running) { pass.again = true; return }
-    if (!wholeRef.current && !showsNodes(viewRef.current, sizeRef.current, clusters)) return
+    if (!nodes) return
     const gen = fetchGen.current
     // One filter per tile read: a reply is stored under the filter it was asked for.
     const askKinds = kindsRef.current
@@ -713,6 +750,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const visible = neededTiles(viewRef.current, sizeRef.current, kindsRef.current, boundsRef.current, totalRef.current, true)
         const keep = new Set(visible.tiles.map(t => `${visible.kindKey}|${t.key}`))
         cacheRef.current.add(key, rows, keep)
+        settleTileNotice(true)
         swapIn()
       } finally {
         inflight.current.delete(key)
@@ -722,12 +760,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       for (let tile = queue.shift(); tile; tile = queue.shift()) await readTile(tile)
     })
     void Promise.all(lanes).catch(error => {
-      if (gen === fetchGen.current) setLiveError({ error, retry: fetchVisible })
+      if (gen === fetchGen.current) setLiveError({ error, retry: fetchVisible, tiles: true })
     }).finally(() => {
       pass.running = false
       if (pass.again) { pass.again = false; liveFns.current.fetchVisible() }
     })
-  }, [clusters, store, swapIn])
+  }, [clusters, settleTileNotice, store, swapIn])
 
   /**
    * Every view change, at most once a frame: move the camera, swap clusters and
@@ -760,7 +798,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const nodesShown = shownRef.current.mode === 'nodes'
     // A view that left the memories handed to the canvas picks them again at once.
     const outgrown = (nodesNow || (handMoving && nodesShown)) && drawnBox !== null && !contains(drawnBox.box, visibleBox(viewRef.current, sizeRef.current))
-    // A pick that waits for a motion leaves this zoom frame to the repaint below.
+    // A pick that waits for a motion or a re-read's hold leaves this zoom frame to the repaint below.
     const picked = ((!handMoving && nodesShown !== nodesNow) || outgrown) && refreshShown('camera')
     if (!picked && lastK.current !== viewRef.current.k) {
       // Dots and cluster discs are sized and inked by zoom, so a zoom repaints them; a
@@ -868,17 +906,42 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     window.addEventListener(MEMORY_ACTIVITY_EVENT, onRead)
     return () => window.removeEventListener(MEMORY_ACTIVITY_EVENT, onRead)
   }, [store])
-  // Every successful overview refresh can change node text or membership without
+  // A successful overview refresh can change node text or membership without
   // moving the layout. React Query may share an identical overview object.
+  // The server's `revision` moves with every change made through Kiro Crew's own
+  // memory writers that the server's cheap check sees (the store's file stamp,
+  // then its revision counter), so an answer at the revision the cache was read
+  // under keeps everything drawn. About every REREAD_AFTER_MS while the tab runs
+  // (checked at each poll), and on Refresh, the overview is asked again with
+  // `reconcile`, so the server reconciles whatever the stamps say, and that
+  // answer reads every memory again. An answer without a revision (an older
+  // gateway) reads the nodes again.
   useEffect(() => {
     const was = layoutRef.current
+    const wasRevision = revisionRef.current
     layoutRef.current = overview?.layout
+    revisionRef.current = overview?.revision
     if (relayoutPending.current) {
       // The relayout already dropped the cache and the selection; draw the new build.
       relayoutPending.current = false
+      readAtRef.current = performance.now()
       if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
       return
     }
+    const fresh = performance.now() - readAtRef.current < REREAD_AFTER_MS
+    if (!fresh && wasRevision !== undefined && overview?.revision !== undefined && was === overview?.layout) {
+      // The backstop: reconcile first, then read under the answer that brings.
+      revisionRef.current = undefined
+      reconcileRef.current = true
+      void refetch()
+      return
+    }
+    if (wasRevision !== undefined && wasRevision === overview?.revision && was === overview?.layout) {
+      // Only a tile that never arrived (a failed read) is asked for again.
+      if (cosmosRef.current) liveFns.current.fetchVisible()
+      return
+    }
+    readAtRef.current = performance.now()
     if (was !== undefined) {
       fetchGen.current++
       if (was !== overview?.layout) clearSelection()
@@ -893,7 +956,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       cacheRef.current.clear()
       if (cosmosRef.current) { liveFns.current.refreshShown(); liveFns.current.fetchVisible() }
     }
-  }, [clearSelection, overview, overviewRead.dataUpdatedAt])
+  }, [clearSelection, overview, overviewRead.dataUpdatedAt, refetch])
 
   // ---- the canvas ---------------------------------------------------------
 
@@ -963,6 +1026,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       onPointMouseOver: (index) => {
         const item = shownRef.current.items[index]
         hoveredRef.current = index
+        pickedShownRef.current = shownRef.current
         // A finger has no hover: a mark under it while panning names nothing.
         if (!item || touchInputRef.current) return
         const at = toScreen(viewRef.current, sizeRef.current, item)
@@ -986,7 +1050,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       onTransitionEnd: () => endMotion(null),
       onPointMouseOut: () => { hoveredRef.current = null; hoverShownRef.current = false; setHover(null); liveFns.current.paintLinks(); draw() },
       onPointClick: (index) => {
-        const shown = shownRef.current
+        // The index is cosmos.gl's pick at the press (or a later hover), so it names a
+        // memory of the set shown then, even when the set changed before the click.
+        const shown = pickedShownRef.current ?? shownRef.current
         const item = shown.items[index]
         if (!item) return
         if (shown.mode === 'clusters') {
@@ -1083,7 +1149,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     })
     cancelGesture.current = cancel
     const notePointer = (e: PointerEvent) => { touchInputRef.current = e.pointerType === 'touch' }
-    el.addEventListener('pointerdown', notePointer, true)
+    // Capture runs before cosmos.gl's own pointerdown, which picks against the set shown now.
+    const notePress = (e: PointerEvent) => { notePointer(e); pickedShownRef.current = shownRef.current }
+    el.addEventListener('pointerdown', notePress, true)
     el.addEventListener('pointermove', notePointer, true)
     // Recolour live when the user switches light/dark (`<html data-theme>`).
     const themeObserver = new MutationObserver(() => {
@@ -1095,7 +1163,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     teardown = () => {
       activity.dispose(); activityRef.current = null
       detach(); cancelGesture.current = null; themeObserver.disconnect()
-      el.removeEventListener('pointerdown', notePointer, true); el.removeEventListener('pointermove', notePointer, true)
+      el.removeEventListener('pointerdown', notePress, true); el.removeEventListener('pointermove', notePointer, true)
+      pickedShownRef.current = null
       g.destroy(); cosmosRef.current = null
       // destroy() ends a running motion with no signal: nothing waits on this graph.
       resetMotion()
@@ -1257,6 +1326,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const reload = () => {
     setLiveError(null)
     fetchGen.current++; clearSelection()
+    // The user asked: the server reconciles first, and the nodes are read again
+    // whatever revision comes back.
+    revisionRef.current = undefined
+    reconcileRef.current = true
     setReloads(n => n + 1)
     void refetch()
   }
@@ -1338,7 +1411,7 @@ function GraphLabels({ sink, initial, track }: { sink: React.MutableRefObject<(l
   const reduced = useReducedMotion()
   useLayoutEffect(() => { sink.current = setLabels; return () => { sink.current = () => {} } }, [sink])
   return <div data-testid="memory-graph-labels"><AnimatePresence initial={false}>
-    {labels.map(l => <GraphLabel key={`${l.id}:${l.text}`} label={l} reduced={reduced} track={track} />)}
+    {labels.map(l => <GraphLabel key={`${l.id}:${l.anchor ?? ''}:${l.text}`} label={l} reduced={reduced} track={track} />)}
   </AnimatePresence></div>
 }
 

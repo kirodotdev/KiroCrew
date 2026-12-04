@@ -1,4 +1,4 @@
-"""The Goals tab's Usage section: ``GET /api/members/{slug}/usage``.
+"""The Bot's Usage card: ``GET /api/members/{slug}/usage``.
 
 What these tests pin:
 
@@ -14,6 +14,8 @@ What these tests pin:
   every key a run is filed by, and a reply typed in a tab linked to one counts by
   its ``transcript``; a job store present but unusable says ``partial``, and no
   job id reaches the answer;
+* ``last_used`` is the newest counted row's time, chosen by the parsed epoch and
+  sent as UTC, ``None`` when the period counts no row;
 * the route keeps the goals GET's gate: another Bot's binding, an app caller and
   an unknown period all get no figures.
 """
@@ -22,7 +24,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -77,15 +79,19 @@ def _midday_today(now: float) -> float:
     return midnight.timestamp() + (now - midnight.timestamp()) / 2
 
 
-def _row(slot: str, at: float, **usage: Any) -> None:
-    """One per-turn row through the product's writer, stamped *at*.
+def _row(slot: str, at: float, tz: timezone | None = None, **usage: Any) -> None:
+    """One per-turn row through the product's writer, stamped *at* (in *tz*, else local).
 
     Keyed by the bare slot key, as ``turn_stats`` writes a dashboard turn
     (``persist_token_record_async(slot.key, ...)``), a worker session's included.
     """
-    when = datetime.fromtimestamp(at).astimezone()
+    when = datetime.fromtimestamp(at, tz) if tz else datetime.fromtimestamp(at).astimezone()
     record = usage_rows._build_token_record(slot, "auto", TurnUsage(**usage), "acp", when)
     usage_rows._write_token_record(record, when)
+
+
+def _utc(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).isoformat()
 
 
 def _bind(member: str, created: float) -> tuple[str, str]:
@@ -191,6 +197,7 @@ def test_a_worker_bound_on_the_fold_is_counted_by_its_key(_floor_monkeypatch, _n
         "model_calls": None,
         "input_tokens": None,
         "output_tokens": None,
+        "last_used": _utc(_now - DAY),
     }
     # The request path never folds cold, and reads the Bot's own thread fold.
     assert asked == [(slot, "workstreams", False)]
@@ -224,6 +231,7 @@ def test_a_dollar_billed_period_reports_cost_and_no_credits(_floor_monkeypatch, 
         "model_calls": 3,
         "input_tokens": 1200,
         "output_tokens": 300,
+        "last_used": _utc(_now - DAY),
     }
 
 
@@ -478,3 +486,66 @@ def test_a_missing_job_store_is_no_jobs_not_at_least(_floor_monkeypatch, _now):
     (cron_mod.config_dir() / _CRONS_FILE).unlink()
     usage = _get(slug)[2]["usage"]
     assert usage["partial"] is False and usage["credits"] == 1.0
+
+
+def test_last_used_is_the_newest_counted_row_of_thread_worker_and_job(_floor_monkeypatch, _now):
+    _seed_member_id()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot, WORKER))
+    _store(_job(JOB, member_id=MEMBER_ID))
+    at = float(int(_now))
+    _row(slot, at - 3 * 3600, credits=1.0)
+    _row(WORKER, at - 2 * 3600, credits=1.0)
+    _row(f"cron:{JOB}:9f8e7d6c", at - 3600, credits=1.0)
+    status, text, body = _get(slug)
+    assert status == 200, text
+    assert body["usage"]["last_used"] == _utc(at - 3600)
+    _row(WORKER, at - 60, credits=1.0)
+    assert _get(slug)[2]["usage"]["last_used"] == _utc(at - 60)
+    assert WORKER not in text and JOB not in text
+
+
+def test_last_used_is_chosen_by_epoch_across_a_dst_change(_floor_monkeypatch, _now):
+    """01:30 EDT, then 01:10 EST forty minutes later: the newer stamp is the smaller string."""
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    newer = float(int(_now)) - 3600
+    older = newer - 40 * 60
+    edt, est = timezone(timedelta(hours=-4)), timezone(timedelta(hours=-5))
+    _row(slot, older, edt, credits=1.0)
+    _row(slot, newer, est, credits=1.0)
+    stamps = [
+        json.loads(line)["ts"]
+        for path in usage_rows._shards_in_window(7)
+        for line in path.read_text().splitlines()
+    ]
+    assert min(stamps) == datetime.fromtimestamp(newer, est).isoformat()
+    last_used = _get(slug)[2]["usage"]["last_used"]
+    assert last_used == _utc(newer) and last_used.endswith("+00:00")
+
+
+def test_another_bots_newer_row_does_not_move_last_used(_floor_monkeypatch, _now):
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    _row(slot, _now - DAY, credits=1.0)
+    _row(members_mod.DM_SLOT_KEY_PREFIX + "someone-else", _now - 60, credits=5.0)
+    _row(OTHER, _now - 60, credits=5.0)
+    assert _get(slug)[2]["usage"]["last_used"] == _utc(_now - DAY)
+
+
+@pytest.mark.parametrize("seed", ["none", "before-the-binding", "before-the-period", "another-bot"])
+def test_last_used_is_null_when_the_period_counts_no_row(_floor_monkeypatch, _now, seed: str):
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    days = 30 if seed == "before-the-binding" else 1
+    if seed == "before-the-binding":
+        _row(slot, _now - 5 * DAY, credits=1.0)
+    elif seed == "before-the-period":
+        _row(slot, _now - 2 * DAY, credits=1.0)
+    elif seed == "another-bot":
+        _row(OTHER, _now - 60, credits=1.0)
+    usage = _get(slug, days)[2]["usage"]
+    assert usage["status"] == "reported" and usage["last_used"] is None

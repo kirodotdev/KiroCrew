@@ -338,12 +338,21 @@ const MCP_TITLE_RES: RegExp[] = [
   /^mcp__(.+?)__(\w+)$/,
 ]
 
+/** claude-agent-acp's title for an MCP call, `<server>: <tool>`. A sentence can
+ *  take the same shape, so it names a tool only when the pair is one of Kiro
+ *  Crew's own (`declaredMcpToolTitle`). */
+const MCP_SPACED_TITLE_RE = /^([a-z0-9][\w.-]*): (\w+)$/i
+
 /** `(server, tool)` named by an MCP-shaped title, or undefined. */
 export function mcpIdentityFromTitle(title: string): { server: string; tool: string } | undefined {
   const t = (title || '').trim()
   for (const re of MCP_TITLE_RES) {
     const m = t.match(re)
     if (m) return { server: m[1], tool: m[2] }
+  }
+  const spaced = t.match(MCP_SPACED_TITLE_RE)
+  if (spaced && declaredMcpToolTitle(spaced[1], spaced[2]) !== undefined) {
+    return { server: spaced[1], tool: spaced[2] }
   }
   return undefined
 }

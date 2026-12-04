@@ -140,7 +140,7 @@ describe('ChatPane composer chips in Split View', () => {
       const chip = await screen.findByTestId('composer-project-chip')
       expect(chip).toHaveTextContent(/^demo$/)
       // The pane's own folder's branch: the main chat holds '/work/main'.
-      const copy = await screen.findByRole('button', { name: 'Copy branch name feat/pane-chips' })
+      const copy = await screen.findByRole('button', { name: 'Copy Git branch feat/pane-chips' })
       expect(projectGit.mock.calls).toEqual([['/work/demo']])
       expect(chip.getAttribute('aria-label')).toMatch(/feat\/pane-chips/)
       fireEvent.click(copy)

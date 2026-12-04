@@ -11,6 +11,8 @@ const P1: PasteBlock = { id: 'p1', seq: 1, lines: 3, content: 'one\ntwo\nthree' 
 const P2: PasteBlock = { id: 'p2', seq: 2, lines: 3, content: 'x\ny\nz' }
 const T1 = '[ Paste #1 · 3 lines ]'
 const T2 = '[ Paste #2 · 3 lines ]'
+const P3: PasteBlock = { id: 'p3', seq: 3, lines: 2, content: '```python\na = 1\nb = 2\n```' }
+const T3 = '[ Paste #3 · 2 lines ]'
 const QUOTE: MessageQuote = { role: 'assistant', text: 'the earlier answer' }
 const Q = quoteBlock(QUOTE)
 const REF = { key: 'dashboard:s-1', title: 'Old chat', messages: 2 }
@@ -49,6 +51,8 @@ const ROWS: Row[] = [
   { name: 'session links are appended to both texts', mode: 'send', input: { text: 'about this', sessionRefs: [REF] }, wire: `about this\n\n${LINK}`, bubble: `about this\n\n${LINK}`, meta: {}, typedOnly: false, inlined: 'about this' },
   { name: 'steer appends session links to its one text', mode: 'steer', input: { text: 'now', sessionRefs: [REF] }, wire: `now\n\n${LINK}`, bubble: `now\n\n${LINK}`, meta: {}, typedOnly: false },
   { name: 'a paste expands on the wire; the bubble keeps the token and the block', mode: 'send', input: { text: `a ${T1} b`, pastes: [P1] }, wire: 'a one\ntwo\nthree b', bubble: `a ${T1} b`, meta: { pastes: [P1] }, pastes: [P1], stored: true, typedOnly: false, inlined: `a ${T1} b` },
+  { name: 'a fenced paste goes on lines of its own on the wire', mode: 'send', input: { text: `see ${T3} please`, pastes: [P3] }, wire: `see \n${P3.content}\n please`, bubble: `see ${T3} please`, meta: { pastes: [P3] }, pastes: [P3], stored: true, typedOnly: false },
+  { name: 'a shorter fenced paste inside a longer typed fence keeps its literal fences', mode: 'send', input: { text: `\`\`\`\`markdown\n${T3}\n\`\`\`\``, pastes: [P3] }, wire: `\`\`\`\`markdown\n${P3.content}\n\`\`\`\``, bubble: `\`\`\`\`markdown\n${T3}\n\`\`\`\``, meta: { pastes: [P3] }, pastes: [P3], stored: true, typedOnly: false },
   { name: 'a block whose token left the text is pruned from both texts', mode: 'send', input: { text: `only ${T2}`, pastes: [P1, P2] }, wire: 'only x\ny\nz', bubble: `only ${T2}`, meta: { pastes: [P2] }, pastes: [P2], stored: true, typedOnly: false },
   // A block whose token left the text expands nowhere -- not even inside a
   // staged FILE PATH that happens to spell its token, where expanding it would
