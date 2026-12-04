@@ -22952,7 +22952,6 @@
     "copy_copied": "Kopiert {{n}}",
     "copy_existing": "Schon vorhanden {{n}}",
     "copy_kept_own": "Eigene von {{store}} behalten {{n}}",
-    "copy_cutoff": "Neuere Erinnerungen sind nicht enthalten. Kopiere erneut, um sie hinzuzufügen.",
     "copy_reason_disk_full": "Angehalten: Der Datenträger ist voll. Gib Speicherplatz frei und kopiere dann erneut.",
     "copy_reason_provider_active": "Angehalten: Ein Memory-Anbieter ersetzt den Speicher von {{target}}.",
     "copy_reason_bot_deleted": "Der Bot wurde gelöscht. Ein neuer Bot, der seinen Speicher übernimmt, kann das rückgängig machen.",

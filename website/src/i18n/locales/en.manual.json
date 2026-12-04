@@ -12478,7 +12478,6 @@
     "copy_copied": "Copied {{n}}",
     "copy_existing": "Already there {{n}}",
     "copy_kept_own": "Kept {{store}}'s own {{n}}",
-    "copy_cutoff": "Newer memories aren't included. Copy again to add them.",
     "copy_reason_disk_full": "Stopped: the disk is full. Free some space, then copy again.",
     "copy_reason_provider_active": "Stopped: a memory provider replaces {{target}}'s memory.",
     "copy_reason_bot_deleted": "The bot was deleted. A new bot that takes over its memory can undo this.",

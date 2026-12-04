@@ -3368,8 +3368,7 @@ the copy read through what it reads (rowids of each table's cutoff range, or
 entries of a named list) of `span`, so `percent` is real progress while the
 number of matching memories stays unknown until the end. The reply carries the
 store's `epoch`; each view carries `store_epoch`, `checked`, `span`,
-`percent`, `cutoff` (a "select all matching" copy, whose page line says that
-memories added after its start are not copied), the counts, the undo's
+`percent`, `cutoff` (a "select all matching" copy), the counts, the undo's
 `forgot`, `kept`, `absent`, `unchecked` and `left`, `run`,
 `seq`, `revision`, `reason` (why it ended), `copy_reason` (once an undo starts,
 why the copy itself ended), `blocked` (why Undo is off now on a finished job
@@ -3402,10 +3401,8 @@ undo it, which is when Undo shows. Each row is titled
 Already there N", then each of "Kept {bot}'s own N", "Forgotten at the source
 N" and "Failed N" only when not zero; an undo line reads "Undoing N%" while it
 runs, then "Removed N" and each of "Kept (changed since) N", "Already gone N"
-and "Not checked, left in place N" when not zero. A "select all matching"
-copy also says that memories added after its start time are not copied, until
-it is undone. A copying or undoing row carries the dashboard's `Progress`
-bar, determinate from the view (`percent`; reached of the copies the undo
+and "Not checked, left in place N" when not zero. A copying or undoing row
+carries the dashboard's `Progress` bar, determinate from the view (`percent`; reached of the copies the undo
 reaches), shown below 100% until the server says done (`barValue`), with
 `aria-valuenow` and a value label; done, undone and ended rows carry none,
 and while Start has not answered the press line shows the same component

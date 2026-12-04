@@ -22402,7 +22402,6 @@
     "copy_copied": "コピー済み {{n}} 件",
     "copy_existing": "既にある {{n}} 件",
     "copy_kept_own": "{{store}} 側のものを保持 {{n}} 件",
-    "copy_cutoff": "新しい記憶は含まれていません。追加するには、もう一度コピーしてください。",
     "copy_reason_disk_full": "停止：ディスクがいっぱいです。空き容量を作ってから、もう一度コピーしてください。",
     "copy_reason_provider_active": "停止：メモリプロバイダーが {{target}} の記憶を置き換えています。",
     "copy_reason_bot_deleted": "ボットは削除されました。その記憶を引き継ぐ新しいボットなら元に戻せます。",

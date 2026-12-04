@@ -22402,7 +22402,6 @@
     "copy_copied": "복사됨 {{n}}개",
     "copy_existing": "이미 있음 {{n}}개",
     "copy_kept_own": "{{store}}의 것을 유지 {{n}}개",
-    "copy_cutoff": "새 기억은 포함되지 않습니다. 추가하려면 다시 복사하세요.",
     "copy_reason_disk_full": "멈춤: 디스크가 가득 찼습니다. 공간을 확보한 뒤 다시 복사하세요.",
     "copy_reason_provider_active": "멈춤: 메모리 제공자가 {{target}}의 기억을 대신합니다.",
     "copy_reason_bot_deleted": "봇이 삭제되었습니다. 그 기억을 넘겨받는 새 봇은 실행 취소할 수 있습니다.",

@@ -300,9 +300,6 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
     : ''
   const why = job.state === 'ended' ? reasonLine(job.reason) : ''
   const copyWhy = undo || job.phase === 'undone' ? reasonLine(job.copy_reason) : ''
-  // Rows added to the source after Start are left out: said while the copy reads, and after.
-  const cutoff = job.cutoff && job.started_at && (job.state === 'copying' || job.phase === 'done' || job.phase === 'ended')
-    ? t('memoryPage.copy_cutoff', { time: fmtDateTime(job.started_at) }) : ''
   // Why Undo is missing now, when the row still holds copies to undo: the
   // server's live check, a deleted bot, or another copy of the pair running.
   const offOnly = !readFailed && !job.actions.length && removable > 0 && (job.phase === 'done' || job.phase === 'undone' || job.phase === 'ended' || job.phase === 'undo_ended')
@@ -333,7 +330,6 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
       <p className="min-w-0 tabular-nums">{segments(undoLine)}</p>
       {bar !== null && job.state === 'undoing' && <Progress className="min-w-24 flex-1" value={bar} getValueLabel={() => barLabel} aria-label={title} />}
     </div>}
-    {cutoff && <p className="text-[12px] text-muted">{cutoff}</p>}
     {blockedLine && <p>{blockedLine}</p>}
     {staleUndo && <p>{t('memoryPage.copy_err_reload')}</p>}
     {error ? <ErrorNotice message={copyError(error)} askAgent /> : null}

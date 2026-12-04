@@ -22402,7 +22402,6 @@
     "copy_copied": "已复制 {{n}}",
     "copy_existing": "已存在 {{n}}",
     "copy_kept_own": "保留了 {{store}} 自己的 {{n}}",
-    "copy_cutoff": "不包含更新的记忆。要加上它们，请再复制一次。",
     "copy_reason_disk_full": "已停止：磁盘已满。腾出空间后再复制一次。",
     "copy_reason_provider_active": "已停止：记忆提供方接管了 {{target}} 的记忆。",
     "copy_reason_bot_deleted": "这个 bot 已被删除。新建 bot 时接管它的记忆，就能撤销。",

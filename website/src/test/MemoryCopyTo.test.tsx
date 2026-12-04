@@ -2,7 +2,6 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import i18next from 'i18next'
 import '../i18n/all'
 import { renderWithProviders } from './helpers'
-import { fmtDateTime } from '../i18n/format'
 import type { MemoryCopyJob } from '../types/memoryEditing'
 
 /**
@@ -327,20 +326,6 @@ describe('each row says what is happening and offers only what can work now', ()
     const row = await rowOf()
     expect(within(row).getByText(tx('copy_reason_unreadable', { store: 'reviewer' }))).toBeVisible()
     expect(within(row).getByText(n('copy_undone', 4))).toBeVisible()
-  })
-
-  it('says rows added after Start are not copied on a select-all copy, never on hand picks', async () => {
-    api.memoryCopyJobsOutgoing.mockResolvedValue(out(
-      view({ job_id: 'a'.repeat(32) }),
-      view({ job_id: 'b'.repeat(32), cutoff: false }),
-      view({ job_id: 'c'.repeat(32), phase: 'undone', state: 'undone', undo: { ...LEFT0, forgot: 5 } }),
-    ))
-    renderWithProviders(<Harness />)
-    const line = tx('copy_cutoff', { time: fmtDateTime('2026-12-02T10:00:45Z') })
-    expect(within(await rowOf('a'.repeat(32))).getByText(line)).toBeVisible()
-    expect(within(await rowOf('b'.repeat(32))).queryByText(line)).toBeNull()
-    // Once undone, the cutoff no longer matters.
-    expect(within(await rowOf('c'.repeat(32))).queryByText(line)).toBeNull()
   })
 
   it('a finished row whose Undo is off says why, and says nothing when there is nothing to undo', async () => {

@@ -23502,7 +23502,6 @@
     "copy_copied": "Copiados {{n}}",
     "copy_existing": "Ya estaban {{n}}",
     "copy_kept_own": "Se conservaron los de {{store}} {{n}}",
-    "copy_cutoff": "Los recuerdos más nuevos no se incluyen. Copia de nuevo para añadirlos.",
     "copy_reason_disk_full": "Detenida: el disco está lleno. Libera espacio y copia de nuevo.",
     "copy_reason_provider_active": "Detenida: un proveedor de memoria reemplaza la memoria de {{target}}.",
     "copy_reason_bot_deleted": "El bot se eliminó. Un bot nuevo que se quede con su memoria puede deshacer esto.",
