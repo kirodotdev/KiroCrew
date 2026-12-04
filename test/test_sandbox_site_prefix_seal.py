@@ -126,7 +126,10 @@ def test_an_enabled_user_site_is_created_so_it_can_be_sealed(
     user_site = tmp_path / "u" / "lib" / "site-packages"
     monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
     monkeypatch.setattr(site, "ENABLE_USER_SITE", enabled)
-    sandbox_tiers._ensure_enabled_user_site()
+    # The suite pins the function to a no-op (it would touch the real HOME); the real
+    # one runs here against the tmp path above.
+    ensure = sandbox_tiers._ensure_enabled_user_site
+    getattr(ensure, "__wrapped__", ensure)()
     assert user_site.is_dir() is enabled
 
 

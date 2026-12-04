@@ -33,6 +33,34 @@ def _forget_sandbox_exec_failure():
         clear()
 
 
+@per_test_guard
+def _no_user_site_created_in_the_real_home(_floor_monkeypatch):
+    """Building a live sandbox plan never creates the user site-packages in the real HOME.
+
+    ``sandbox_tiers._ensure_enabled_user_site`` creates the interpreter's user site when
+    it is enabled (a non-venv interpreter, as on CI), and ``site`` caches that path
+    from the real HOME at interpreter start. It is pinned to a no-op here, patched
+    through the facade so every module holding the name sees it; the real function
+    stays reachable as ``__wrapped__`` for the test that exercises it under a tmp path.
+    It also drops any ``gateway-site`` entry a test's ``ensure_data_home`` appended to
+    ``sys.path``, so the path does not grow with deleted temp directories.
+    """
+    from kiro_crew import sandbox, sandbox_tiers
+
+    real = sandbox_tiers._ensure_enabled_user_site
+
+    def _noop() -> None:
+        return None
+
+    _noop.__wrapped__ = real  # type: ignore[attr-defined]
+    _floor_monkeypatch.setattr(sandbox, "_ensure_enabled_user_site", _noop)
+    before = set(sys.path)
+    try:
+        yield
+    finally:
+        sys.path[:] = [p for p in sys.path if p in before or "gateway-site" not in p]
+
+
 #: The argument-less resolvers in ``sandbox_tiers`` that cache a value read from
 #: ``HOME``, the data home or the interpreter's site directories.
 _HOST_RESOLVER_CACHES = (
