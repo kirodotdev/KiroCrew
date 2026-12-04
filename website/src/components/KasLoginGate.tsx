@@ -17,7 +17,7 @@ import {
   type KasLoginLoopbackSession,
   type KasLoginStatus,
 } from '../api/client'
-import { ApiError, apiErrorCode, isPermissionRefusal } from '../api/apiError'
+import { apiErrorCode, isPermissionRefusal } from '../api/apiError'
 import { isUnansweredRead } from '../api/queryClient'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import {
@@ -29,12 +29,12 @@ import {
 } from './OnboardingChapterShell'
 import GithubLogo from './icons/GithubLogo'
 import { Btn } from './ui'
-import { initialCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
+import { initialCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
 import ErrorNotice from './ErrorNotice'
 import KasProfileChoice from './KasProfileChoice'
 import { copyToClipboard } from '../utils/clipboard'
 import { safeHref } from '../utils/safeHref'
-import { openAuthTab, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
+import { openAuthTab, refusalReason, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
 import { providerLabel, type KasLoginProvider } from './kasProviderLabel'
 import googleMarkUrl from '../assets/google-mark.svg'
 import awsMarkUrl from '../assets/aws-mark.svg'
@@ -59,16 +59,6 @@ const SSO_ERROR_ID = 'kas-sso-begin-error'
 const SSO_PREFILLED_ID = 'kas-sso-start-url-prefilled'
 const SSO_LOCAL_AGENT_OFF_ID = 'kas-sso-local-agent-off'
 
-/** The `reason` a begin refusal's JSON body names (the start-URL rule it broke), or ''. */
-function refusalReason(err: unknown): string {
-  if (!(err instanceof ApiError)) return ''
-  try {
-    const reason = (JSON.parse(err.body || '{}') as { reason?: unknown }).reason
-    return typeof reason === 'string' ? reason : ''
-  } catch {
-    return ''
-  }
-}
 
 /** A begin refusal the SSO form fixes, said from the catalog in the user's
  *  language, or '' to show the gateway's text: that text is English, and after an
@@ -472,7 +462,7 @@ function Chooser({
   const organisationOnly = useContext(OrganisationOnlyContext) || gatewayOrganisationOnly
   const onSkip = useContext(SkipContext)
   const [ssoOpen, setSsoOpen] = useState(organisationOnly)
-  // Seeded from the last company sign-in submitted on this browser, else the
+  // Seeded from the last company sign-in that succeeded on this browser, else the
   // gateway's default portal, so a person need not look the URL up.
   const [initial] = useState(() => initialCompanySignIn(companyDefault))
   const [startUrl, setStartUrl] = useState(initial.startUrl)
@@ -561,7 +551,6 @@ function Chooser({
             onSubmit={(e) => {
               e.preventDefault()
               if (!startUrlReady || busy) return
-              rememberCompanySignIn(startUrl, region)
               onPick('idc', {
                 start_url: startUrl.trim(),
                 ...(region.trim() ? { region: region.trim() } : {}),
