@@ -187,8 +187,11 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: its glob reading of a program name into the sibling ``security.shell_normalizer_globs``
 #: and its nested-shell option run into ``security.shell_normalizer_options``, and imports
 #: them back; the module count rose by those two files and nothing new loads.
+#: Raised by 1 for ``mcp-core`` (519 to 520): ``session_ledger``, which core's list already
+#: loads, imports ``kiro_crew.resolved_pass`` (a stdlib-only module that lets one ledger
+#: call resolve each of its paths once); that one file is the whole rise.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 519,
+    "mcp-core": 520,
     "mcp-cron": 383,
     "mcp-guide": 377,
     "mcp-mate": 380,
