@@ -185,7 +185,7 @@ export const ContentRenderer = memo(function ContentRenderer({
       {viewer && fileType === 'csv' && <CsvViewer content={content} filePath={filePath ?? ''} />}
       {viewer && fileType === 'json' && <JsonViewer content={content} />}
       {viewer && fileType === 'jsonl' && <JsonlViewer content={content} truncated={truncated} />}
-      {viewer && fileType === 'html' && <HtmlViewer content={content} />}
+      {viewer && fileType === 'html' && <HtmlViewer content={content} filePath={filePath} />}
       {isRichType && fileType === 'pdf' && filePath && <PdfViewer filePath={filePath} />}
       {isRichType && fileType === 'sheet' && filePath && <SheetViewer filePath={filePath} />}
       {isRichType && fileType === 'office' && filePath && <OfficeViewer filePath={filePath} />}

@@ -3061,6 +3061,8 @@
       "empty_file": "Empty file",
       "image_zoom_hint": "{{key}}+scroll to zoom (double-click to fit)",
       "html_preview": "HTML Preview",
+      "images_not_loaded_count_one": "{{n}} image in this file could not be loaded",
+      "images_not_loaded_count_other": "{{n}} images in this file could not be loaded",
       "invalid_json": "Invalid JSON:",
       "null": "null",
       "office_download_hint": "Preview isn't available for this file. Download to open in Word, Excel, PowerPoint, or a compatible viewer.",
