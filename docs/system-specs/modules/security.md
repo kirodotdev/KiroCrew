@@ -1622,7 +1622,24 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     or tar (the top frame, or a payload frame that names a git/tar word or an
     expansion); otherwise each such frame keeps the lowered reading, so an ordinary
     line of that shape (`echo "a;b"; npm start; cat <<EOF` with an `eof` body line)
-    is allowed. Payloads that differ only in case (`bash -c 'git log
+    is allowed. A long value in a same-line variable can also make the two walks
+    disagree, on a line that runs neither git nor tar (`cd /tmp; G=<a long path>;
+    mkdir -p $G; ls | xargs -I{} echo {}`). Before it refuses, the floor therefore
+    asks `argv_floor_git_tar_local_forms._is_known_local_line` about the whole
+    typed line, and does not refuse for the disagreement when EVERY command of it is
+    one of a few fixed local file-operation forms: `cd <path>`, `NAME=<path>` on its
+    own, `mkdir [-p] <path>...`, `touch <path>...`, and `ls [<path>...] | xargs
+    -I{} echo|cp <arg>...`. A path is plain path characters plus `$NAME` /
+    `${NAME}` of a name an earlier assignment of the line set. Such a line can run
+    only the programs those forms name, so it starts no transport whatever its
+    variables hold. The recognition is deliberately a short fixed list, not a
+    reader: a quote, a `:`, a substitution, `&&`, a group, a redirection, an option
+    word, any other program, an empty command before a `;`, or a name that changes
+    how the shell finds or loads a command (`PATH`, `IFS`) leaves the line
+    unrecognised, and it keeps the refusal. Known limit: an
+    ordinary line with one more program in it is outside the forms, so a long value
+    still gets it refused (a build step that lists files with `git ls-files -z |
+    xargs -0 -I{} cp --parents {} <dir>/`, for one). Payloads that differ only in case (`bash -c 'git log
     --format=%H' && bash -c 'git log --format=%h'`) are one lowered frame but two
     written ones; that is not a disagreement, so the floor reads the lowered frame
     once per written spelling and every spelling's option words are read. Identical
@@ -1717,6 +1734,10 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     which reads the tar and git grammars, the carried-command reads, the ssh floor's
     front end and the host verdicts below it, and imports back the carried-command
     names it reads.
+  - `argv_floor_git_tar_local_forms.py` — `_is_known_local_line`, the whole-line
+    recognition of a few fixed local file-operation forms that the git/tar floor asks
+    before it refuses a typed line whose written and lowered readings disagree. It
+    imports nothing from the family and loads before the floor in the argv-floor mirror.
   - `argv_floor_git_tar_parallel.py` — GNU parallel replacement readings and their
     shared token unmasking and word cap, re-exported by `argv_floor_git_tar.py`; the git
     grammar reads the same unmasking. It loads before both readers in the argv-floor
