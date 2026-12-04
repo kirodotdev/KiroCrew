@@ -135,9 +135,7 @@ def fact_rows(store: VectorMemoryStore, found: Candidates) -> list[Any]:
         )
     keys = sorted(found.ids or ())
     guard = f" AND is_deleted = 0{store._sem_guard}"
-    rows = store._fetch_all_locked(
-        f"SELECT * FROM {store._sem_rel} WHERE key >= 'pref.' AND key < 'pref/'{guard}"
-    )
+    rows = list(preference_rows(store))
     seen = {row["key"] for row in rows}
     for start in range(0, len(keys), 500):
         chunk = [
@@ -153,6 +151,36 @@ def fact_rows(store: VectorMemoryStore, found: Candidates) -> list[Any]:
                 )
             )
     return rows
+
+
+def preference_rows(store: VectorMemoryStore) -> list[Any]:
+    """Every live preference row, which V2 fact recall always admits.
+
+    Read again only after a write could have changed them: the answer is kept on the
+    store with its change token (``count_cache``), so a store with hundreds of
+    preferences does not read them all on every recall. Callers must not mutate the
+    list.
+    """
+    from kiro_crew.vector_memory_runtime import count_cache
+
+    sql = (
+        f"SELECT * FROM {store._sem_rel} WHERE key >= 'pref.' AND key < 'pref/' "
+        f"AND is_deleted = 0{store._sem_guard}"
+    )
+    return count_cache.cached_count(
+        store, "recall_preference_rows", lambda: store._fetch_all_locked(sql)
+    )
+
+
+def preference_identities(store: VectorMemoryStore) -> dict[str, dict]:
+    """The identities of :func:`preference_rows`, kept under the same change token."""
+    from kiro_crew.vector_memory_runtime import count_cache
+
+    return count_cache.cached_count(
+        store,
+        "recall_preference_identities",
+        lambda: store._fact_identities([row["key"] for row in preference_rows(store)]),
+    )
 
 
 def episode_rows(store: VectorMemoryStore, found: Candidates) -> list[Any]:

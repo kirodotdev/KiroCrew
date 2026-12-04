@@ -167,3 +167,24 @@ def test_a_recall_reads_only_the_rows_it_scores(store, monkeypatch):
     full = semantic_mod.fact_identities
     monkeypatch.setattr(semantic_mod, "fact_identities", lambda store, keys=None: full(store))
     assert _rows_read(store, QUERIES[0]) > ROWS_PER_RECALL_CEILING
+
+
+def test_preferences_are_read_again_only_after_a_write(store):
+    _indexed(store)
+    for i in range(20):  # more preferences, so their read shows in the count
+        assert store.set_semantic(f"pref.p{i:02}", f"note {i}", 1.0, "user_explicit") is None
+    before = store.read_counters()["rows_read"]
+    store.recall(QUERIES[0], cap=3000)  # fills the preference cache
+    first = store.read_counters()["rows_read"] - before
+    before = store.read_counters()["rows_read"]
+    store.recall(QUERIES[0], cap=3000)
+    cached = store.read_counters()["rows_read"] - before
+    assert cached <= first - 20, (first, cached)
+
+    assert store.set_semantic("pref.tone", "plain words", 1.0, "user_explicit") is None
+    answer = store.recall(QUERIES[0], cap=3000)
+
+    assert "pref.tone" in answer["semantic_context"], "a new preference shows at once"
+    before = store.read_counters()["rows_read"]
+    store.recall(QUERIES[0], cap=3000)
+    assert store.read_counters()["rows_read"] - before == cached

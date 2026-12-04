@@ -1440,7 +1440,15 @@ def semantic_candidates_v2(
     # Read from a read snapshot, outside the store lock, as the episode scan is.
     stop_if_abandoned(0)
     rows = _index_rows.fact_rows(store, found)
-    identities = store._fact_identities([row["key"] for row in rows])
+    if found.answers:
+        identities = {
+            **_index_rows.preference_identities(store),
+            **store._fact_identities(
+                [row["key"] for row in rows if not row["key"].startswith("pref.")]
+            ),
+        }
+    else:
+        identities = store._fact_identities([row["key"] for row in rows])
     selected = []
     for scanned, raw in enumerate(store._eligible_rows(rows, "fact")):
         stop_if_abandoned(scanned)
