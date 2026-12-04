@@ -311,7 +311,7 @@ def resolve_projected_spec(
         logger.info(
             "agent %r: the project checkout's spec is not trusted to grant; ignored keys: %s",
             agent,
-            ", ".join(dropped),
+            ", ".join(map(repr, dropped)),
         )
         if notices is not None:
             # Key names only, never values: they come from a cloned folder.
