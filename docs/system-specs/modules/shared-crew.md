@@ -1210,6 +1210,16 @@ blank the list. A personal Crew, one that cannot attribute, one with the preview
 off or one nobody else has joined hides the section, the chip and the bylines
 (`useSharedCrewListView`, `SharedCrewBylineContext`; see People and setup modes).
 
+The chat page reads a row the same way when it falls back to the first chat on
+its own (`pages/chat/sharedCrewLanding.ts`, through the filter's own key,
+`slotCreatorKey` in `api/sharedCrewMode.ts`): with the mode `network`, attribution
+usable and an identified viewer, whatever the preview says, it skips every row
+another person started and opens the first other row, or creates a chat when
+none is left. Only that fallback waits for the capabilities and mode reads,
+bounded by `FEATURE_PREVIEW_LOCK_WAIT_MS`; a chat the person picked, a link, the
+stored, hinted or recent chat, the landing after a close and a personal Crew pick
+as before.
+
 ### Audit
 
 `ActionRecord` audits a consequential shared action: session create, message,
@@ -2121,7 +2131,7 @@ that never learned a revision sends none and is not compared.
 | `GET /api/auth/me` | gains `principal` (`Principal.to_public_dict`) |
 | `GET /api/shared-crew/sessions?creator=&q=&cursor=&limit=` | `SessionPage`; each item carries `attribution` |
 | `GET /api/shared-crew/people` | observed collaborators with usage (`is_owner` per row, `tailscale_share` rows), and the directory state. With the preview off it reads no session catalogue and no Tailscale daemon, so it lists no session creators and no sharees, only people this process saw; the dashboard does not request it then |
-| `GET /api/shared-crew/mode` | the mode body (§2 People and setup modes), with `viewer_via` and `owner_label`. With the preview off it reads no session catalogue, so no session creator makes the mode `network`; it is `network` then only through a set-up sharing path, a relay team Crew or another person seen on a request, which is what `sharedCrewInUse` reads from the cache the chat strip fills (the strip reads the mode with the preview off, once per chat) |
+| `GET /api/shared-crew/mode` | the mode body (§2 People and setup modes), with `viewer_via` and `owner_label`. With the preview off it reads no session catalogue, so no session creator makes the mode `network`; it is `network` then only through a set-up sharing path, a relay team Crew or another person seen on a request, which is what `sharedCrewInUse` reads from the cache the chat strip fills (the strip reads the mode with the preview off, once per chat). The chat page's fallback to the first chat issues the same read before it picks (`useSharedCrewLanding`) |
 | `GET` / `PUT /api/shared-crew/preview` `{enabled}` | owner only, registered with the preview off: `{enabled, active, env_override, restart_required}` (Release gate) |
 | `GET /api/shared-crew/capacity` | `CapacityResponse` for the viewer |
 | `GET /api/shared-crew/work?session_key=` | public `AcceptedWork` list |

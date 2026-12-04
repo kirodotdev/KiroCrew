@@ -1065,7 +1065,9 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
   changes the src of a pane that is already loaded. The pane uses the hint once,
   for its first automatic pick, and only if that chat is still in its own slot
   list. It is not a `?sid=` deep link: a gone chat falls back to the stored chat,
-  then the first chat, with no error banner. Its one other writer is an accepted
+  then the first chat, with no error banner. On a Shared Crew that first chat is
+  the first one no other person started, or a new chat when there is none
+  (`pages/chat/sharedCrewLanding.ts`). Its one other writer is an accepted
   crew deep link whose select is about to (re)load the pane (below).
 - **Crew deep link.** `kirocrew://chat?crew=<crew id>&sid=<key>` opens a session
   on a remote crew (`website/src/lib/crewDeepLink.ts`; the desktop grammar is
