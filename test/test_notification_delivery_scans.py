@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from kiro_crew.dashboard import state as state_facade
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.state_parts import notification_log
 
@@ -46,8 +47,9 @@ def test_the_sweep_parses_only_the_timestamps_that_can_expire(pushed):
     held = _held(pushed)
     held[0] = {**held[0], "priority": "passive", "ttl": _TTL}
     count = len(held)
+    # Patched through the facade, which mirrors the name onto every module that binds it.
     with patch.object(
-        notification_log, "_note_ts_epoch", wraps=notification_log._note_ts_epoch
+        state_facade, "_note_ts_epoch", wraps=notification_log._note_ts_epoch
     ) as parsed:
         removed = notification_log.sweep_expired_notifications(held, now=_AFTER_EVERY_NOTE)
     assert removed == 1
