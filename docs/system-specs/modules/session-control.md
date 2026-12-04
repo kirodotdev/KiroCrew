@@ -2540,7 +2540,9 @@ in-sandbox code, so a planted, moved or edited mark does not verify; the residua
 is the one `mirror_admission` states: a mark copied while the link stood can be
 written back by code that can write the map file. An owner change invalidates every
 mark. After an upgrade, a tab linked before this change carries no mark and is not
-exempt: start a new chat, or reconnect it in the owner's DM.
+exempt: start a new chat, or reconnect it in the owner's DM. The Slack code-channel
+exemption (`code_channel_exemption.judge_code_channel`) is a separate rule that the
+creator gate consults after this predicate; the mark does not change it.
 
 **Known limits, shared with every dashboard chat.** The predicate decides which
 conversation's words may DRIVE a create, judged on the current link. It does not
