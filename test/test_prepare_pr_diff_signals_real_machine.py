@@ -10,12 +10,16 @@ when the base's PR template carries the heading.
 
 from __future__ import annotations
 
+import os
 import subprocess
-import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
+
+from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -63,7 +67,10 @@ def test_a_genuine_na_passes(line: str) -> None:
 
 
 def test_a_missing_section_is_a_problem() -> None:
-    assert ds.real_machine_problem("## What changed\n\nx\n") == "no '## Real-machine verification' section"
+    assert (
+        ds.real_machine_problem("## What changed\n\nx\n")
+        == "no '## Real-machine verification' section"
+    )
 
 
 def test_an_empty_section_is_a_problem() -> None:
@@ -134,29 +141,89 @@ def test_the_next_heading_bounds_the_section() -> None:
     assert ds.real_machine_problem(body) == "the section is empty"
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["", "   ", "<!-- fill me in -->", "<EC2 type or your computer>, <OS + version>"],
+    ids=["empty", "blank", "comment-only", "placeholder-only"],
+)
+def test_a_label_with_no_value_is_a_problem(value: str) -> None:
+    body = FILLED.replace("Cleanup: own computer, no gateway started", "Cleanup: " + value)
+    assert ds.real_machine_problem(body) == "nothing after Cleanup:"
+
+
+def test_all_four_labels_with_empty_values_are_a_problem() -> None:
+    body = "## Real-machine verification\n\nMachine:\nBefore:\nAfter:\nCleanup:\n"
+    assert ds.real_machine_problem(body) == "nothing after Machine:, Before:, After:, Cleanup:"
+
+
+def test_the_template_example_uncommented_but_unfilled_is_a_problem() -> None:
+    lines = TEMPLATE.read_text(encoding="utf-8").split(ds.RMV_HEADING, 1)[1].split("## ", 1)[0]
+    example = "\n".join(
+        line.strip().removesuffix("-->").strip()
+        for line in lines.splitlines()
+        if line.strip().startswith(ds.RMV_LABELS)
+    )
+    problem = ds.real_machine_problem(ds.RMV_HEADING + "\n\n" + example + "\n")
+    assert problem == "nothing after Machine:, Before:, After:, Cleanup:"
+
+
+def test_a_value_on_the_lines_below_the_label_passes() -> None:
+    body = (
+        "## Real-machine verification\n\n"
+        "Machine: own computer\n"
+        "Before (main ab12):\n    $ python repro.py\n    AssertionError\n"
+        "After (head cd34):\n    $ python repro.py\n    ok\n"
+        "Cleanup: own computer\n"
+    )
+    assert ds.real_machine_problem(body) is None
+
+
+def test_an_na_line_with_no_reason_is_a_problem() -> None:
+    body = "## Real-machine verification\n\nN/A -- <what in the diff runs nothing>\n"
+    assert ds.real_machine_problem(body) == "the N/A line gives no reason"
+
+
+def test_an_unclosed_fenced_example_does_not_count() -> None:
+    # An unclosed fence renders as code to the end of the body, so its lines are no record.
+    body = (
+        "## Real-machine verification\n\n"
+        "```\nMachine: x\nBefore (main a): y\nAfter (head b): z\nCleanup: w\n"
+    )
+    assert ds.real_machine_problem(body) is not None
+
+
 # --- real_machine_check: the base-template gate and exit 27 -----------------
+#
+# These run ``main`` in process, so no case starts an interpreter of its own; the only
+# children are git, each bounded by ``_GIT_TIMEOUT``.
+
+_GIT_TIMEOUT = 60
 
 
 def _git_env() -> dict[str, str]:
-    env = {
-        k: v
-        for k, v in __import__("os").environ.items()
-        if not k.startswith(("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX"))
-    }
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
     env.update(
         GIT_TEMPLATE_DIR="",
         GIT_AUTHOR_NAME="Test",
         GIT_AUTHOR_EMAIL="test@example.invalid",
         GIT_COMMITTER_NAME="Test",
         GIT_COMMITTER_EMAIL="test@example.invalid",
-        GIT_CONFIG_GLOBAL="/dev/null",
-        GIT_CONFIG_SYSTEM="/dev/null",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_SYSTEM=os.devnull,
     )
+    env.update(git_maintenance_off_entries(env))
     return env
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=_git_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        env=_git_env(),
+        timeout=_GIT_TIMEOUT,
+    )
 
 
 def _make_repo(tmp_path: Path, *, with_template: bool) -> Path:
@@ -179,45 +246,63 @@ def _make_repo(tmp_path: Path, *, with_template: bool) -> Path:
     return repo
 
 
-def _run(repo: Path, body: str) -> tuple[int, str]:
-    (repo / ".git" / ds.BODY_FILENAME).write_text(body, encoding="utf-8")
-    proc = subprocess.run(
-        [sys.executable, "-B", str(SCRIPT), "main", "--check-body"],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=_git_env(),
-    )
-    return proc.returncode, proc.stdout + proc.stderr
+CheckBody = Callable[[Path, str], tuple[int, str]]
+
+
+@pytest.fixture
+def check_body(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> CheckBody:
+    for name, value in _git_env().items():
+        monkeypatch.setenv(name, value)
+    for name in _GIT_LOCATION_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+    def run(repo: Path, body: str) -> tuple[int, str]:
+        (repo / ".git" / ds.BODY_FILENAME).write_text(body, encoding="utf-8")
+        monkeypatch.chdir(repo)
+        rc = ds.main(["diff_signals.py", "main", "--check-body"])
+        captured = capsys.readouterr()
+        return rc, captured.out + captured.err
+
+    return run
 
 
 _ACCOUNTED = "## What changed\n\nmod.py sets x.\n\n"
 
 
-def test_the_script_exits_27_on_a_not_run_section(tmp_path: Path) -> None:
+def test_the_script_exits_27_on_a_not_run_section(tmp_path: Path, check_body: CheckBody) -> None:
     repo = _make_repo(tmp_path, with_template=True)
-    rc, out = _run(repo, _ACCOUNTED + "## Real-machine verification\n\nNot run: no machine.\n")
+    rc, out = check_body(
+        repo, _ACCOUNTED + "## Real-machine verification\n\nNot run: no machine.\n"
+    )
     assert rc == 27, out
     assert "REAL-MACHINE VERIFICATION:" in out
 
 
-def test_the_script_accepts_a_filled_section(tmp_path: Path) -> None:
+def test_the_script_exits_27_on_empty_values(tmp_path: Path, check_body: CheckBody) -> None:
     repo = _make_repo(tmp_path, with_template=True)
-    rc, out = _run(repo, _ACCOUNTED + FILLED)
+    body = "## Real-machine verification\n\nMachine:\nBefore:\nAfter:\nCleanup:\n"
+    rc, out = check_body(repo, _ACCOUNTED + body)
+    assert rc == 27, out
+
+
+def test_the_script_accepts_a_filled_section(tmp_path: Path, check_body: CheckBody) -> None:
+    repo = _make_repo(tmp_path, with_template=True)
+    rc, out = check_body(repo, _ACCOUNTED + FILLED)
     assert rc == 0, out
     assert "REAL-MACHINE VERIFICATION" not in out
 
 
-def test_the_script_accepts_a_genuine_na(tmp_path: Path) -> None:
+def test_the_script_accepts_a_genuine_na(tmp_path: Path, check_body: CheckBody) -> None:
     repo = _make_repo(tmp_path, with_template=True)
-    rc, out = _run(repo, _ACCOUNTED + "## Real-machine verification\n\nN/A -- docs only.\n")
+    rc, out = check_body(repo, _ACCOUNTED + "## Real-machine verification\n\nN/A -- docs only.\n")
     assert rc == 0, out
 
 
-def test_a_base_without_the_template_section_skips_the_check(tmp_path: Path) -> None:
+def test_a_base_without_the_template_section_skips_the_check(
+    tmp_path: Path, check_body: CheckBody
+) -> None:
     # Another repo, or one whose template has no such section: silent skip, exit 0.
     repo = _make_repo(tmp_path, with_template=False)
-    rc, out = _run(repo, _ACCOUNTED + "## Real-machine verification\n\nNot run.\n")
+    rc, out = check_body(repo, _ACCOUNTED + "## Real-machine verification\n\nNot run.\n")
     assert rc == 0, out
     assert "REAL-MACHINE VERIFICATION" not in out

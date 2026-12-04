@@ -63,8 +63,9 @@ With ``--check-body`` it also reads the PR body the skill writes --
 * **Real-machine verification.** When the base's PR template carries a
   ``## Real-machine verification`` section, the body's section must hold one of the two
   forms testing-conventions defines: an ``N/A -- <why>`` line, or a ``Machine:``,
-  ``Before (...):``, ``After (...):`` and ``Cleanup:`` line each. A missing or empty section,
-  the template's comment left as it is, or a "Not run" note is exit 27. Whether the
+  ``Before (...):``, ``After (...):`` and ``Cleanup:`` line each, every one with a value.
+  A missing or empty section, the template's comment left as it is (or uncommented with
+  its ``<...>`` slots unfilled), or a "Not run" note is exit 27. Whether the
   output really shows red then green is the reviewers' call; this checks only that the
   run was recorded. A base whose template has no such section skips it.
 
@@ -179,10 +180,15 @@ RMV_HEADING = "## Real-machine verification"
 RMV_LABELS = ("Machine", "Before", "After", "Cleanup")
 # A line that starts with the label, in a list item or in bold if need be:
 # "- **Before (main ab12):** `cmd` -> x". Text between the label and its colon (the sha)
-# is allowed, and the output may sit on the same line or in a block below it.
-_RMV_LINE = r"^[ \t]*(?:[-*+][ \t]+)?\**{}\b[^:\n]*:"
-_RMV_NA_RE = re.compile(r"\AN/A[ \t]*(?:--|\u2014|\u2013|:)[ \t]*\S", re.IGNORECASE)
+# is allowed, and the value may sit on the same line or on the lines below it.
+_RMV_FIELD_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+)?\**({})\b[^:\n]*:(.*)$".format("|".join(RMV_LABELS))
+)
+_RMV_NA_RE = re.compile(r"\AN/A[ \t]*(?:--|\u2014|\u2013|:)", re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+# The template's "<EC2 type or your computer>" slots: a value made only of these, with
+# no word left beside them, was copied out of the comment and never filled in.
+_RMV_PLACEHOLDER_RE = re.compile(r"<[^<>\n]*>")
 
 # Bare file names that appear in many places at once; naming one of these does
 # not tell the reader WHICH one changed, so it never satisfies the accounting.
@@ -602,10 +608,13 @@ def harvest_check(body, base):
 def real_machine_problem(body):
     """What is wrong with ``body``'s Real-machine verification section, or None.
 
-    Fenced blocks and HTML comments are dropped first, so the template's commented
-    example lines, or a heading quoted in a fence, never count as a record.
+    Fenced blocks (an unclosed one to the end of the body) and HTML comments are dropped
+    first, so the template's commented example lines, or a heading quoted in a fence,
+    never count as a record. Each field needs a value of its own, on its line or the
+    lines below; a label with nothing but blanks or template placeholders after it is
+    not filled in.
     """
-    text = _HTML_COMMENT_RE.sub("", _review_contract().drop_fenced_blocks(body))
+    text = _HTML_COMMENT_RE.sub("", "\n".join(_review_contract().unfenced_lines(body)))
     m = re.search(
         r"^ {0,3}" + re.escape(RMV_HEADING) + r"[^\n]*\n?(.*?)(?=^ {0,3}#{1,2}[ \t]|\Z)",
         text,
@@ -616,15 +625,28 @@ def real_machine_problem(body):
     section = m.group(1).strip()
     if not section:
         return "the section is empty"
-    if _RMV_NA_RE.match(section):
-        return None
-    missing = [
-        label
-        for label in RMV_LABELS
-        if not re.search(_RMV_LINE.format(re.escape(label)), section, re.MULTILINE)
-    ]
+
+    def filled(value):
+        return re.search(r"\w", _RMV_PLACEHOLDER_RE.sub("", value)) is not None
+
+    na = _RMV_NA_RE.match(section)
+    if na:
+        return None if filled(section[na.end() :]) else "the N/A line gives no reason"
+    values: dict[str, str] = {}
+    label = None
+    for line in section.splitlines():
+        field = _RMV_FIELD_RE.match(line)
+        if field:
+            label = field.group(1)
+            values[label] = values.get(label, "") + field.group(2)
+        elif label:
+            values[label] += "\n" + line
+    missing = [label for label in RMV_LABELS if label not in values]
     if missing:
         return "no {} line".format(", ".join(label + ":" for label in missing))
+    empty = [label for label in RMV_LABELS if not filled(values[label])]
+    if empty:
+        return "nothing after {}".format(", ".join(label + ":" for label in empty))
     return None
 
 
