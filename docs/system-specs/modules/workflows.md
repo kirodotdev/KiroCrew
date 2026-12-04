@@ -2097,8 +2097,15 @@ task-plan source lands there, having no `workflow(ctx)` entrypoint.
 
 Deriving the plan parses the script, and only the graph mode draws it, so it is
 **opt-in**: `GET /api/workflows/runs/{run_id}` reads it only under `?plan=1`. The run
-panel polls that endpoint every couple of seconds, and the tree mode must not pay for
-a parse it never renders.
+panel polls that endpoint every couple of seconds while the run can still change, and
+the tree mode must not pay for a parse it never renders. A workflow run that has ended
+is read once, and again only if its Runs list row then reports another checkpoint
+error; a listed run whose last detail read failed keeps polling until a read
+succeeds, so a transient error notice clears; a run gone from the list is read until a
+read fails, so a deleted run shows its 404, and then not again. A running or paused
+run, a host run (a TaskRunner project, which its host can retry or re-plan under the
+same id), and any run while the list cannot be read keep the poll. Pinned by
+`website/src/components/workflows/WorkflowsRuns.detailPoll.test.tsx`.
 
 Every retained field is bounded. `MAX_PLAN_PHASES` / `MAX_PLAN_NODES` bound how MANY
 rows come back and set `truncated`; `MAX_PHASE_TITLE_CHARS` bounds a phase title, and a
