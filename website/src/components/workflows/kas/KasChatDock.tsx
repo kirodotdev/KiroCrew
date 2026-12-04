@@ -3,20 +3,30 @@
  * they gather above the composer, collapsed by default, in one of two shapes
  * (a device-local display preference, Settings > Developer > Feature Previews):
  *
- *   stack     the run that needs you most on top, the others peeking out
- *             beneath it as card edges ("+2 more"); a click spreads them out.
+ *   stack     the run that needs you most in front, the others peeking out
+ *             above it as card edges ("+2 more"); a click spreads them out.
  *   combined  one card for all of them: "3 workflows · 1 needs you",
  *             summed steps, a shared progress bar; a click expands to rows.
+ *
+ * Opening and closing is one animated element: the dock is anchored to the
+ * composer, so the card that holds the toggle (the front card, or the combined
+ * card's summary line) stays where it is and the hidden runs unfold above it,
+ * the most urgent nearest to it. The toggle therefore stays under the pointer
+ * that clicked it, and no row's Stop takes its place. Under
+ * `prefers-reduced-motion` the dock lands on the same end state with no motion.
  *
  * A single live run draws nothing here: its own card in the transcript is
  * already compact. Each expanded row opens that run in the side panel, where
  * its approvals, questions and step chats are answered.
  */
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import { AnimatePresence, motion, type Transition } from 'framer-motion'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { COMPOSER_ROW_SPRING } from '../../../components/chat-input/ComposerSizer'
+import { useReducedMotion } from '../../../hooks/useReducedMotion'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { fmtElapsed } from '../../../i18n/format'
@@ -29,8 +39,49 @@ import { useKasRunControls } from './KasRunControls'
 import { setKasSelection } from './kasSelection'
 import { mergeRuns, useKasChatRuns, useKasDockMode, useKasState, type KasDockMode } from './useKasWorkflows'
 
-/** How many card edges peek out under the top card of a collapsed stack. */
+/** How many card edges peek out above the front card of a collapsed stack. */
 const STACK_PEEK = 2
+/** How much of each card edge shows above the one in front of it, in px. */
+const PEEK_STEP = 5
+/** The hidden runs' rows, folded away behind the card that holds the toggle. */
+const FOLDED = { height: 0, opacity: 0 }
+/** The same rows unfolded at their natural height. */
+const UNFOLDED = { height: 'auto', opacity: 1 }
+
+/**
+ * The open and close: the composer's own row spring, so the dock above it moves
+ * like the composer does; with reduced motion, no motion at all.
+ */
+function dockTransition(reduced: boolean): Transition {
+  return reduced ? { duration: 0 } : COMPOSER_ROW_SPRING
+}
+
+/**
+ * The runs the toggle hides, unfolding above the card that holds it. The clip
+ * is bottom-aligned, so the row nearest that card shows first as it opens and
+ * last as it closes, and it is `overflow: clip` rather than `hidden`: a hidden
+ * box keeps a scroll position that a focused button could move.
+ */
+function Unfold({ open, reduced, children }: { open: boolean; reduced: boolean; children: ReactNode }) {
+  return (
+    <AnimatePresence initial={false}>
+      {open ? (
+        <motion.div
+          key="unfold"
+          className="flex flex-col justify-end"
+          style={{ overflow: 'clip' }}
+          initial={reduced ? false : FOLDED}
+          animate={UNFOLDED}
+          exit={reduced ? undefined : FOLDED}
+          transition={dockTransition(reduced)}
+          data-testid="kas-dock-unfold"
+        >
+          <div className="shrink-0">{children}</div>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
+  )
+}
 
 function DockRow({ row, slotKey, now }: { row: KasRunRow; slotKey: string; now: number }) {
   const dispatch = useAppDispatch()
@@ -93,6 +144,7 @@ export function KasChatDockView({
   defaultExpanded?: boolean
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded)
+  const reduced = useReducedMotion()
   const live = dockRuns(runs)
   // The clock ticks only while the dock is drawn.
   const now = useNow(live.length >= 2)
@@ -104,21 +156,11 @@ export function KasChatDockView({
     return Number.isFinite(ms) && (min == null || ms < min) ? ms : min
   }, null)
   const toggleLabel = expanded ? i18nT('apps.workflows.kas.dock_collapse') : i18nT('apps.workflows.kas.dock_expand')
-  const toggle = (
-    <button
-      type="button"
-      className="shrink-0 inline-flex items-center gap-1 bg-transparent border-none px-1.5 py-1 text-[11.5px] text-muted cursor-pointer rounded hover:text-text-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-      onClick={() => setExpanded(v => !v)}
-      aria-expanded={expanded}
-      aria-label={toggleLabel}
-      title={toggleLabel}
-      data-testid="kas-dock-toggle"
-    >
-      {expanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
-    </button>
-  )
+  const toggleExpanded = () => setExpanded(v => !v)
 
   if (mode === 'combined') {
+    // The summary line and its progress bar stay put at the bottom of the card;
+    // the rows unfold above them.
     return (
       <section
         className="rounded-lg border border-border bg-bg-elevated text-text overflow-hidden"
@@ -127,11 +169,18 @@ export function KasChatDockView({
         data-mode="combined"
         data-expanded={expanded ? 'true' : 'false'}
       >
-        <div className="flex items-center gap-2 px-3 py-1.5 min-w-0">
+        <Unfold open={expanded} reduced={reduced}>
+          <div className="flex flex-col divide-y divide-border border-b border-border" data-testid="kas-dock-rows">
+            {[...live].reverse().map(row => (
+              <DockRow key={row.workflowId} row={row} slotKey={slotKey} now={now} />
+            ))}
+          </div>
+        </Unfold>
+        <div className="flex items-center gap-2 px-3 py-1.5 min-w-0" data-testid="kas-dock-holder">
           <button
             type="button"
             className="flex-1 min-w-0 flex items-center gap-2 bg-transparent border-none p-0 text-left cursor-pointer text-text rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-            onClick={() => setExpanded(v => !v)}
+            onClick={toggleExpanded}
             aria-expanded={expanded}
             data-testid="kas-dock-combined-head"
           >
@@ -146,7 +195,17 @@ export function KasChatDockView({
                 .join(' · ')}
             </span>
           </button>
-          {toggle}
+          <button
+            type="button"
+            className="shrink-0 inline-flex items-center gap-1 bg-transparent border-none px-1.5 py-1 text-[11.5px] text-muted cursor-pointer rounded hover:text-text-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            onClick={toggleExpanded}
+            aria-expanded={expanded}
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            data-testid="kas-dock-toggle"
+          >
+            {expanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+          </button>
         </div>
         {summary.stepsTotal > 0 ? (
           <div
@@ -160,76 +219,90 @@ export function KasChatDockView({
             <div className="h-full bg-accent" style={{ width: `${summary.progressPct}%` }} />
           </div>
         ) : null}
-        {expanded ? (
-          <div className="flex flex-col divide-y divide-border border-t border-border" data-testid="kas-dock-rows">
-            {live.map(row => (
-              <DockRow key={row.workflowId} row={row} slotKey={slotKey} now={now} />
-            ))}
-          </div>
-        ) : null}
       </section>
     )
   }
 
-  // Stack: expanded, the cards sit one under another; collapsed, the top card
-  // shows and the next ones peek out beneath it as edges.
-  if (expanded) {
-    return (
-      <section className="flex flex-col gap-1" aria-label={i18nT('apps.workflows.kas.dock_label')} data-testid="kas-dock" data-mode="stack" data-expanded="true">
-        {/* Opaque like the cards: the dock floats over the transcript, which would show through. */}
-        <div className="flex items-center gap-2 px-2 min-w-0 rounded-lg border border-border bg-bg-elevated" data-testid="kas-dock-stack-head">
-          <span className="text-[11.5px] font-medium text-muted truncate min-w-0">{headline}</span>
-          <span className="ml-auto">{toggle}</span>
-        </div>
-        {live.map(row => (
-          <div key={row.workflowId} className="rounded-lg border border-border bg-bg-elevated">
-            <DockRow row={row} slotKey={slotKey} now={now} />
-          </div>
-        ))}
-      </section>
-    )
-  }
+  // Stack: the front card stays at the bottom in both states. Collapsed, the
+  // next cards peek out above it as edges; expanded, those edges fold away and
+  // the cards they stood for unfold in their place, the next most urgent one
+  // nearest the front card.
   const [top, ...rest] = live
   const peeks = Math.min(STACK_PEEK, rest.length)
+  const transition = dockTransition(reduced)
   return (
-    <section
-      className="relative"
-      style={{ paddingBottom: peeks * 5 }}
-      aria-label={i18nT('apps.workflows.kas.dock_label')}
-      data-testid="kas-dock"
-      data-mode="stack"
-      data-expanded="false"
-    >
-      {/* The card edges behind the top card, one per hidden run (up to two). */}
-      {Array.from({ length: peeks }, (_, i) => (
-        <div
-          key={i}
-          aria-hidden="true"
-          className="absolute rounded-lg border border-border bg-bg-elevated"
-          style={{ left: 8 * (i + 1), right: 8 * (i + 1), top: 5 * (i + 1), bottom: 0, zIndex: peeks - i, opacity: 1 - 0.25 * (i + 1) }}
-          data-testid="kas-dock-peek"
-        />
-      ))}
-      <div className="relative rounded-lg border border-border bg-bg-elevated shadow-sm flex items-center min-w-0" style={{ zIndex: peeks + 1 }}>
+    <section className="flex flex-col" aria-label={i18nT('apps.workflows.kas.dock_label')} data-testid="kas-dock" data-mode="stack" data-expanded={expanded ? 'true' : 'false'}>
+      <Unfold open={expanded} reduced={reduced}>
+        <div className="flex flex-col gap-1 pb-1">
+          {/* Opaque like the cards: the dock floats over the transcript, which would show through. */}
+          <div className="flex items-center gap-2 px-2 py-1 min-w-0 rounded-lg border border-border bg-bg-elevated" data-testid="kas-dock-stack-head">
+            <span className="text-[11.5px] font-medium text-muted truncate min-w-0">{headline}</span>
+          </div>
+          {[...rest].reverse().map(row => (
+            <div key={row.workflowId} className="rounded-lg border border-border bg-bg-elevated">
+              <DockRow row={row} slotKey={slotKey} now={now} />
+            </div>
+          ))}
+        </div>
+      </Unfold>
+      <AnimatePresence initial={false}>
+        {!expanded && peeks > 0 ? (
+          // The card edges behind the front card, one per hidden run (up to two),
+          // each tucked under the one in front of it.
+          <motion.div
+            key="peeks"
+            aria-hidden="true"
+            className="relative shrink-0"
+            initial={reduced ? false : FOLDED}
+            animate={{ height: peeks * PEEK_STEP, opacity: 1 }}
+            exit={reduced ? undefined : FOLDED}
+            transition={transition}
+          >
+            {Array.from({ length: peeks }, (_, i) => (
+              <div
+                key={i}
+                className="absolute rounded-lg border border-border bg-bg-elevated"
+                style={{ left: 8 * (i + 1), right: 8 * (i + 1), top: PEEK_STEP * (peeks - 1 - i), bottom: -12, zIndex: peeks - i, opacity: 1 - 0.25 * (i + 1) }}
+                data-testid="kas-dock-peek"
+              />
+            ))}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+      <div className="relative rounded-lg border border-border bg-bg-elevated shadow-sm flex items-center min-w-0" style={{ zIndex: STACK_PEEK + 1 }} data-testid="kas-dock-holder">
         <div className="flex-1 min-w-0">
           <DockRow row={top} slotKey={slotKey} now={now} />
         </div>
         <button
           type="button"
-          className="shrink-0 mr-2 inline-flex items-center gap-1 rounded-full border border-border bg-bg px-2 py-0.5 text-[11px] text-muted cursor-pointer hover:text-text-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-          onClick={() => setExpanded(true)}
-          aria-expanded={false}
+          className="shrink-0 mr-2 inline-grid rounded-full border border-border bg-bg px-2 py-0.5 text-[11px] text-muted cursor-pointer hover:text-text-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          onClick={toggleExpanded}
+          aria-expanded={expanded}
           aria-label={toggleLabel}
+          title={toggleLabel}
           data-testid="kas-dock-toggle"
         >
-          {i18nT('apps.workflows.kas.dock_more', { count: rest.length })}
-          <ChevronDown size={12} aria-hidden="true" />
+          {/* Both faces share one grid cell, so the pill keeps its width when it
+              flips and the front card's own controls do not slide under the pointer. */}
+          <span
+            className={`col-start-1 row-start-1 inline-flex items-center gap-1 transition-opacity motion-reduce:transition-none ${expanded ? 'opacity-0' : 'opacity-100'}`}
+            aria-hidden="true"
+            data-testid="kas-dock-toggle-more"
+          >
+            {i18nT('apps.workflows.kas.dock_more', { count: rest.length })}
+            <ChevronDown size={12} aria-hidden="true" />
+          </span>
+          <span
+            className={`col-start-1 row-start-1 inline-flex items-center justify-center transition-opacity motion-reduce:transition-none ${expanded ? 'opacity-100' : 'opacity-0'}`}
+            aria-hidden="true"
+          >
+            <ChevronUp size={12} aria-hidden="true" />
+          </span>
         </button>
       </div>
     </section>
   )
 }
-
 function KasChatDockInner({ slotKey }: { slotKey: string }) {
   const state = useKasState(true)
   const listed = useKasChatRuns(slotKey, true)

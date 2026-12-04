@@ -773,6 +773,16 @@ form it belongs to; the hand-off to the agent is offered only where the surface
 holds no unsent draft (a launch form's inputs, a question's picked answers, a
 step's reply).
 
+The dock sits on the composer and opens and closes as one element. The card
+that holds its toggle (the stacked dock's front card with its "+2 more" pill,
+or the combined card's summary line) stays where it is in both states, and the
+runs it hides unfold above it on the composer's row spring, the one that needs
+the person most nearest to it; while the stack is closed, the card edges of
+the hidden runs peek out above the front card. The toggle therefore stays
+under the pointer that clicked it and keeps its width, so no row's Stop takes
+its spot. Under `prefers-reduced-motion` the dock reaches the same end state
+with no motion.
+
 Every view reads the client's hooks, so it is redrawn on the socket frames and
 never on a timer; the only timer is the one-second clock of a live run's elapsed
 time (`useNow`). The run view's header and the inline card show a run's steps as
