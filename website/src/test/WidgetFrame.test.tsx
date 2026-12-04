@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, act, waitFor } from '@testing-library/react'
+import { render, act, waitFor, fireEvent } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import WidgetFrame from '../components/WidgetFrame'
@@ -149,21 +149,30 @@ async function frameIn(container: HTMLElement): Promise<HTMLIFrameElement> {
   })
 }
 
-function getSrcdoc(_container: HTMLElement): string {
+async function getSrcdoc(_container: HTMLElement): Promise<string> {
   // The document html is what the frame POSTs to mint its URL, so read it from
   // the mint call's argument. It used to be captured from a mocked `Blob`
   // constructor, which no longer sees anything: the frame stopped building a
   // `blob:` URL because some WebKit-based in-app browsers refuse that load.
   // The assertions below are unchanged — only where the html is observed moved.
-  const calls = vi.mocked(api.sandboxDocUrl).mock.calls
+  const { calls } = vi.mocked(api.sandboxDocUrl).mock
   if (!calls.length) throw new Error('the frame never minted a document URL')
+  await mintSettled()
   return String(calls[calls.length - 1][0])
 }
 
+/** The latest mint has settled. It settles after the render that asked for it, and the
+ * frame sets state when it does: awaited inside act() so that lands in the test. */
+async function mintSettled(): Promise<void> {
+  const { results } = vi.mocked(api.sandboxDocUrl).mock
+  if (!results.length) throw new Error('the frame never minted a document URL')
+  await act(async () => { await Promise.resolve(results[results.length - 1].value).catch(() => {}) })
+}
+
 describe('WidgetFrame theme passthrough', () => {
-  it('serializes parent theme CSS vars into :root inside the iframe', () => {
+  it('serializes parent theme CSS vars into :root inside the iframe', async () => {
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
-    const srcdoc = getSrcdoc(container)
+    const srcdoc = await getSrcdoc(container)
 
     expect(srcdoc).toMatch(/:root\s*\{[^}]*--bg:#0b1220/)
     expect(srcdoc).toMatch(/--text:rgb\(240, 240, 240\)/)
@@ -172,15 +181,15 @@ describe('WidgetFrame theme passthrough', () => {
     expect(srcdoc).toMatch(/--border:#1f2937/)
   })
 
-  it('sets body background/color to the theme vars so default widgets match the theme', () => {
+  it('sets body background/color to the theme vars so default widgets match the theme', async () => {
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
-    const srcdoc = getSrcdoc(container)
+    const srcdoc = await getSrcdoc(container)
     expect(srcdoc).toMatch(/body\s*\{\s*background:\s*var\(--bg\)\s*;\s*color:\s*var\(--text\)\s*\}/)
   })
 
-  it('drops CSS values that fail the allowlist (url/expression/quote-break/var-fallback/paint)', () => {
+  it('drops CSS values that fail the allowlist (url/expression/quote-break/var-fallback/paint)', async () => {
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
-    const srcdoc = getSrcdoc(container)
+    const srcdoc = await getSrcdoc(container)
 
     // None of the EVIL values survive — and crucially no `url(` / `expression(`
     // / `paint(` appears in the serialized :root, so a compromised parent theme
@@ -214,9 +223,9 @@ describe('WidgetFrame theme passthrough', () => {
     expect(iframe.hasAttribute('allow')).toBe(false)
   })
 
-  it('preserves the CSP meta and loads the Tailwind runtime same-origin', () => {
+  it('preserves the CSP meta and loads the Tailwind runtime same-origin', async () => {
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
-    const srcdoc = getSrcdoc(container)
+    const srcdoc = await getSrcdoc(container)
     expect(srcdoc).toMatch(/Content-Security-Policy/)
     // Locked-down-network fix: Tailwind loads from the dashboard origin, not the CDN.
     expect(srcdoc).not.toMatch(/cdn\.tailwindcss\.com/)
@@ -231,7 +240,7 @@ describe('WidgetFrame theme passthrough', () => {
     expect(srcdoc).toContain(`src="${window.location.origin}/vendor/tailwindcss-browser.js"`)
   })
 
-  it('falls back to browser defaults when no theme vars are readable', () => {
+  it('falls back to browser defaults when no theme vars are readable', async () => {
     // Simulate a test harness with no CSSOM (e.g. SSR or headless render).
     // Only override getComputedStyle — leave matchMedia alone so useTheme
     // can still resolve the mode without throwing.
@@ -240,7 +249,7 @@ describe('WidgetFrame theme passthrough', () => {
     } as unknown as CSSStyleDeclaration))
 
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
-    const srcdoc = getSrcdoc(container)
+    const srcdoc = await getSrcdoc(container)
 
     // No :root block, no forced body background — widget just renders on the
     // browser default (white) without complaint.
@@ -250,15 +259,15 @@ describe('WidgetFrame theme passthrough', () => {
     expect(srcdoc).toMatch(/body \{ margin: 0; padding: 16px/)
   })
 
-  it('emits color-scheme matching the dashboard mode (not "light dark")', () => {
+  it('emits color-scheme matching the dashboard mode (not "light dark")', async () => {
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
-    const srcdoc = getSrcdoc(container)
+    const srcdoc = await getSrcdoc(container)
     // jsdom defaults: matchMedia(dark)=true above -> resolved mode is dark.
     expect(srcdoc).toMatch(/color-scheme:dark/)
     expect(srcdoc).not.toMatch(/color-scheme:light dark/)
   })
 
-  it('drives dark mode via v4 custom-variant + the <body> data-mode attribute, loaded same-origin', () => {
+  it('drives dark mode via v4 custom-variant + the <body> data-mode attribute, loaded same-origin', async () => {
     // Widgets use Tailwind `dark:` variants (e.g. `bg-white dark:bg-slate-900`).
     // Inside the iframe the OS media query is wrong (it can't know the
     // dashboard's resolved mode), so we register a custom variant (v4) on the
@@ -266,7 +275,7 @@ describe('WidgetFrame theme passthrough', () => {
     // the dashboard. An attribute, not a class: the body shares the widget's class
     // namespace, and a widget's own `.dark` or `.light` rule must not style it.
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
-    const srcdoc = getSrcdoc(container)
+    const srcdoc = await getSrcdoc(container)
     expect(srcdoc).toMatch(/@custom-variant dark \(&:where\(\[data-mode=dark\], \[data-mode=dark\] \*\)\)/)
     expect(srcdoc).toMatch(/<body data-mode="dark">/)
     // Locked-down-network fix: Tailwind must not load from the public CDN.
@@ -296,7 +305,7 @@ describe('WidgetFrame theme passthrough', () => {
     })
 
     const { container, rerender } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
-    expect(getSrcdoc(container)).toMatch(/--bg:#aaaaaa/)
+    expect(await getSrcdoc(container)).toMatch(/--bg:#aaaaaa/)
 
     // Act: swap the mocked CSS vars and fire the cross-instance sync event
     // that useTheme listens to. This is exactly the signal dispatched by
@@ -315,7 +324,7 @@ describe('WidgetFrame theme passthrough', () => {
     )
 
     // Assert: the srcdoc now reflects theme-B.
-    const after = getSrcdoc(container)
+    const after = await getSrcdoc(container)
     expect(after).toMatch(/--bg:#bbbbbb/)
     expect(after).not.toMatch(/--bg:#aaaaaa/)
     expect(after).toMatch(/--text:#222222/)
@@ -340,12 +349,13 @@ describe('WidgetFrame openInNewTab', () => {
     vi.spyOn(window, 'open').mockReturnValue(null)
 
     const btn = container.querySelector('button[aria-label="Open in new tab"]') as HTMLButtonElement
-    btn.click()
+    fireEvent.click(btn)
     return wrapper
   }
 
-  it('declares utf-8 charset (meta + Blob MIME) so popout does not mojibake', () => {
+  it('declares utf-8 charset (meta + Blob MIME) so popout does not mojibake', async () => {
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
+    await mintSettled()
 
     let mimeType = ''
     const realBlob = window.Blob
@@ -361,14 +371,15 @@ describe('WidgetFrame openInNewTab', () => {
     vi.spyOn(window, 'open').mockReturnValue(null)
 
     const btn = container.querySelector('button[aria-label="Open in new tab"]') as HTMLButtonElement
-    btn.click()
+    fireEvent.click(btn)
 
     expect(mimeType).toBe('text/html;charset=utf-8')
   })
 
-  it('escapes HTML-special characters in title via DOM API (not template literals)', () => {
+  it('escapes HTML-special characters in title via DOM API (not template literals)', async () => {
     const evil = '"><script>alert(1)</script><x title="'
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title={evil} />)
+    await mintSettled()
     const wrapper = captureWrapperHtml(container)
 
     // Title is set via doc.title which serializes safely. The raw script
@@ -378,12 +389,13 @@ describe('WidgetFrame openInNewTab', () => {
     expect(wrapper).toMatch(/<title>[^<]*&lt;script&gt;/)
   })
 
-  it('preserves srcdoc content semantically through srcdoc attribute serialization', () => {
+  it('preserves srcdoc content semantically through srcdoc attribute serialization', async () => {
     // Pass HTML containing the byte categories the popout has to tolerate
     // (latin-1 é, raw quote, &, <, >) so the computed srcdoc actually
     // exercises the wrapper's escaping/round-trip machinery.
     const html = '<p title="a&b">&lt;special&gt; &amp; é</p>'
     const { container } = wrap(<WidgetFrame html={html} title="T" />)
+    await mintSettled()
     const wrapper = captureWrapperHtml(container)
 
     const parsed = new DOMParser().parseFromString(wrapper, 'text/html')
@@ -409,8 +421,9 @@ describe('WidgetFrame openInNewTab', () => {
     expect(iframe.getAttribute('sandbox')).toBe('allow-scripts')
   })
 
-  it('gives the popped-out tab its own link bridge, outside the sandboxed frame', () => {
+  it('gives the popped-out tab its own link bridge, outside the sandboxed frame', async () => {
     const { container } = wrap(<WidgetFrame html="<p>hi</p>" title="T" />)
+    await mintSettled()
     const parsed = new DOMParser().parseFromString(captureWrapperHtml(container), 'text/html')
     // The wrapper's own script (first-party text) answers the frame's open
     // message; the frame itself grants no popups.
@@ -425,9 +438,9 @@ describe('WidgetFrame openInNewTab', () => {
 })
 
 describe('WidgetFrame interactive event bridge', () => {
-  it('injects data-action click handler script into srcdoc', () => {
+  it('injects data-action click handler script into srcdoc', async () => {
     const { container } = wrap(<WidgetFrame html="<button data-action='test'>Click</button>" title="T" />)
-    const srcdoc = getSrcdoc(container)
+    const srcdoc = await getSrcdoc(container)
     expect(srcdoc).toContain("el.dataset.action")
     expect(srcdoc).toContain("mc-widget-action")
     expect(srcdoc).toContain("formData")
@@ -590,7 +603,7 @@ describe('WidgetFrame unmount safety on bookmark actions', () => {
 
     // Trigger the async save. createArtifact returns a promise that won't
     // resolve until we explicitly resolve it below.
-    bookmarkBtn.click()
+    fireEvent.click(bookmarkBtn)
     // Yield once so the click handler runs and reaches the `await` point.
     await Promise.resolve()
     expect(createSpy).toHaveBeenCalled()
