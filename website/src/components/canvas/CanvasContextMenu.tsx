@@ -31,6 +31,8 @@ interface Props {
   canEdit: boolean
   canPaste: boolean
   anyLocked: boolean
+  /** The selection holds a shape with text to style; a section title has none. */
+  canStyle: boolean
   /** The selection has one look its group's default does not already hold. */
   canSetDefault: boolean
   /** The selection's group has a default to reset. */
@@ -39,7 +41,7 @@ interface Props {
   onClose: () => void
 }
 
-export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit, canPaste, anyLocked, canSetDefault, canResetDefault, onAction, onClose }: Props) {
+export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit, canPaste, anyLocked, canStyle, canSetDefault, canResetDefault, onAction, onClose }: Props) {
   const { t } = useTranslation()
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x, y })
@@ -95,6 +97,7 @@ export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit,
     if (it.needsSelection && it.action !== 'lock' && !canEdit) return false
     if (it.action === 'paste') return canPaste
     if (it.action === 'unlockAll') return anyLocked
+    if (it.action === 'bold' || it.action === 'italic' || it.action === 'underline' || it.action === 'strike') return canStyle
     if (it.action === 'setDefault') return canSetDefault
     if (it.action === 'resetDefault') return canResetDefault
     return true
