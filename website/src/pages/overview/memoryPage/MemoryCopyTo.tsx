@@ -322,6 +322,8 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
   return <div role="group" aria-label={title} data-copy-job={job.job_id} className="space-y-2 rounded-xl border border-border bg-card px-3 py-2 text-[13px]">
     <p className="flex flex-wrap items-baseline gap-x-2"><span className="font-medium">{title}</span>
       {job.started_at && <span className="text-[12px] text-muted">{t('memoryPage.copy_started_at', { time: fmtDateTime(job.started_at) })}</span>}</p>
+    {/* A failure (unreadable store, full disk, repeated errors) is a notice. The other
+        ends are states the owner caused (a deleted bot, a restore, a provider): a line. */}
     {copyWhy && (FAILED_REASONS.has(job.copy_reason ?? '') ? <ErrorNotice message={copyWhy} askAgent /> : <p>{copyWhy}</p>)}
     {why && (FAILED_REASONS.has(job.reason ?? '') ? <ErrorNotice message={why} askAgent /> : <p>{why}</p>)}
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -332,8 +334,10 @@ function JobRow({ job, from, readFailed, targetName, onReply }: { job: MemoryCop
       <p className="min-w-0 tabular-nums">{segments(undoLine)}</p>
       {bar !== null && job.state === 'undoing' && <Progress className="min-w-24 flex-1" value={bar} getValueLabel={() => barLabel} aria-label={title} />}
     </div>}
+    {/* Why Undo is off now (a deleted bot, a store that can't change): a state, not a failure. */}
     {blockedLine && <p>{blockedLine}</p>}
-    {staleUndo && <p>{t('memoryPage.copy_err_reload')}</p>}
+    {/* A pressed Undo that did not start: a failed request. */}
+    {staleUndo && <ErrorNotice message={t('memoryPage.copy_err_reload')} askAgent />}
     {error ? <ErrorNotice message={copyError(error)} askAgent /> : null}
     {(actions.size > 0 || (openStore && job.target_store !== from && !targetName)) && <div className="flex flex-wrap gap-2">
       {actions.has('undo') && btn(t('memoryPage.copy_undo'), undoCopies)}

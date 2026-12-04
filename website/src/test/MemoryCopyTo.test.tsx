@@ -431,7 +431,10 @@ describe('each press sends one decision', () => {
     api.memoryCopyJobUndo.mockResolvedValue(reply(doneView({ run: 3, revision: 12 }), true))
     renderWithProviders(<Harness />)
     fireEvent.click(within(await rowOf()).getByRole('button', { name: UNDO() }))
-    expect(await screen.findByText(tx('copy_err_reload'))).toBeVisible()
+    const line = await screen.findByText(tx('copy_err_reload'))
+    expect(line).toBeVisible()
+    // A pressed Undo that did not start: an alert, with the agent as a way forward.
+    expect(line.closest('[role="alert"]')).not.toBeNull()
   })
 
   it('a stale Undo that carries why Undo is off says that, not "out of date"', async () => {
