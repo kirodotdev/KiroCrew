@@ -470,6 +470,7 @@ def write_lesson(
                         winner_repo_scope=_lessons._lesson_scope(
                             json.loads(existing["value_json"])
                         ),
+                        match_key=existing["key"],
                     )
 
     # Private V2 keeps exact-rule enrichment above, but similarity cannot
@@ -508,6 +509,7 @@ def write_lesson(
                 tuple(superseded),
                 winner=existing_report,
                 winner_repo_scope=_lessons._lesson_scope(json.loads(existing["value_json"])),
+                match_key=existing["key"],
             )
         if existing_lower in rule_lower:
             # Like the topic and semantic branches below, this one deletes nothing:
