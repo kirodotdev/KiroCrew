@@ -304,7 +304,10 @@ compiles in) and `z3-solver`. Each `@vscode/ripgrep-*` package's folder keeps
 ripgrep's license and a `crates.txt` that lists the crates and the PCRE2
 library its build for that platform compiles into `rg`, with the license files
 each ships; `@cedar-policy/cedar-wasm`'s keeps a `crates.txt` of the crates.io
-crates in cedar's `Cargo.lock` that its WebAssembly file compiles in. The
+crates in cedar's `Cargo.lock` that its WebAssembly file compiles in, and
+`@silvia-odwyer/photon-node`'s a `crates.txt` of the crates.io crates its
+WebAssembly file compiles in (photon keeps no `Cargo.lock`; the file says how
+each version was found) and the license of the Roboto font it embeds. The
 platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
 and `test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
