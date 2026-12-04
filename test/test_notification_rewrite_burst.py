@@ -10,7 +10,9 @@ the same.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import threading
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -39,6 +41,13 @@ _SIZES = [
 def _make_state(monkeypatch, tmp_path) -> DashboardState:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     monkeypatch.setattr("kiro_crew.notifications.settings.config_dir", lambda: tmp_path)
+    # Deletes and acks name a note by its timestamp, so every seeded note gets its
+    # own: a coarse host clock would stamp two pushes alike.
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    ticks = itertools.count()
+    clock = MagicMock()
+    clock.now.side_effect = lambda tz=None: start + timedelta(seconds=next(ticks))
+    monkeypatch.setattr("kiro_crew.notifications.bus.datetime", clock)
     return DashboardState(
         sessions=MagicMock(count=0),
         crons=MagicMock(),
