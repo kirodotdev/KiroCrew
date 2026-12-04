@@ -17441,6 +17441,7 @@
         "unattributed": "Non attribué",
         "unattributed_hint": "Non attribué : tours qui n'ont pas enregistré cette information.",
         "channel_unrecognized": "Sessions non reconnues",
+        "channel_bot": "Bots",
         "cohort_week": "Semaine du {{date}}",
         "cohort_started_by": "Commencées au plus tard le {{date}}",
         "cohort_caption": "Les couches regroupent les dépenses par semaine de première apparition de chaque session dans cette fenêtre ; une session commencée plus tôt compte à partir de son premier tour ici, donc la couche la plus ancienne, « Commencées au plus tard le » une date, contient aussi des sessions plus anciennes.",
