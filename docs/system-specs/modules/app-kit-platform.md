@@ -10495,6 +10495,27 @@ declarations, the frozen grants, E9 both ways, the paths the token reaches and t
 neighbours it does not, the two poster commands against the catalog, and `ctx.turns` and
 `ctx.github_cli` on a context built from the frozen `permissions`.
 
+Issue Radar (`issue-radar`) still ships its wheel copy, and that copy declares, beside its
+own namespace, its `githubCli` commands (§ 50) and `permissions.workerAutoApprove` (§ 36),
+the public spelling of each host service its repository's backend uses in place of the
+copy's private names: `permissions.chatSlots` (§ 41) for its crews, each an app-owned
+worker slot whose title, model, AutoNudge loop, close hooks and crew log the backend
+drives through `ctx.chat_slots`, including the `crew-<id>` slots it already holds once
+its pin row carries the legacy prefix; `permissions.agentTurns` (§ 32a) for the AI
+summary, label suggestion and tagging one-shots, which run as `ctx.turns.run_oneshot`
+charged to the person who asked (level 26); and `=/api/usage/turns` for the pipeline
+view's cost columns, read with the app's own token. Owner ruling D10 (option A) gives the
+app no path into the usage ledger: the route answers an app only the rows stamped with
+its own name, and the entry is exact, since a bare `/api/usage` would also admit the
+person's spend summary and series. The copy's own code is unchanged: its routes hook
+takes no context. A start approves the exact entry as it approves the rest, and a deletion
+freezes it with both flags, so the repository copy that declares the same list adopts with
+no widening, and one that declares `chatSlots` or the entry over a copy without it is
+`permission_widening`. `test/test_issue_radar_permission_parity.py` pins the declarations,
+the approved and frozen sets, E9 both ways, the path the token reaches and the neighbours
+it does not, and `ctx.chat_slots` and `ctx.turns` on a context built from the copy's
+`permissions`.
+
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as
 declared, beside the boxes of the other declared grants. The box opens in plain words,
