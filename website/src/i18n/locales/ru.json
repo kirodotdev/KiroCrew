@@ -6604,6 +6604,7 @@
     },
     "markdownToc": {
       "contents": "Содержание",
+      "current_section": "Текущий раздел",
       "table_of_contents": "Содержание"
     },
     "matesDock": {

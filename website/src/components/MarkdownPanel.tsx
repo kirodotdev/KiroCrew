@@ -13,7 +13,7 @@ import { formatCommentsMessage, instructionDraftKeyFor, type InlineComment } fro
 import { useImageBoxDraft, useImageBoxHost } from './useImageBoxComments'
 import { ImageCommentCtx, popoverBesideBox, type PlainRect } from '../utils/imageComments'
 import SelectionToolbar, { type SelectionAction, type SelectionComposer } from './SelectionToolbar'
-import MarkdownOutlineRail from './MarkdownToc'
+import { MarkdownPanelOutline } from './MarkdownEditOutline'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { useDiffSplit } from '../hooks/useDiffSplit'
 import { countLines } from './FileChangeChips'
@@ -34,6 +34,7 @@ import { useCommentHint } from './useCommentHint'
 import { CommentHint, MissingFileBanner, ZeroDiffNotice, DiffViewBlock, CommentOverlayBlock, MarkdownPanelFindBar, partialReason } from './MarkdownPanelBody'
 import type { PartialCause } from '../utils/fileReadQuery'
 import { findCoords, findUniqueCoords, resolveSourcePos, selectedMarkdownSource, selectionIn } from './markdownPanelSourcePos'
+import { useMarkdownPanelEditAtLine } from './useMarkdownPanelEditAtLine'
 import { FindHighlightCtor, cssHighlights, FIND_HL_SUPPORTED, useMarkdownPanelFind } from './useMarkdownPanelFind'
 import { useMarkdownPanelDisk, useMarkdownPanelDiff } from './useMarkdownPanelDisk'
 
@@ -918,6 +919,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     setEditing(true)
     setDiffMode(false)
   }, [revealLine, revealTargetsSource, readOnly])
+  const toggleEditing = useMarkdownPanelEditAtLine({ editing, setEditing, guardDraft, isMarkdown, diffMode, fullscreen, previewRef, fullscreenPreviewRef, sidePanelScrollRef, fullscreenBodyRef, revealEditor })
 
   useLayoutEffect(() => {
     const HL = 'mc-comment'
@@ -1311,7 +1313,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       <button className={`p-1.5 rounded-md border cursor-pointer transition-all ${lineNums ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text hover:border-border-strong'}`} onClick={() => setLineNums(!lineNums)} title={i18nT('components.markdownPanel.toggle_line_numbers')} aria-label={i18nT('components.markdownPanel.toggle_line_numbers')} aria-pressed={lineNums}><Hash size={14} /></button>
     )}
     {showEditToggle && (
-      <button className={`px-2 py-1 rounded-md text-[12px] font-medium border cursor-pointer transition-all ${editing ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text hover:border-border-strong'}`} onClick={() => { void guardDraft(() => setEditing(!editing)) }}>{editing ? i18nT('components.markdownPanel.preview') : i18nT('components.markdownPanel.edit')}</button>
+      <button className={`px-2 py-1 rounded-md text-[12px] font-medium border cursor-pointer transition-all ${editing ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text hover:border-border-strong'}`} onClick={toggleEditing}>{editing ? i18nT('components.markdownPanel.preview') : i18nT('components.markdownPanel.edit')}</button>
     )}
     {readOnly && (
       <span className="px-2 py-1 text-[12px] font-medium text-muted select-none" aria-label={i18nT('components.markdownPanel.read_only')}>{i18nT('components.markdownPanel.read_only')}</span>
@@ -1401,7 +1403,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {showEditToggle && (
               <button
                 className="px-2.5 h-[26px] rounded-md text-[11.5px] font-medium text-muted hover:text-text hover:bg-bg-hover bg-transparent border-none cursor-pointer transition-colors shrink-0"
-                onClick={() => { void guardDraft(() => setEditing(!editing)) }}
+                onClick={toggleEditing}
               >{editing ? i18nT('components.markdownPanel.preview') : i18nT('components.markdownPanel.edit')}</button>
             )}
             {readOnly && (
@@ -1468,7 +1470,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           {/* In markdown preview the scroll box runs flush to the panel's right
               border so the outline rail sits on that edge; pr-6 keeps the text
               clear of the ticks. */}
-          <div ref={sidePanelScrollRef} onScroll={scrollMemory.onScroll} className={`flex-1 min-h-0 overflow-auto ${isMarkdown && !editing ? 'pr-6' : ''}`}>
+          <div ref={sidePanelScrollRef} onScroll={scrollMemory.onScroll} className={`flex-1 min-h-0 overflow-auto ${isMarkdown && !(editing && diffMode) ? 'pr-6' : ''}`}>
             {showBinaryCard && <BinaryFileCard filePath={filePath} />}
             {!showBinaryCard && zeroDiff && <ZeroDiffNotice message={zeroDiffText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && diffErrorText && !editing && (
@@ -1483,7 +1485,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               diffBase={diffMode && editing ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
-          {isMarkdown && !editing && <MarkdownOutlineRail containerRef={sidePanelScrollRef} />}
+          <MarkdownPanelOutline isMarkdown={isMarkdown} editing={editing} diffMode={diffMode} containerRef={sidePanelScrollRef} content={content} editor={revealEditor} />
         </div>}
         {/* The rail is a flex SIBLING only while the panel is wide enough to
             seat both. Below `RAIL_SPLIT_MIN_W` a 240-300px rail would leave the
@@ -1566,9 +1568,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         {isMarkdown && !editing && onSubmitComments && hint.show && <div className="px-16"><CommentHint image={hint.image} isNew={hint.isNew} onDismiss={hint.dismiss} /></div>}
         {lastCopy && <div className="px-4 sm:px-16"><MissingFileBanner onDownload={downloadLastCopy} onCopy={() => { void copyLastCopy() }} copied={lastCopyCopied} partial={partialCopy} /></div>}
         {/* Body */}
-        <div data-mc-mdpanel className="relative flex-1 overflow-hidden min-h-0">
+        <div data-mc-mdpanel className="relative flex-1 overflow-hidden min-h-0 flex flex-col">
           {findBar}
-          <div ref={fullscreenBodyRef} className="h-full overflow-auto px-16 py-4">
+          <div ref={fullscreenBodyRef} className="flex-1 min-h-0 overflow-auto px-16 py-4">
             {showBinaryCard && <BinaryFileCard filePath={filePath} />}
             {!showBinaryCard && zeroDiff && <ZeroDiffNotice message={zeroDiffText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && diffErrorText && !editing && (
@@ -1580,7 +1582,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               diffBase={diffMode && editing ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
-          {isMarkdown && !editing && <MarkdownOutlineRail containerRef={fullscreenBodyRef} />}
+          <MarkdownPanelOutline isMarkdown={isMarkdown} editing={editing} diffMode={diffMode} containerRef={fullscreenBodyRef} content={content} editor={revealEditor} />
         </div>
         {!editing && <SelectionToolbar key={filePath} containerRef={fullscreenBodyRef} actions={selectionActions} composer={selectionComposer} suspended={!active} codeSelection={!diffViewShown} />}
         {/* Inside the dialog, so its focus trap and stacking context cover it. */}

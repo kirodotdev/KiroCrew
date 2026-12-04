@@ -19,6 +19,7 @@ import {
 } from './config'
 import { activeWorkerPool, contentCacheKey, fenceLanguage, PierreShell, usePierreThemes, usePierreWorkerPool, useRegisterEditorSurface } from './PierreImpl'
 import { isPierreFilePairWithinBudget } from './renderBudget'
+import { lineRow } from './pierreRows'
 
 export interface EditorMarker {
   severity: 'error' | 'warning' | 'info'
@@ -29,13 +30,36 @@ export interface EditorMarker {
 export interface PierreEditorHandle {
   /** Reveal `line` (1-based) and focus it. With `endLine`, select the whole
    *  inclusive span so a `path:2410-2465` citation highlights every cited row
-   *  rather than only its first. */
-  jumpToLine: (line: number, endLine?: number) => void
+   *  rather than only its first. `align: 'top'` puts the line at the top of the
+   *  view instead of Pierre's centre, for a caller that keeps the reader's place
+   *  (the markdown preview's Edit button). */
+  jumpToLine: (line: number, endLine?: number, align?: JumpAlign) => void
   focus: () => void
 }
 
 function createEditor<LAnnotation>(options: EditorOptions<LAnnotation>) {
   return new Editor(options)
+}
+
+export type JumpAlign = 'center' | 'top'
+
+/** Frames to wait for the target row to be built after Pierre's reveal. */
+const ALIGN_TOP_MAX_FRAMES = 10
+
+/**
+ * Scroll `line` to the top of the editor's scroll box. Pierre's own reveal
+ * centres the line (and builds a windowed row on the way), so this runs after it,
+ * once the row exists, and shifts the box by the row's distance from its top.
+ */
+export function alignLineToTop(container: HTMLElement | null, line: number): void {
+  const surface = container?.querySelector<HTMLElement>('.pierre-surface')
+  if (!surface) return
+  const step = (framesLeft: number) => requestAnimationFrame(() => {
+    const row = lineRow(surface, line)
+    if (!row) { if (framesLeft > 0) step(framesLeft - 1); return }
+    surface.scrollTop += row.getBoundingClientRect().top - surface.getBoundingClientRect().top
+  })
+  step(ALIGN_TOP_MAX_FRAMES)
 }
 
 /** Reveal `line` (1-based), selecting through `endLine` when a span was cited.
@@ -294,7 +318,7 @@ export const PierreEditorImpl = forwardRef<PierreEditorHandle, {
   }, [liveDiffRequested, renderLiveDiff, baseFile])
   const editorRef = useRef<Editor<undefined> | null>(null)
   /** A jump requested before Pierre bound its editor, replayed on attach. */
-  const pendingJumpRef = useRef<{ line: number; endLine?: number } | null>(null)
+  const pendingJumpRef = useRef<{ line: number; endLine?: number; align?: JumpAlign } | null>(null)
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
   const onSaveRef = useRef(onSave)
@@ -351,6 +375,7 @@ export const PierreEditorImpl = forwardRef<PierreEditorHandle, {
         if (pending !== null) {
           pendingJumpRef.current = null
           revealSpan(editor, pending.line, pending.endLine)
+          if (pending.align === 'top') alignLineToTop(containerRef.current, pending.line)
         }
         if (restoreFocusRef.current) {
           restoreFocusRef.current = false
@@ -383,7 +408,7 @@ export const PierreEditorImpl = forwardRef<PierreEditorHandle, {
   }, [markers, poolState.generation])
 
   useImperativeHandle(ref, () => ({
-    jumpToLine: (line: number, endLine?: number) => {
+    jumpToLine: (line: number, endLine?: number, align?: JumpAlign) => {
       // Pierre's own jump entry point, and the only one that survives windowing:
       // it sets the selection, expands a collapsed region, and when the target
       // row is not built yet scrolls to the modelled position to force a render
@@ -400,10 +425,11 @@ export const PierreEditorImpl = forwardRef<PierreEditorHandle, {
       const target = Math.max(1, line)
       const editor = editorRef.current
       if (editor === null) {
-        pendingJumpRef.current = { line: target, endLine }
+        pendingJumpRef.current = { line: target, endLine, align }
         return
       }
       revealSpan(editor, target, endLine)
+      if (align === 'top') alignLineToTop(containerRef.current, target)
     },    focus: () => editorRef.current?.focus(),
   }), [])
 
