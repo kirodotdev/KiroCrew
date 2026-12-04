@@ -189,6 +189,8 @@ _HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 # The template's "<EC2 type or your computer>" slots: a value made only of these, with
 # no word left beside them, was copied out of the comment and never filled in.
 _RMV_PLACEHOLDER_RE = re.compile(r"<[^<>\n]*>")
+# What a closed, non-empty fenced block reads as: a value, never a label or a heading.
+_RMV_FENCE_MARK = "[fenced block]"
 
 # Bare file names that appear in many places at once; naming one of these does
 # not tell the reader WHICH one changed, so it never satisfies the accounting.
@@ -608,13 +610,31 @@ def harvest_check(body, base):
 def real_machine_problem(body):
     """What is wrong with ``body``'s Real-machine verification section, or None.
 
-    Fenced blocks (an unclosed one to the end of the body) and HTML comments are dropped
-    first, so the template's commented example lines, or a heading quoted in a fence,
-    never count as a record. Each field needs a value of its own, on its line or the
-    lines below; a label with nothing but blanks or template placeholders after it is
-    not filled in.
+    HTML comments and the lines of fenced blocks (an unclosed one to the end of the
+    body) are dropped first, so the template's commented example lines, or a label or
+    heading quoted in a fence, never count as a record. Each field needs a value of its
+    own, on its line or the lines below, where a closed fenced block of output counts;
+    a label with nothing but blanks or template placeholders after it is not filled in.
     """
-    text = _HTML_COMMENT_RE.sub("", "\n".join(_review_contract().unfenced_lines(body)))
+    contract = _review_contract()
+    kept = []
+    fence = None
+    fenced_text = False
+    for line in contract.split_lines(body):
+        if fence is None:
+            fence = contract.fence_opening(line)
+            if fence is None:
+                kept.append(line)
+            fenced_text = False
+        elif contract.is_closing_fence(line, fence[0], fence[1]):
+            # A closed block's lines never count as labels or headings, but its text is
+            # the value of the label above it (pasted terminal output).
+            if fenced_text:
+                kept.append(_RMV_FENCE_MARK)
+            fence = None
+        else:
+            fenced_text = fenced_text or bool(line.strip())
+    text = _HTML_COMMENT_RE.sub("", "\n".join(kept))
     m = re.search(
         r"^ {0,3}" + re.escape(RMV_HEADING) + r"[^\n]*\n?(.*?)(?=^ {0,3}#{1,2}[ \t]|\Z)",
         text,

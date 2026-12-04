@@ -179,6 +179,22 @@ def test_a_value_on_the_lines_below_the_label_passes() -> None:
     assert ds.real_machine_problem(body) is None
 
 
+def test_fenced_output_below_its_label_passes() -> None:
+    body = (
+        "## Real-machine verification\n\n"
+        "Machine: own computer\n"
+        "Before (main ab12):\n```\n$ python repro.py\nAssertionError\n```\n"
+        "After (head cd34):\n```\n$ python repro.py\nok\n```\n"
+        "Cleanup: own computer\n"
+    )
+    assert ds.real_machine_problem(body) is None
+
+
+def test_an_empty_fence_below_a_label_is_no_value() -> None:
+    body = FILLED.replace("Cleanup: own computer, no gateway started", "Cleanup:\n```\n\n```")
+    assert ds.real_machine_problem(body) == "nothing after Cleanup:"
+
+
 def test_an_na_line_with_no_reason_is_a_problem() -> None:
     body = "## Real-machine verification\n\nN/A -- <what in the diff runs nothing>\n"
     assert ds.real_machine_problem(body) == "the N/A line gives no reason"
