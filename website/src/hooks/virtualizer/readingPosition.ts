@@ -332,8 +332,10 @@ export function useReadingPositionEntry<T>(ctx: {
         // persisted that transient as a reading anchor; switching back then
         // restored it, yanking the reader off a bottom they never left.
         devLog('LEAVE.flush', `stick=${stickRef.current ? 1 : 0} bot=${computeAtBottom(geom, bottomThreshold) ? 1 : 0} dist=${Math.round(geom.scrollHeight - geom.clientHeight - geom.scrollTop)}`)
+        // Each write updates the debounced save's record, as its own writes do.
         if (stickRef.current || computeAtBottom(geom, bottomThreshold)) {
           clearScrollAnchor(prevSession)
+          anchorSavedStateRef.current = { session: prevSession, anchor: null }
         } else if (performance.now() - lastHardInputAtRef.current <= ANCHOR_SAVE_INTENT_WINDOW_MS) {
           // Saved only when the reader's own input put them there, as the
           // debounced save it replaces would (ANCHOR_SAVE_INTENT_WINDOW_MS).
@@ -355,13 +357,17 @@ export function useReadingPositionEntry<T>(ctx: {
             const leadFn = getAltIdRef.current
             const leadIt = ctx.items[a.index]
             const alt = leadFn && leadIt ? leadFn(leadIt, a.index) : null
-            saveScrollAnchor(prevSession, alt ? { key: a.key, top: a.top, alt } : { key: a.key, top: a.top })
+            const anchor = alt ? { key: a.key, top: a.top, alt } : { key: a.key, top: a.top }
+            saveScrollAnchor(prevSession, anchor)
+            anchorSavedStateRef.current = { session: prevSession, anchor }
           }
         }
       }
     }
     lastScrollCtxRef.current = null
     liveAnchorRef.current = null
+    // The reader's input belongs to the session they left; the flush was its last use.
+    lastHardInputAtRef.current = Number.NEGATIVE_INFINITY
     // Latch the entered session's saved reading position (if any). With an
     // anchor pending, follow starts RELEASED so the bulk-hydration path below
     // doesn't tail-pin before the restore runs; without one, the default
@@ -1083,9 +1089,9 @@ export function useReadingPositionRestore<T>(ctx: {
         }
         slotPinDoneRef.current = sessionId
         // The reader did not choose the position we are about to write -- WE did.
-        // Revoke the gesture that brought them here (the tap that switched slots
-        // stamps hard input, and the debounced save only asks whether SOME hard
-        // input happened within its window) so our own placement cannot be
+        // Revoke any gesture stamped before it (a tap during the hold, input from
+        // before a hidden pane came back: the debounced save only asks whether SOME
+        // hard input happened within its window) so our own placement cannot be
         // persisted as if it were a reading position. Without this the save fires
         // ~200ms later against a height index that is still resolving estimates
         // into measured rows, so it records a DRIFTED offset and the next return

@@ -407,6 +407,73 @@ describe('useVirtualChat: reading-position save on scroll settle', () => {
     expect(loadScrollAnchor('sess-flush-bottom')).toBeNull()
   })
 
+  it('does not save a spot the entered session moved to on its own after input in the one left', () => {
+    const { el, state, view, ref } = mount(
+      'sess-left',
+      { scrollTop: 0, scrollHeight: 5000, clientHeight: 400 },
+      mkItems(50),
+    )
+    attachRows(view, state, [4, 5, 6, 7, 8])
+    act(() => {
+      el.dispatchEvent(new Event('wheel'))
+      state.scrollTop = 590
+      el.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { vi.advanceTimersByTime(250) })
+    expect(loadScrollAnchor('sess-left')).toEqual({ key: 'm5', top: -90 })
+
+    // Within the intent window the reader opens a session with no saved position...
+    act(() => {
+      view.rerender({ items: mkItems(50), sessionId: 'sess-entered', getKey, externalScrollerRef: ref })
+    })
+    expect(state.scrollTop).toBe(4600)
+    // ...which then moves off its latest message with no input of the reader's.
+    attachRows(view, state, [4, 5, 6, 7, 8])
+    act(() => {
+      state.scrollTop = 590
+      el.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { vi.advanceTimersByTime(250) })
+
+    expect(loadScrollAnchor('sess-entered')).toBeNull()
+  })
+
+  it('clears the saved position on a return to the bottom after a quick switch away and back', () => {
+    const { el, state, view, ref } = mount(
+      'sess-back',
+      { scrollTop: 0, scrollHeight: 5000, clientHeight: 400 },
+      mkItems(50),
+    )
+    attachRows(view, state, [4, 5, 6, 7, 8])
+    // At the latest message: the save settles and clears.
+    act(() => { el.dispatchEvent(new Event('scroll')) })
+    act(() => { vi.advanceTimersByTime(250) })
+    // The reader scrolls up and switches away before the save fires, so the
+    // switch's flush stores the row; then straight back, which restores it.
+    act(() => {
+      el.dispatchEvent(new Event('wheel'))
+      state.scrollTop = 590
+      el.dispatchEvent(new Event('scroll'))
+    })
+    act(() => {
+      view.rerender({ items: mkItems(50), sessionId: 'sess-away', getKey, externalScrollerRef: ref })
+    })
+    expect(loadScrollAnchor('sess-back')).toEqual({ key: 'm5', top: -90 })
+    act(() => {
+      view.rerender({ items: mkItems(50), sessionId: 'sess-back', getKey, externalScrollerRef: ref })
+    })
+
+    // The reader goes back down to the latest message.
+    act(() => {
+      el.dispatchEvent(new Event('wheel'))
+      state.scrollTop = 4600
+      el.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { vi.advanceTimersByTime(250) })
+
+    expect(loadScrollAnchor('sess-back')).toBeNull()
+  })
+
   it('persists a save whose ONLY change is the alt identity', () => {
     // The two ends fail in opposite cases, which is why the anchor carries both. An
     // older-page prepend regroups a row and renames its LEAD while the tail id and the

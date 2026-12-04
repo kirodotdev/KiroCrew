@@ -322,6 +322,34 @@ describe('useVirtualChat: entry into a collapsed (display:none pane) scroller', 
     expect(view.result.current.getFollow()).toBe(true)
   })
 
+  it('restores the saved reading position when the scroller mounts after a switch made without one', () => {
+    // Split View: another session with a saved position becomes the active one
+    // while the chat's own scroller is not mounted, then the scroller mounts.
+    seedHeights('sess-split-saved', 50, 100)
+    saveScrollAnchor('sess-split-saved', { key: 'm20', top: -30 })
+    const first = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+    const ref: RefObject<HTMLDivElement | null> = { current: first.el }
+    const view = renderHook(
+      (props: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(props),
+      { initialProps: { items: mkItems(50), sessionId: 'sess-split-first', getKey, externalScrollerRef: ref } },
+    )
+    act(() => {
+      ref.current = null
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-first', getKey, externalScrollerRef: ref })
+    })
+    act(() => {
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-saved', getKey, externalScrollerRef: ref })
+    })
+    const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+    act(() => {
+      ref.current = el
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-saved', getKey, externalScrollerRef: ref })
+    })
+    // Row 20 starts at 2000px; it sat 30px above the viewport top.
+    expect(state.scrollTop).toBe(2030)
+    expect(view.result.current.getFollow()).toBe(false)
+  })
+
   it('lands at the newest message when the scroller mounts after a switch made without one', () => {
     // Split View: the chat's own scroller is not mounted while another
     // session becomes the active one, then comes back when Split View closes.
