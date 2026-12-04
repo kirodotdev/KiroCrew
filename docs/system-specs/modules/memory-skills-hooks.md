@@ -1239,11 +1239,7 @@ once (`lessons.eligible_lessons`) and hands the same rows to `get_lessons_contex
 block and the count always agree; a V1 recall, whose block a recall-pool child may
 rank, and a recall filtered away from lessons count through `count_session_lessons`.
 V2 fact recall reads identities (`fact_identities(store, keys)`) only for the rows
-it scores, `IDENTITY_KEYS_PER_READ` (500) keys per statement. The preference rows, which
-V2 fact recall always admits, and their identities are kept on the store under the
-`count_cache` change token (`recall_rows.preference_rows`, `preference_identities`) and
-read again only after a write could have changed them; when the token cannot be read
-without waiting (the lock is held, or a transaction is open), recall reads them as before. Every row SQLite returns gives up and retakes the interpreter lock, so
+it scores, `IDENTITY_KEYS_PER_READ` (500) keys per statement. Every row SQLite returns gives up and retakes the interpreter lock, so
 parallel recalls queue on rows read: with the index on, the two reads were about
 12,000 of the 15,500 rows one recall read on a 21,000-row store.
 `test_memory_recall_rows_read.py` pins the answers against the full reads, one
