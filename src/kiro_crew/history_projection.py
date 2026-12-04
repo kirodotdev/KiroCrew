@@ -48,6 +48,7 @@ from kiro_crew.history_cache import (
     _TranscriptRowIndexEntry,
 )
 from kiro_crew.history_files import (
+    path_present,
     purge_staged_archive,
     restore_staged_archive,
     stage_archive_removal,
@@ -402,7 +403,9 @@ class SessionMetadataProjection:
                     elif existed and not keep_archive:
                         safe_key = _history_facade()._safe_key
                         for stem in dict.fromkeys(safe_key(i) for i in sorted(identities)):
-                            if stem == path.stem or not (path.parent / f"{stem}.jsonl").exists():
+                            # ``path_present``, not ``exists``: a stat that fails would
+                            # otherwise read as "no other transcript" and stage its text.
+                            if stem == path.stem or not path_present(path.parent / f"{stem}.jsonl"):
                                 archive_staged += stage_archive_removal(adir, stem)
                     path.unlink(missing_ok=True)
                 except OSError:
