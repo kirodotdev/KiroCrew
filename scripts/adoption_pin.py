@@ -80,6 +80,7 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     _PINS_PATH,
     _REPOSITORY_RE,
     DELETED_COPY_KEY,
+    LEGACY_LOG_ENTRY_TYPES_KEY,
     LEGACY_SLOT_KEY_PREFIXES_KEY,
     AdoptionPin,
     _row_error,
@@ -636,24 +637,32 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     }
     if deleted_copy is not None:
         row[DELETED_COPY_KEY] = deleted_copy
-    prefixes = pin.legacy_slot_key_prefixes or _current_legacy_slot_key_prefixes(pin.name)
+    current = _current_pin(pin.name)
+    prefixes = pin.legacy_slot_key_prefixes or (
+        current.legacy_slot_key_prefixes if current is not None else ()
+    )
     if prefixes:
         row[LEGACY_SLOT_KEY_PREFIXES_KEY] = list(prefixes)
+    entry_types = pin.legacy_log_entry_types or (
+        current.legacy_log_entry_types if current is not None else ()
+    )
+    if entry_types:
+        row[LEGACY_LOG_ENTRY_TYPES_KEY] = list(entry_types)
     return row
 
 
-def _current_legacy_slot_key_prefixes(name: str) -> tuple[str, ...]:
-    """The legacy slot-key prefixes *name*'s current row carries, or ``()``.
+def _current_pin(name: str) -> AdoptionPin | None:
+    """*name*'s current row, for the keys written by hand that a recompute carries.
 
-    Written by hand, never measured, so a recompute at a new commit carries them from
-    the row it replaces. A name with no row, or no readable table, has none.
+    The legacy slot-key prefixes and log entry types are never measured, so a recompute
+    at a new commit carries them from the row it replaces. A name with no row, or no
+    readable table, has none.
     """
     try:
         document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ()
-    pin = parse_adoption_pins(document).get(name)
-    return pin.legacy_slot_key_prefixes if pin is not None else ()
+        return None
+    return parse_adoption_pins(document).get(name)
 
 
 def _draft_pin(

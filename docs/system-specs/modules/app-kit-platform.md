@@ -8841,7 +8841,9 @@ level 51 adds `harden_bucket` on `ctx.aws_cli`, the gateway's own fixed hardenin
 bucket the app just created (§51);
 level 52 adds the backend SDK's `provider_executable_candidates` and
 `apply_session_bus_address` (§40) and the `model_pick_generation`, `model_pick_by_runtime`,
-`model_withheld` and `retry_queued` fields of `ctx.chat_slots.status` (§41).
+`model_withheld` and `retry_queued` fields of `ctx.chat_slots.status` (§41);
+level 53 adds `legacy` on `ctx.chat_slots.read_log`, a former built-in's pre-seam ledger
+entries read back under the types its pin row names (`legacyLogEntryTypes`, §41 "Crew log").
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46 and 52, and level 48 has one name, so an app that needs one
@@ -9721,8 +9723,18 @@ a malformed one drops the row). A row may also carry `legacySlotKeyPrefixes`, wr
 hand: the slot-key prefixes the built-in's worker slots were opened under before
 `ctx.chat_slots` existed (§41, "Legacy keys"), one to four `<word>-` prefixes of at most 32
 characters, none of them the app's own `<name>-` (`legacy_slot_key_prefixes_error`; a
-malformed list drops the row). `adoption_pin.py compute` and `verify` carry it from the
-name's current row, since nothing in the tree measures it.
+malformed list drops the row). It may carry `legacyLogEntryTypes`, written by hand too:
+the core crew log entry types the built-in's own ledger writer appended to its worker
+slots' logs before the seam existed (§41, "Crew log"), one to four distinct
+`<domain>/<action>` types in lowercase letters, digits, `_` and `-` (so never an `app:`
+guest type; `legacy_log_entry_types_error`; a malformed list drops the row). Unlike the
+prefixes, its reader fails closed: `legacy_log_entry_types` raises `PinTableUnreadable`
+when the table is absent or unreadable or the name's row was dropped, since a missing
+row would read as one naming none. `load_adoption_pins` answers a `PinTable`, the row
+dict that also says whether the table read as written (`readable`) and which names'
+rows were dropped (`dropped`), for that reader alone. `adoption_pin.py compute` and
+`verify` carry both keys from the name's current row, since nothing in the tree measures
+them.
 The codeload archive URL is derived from `repository` and `commit`, never
 authored. `builtin_adoption_pins.load_adoption_pins` reads it once per process; a
 bad row is dropped, a duplicated name drops every row with it, more than 64 rows
@@ -13311,8 +13323,29 @@ The format half (crew-log-core.md § 4a): a session's crew log takes the `app:` 
 the session folds' vocabulary (`KNOWN_TYPES`, a `schema.GuestAwareTypes`) holds every
 well-formed guest type, so a fold passes such an entry by rather than skipping it into the
 seq gap the `class` fold reads as damage. Issue Radar's own fold moves into its app
-repository with its re-pin, and the core `radar` fold and type go with the wheel copy; the
-entries its crews already wrote are `radar/recorded`, which this read does not return.
+repository with its re-pin. The entries its crews already wrote are `radar/recorded`, signed
+`gateway`, so the read returns them only when asked.
+
+**Legacy entries** (level 53). A former built-in whose ledger appended a core entry type
+of its own before this seam existed (Issue Radar's crews' `radar/recorded`) would lose its
+whole record on moving to it, since a read returns only `app:<ctx.name>/` entries. Its pin
+row may name those types (`legacyLogEntryTypes`, §33), and `read_log(..., legacy=True)`
+then also returns, from the same units, in the same walk, under the same ownership checks
+and damage rules, every entry whose type is one of them and whose `src` is `gateway`
+(`emit_state._SRC_GATEWAY`), the one writer such a ledger appended through; an entry of
+that type any other writer signed is passed by. Each carries its whole type as
+`legacy_type` (`""` on the app's own) and the part after the `/` as `action`. The types
+are read from `builtin_adoption_pins.legacy_log_entry_types` at each read, which fails
+closed: a pin table that is absent or unreadable, or a row of the app's name that was
+dropped, refuses the read as `crew_log_unreadable` after one `chat_slot_log_read` denial
+row (`LEGACY_TYPES_UNREADABLE`) through `audit_app_slot_denial`, rather than answering a
+record that lacks everything the built-in wrote. With no row, or one naming none, the read
+is the one without `legacy`. The cursor records the legacy set it was read under, and a
+continuation under another set starts over (`restarted`). It only reads: `append_log_entry`
+still writes only `app:<ctx.name>/<action>`, so nothing can be added under a legacy type,
+and the crew log keeps those types declared so its folds still pass such an entry by.
+An installed app's manifest cannot name a type: only the wheel's pin table can, and no
+shipped row names one yet; Issue Radar's `["radar/recorded"]` lands with its own re-pin.
 
 **The gateway functions are read when a method runs** (`importlib`), so a context
 built before the dashboard is ready works once it is, and a test that replaces one at
