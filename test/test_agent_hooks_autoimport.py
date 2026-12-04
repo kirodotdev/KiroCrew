@@ -143,6 +143,27 @@ class TestKiroHooksAutoimport:
         assert len(entries) == 1
         assert entries[0]["command"] == str(script)
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="the Windows hook-path class")
+    def test_kiro_hooks_autoimport_loads_a_script_under_a_folder_with_a_space(self, tmp_path: Path):
+        """A ``Jane Doe`` profile's script is imported once, as the quoted ``cmd /c`` form."""
+        from kiro_crew.agent import _apply_user_kiro_hooks
+
+        hooks_dir = tmp_path / "Jane Doe" / ".kiro" / "hooks"
+        script = self._make_script(hooks_dir, "guard.sh")
+
+        config: dict = {"hooks": {}}
+        mc_cfg = {
+            "agent": {
+                "kiro_hooks": {"preToolUse": [{"command": str(script)}]},
+                "kiro_hooks_dir": str(hooks_dir),
+            }
+        }
+
+        _apply_user_kiro_hooks(config, mc_cfg)
+
+        (entry,) = config["hooks"]["preToolUse"]
+        assert entry["command"].endswith(f' /c "{script.resolve()}"')
+
     def test_kiro_hooks_autoimport_respects_disable_flag(self, tmp_path: Path):
         """``agent.kiro_hooks_autoimport=False`` skips the scan even when scripts exist."""
         from kiro_crew.agent import _apply_user_kiro_hooks

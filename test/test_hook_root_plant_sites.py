@@ -300,13 +300,13 @@ def test_the_admitted_root_is_removed_on_exit() -> None:
 def test_a_root_the_class_refuses_fails_the_test_naming_the_character(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    spaced = tmp_path / "a b"
-    spaced.mkdir()
-    monkeypatch.setattr(hook_root_helpers, "short_tmp_base", lambda: str(spaced))
+    refused = tmp_path / "a(b"
+    refused.mkdir()
+    monkeypatch.setattr(hook_root_helpers, "short_tmp_base", lambda: str(refused))
     with pytest.raises(pytest.fail.Exception) as failed:
         with admitted_hook_root():
             pytest.fail("the body ran under a refused root")
     message = str(failed.value)
-    assert "refuses ' ' (U+0020)" in message
-    assert f"made under {spaced}" in message
-    assert list(spaced.iterdir()) == []
+    assert "refuses '(' (U+0028)" in message
+    assert f"made under {refused}" in message
+    assert list(refused.iterdir()) == []
