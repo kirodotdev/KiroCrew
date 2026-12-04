@@ -1341,6 +1341,28 @@ field that the lookup walks past, so the default answers instead and `.json()`
 accepts a body production refuses. That is the very divergence the borrow removes, so
 `multidict` is a declared direct dependency rather than `aiohttp`'s transitive one.
 
+The same rule covers **any test that hands a fake `aiohttp` session to a vendor SDK**,
+not only channel clients: pass `FakeWireSession` (for example as
+`AsyncWebClient(session=...)`), never a hand-written response class. `setup.cfg`
+allows a range of SDK releases and CI installs the newest, so the SDK is free to
+start calling a response method a hand-written class lacks. slack-sdk 3.49.0 began
+calling `raise_for_status()` on every response; a fake without it raised
+`AttributeError` inside the SDK before the post was made, and the same twelve
+`test_send_message_session_link.py` cases went red on every pull request while
+production, on a real response, was unaffected.
+
+```python
+# WRONG: models the response by hand; breaks when the SDK reads one more method
+class _Resp:
+    status = 429
+    async def json(self): return {"ok": False, "error": "ratelimited"}
+
+# RIGHT: aiohttp's own read side answers, whatever the SDK calls on it
+wire = FakeWireSession()
+wire.route("POST", "chat.postMessage", WireResponse({"ok": False}, status=429))
+client = AsyncWebClient(token="t", session=wire)
+```
+
 #### Third-party HTTP test doubles: declined for this harness
 
 `aioresponses` was evaluated as a replacement and **declined**. Recorded so the
