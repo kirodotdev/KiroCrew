@@ -6355,13 +6355,17 @@ pin anything.
      lesson keys, `get_lessons_context(exclude_keys=...)` drops them before ranking, on
      both vector paths and through the recall child's job arguments), so it is not sent
      twice and its share of the rule or findings budget goes to the next lesson. A pin
-     the 30,000-character guard left out, or a deleted one, was not sent and stays
-     rankable. Pinned facts and episodes free nothing there: that block holds lessons
-     only. The full session start below does not de-duplicate: its rule block is built
-     before the pinned block and ranked separately; and on a full session start that is not
+     the 30,000-character guard left out was not sent and stays rankable; a deleted
+     lesson is excluded by nothing and stays ineligible as before. Pinned facts and
+     episodes free nothing there: that block holds lessons only. The block is also sent
+     on a full session start that is not
      a slim resume or a minimal turn (`context_assembly/turn_message.py`, through
      `turn.pinned_memory_part`), because a context rebuild such as a context-cap trim
-     starts one under the same session key and re-sends none of the parts above;
+     starts one under the same session key and re-sends none of the parts above. That
+     start does not de-duplicate: its rule block is built before the pinned block and
+     ranked on its own, so a pinned lesson can appear in both. With the opt-in
+     `memory.inject_lessons_per_turn=enforce`, the shown-lesson record holds the ranked
+     block only, so a later message can add a pinned lesson once more;
   2. inside a running dashboard turn, right after a completed mid-turn compaction
      (`session_events._on_compaction_status`, not on a synthesized terminal), steered
      with the host-notice pattern: `client.steer(text, origin="automation")`, bounded by
