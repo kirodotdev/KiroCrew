@@ -415,8 +415,8 @@ class TestImageFormatUnsupportedReachesTheHandlePath:
         assert exc.image_format_unsupported is False
 
 
-# A text-only model's refusal of an image a tool put in the history (#46535),
-# in the words the gateway log shows for Amazon Ergo.
+# A text-only model's refusal of an image a tool put in the history, in the
+# words the gateway log shows for Amazon Ergo.
 _MODEL_IMAGE_INPUT_UNSUPPORTED = {
     "code": -32603,
     "message": "Internal error",
@@ -428,7 +428,7 @@ _MODEL_IMAGE_INPUT_UNSUPPORTED = {
 
 
 class TestModelWithoutImageInputReachesTheImageRecovery:
-    """A text-only model's image refusal takes the image-history recovery (#46535)."""
+    """A text-only model's image refusal takes the image-history recovery."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("driver", [_raise_via_wait, _raise_via_dispatch])
