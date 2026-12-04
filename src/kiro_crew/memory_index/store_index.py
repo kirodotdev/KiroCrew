@@ -294,14 +294,17 @@ class StoreIndex:
         shortcut: a busy store keeps its log until the next start or install retries
         the open; retry on later recalls if a log left that way is seen to grow.
         """
-        db = self._store.db
-        if not changelog.is_present(db):
-            return
-        db.execute("PRAGMA busy_timeout=0")
-        try:
-            changelog.strip_now(db)
-        finally:
-            db.execute(f"PRAGMA busy_timeout={_STORE_BUSY_TIMEOUT_MS}")
+        # Every statement on the store's shared connection runs under its lock; the
+        # caller (``_usable``) holds it already, and the lock is reentrant.
+        with self._store._db_lock:
+            db = self._store.db
+            if not changelog.is_present(db):
+                return
+            db.execute("PRAGMA busy_timeout=0")
+            try:
+                changelog.strip_now(db)
+            finally:
+                db.execute(f"PRAGMA busy_timeout={_STORE_BUSY_TIMEOUT_MS}")
 
     def _drop_backend(self) -> None:
         """Forget the open backend and close it, best effort: a derived index that

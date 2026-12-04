@@ -101,6 +101,27 @@ def test_a_missing_backend_strips_a_log_an_earlier_run_installed(store, monkeypa
 
 
 @pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_the_log_strip_holds_the_store_lock(store, monkeypatch):  # noqa: F811
+    """The shared connection serves every thread, so the strip's transaction runs
+    under the store's lock even when called on its own."""
+    index = _index(store, monkeypatch, missing="usearch is not installed")
+    with store._db_lock:
+        changelog.install(store.db, store._lineage)
+        store.db.commit()
+    held: list[bool] = []
+    real = changelog.strip_now
+
+    def strip_now(db):
+        held.append(store._db_lock.held_by_current_thread())
+        return real(db)
+
+    monkeypatch.setattr(changelog, "strip_now", strip_now)
+    index._strip_log_now()
+    assert held == [True]
+    assert not changelog.is_present(store.db)
+
+
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
 def test_the_probe_runs_once_per_install(store, monkeypatch):  # noqa: F811
     index = _index(store, monkeypatch)
     asked: list[str] = []
