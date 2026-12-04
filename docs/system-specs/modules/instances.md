@@ -489,6 +489,35 @@ fixed in DIP, so a static 138 CSS px would reach over Minimize below 100% zoom; 
    gives up, the diagnosis ladder runs automatically. The slow SSH I/O runs
    *without* the manager lock so self-heal cannot stall a concurrent
    connect/disconnect/shutdown.
+   A plain `connect()` landing mid-recovery (the dashboard's auto-connect, a
+   Connect) moves the tunnel generation and the recovery stands down: the connect
+   owns the crew, and self-heal never supersedes a connect (`_rebuild` checks the
+   generation under the lock before it stops anything). A connect that then FAILS
+   pops its tunnel and arms nothing, so the recovery is scheduled again with its
+   normal backoff (`_resume_if_superseding_connect_failed`), counted against the
+   same attempt cap and outage window, and runs from the registry row (no tunnel
+   is tracked) on the row's recorded port, unless another row records that port or a
+   hop lease covers it (a port `connect()` would not prefer either); with no
+   dialled instance to validate against, an `asg:`/`param:` target is resolved from the row and the crew is
+   minted for on the instance the resolver names now, as `connect()` does, and
+   then rebuilt there. That resume happens only while the
+   manager's outage window for the crew is still open, and the row is read again
+   under the lock when the backoff ends: `was_connected` must still hold and the
+   crew must be neither `disabled` nor `cloud_stopped` (the startup revive's own
+   skip), so a Disconnect in between stops it, and a newer connect that is live
+   wins. The outage window opens at the child's exit, so a connect that fails
+   during the first backoff is covered the same way. A disconnect and `shutdown()`
+   close the window (`shutdown()` also marks the manager shut down before its
+   first stop, which the exit seam, `_retry_recovery` and a recovery's phase 1
+   read, and ends the generation of every instance with a recovery in flight, not
+   only of the tracked tunnels, so a recovery running from the row cannot install
+   after cleanup). A CHAINED crew is never run from the row: `connect()` refuses
+   a chained forward on its cycle guard and its far-end identity check, which
+   self-heal does not run, so a rebuild from the row would store the carried token
+   on an unverified hop; such a crew is left to the next connect, and the
+   exit-seam self-heal of a tracked chained tunnel is unchanged. Out of this: the
+   pane's rebuild Retry (`?rebuild=1`) tears a tracked tunnel down and closes the
+   window with it, and the startup revive is unchanged.
 5. **Proactive token refresh.** A per-instance loop re-mints the token at
    `DEFAULT_TOKEN_REFRESH_FRACTION` (0.8) of its TTL, ahead of the 20h cap. The
    frontend mirrors the same 0.8 threshold, comparing `token_ttl_remaining` with
