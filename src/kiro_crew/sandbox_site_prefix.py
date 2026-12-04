@@ -1,6 +1,6 @@
 """The data-home directories that hold provisioned Python packages.
 
-Three directories under the data home, with different sandbox dispositions:
+Two directories under the data home, with different sandbox dispositions:
 
 * :func:`gateway_site_prefix` -- ``<data home>/gateway-site``. The gateway unpacks
   verified wheels here and imports from here, so it is **sealed read-only to every
@@ -12,12 +12,6 @@ Three directories under the data home, with different sandbox dispositions:
   **writable to sandboxed children** and is **never** on the gateway's ``sys.path``,
   so nothing in it is imported; the gateway verifies each wheel's hash and unpacks it
   into ``gateway-site`` (:mod:`kiro_crew.provisioning_wheels`).
-
-* :func:`app_build_prefix` -- ``<data home>/app-build-site``. The in-process app build
-  step installs here. It is writable to sandboxed children and is **never** on the
-  gateway's ``sys.path``. Where the gateway should import an app's build output is the
-  app runtime's design and is tracked separately; the one rule this module enforces is
-  that the app build never writes a directory the gateway imports from.
 
 The gateway's own ``site-packages`` stay sealed read-only to children
 (``sandbox_tiers._resolved_site_package_dir_targets``); provisioning writes here, not
@@ -36,9 +30,6 @@ GATEWAY_SITE_LEAF = "gateway-site"
 #: Where a sandboxed child downloads wheels. Writable to children, never imported.
 PROVISIONING_STAGING_LEAF = "provisioning-staging"
 
-#: Where the in-process app build installs. Writable to children, never imported.
-APP_BUILD_SITE_LEAF = "app-build-site"
-
 
 def gateway_site_prefix() -> Path:
     """``<data home>/gateway-site``: the sealed prefix the gateway imports from."""
@@ -52,13 +43,6 @@ def provisioning_staging_dir() -> Path:
     from kiro_crew.config.paths import data_home
 
     return data_home() / PROVISIONING_STAGING_LEAF
-
-
-def app_build_prefix() -> Path:
-    """``<data home>/app-build-site``: the child-writable app-build install target."""
-    from kiro_crew.config.paths import data_home
-
-    return data_home() / APP_BUILD_SITE_LEAF
 
 
 def ensure_gateway_site_on_path() -> Path:

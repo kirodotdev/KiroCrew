@@ -155,7 +155,6 @@ def test_prefixes_live_under_the_data_home(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(paths, "data_home", lambda: home)
     assert sandbox_site_prefix.gateway_site_prefix() == home / "gateway-site"
     assert sandbox_site_prefix.provisioning_staging_dir() == home / "provisioning-staging"
-    assert sandbox_site_prefix.app_build_prefix() == home / "app-build-site"
 
 
 def test_ensure_gateway_site_appends_to_path_without_running_pth(
@@ -186,9 +185,8 @@ def test_ensure_gateway_site_appends_to_path_without_running_pth(
         )
         sandbox_site_prefix.ensure_gateway_site_on_path()
         assert not getattr(sandbox_site_prefix, "_PTH_RAN", False)
-        # The staging and app-build directories are never put on sys.path.
+        # The staging directory is never put on sys.path.
         assert str(sandbox_site_prefix.provisioning_staging_dir()) not in sys.path
-        assert str(sandbox_site_prefix.app_build_prefix()) not in sys.path
     finally:
         sys.path[:] = saved
 

@@ -3164,10 +3164,12 @@ child exactly as the `site-packages` directories are (carried on
 from is the gateway. "Provisioning runs sandboxed" still holds: the download is the
 sandboxed step, and when no sandbox backend exists it is skipped, not run unsandboxed.
 Editable and from-source installs import from a source tree, which the gateway process
-(never wrapped) keeps writing, so developer workflows are unaffected. A Python app's build
-step installs into `<data home>/app-build-site` (`app_build_prefix`), also never on the
-gateway's `sys.path`; where the gateway should import an app's build output is the app
-runtime's design, tracked separately.
+(never wrapped) keeps writing, so developer workflows are unaffected. No install-time pip
+step runs for a Python app on any interpreter: an app whose build would install into the
+gateway's interpreter (`pyproject.toml` / `setup.py`, or a `requirements.txt` with no
+out-of-process consumer) is refused with a reason
+(`registry_pipeline/install_desktop_gate._desktop_build_refusal`), and a `requirements.txt`
+the runtime provisions into the app's own deps directory passes.
 
 Hides credential paths from kiro-cli subprocess tree using platform-native isolation:
 
