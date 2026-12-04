@@ -83,6 +83,10 @@ def test_the_resolver_names_the_start_up_files_that_exist(tmp_path: Path) -> Non
     assert str(site / "usercustomize.py") in lexical  # named even when absent (lexical)
     assert str(local_bin / "kirocrew") in lexical
     assert str(site / "one.pth") in lexical
+    # The interpreter the entry script runs, under each venv name.
+    major, minor = sys.version_info[:2]
+    for name in ("python", f"python{major}", f"python{major}.{minor}"):
+        assert str(bin_dir / name) in lexical
 
 
 # --------------------------------------------------------------------------- #

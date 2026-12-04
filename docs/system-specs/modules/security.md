@@ -3145,18 +3145,20 @@ imports in its own process, provisioned on demand in a download, verify and prom
 that keeps the writer of every gateway-imported directory the gateway itself. A sandboxed
 child runs `pip download --only-binary=:all: --no-deps` of the pinned wheels (usearch with
 its native dependency numkong, or faiss-cpu; their pure-Python dependencies are core
-install requirements) into `<data home>/provisioning-staging`
-(`sandbox_site_prefix.provisioning_staging_dir`), a plain writable directory that is NEVER
+install requirements) into `<data home>/provisioning-staging/<dist>`
+(`sandbox_site_prefix.provisioning_staging_dir`; one subdirectory per accelerator, so two
+steps never reset each other's download), a plain writable directory that is NEVER
 on the gateway's `sys.path`, so the network fetch stays confined and nothing in it is ever
 imported; no install runs in the sandbox. The gateway then verifies each staged wheel's
 sha256 against a table committed in the source (`provisioning_wheels.PINNED_WHEEL_SHA256`,
 refreshed by hand from the PyPI JSON API) and unpacks the verified bytes with `zipfile`
-into `<data home>/gateway-site` (`gateway_site_prefix`), which the gateway adds to its own
+into `<data home>/gateway-site/<cache tag>` (`gateway_site_dir`, one prefix per
+interpreter version, so a changed Python provisions again), which the gateway adds to its own
 `sys.path` at start, AFTER the main `site-packages` (so a shipped distribution always wins)
 and with a PLAIN append rather than `site.addsitedir`, so the prefix only adds an import
 location. Only the committed hash is trusted; pip's `RECORD` and every other file in the
-staging area are not. Each wheel's bytes are read once and unpacked from those same
-bytes, and a wheel with no pinned hash, a different hash, or any extra file is refused
+staging area are not. Each staged file is read once, as a bounded regular file and never
+through a link, and unpacked from those same bytes, and a wheel with no pinned hash, a different hash, or any extra file is refused
 and nothing is promoted. `gateway-site` is sealed read-only to every sandboxed
 child exactly as the `site-packages` directories are (carried on
 `PlanHost.sealed_site_dir_targets` from `_resolved_gateway_site_targets` beside

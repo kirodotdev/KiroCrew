@@ -179,8 +179,11 @@ def test_ensure_gateway_site_appends_to_path_without_running_pth(
     saved = list(sys.path)
     try:
         prefix = sandbox_site_prefix.ensure_gateway_site_on_path()
-        assert prefix == home / "gateway-site"
+        # One prefix per interpreter version, under the sealed gateway-site root.
+        assert prefix == home / "gateway-site" / sys.implementation.cache_tag
+        assert prefix == sandbox_site_prefix.gateway_site_dir()
         assert prefix.is_dir()
+        assert str(home / "gateway-site") not in sys.path
         entry = str(prefix)
         assert entry in sys.path
         # Idempotent: a second call adds no duplicate.
@@ -196,6 +199,7 @@ def test_ensure_gateway_site_appends_to_path_without_running_pth(
         assert not getattr(sandbox_site_prefix, "_PTH_RAN", False)
         # The staging directory is never put on sys.path.
         assert str(sandbox_site_prefix.provisioning_staging_dir()) not in sys.path
+        assert not any(p.startswith(str(home / "provisioning-staging")) for p in sys.path)
     finally:
         sys.path[:] = saved
 

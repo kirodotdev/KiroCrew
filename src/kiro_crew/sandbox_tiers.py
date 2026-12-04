@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import stat
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -96,11 +97,11 @@ def install_root_targets_for(package_dir: str) -> list[str]:
     distributions, ``.pth`` files) are sealed read-only for the child by
     :func:`_resolved_site_package_dir_targets` (the whole ``site-packages`` directory),
     and ``pyvenv.cfg``, the ``bin`` entry script and the ``~/.local/bin`` launcher by
-    :func:`startup_surface_targets_for`. Sandboxed provisioning (an optional extra, an
-    app's Python build) installs into the separate writable prefix
-    (:mod:`kiro_crew.sandbox_site_prefix`) the gateway adds to its own path, so those
-    installs keep working without writing a directory the interpreter reads at start.
-    This seal covers the package directory only.
+    :func:`startup_surface_targets_for`. Provisioned accelerators are unpacked by the
+    gateway into its own prefix (:mod:`kiro_crew.sandbox_site_prefix`), also read-only
+    to children, and an app's Python build step is refused, so no sandboxed step needs
+    to write a directory the interpreter reads at start. This seal covers the package
+    directory only.
 
     An editable or from-source checkout (``pip install -e``, ``install.sh``, a Dev Fleet
     worktree) imports from a source tree, never directly from such a directory, and returns
@@ -240,6 +241,8 @@ def startup_surface_targets_for(
     * the path configuration files and the customization modules already present in a
       ``site-packages`` on the path, which the ``site`` module loads at start;
     * the venv ``bin`` entry script ``<bin>/kirocrew`` that the user and the service run;
+    * the interpreter that script runs: the running executable and the ``python``,
+      ``python3`` and ``python3.X`` names in ``<bin>``, each with its canonical target;
     * ``~/.local/bin/kirocrew`` and, when it is a symlink, its target -- the command on
       ``PATH``.
 
@@ -261,6 +264,14 @@ def startup_surface_targets_for(
         targets.append(os.path.normpath(os.path.join(site_dir, "sitecustomize.py")))
         targets.append(os.path.normpath(os.path.join(site_dir, "usercustomize.py")))
     targets.append(os.path.normpath(os.path.join(bin_dir, _LAUNCHER_NAME)))
+    # The interpreter the entry script's shebang names: the running executable and the
+    # venv's ``python`` / ``python3`` / ``python3.X`` names beside it (the resolver adds
+    # each one's canonical target).
+    if executable:
+        targets.append(os.path.normpath(os.path.abspath(executable)))
+    major, minor = sys.version_info[:2]
+    for name in ("python", f"python{major}", f"python{major}.{minor}"):
+        targets.append(os.path.normpath(os.path.join(bin_dir, name)))
     if local_bin:
         targets.append(os.path.normpath(os.path.join(local_bin, _LAUNCHER_NAME)))
     return list(dict.fromkeys(targets))

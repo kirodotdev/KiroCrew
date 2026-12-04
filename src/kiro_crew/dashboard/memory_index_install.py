@@ -98,7 +98,7 @@ async def _pip_install() -> str:
         promote_staged_wheels,
         reset_staging_dir,
     )
-    from kiro_crew.sandbox_site_prefix import gateway_site_prefix, provisioning_staging_dir
+    from kiro_crew.sandbox_site_prefix import gateway_site_dir, provisioning_staging_dir
 
     staging = provisioning_staging_dir("usearch")
     try:
@@ -120,7 +120,7 @@ async def _pip_install() -> str:
             stderr=asyncio.subprocess.PIPE,
             # The same allowlist as the faiss-cpu download: no channel tokens or
             # owner id reach a child that runs packaging code.
-            env=_pip_env(minimal_env()),
+            env=await asyncio.to_thread(_pip_env, minimal_env()),
         )
         try:
             _, stderr = await asyncio.wait_for(proc.communicate(), timeout=INSTALL_TIMEOUT_SECS)
@@ -148,7 +148,7 @@ async def _pip_install() -> str:
     # downloaded; the gateway is the legitimate writer of the directory it imports from.
     try:
         await asyncio.to_thread(
-            promote_staged_wheels, staging, gateway_site_prefix(), expected_dist=USEARCH_DISTS
+            promote_staged_wheels, staging, gateway_site_dir(), expected_dist=USEARCH_DISTS
         )
     except PromoteError as exc:
         logger.warning("memory index: usearch not promoted: %s", exc)

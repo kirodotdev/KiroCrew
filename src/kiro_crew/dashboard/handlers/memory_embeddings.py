@@ -1088,7 +1088,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                         # pip.conf (HOME is kept) or by hand -- faiss is an
                         # accelerator and recall falls back to the stdlib cosine
                         # path, which is the cheaper side of this trade.
-                        env=_pip_env(minimal_env()),
+                        env=await asyncio.to_thread(_pip_env, minimal_env()),
                     )
                     try:
                         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
@@ -1121,13 +1121,13 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                             PromoteError,
                             promote_staged_wheels,
                         )
-                        from kiro_crew.sandbox_site_prefix import gateway_site_prefix
+                        from kiro_crew.sandbox_site_prefix import gateway_site_dir
 
                         try:
                             await asyncio.to_thread(
                                 promote_staged_wheels,
                                 _staging,
-                                gateway_site_prefix(),
+                                gateway_site_dir(),
                                 expected_dist="faiss-cpu",
                             )
                             importlib.invalidate_caches()
