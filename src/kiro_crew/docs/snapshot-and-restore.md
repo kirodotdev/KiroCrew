@@ -58,7 +58,7 @@ declares more than the free space where it extracts.
 |-----------|-------|
 | memory | `memory.db`, `memory_index.db`, `workspace/memory/`, `workspace/knowledge/`, `memory_stores/` |
 | crons | `crons.json` |
-| cron-scripts | `crons/` directory: the scripts script jobs run (without `__pycache__`). A restore pauses every job whose script it installs or replaces, and names it |
+| cron-scripts | `crons/` directory: the scripts script jobs run (without `__pycache__`). A restore that installs or replaces any script pauses every job whose script it changes and every command job, and names them |
 | config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `mcp.json` (the servers added on the MCP Servers page), `project_dir`, `workspace_dir` |
 | skills | `skills/` directory |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |

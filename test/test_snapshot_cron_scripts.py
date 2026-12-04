@@ -6,6 +6,7 @@ job fails with "Script file not found" on the new host.
 
 from __future__ import annotations
 
+import json
 import tarfile
 from pathlib import Path
 
@@ -188,7 +189,7 @@ def test_a_changed_helper_beside_a_jobs_script_pauses_the_job(tmp_path, monkeypa
     assert _jobs(dst)["digest"] is False
 
 
-def test_an_unreadable_cron_store_refuses_the_restore_before_any_script(
+def test_an_unreadable_cron_store_the_restore_keeps_refuses_it_before_any_script(
     tmp_path, monkeypatch, capsys
 ):
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
@@ -196,10 +197,25 @@ def test_an_unreadable_cron_store_refuses_the_restore_before_any_script(
     (dst / "crons.json").write_text("{not json", encoding="utf-8")
     capsys.readouterr()
 
-    assert _restore(bundle, "replace") != 0
+    assert _restore(bundle, "replace") != 0  # cron-scripts only: the live store stays
 
     assert not (dst / "crons" / "digest.py").exists()
     assert "No file was restored" in capsys.readouterr().out
+
+
+def test_a_replace_of_an_unreadable_cron_store_restores_the_bundles(tmp_path, monkeypatch):
+    """Nothing of the live store survives a replace, so it has no jobs left to pause."""
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "broken-store")
+    (dst / "crons.json").write_text("{not json", encoding="utf-8")
+
+    rc = snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()])
+
+    assert rc == 0
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
+    # The bundle's store, from _setup_fake_kirocrew (read raw: its stub job has no schedule).
+    restored = json.loads((dst / "crons.json").read_text(encoding="utf-8"))
+    assert [j["name"] for j in restored["jobs"]] == ["test-job"]
 
 
 def test_a_merge_that_fails_partway_leaves_the_jobs_paused_and_named(tmp_path, monkeypatch, capsys):
@@ -302,3 +318,40 @@ def test_a_live_command_job_that_runs_a_replaced_script_is_paused(tmp_path, monk
     assert _jobs(dst) == {"shell-digest": False}
     out = capsys.readouterr().out
     assert "PAUSED" in out and "shell-digest" in out, out
+
+
+def _host_with_command_job(tmp_path, monkeypatch, command: str, *, live_digest: str) -> Path:
+    from kiro_crew.cron import CronService
+
+    dst = _home(tmp_path, monkeypatch, "command-host")
+    (dst / "crons").mkdir()
+    (dst / "crons" / "digest.py").write_text(live_digest, encoding="utf-8")
+    CronService(base_dir=dst).add_job("shell", "", every_secs=600, command=command)
+    assert _jobs(dst) == {"shell": True}
+    return dst
+
+
+def test_a_command_job_that_cds_into_the_crons_folder_is_paused(tmp_path, monkeypatch):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_command_job(
+        tmp_path, monkeypatch, "cd ~/.kiro/crew/crons && python3 digest.py", live_digest="# old\n"
+    )
+
+    assert _restore(bundle, "replace") == 0
+
+    assert _jobs(dst) == {"shell": False}
+
+
+@pytest.mark.parametrize("live_digest, paused", [("# old\n", True), (SCRIPT, False)])
+def test_any_command_job_is_paused_only_when_a_script_changes(
+    tmp_path, monkeypatch, live_digest, paused
+):
+    """A shell line's effect on crons/ cannot be read from its text, so every one counts."""
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_command_job(
+        tmp_path, monkeypatch, "python3 /opt/x.py", live_digest=live_digest
+    )
+
+    assert _restore(bundle, "replace") == 0
+
+    assert _jobs(dst) == {"shell": not paused}
