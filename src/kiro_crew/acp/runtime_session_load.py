@@ -568,7 +568,7 @@ async def load_session(
         withheld_notice = "\n\n".join(n for n in (withheld_notice, *remote_notices) if n)
         from kiro_crew.acp import kas_memory
 
-        kas_memory_mode = await kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
+        kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
         if kas_memory_mode:
             load_params = with_client_meta_settings(
                 load_params, kas_memory.memory_settings(kas_memory_mode)

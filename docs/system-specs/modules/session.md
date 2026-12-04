@@ -683,7 +683,9 @@ restart; the migration's own move keeps an empty stamp empty for the same reason
 root it moved onto a conductor the config later stops naming is an ordinary chat again
 (nothing hidden, nothing lost: the person can switch it). History and the session
 search still list a conductor mode root's dispatched sessions. A remote peer's `crew_root` and `crew_mode_root` stamps survive the peer
-row allowlist (`crew_mode_root` only as a real `true`). Once the root has a user message (in its window, or rows trimmed to disk), switching it to any other agent is refused `409
+row allowlist (`crew_mode_root` only as a real `true`). Once the root has a user message (in its window, in rows trimmed to disk, or in its
+transcript, size-rotated archive included, which the switch reads off the loop when the window shows none: a tab can
+hold none of its rows, like a closed chat's workflow result tab), switching it to any other agent is refused `409
 crew_mode_locked` (`agent_switch._crew_mode_lock_refusal`, read before agent resolution
 and again in the no-await window that commits the switch, so a first message that lands
 while resolution awaits still locks it), and a provider-side switch
@@ -4572,8 +4574,8 @@ When `acp.kas_memory.memory_plan` returns a plan with `MemoryPlan.rotate` set,
 `provider_switch_replay` — the five steps above, for the same reason: the
 conversation has to move to a session the current answer applies to. A
 successful load retains and re-saves the mapped SID's actual mode; a fallback
-`session/new` uses the current requested mode. With the setting off, no
-request states a mode, so a resume re-saves none. Turning
+`session/new` uses the current requested mode. With the setting off, every
+local KAS request states `disabled`, so a resume re-saves `disabled`. Turning
 the setting ON rotates nothing, so an existing chat keeps the engine session it
 has. Contract:
 [memory-skills-hooks](memory-skills-hooks.md#the-engines-own-memory-store-agentorchestrator_memory).

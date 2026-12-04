@@ -88,6 +88,7 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-session-colors-intensity',
   'mc-session-colors-mode',
   'mc-session-default-color',
+  'mc-session-header-band',
   // Diff and file viewer toggles.
   'mc-diff-plain',
   'mc-diff-split',

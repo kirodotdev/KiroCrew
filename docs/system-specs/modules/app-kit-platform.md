@@ -8728,7 +8728,9 @@ level 41 adds `ctx.host_exports`, redacted copies of the person's data the gatew
 the app's own `exports` folder, behind three more `permissions.hostData` entries (§55);
 level 42 adds `ChatPanel`'s `hide` (Embedded chat `hide`);
 level 43 adds the pool's tool allowlist, step and credit caps and the credits and steps on
-`PooledTurn` (§32a).
+`PooledTurn` (§32a);
+level 44 adds `permissions.unattended`, an app's own agents' pooled tasks approved without
+a prompt only inside their allowlist and work dir and never asked (§32a, §36).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26 and 27, so an app that needs one
@@ -9072,7 +9074,9 @@ the caller's explicit pick, never a value this module chooses; `effort` empty or
 loop: the app's `data_dir` itself, or a directory under it (relative is taken under it),
 with the data directory and every component below it tested root-first by
 `platform_compat.is_link_or_junction`, then resolved strictly and required inside the
-resolved data directory; any OS error refuses. `AgentTurnSDK` takes the context's
+resolved data directory; any OS error refuses. The check runs again once the task has its
+place in the bound, and a work dir that now resolves elsewhere (swapped for a link during
+the wait) refuses the task before its session opens. `AgentTurnSDK` takes the context's
 `data_dir` for this (`for_http_app(..., data_dir=)`), and without one a work dir is
 refused. The bound is one `_AppBound` per app name in a module map, shared by every pool
 and every rebuilt context of the app: its width is `DEFAULT_MAX_CONCURRENT` (5) until the
@@ -9172,6 +9176,107 @@ calls, one per call id, from the turn's stream and its permission requests) and 
 Writers: `apps/agent_turn_limits.py`, `llm_helpers_parts/tool_approval.py` and
 `llm_helpers_parts/turn_stream.py` (`turn_floor`). Tests:
 `test/test_app_agent_turn_limits.py`.
+
+**Unattended tasks (level 44).** Ruling D14, option A, items 3 to 5: an app that declares
+`unattended` (shown at install) may have a task's permission requests approved without a
+prompt only when the tool is on the allowlist, every path is inside the app's own work dir
+and `POLICY ∩ PROFILE` does not deny it; everything else is refused and never asked, and
+every allow and refusal writes an SEL row, the model of chat's worker auto-approve. `pool.run`
+gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
+
+* **Declared.** `permissions.unattended` is the literal `true` (`Permissions.unattended`),
+  a staged grant family (`apps/unattended_grant.py`, entry `ownAgentTurns`, registered
+  explicit-only), read before every unattended task by `flag_grant.FlagGrant.refusal`: the
+  live manifest (`not_declared`), the approved set (`not_approved`), then the owner's
+  sandbox-sealed enable marker `host_exec_grants.host_exec_granted` (`not_enabled`), an
+  unreadable grant `not_enabled`. `flag_grant.FlagGrant` is also `members_grant`'s
+  reading of its entries, approval and row. The trust prompt names it in its own box
+  (`TrustAppModal`, `trust-unattended`, read through `trustGrants`), a store entry
+  discloses it (`official_catalog._DISCLOSED_PERMISSIONS`), the CLI's install summary
+  prints an `Unattended:` line, the app row carries `unattendedGrant` and the page holds
+  an added one with the other held-back grants; an adopted copy may declare it only where
+  the wheel copy does (E9, `builtin_adoption_checks.widening_refusal`), and the pin tool
+  counts it at level 44.
+* **Backed before it starts.** An unattended task must name its agent, whose spec must
+  approve no call itself (`preapproves`, as for an allowlist, judged again of the spec the
+  turn launches); it needs the gateway's hook manager (none refuses the call) and names
+  its `work_dir`, a directory under the app's data directory and never that directory
+  itself (`work_dir_root_refusal`): the top of the data directory holds the app's own
+  files the gateway reads, `agent_mcp_policy.json` among them, which builds the agent's
+  spec, so an unattended write there would choose the agent's later grants. Once it has a place in the bound it
+  holds a grant of its own, the grant chat's worker auto-approve uses
+  (`hold_task_grant`, `worker_auto_approve.hold_turn_grant`, scope
+  `app:<app>:turn:<label>-<hex>:autoapprove`, beside the slot grants' namespace):
+  `SafetyOverride.activate_scoped` (refused when the approval-mode policy denies `yolo`,
+  SEL-audited fail-closed before it exists, capped at 24h and `yolo_max_seconds`; its TTL
+  is the task's `timeout_secs` plus a minute, the 24h cap without one), with the grant
+  reading asked again once it is registered, so a disable in between releases it. The grant starts in `worker_auto_approve._mint`, the one owner of a grant's start: under the module lock `revoke_app` holds while it ends an app's grants, the app's stop fence (`sandboxed_child_host.stop_state`) must still be as it was before the declaration was read, with no stop open, and only then is the grant activated and registered, so a teardown's revoke (which runs inside the fence it opened first) either ends it or the mint is refused with a `refused_app_stopping` SEL row before anything is activated. A slot grant's `WorkerAutoApprove.hold` starts through the same `_mint`. It is
+  registered under the app, so `worker_auto_approve.revoke_app`, which every teardown runs
+  first, ends it, and it is released when the task ends. Each refusal here writes the
+  pool's `agent_turn` denial row and opens no session.
+* **Every permission request.** After the level-43 floor (the budget, the allowlist when
+  there is one), `unattended_refusal` asks: the grant still live (`turn_grant_live`,
+  `SafetyOverride.is_scope_active`, the check the dashboard approval path makes of a
+  worker slot's grant); and every path the call touches inside the work dir
+  (`work_dir_refusal_for_call`). The paths are the ones the gate reads from the call's
+  arguments (`tool_paths.edit_target_candidates`, with `mate_held_scope`'s image and batch
+  spellings): an MCP tool (its server decides what it touches, a file its arguments name
+  or not, now or later, as a cron job's command does), a shell call, a built-in outside
+  the file tools (`fs_read`, `fs_write`, `grep`, `glob`, a directory covering what is in
+  it) and `thinking`, the one with no effect outside the model, `code` (its language
+  server picks the files) and `web_fetch` and `web_search` (they reach out of the host)
+  included, a scan cut short or left relative to the gateway, a path holding a variable,
+  and a file call that names no path cannot be told, so they are not inside: an empty
+  path scan proves nothing. Each path is anchored at
+  the work dir (the session's directory, which Kiro and KAS resolve a relative path
+  against) and resolved through every link and `..`, bounded
+  (`paths_resolver._resolved_forms_bounded`); every resolved spelling must be the work
+  dir or below it, compared case and all (a volume may tell names apart by case alone, so
+  a case-variant of the work dir is not taken for it), and on Windows a path with no
+  drive, or a UNC path, cannot be told. The boundary is the work dir as the pool checked
+  it: one that no longer resolves to itself refuses every call. A `glob`'s `pattern`, and
+  every argument of a `glob` or `grep` but grep's content `pattern` (its file filter among
+  them), must not start a root of its own or climb out of the one named (absolute, `~`
+  or a `..` segment, `tool_identity._glob_pattern_leaves_root`), and one that cannot be
+  read refuses.
+  A refusal is `unattended_grant` or `unattended_work_dir`. Then a critical
+  `approval_pending` row (`source=app_agent_turn`, `metadata.app`, `metadata.unattended`)
+  is written before anything else runs, and an unwritable one refuses
+  (`unattended_audit`). The hook gate then judges the call with no approver behind it
+  (`on_tool_approval=None`, `unattended=True`, so a governance evaluation that raises
+  refuses): a `POLICY ∩ PROFILE` deny refuses it (`policy_deny`), a call only a person may
+  approve (a held Bot limit, a KAS web `ask`) and a git read are refused by
+  `_resolve_permission`'s headless rules, and the rest is approved (`auto_approved`),
+  unless the grant has ended by then: the task hands `_resolve_permission` a
+  `turn_withdrawal` (`TaskControls.withdrawal`, `grant_ended`, in memory) that both
+  approval branches read right before the approval is sent and pass to the transport as
+  `withdraw_if`, which reads it again under its write lock, so a TTL, a `revoke_app` or an
+  approval-mode policy change during the gate's awaits refuses the call
+  (`unattended_grant`) and nothing is written for it. No prompt is shown on any path. With
+  no hook manager at drive time every call is refused.
+* **Only calls that ask.** A call the harness runs without a permission request would
+  skip the floor, the gate and its SEL row, so once the claim's harness is known
+  (`_gated_turn`, under the key's claim lock) the agent's spec may declare only built-ins
+  that harness asks about on every call, as captured live, and no MCP tool
+  (`agent_turn_unattended.unasked_tools_refusal`): on KAS `fs_read`, `grep`, `fs_write`
+  and `execute_bash`; on kiro-cli, which runs `fs_read`, `grep`, `glob`, `code`,
+  `introspect`, `todo_list` and `goal` inside the session's folder unasked,
+  `execute_bash`, `fs_write`, `knowledge`, `use_aws`, `web_fetch`, `web_search` and
+  `use_subagent`. Any other harness, by its positive identity, refuses, as does a spec
+  that declares every built-in; the refusal is one "refused by task limits" row before a
+  session opens. The spec judged is the one the task runs: on kiro-cli an unattended
+  task's own launch copy (`publish_app_agent_launch(..., unattended=True)`, a name of its
+  own), which keeps only the MCP tools and servers the app declared
+  (`agent_launch._declared_tools_only`), so the gateway's added
+  `@kirocrew-core/skill_search` is neither run nor judged, and the agent gets no skill
+  search; on KAS the registered file.
+
+`ctx.turns.run`, `run_oneshot` and `run_member_turn` are unchanged. Writers:
+`apps/agent_turn_unattended.py`, `apps/flag_grant.py`, `apps/unattended_grant.py`,
+`apps/worker_auto_approve.py` (the task grant), `llm_helpers_parts/tool_approval.py` and
+`llm_helpers_parts/turn_stream.py` (`turn_withdrawal`). Tests:
+`test/test_app_agent_turn_unattended.py`, `test/test_app_unattended_grant.py`,
+`website/src/test/TrustAppModalUnattended.test.tsx`.
 
 **Untrusted text** (`apps/untrusted_text_sdk.UntrustedTextSDK`, `ctx.untrusted`).
 Always present, built in `AppContext.__post_init__` from `name`, because it adds no

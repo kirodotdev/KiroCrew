@@ -7439,7 +7439,7 @@
       "agentBackendTab": {
         "orchestrator_memory_label": "Kiro Memory",
         "orchestrator_memory_description": "Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.",
-        "orchestrator_memory_hint": "Uses Kiro Memory alongside {{productName}}’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. {{productName}}’s learning behavior and each Bot’s separate memory are unchanged.",
+        "orchestrator_memory_hint": "Uses Kiro Memory alongside {{productName}}’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. {{productName}}’s learning behavior and each Bot’s separate memory are unchanged. While this is off, Kiro Agent chats here use no Kiro memories, whatever memory setting other Kiro clients have.",
         "orchestrator_memory_preview": "Preview",
         "orchestrator_memory_save_failed": "Could not save the Kiro Memory setting. Try again.",
         "approval_agent_spec": "Asks before each tool, because {{productName}} tells it to.",
@@ -10060,6 +10060,8 @@
         "applying": "Applying…",
         "auto": "Auto",
         "chat_bubbles_or_cli_style_line_by_line_output": "Chat bubbles or CLI-style line-by-line output",
+        "color_thread_header": "Color the thread header",
+        "color_thread_header_hint": "Tint the chat's title bar with the session color. Off keeps only the color dot.",
         "choose_a_color_palette_for_your_sidebar_sessions": "Choose a color palette for your sidebar sessions.",
         "custom_installed_themes": "Custom & Installed Themes",
         "default_for_new_sessions": "Default for New Sessions",

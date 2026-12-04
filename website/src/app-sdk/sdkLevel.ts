@@ -156,5 +156,9 @@
  *
  * Level 43 adds the backend pool's tool allowlist and step and credit caps; a page gains
  * nothing at that level.
+ *
+ * Level 44 adds the backend pool's unattended tasks, granted by `permissions.unattended`,
+ * which the trust prompt shows and the app's page holds when an update adds it; a page
+ * gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 43
+export const APP_SDK_LEVEL = 44

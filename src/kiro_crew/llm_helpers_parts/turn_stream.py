@@ -193,6 +193,7 @@ async def stream_and_collect(
     spec_hooks: Any = None,
     also_agent: str = "",
     turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
+    turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -321,6 +322,9 @@ async def stream_and_collect(
         turn_floor: The turn's own refusals, asked of every permission request
             before any other check (``_resolve_permission``): a ``(reason,
             mechanism)`` refuses the call. ``None`` (default) asks nothing.
+        turn_withdrawal: The turn's own authorization ending before an approval
+            without a person is sent (``_resolve_permission``): a ``(reason,
+            mechanism)`` refuses the call. ``None`` (default) withdraws nothing.
 
     Returns:
         The complete response text.
@@ -478,6 +482,7 @@ async def stream_and_collect(
                             app_run=app_run,
                             also_agent=also_agent,
                             turn_floor=turn_floor,
+                            turn_withdrawal=turn_withdrawal,
                             on_decision=lambda outcome, mech, why: _decision.append(
                                 (outcome, mech, why)
                             ),

@@ -58,6 +58,8 @@ class _Runtime:
         self._mcp_apps_declared = True
         self._dead = False
         self._session_mcp_reports: dict[str, _Report] = {"sess-1": _Report(frozenset())}
+        self._mcp_app_ask_routes: dict[Any, Any] = {}
+        self._session_queues: dict[str, Any] = {}
         self.resource = resource if resource is not None else [{"contents": _HTML}]
         self.call = call
         self.sent: list[tuple[str, dict[str, Any]]] = []
