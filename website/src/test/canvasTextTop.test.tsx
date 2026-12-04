@@ -1,0 +1,62 @@
+/**
+ * A rectangle, ellipse or diamond can sit its text at the top (a label for a
+ * container); unset stays centred, and the choice survives the saved file.
+ */
+import { describe, it, expect } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
+import CanvasEditor from '../components/canvas/CanvasEditor'
+import { emptyCanvas, parseCanvas, serializeCanvas, valignOf, type Canvas, type Shape } from '../components/canvas/canvasModel'
+
+const shape = (id: string, kind: Shape['kind'], x: number, y: number, extra: Partial<Shape> = {}): Shape =>
+  ({ id, kind, x, y, w: 200, h: 120, text: 'VPC', color: kind === 'sticky' ? 'yellow' : 'sky', ...extra })
+
+describe('text at the top of a shape', () => {
+  it('is kept only on kinds that centre their text', () => {
+    expect(valignOf('rect', 'top')).toEqual({ valign: 'top' })
+    expect(valignOf('diamond', 'top')).toEqual({ valign: 'top' })
+    expect(valignOf('sticky', 'top')).toEqual({})
+    expect(valignOf('text', 'top')).toEqual({})
+    expect(valignOf('rect', 'middle')).toEqual({})
+  })
+
+  it('round-trips through the file; a file without it stays centred', () => {
+    const raw = serializeCanvas({ ...emptyCanvas(), shapes: [shape('a', 'rect', 0, 0, { valign: 'top' }), shape('b', 'rect', 300, 0)] })
+    const p = parseCanvas(raw)
+    if (!p.ok) throw new Error('not a canvas')
+    expect(p.canvas.shapes.map(s => s.valign)).toEqual(['top', undefined])
+  })
+
+  describe('in the editor', () => {
+    let last: Canvas
+    function Harness({ initial }: { initial: Canvas }) {
+      const [board, setBoard] = useState(initial)
+      last = board
+      return <div style={{ width: 1200, height: 800 }}><CanvasEditor canvas={board} onChange={setBoard} /></div>
+    }
+    const at = (x: number, y: number) => ({ clientX: x + 120, clientY: y + 100, button: 0, pointerId: 1 })
+
+    it('the Alignment menu moves the text to the top and back, in the drawn layout', () => {
+      render(<Harness initial={{ ...emptyCanvas(), shapes: [shape('a', 'rect', 0, 0)] }} />)
+      expect(screen.getByTestId('canvas-shape').style.alignItems).toBe('center')
+      act(() => { fireEvent.pointerDown(screen.getByTestId('canvas-editor'), at(100, 60)) })
+      act(() => { fireEvent.pointerUp(window, at(100, 60)) })
+      fireEvent.click(screen.getByRole('button', { name: 'Alignment' }))
+      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Text at top' }))
+      expect(last.shapes[0].valign).toBe('top')
+      expect(screen.getByTestId('canvas-shape').style.alignItems).toBe('flex-start')
+      fireEvent.click(screen.getByRole('button', { name: 'Alignment' }))
+      expect(screen.getByRole('menuitemcheckbox', { name: 'Text at top' }).getAttribute('aria-checked')).toBe('true')
+      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Text at top' }))
+      expect(last.shapes[0]).not.toHaveProperty('valign')
+    })
+
+    it('offers no Text at top item for a sticky, whose text is already at the top', () => {
+      render(<Harness initial={{ ...emptyCanvas(), shapes: [shape('s', 'sticky', 0, 0)] }} />)
+      act(() => { fireEvent.pointerDown(screen.getByTestId('canvas-editor'), at(100, 60)) })
+      act(() => { fireEvent.pointerUp(window, at(100, 60)) })
+      fireEvent.click(screen.getByRole('button', { name: 'Alignment' }))
+      expect(screen.queryByRole('menuitemcheckbox', { name: 'Text at top' })).toBeNull()
+    })
+  })
+})
