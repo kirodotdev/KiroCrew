@@ -1087,8 +1087,8 @@ Wired sites:
   sites and their `surface`: `_turn_context_usage` (`dashboard/chat_turn/turn_stats.py`,
   `"dashboard"`), `slack/handler_runtime/turn.py` and `slack/transport_dispatch.py`
   (`"slack"`), `subagent_manager/run_turn.py` (`"subagent"`),
-  `slack/gateway_runtime/cron_turn.py` (`"cron"`, once per landed step),
-  `task_executor.py` (`"task"`), `dashboard/handlers/hooks.py` (`"webhook"`),
+  `slack/gateway_runtime/cron_turn.py` and `cron_turn_sequence.py` (`"cron"`, once
+  per landed step), `task_executor.py` (`"task"`), `dashboard/handlers/hooks.py` (`"webhook"`),
   `slack/gateway_runtime/heartbeat_turns.py` (`"heartbeat"`),
   `slack/gateway_runtime/runtime_charge.py` (`"subagent_report"`, the parent turn
   that reads a sub-agent's report), `telegram/dispatch/turn_engine.py`

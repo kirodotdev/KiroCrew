@@ -14,7 +14,7 @@ import { fitDash, ovalDash } from '../components/canvas/dashFit'
 import { darker, hexToHsv, hsvToHex, inkOn, luminance, toHex } from '../components/canvas/colorMath'
 import { shapeLook } from '../components/canvas/shapeLook'
 import { swatchName } from '../components/canvas/swatchNames'
-import { copyShapes, pasteClip, restack } from '../components/canvas/canvasEditing'
+import { clipForCanvas, copyShapes, pasteClip, restack } from '../components/canvas/canvasEditing'
 import { STICKER_EDGE, STICKER_EDGE_W } from '../components/canvas/canvasPaint'
 import { connectorRoute, connectorSides, movedSegment, segmentDrag } from '../components/canvas/connectorGeometry'
 
@@ -41,6 +41,22 @@ describe('canvas model', () => {
     const { canvas: pasted, ids: fresh } = pasteClip(emptyCanvas(), copyShapes(many, new Set(many.shapes.map(s => s.id)))!)
     expect(new Set(fresh).size).toBe(5_000)
     expect(new Set(pasted.shapes.map(s => s.id)).size).toBe(5_000)
+  })
+
+  it('a clip pasted into another canvas leaves out its pictures and their connectors', () => {
+    const pic: Shape = { id: 'p', kind: 'image', x: 0, y: 0, w: 100, h: 100, text: '', color: 'white', file: 'assets/x.png' }
+    const b: Canvas = {
+      ...emptyCanvas(), shapes: [pic, sticky('a', 200, 0), sticky('b', 500, 0)],
+      connectors: [{ id: 'pa', from: 'p', to: 'a' }, { id: 'ab', from: 'a', to: 'b' }],
+    }
+    const clip = copyShapes(b, new Set(['p', 'a', 'b']))!
+    expect(clipForCanvas(clip, 'one', 'one')).toBe(clip)
+    expect(clipForCanvas(clip, 'one', undefined)).toBe(clip)
+    const other = clipForCanvas(clip, 'one', 'two')!
+    expect(other.shapes.map(s => s.id)).toEqual(['a', 'b'])
+    expect(other.connectors.map(c => c.id)).toEqual(['ab'])
+    expect(clipForCanvas(copyShapes(b, new Set(['p']))!, 'one', 'two')).toBeNull()
+    expect(clipForCanvas(copyShapes(b, new Set(['a']))!, undefined, 'two')!.shapes.map(s => s.id)).toEqual(['a'])
   })
 
   it('a file that repeats an id keeps both shapes, under different ids', () => {

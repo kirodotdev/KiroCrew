@@ -909,7 +909,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
     if not_owned is not None:
         return not_owned
 
-    logger.info("MCP remove: %s", name)
+    logger.info("MCP remove: %r", name)
 
     # Optional capability-manager uninstall (best-effort). The edition's
     # capability manager owns the actual uninstall; only attempt when the seam
@@ -942,7 +942,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
                 "MCP uninstall via capability manager: ok=%s msg=%s", res.ok, res.message[:100]
             )
         except Exception as exc:
-            logger.warning("capability-manager mcp uninstall failed for %s: %s", name, exc)
+            logger.warning("capability-manager mcp uninstall failed for %r: %s", name, exc)
 
     # Remove from both the Kiro global (~/.kiro/settings/mcp.json) and the
     # Kiro Crew store (<data home>/mcp.json). The Add Custom path writes a
@@ -959,14 +959,14 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
         removed_global = data.get("mcpServers", {}).pop(name, None) is not None
         if removed_global:
             _write_mcp_json(data)
-            logger.info("MCP remove: removed %s from global mcp.json", name)
+            logger.info("MCP remove: removed %r from global mcp.json", name)
         else:
-            logger.warning("MCP remove: %s not found in global mcp.json", name)
+            logger.warning("MCP remove: %r not found in global mcp.json", name)
 
         store_result = await asyncio.to_thread(_remove_kirocrew_entry, name)
         removed_store = store_result == "removed"
         if removed_store:
-            logger.info("MCP remove: removed %s from Kiro Crew store", name)
+            logger.info("MCP remove: removed %r from Kiro Crew store", name)
         removed = removed_global or removed_store
 
         # Sync kirocrew.json
@@ -1213,7 +1213,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
                 return _mcp_write_failed("mcp server register", "kirocrew.json")
 
     _mark_live_sessions(request)
-    logger.info("MCP register via REST: %s command=%s", name, command)
+    logger.info("MCP register via REST: %s command=%r", name, command)
     if warnings:
         # The name only: the warning text is built from the body, which can carry env secrets.
         logger.warning("MCP register via REST: %s saved with a wrongly shaped field", name)
