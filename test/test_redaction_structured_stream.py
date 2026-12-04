@@ -19,6 +19,7 @@ from redaction_structured_cases import (
     assert_linear_work,
     aws_key_id,
     aws_secret,
+    b64url_json,
     benign_cases,
     github_classic,
     jwt,
@@ -763,6 +764,9 @@ def test_a_bearer_value_past_the_bound_keeps_the_older_ceiling() -> None:
 
 # ── Linear work on adversarial input ──
 
+_HEADER = b64url_json({"alg": "HS256"})
+_PAYLOAD = b64url_json({"sub": "x"})
+
 
 def _adversarial() -> list[tuple[str, Callable[[int], str]]]:
     def fill(unit: str, lead: str = "") -> Callable[[int], str]:
@@ -790,6 +794,13 @@ def _adversarial() -> list[tuple[str, Callable[[int], str]]]:
         # A token glued after every link token, and after every secret beside a key ID.
         ("link_glued", fill(link_token() + "pypi-" + "x" * 8)),
         ("key_id_pair_glued", fill(f"{aws_key_id()} {aws_secret()}pypi-" + "x" * 8 + " ")),
+        # A signed token on either side: a first token holding many ``eyJ``, a token
+        # whose last segment could end where any of many second tokens starts, dotted
+        # segments that each start a token, and a last segment of ``eyJ``.
+        ("jose_glued_first", fill(" sk-proj-" + "eyJ" * 85)),
+        ("jose_then_pypi", fill(" " + jwt() + "pypi-" * 400)),
+        ("jose_headers", fill(_HEADER + "." + _PAYLOAD + ".")),
+        ("jose_last_segment_eyj", fill(_HEADER + "." + _PAYLOAD + "." + "eyJ" * 666 + ".")),
         ("b64_run", fill("A")),
         ("session_run", fill("A", lead="SessionToken=")),
         ("mask_run_lower", fill("x")),

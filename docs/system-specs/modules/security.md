@@ -2039,7 +2039,10 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   structure and vendor checksum where one is published (GitHub CRC32); two
   Secret-tier tokens written with nothing between them, the first after a character
   no such token holds, are both masked, as is one written right after a link token
-  or a paired AWS secret key; a JWT or JWE
+  or a paired AWS secret key, and so is a JWT, JWE or link token written with
+  nothing between it and a Secret-tier format token or another such token, on
+  either side (a stream holds such a pair until both are read, at most both tokens'
+  maximum lengths); a JWT or JWE
   header must decode to JSON naming `alg` or `enc`, and an unsigned JWT is not a
   credential. `armour.py` reads PEM and PGP private-key blocks by their BEGIN/END
   lines. `known_key.py` reads the AWS secret key names in JSON, assignments, CLI

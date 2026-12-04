@@ -91,7 +91,7 @@ def scan(
     value_hits, value_opens = detect_identifier_values(text, table.structures, final, low)
     hits += value_hits
 
-    found, op = detect_formats(text, table.formats, final, origin)
+    found, op = detect_formats(text, table.formats, final, origin, table.jose)
     hits += found
     opens += op
     key_ids = [(h.start, h.end) for h in found if h.rule_id == "aws.access_key_id"]
@@ -103,7 +103,7 @@ def scan(
             if key_ids or not final
             else _NONE
         ),
-        detect_jose(text, table.jose, final, table.formats),
+        detect_jose(text, table.jose, final, origin, table.formats),
         (armour_hits, armour_opens),
         detect_known_keys(text, table.known_keys, final, low),
         detect_urls(
