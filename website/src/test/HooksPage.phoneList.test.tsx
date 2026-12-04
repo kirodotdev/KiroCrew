@@ -19,6 +19,8 @@ const hooksResponse = {
   hooks: [
     { id: 'h1', name: 'Guard the app repo', event: 'PreToolUse', matcher: 'execute_bash', matcher_mode: 'glob', command: LONG, skills: [], timeout: 30, enabled: true, last_run: 1_700_000_000, last_status: 'ok', last_error: '', run_count: 3 },
     { id: 'h2', name: 'Log every prompt', event: 'UserPromptSubmit', matcher: '', matcher_mode: 'glob', command: 'true', skills: [], timeout: 30, enabled: false, last_run: 0, last_status: '', last_error: '', run_count: 0 },
+    { id: 'h3', name: 'Ping on done', event: 'SessionLaneChanged', matcher: '*added:done;*', matcher_mode: 'glob', command: 'true', skills: [], timeout: 30, enabled: true, last_run: 0, last_status: '', last_error: '', run_count: 0 },
+    { id: 'h4', name: 'Release guard', event: 'PreToolUse', matcher: '', matcher_mode: 'glob', command: 'true', skills: [], timeout: 30, enabled: true, last_run: 1_700_000_000, last_status: 'error', last_error: 'exited with code 2', run_count: 1 },
   ],
 }
 
@@ -61,6 +63,22 @@ describe('hooks page on a phone', () => {
     expect(within(item('Guard the app repo')).getByRole('button', { name: i18nT('pages.hooksPage.disable_hook') })).toBeTruthy()
     // The four counters are one row.
     expect(screen.getByTestId('hooks-phone-stats').querySelectorAll('dt')).toHaveLength(4)
+  })
+
+  it('puts the lane gloss on the meta line, and the error chip is the one button that opens the error', async () => {
+    renderPage()
+    await screen.findByText('Ping on done')
+    const lane = item('Ping on done')
+    expect(within(lane).queryByTestId('lane-pill-gloss')).toBeNull()
+    expect(within(lane).getByTestId('hooks-phone-meta').textContent).toContain(i18nT('pages.hooksPage.matcher_lane_pill_gloss'))
+    const guard = item('Release guard')
+    const chips = within(guard).getByTestId('hooks-phone-chips')
+    const open = within(chips).getByRole('button', { name: i18nT('pages.hooksPage.show_last_error', { name: 'Release guard' }) })
+    expect(open.textContent).toBe(i18nT('pages.hooksPage.error'))
+    expect(within(chips).getAllByRole('button')).toHaveLength(1)
+    fireEvent.click(open)
+    expect(open.getAttribute('aria-expanded')).toBe('true')
+    expect(await within(guard).findByText(/exited with code 2/)).toBeTruthy()
   })
 
   it('shows a long command in two lines that open on a tap, with the whole text kept', async () => {
@@ -107,10 +125,10 @@ describe('hooks page on a phone', () => {
   it('sorts with a picker and a reverse button', async () => {
     renderPage()
     await screen.findByText('Guard the app repo')
-    const names = () => screen.getAllByTestId('hooks-phone-item').map(li => within(li).getByText(/Guard|Log/).textContent)
-    expect(names()).toEqual(['Guard the app repo', 'Log every prompt'])
+    const names = () => screen.getAllByTestId('hooks-phone-name').map(el => el.textContent)
+    expect(names()).toEqual(['Guard the app repo', 'Log every prompt', 'Ping on done', 'Release guard'])
     fireEvent.click(screen.getByRole('button', { name: i18nT('pages.hooksPage.reverse_order') }))
-    expect(names()).toEqual(['Log every prompt', 'Guard the app repo'])
+    expect(names()).toEqual(['Release guard', 'Ping on done', 'Log every prompt', 'Guard the app repo'])
   })
 
   it('keeps the table on a wider screen', async () => {

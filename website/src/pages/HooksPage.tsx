@@ -18,7 +18,8 @@ import { useArmedDelete } from '../hooks/useArmedDelete'
 import SortableHeader from '../components/SortableHeader'
 import { EVENTS, KAS_ONLY_EVENTS, AGENT_REQUESTED_EVENTS } from './hookEventWireValues'
 import HookLaneMatcherHelp, { laneSelector } from './HookLaneMatcherHelp'
-import HooksPhoneList, { HooksPhoneSort, PhoneFact } from './HooksPhoneList'
+import { twMerge } from 'tailwind-merge'
+import HooksPhoneList, { HooksPhoneSort, PhoneFact, PHONE_CHIP, PHONE_CONTROL } from './HooksPhoneList'
 import { useIsMobile } from '../hooks/useIsMobile'
 
 import { i18nT } from '../i18n/t'
@@ -546,8 +547,12 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
       <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${h.enabled ? 'left-[18px]' : 'left-0.5'}`} />
     </button>
   )
-  const eventFor = (h: Hook) => <span className="inline-flex flex-col items-start gap-0.5"><span className={`px-1.5 py-[2px] rounded-full text-[11px] font-bold border font-mono ${EVENT_STYLE[h.event] || 'bg-bg-elevated text-muted border-border'}`}>{h.event}</span>{eventGloss(h.event) && <span className="text-[11px] text-text/80 whitespace-nowrap" data-testid="lane-pill-gloss">{eventGloss(h.event)}</span>}</span>
-  const statusFor = (h: Hook, wide = false) => (
+  const eventStyle = (h: Hook) => EVENT_STYLE[h.event] || 'bg-bg-elevated text-muted border-border'
+  // On a phone the chip stands alone: its gloss goes to the block's meta line.
+  const eventFor = (h: Hook, phone = false) => phone
+    ? <span className={twMerge(PHONE_CHIP, eventStyle(h))}>{h.event}</span>
+    : <span className="inline-flex flex-col items-start gap-0.5"><span className={`px-1.5 py-[2px] rounded-full text-[11px] font-bold border font-mono ${eventStyle(h)}`}>{h.event}</span>{eventGloss(h.event) && <span className="text-[11px] text-text/80 whitespace-nowrap" data-testid="lane-pill-gloss">{eventGloss(h.event)}</span>}</span>
+  const statusFor = (h: Hook, phone = false) => (
     /* The persisted last_error is not tooltip-only: the
         chevron expands it beneath the row as an ErrorNotice
         (the status column is too narrow to hold it inline). */
@@ -573,7 +578,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
         take more again, and stacking caps the column at the wider of
         the two. The 18px the marks cost overall is given back by
         COMMAND, which truncates with a tooltip. */
-    <span className={wide ? "inline-flex flex-wrap items-center gap-1" : "inline-flex flex-col items-start gap-0.5"}>
+    <span className={phone ? "contents" : "inline-flex flex-col items-start gap-0.5"}>
       {dormantMark(h.event) && (
         // The mark WRAPS here rather than widening the column. Marks
         // that state the fact ("not fired yet") are longer than the
@@ -590,7 +595,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
           // and why, while the visible text stays the short
           // mark the column can hold.
           aria-label={`${dormantMark(h.event)} — ${dormantHint(h.event)}`}
-          className={`text-[11px] leading-[1.15] ${wide ? 'whitespace-nowrap' : 'whitespace-normal max-w-[4.75rem]'} ${dormantBadgeClass(h.event)}`}
+          className={phone ? twMerge(PHONE_CHIP, dormantBadgeClass(h.event)) : `text-[11px] leading-[1.15] whitespace-normal max-w-[4.75rem] ${dormantBadgeClass(h.event)}`}
         >{dormantMark(h.event)}</Badge>
       )}
       {/* An em dash reads as "has not run yet", which is the
@@ -600,14 +605,29 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
           until the row says where the run came from: Test is the
           only thing that can have run it. */}
       {h.last_status && dormantMark(h.event) && (
-        <span className="text-muted text-[11px]">{i18nT('pages.hooksPage.via_test')}</span>
+        <span className={phone ? 'inline-flex h-6 items-center text-[11px] text-muted' : 'text-muted text-[11px]'}>{i18nT('pages.hooksPage.via_test')}</span>
       )}
       {!h.last_status
       ? (dormantMark(h.event) ? null : <span className="text-muted italic">—</span>)
-      : h.last_status === 'ok' ? <Badge variant="ok">{i18nT('pages.hooksPage.ok')}</Badge>
+      : h.last_status === 'ok' ? <Badge variant="ok" className={phone ? PHONE_CHIP : undefined}>{i18nT('pages.hooksPage.ok')}</Badge>
+      : phone && h.last_error ? (
+        // On a phone the result chip IS the button that opens the error: one chip,
+        // not a chip and a smaller button beside it. The pseudo-element gives it a
+        // 44px hit area without making the chip row taller.
+        <button
+          type="button"
+          className={twMerge(PHONE_CHIP, 'relative cursor-pointer before:absolute before:-inset-y-2.5 before:inset-x-0 before:content-[""]', h.last_status === 'error' ? 'bg-danger-subtle text-danger-text' : 'bg-warn-subtle text-warn-text')}
+          aria-expanded={openErrorId === h.id}
+          aria-label={i18nT('pages.hooksPage.show_last_error', { name: h.name })}
+          onClick={() => setOpenErrorId(openErrorId === h.id ? null : h.id)}
+        >
+          {h.last_status === 'error' ? i18nT('pages.hooksPage.error') : h.last_status}
+          <ChevronDown size={12} className={`transition-transform ${openErrorId === h.id ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </button>
+      )
       : (
         <span className="inline-flex items-center gap-1">
-          <Badge variant={h.last_status === 'error' ? 'err' : 'warn'}>{h.last_status === 'error' ? i18nT('pages.hooksPage.error') : h.last_status}</Badge>
+          <Badge variant={h.last_status === 'error' ? 'err' : 'warn'} className={phone ? PHONE_CHIP : undefined}>{h.last_status === 'error' ? i18nT('pages.hooksPage.error') : h.last_status}</Badge>
           {h.last_error && (
             <Btn
               type="button"
@@ -643,13 +663,15 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   const content = (
     <>
       {phone ? (
-        // One compact row on a phone: the four counters as label over number, so they
-        // cost one line of the screen instead of four cards.
-        <dl className="mb-4 grid grid-cols-4 gap-2 rounded-lg border border-border bg-card px-3 py-2" data-testid="hooks-phone-stats">
+        // One compact strip on a phone: the four counters as label over number, so they
+        // cost one line of the screen instead of four cards. Four equal columns 12px
+        // apart; below 380px two by two, where four would bring a label within 12px
+        // of the next one.
+        <dl className="mb-3 grid grid-cols-2 gap-3 rounded-lg border border-border bg-card p-3 min-[380px]:grid-cols-4" data-testid="hooks-phone-stats">
           {stats.map(s => (
             <div key={s.label} className="min-w-0">
-              <dt className="truncate text-[11px] uppercase tracking-[.04em] text-muted" title={s.label}>{s.label}</dt>
-              <dd className={`m-0 text-lg font-semibold leading-6 ${s.accent ? 'text-accent' : 'text-text'}`}>{fmtNumber(s.value)}</dd>
+              <dt className="truncate text-[12px] leading-4 text-muted" title={s.label}>{s.label}</dt>
+              <dd className={`m-0 text-[15px] font-semibold leading-[22px] ${s.accent ? 'text-accent' : 'text-text'}`}>{fmtNumber(s.value)}</dd>
             </div>
           ))}
         </dl>
@@ -684,8 +706,8 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
         {creating ? (
           <HookForm onSave={handleCreate} onCancel={() => setCreating(false)} />
         ) : (
-          <div className="flex items-center gap-2 mb-4">
-            <SendBtn onClick={() => { setCreating(true); setEditing(null) }}>{i18nT('pages.hooksPage.new_hook')}</SendBtn>
+          <div className={`flex items-center gap-2 ${phone ? 'mb-3' : 'mb-4'}`}>
+            <SendBtn className={phone ? PHONE_CONTROL : undefined} onClick={() => { setCreating(true); setEditing(null) }}>{i18nT('pages.hooksPage.new_hook')}</SendBtn>
           </div>
         )}
 
@@ -696,8 +718,10 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
 
         <Card>
           <CardTitle>{i18nT('pages.hooksPage.hooks')} <InfoTip text={i18nT('pages.hooksPage.hooks_run_shell_commands_on_chat_events_agentspa')} /></CardTitle>
-          <div className={phone ? 'mb-2 flex items-center gap-1.5' : 'mb-3'}>
-            <SearchInput className={phone ? 'min-w-0 flex-1' : ''} placeholder={i18nT('pages.hooksPage.filter_hooks')} value={filter} onChange={e => setFilter(e.target.value)} />
+          {/* On a phone the sort pair moves under the filter when the filter would be
+              left too narrow to show its placeholder, as on a 360px screen. */}
+          <div className={phone ? 'flex flex-wrap items-center gap-2' : 'mb-3'}>
+            <SearchInput className={phone ? `min-w-[128px] flex-1 [&>input]:h-11 [&>input]:text-sm` : ''} placeholder={i18nT('pages.hooksPage.filter_hooks')} value={filter} onChange={e => setFilter(e.target.value)} />
             {phone && hooks.length > 0 && <HooksPhoneSort sort={hookSort} onChange={setHookSort} />}
           </div>
           {hooks.length === 0 ? (
@@ -710,7 +734,8 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 <HooksPhoneList
                   hooks={sortedHooks}
                   toggleFor={toggleFor}
-                  eventFor={eventFor}
+                  eventFor={h => eventFor(h, true)}
+                  glossFor={h => eventGloss(h.event)}
                   // A hook with no run and no mark has no status to show.
                   statusFor={h => (h.last_status || dormantMark(h.event) ? statusFor(h, true) : null)}
                   lastRunFor={lastRunFor}
@@ -937,14 +962,15 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
         </Card>
         {provider.capabilities.hooks && (
         <Card>
-          <CardTitle>
+          {/* On a phone Rescan moves under the title rather than squeezing both onto two lines. */}
+          <CardTitle className={phone ? 'flex-wrap' : undefined}>
             {provider.labels.hooksSection} <InfoTip text={i18nT('pages.hooksPage.read_only_view_of_provider_hooks', { path: provider.labels.configFile || i18nT('pages.hooksPage.config') })} />
             {provider.rescanProviderHooks && (
               // `aria-disabled` while rescanning, not `disabled`: the click that
               // started it holds focus here, and a disabled button would drop
               // that focus to <body>. The claim keeps a second press inert.
               <span className="ml-auto"><Btn onClick={() => { if (rescanClaim.current) return; rescanClaim.current = true; rescanMut.mutate() }} aria-disabled={rescanMut.isPending} aria-busy={rescanMut.isPending}
-                className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent aria-disabled:hover:border-border aria-disabled:active:scale-100">{i18nT('pages.hooksPage.rescan')}</Btn></span>
+                className={`${phone ? `${PHONE_CONTROL} whitespace-nowrap` : ''} aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent aria-disabled:hover:border-border aria-disabled:active:scale-100`}>{i18nT('pages.hooksPage.rescan')}</Btn></span>
             )}
           </CardTitle>
           {rescanMut.data === true && <p role="status" className="text-[12px] text-muted mb-3">{i18nT('pages.hooksPage.rescan_done')}</p>}

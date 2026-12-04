@@ -9,6 +9,16 @@
  * the table gives a column each share one line of small text, and an empty one is left
  * out rather than shown as a dash.
  *
+ * One small set of sizes, matched to the Memory page's phone list (`MemoryRowList`):
+ * - every control is 44px tall (`h-11`, the touch target the phone pages share) with
+ *   `rounded-md`, and its label is `text-sm`;
+ * - type has one size per role: the name 15/22 (the Memory row title), the command
+ *   12px mono, the meta line 12px, a chip 11px;
+ * - every chip kind (event, mark, result) is the one `PHONE_CHIP` box;
+ * - spacing is 4px between things on one line (chips, the trailing switch and menu),
+ *   8px between the lines of a block and between the toolbar's controls, and 12px at
+ *   a block's top and bottom.
+ *
  * Delete keeps the table's press-then-confirm: choosing it in the menu arms it, and the
  * block then shows the same "Delete?" button the table does, which decays the same way
  * (`useArmedDelete`). A menu closes on select, so it cannot hold that state.
@@ -22,6 +32,13 @@ import type { SortState } from '../hooks/useSortableTable'
 import { i18nT } from '../i18n/t'
 
 export interface PhoneHook { id: string; name: string; command: string; matcher: string; run_count: number; last_run: number; enabled: boolean }
+
+/** The one chip box on a phone block, shared by every chip kind. A chip without a
+ *  border of its own keeps a transparent one, so all of them are the same size. */
+export const PHONE_CHIP = 'inline-flex h-6 items-center gap-1 rounded-full border border-transparent px-2 font-mono text-[11px] font-semibold leading-none whitespace-nowrap'
+
+/** The one control box on a phone: the toolbar, New Hook and Rescan all use it. */
+export const PHONE_CONTROL = 'h-11 rounded-md text-sm'
 
 /** The sort keys the table's headers offer, with the header word each one shows. */
 export const PHONE_SORT_KEYS = ['name', 'event', 'runs', 'status', 'lastRun'] as const
@@ -49,17 +66,18 @@ export function HooksPhoneSort({ sort, onChange }: { sort: SortState; onChange: 
   const key = sort.key ?? 'name'
   const dir = sort.dir ?? 'asc'
   return (
-    <div className="flex shrink-0 items-center gap-1.5" data-testid="hooks-phone-sort">
+    <div className="flex shrink-0 items-center gap-2" data-testid="hooks-phone-sort">
       <SimpleSelect
         options={[...PHONE_SORT_KEYS]}
         optionLabels={PHONE_SORT_KEYS.map(sortLabel)}
         value={key}
         onChange={k => onChange({ key: k, dir: 'asc' })}
         aria-label={i18nT('pages.hooksPage.sort_by')}
+        className={`${PHONE_CONTROL} w-auto`}
         style={{ minWidth: 0 }}
       />
       <Btn
-        className="h-11 w-11 shrink-0 !px-0 justify-center"
+        className={`${PHONE_CONTROL} w-11 shrink-0 !px-0 justify-center`}
         aria-label={i18nT('pages.hooksPage.reverse_order')}
         aria-pressed={dir === 'desc'}
         onClick={() => onChange({ key, dir: dir === 'asc' ? 'desc' : 'asc' })}
@@ -77,7 +95,7 @@ const LONG_COMMAND = 70
  *  so it is read out and can be selected and copied once open. */
 function PhoneCommand({ command }: { command: string }) {
   const [open, setOpen] = useState(false)
-  const text = 'whitespace-pre-wrap font-mono text-[12px] leading-[1.35] text-text/80 [overflow-wrap:anywhere]'
+  const text = 'whitespace-pre-wrap font-mono text-[12px] leading-[18px] text-text/80 [overflow-wrap:anywhere]'
   if (command.length <= LONG_COMMAND && !command.includes('\n')) {
     return <div className={text} data-testid="hooks-phone-command">{command}</div>
   }
@@ -98,6 +116,9 @@ export interface HooksPhoneListProps<H extends PhoneHook> {
   eventFor: (h: H) => ReactNode
   statusFor: (h: H) => ReactNode
   lastRunFor: (h: H) => ReactNode
+  /** What the event's wire name means, when it reads as its own opposite; the meta
+   *  line carries it, so it costs no line of its own under the chip. */
+  glossFor: (h: H) => string | undefined
   /** The hook's opened last error, or nothing. */
   errorFor: (h: H) => ReactNode
   onTest: (id: string) => void
@@ -120,18 +141,26 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
       {p.hooks.map(h => {
         const armed = p.armedId === h.id
         return (
-          <li key={h.id} className={`pb-2 ${p.rowMuted(h) ? 'opacity-50' : ''}`} data-testid="hooks-phone-item">
+          <li key={h.id} className={`py-3 ${p.rowMuted(h) ? 'opacity-50' : ''}`} data-testid="hooks-phone-item">
+            <div className="flex flex-col gap-2">
             {/* The switch and the menu float at the end of the name's first line, so a
-                long name wraps under them instead of leaving a strip empty beside it. */}
-            <div className="flow-root">
-              <span className="float-right ml-1 flex items-center gap-1">
+                long name wraps under them instead of leaving a strip empty beside it.
+                The group is 44px and the line 22px: the -11px margins centre it on that
+                line and keep its hit area without making the line taller. While
+                "Delete?" shows, the group keeps its full height below the line, so a
+                long name's second line wraps beside that bordered button, not under it.
+                The -14px
+                right margin puts the menu's dots, not its empty hit area, on the
+                content edge that the toolbar's last button ends on. */}
+            <div className="flow-root" data-testid="hooks-phone-head">
+              <span className={`float-right -mt-[11px] ${armed ? '' : '-mb-[11px]'} -mr-[14px] ml-1 flex items-center gap-1`} data-testid="hooks-phone-trail">
               {armed && (
                 <Btn
                   ref={confirmRef}
                   danger
                   aria-disabled={p.isDeleting(h.id) || undefined}
                   aria-busy={p.isDeleting(h.id) || undefined}
-                  className="relative min-h-11 shrink-0 aria-disabled:cursor-progress"
+                  className={`relative ${PHONE_CONTROL} shrink-0 aria-disabled:cursor-progress`}
                   onClick={() => p.onConfirmDelete(h.id)}
                 >{p.isDeleting(h.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={p.isDeleting(h.id) ? 'opacity-0' : undefined}>{i18nT('pages.hooksPage.confirm_delete_hook')}</span></Btn>
               )}
@@ -140,7 +169,7 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Btn
-                    className="h-11 w-11 shrink-0 !px-0 justify-center border-transparent"
+                    className={`${PHONE_CONTROL} w-11 shrink-0 !px-0 justify-center border-transparent`}
                     aria-label={i18nT('pages.hooksPage.more_actions')}
                     title={i18nT('pages.hooksPage.more_actions')}
                   >
@@ -172,16 +201,20 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
                 </DropdownMenuContent>
               </DropdownMenu>
               </span>
-              <span className="block py-3 text-sm font-medium leading-5 text-text [overflow-wrap:anywhere]">{h.name}</span>
+              <span className="block text-[15px] font-medium leading-[22px] text-text [overflow-wrap:anywhere]" data-testid="hooks-phone-name">{h.name}</span>
             </div>
-            <div className="flex flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="hooks-phone-chips">{p.eventFor(h)}{p.statusFor(h)}</div>
+              <div className="flex flex-wrap items-center gap-1" data-testid="hooks-phone-chips">{p.eventFor(h)}{p.statusFor(h)}</div>
               {h.command && <PhoneCommand command={h.command} />}
-              <div className="flex flex-wrap gap-x-1.5 text-[12px] text-muted [overflow-wrap:anywhere]" data-testid="hooks-phone-meta">
-                {h.matcher && <><span>{h.matcher}</span><span aria-hidden="true">·</span></>}
-                <span>{i18nT('pages.hooksPage.runs')} <span className="font-mono">{h.run_count}</span></span>
-                {h.last_run > 0 && <><span aria-hidden="true">·</span><span>{p.lastRunFor(h)}</span></>}
-              </div>
+              {/* One line of facts joined by dots, as the Memory list writes it; an
+                  empty fact drops out. */}
+              <p className="m-0 text-[12px] leading-4 text-muted [overflow-wrap:anywhere]" data-testid="hooks-phone-meta">
+                {[
+                  p.glossFor(h),
+                  h.matcher || null,
+                  <span key="runs">{i18nT('pages.hooksPage.runs')} <span className="font-mono">{h.run_count}</span></span>,
+                  h.last_run > 0 ? <span key="last">{p.lastRunFor(h)}</span> : null,
+                ].filter(Boolean).flatMap((item, i) => i ? [<span key={`dot${i}`} aria-hidden="true"> · </span>, item] : [item])}
+              </p>
               {p.errorFor(h)}
             </div>
           </li>
