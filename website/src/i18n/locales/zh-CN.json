@@ -24461,7 +24461,7 @@
     "adv_title": "高级",
     "adv_admission": "按人公平排队",
     "adv_principal": "每人并发任务数",
-    "adv_crew": "整个 Crew 的并发任务数（0 = 自动）",
+    "adv_crew": "整个 Crew 的并发任务数（0 = 不限）",
     "adv_typing": "共用会话输入锁空闲时间(秒)",
     "adv_direct": "直连 Tailscale 地址",
     "setup_ssm": "AWS SSM",

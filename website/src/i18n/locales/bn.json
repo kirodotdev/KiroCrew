@@ -25058,7 +25058,7 @@
     "adv_title": "উন্নত",
     "adv_admission": "ন্যায্য প্রবেশ",
     "adv_principal": "প্রতি জনে একসাথে কাজ",
-    "adv_crew": "পুরো Crew-এর একসাথে কাজ (0 = স্বয়ংক্রিয়)",
+    "adv_crew": "পুরো Crew-এর একসাথে কাজ (0 = কোনো সীমা নেই)",
     "adv_typing": "টাইপিং লক নিষ্ক্রিয় (সেকেন্ড)",
     "adv_direct": "সরাসরি tailnet লিংক",
     "setup_ssm": "AWS SSM",
