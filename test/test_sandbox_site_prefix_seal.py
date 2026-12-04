@@ -27,6 +27,7 @@ from kiro_crew import sandbox_seatbelt, sandbox_tiers
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
     BACKEND_SEATBELT,
+    CarveoutProbe,
     PlanHost,
     SandboxRequest,
     plan_confinement,
@@ -160,6 +161,48 @@ def test_an_operator_write_exception_cannot_reopen_a_gateway_import_dir() -> Non
     plan = plan_confinement(SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE), _host())
     for site_dir in SITE_DIRS:
         assert site_dir not in plan.writable, site_dir
+
+
+VENV = "/opt/kirocrew/venv"
+
+
+def _dir_probe(path: str) -> CarveoutProbe:
+    return CarveoutProbe(raw=path, lexical=path, canonical=path, is_dir=True)
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
+@pytest.mark.parametrize("exception", [VENV, VENV + "/lib", SITE_A])
+def test_an_operator_write_exception_holding_the_gateway_venv_is_refused(
+    backend: str, exception: str
+) -> None:
+    """An operator's read-only ``/opt`` with a write exception over the gateway venv.
+
+    The exception holds (or is) the sealed site-packages, so the plan refuses it with a
+    logged refusal and grants no write access there; the seal stays.
+    """
+    host = _host(
+        operator_readonly_probes=(_dir_probe("/opt"),),
+        operator_exception_probes=(_dir_probe(exception),),
+    )
+    plan = plan_confinement(SandboxRequest(tier="standard", backend=backend), host)
+    assert plan.operator_writable == ()
+    refused = [r for r in plan.refusals if r.args and r.args[0] == exception]
+    assert len(refused) == 1, plan.refusals
+    assert "sandbox_readonly_exceptions" in refused[0].message
+    assert SITE_A in plan.readonly
+
+
+@_POSIX_ONLY
+def test_an_operator_write_exception_beside_the_gateway_venv_is_kept() -> None:
+    """The control: an exception that does not hold a gateway import dir is applied."""
+    host = _host(
+        operator_readonly_probes=(_dir_probe("/opt"),),
+        operator_exception_probes=(_dir_probe("/opt/data"),),
+    )
+    plan = plan_confinement(SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE), host)
+    assert plan.operator_writable == ("/opt/data",)
+    assert not [r for r in plan.refusals if r.args and r.args[0] == "/opt/data"]
 
 
 # --------------------------------------------------------------------------- #
