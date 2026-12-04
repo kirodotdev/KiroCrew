@@ -66,6 +66,15 @@ describe('text-style shortcut hints', () => {
     expect(screen.getByRole('menuitem', { name: 'Unlock all objects Alt+Shift+Ctrl+L' })).toBeTruthy()
   })
 
+  it('on a picture the style rows are disabled', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [{ ...rect('p', 0), kind: 'image', text: '', file: 'board.assets/shot.png' }] }} />)
+    select(20, 20)
+    act(() => { fireEvent.contextMenu(canvas(), at(20, 20)) })
+    for (const name of ['Bold', 'Italic', 'Underline', 'Strikethrough']) {
+      expect((screen.getByRole('menuitem', { name: new RegExp(`^${name}`) }) as HTMLButtonElement).disabled).toBe(true)
+    }
+  })
+
   it('on a section title the style rows are disabled', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [{ ...rect('s', 0), kind: 'section' }] }} />)
     select(20, -10)
