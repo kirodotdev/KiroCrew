@@ -64,28 +64,32 @@ def _folder_param_ok(folder: object) -> TypeGuard[str]:
 
 
 def _folder_state(folder: str) -> dict | None:
-    """``{"state", "enabled"}`` for one folder, or ``None`` when it is not a directory.
+    """``{"state", "enabled", "blocked"}`` for one folder, or ``None`` when it is not a
+    directory.
 
     ``state`` is the owner's Crew choice (``on``, ``off``, or ``unset``; a record
-    that cannot be read is ``off``) and ``enabled`` whether the hooks run now
-    (kiro-cli's trust included). Only these two values: no other folder, path or
-    record content. Read-only, and any failure reads as off.
+    that cannot be read is ``off``), ``enabled`` whether the hooks run now
+    (kiro-cli's trust included), and ``blocked`` whether the folder is turned on but
+    a hook file could not be read, so its tool calls are refused
+    (``project_hooks_consent.blocked_hook_path``). Only these three values: no other
+    folder, path or record content. Read-only, and any failure reads as off.
     """
     if project_hooks_consent.folder_key(folder) is None:
         return None
     try:
         choice = project_hooks_consent.crew_choice(folder)
         enabled, _source = project_hooks_consent.hooks_enabled(folder)
+        blocked = project_hooks_consent.blocked_hook_path(folder) is not None
     except Exception:  # noqa: BLE001 - fail closed: an unread state is off
         logger.debug("could not read the project-hooks choice", exc_info=True)
-        return {"state": "off", "enabled": False}
+        return {"state": "off", "enabled": False, "blocked": False}
     if choice is None:
         state = "unset"
     elif choice == project_hooks_consent.ON:
         state = "on"
     else:  # OFF, or UNREADABLE
         state = "off"
-    return {"state": state, "enabled": bool(enabled)}
+    return {"state": state, "enabled": bool(enabled), "blocked": blocked}
 
 
 async def api_project_hooks_consent_get(request: web.Request) -> web.Response:

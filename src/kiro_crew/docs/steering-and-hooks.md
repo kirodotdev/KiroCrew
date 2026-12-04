@@ -664,6 +664,12 @@ rejected, and the Logs page says why. Only the dashboard owner can rescan.
 The standalone hook-file wrapper `{"version": "v1", "hooks": [...]}` is a file
 format, not a spec value, and is rejected.
 
+On the Kiro Agent backend, a project's own `.kiro/hooks/*.json` files (the
+format `kiro-cli chat --agent-engine v3` runs) run in a folder you trusted in
+kiro-cli, or once you press **Turn on** on the project hooks notice in a chat in
+that folder. After a Turn on, editing, adding or renaming a file turns off all
+of that folder's project hooks, its agent file's included, until you press it again.
+
 ## `register_hook` is a different thing
 
 The `register_hook` MCP tool is **not** a lifecycle hook, despite the name. It

@@ -318,7 +318,7 @@ class _ChatTurn:
     _prompt_segments: "tuple[Any, ...]"
     _spec_hooks: "list[Any]"
     _spec_hooks_cwd: "str | None"
-    _spec_hooks_unreadable: "bool"
+    _spec_hooks_unreadable: "bool | str"
     _stall_command: "str"
     _stall_evidence: "str"
     _stall_status: "StructuredStatus | None"

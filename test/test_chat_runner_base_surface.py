@@ -562,7 +562,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_prepare_spec_hooks",
             "async function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", client: 'Any', agent: 'str', *, is_new: 'bool') -> 'tuple[list, bool, str | None]'",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", client: 'Any', agent: 'str', *, is_new: 'bool') -> 'tuple[list, bool | str, str | None]'",
         ),
         (
             "_notice_spec_hooks_run_nowhere",

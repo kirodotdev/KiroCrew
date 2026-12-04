@@ -705,6 +705,8 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       get(`/api/project-hooks/consent?folder=${encodeURIComponent(folder)}`).then(j) as Promise<{
         state: 'on' | 'off' | 'unset'
         enabled: boolean
+        /** Turned on, but a hook file could not be read: the folder's tool calls are refused. */
+        blocked?: boolean
       }>,
     /** Reveal one removed credential to the owner. The value lives only in
      *  gateway memory; a 410 means it is gone (restart or expiry). The caller

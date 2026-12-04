@@ -497,7 +497,7 @@ async def test_changed_hooks_read_back_as_off(layout):
     req = _request()
     req.query = {"folder": str(checkout)}
     resp = await api_project_hooks_consent_get(req)
-    assert json.loads(resp.body) == {"state": "off", "enabled": False}
+    assert json.loads(resp.body) == {"state": "off", "enabled": False, "blocked": False}
 
 
 @pytest.mark.parametrize(
@@ -668,13 +668,20 @@ async def test_the_owner_reads_one_folders_real_state_back(layout, tmp_path):
         return resp.status, (json.loads(resp.body) if resp.status == 200 else None), resp
 
     status, body, resp = await read(str(checkout))
-    assert (status, body) == (200, {"state": "unset", "enabled": False})
+    assert (status, body) == (200, {"state": "unset", "enabled": False, "blocked": False})
     assert resp.headers.get("Cache-Control") == "no-store"
     await api_project_hooks_consent_put(_request(body={"folder": str(checkout), "enabled": True}))
-    assert (await read(str(checkout)))[:2] == (200, {"state": "on", "enabled": True})
+    assert (await read(str(checkout)))[:2] == (
+        200,
+        {"state": "on", "enabled": True, "blocked": False},
+    )
     other = tmp_path / "other-folder"
     other.mkdir()
-    assert (await read(str(other)))[1] == {"state": "unset", "enabled": False}  # no leak
+    assert (await read(str(other)))[1] == {
+        "state": "unset",
+        "enabled": False,
+        "blocked": False,
+    }  # no leak
 
     assert (await read(str(checkout), user="someone-else"))[0] == 403
     assert (await read("relative"))[0] == 400
@@ -692,7 +699,7 @@ async def test_a_damaged_record_reads_back_as_off(layout):
     req = _request()
     req.query = {"folder": str(checkout)}
     resp = await api_project_hooks_consent_get(req)
-    assert json.loads(resp.body) == {"state": "off", "enabled": False}
+    assert json.loads(resp.body) == {"state": "off", "enabled": False, "blocked": False}
 
 
 @pytest.mark.asyncio
