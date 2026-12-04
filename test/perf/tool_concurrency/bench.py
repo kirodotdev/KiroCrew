@@ -154,7 +154,7 @@ def _seed(
 ):
     """``before_spawn``: put the store copy, the model and the member into the home."""
 
-    def seed(env: dict[str, str], _cwd: Path) -> None:
+    def seed(env: dict[str, str], cwd: Path) -> None:
         home = Path(env["KIROCREW_HOME"])
         target = home / "memory_stores" / store
         target.mkdir(parents=True, exist_ok=True)
@@ -179,6 +179,7 @@ def _seed(
                 str(history[1]),
             ],
             env=env,
+            cwd=cwd,
             check=True,
             capture_output=True,
             timeout=1800,  # flake-ok: bench script, bounds the seed child

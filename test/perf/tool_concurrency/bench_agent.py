@@ -361,7 +361,9 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
         try:
             arrived, answer = waiter.get(timeout=remaining)  # flake-ok: bounds a real answer
         except queue.Empty:
-            arrived, answer = begun + CALL_LIMIT_SECS, None
+            # No answer in time while the server still ran: a hang, not an exit.
+            arrived = begun + CALL_LIMIT_SECS
+            answer = {"error": {"message": f"no answer within {CALL_LIMIT_SECS:.0f} s"}}
         if arrived - begun > CALL_LIMIT_SECS:
             answer = {"error": {"message": f"no answer within {CALL_LIMIT_SECS:.0f} s"}}
         ok, reason = _outcome(answer)
