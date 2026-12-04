@@ -7735,10 +7735,11 @@
       "status_tag_mutually_exclusive_on_cards_click_to": "Etiqueta de estado (mutuamente excluyente en las tarjetas) — clic para convertirla en normal",
       "carried_grant_body": "En la copia de seguridad desde la que se restauró este equipo, «{{name}}» tenía este permiso de agente: {{policy}}. ¿Permitirlo en este equipo? Hasta entonces, solo las personas pueden añadir o quitar esta etiqueta.",
       "carried_grant_confirm": "Permitir en este equipo",
-      "carried_grant_pending": "Una restauración trajo permisos de agente para esta etiqueta. Siguen desactivados hasta que los confirmes.",
-      "carried_grant_title": "¿Usar los permisos de agente restaurados?",
-      "keep_human_only": "Mantener solo personas",
-      "review_carried_grant": "Revisar permisos restaurados"
+      "carried_grant_title": "¿Usar el permiso de agente restaurado?",
+      "review_carried_grant": "Revisar el permiso restaurado",
+      "carried_grant_pending_add_only": "Restaurado de la copia de seguridad: los agentes podían añadir esta etiqueta. Aún no está activo en este equipo.",
+      "carried_grant_pending_add_remove": "Restaurado de la copia de seguridad: los agentes podían añadir o quitar esta etiqueta. Aún no está activo en este equipo.",
+      "carried_grant_decline": "Rechazar el permiso restaurado"
     },
     "terminalCompletion": {
       "command_completions": "Autocompletado de comandos",

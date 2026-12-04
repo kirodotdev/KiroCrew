@@ -57,14 +57,14 @@ await page.waitForTimeout(2500)
 // The sessions list's "More options" menu -> "Manage tags…", the same path a person takes.
 await page.locator('[data-ui-location="sessions.list-menu"]').first().click()
 await page.getByRole('menuitem', { name: /^Manage tags/ }).first().click()
-await page.getByText('A restore carried agent permissions for this tag.', { exact: false })
+await page.getByText('Restored from backup: agents could add this tag.', { exact: false })
   .first().waitFor({ state: 'visible', timeout: 5000 })
 
 const row = join(OUT, 'after-01-carried-grant-row.png')
 await page.screenshot({ path: row })
 console.log('wrote', row)
 
-await page.getByRole('button', { name: 'Review restored permissions' }).first().click()
+await page.getByRole('button', { name: 'Review restored permission' }).first().click()
 await page.getByRole('button', { name: 'Allow on this computer' }).first()
   .waitFor({ state: 'visible', timeout: 5000 })
 const dialog = join(OUT, 'after-02-carried-grant-confirm.png')

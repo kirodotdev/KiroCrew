@@ -7735,10 +7735,11 @@
       "status_tag_mutually_exclusive_on_cards_click_to": "Étiquette d’état (exclusive sur les cartes) — clique pour la rendre normale",
       "carried_grant_body": "Dans la sauvegarde à partir de laquelle cet ordinateur a été restauré, « {{name}} » avait cette autorisation d’agent : {{policy}}. L’autoriser sur cet ordinateur ? D’ici là, seules des personnes peuvent ajouter ou retirer ce tag.",
       "carried_grant_confirm": "Autorise sur cet ordinateur",
-      "carried_grant_pending": "Une restauration a rapporté des autorisations d’agent pour ce tag. Elles restent désactivées tant que tu ne les confirmes pas.",
-      "carried_grant_title": "Utiliser les autorisations d’agent restaurées ?",
-      "keep_human_only": "Garder pour les humains uniquement",
-      "review_carried_grant": "Vérifie les autorisations restaurées"
+      "carried_grant_title": "Utiliser l’autorisation d’agent restaurée ?",
+      "review_carried_grant": "Vérifie l’autorisation restaurée",
+      "carried_grant_pending_add_only": "D’après la sauvegarde restaurée, les agents pouvaient ajouter ce tag. Cette autorisation n’est pas encore active sur cet ordinateur.",
+      "carried_grant_pending_add_remove": "D’après la sauvegarde restaurée, les agents pouvaient ajouter ou retirer ce tag. Cette autorisation n’est pas encore active sur cet ordinateur.",
+      "carried_grant_decline": "Refuser l’autorisation restaurée"
     },
     "terminalCompletion": {
       "command_completions": "Complétions de commande",

@@ -963,7 +963,7 @@ def _pending_mac(entries: dict[str, Any]) -> str:
     payload = _PENDING_DOMAIN + json.dumps(entries, sort_keys=True, separators=(",", ":")).encode(
         "utf-8"
     )
-    return hmac.new(token_secret._get_secret(), payload, hashlib.sha256).hexdigest()
+    return hmac.new(token_secret.get_persisted_secret(), payload, hashlib.sha256).hexdigest()
 
 
 def _carried_entries(raw: Any) -> dict[str, tuple[str, bool]]:

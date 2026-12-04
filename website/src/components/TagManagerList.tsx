@@ -468,9 +468,11 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                     className="flex flex-wrap items-center gap-1.5 pl-7 pr-1.5 pb-1"
                   >
                     <span id={legacyReasonId} className="text-[12px] text-muted">
-                      {carried
-                        ? i18nT('components.tagManagerList.carried_grant_pending')
-                        : i18nT('components.tagManagerList.legacy_unverified')}
+                      {carried === 'add-only'
+                        ? i18nT('components.tagManagerList.carried_grant_pending_add_only')
+                        : carried === 'add-remove'
+                          ? i18nT('components.tagManagerList.carried_grant_pending_add_remove')
+                          : i18nT('components.tagManagerList.legacy_unverified')}
                     </span>
                     {carried && (
                       <Btn
@@ -498,7 +500,6 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                           adoptTagMutation.mutate({ id, status: !!current.status, confirmCarried: carried })
                         }}
                       >
-                        <Check size={11} aria-hidden />
                         {i18nT('components.tagManagerList.review_carried_grant')}
                       </Btn>
                     )}
@@ -509,11 +510,12 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                       disabled={adoptDisabled}
                       onClick={() => adoptTagMutation.mutate({ id: t.id, status: !!t.status })}
                     >
-                      <Plus size={11} aria-hidden />
+                      {/* Declining a restored permission adds nothing, so it carries no adopt icon. */}
+                      {!carried && <Plus size={11} aria-hidden />}
                       {adoptPending
                         ? i18nT('components.tagManagerList.adopting_tag')
                         : carried
-                          ? i18nT('components.tagManagerList.keep_human_only')
+                          ? i18nT('components.tagManagerList.carried_grant_decline')
                           : i18nT('components.tagManagerList.adopt_tag')}
                     </Btn>
                   </motion.div>

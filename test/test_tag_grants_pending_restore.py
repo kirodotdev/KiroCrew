@@ -40,12 +40,17 @@ def _reset_grant_cache() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _per_host_secret(tmp_path, monkeypatch):
+def _per_host_secret(tmp_path, _floor_monkeypatch):
     """Each fake host signs with its own secret, and no real home is ever read."""
-    monkeypatch.setenv("HOME", str(tmp_path / "user-home"))
-    monkeypatch.setattr(
+    _floor_monkeypatch.setenv("HOME", str(tmp_path / "user-home"))
+    _floor_monkeypatch.setattr(
         token_secret,
         "_get_secret",
+        lambda: b"host-secret:" + os.environ["KIROCREW_HOME"].encode(),
+    )
+    _floor_monkeypatch.setattr(
+        token_secret,
+        "get_persisted_secret",
         lambda: b"host-secret:" + os.environ["KIROCREW_HOME"].encode(),
     )
     _reset_grant_cache()
@@ -114,6 +119,25 @@ def test_the_bundle_carries_grant_contents_and_no_signature(tmp_path, monkeypatc
             ADD_ONLY: {"policy": "add-only", "status": True},
         },
     }
+
+
+def test_a_restore_without_a_persisted_secret_records_no_pending_grants(
+    tmp_path, monkeypatch, capsys
+):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+
+    def unavailable_secret():
+        raise RuntimeError("persisted secret unavailable")
+
+    monkeypatch.setattr(token_secret, "get_persisted_secret", unavailable_secret)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+
+    assert not (dst / "tag-grants" / "pending-grants.json").exists()
+    output = capsys.readouterr().out
+    assert (
+        "tag-grants: could not record the carried grants (persisted secret unavailable)" in output
+    )
+    assert "agent permission(s) carried as pending" not in output
 
 
 def test_a_forged_source_store_carries_nothing(tmp_path, monkeypatch):

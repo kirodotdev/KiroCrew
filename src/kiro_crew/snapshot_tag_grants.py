@@ -92,7 +92,7 @@ def restore_pending_grants(snap: Path) -> None:
         return
     try:
         chat_tag_grants.add_pending_grants(carried)
-    except (OSError, chat_tag_grants.GrantStoreUnreadable) as exc:
+    except (OSError, RuntimeError) as exc:
         print(f"  ↩️  tag-grants: could not record the carried grants ({exc})")
         return
     print(

@@ -520,9 +520,9 @@ describe('TagManagerList — agent policy A1', () => {
     vi.mocked(api.chatTags).mockResolvedValue(carried)
     try {
     renderList({ mode: 'manage' })
-    expect(await screen.findByText('A restore carried agent permissions for this tag. They stay off until you confirm them.')).toBeInTheDocument()
+    expect(await screen.findByText('Restored from backup: agents could add this tag. Not active on this computer yet.')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Review restored permissions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review restored permission' }))
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('“Gamma” had this agent permission: Agents can add this tag to sessions but cannot remove it.')
     expect(api.adoptChatTag).not.toHaveBeenCalled()
@@ -530,7 +530,7 @@ describe('TagManagerList — agent policy A1', () => {
     await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false, 'add-only'))
 
     vi.mocked(api.adoptChatTag).mockClear()
-    fireEvent.click(screen.getByRole('button', { name: 'Keep human only' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Decline restored permission' }))
     await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false))
     } finally {
       if (listed) vi.mocked(api.chatTags).mockImplementation(listed)
