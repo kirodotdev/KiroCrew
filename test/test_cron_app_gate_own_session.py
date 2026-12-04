@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from kiro_crew.cron import CronStoreBusy
+from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
 
 # Through the facade: these names are bound by more than one cron handler module.
 from kiro_crew.dashboard.handlers import cron as cron_shared
@@ -129,6 +129,19 @@ async def test_an_unconfirmable_owner_gets_the_retryable_busy_answer() -> None:
     assert answer.status == 409
     assert json.loads(answer.body)["retryable"] is True
     state.crons.get_job_async.assert_awaited_once_with("own", strict=True)
+
+
+async def test_an_unreadable_store_gets_the_unreadable_answer_not_an_admit() -> None:
+    # The cache still names the caller, but the store file cannot be read.
+    req = _Request(headers={"X-Session-Key": "dashboard:app-slot"}, app=APP, internal_auth=True)
+    state = _state(_JOBS)
+    state.crons.get_job_async = AsyncMock(side_effect=CronStoreUnreadable("eio"))
+
+    answer = await cron_shared._refuse_foreign_app_job(req, state, ["own"], "crons.history")
+
+    assert answer is not None and answer != "refused"
+    assert answer.status == 409
+    assert json.loads(answer.body)["code"] == "cron_store_unreadable"
 
 
 @pytest.mark.parametrize("operation", ["crons.run", "crons.history"])
