@@ -4,7 +4,7 @@
  * and point rows, and the stub for the gateway reads every case starts from.
  */
 import { vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { api, type DecisionsConsentData } from '../api/client'
@@ -125,7 +125,7 @@ export const pointRow = (name: string) =>
   })
 
 /** Open a point's own panel. Highlighting is not selection: nothing else moves. */
-export const openPoint = (name: string) => pointRow(name).click()
+export const openPoint = (name: string) => fireEvent.click(pointRow(name))
 
 /** The accessible name of each scope's consent switch, as the card labels it. */
 export const SCOPE_SWITCH: Record<string, string> = {
