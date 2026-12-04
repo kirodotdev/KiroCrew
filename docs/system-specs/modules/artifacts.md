@@ -2279,7 +2279,12 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   masked form reads at least as much like another hidden text's masked form as
   like its own (a paste or swap between two hidden shapes, edited afterwards or
   not; closeness is the Dice score of character pairs, a tie refused) is refused
-  too: the placeholders carry no identity. A text with no
+  too: the placeholders carry no identity. A score cannot prove a placeholder is
+  the text's own (`prod key <A>` pasted over `staging key <B>`, then ` (staging)`
+  typed after it, still scores closest to its own), so a text is also refused,
+  with `masked_merge_copied`, when the words before and after its placeholders
+  only add to or cut from another hidden text's by at least as many characters
+  as they share with its own. A text with no
   placeholder left deletes its values. Anything
   else is refused, never guessed: one of several removed, a placeholder moved,
   copied or pasted into another shape, an edit between two placeholders, or an
