@@ -347,7 +347,9 @@ def restore_masked_values(stored: str, incoming: str, read_filter: Callable[[str
             # under the other's words. Scoring closer to its own cannot prove it is
             # not a paste, so a text another hidden note could have come from is
             # refused too. shortcut: an owner who makes a note read like another
-            # masked note is refused; upgrade with placeholder identity.
+            # masked note is refused, and pasted words edited in their middle rather
+            # than at an end are caught by the score alone; upgrade with placeholder
+            # identity.
             if text != hidden[path][0] and (
                 _origin_unproven(read_filter(text), path, hidden)
                 or _resembles_another(read_filter(text), path, hidden)
