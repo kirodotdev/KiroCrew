@@ -1049,11 +1049,12 @@ def _write_pending(entries: dict[str, tuple[str, bool]]) -> None:
     )
 
 
-def read_pending_grants() -> dict[str, tuple[str, bool]]:
-    """The verified pending list, ``{tag_id: (policy, status)}``; ``{}`` when absent or refused.
+def _read_pending_or_raise() -> dict[str, tuple[str, bool]]:
+    """The verified pending list; ``{}`` when absent or it does not verify.
 
-    A document that does not verify is refused WHOLE and logged: nothing from
-    it is shown to the owner or confirmable.
+    Raises when the list could not be READ (an I/O error, no secret to check
+    it with): that says nothing about its contents, so a writer removing an
+    entry must not take it as "nothing pending".
     """
     path = _pending_path()
     if not path.exists():
@@ -1068,8 +1069,21 @@ def read_pending_grants() -> dict[str, tuple[str, bool]]:
         if not hmac.compare_digest(mac, _pending_mac(rows)):
             raise GrantStoreUnreadable("pending grants MAC invalid")
         return _carried_entries(rows)
-    except Exception:
+    except (ValueError, GrantStoreUnreadable):
         logger.warning("pending tag grants refused: the list does not verify")
+        return {}
+
+
+def read_pending_grants() -> dict[str, tuple[str, bool]]:
+    """The verified pending list, ``{tag_id: (policy, status)}``; ``{}`` when absent or refused.
+
+    A document that does not verify is refused WHOLE and logged: nothing from
+    it is shown to the owner or confirmable.
+    """
+    try:
+        return _read_pending_or_raise()
+    except Exception:
+        logger.warning("pending tag grants refused: the list could not be read")
         return {}
 
 
@@ -1089,7 +1103,11 @@ def add_pending_grants(carried: dict[str, tuple[str, bool]]) -> int:
 
 
 def drop_pending_grant(tag_id: str) -> None:
-    """Remove *tag_id* from the pending list (the owner confirmed or declined it)."""
-    entries = read_pending_grants()
+    """Remove *tag_id* from the pending list (the owner confirmed, declined or deleted it).
+
+    Raises when the list could not be read or rewritten, so a caller never
+    reports the entry gone while it is still there.
+    """
+    entries = _read_pending_or_raise()
     if entries.pop(tag_id, None) is not None:
         _write_pending(entries)

@@ -717,13 +717,16 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
 
     ORDERING: the grant is revoked FIRST (abort on failure — a deleted
     vocabulary row whose grant survives would let an agent resurrect the
-    authority by re-creating the id in agent-writable tags.json), then the
-    vocabulary (``tags.json``) is persisted as the single durable commit.
-    A vocabulary-persist failure re-mints the captured grant (best-effort)
-    and rolls memory back. A crash between revoke and persist leaves the tag
-    present but closed — fail-closed, never stale-open. A crash after the
-    vocabulary commit leaves only dangling tag ids on slots/boards, which
-    are harmless and pruned on the next load (see ``prune_tag_ids``).
+    authority by re-creating the id in agent-writable tags.json), then any
+    restored grant still pending for the id is dropped the same way (a failed
+    drop re-mints the grant and aborts), then the vocabulary (``tags.json``)
+    is persisted as the single durable commit. A vocabulary-persist failure
+    re-mints the captured grant (best-effort) and rolls memory back; the
+    pending entry stays dropped (fail-closed). A crash between revoke and
+    persist leaves the tag present but closed — fail-closed, never
+    stale-open. A crash after the vocabulary commit leaves only dangling
+    tag ids on slots/boards, which are harmless and pruned on the next load
+    (see ``prune_tag_ids``).
     """
     state: DashboardState = request.app["state"]
     tid = request.match_info["id"]
@@ -755,6 +758,27 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
                 {"error": "persist failed", "code": "persist_failed"}, status=500
             )
 
+        async def _restore_grant() -> None:
+            # Existence-keyed: a ("none", False) row is protected state too.
+            if prev_row_exists:
+                try:
+                    await asyncio.to_thread(
+                        mint_grant, tid, policy=prev_grant[0], status=prev_grant[1]
+                    )
+                except Exception:
+                    logger.warning("tag delete: grant restore failed for %s", tid, exc_info=True)
+
+        # A restored grant still pending for this id is the same authority: left in
+        # place, an agent that re-creates the id offers the owner a one-click mint.
+        try:
+            await asyncio.to_thread(drop_pending_grant, tid)
+        except Exception:
+            logger.warning("tag delete: pending grant drop failed for %s", tid, exc_info=True)
+            await _restore_grant()
+            return web.json_response(
+                {"error": "persist failed", "code": "persist_failed"}, status=500
+            )
+
         # ── Single durable commit: remove from vocabulary and persist ────
         # Reaches the two slots the strip pass cannot see: one a concurrent close pops
         # DURING this delete, one it popped BEFORE this line. Either way a failed save
@@ -776,15 +800,10 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
             committed = True
 
         async def _restore_memory_and_grant() -> None:
-            # Existence-keyed: a ("none", False) row is protected state too.
             state._tags.append(removed_tag)
-            if prev_row_exists:
-                try:
-                    await asyncio.to_thread(
-                        mint_grant, tid, policy=prev_grant[0], status=prev_grant[1]
-                    )
-                except Exception:
-                    logger.warning("tag delete: grant restore failed for %s", tid, exc_info=True)
+            # The dropped pending entry stays dropped: the tag comes back human-only,
+            # and the owner who chose to delete it can adopt it again.
+            await _restore_grant()
 
         try:
             with cancels.capturing_commit():

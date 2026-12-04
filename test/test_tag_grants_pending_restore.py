@@ -301,6 +301,76 @@ async def test_a_confirm_uses_the_tags_current_status(tmp_path, monkeypatch):
     assert chat_tag_grants.resolve_grant(ADD_ONLY) == ("add-only", False)
 
 
+@pytest.mark.asyncio
+async def test_deleting_a_tag_drops_its_pending_grant(tmp_path, monkeypatch):
+    """A re-planted id of a deleted tag carries nothing an owner click could confirm."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+
+    async with TestClient(TestServer(app)) as client:
+        deleted = await client.delete(f"/api/chat/tags/{ADD_REMOVE}")
+        assert deleted.status == 200, await deleted.text()
+        # An agent writes the same id back into its writable vocabulary.
+        state._tags.append(dict(TAGS[0]))
+        state.save_tags_snapshot([dict(t) for t in state._tags])
+        listed = {t["id"]: t for t in await (await client.get("/api/chat/tags")).json()}
+        confirmed = await client.post(
+            f"/api/chat/tags/{ADD_REMOVE}/adopt",
+            json={"status": False, "confirm_carried": "add-remove"},
+        )
+    assert listed[ADD_REMOVE]["agent_carried"] is None
+    assert confirmed.status == 409
+    assert ADD_REMOVE not in chat_tag_grants.read_pending_grants()
+    assert chat_tag_grants.read_pending_grants() == {ADD_ONLY: ("add-only", True)}
+    chat_tag_grants.refresh_cache()
+    assert not chat_tag_grants.has_grant_row(ADD_REMOVE)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_whose_pending_drop_fails_changes_nothing(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+
+    def _refuse(_entries):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(chat_tag_grants, "_write_pending", _refuse)
+    async with TestClient(TestServer(app)) as client:
+        deleted = await client.delete(f"/api/chat/tags/{ADD_REMOVE}")
+    assert deleted.status == 500
+    assert any(t["id"] == ADD_REMOVE for t in state._tags)
+    assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_with_an_unreadable_pending_list_changes_nothing(tmp_path, monkeypatch):
+    """A list that could not be read this instant is not "nothing pending"."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+
+    read = chat_tag_grants._read_bounded_json
+    pending_path = chat_tag_grants._pending_path()
+
+    def _pending_unreadable(path, limit):
+        if path == pending_path:
+            raise OSError("I/O error")
+        return read(path, limit)
+
+    with monkeypatch.context() as m:
+        m.setattr(chat_tag_grants, "_read_bounded_json", _pending_unreadable)
+        async with TestClient(TestServer(app)) as client:
+            deleted = await client.delete(f"/api/chat/tags/{ADD_REMOVE}")
+    assert deleted.status == 500
+    assert any(t["id"] == ADD_REMOVE for t in state._tags)
+    assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
+
+
 def _rewritten_bundle(tmp_path: Path, bundle: Path, edit) -> Path:
     work = tmp_path / "unpacked"
     with tarfile.open(bundle) as tf:
