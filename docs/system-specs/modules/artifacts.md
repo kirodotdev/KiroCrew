@@ -2832,12 +2832,17 @@ surface kept rendering pre-edit content. The frontend closes that gap with
 (hence also `/popout/artifact/:slug`) and on the side-panel `ArtifactPanel`:
 
 - It subscribes to the existing `GET /api/file-watch` SSE for `source_path` as
-  a **change signal only** — the frame's `content` is discarded and the
+  a **change signal only** — the frame's `content` is never rendered and the
   artifact is refetched through `GET /api/artifacts/{slug}` instead, so
   redaction, the live/snapshot fallback and the `live_dirty` recompute all keep
   running on the one serving path. This also sidesteps the 512KB cap on what
   the watch stream can *deliver* — the separate cap on what it can *detect*
   still applies, see the known limits below.
+- A stream's first frame is the connect-time read of the file as it is
+  (`FileWatchFrame.initial`). It refetches only when its content differs from
+  the cached artifact's `content` or a read of the artifact is still in flight,
+  so opening an unchanged file reads it once; a first frame that differs (a
+  write after the artifact read, a file past the cap) refetches like any change.
 - 400ms debounce, then `invalidateQueries(['artifact', slug])` — an active
   refetch, not a staleness mark, because the shared QueryClient runs
   `staleTime: Infinity` and freshness is push-driven.
