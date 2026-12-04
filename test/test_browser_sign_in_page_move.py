@@ -95,9 +95,8 @@ async def test_a_script_that_sent_the_page_to_sign_in_signs_the_page_it_is_on() 
     guard.begin(TAB, OPENED)
     await guard.on_event(TAB, SID, _request(SIGN_IN_URL, "Document"))
     ((target, origin, url, _site),) = provider.asked
-    # The page built that URL: it is never handed on, the sign starts at the origin.
-    assert (target.reason, origin, url) == ("page_request", "https://app.example.com", "")
-    assert all(SIGN_IN_URL not in repr(asked) for asked in provider.asked)
+    # The page built that URL: handed on marked page-built, for the provider to judge.
+    assert (target.reason, origin, url) == ("page_request", "https://app.example.com", SIGN_IN_URL)
 
 
 @pytest.mark.asyncio
@@ -129,13 +128,13 @@ async def test_a_page_that_moved_to_any_host_that_bounces_to_sign_in_signs_it(pa
     await guard.on_event(TAB, SID, _bounce_from(page))
     ((target, origin, url, _site),) = provider.asked
     host = sign_in_guard.host_of(page)
-    # A host off the lists built its own 302: the provider starts at its origin instead.
-    assert (target.reason, origin, url) == ("page_request", f"https://{host}", "")
+    # A host off the lists built its own 302: handed on marked page-built.
+    assert (target.reason, origin, url) == ("page_request", f"https://{host}", SIGN_IN_URL)
     assert guard.take(TAB)[-1]["outcome"] == "signed_in"
 
 
 @pytest.mark.asyncio
-async def test_an_unlisted_hosts_own_302_to_sign_in_is_never_handed_on() -> None:
+async def test_an_unlisted_hosts_own_302_to_sign_in_is_handed_on_marked_page_built() -> None:
     # The agent opened this host itself; its server wrote the sign-in URL.
     page = "https://app.other.org/x"
     relay, provider = Relay(tab_url=page), PageProvider()
@@ -143,8 +142,7 @@ async def test_an_unlisted_hosts_own_302_to_sign_in_is_never_handed_on() -> None
     guard.begin(TAB, page)
     await guard.on_event(TAB, SID, _bounce_from(page))
     ((target, origin, url, _site),) = provider.asked
-    assert (target.reason, origin, url) == ("page_request", "https://app.other.org", "")
-    assert all(SIGN_IN_URL not in repr(asked) for asked in provider.asked)
+    assert (target.reason, origin, url) == ("page_request", "https://app.other.org", SIGN_IN_URL)
     # A provider that cannot start at an origin signs no such host at all.
     relay2, plain = Relay(tab_url=page), Provider()
     guard2 = _guard(relay2, plain)
@@ -177,18 +175,22 @@ async def test_a_page_that_moved_to_plain_http_or_a_sign_in_host_is_never_signed
     guard.begin(TAB, OPENED)
     await guard.on_event(TAB, SID, _bounce_from(page))
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["outcome"] == "not_signed"
+    if sign_in_guard.host_of(page) in guard.hosts:
+        # A sign-in host's own bounce goes on: no signer signs a sign-in host.
+        assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
+    else:
+        assert guard.take(TAB)[-1]["outcome"] == "not_signed"
 
 
 @pytest.mark.asyncio
-async def test_a_navigates_script_bounce_never_hands_the_page_built_url_on() -> None:
+async def test_a_navigates_script_bounce_hands_the_page_built_url_on_marked_page_built() -> None:
     # The host the agent opened, whose script went to the sign-in host itself.
     relay, provider = Relay(), PageProvider()
     guard = _guard(relay, provider)
     guard.begin(TAB, PAGE)
     await guard.on_event(TAB, SID, _request(SIGN_IN_URL, "Document"))
     ((target, origin, url, _site),) = provider.asked
-    assert (target.reason, origin, url) == ("page_request", "https://app.example.com", "")
+    assert (target.reason, origin, url) == ("page_request", "https://app.example.com", SIGN_IN_URL)
     # A provider that cannot start at an origin still gets the URL, as before.
     relay2, plain = Relay(), Provider()
     guard2 = _guard(relay2, plain)
@@ -199,15 +201,15 @@ async def test_a_navigates_script_bounce_never_hands_the_page_built_url_on() -> 
 
 
 @pytest.mark.asyncio
-async def test_the_sign_in_host_itself_is_never_reached() -> None:
+async def test_only_the_bounce_the_signer_takes_is_failed() -> None:
     relay, provider = Relay(), PageProvider()
     guard = _guard(relay, provider)
     guard.begin(TAB, OPENED)
     await guard.on_event(TAB, SID, _redirect())
     await guard.on_event(TAB, SID, _request(f"https://{IDP}/pixel.png", "Image"))
-    # Every request to the sign-in host was failed, none continued.
-    assert relay.methods("Fetch.continueRequest") == []
-    assert len(relay.methods("Fetch.failRequest")) == 2
+    # The main-frame bounce the background signer takes is failed; the rest goes on.
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
+    assert len(relay.methods("Fetch.failRequest")) == 1
 
 
 @pytest.mark.asyncio
@@ -475,4 +477,4 @@ async def test_a_host_dropped_from_the_settings_since_the_apply_is_no_longer_lis
     guard.begin(TAB, PAGE)
     await guard.on_event(TAB, SID, _redirect())
     ((target, origin, url, _site),) = provider.asked
-    assert (target.reason, origin, url) == ("page_request", "https://app.example.com", "")
+    assert (target.reason, origin, url) == ("page_request", "https://app.example.com", SIGN_IN_URL)
