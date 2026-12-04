@@ -413,9 +413,12 @@ export function useRecording(sessionKey: string | null, turnId: string | null, m
     refetchInterval: (query) => (query.state.data?.live ? LIVE_RECORDING_REFRESH_MS : false),
   })
   const ringLength = memory?.ring.length ?? 0
+  // `pickRecording` reads the card's memory only when the gateway's recording has no
+  // frame, so the ring is not copied on every agent step while that recording plays.
+  const serverHasFrames = (q.data?.frames.length ?? 0) > 0
   // The ring grows in place, so its length is part of the key.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- ringLength stands for the ring's contents
-  const fromMemory = useMemo(() => (memory ? recordingFromMemory(memory) : null), [memory, ringLength])
+  const fromMemory = useMemo(() => (memory && !serverHasFrames ? recordingFromMemory(memory) : null), [memory, ringLength, serverHasFrames])
   return { ...pickRecording(q.data ?? null, fromMemory, q.isLoading), error: q.error }
 }
 
