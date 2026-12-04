@@ -225,6 +225,29 @@ describe('ArtifactDetailPage Escape through the Escape stack (#25202)', () => {
     flyout.unmount()
   })
 
+  it('a press the companion composer takes (cancelling an optimize) keeps the edit', async () => {
+    await enterEditMode()
+    // The composer's own layer during an optimize: it takes a press aimed at it
+    // or at the body, and must be asked before the editor's.
+    const cancelOptimize = vi.fn(() => 'take' as const)
+    const composer = renderHook(() => useEscapeLayer(true, cancelOptimize, ESCAPE_PRIORITY.composer))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await new Promise(r => setTimeout(r, 0))
+    expect(cancelOptimize).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('editor')).toBeInTheDocument()
+    composer.unmount()
+  })
+
+  it('a press the composer passes on still cancels the edit', async () => {
+    await enterEditMode()
+    const notMine = vi.fn(() => 'pass' as const)
+    const composer = renderHook(() => useEscapeLayer(true, notMine, ESCAPE_PRIORITY.composer))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('editor')).toBeNull())
+    expect(notMine).toHaveBeenCalledTimes(1)
+    composer.unmount()
+  })
+
   it('an Escape the editor itself claims still cancels the edit', async () => {
     const editor = await enterEditMode()
     // The code editor claims every Escape typed in it (it collapses the selection).

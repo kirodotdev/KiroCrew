@@ -26,6 +26,7 @@ import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../c
 import { flushCanvas } from '../components/canvas/canvasPending'
 import { escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
 import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
+import { ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
 import type {
   ArtifactDetailPageStateRead, ArtifactDetailPageDocumentRead,
 } from './useArtifactDetailPageDocument'
@@ -520,11 +521,16 @@ export function useArtifactDetailPageEditor({
   // the same keystroke just closed. The editor claims every Escape typed in
   // it (it collapses the selection), so a claimed press still leaves edit
   // mode; only a stopped one does not.
+  //
+  // It ranks just under the companion chat's composer (above a docked panel):
+  // an Escape that cancels an optimize is the composer's, and the composer
+  // passes every press that is not. The default, just above the composer, is
+  // for hosts that carry [data-escape-owner]; this editor carries none.
   useEscapeLayerAfterHandlers(editing && !confirmOpen, e => {
     if (e.target instanceof Element && e.target.closest('[role="menu"]')) return 'yield'
     if (escapeFromAnotherDialog(e, null)) return 'yield'
     return 'act'
-  }, () => cancelEditing(), { actOnClaimed: true })
+  }, () => cancelEditing(), { actOnClaimed: true, priority: ESCAPE_PRIORITY.composer - 1 })
 
   // Tell the WS transport this artifact is being edited, so a live
   // `artifact_update` does not refetch the content out from under the editor and
