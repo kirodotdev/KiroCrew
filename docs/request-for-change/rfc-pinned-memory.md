@@ -47,7 +47,8 @@ Settings -> Memory.
 This RFC also proposes one addition: a chat that starts worker chats can pin memories
 of its own store onto them. A bot puts its hard rules in every task brief, and a
 brief can drop out of a worker's context at compaction. With this addition the
-worker gets those rules back after every compaction, the same way.
+worker gets those rules back after every compaction, the same way, and at once when
+a rule is pinned while it runs.
 
 ## 2. Motivation
 
@@ -231,47 +232,90 @@ knows which of its rules a worker must keep. It cannot pin them today.
 One mechanism: today's pins, plus who pinned each one.
 
 - **Tool.** `pinned_memory` takes an optional `chat`: a session key that
-  `session_create` returned. With `chat`, only `pin {kind, id}`, `unpin {kind, id}` and
-  `list` are allowed, and `list` shows only the pins this caller made there, so a
-  starter that was itself compacted can still find what it pinned.
-  `remember_and_pin` is not allowed with `chat`: a starter saves a memory in its own
-  chat first, the ordinary way, then pins it.
+  `session_create` returned. With `chat`, only `pin`, `unpin` and `list` are allowed,
+  and `list` shows only the pins this caller made there, so a starter that was itself
+  compacted can still find what it pinned. `pin` with `chat` takes one memory
+  (`kind`, `id`) or several (`items`); each item is checked and pinned on its own and
+  gets its own answer. `remember_and_pin` is not allowed with `chat`: a starter saves
+  a memory in its own chat first, the ordinary way, then pins it.
 - **Data.** A `Pin` gets one optional field, `by`: absent for the chat's own pin, or
   the starter's key. Only the route writes it, after its checks. It lives in the
-  worker's metadata line beside today's fields. `_pin_from_json`
-  (`pinned_memory.py`) reads the fields it knows, so the format stays one list.
-  If the starter pins a record the worker already pinned, that pin gets `by`.
-- **Send.** Unchanged. The worker's block is read from the worker's store, as today.
-  A starter's pin carries a short tag on its line, so the worker knows where it came
-  from.
+  worker's metadata line beside today's fields. `_pin_from_json` (`pinned_memory.py`)
+  reads the fields it knows, so the format stays one list. If the starter pins a
+  record the worker already pinned, that pin gets `by`.
+- **Send after compaction.** Unchanged. The worker's block is read from the worker's
+  store, as today. A starter's pin carries a short tag on its line, so the worker
+  knows where it came from.
 - **Replacement.** When a pinned lesson is replaced, `_settle` builds a new `Pin` for
-  the new lesson (`pinned_memory.py`). It must copy `by`, and when the old pin is
-  dropped because the new lesson is already pinned (the branch after it), the surviving pin takes
-  `by`. Otherwise a corrected rule would quietly become the worker's own.
+  the new lesson (`moved`, `pinned_memory.py`). It must copy `by`, and when the old pin
+  is dropped because the new lesson is already pinned, the surviving pin takes `by`.
+  Otherwise a corrected rule would quietly become the worker's own.
 - **Prompt.** The starter must be told it can do this, or it keeps writing rules into
   briefs. The existing `pinned_memory` prompt line and the bot sentence
   `conductor.pinned_memory_item` (`crewmate_prompts.json`) each get one clause. They
   ride the same switch.
-- **Normal path.** The starter calls `session_create`, then `pinned_memory {op: pin,
-  chat: <key>, kind, id}` for each rule, then sends the task. A full session start
-  sends the block too, so pins made before the first message reach the first prompt.
-  A pin made later takes effect at the next compaction, which is when it matters.
+- **Normal path.** The starter calls `session_create` without `message`, pins, then
+  sends the task. A full session start sends the pinned block, so pins made before the
+  first message reach the first prompt. A pin made after the worker started reaches
+  it at once (11.3).
 
-### 11.3 Rules, and why
+### 11.3 A pin made after the worker started
+
+Maintainer's ruling, 2026-12-04: a pin made while the worker runs is like the starter
+sending it a message. It does not wait for a compaction.
+
+- **When.** The route treats the worker as started when its chat already holds a turn
+  row. Otherwise no message is needed: the first prompt carries the block.
+- **The path.** The route hands one message to the worker's
+  `_ChatSlot.enqueue_or_run_prompt` (`state_parts/slot_turns.py`) with a new
+  gateway-prompt kind, `pin`, added to `GATEWAY_PROMPT_INJECT_KINDS`
+  (`chat_utils_injected_rows.py`), the path that workflow follow-ups and heartbeat
+  prompts already take. An idle worker runs it as its next turn. A worker in the middle
+  of a turn gets it queued, and reads it when that turn ends. A queued gateway prompt
+  cannot be edited by a person, and it carries the containment stamp every queued
+  entry carries.
+- **What it says.** One sentence naming the sender, then the memories inside the
+  existing pinned-memory frame, built by `render` for the new pins only. It does not
+  call `_send`, so it settles nothing and resends no other pin. The text is read at
+  that moment from the worker's bound store (`read_record` through `chat_binding`) and
+  redacted and scrubbed as the block is. Several items in one call give one message.
+  They are fitted with `_fit` (30,000 characters); one that does not fit is named by
+  kind and id.
+- **Kinds the worker may read.** A kind that the worker's settings withhold (lessons or
+  memory) is named by kind and id only, as the block withholds it. Until the worker's
+  first prompt build after a restart, every item is named by kind and id only.
+- **Data, not a person.** The row is role `inject`, which
+  `memory_origin_gate.classify_turn` counts as automatic. So the turn it opens is never
+  a person's turn: it cannot be used to let the worker unpin a starter's pin
+  (`_person_in_turn`), and it does not wake the person.
+- **Registry.** It is an injected message. This RFC adds one entry for it to
+  `docs/system-specs/common/injected-messages.md`.
+- **Cannot be delivered.** The pin is written first. The message follows only when
+  that write landed. When the worker's chat is closed, archived or not loaded, no
+  message is sent and nothing is retried. The pin is in the list, and the next session
+  start or compaction sends it.
+- **The starter's answer** says whether the message ran at once or was queued behind
+  the worker's current turn.
+- **Unpin (the conductor's addition, not a ruling).** An unpin by the starter is told
+  to the worker the same way, one line with the kind and id and no text. On an idle
+  worker this costs one short turn.
+
+### 11.4 Rules, and why
 
 | Rule | Why |
 |---|---|
-| Only the chat that created the worker may pin onto it. The route resolves the attested caller to its slot (`caller_slot_key`, `caller_access.py`) and checks it with the existing creator fence `_created_by_other`, which fails closed on a blank or unverified creator. | `session_create` stamps `_created_by` (`session_create.py`) and saves it as `created_by` in the session record, so it survives a restart. Memory verbs already stay with the creator; a handoff moves only the verbs that run a session (`HANDOFF_WIDENED_OPERATIONS`, `caller_access.py`). |
+| Only the chat that created the worker may pin onto it. The route resolves the attested caller to its slot (`caller_slot_key`, `caller_access.py`) and checks it with the existing creator fence `_created_by_other`, which fails closed on a blank or unverified creator. | `session_create` stamps `_created_by` (`session_create.py`) and saves it as `created_by` in the session record, so it survives a restart. |
+| A new manager after a handoff cannot pin; only the creator can. Maintainer's ruling, 2026-12-04. | Memory verbs already stay with the creator; a handoff moves only the verbs that run a session (`HANDOFF_WIDENED_OPERATIONS`, `caller_access.py`). |
 | Starter and worker must use the same store, each read by `chat_binding`. | A pin names a record of one store. This keeps one store's text out of a chat that uses another. |
 | Only existing memories of the starter's store. | The person can read every pinned memory on the Memory page and in the panel. No new text channel opens between chats. |
-| The worker cannot unpin its starter's pins on its own. It can on a turn a person opened or steered into, reusing `_person_in_turn` (`cron_lesson_autopin.py`). | Routine cleanup must not drop the rules the worker was given, but the person must be able to take one off by asking, as with any pin today. |
+| A person removes a starter's pin by asking the worker or the starter. There is no button. Maintainer's ruling, 2026-12-04. | The worker may unpin a starter's pin only on a turn a person opened or steered into (`_person_in_turn`, `cron_lesson_autopin.py`). Routine cleanup by the worker cannot drop the rules it was given. |
 | The starter may unpin what it pinned. | It made the pin. |
 | The route locks and writes on the worker's key, and writes the usual line in the worker's chat, naming the starter. | One writer per chat, as today; the person sees each change where it lands. |
 | A refusal names neither the record nor the target chat. | A wrong target must not learn what another chat holds. |
 
-### 11.4 Settled cases
+### 11.5 Settled cases
 
-These are the maintainer's rulings (2026-12-04).
+These are the maintainer's rulings of 2026-12-04.
 
 | Case | Rule |
 |---|---|
@@ -280,38 +324,42 @@ These are the maintainer's rulings (2026-12-04).
 | The starter's chat is closed or archived | Nothing special. Its pins stay on the worker and keep being sent. After that only the person can remove them, by asking the worker. |
 | A pinned memory is edited | The next send reads it as it is then (today's behaviour). |
 | A pinned memory is deleted | The next send drops the pin and the worker's chat says so once (today's behaviour and line). |
+| A pin made while the worker runs | Delivered at once as one injected message (11.3). |
+| Fork of a worker | Today's fork copies the list (`chat_fork_pins.py`), `by` included, so the starter's pins stay and stay labelled as the starter's. The old starter gets no reach: it did not create the fork. |
+| Citations in this RFC | File plus function name, no line numbers. |
 
-### 11.5 Other cases
+### 11.6 Other cases
 
 | Case | Behaviour |
 |---|---|
 | Bot starter | Pins its own store onto its workers, which run on that store. |
 | Ordinary conductor | Pins Global memories onto workers that also run on Global (`agent_kind: "template"`). The worker could already read them with `memory_recall`, so nothing new reaches it. A worker on another store is refused. |
-| Handoff to another manager | The new manager does not gain this; the creator keeps it. A new `pin` verb outside `HANDOFF_WIDENED_OPERATIONS` gets this for free. |
-| Fork of a worker | Today's fork copies the list (`chat_fork_pins.py`), `by` included. The rules stay, and the label stays true. The old starter gets no reach: it did not create the fork. |
 | Fork of a starter | No effect on its workers. |
 | Incognito, temporary | Each side is checked as today. A temporary chat cannot pin or be pinned onto. |
 | Cron or channel chat | Refused on either side, as today. |
 | Gateway restart | `_created_by` is restored and re-verified (`slot_persistence/metadata_codec.py`). An unverified creator gets no reach. Pins already made keep being sent. |
 | Size | One 30,000-character guard, as today. Starter pins are fitted first, then the worker's own, newest first, since the worker cannot remove starter pins. The left-out line and the upkeep reminders (`pinned_memory_upkeep.py`) name only the worker's own pins. The starter's pin answer says when its pins no longer all fit. Nothing reaches the person. |
 
-### 11.6 What the person sees
+### 11.7 What the person sees
 
 Nothing new to do by hand. In the worker's chat, the existing line names the starter.
-In the side-panel item, a starter's pin carries one byline; the worker's own pin
-carries none. To take a starter's pin off, the person tells the worker, or the starter.
+In the side-panel item, a starter's pin carries one byline, `Pinned by {starter chat
+name}`, and the worker's own pin carries none (maintainer's ruling, 2026-12-04). When
+the starter chat no longer exists, the byline is simply absent.
 
 | Place | Text (proposed, not approved) |
 |---|---|
 | Worker chat line, starter's pin | `Pinned by {starter chat name}: {first 80 characters}` |
 | Worker chat line, starter's unpin | `Unpinned by {starter chat name}: {first 80 characters}` |
 | Side-panel item, starter's pin | `Pinned by {starter chat name}` |
-| Same, when that chat no longer exists | `Pinned by the chat that started this one` |
 | Agent block, tag on a starter's pin | `- [<kind> <id>, from your starter] text` |
 | Agent block intro, when starter pins are present | `Memories pinned for this chat, as they read now. Each applies until it is unpinned.` |
-| Starter's prompt, added clause | `To make a worker keep a rule after compaction, pin it on the worker (chat) before you send the task.` |
+| Message to a running worker, first line | `Your starter pinned this memory for you. It applies until it is unpinned. No reply is needed.` |
+| Same, the memory | the pinned-memory frame with one `- [<kind> <id>] text` line per memory |
+| Message to a running worker, unpin | `Your starter unpinned [<kind> <id>].` |
+| Starter's prompt, added clause | `To make a worker keep a rule after compaction, create it without a message, pin the rule on it (chat), then send the task.` |
 
-### 11.7 Alternatives considered
+### 11.8 Alternatives considered
 
 | Alternative | Why not |
 |---|---|
@@ -323,8 +371,10 @@ carries none. To take a starter's pin off, the person tells the worker, or the s
 | Two selections per pin (the worker's and the starter's) | Only matters when both pin one record. One `by` field covers it. |
 | An `Unpin` button or a `/pin` command for the person | A person does not know memory ids and would not use them by hand. Asking the agent already works. |
 | A `pins` field on `session_create` | Saves one call. The tool call after create does the same. |
+| A mid-run pin waits for the next compaction | Ruled out: the worker would work without the rule until then. |
+| A new `Origin` kind in `session_deliver.deliver` | Needs a new queue kind and a branch in several drain and queue tables. A gateway-prompt kind needs one table entry. |
 
-### 11.8 Known limits
+### 11.9 Known limits
 
 - A worker of a cron chat or a channel chat cannot be pinned onto; neither side can
   pin today.
@@ -334,14 +384,30 @@ carries none. To take a starter's pin off, the person tells the worker, or the s
   for any pin today. The tool gate write-protects transcripts (section 9); this is not
   a security control.
 - An archived starter reopened under the same key can pin again.
+- The message to a running worker is stored in its transcript with the text it had
+  then. A later edit or delete does not change that row; the block after the next
+  compaction has the current text.
 - A pin is a reminder. It keeps a rule in the worker's prompt; it does not stop the
   worker from breaking it.
 
-### 11.9 Tests
+### 11.10 Tests
 
-- A bot pins onto its worker right after `session_create`; the worker's first prompt
-  and the prompt after a compaction hold the rule. Check that the worker's transcript
-  exists by then, or `can_hold_pins` refuses with `no_transcript`.
+- A bot creates a worker without a message, pins, then sends; the worker's first
+  prompt and the prompt after a compaction hold the rule. The worker's transcript
+  exists before the pin, or `can_hold_pins` refuses with `no_transcript`.
+- A pin onto a running worker queues one `pin` gateway prompt; the worker reads it
+  when its turn ends. A pin onto an idle, started worker runs it as the next turn.
+- That message holds only the new pins, with their current text from the worker's
+  store; no other pin is resent and no "said once" notice is spent.
+- Several items in one call give one message; a refused item gets its own answer and
+  is not in the message.
+- A withheld kind is named by kind and id only; after a restart, before the first
+  prompt build, every item is.
+- The turn that message opens is not a person's: the worker's `unpin` of a starter's
+  pin on it is refused.
+- A closed or archived worker gets no message; the pin is recorded and sent at the
+  next session start.
+- The starter's unpin of a running worker's pin gives one line with no memory text.
 - A Global conductor pins onto a Global template worker; a worker on another store is
   refused.
 - A sibling, a grandparent (also with `agent.session_manager_chain` on), a new
@@ -349,7 +415,8 @@ carries none. To take a starter's pin off, the person tells the worker, or the s
   record and no chat.
 - The worker's `unpin` of a starter's pin is refused on its own turn and allowed on a
   turn a person opened.
-- The starter closes; the pin is still sent; the person has the worker remove it.
+- The starter closes; the pin is still sent; the person has the worker remove it; the
+  side-panel item shows no byline.
 - Edit, replace and delete of a starter's pin behave as today; a replaced lesson keeps
   `by`.
 - A fork of a worker keeps the starter's pins with `by`.
@@ -370,7 +437,7 @@ carries none. To take a starter's pin off, the person tells the worker, or the s
 Built: `test/test_pinned_memory.py`, `test_pinned_memory_no_repeat.py`,
 `test_chat_fork_pinned_memory.py`, `test_chat_pinned_memory_lifecycle.py`,
 `test_memory_record_incarnation.py` (#46364), plus the tests of #46450, #47044 and
-#47068. Section 11 adds the cases in 11.9.
+#47068. Section 11 adds the cases in 11.10.
 
 In the design review for #46364, 12 constructed cases were each run 3 times right
 after a compaction, with the rule pinned and with it only in the store. With the pin,
@@ -379,8 +446,5 @@ already pinned, so this shows the send works, not that the agent pins the right 
 
 ## 14. Open questions
 
-1. When a person asks a worker to drop a rule its starter pinned, should the worker
-   do it on that turn (as proposed), or only the starter? Recommended: the worker, on
-   a turn the person opened, since after the starter closes nothing else can.
-2. Should the side-panel item name the starter chat on a starter's pin? Recommended:
-   yes, one byline, since the person cannot tell otherwise.
+None. The questions raised in review were ruled on by the maintainer on 2026-12-04
+and are recorded in 11.4, 11.5 and 11.7.
