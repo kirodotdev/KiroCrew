@@ -5427,8 +5427,8 @@ limits: a backend that writes a turn to disk only when it ends (the fake ACP
 backend in resume mode) leaves a first turn cut mid-way unresumable, so that run
 gets the notice; the old run's task-queue row still settles `unknown_side_effect`
 under the queue's own rule; a continued run that is admitted and then fails to load
-its session reports that failure instead of the notice; the continuation runs in
-the conversation owner's recorded cwd, as `spawn_continue` does. Pinned by `test_subagent_restart_resume.py`.
+its session reports that failure instead of the notice. Pinned by
+`test_subagent_restart_resume.py`.
 
 ### Tombstone Lifecycle
 
