@@ -11560,7 +11560,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Active Work Crew-Wide",
-      "help": "Root executions the whole Crew runs at once. 0 uses the session start gate's automatic width for this host. Needs Shared Crew turned on in Feature Previews; without it this reads as its default.",
+      "help": "Tasks the whole Crew runs at once. 0 means no Crew-wide limit. Needs Shared Crew turned on in Feature Previews; without it this reads as its default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
