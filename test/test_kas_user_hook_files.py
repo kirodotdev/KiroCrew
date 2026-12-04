@@ -418,6 +418,37 @@ def test_i_a_json_hook_whose_command_is_an_autoimported_script_fires_once(tmp_pa
     assert merged[0] is spec_hook  # the spec/autoimported hook wins
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows spec form of a spaced path")
+def test_i_a_json_hook_naming_a_spaced_autoimported_script_fires_once(tmp_path, monkeypatch):
+    """The spec writes a script whose path has a space as ``cmd.exe /d /c "<path>"``; a
+    JSON hook naming exactly that path is still that script, so it is not added again."""
+    from kiro_crew.agent_materialization import kiro_hooks
+    from kiro_crew.hooks import ScriptHook
+
+    script = str(tmp_path / "Jane Doe" / ".kiro" / "hooks" / "probe.sh")
+    Path(script).parent.mkdir(parents=True)
+    Path(script).write_text("echo probe\n", encoding="utf-8")
+    _write_user_hook(
+        tmp_path / "home",
+        "probe.json",
+        [
+            {
+                "name": "probe",
+                "trigger": "UserPromptSubmit",
+                "action": {"type": "command", "command": script},
+            }
+        ],
+    )
+    _point_hooks_dir(monkeypatch, tmp_path / "home")
+    provider = _NS(capabilities=capabilities_for(ACP_BACKEND_KAS), cwd="")
+    assert [h.command for h in spec_hooks.merge_user_hook_files(provider, [])] == [script]
+    written = kiro_hooks._spec_hook_command(script)
+    assert written != script
+    spec_hook = ScriptHook(id="spec:a1:0", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command=written)
+    merged = spec_hooks.merge_user_hook_files(provider, [spec_hook])
+    assert [h.id for h in merged] == ["spec:a1:0"]
+
+
 # (j) F-C: over-cap user files log + SEL-audit once per snapshot, not per turn.
 def test_j_over_cap_user_files_audit_once_per_snapshot(tmp_path, monkeypatch):
     from kiro_crew.agent_sdk import spec_hooks

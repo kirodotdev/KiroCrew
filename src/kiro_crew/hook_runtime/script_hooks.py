@@ -1004,8 +1004,10 @@ class ScriptHookStore:
         ``extra_hooks_cwd`` -- the session's workspace, where the harness that
         would otherwise run them runs them -- and their payload's ``cwd`` says so.
         On AgentSpawn and UserPromptSubmit, whose output goes into the prompt, an
-        extra hook whose ``command`` is, string for string, that of a stored hook
-        that already exited 0 with output in this fire is skipped, so a script that
+        extra hook whose command is a stored hook's, or for an agent spec's own hook the
+        Windows ``cmd.exe`` form a spec is written with (``_spec_hook_script``), where that
+        stored hook already
+        exited 0 with output in this fire, is skipped, so a script that
         is both is not injected twice. Every other event still runs both copies.
         ``tool_match_names``, when given, are every name the call is known by (its
         title, its canonical tool name, its ``@server/tool`` form); a tool matcher
@@ -1153,11 +1155,24 @@ class ScriptHookStore:
         # events each copy gets other input, and its result can block or start a turn.
         injected: set[str] = set()
         prompt_event = event in (HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT)
+        # circular import: agent imports hooks, which runs this module at load time.
+        from kiro_crew.agent import _spec_hook_script
+
         try:
             for hook in [*self._hooks.values(), *extra_hooks]:
                 if not hook.enabled or hook.event != event:
                     continue
-                if id(hook) in extra_ids and hook.command in injected:
+                if (
+                    id(hook) in extra_ids
+                    and injected
+                    and (
+                        hook.command in injected
+                        or (
+                            hook.spec_origin in ("user", "project")
+                            and _spec_hook_script(hook.command) in injected
+                        )
+                    )
+                ):
                     logger.debug("Hook %s (%s): already ran as a stored hook", hook.id, event)
                     continue
                 timing = HookFireTiming(hook.name or hook.id, event)
