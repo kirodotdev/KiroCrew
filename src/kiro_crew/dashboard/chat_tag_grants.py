@@ -1087,14 +1087,40 @@ def read_pending_grants() -> dict[str, tuple[str, bool]]:
         return {}
 
 
-def add_pending_grants(carried: dict[str, tuple[str, bool]]) -> int:
+def vocabulary_tag_ids() -> set[str]:
+    """The tag ids in the data home's ``tags.json``, read bounded.
+
+    A restore keeps a carried grant only for an id this returns. Raises
+    ``OSError`` or ``ValueError`` for a list that is missing or not the shape the
+    tag store writes, so the caller records nothing rather than guessing.
+    """
+    try:
+        rows = _read_bounded_json(config_dir() / "tags.json", _MAX_STORE_BYTES)
+    except RecursionError as exc:
+        raise ValueError(str(exc)) from exc
+    if not isinstance(rows, list):
+        raise ValueError("not a list")
+    ids: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            raise ValueError("a row has no string id")
+        ids.add(row["id"])
+    return ids
+
+
+def add_pending_grants(
+    carried: dict[str, tuple[str, bool]], *, keep: set[str] | None = None
+) -> int:
     """Add a restore's carried grants to the pending list; returns how many it holds.
 
     The restore's only write in this leaf. Entries already pending stay unless
-    the bundle names the same tag, which then takes the bundle's. An existing
-    list that does not verify is replaced: it confirms nothing either way.
+    the bundle names the same tag, which then takes the bundle's, or *keep* is
+    given and does not name it (the tag no longer exists). An existing list that
+    does not verify is replaced: it confirms nothing either way.
     """
     entries = read_pending_grants()
+    if keep is not None:
+        entries = {tag_id: row for tag_id, row in entries.items() if tag_id in keep}
     entries.update(carried)
     if len(entries) > _MAX_GRANT_ROWS:
         raise GrantStoreUnreadable(f"more than {_MAX_GRANT_ROWS} pending grants")

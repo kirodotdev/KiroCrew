@@ -74,7 +74,10 @@ def read_carried_grants(snap: Path) -> dict[str, tuple[str, bool]]:
 def restore_pending_grants(snap: Path) -> None:
     """Add the bundle's carried grants to this host's pending list, and say so.
 
-    Called after a restore succeeded. A failure here leaves every carried tag
+    Called after a restore succeeded, so ``tags.json`` is the restored one. Only
+    a tag that exists in it keeps its grant: an id absent from it could later be
+    planted there by an agent (the file is agent-writable) and inherit a policy
+    the owner confirms with one click. A failure here leaves every carried tag
     human-only, which is the state without this component, so it is reported and
     never turns a finished restore into a failed one.
     """
@@ -91,7 +94,21 @@ def restore_pending_grants(snap: Path) -> None:
         print("  ↩️  tag-grants: not restored inside a sandbox; run the restore outside it")
         return
     try:
-        chat_tag_grants.add_pending_grants(carried)
+        known = chat_tag_grants.vocabulary_tag_ids()
+    except (OSError, ValueError) as exc:
+        print(f"  ↩️  tag-grants: not restored (the tag list could not be read: {exc})")
+        return
+    dropped = carried.keys() - known
+    if dropped:
+        print(
+            f"  ↩️  tag-grants: {len(dropped)} agent permission(s) not restored: "
+            "no such tag on this computer"
+        )
+        carried = {tag_id: row for tag_id, row in carried.items() if tag_id in known}
+    if not carried:
+        return
+    try:
+        chat_tag_grants.add_pending_grants(carried, keep=known)
     except (OSError, RuntimeError) as exc:
         print(f"  ↩️  tag-grants: could not record the carried grants ({exc})")
         return

@@ -77,8 +77,12 @@ def _source_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return next(out.glob("kirocrew-snapshot-*.tar.gz"))
 
 
-def _restored_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bundle: Path) -> Path:
+def _restored_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bundle: Path, tags: str | None = None
+) -> Path:
     dst = _host(tmp_path, monkeypatch, "restored")
+    # The vocabulary the restore finds; a permission is kept only for a tag in it.
+    (dst / "tags.json").write_text(json.dumps(TAGS) if tags is None else tags, encoding="utf-8")
     assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
     return dst
 
@@ -402,3 +406,34 @@ def test_a_damaged_carried_document_restores_no_pending_grants(tmp_path, monkeyp
 
     assert not (dst / "tag-grants" / "pending-grants.json").exists()
     assert "tag-grants: not restored" in capsys.readouterr().out
+
+
+def test_a_permission_for_a_tag_this_computer_lacks_is_not_recorded(tmp_path, monkeypatch, capsys):
+    """An id an agent could later plant in tags.json carries no confirmable permission."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    assert set(chat_tag_grants.read_pending_grants()) == {ADD_REMOVE, ADD_ONLY}
+    capsys.readouterr()
+
+    # The tag is gone by the next restore: neither the bundle's entry nor the one
+    # already pending is kept for it.
+    (dst / "tags.json").write_text(json.dumps(TAGS[:1]), encoding="utf-8")
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert chat_tag_grants.read_pending_grants() == {ADD_REMOVE: ("add-remove", False)}
+    output = capsys.readouterr().out
+    assert "tag-grants: 1 agent permission(s) not restored: no such tag on this computer" in output
+
+
+@pytest.mark.parametrize(
+    "tags",
+    ["not json", json.dumps({"id": ADD_ONLY}), json.dumps([{"id": 1}]), json.dumps(["x"])],
+    ids=["not-json", "not-a-list", "non-string-id", "non-object-row"],
+)
+def test_an_unreadable_vocabulary_records_no_permission(tmp_path, monkeypatch, capsys, tags):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+
+    dst = _restored_host(tmp_path, monkeypatch, bundle, tags=tags)
+
+    assert not (dst / "tag-grants" / "pending-grants.json").exists()
+    assert "tag-grants: not restored (the tag list" in capsys.readouterr().out
