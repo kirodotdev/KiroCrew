@@ -509,12 +509,16 @@ class BrowserCredentialTarget:
     own navigate was sent to a sign-in host) or ``"renew"`` (the page sent itself
     there, for example when the site's own sign-in ran out) or ``"page_request"``
     (a page's own request named another origin, through the optional
-    ``page_request_origin``).
+    ``page_request_origin``). ``start_url``, only with ``"page_request"``, is
+    the page on that origin the sign-in was sent from (``https://host/path``, no
+    query), or ``""``: start the sign-in there rather than at the origin's root, which
+    an API host behind a gateway answers with a 403 that redirects nowhere.
     """
 
     kind: str
     headless: bool
     reason: str
+    start_url: str = ""
 
 
 class BrowserCredentialProvider(Protocol):
@@ -589,12 +593,15 @@ class BrowserCredentialProvider(Protocol):
     above plus the caller's URL gate, whichever page named it. It then calls
     ``sign_in_for_origin`` with ``target.reason == "page_request"`` and an EMPTY
     *sign_in_url*: the page built that URL, so start the sign-in at *origin*
-    itself and never use the page's URL. With this method present, the gateway
+    itself and never use the page's URL. ``target.start_url``, when not empty, is
+    the URL on *origin* that request was redirected from (path, no query): start
+    there instead of at ``/``. With this method present, the gateway
     also signs a host the tab's main frame moved to by itself, and calls
     ``sign_in_for_origin`` the same way (``page_request``, empty URL) whenever a
     script sent the tab to the sign-in host itself, or a host in neither
     :meth:`domains` nor ``browser.credentials.domains`` answered with its own 3xx
-    (that host wrote the URL). Only a listed host's own 3xx URL is handed on as it
+    (that host wrote the URL), with ``target.start_url`` the page on that host the
+    tab was sent from. Only a listed host's own 3xx URL is handed on as it
     is; without this method, a host off the lists is never signed.
 
     The agent must not be able to read whatever this provider reads from. The

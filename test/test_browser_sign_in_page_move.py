@@ -97,6 +97,7 @@ async def test_a_script_that_sent_the_page_to_sign_in_signs_the_page_it_is_on() 
     ((target, origin, url, _site),) = provider.asked
     # The page built that URL: it is never handed on, the sign starts at the origin.
     assert (target.reason, origin, url) == ("page_request", "https://app.example.com", "")
+    assert target.start_url == "https://app.example.com/home"
     assert all(SIGN_IN_URL not in repr(asked) for asked in provider.asked)
 
 
@@ -131,6 +132,8 @@ async def test_a_page_that_moved_to_any_host_that_bounces_to_sign_in_signs_it(pa
     host = sign_in_guard.host_of(page)
     # A host off the lists built its own 302: the provider starts at its origin instead.
     assert (target.reason, origin, url) == ("page_request", f"https://{host}", "")
+    # It starts at the page the host sent to sign in, not at the host's root.
+    assert target.start_url == f"https://{host}/x"
     assert guard.take(TAB)[-1]["outcome"] == "signed_in"
 
 
@@ -157,8 +160,8 @@ async def test_an_unlisted_hosts_own_302_to_sign_in_is_never_handed_on() -> None
     guard3 = _guard(relay3, listed)
     guard3.begin(TAB, PAGE)
     await guard3.on_event(TAB, SID, _redirect())
-    ((_t, _o, url3, _s),) = listed.asked
-    assert url3 == SIGN_IN_URL
+    ((target3, _o, url3, _s),) = listed.asked
+    assert (url3, target3.start_url) == (SIGN_IN_URL, "")
 
 
 @pytest.mark.asyncio

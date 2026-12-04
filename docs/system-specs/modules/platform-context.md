@@ -1924,7 +1924,8 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `browser_harness.sign_in_guard`, on Kiro's Chromium with the opt-in on, on the
   relay's own session of each agent tab. `sign_in_hosts()` answers from memory;
   `sign_in_for_origin` runs in a worker thread bounded at 15 s, `target.reason`
-  `navigate`, `renew` or `page_request` (an empty sign-in URL: start at the origin).
+  `navigate`, `renew` or `page_request` (an empty sign-in URL: start at the origin,
+  at `target.start_url` when it is set, the page of it the sign-in was sent from).
   Its *origin* is not checked against `domains()` or `browser.credentials.domains`,
   which scope the bulk `cookies()` pull and decide only whether a host's own 3xx
   sign-in URL is handed on (a host off them gets an empty one with `page_request`,
