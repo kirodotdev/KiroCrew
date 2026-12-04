@@ -68,6 +68,7 @@ def scan_servicenow(config: Any, stored: frozenset[str], add: Add) -> None:
 
 def scan_decisions(config: Any, stored: frozenset[str], add: Add) -> None:
     """The Jev key: referenced by ``decisions.provider.api_key`` and consented to."""
+    from kiro_crew import decision_models
     from kiro_crew.decisions import consent
     from kiro_crew.decisions.impl_sagemaker import is_sagemaker_endpoint
     from kiro_crew.decisions.impl_systemone import HOSTED_TYPESAFE, VAULT_SECRET_NAME
@@ -86,6 +87,11 @@ def scan_decisions(config: Any, stored: frozenset[str], add: Add) -> None:
     # signs with AWS credentials and never reads this entry.
     endpoint = str(provider.endpoint or HOSTED_TYPESAFE.endpoint)
     if is_loopback_endpoint(endpoint) or is_sagemaker_endpoint(endpoint):
+        return
+    # An ``edition://`` address goes to an edition's own provider, or to nothing
+    # when no entry is registered for it: core's client, the one reader of this
+    # key, is never built for it.
+    if decision_models.is_entry_endpoint(endpoint):
         return
     if consent.permits(endpoint):
         add(VAULT_SECRET_NAME, _place(KIND_INTEGRATION, "Jev"))

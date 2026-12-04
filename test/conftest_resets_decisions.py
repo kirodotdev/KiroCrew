@@ -29,3 +29,26 @@ def _fresh_decision_provider_error_warnings():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_decision_model_offers():
+    """No edition entry's check has answered yet: ``decision_models._offers`` keeps the
+    last answer of each registered entry's check, and the gate sends nothing to an entry
+    whose last answer was not "offered". An answer an earlier test on the same worker
+    left would stop, or list, an entry this test registers under the same id.
+    ``_started`` names the check that started last for each entry, and one left behind
+    would make this test's first answer read as an older check's. Both cleared in place,
+    only when the module is already imported."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.decision_models")
+        if module is not None:
+            module._offers.clear()
+            module._started.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
