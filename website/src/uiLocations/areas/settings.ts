@@ -67,4 +67,29 @@ export const LOCATIONS = {
     },
     placements: [{ surface: 'settings', parent: 'settings.tab.memory', entry: 'tab' }],
   },
+  // Settings > Memory, the page's own Settings tab (a gear on a phone): how
+  // history is summarized and kept, and the embedding model. A control on it
+  // hangs under this tab so a guide opens the tab first. Its route opens the
+  // global store: the controls registered under it are drawn only there.
+  'memory.settings-tab': {
+    kind: 'tab',
+    label: { from: 'text', key: 'memoryPage.tab_settings' },
+    terms: {
+      en: ['memory settings', 'memory options', 'how memory is summarized', 'memory retention'],
+      'zh-CN': ['记忆设置', '记忆选项', '记忆怎么总结', '记忆保留多久'],
+    },
+    placements: [{ surface: 'settings', parent: 'settings.tab.memory', entry: 'tab', route: '/settings/memory?store=default' }],
+  },
+  // The Settings tab's "Summarize now": summarizes idle conversations into
+  // memory without waiting for the idle hours. Only the global store draws
+  // it, so the guide opens that store (`?store=default`) even from a bot's.
+  'memory.summarize-now': {
+    kind: 'button',
+    label: { from: 'text', key: 'pages.overview.memoryTab.summarize_now' },
+    terms: {
+      en: ['summarize memory now', 'consolidate memory', 'update memory now', 'save conversations to memory'],
+      'zh-CN': ['立即总结记忆', '整理记忆', '马上更新记忆', '把对话存进记忆'],
+    },
+    placements: [{ surface: 'settings', parent: 'memory.settings-tab', entry: 'tab', route: '/settings/memory?store=default' }],
+  },
 } as const satisfies UiLocationArea

@@ -145,12 +145,12 @@ export default function MemoryPageShell({ id, label, botName, switcher, switcher
       <div className="relative mb-4">
       <TabsList ref={tabRowRef} aria-label={t('memoryV2.title', { member: label })} className={phone ? 'overflow-x-auto overflow-y-hidden scrollbar-none' : undefined}>
         {TABS.filter(([key]) => !hidden(key)).map(([key, text]) => {
-          // A phone shows the text tabs and a gear for Settings at the end of the rule.
-          const gear = phone && key === 'settings'
           if (key === 'audit') return <TabsTrigger key={key} value={key} className={phone ? 'shrink-0' : undefined}><span {...uiLocation('memory.audit-tab')}>{t('memoryPage.tab_audit')}</span></TabsTrigger>
-          return <TabsTrigger key={key} value={key} aria-label={gear ? t(text) : undefined} className={gear ? 'ml-auto w-11 shrink-0' : phone ? 'shrink-0' : undefined}>
-            {gear ? <Settings className="lucide-inline" aria-hidden="true" /> : t(text)}
+          // A phone shows the text tabs and a gear for Settings at the end of the rule.
+          if (key === 'settings') return <TabsTrigger key={key} value={key} aria-label={phone ? t('memoryPage.tab_settings') : undefined} className={phone ? 'ml-auto w-11 shrink-0' : undefined}>
+            <span {...uiLocation('memory.settings-tab')}>{phone ? <Settings className="lucide-inline" aria-hidden="true" /> : t('memoryPage.tab_settings')}</span>
           </TabsTrigger>
+          return <TabsTrigger key={key} value={key} className={phone ? 'shrink-0' : undefined}>{t(text)}</TabsTrigger>
         })}
       </TabsList>
       {phone && tabEdges.left && <div aria-hidden="true" className="pointer-events-none absolute bottom-px left-0 top-0 w-8 bg-gradient-to-r from-bg to-transparent" />}

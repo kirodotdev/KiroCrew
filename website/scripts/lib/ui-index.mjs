@@ -54,6 +54,7 @@ import { APP_PAGE_PREFIX, BUILTIN_APP_ARM } from './ui-index-apps.mjs'
 // Every name the owners serve callers, re-exported: import them from here.
 export { APP_PAGE_PREFIX, appPagesFromManifests, BUILTIN_APP_ARM } from './ui-index-apps.mjs'
 export {
+  collectClosedSpans,
   collectKeyMap,
   collectNavItemPaths,
   collectObjectList,
@@ -82,14 +83,19 @@ export {
   classifyUses,
   collectRouteElementSpans,
   collectTabPanels,
+  drawingEdges,
+  exportedComponent,
   GUIDABLE_POLICIES,
   GUIDE_POLICIES,
   makeRouteLabel,
+  resolveReexports,
   scanImports,
   SENSITIVE_LABEL_RE,
   SHARED_PARENT,
   SHELL_SURFACE,
+  shownOnArrival,
   TRUST_ROOT_PARENTS,
+  trustRootFileSet,
 } from './ui-index-auto.mjs'
 export {
   autoGuidePlan,
