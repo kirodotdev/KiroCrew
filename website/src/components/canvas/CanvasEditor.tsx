@@ -187,6 +187,8 @@ export function dotSpacing(zoom: number): number {
   return gap * 2 ** halvings
 }
 
+/** Arrow key to the (x, y) direction it nudges. */
+const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 /** Snap a world coordinate to the snap grid; Ctrl held during a drag turns it off. */
 const snap = (v: number, on: boolean) => (on ? Math.round(v / SNAP) * SNAP : Math.round(v))
 /** A free line end on the grid, as a moved shape lands; off it while Ctrl is held. */
@@ -509,6 +511,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const updateConn = (id: string, patch: Partial<Connector>) => {
     const b = canvasRef.current
     commit({ ...b, connectors: b.connectors.map(c => (c.id === id ? { ...c, ...patch } : c)) })
+  }
+
+  /** Arrow keys: move the selection to the next grid snap point in that direction. */
+  const nudgeSelection = (ax: number, ay: number) => {
+    const b = canvasRef.current
+    const picked = b.shapes.filter(s => selected.has(s.id) && !s.locked)
+    if (!picked.length) return
+    // As in a drag, a section carries what it holds, and the first shape sets the step so the group keeps its layout.
+    const carried = new Set(picked.map(s => s.id))
+    for (const s of picked) if (s.kind === 'section') sectionMembers(b.shapes, s).forEach(m => carried.add(m.id))
+    const step = (v: number, dir: number) => (dir > 0 ? (Math.floor(v / SNAP) + 1) * SNAP : dir < 0 ? (Math.ceil(v / SNAP) - 1) * SNAP : v)
+    const dx = step(picked[0].x, ax) - picked[0].x
+    const dy = step(picked[0].y, ay) - picked[0].y
+    commit({ ...b, shapes: b.shapes.map(s => (carried.has(s.id) ? { ...s, x: s.x + dx, y: s.y + dy } : s)) })
   }
 
   const duplicateSelection = () => {
@@ -1009,6 +1025,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelection(); return }
     if (e.key === 'Escape') { setSelected(new Set()); setSelectedConn(null); setTool('select'); return }
+    const arrow = ARROWS[e.key]
+    if (arrow && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); nudgeSelection(...arrow); return }
     if (e.key === 'Enter' && selected.size === 1) {
       e.preventDefault()
       // A picture has no text to edit; editing it would only hide its toolbar and handles.
