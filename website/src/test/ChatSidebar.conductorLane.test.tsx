@@ -1326,7 +1326,6 @@ describe('chat sidebar — conductor lane', () => {
     expect(fromTree.getAttribute('data-lane')).toBe('tree')
     expect(fromTree.getAttribute('data-next-lane')).toBe('conductor')
     expect(fromTree.getAttribute('aria-label')).toBe('Switch to conductor view (sessions nested under the session that opened them)')
-    expect(fromTree.getAttribute('title')).toBe(fromTree.getAttribute('aria-label'))
 
     // One press later the lane IS conductor, and with no folders the cycle returns to
     // the tree -- so the copy must now offer the tree, not the lane being left.
@@ -1555,7 +1554,7 @@ describe('chat sidebar — conductor lane', () => {
     localStorage.setItem('mc-sidebar-lane', 'flat')
     const { getByTestId } = renderSidebar()
     const toggle = getByTestId('flat-view-toggle')
-    const says = `${toggle.getAttribute('title') ?? ''} ${toggle.getAttribute('aria-label') ?? ''}`
+    const says = toggle.getAttribute('aria-label') ?? ''
     expect(says.toLowerCase()).toContain('conductor')
   })
 

@@ -37,7 +37,7 @@ from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, Valid
 #: it past a small bounded factor), so it never refuses a tag the store accepts.
 MAX_RAW_TAG_LEN = 1024
 
-# Artifact tools — slug pattern matches kiro_crew.artifacts._SLUG_RE. The tag
+# Artifact tools — slug pattern matches kiro_crew.artifact_store.rules._SLUG_RE. The tag
 # rule is NOT a pattern: a tag is Unicode letters, marks and digits, which are
 # general categories ``re`` cannot spell, so the artifact schemas below carry
 # only the tag count and length caps as fields and check each tag's characters

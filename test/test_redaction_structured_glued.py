@@ -1,4 +1,4 @@
-"""Two format-row credentials written with nothing between them are masked whole."""
+"""Two credentials written with nothing between them are masked whole."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import base64
 import string
 
 import pytest
-from redaction_structured_cases import github_classic, synth
+from redaction_structured_cases import aws_key_id, aws_secret, github_classic, link_token, synth
 
 from kiro_crew.security.redaction_structured import TAG, StreamRedactor, redact
 from kiro_crew.security.redaction_structured.model import SECRET
@@ -119,3 +119,33 @@ def test_a_long_run_of_glued_tokens_holds_a_bounded_amount(text: str) -> None:
     out.append(s.flush())
     assert "".join(out) == redact(text)[0]
     assert longest < 4096
+
+
+# A link token, and an AWS secret key paired with a key ID, then a token glued to each.
+FIRSTS = [("x ", link_token()), (f"id {aws_key_id()} then ", aws_secret())]
+
+
+@pytest.mark.parametrize("longest", [False, True], ids=["shortest", "longest"])
+@pytest.mark.parametrize("lead,first", FIRSTS, ids=["link_token", "paired_secret"])
+def test_a_token_glued_after_a_link_token_or_a_paired_secret_is_masked_whole(
+    lead: str, first: str, longest: bool
+) -> None:
+    tokens = _tokens(longest)
+    _each_masked_alone(tokens)
+    assert _masked_whole(f"{lead}{first} y", lead, " y")
+    kept = [t[:12] for t in tokens if not _masked_whole(f"{lead}{first}{t} y", lead, " y")]
+    assert not kept
+
+
+@pytest.mark.parametrize(
+    "k", [pytest.param(k, id=f"token{k}") for k in range(len(ROWS) + len(REAL_SHAPES))]
+)
+@pytest.mark.parametrize("lead,first", FIRSTS, ids=["link_token", "paired_secret"])
+def test_a_token_glued_after_a_link_token_or_a_paired_secret_streams_like_the_whole_text(
+    lead: str, first: str, k: int
+) -> None:
+    text = f"{lead}{first}{_tokens(False)[k]}, done"
+    whole = redact(text)
+    for cut in range(len(text) + 1):
+        assert _run_stream([text[:cut], text[cut:]]) == whole, f"split at {cut}"
+    assert _run_stream(list(text)) == whole

@@ -5,7 +5,7 @@
  * every other field; the raw body survives on `ApiError.body`, and this is the
  * single place that reads the machine-readable markers back out of it. Every
  * surface that renders a provider-mutation failure (the Changes panel actions,
- * review threads, Code Review Sage publishing) routes through here so a coded
+ * review threads, the issue panel and list) routes through here so a coded
  * refusal reads the same everywhere instead of only on the surface that
  * happened to be fixed first.
  */

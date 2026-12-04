@@ -1371,32 +1371,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "deploy/profiles.py",
         "deploy/scan.py",
         # Bundled app backends: each app's own surface, not core egress.
-        "apps/builtins/code_review_sage/sage_lib/learning.py",
-        "apps/builtins/code_review_sage/sage_lib/pipeline.py",
-        "apps/builtins/code_review_sage/sage_lib/report.py",
-        "apps/builtins/code_review_sage/sage_lib/review_driver.py",
-        # Split out of `review_driver` unchanged: it scrubs the worker-written
-        # record's validation and persist errors before the driver surfaces them.
-        # Same classification as `review_driver`.
-        "apps/builtins/code_review_sage/sage_lib/worker_response.py",
-        # `store` DEFINES this app's redactor (`redact_text`) so every reader in the
-        # app can scrub, not just the posting path; `discovery` calls it when reading
-        # the worker-writable pinned-repo file before the sidebar renders it. Both
-        # are the app's own surface, same classification as its siblings above.
-        "apps/builtins/code_review_sage/sage_lib/store.py",
-        "apps/builtins/code_review_sage/sage_lib/discovery.py",
-        # `followup` scrubs every turn of a review's stored question history at
-        # its read boundary: the reviewer can repeat a credential it read in the
-        # diff, a tool title carries the arguments it was called with, and it can
-        # write that file itself. `backend/routes` scrubs the reviewed pull
-        # request's title before it becomes a chat session's name. Same
-        # classification as their siblings — the app's own surface, rendered by
-        # this app's panel, not a core egress path.
-        "apps/builtins/code_review_sage/sage_lib/followup.py",
-        "apps/builtins/code_review_sage/backend/routes.py",
-        # `backend/routes_parts/publishing` scrubs a dismissed finding's reason before
-        # the run record stores it. Same classification as `backend/routes` above.
-        "apps/builtins/code_review_sage/backend/routes_parts/publishing.py",
         # Dev Fleet's redactor wrapper and the cohesive owners that apply it to
         # the app's own API/state/worktree surfaces, all carrying the same
         # non-core-egress classification. `gateway_routes` is the same surface

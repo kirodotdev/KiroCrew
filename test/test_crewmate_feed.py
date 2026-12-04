@@ -324,6 +324,72 @@ def test_a_card_past_its_expiry_but_still_open_is_read_again_after_the_retry_del
     assert loop.armed[0].delay == crewmate_feed._EXPIRY_RETRY_SECONDS
 
 
+class _CountedCards(_Cards):
+    def __init__(self, cards: list[dict[str, Any]]) -> None:
+        super().__init__(cards)
+        self.reads = 0
+
+    def pending(self, _slot_key: str) -> list[dict[str, Any]]:
+        self.reads += 1
+        return self.cards
+
+
+def _expiry_setup(monkeypatch) -> tuple[_CountedCards, _Loop, float]:
+    from kiro_crew.dashboard import change_cards
+
+    now = 1792348860.0
+    monkeypatch.setattr(crewmate_feed, "_expiry_timers", {}, raising=False)
+    monkeypatch.setattr(
+        crewmate_feed,
+        "time",
+        type("_Clock", (), {"time": staticmethod(lambda: now)}),
+        raising=False,
+    )
+    store = _CountedCards([])
+    monkeypatch.setattr(change_cards, "card_store_for", lambda _s: store)
+    return store, _Loop(), now
+
+
+@pytest.mark.parametrize("open_cards", [0, 1, 3])
+def test_one_settle_reads_the_threads_cards_once(appended, monkeypatch, open_cards):
+    # The list and the expiry timer share the store's one answer for the thread.
+    store, loop, now = _expiry_setup(monkeypatch)
+    store.cards = [
+        {
+            "status": "pending",
+            "title": f"Card {i}",
+            "created_at": now - i,
+            "expires_at": now + 60 * (i + 1),
+        }
+        for i in range(open_cards)
+    ]
+    slot = _Slot([])
+    state = _State(slot)
+    state.serving_loop = loop  # type: ignore[attr-defined]
+    crewmate_feed.record_waiting(state, slot)
+    assert store.reads == 1
+    # The cards were made newest first, which is the list's order.
+    assert [i["text"] for i in appended[-1][2]["items"]] == [c["title"] for c in store.cards]
+    assert [h.delay for h in loop.armed] == (
+        [pytest.approx(60 + crewmate_feed._SETTLE_SECONDS)] if open_cards else []
+    )
+
+
+def test_a_settle_whose_list_did_not_read_the_store_still_arms_the_timer(monkeypatch):
+    # A thread this gateway has no slot for lists nothing without asking the
+    # store, so the timer reads the cards itself, as it always has.
+    store, loop, now = _expiry_setup(monkeypatch)
+    store.cards = [{"status": "pending", "title": "Save tools", "expires_at": now + 60}]
+    slot = _Slot([])
+    state = _State(slot)
+    state._slots = {}
+    state.serving_loop = loop  # type: ignore[attr-defined]
+    monkeypatch.setattr(crewmate_feed, "_session_of", lambda _slot: "")
+    crewmate_feed.record_waiting(state, slot)
+    assert store.reads == 1
+    assert [h.delay for h in loop.armed] == [pytest.approx(60 + crewmate_feed._SETTLE_SECONDS)]
+
+
 class _ServingLoop(_Loop):
     """Records timers like :class:`_Loop`; runs tasks on the real running loop."""
 

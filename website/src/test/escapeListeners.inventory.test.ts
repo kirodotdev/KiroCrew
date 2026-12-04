@@ -72,9 +72,7 @@ const PREDATES_STACK = [
   'components/AgentSelector.tsx',
   'components/AgentSkillsEditor.tsx',
   'components/CommentThreadPopover.tsx',
-  'components/DiagramLightbox.tsx',
   'components/ImageCommentLayer.tsx',
-  'components/InfoTip.tsx',
   'components/InlineStyledConfirm.tsx',
   'components/InstantTip.tsx',
   'components/MarkdownPanel.tsx',
@@ -83,7 +81,6 @@ const PREDATES_STACK = [
   'components/chat-input/keyboard.ts',
   'components/chat-input/typingLockKeys.ts',
   'components/chat-input/voice.ts',
-  'components/markdown/Lightbox.tsx',
   'linkPreview/LinkPreviewLayer.tsx',
   'pages/members/BotSessionsPanelTab.tsx',
 ]

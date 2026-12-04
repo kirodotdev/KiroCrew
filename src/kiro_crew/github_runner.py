@@ -3,14 +3,14 @@
 Single source of the gh TRUST POLICY — binary validation, resolution order,
 and the child-environment key set — for every ``gh``-spawning surface: the
 dashboard's PR sidebar (``dashboard/handlers/source_providers.py``), Issue
-Radar (``apps/builtins/issue_radar/backend/github_client.py``), and Code
-Review Sage (``apps/builtins/code_review_sage/sage_lib/discovery.py`` /
-``pipeline.py``). Without one home each carries its own copy of the
+Radar (``apps/builtins/issue_radar/backend/github_client.py``), and the ``gh``
+an app runs through its context (``apps/github_cli_sdk.py``, ``ctx.github_cli``).
+Without one home each carries its own copy of the
 hardened-runner pattern, so a hardening fix has to land in three places and a
 missed copy silently keeps the weaker guard.
 
-Spawning is shared for the sync app-side callers only: Issue Radar and Sage
-route every spawn through :func:`run_gh` below, while the sidebar keeps its
+Spawning is shared for the sync app-side callers only: Issue Radar and the app
+``gh`` seam route every spawn through :func:`run_gh` below, while the sidebar keeps its
 own async, sandbox-routed, output-bounded spawn (``_run_json``) and consumes
 only this module's validation/candidates/env-key policy. A spawn-level
 hardening change must therefore land in ``run_gh`` AND ``_run_json`` — two
@@ -36,9 +36,8 @@ The shared pieces:
 This module MUST NOT import ``kiro_crew.dashboard.*`` (at module scope or
 lazily): it exists to dissolve that cross-layer dependency. Heavy runtime deps
 (``kiro_crew.sel``, ``kiro_crew.apps.registry``, ``kiro_crew.config.loader``)
-are imported lazily inside functions so Code Review Sage's standalone import
-path (``sage_lib`` without the Kiro Crew runtime) keeps working for callers
-that guard their import of this module.
+are imported lazily inside functions, so a caller that only parses a repository
+URL or validates a binary does not load the runtime.
 """
 
 from __future__ import annotations
@@ -1421,7 +1420,7 @@ def run_gh(
     receives exactly :func:`gh_env` (minimal, gh-scoped — this is what keeps
     unrelated gateway secrets away from a substituted or compromised gh), a
     bounded *timeout*, and SEL audit events tagged with *audit_caller*
-    (``core:issue-radar``, ``core:code-review-sage``, …): a fail-closed
+    (``core:issue-radar``, ``app:<name>``, …): a fail-closed
     ``invoked`` event before the spawn (audit unavailable ⇒ the call is
     refused with :class:`SetupError`), then a best-effort outcome event on
     success, non-zero exit, timeout, and spawn ``OSError``. ``pin_host`` is forwarded to :func:`gh_env`

@@ -382,13 +382,15 @@ local subject keeps its subject as its label.
 human and machine principals seen on authorized requests, with first and last
 sighting and a device count (a digest per node, at most `MAX_DEVICES`). Unknown
 and system principals are not recorded. `people.people_view` builds the People
-body: it merges that record with the creators recorded on persisted sessions
-and with the people the local Tailscale daemon lists, in that order, so a person
-keeps the first row they have. The route builds that body in a worker thread
+body: it merges that record with the creators recorded on persisted sessions,
+with the people the local Tailscale daemon lists and with the people a persisted
+session names as having written in it besides its creator (the catalog row's
+`other_participants`, see *Participants*), in that order, so a person keeps the first row
+they have. The route builds that body in a worker thread
 (see *Session list query*). Each row names its `sources`
-(`observed`, `session_creator`, `tailscale_share`), so an observation is never
-presented as membership, and carries `is_owner` (the row's principal is one of
-`owner.owner_principal_ids`). An owner viewing always has a row, and the owner's
+(`observed`, `session_creator`, `tailscale_share`, `session_participant`), so an
+observation is never presented as membership, and carries `is_owner` (the row's
+principal is one of `owner.owner_principal_ids`). An owner viewing always has a row, and the owner's
 local-token rows fold into one, matched by principal id because a creator read
 back from public attribution carries no provenance. Only the owner's People lists
 `tailscale_share` rows: the daemon names every user this machine can see, ordinary
@@ -409,7 +411,10 @@ row has null `first_seen_at` and `last_seen_at`, `devices` 0 and
 plain https one, `member.profile_pic_url`. They need no Tailscale API key and no
 `allowed_logins`. The daemon read runs off the event loop under a 6 s budget and is
 cached 15 s (`CACHE_TTL_SECS`); a failure yields no such rows and never fails the
-route. `directory.state` is `unavailable` because this build has no
+route. A `session_participant` row lists a non-owner writer no other source names,
+so after a restart People still lists a teammate who only wrote in sessions someone
+else created; it is display only, with null `first_seen_at` and `last_seen_at`,
+`devices` 0 and `sessions_created` 0. `directory.state` is `unavailable` because this build has no
 authoritative assigned-user directory. Per-person `usage` is `null`, and
 `usage_available` false, until the admission layer registers a reader
 (`people.register_usage_source`). `usage_off` is true when no reader is registered
@@ -444,8 +449,8 @@ The connection sources are not exclusive: the mode body's `sources`
 `people` counts the distinct principals this process saw come in through the
 source, read from the provenance the server derived (`crew_mode.viewer_via`). A
 person the Tailscale daemon lists who never connected has not come in, and a
-session creator carries no provenance, so neither is counted; the count resets on
-restart with the observed list. A gateway that sends no `sources` gets them in the
+session creator or participant carries no provenance, so none of them is counted;
+the count resets on restart with the observed list. A gateway that sends no `sources` gets them in the
 browser from its setup paths and mode (`sharedCrewMode.connectionSources`), each
 counted from the People rows of that source.
 
@@ -455,8 +460,8 @@ preview is on (`shared_crew_preview`), the mode is read and not `personal`, and
 someone besides the owner has joined: a non-owner People row this Crew saw on an
 authorized request since it started (`sources` holds `observed`;
 `sharedCrewUi.someoneJoined`). A row known only as a session's creator (a Slack
-sender), an unused invite or a directory entry has not joined. The observed list
-is in memory, so after a restart these surfaces return once a teammate connects
+sender) or participant, an unused invite or a directory entry has not joined. The
+observed list is in memory, so after a restart these surfaces return once a teammate connects
 again. One rule decides it for every surface
 (`sharedCrewMode.showsTeamAttribution`, read through `useTeamAttribution` and
 `useSharedCrewListView`); with the preview off the browser reads no mode or People
@@ -1880,6 +1885,11 @@ principals with a finite time survive, and their labels go through
 read it, never presence or a permission. The slot projection and the owner's
 `GET /api/members` row carry `participants` (creator first, then most recent) and
 `participants_dropped`; the roster reads the live slot only, never a transcript.
+The catalog row carries the stored people other than the creator as
+`other_participants`, each read the same way
+(`participants.other_participants_from_meta`); it is absent when there are none,
+so a session only its creator wrote in lists as before. People lists them (see
+*Observed collaborators*).
 The session row draws up to three initials chips after the
 creator byline under the byline's rule, then "+N" counting the rest and the
 dropped; where that line floats beside the title (agent name off) and is too

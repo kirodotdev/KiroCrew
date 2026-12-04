@@ -204,14 +204,15 @@ from kiro_crew.acp.kas_tool_limits import (  # noqa: F401
 )
 from kiro_crew.acp.kas_tool_limits import disabled_tool_exclusions as _disabled_tool_exclusions
 from kiro_crew.acp.kas_unread_commands import name_unreadable_entries, trusted_over_limit_items
+from kiro_crew.agent_discovery import spec_by_declared_name  # noqa: F401
 from kiro_crew.agent_discovery import (
     AgentsDirMemo,
     AmbiguousAgentSpecError,
     declared_spec_claim,
+    declared_spec_entry,
     held_spec_refusal,
     plain_markdown_document,
     read_agent_spec_strict,
-    spec_by_declared_name,
     spec_welcome_message,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS  # noqa: F401
@@ -1223,12 +1224,12 @@ def to_client_custom_agent(
 # The declared-name scan's resolved answers, pinned to the agents directory's
 # stat-only revision. Its own instance, not the tool-policy read's: the two
 # scans carry different SEL ``operation`` labels and must not share answers.
-_SPEC_SCAN_MEMO: AgentsDirMemo[dict[str, Any] | None] = AgentsDirMemo()
+_SPEC_SCAN_MEMO: AgentsDirMemo[tuple[Path, dict[str, Any]] | None] = AgentsDirMemo()
 
 
-def _declared_spec(agents_dir: Path, agent_id: str) -> dict[str, Any] | None:
-    """The spec that declares *agent_id*, memoised; the one directory scan both
-    :func:`load_agent_spec` and :func:`agent_spec_absent` read."""
+def _declared_spec(agents_dir: Path, agent_id: str) -> tuple[Path, dict[str, Any]] | None:
+    """The file that declares *agent_id* and its spec, memoised; the one directory
+    scan both :func:`load_agent_spec` and :func:`agent_spec_absent` read."""
     # The pin is part of the key: the revision is of the directory, and a pin change
     # in config.json must not be answered from the previous choice. One snapshot
     # keys and resolves, so a concurrent pin write cannot cross the two.
@@ -1238,7 +1239,7 @@ def _declared_spec(agents_dir: Path, agent_id: str) -> dict[str, Any] | None:
     return _SPEC_SCAN_MEMO.get(
         agents_dir,
         pinned_memo_key(agent_id, pins),
-        lambda: spec_by_declared_name(
+        lambda: declared_spec_entry(
             agents_dir, agent_id, operation="kas_agent_projection", source="unknown", pins=pins
         ),
     )
@@ -1297,7 +1298,9 @@ def agent_spec_absent(agents_dir: Path, agent_id: str) -> bool:
     return declared is None
 
 
-def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
+def load_agent_spec(
+    agents_dir: Path, agent_id: str, *, read_from: list[Path] | None = None
+) -> dict[str, Any]:
     """Read a materialized agent spec.
 
     Takes the directory explicitly rather than resolving it here so this module
@@ -1352,6 +1355,11 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
     resolve or open on every supported version, so an unsearchable agents dir
     reaches this function as an ``OSError`` and the conversion is what makes
     the failure uniform. Neither exception leaves anything in the memo.
+
+    *read_from*, when given, gets the path the spec was read from: the declaring
+    file as the scan listed it, or the ``<agent_id>.json`` (or ``.md``) read. A
+    caller names that file without a second lookup, which could answer another
+    file of the agent's name (``kas_shell_refused.shell_refused_notice``).
     """
     candidates = agent_spec_candidates(agents_dir, agent_id)
     path = candidates[0]
@@ -1363,11 +1371,13 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
         # The directory scan, not this file: no file remedy applies.
         raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
     if declared is not None:
+        if read_from is not None:
+            read_from.append(declared[0])
         # An iterative copy, not ``copy.deepcopy``: the reader admits a spec
         # nested hundreds of levels deep, and a recursive copy of it would
         # raise ``RecursionError`` out of session start instead of projecting
         # or refusing it.
-        return copy_json_document(declared)
+        return copy_json_document(declared[1])
     # ``<id>.json`` first: beside an ``<id>.md`` twin the JSON wins, the same
     # rule the directory scan applies (see ``agent_spec_format``).
     present = [p for p in candidates if p.is_file()]
@@ -1396,6 +1406,8 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
         raise AgentSpecFileError(msg, unreadable=False) from exc
     if not isinstance(raw, dict):
         raise AgentSpecFileError(f"agent spec {path} is not an object", unreadable=False)
+    if read_from is not None:
+        read_from.append(path)
     return raw
 
 

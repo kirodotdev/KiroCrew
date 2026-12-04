@@ -249,7 +249,7 @@ the first send -- and the eager spawn -- to resolve from the stamp alone, and a
 `template` stamp must never resolve a same-named Bot's store and pin. A
 record, once written, stays authoritative. The kind is part of every binding
 tuple the race guards compare (`_slot_binding`, `_current_binding`, the
-agent-conflict compare), so a kind change is a binding change.
+agent-conflict compare), so a kind change is a binding change. The store in `_slot_binding` is compared by the store it names (`named_store_or_empty`), because the agent switch commits the global store as `"default"` and the first turn's admission writes it back as `""`: a message sent while a switched chat's eager start is still running changes only that spelling, and must not tear down the session it is about to use.
 
 An app's session never runs as a Bot. The owner approves the paths an app may
 call (`permissions.api`), never a Bot, so owning a session gives an app no claim
@@ -4136,6 +4136,9 @@ reads the change-card store, and the settle runs on the serving loop, so each
 settle first awaits `CardStore.warm()` (the file and vault-key read in a worker
 thread); when warming fails nothing is recorded, so the last complete list stands
 rather than one missing the store's pending cards, and the cold store is never read on the loop (`test/test_crewmate_feed_cold_store.py`).
+One settle asks the store for the thread's cards once: the list and the expiry
+timer read the same answer (`waiting_list(..., read=...)`); a list that did not
+read the store leaves the timer to read it itself (`test/test_crewmate_feed.py`).
 A goal
 write before the feed knows the thread's session (no turn logged yet, or a
 restart still restoring the tabs) is held in `crewmate_feed._held_goals`, newest wins, and

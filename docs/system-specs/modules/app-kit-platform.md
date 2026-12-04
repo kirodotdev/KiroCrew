@@ -907,21 +907,14 @@ fails on any dashboard module outside `src/apps/file-explorer/` except
 imports (`hooks/useDebouncedValue.ts`, `utils/parentDir.ts`), and the app pins its
 copy of the core file-read endpoint's binary-extension set in its own `tests/`.
 
-Code Review Sage reaches core only through surfaces it imports itself (the ACP worker
-pool, `github_runner`, the dashboard's pull-request panel and resize grip). Its repository
-copy runs `gh` through `ctx.github_cli` (§50), whose catalog freezes the commands this
-wheel copy runs, so the token stays in the gateway. `test/test_core_code_review_sage_decoupling.py` fails on any
-core module or script that imports `kiro_crew.apps.builtins.code_review_sage` or names
-`code_review_sage` / `code-review-sage` in a non-docstring string, except its pinned
-rows: the `security_posture.py` redaction rows for the app's modules and the
-`scripts/docs_lint.py` skip of the app's test fixtures, each deleted with the app.
-`website/src/apps/code-review-sage/codeReviewSageBoundary.test.ts` fails on any
-dashboard module outside that directory except `builtinRegistry.ts` that imports from
-it. The app's backend and frontend tests live in its own directories, including its
-rows of core-wide pins (the internal-credential port pairing, the Windows
-replace-retry, the folder `created_at` stamp, the focus-refetch, touch-state and
-resize-grip policies), which `codeReviewSageSharedPolicies.test.ts` and the app's
-`tests/` hold.
+Code Review Sage ships no wheel copy: it runs from its repository at the commit its pin
+row names (§ 33), and that repository owns its backend, its page, its skills, its reviewer
+agent and their tests. Core keeps only generic seams it uses: the pull-request panel and
+the `/api/source/pull-request` family (§ 18g), the `gh` catalog its commands match
+(§ 50), unattended pooled turns (§ 32a), the chat launch (§ 44) and the own-artifact
+delete (§ 56). `test/test_core_code_review_sage_decoupling.py` fails on any core module
+or script that imports `kiro_crew.apps.builtins.code_review_sage` or names
+`code_review_sage` / `code-review-sage` in a non-docstring string.
 
 Every backend app gate runs the same scanner, `test/core_app_independence.py`:
 `core_app_imports` finds a core import of the app's package in any spelling, and
@@ -1223,9 +1216,10 @@ file is what the listing's `version`, `update_status` and the owner-tier
 prewarm's warm check read as what the branch publishes; stored there, an
 installed app read as current for the cache's life and the prewarm never renewed
 it. The listing reads the source file first and the installed copy second, the
-prewarm clones rows that have an installed copy ahead of every other row, and the
-registry-refresh sweep expires the installed copy with the others, so a Sync
-shows after the next refresh.
+prewarm clones rows that have an installed copy ahead of every other row (unless
+the batch budget cancelled the row's clone on an earlier batch; such a row waits
+with the other marked rows, below), and the registry-refresh sweep expires the
+installed copy with the others, so a Sync shows after the next refresh.
 
 An index-tier registry has no prewarm, so its fresh index reads those tips
 itself, on both paths that fetch one: `refresh_registries`, after the expiry
@@ -3505,6 +3499,12 @@ the one-time import first, so the import's lock is the only lock needed.
   confinement). `held_back_app_grants` supplies the entries; it reads the same
   approved set and lists nothing when none is stored.
   `get_app` is read-only, like `list_apps`.
+  Outside that page the waiting state is only signalled: `hasPermissionsWaiting`
+  (`website/src/components/appstore/stagedGrants.ts`, the banner's own condition)
+  puts a "Permissions waiting for approval" mark on the Library tile and the
+  sidebar row of an enabled app, read from the `list_apps` rows. The mark
+  approves nothing, is not a count and stays out of the tab title; leaving the
+  request unapproved keeps it, as it keeps the banner.
 - **Failure direction is closed.** An install without the file whose old
   manifest is unreadable gives an empty previous set on update; a stored set
   that cannot be read, or holds anything but a mapping
@@ -4338,15 +4338,21 @@ them reads the tier off a cached row:
   CONSIDERS at `_PREWARM_MAX_ROWS` (200), checked at the TOP of the per-row loop
   BEFORE any per-row I/O (the provenance/manifest-cache/backoff reads), so an
   oversized index bounds not just task creation but preprocessing: the cap counts
-  rows EXAMINED, whether a row turns out warm, skipped or kept, so every row past
-  the 200th is counted as overflow and skipped without a read. It drives the candidates through a FIXED pool of
+  rows EXAMINED, whether a row turns out warm, skipped or kept. A longer index is
+  examined as a moving window: each batch starts at the row after the last one the
+  previous batch of that registry examined (`_PREWARM_NEXT_ROW`, in memory, one
+  int per registry longer than the cap) and wraps at the end, so every row of an
+  unchanged index is examined within `ceil(rows / 200)` fresh index fetches and no
+  tail is left out. A 300-row index is fully examined by its second fresh fetch
+  (the index cache lapses after an hour, or Refresh the store fetches it at once).
+  An examined cold row still lands only if the batch budget reaches it; the budget
+  marks below keep slow rows from taking those slots again. A restart only starts
+  the window at the top again. It drives the candidates through a FIXED pool of
   `_PREWARM_CONCURRENCY` workers pulling from a queue — never a task per row — so
   an owner-tier index with thousands of rows cannot exhaust memory by retaining a
   row and a coroutine for each; the cap sits at or above what the budget can
-  finish anyway; rows past it stay cold, and because every batch walks the index
-  in order from the top a stable tail past the cap stays cold on later fetches
-  too, so the overflow is logged once per batch with the index size and the cap.
-  Inside the cap the workers take the kept rows cold-first: a row whose
+  finish anyway.
+  Inside the window the workers take the kept rows cold-first: a row whose
   declared art is all in the blob cache (or recorded unobtainable) and that is not
   warm only because its manifest cache aged out goes after every row whose art is
   missing, index order kept inside each group (`_stale_row_art_present`, which
@@ -4357,10 +4363,12 @@ them reads the tier off a cached row:
   re-warm when the budget allows. When the batch budget cancels a row's in-flight
   clone, the worker writes a `.budget-cancelled.json` marker beside the row's
   manifest cache (no payload; its age is its mtime); an outer cancellation marks
-  nothing. A marked row that is not installed goes after the unmarked rows of its
-  own group, oldest mark first, and is never skipped, so the order is installed,
-  unmarked cold, marked cold, unmarked stale, marked stale: slow rows stop taking
-  every slot from rows not yet tried, and cold rows still go before stale ones
+  nothing. An installed row goes first only while it carries no marker. A marked
+  row, installed or not, goes after the unmarked rows of its own group (cold or
+  stale), oldest mark first, and is never skipped, so the order is unmarked
+  installed, unmarked cold, marked cold, unmarked stale, marked stale: slow rows
+  stop taking every slot from rows not yet tried, and cold rows still go before
+  stale ones
   (#36688). A row that lands clears its marker,
   and a marker no batch has renewed for `_PREWARM_BUDGET_MARK_TTL` (24 h) reads as
   absent.
@@ -6367,25 +6375,21 @@ dashboard's composer and source strip. The export loads the host panel behind a
 panel is needed only once a page shows a pull request.
 
 An external app's queries live in its own query client, so its panel never reads the
-dashboard's `['pull-request-source', url]` entries. Code Review Sage's built-in page
-imports the panel from the SDK (`codeReviewSageBoundary.test.ts` pins that no file of
-the app imports the host module), and keeps the dashboard client as a builtin.
-`AppSdkPullRequestPanel.test.tsx` pins the three answers, that the read's declaration
+dashboard's `['pull-request-source', url]` entries. Code Review Sage's page imports the
+panel from the SDK. `AppSdkPullRequestPanel.test.tsx` pins the three answers, that the read's declaration
 alone covers every endpoint the panel calls, that an external panel's writes go through
 the app's transport, and the request bodies.
 
-Code Review Sage's wheel copy declares `/api/source/pull-request` in its own
+Code Review Sage's pin row freezes `/api/source/pull-request` in its deleted copy's
 `permissions.api` (owner ruling of 2026-11-13 on #26967, comment 6841699202: an app
-gets what its built-in already uses, declared in the wheel copy first so adoption is
-no widening). The built-in page reads and writes that family today: the panel's members
-above, plus the publish bar's `pending-review` and `submit-review`
-(`apps/code-review-sage/components/DraftReviewActions.tsx`). The one bare entry is the narrowest the matcher
-allows for them, and it also covers `status/refresh`, a read of the same cached
-statuses. The page's request carries the owner's session, and the handlers refuse an
-app token (`source_providers._authorize_owner_request`), so the app's backend token
-gains no reach. A built-in approves what its wheel copy ships at every start, so the
-app repository's copy, which declares the same list, adopts with `permission_refusal`
-None. Pinned by `test/test_code_review_sage_permission_parity.py` and
+gets what its built-in already used, declared in the wheel copy first so adoption is
+no widening). The app's page reads and writes that family: the panel's members above,
+plus the publish bar's `pending-review` and `submit-review`. The one bare entry is the
+narrowest the matcher allows for them, and it also covers `status/refresh`, a read of
+the same cached statuses. The page's request carries the owner's session, and the
+handlers refuse an app token (`source_providers._authorize_owner_request`), so the
+app's backend token gains no reach. The repository's copy declares the same list, so it
+adopts with `permission_refusal` None against the frozen copy. Pinned by `test/test_code_review_sage_permission_parity.py` and
 `test/test_builtin_permission_parity.py`.
 
 Writers: `website/src/app-sdk/PullRequestPanel.tsx`, `website/src/app-sdk/index.ts`,
@@ -7679,8 +7683,8 @@ default, keeps every record, so a kind that never opts in is never pruned.
 - **Order.** Oldest first by `(finished_at, updated_at, created_at)`. There is no
   new record field.
 - **Finished means status.** The cap judges a run by `is_terminal`, so a kind
-  whose app keeps working on a run after its status turns terminal (Code Review
-  Sage's posting) must not set it. A liveness predicate for such a kind is
+  whose app keeps working on a run after its status turns terminal (a review it
+  posts once the run ends, say) must not set it. A liveness predicate for such a kind is
   [#33058](https://github.com/kirodotdev/KiroCrew/issues/33058).
 - **When.** Inline, on the terminal thread, after the live-table pop. The sweep
   never raises: a failure is logged and the run's terminal record stands. Sweeps
@@ -8579,6 +8583,11 @@ listings and the update notes), so the git card cannot reinstall it from git.
 For the same reason `update_status.published_index` gives a `market:` install
 no `update` field: `GET /api/apps/<name>`, the installed list and the App SDK
 never tell such an app that a git version is out.
+
+The `update` stamp reads the cached rows of the apps it stamps, and a registry
+row's cached `app.json` only for those apps, never for every name the caches
+hold: `GET /api/apps/<name>` reads one app's rows, the installed list the
+installed apps' rows. Each app's answer is the one the whole index gives it.
 
 Each added store is one more source in the App Store rail. Picking it shows
 only that store's block; a git source hides every store block; the category
@@ -9817,7 +9826,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth and Crew Companion the thirteenth. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth and Code Review Sage the fourteenth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can. A release with no copy
@@ -10415,6 +10424,26 @@ that adds an entry holds it back until the owner approves it on the app's page (
 entries, the routes they reach and the neighbours they do not, the frozen grants, E9
 against the repository's list, and `ctx.turns`, `ctx.workflows`, `ctx.chat_slots` and
 `ctx.auto_approve` on a context built from the frozen `permissions`.
+
+Code Review Sage (`code-review-sage`) ships no wheel copy. Its pin row's frozen copy
+declares, beside its own namespace, `/api/source/pull-request` (§ 18g), its `githubCli`
+commands (§ 50) and its follow-up `chatLaunch` (§ 44), the public spelling of each review
+service its repository's backend uses, so that tree reaches no private runner:
+`permissions.agentTurns` and `permissions.unattended` (§ 32a, level 44) for its reviews,
+each an unattended pooled turn of the app's own reviewer agent; `=/api/artifacts` for
+the per-run report the backend creates and lists with its own app token, the create
+marking the report as the app's own so the backend deletes its old ones through § 56;
+and the two calls its poster makes (the stale pending review it deletes and the one it
+creates, § 50), which the backend runs through `ctx.github_cli`. The frozen grants carry
+the `unattended` entry, the poster commands and the exact entry, so the repository copy,
+which declares the same list, adopts with no widening, and one that declares any of them
+over a copy without it is `permission_widening`. `=/api/artifacts` admits what it admits
+any app that declares it (the create and the library list, above); it admits no
+artifact's edit, delete, publish or sharing route.
+`test/test_code_review_sage_permission_parity.py` reads the row's frozen copy and pins the
+declarations, the frozen grants, E9 both ways, the paths the token reaches and the
+neighbours it does not, the two poster commands against the catalog, and `ctx.turns` and
+`ctx.github_cli` on a context built from the frozen `permissions`.
 
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as
@@ -11776,13 +11805,13 @@ scanners over what the caller holds. The pin tool counts each name as a whole wo
 (§33), so `restrict_to_owner` is also counted where a tree passes it as
 `atomic_write`'s level-7 keyword, and a tree that vendors a function under one of these
 names (the meetings pin's `replace_with_retry` and `read_bytes_with_retry`) is counted at
-level 21 too; the meetings row carries `minAppSdkLevel` 21 for that reason, which a
-host at this level always meets.
+level 21 too.
 The same tree also defines its own `mkdirs_owner_only` and `owner_only_opener_for`
 (in its backend's file helpers), which level 22 publishes, so the whole-word scan counts it at 22. It
-calls neither name through the SDK, only its own copies, so the row is held at 21: no use
-in the tree needs level 22. A re-pin of that tree states `--min-sdk-level 22` until those
-copies are renamed or replaced by the SDK names.
+calls neither name through the SDK, only its own copies, so no use in the tree needs level
+22, but the tool refuses a lower level: the meetings row, re-pinned at `0.1.6`, carries
+`minAppSdkLevel` 22, which a host at this level always meets, until those copies are
+renamed or replaced by the SDK names.
 The owner-only and lock-file helpers (level 22) act in the caller's process on paths the
 caller names, so they only decide how a file the app could create anyway is born:
 `mkdirs_owner_only` makes every missing directory `0700`, `owner_only_opener_for`
@@ -13130,11 +13159,10 @@ The seam is level 8; `APP_SDK_LEVEL` is mirrored on both sides (`apps/app_sdk_le
 
 ## 44. App chat launch: the person's chat an app's page opens (seam level 10)
 
-A built-in page that hands the person a conversation creates a named chat slot for
-them with the dashboard's own client: Code Review Sage's review panel opens a follow-up
-with the reviewer (its agent, a title, the `Sage Review` folder, persistent memory)
-through `POST /api/chat/slots`. An adopted copy calls the host through its scoped
-client, and declaring `/api/chat/slots` in `permissions.api` would hand its page every
+Code Review Sage's review panel hands the person a conversation: a follow-up with the
+reviewer (its agent, a title, the `Sage Review` folder, persistent memory). Its built-in
+page created that named chat slot with the dashboard's own client through
+`POST /api/chat/slots`. An adopted copy calls the host through its scoped client, and declaring `/api/chat/slots` in `permissions.api` would hand its page every
 slot route under that entry, which adoption's E9 refuses as a widening. Owner ruling of
 2026-11-13 on #26967 (comment 6841699202: grant each app what its built-in already
 uses, declared in the manifest and shown at install) asks for an app chat slot seam
@@ -13226,15 +13254,11 @@ for `createChat` on the launcher, never the level alone; `scripts/adoption_pin.p
 a declared `chatLaunch` as a level-10 use.
 An older host has no `createChat` and ignores the key.
 
-**The built-in.** Code Review Sage's wheel copy declares `{"keyPrefix": "sage-followup-",
+**The frozen copy.** Code Review Sage's pin row freezes `{"keyPrefix": "sage-followup-",
 "agents": ["code-review-sage-reviewer", "kirocrew"], "folder": "Sage Review",
-"memoryModes": ["persistent"]}`, and its review panel creates the follow-up through
-`createAppChatSlot` with the same key, agent, title, folder and memory mode it sent
-before, so the create is the one it was. `createAppChatSlot` sends no `embed_app`:
-that field makes the create write the chat's first record line at once and makes an
-uninstall drop the chat's resume pointer, which the follow-up has never done. The
-prefix rule above is what keeps another app off those chats. Its own test pins the declaration to the
-follow-up's key derivation, both review agents, the folder name and the memory mode.
+"memoryModes": ["persistent"]}` from its deleted copy, so E9 holds the repository's
+`chatLaunch` within it (`ChatLaunch.within`). The prefix rule above is what keeps another
+app off those chats.
 
 **Preparing the chat, and a resume only of the app's own turn (level 40).** Ruling D6
 (option A): an app resumes only a session the gateway recorded as its own run. A session id
@@ -13351,24 +13375,20 @@ can take the chat, live or closed. No tool-gate call is added, and nothing names
 
 **Adopted onto its own repository.** The wheel pins Code Review Sage
 (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-code-review-sage`
-with `minAppSdkLevel` 10, the level of the `chatLaunch` declaration above, so a host
-whose record is builtin-owned swaps it in place onto that tree at a restart, enabled or
-not, keeping `data/` (its runs, results, reports, learnings, repositories and settings),
-`.app_secret`, the approved grants and `enabled`; the rail keeps `/code-review-sage` and
-the `ScanSearch` glyph, and the wheel copy's `version` is the pinned one (D12). The
-repository's `app.json` declares the same `permissions` (its own namespace,
-`/api/source/pull-request`, `network`, `storage` and this `chatLaunch`) and `skills` as
-the wheel copy, so E9 holds nothing back. Its review panel sends the same create through
-`useChatLauncher().createChat`, feature-detected on the launcher, with the same key,
-agent, title, folder and memory mode, and so with the `embed_app` every app launch
-carries; a follow-up the built-in opened is the person's chat under the same prefix and
-reopens through the same create. On a host without `createChat` the panel only
-continues a follow-up that already exists. The tree ships `.kiro/` at its root, because a
-reviewed record keeps the review worker's `.kiro/settings/` there, so the swap replaces
-it as an update does. A fix to the app lands in that repository first; a change to the
-wheel copy needs its `App repo:` line. The pin names release 0.9.6, which keeps a
-GitHub Enterprise host on a pinned repository (#38781) and declares the same
-`permissions` and `minAppSdkLevel` as 0.9.5.
+release 0.9.7 with `minAppSdkLevel` 44, the level of its unattended reviews, and ships no
+wheel copy ("A pin row with no wheel copy"). A host whose record is builtin-owned swaps it
+in place onto that tree at a restart, enabled or not, keeping `data/` (its runs, results,
+reports, learnings, repositories and settings), `.app_secret`, the approved grants and
+`enabled`; the rail keeps `/code-review-sage` and the `ScanSearch` glyph. The repository's
+`app.json` declares the same `permissions` as the frozen copy, so E9 holds nothing back.
+Its review panel readies the follow-up with `ctx.chat_launch.prepare` (level 40) and
+sends the create through `useChatLauncher().createChat`, feature-detected on the
+launcher, with the same key, agent, title, folder and memory mode, and so with the
+`embed_app` every app launch carries; a follow-up the built-in opened is the person's
+chat under the same prefix and reopens through the same create. The tree ships `.kiro/`
+at its root, because a record that ran the built-in's reviews keeps the review worker's
+`.kiro/settings/` there, so the swap replaces it as an update does. A fix to the app
+lands in that repository.
 
 Writers: `apps/chat_launch.py`, `apps/chat_launch_sdk.py`, `apps/app_turn_transcripts.py`,
 `apps/manager_uninstall.py`, `member_records.py`, `apps/manifest_sections.py`,
@@ -13376,18 +13396,15 @@ Writers: `apps/chat_launch.py`, `apps/chat_launch_sdk.py`, `apps/app_turn_transc
 `apps/app_sdk_level.py`, `dashboard/app_chat_launch.py`,
 `dashboard/app_chat_launch_resume.py`, `history.py`,
 `dashboard/chat_api/slot_create.py`, `scripts/adoption_pin.py`,
-`apps/builtins/code_review_sage/app.json`, `website/src/app-sdk/scopedApi.ts`,
+`website/src/app-sdk/scopedApi.ts`,
 `website/src/app-sdk/index.ts`, `website/src/app-sdk/sdkLevel.ts`,
 `website/src/api/client/chat.ts`,
-`website/src/apps/code-review-sage/components/ReviewChat.tsx`,
 `website/src/components/appstore/chatLaunch.ts`,
 `website/src/components/appstore/trustGrants.ts`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_launch.py`,
 `test/test_code_review_sage_permission_parity.py`, `test/test_builtin_adoption_pins.py`,
-`apps/builtins/code_review_sage/tests/test_manifest_chat_launch.py`,
-`test/test_app_turn_transcripts.py`, `website/src/test/appChatLaunch.test.tsx`,
-`website/src/apps/code-review-sage/CodeReviewSageReviewChat.test.tsx`.
+`test/test_app_turn_transcripts.py`, `website/src/test/appChatLaunch.test.tsx`.
 
 ## 45. An app's own agent browses the pages the owner approved (seam level 10)
 
@@ -13914,15 +13931,19 @@ Writers: `apps/mcp_inventory_sdk.py`, `apps/context.py`, `apps/manifest_sections
 ## 50. The gateway runs an app's own `gh` commands with the person's login (seam level 32)
 
 Code Review Sage and Issue Radar read and write GitHub through the `gh` CLI with the
-person's `gh` login, through `github_runner.run_gh`, which a repository copy can only reach
-by private name, and which hands the calling process the spawn and everything `gh` prints.
+person's `gh` login. A repository copy could reach `github_runner.run_gh` only by private
+name, and it hands the calling process the spawn and everything `gh` prints.
 The owner's ruling D5 (option A) is: the gateway runs `gh` for the app, only the commands
 the built-in copy already ran, audits every call, shows the grant at install, and never
 gives the app the token.
 
 **The catalog.** `apps/github_cli_commands.py` holds the frozen list, one `GhCommand` per
-shape, taken from the two wheel copies' argv builders: 23 REST reads, 12 REST writes, four
-GraphQL reads, two GraphQL mutations and `search prs --review-requested=@me`. A command id
+shape, taken from the argv builders of Issue Radar's wheel copy and of Code Review Sage's
+copy before its deletion, and from the two calls that copy's poster session ran through its
+shell (`DELETE
+repos/{owner}/{repo}/pulls/{number}/reviews/{id}` for its own stale pending review, and
+`POST repos/{owner}/{repo}/pulls/{number}/reviews` for the new one): 23 REST reads, 13 REST
+writes, four GraphQL reads, two GraphQL mutations and `search prs --review-requested=@me`. A command id
 is its shape (`GET repos/{owner}/{repo}/pulls/{number}`, `POST
 repos/{owner}/{repo}/issues/{number}/comments`, `GRAPHQL mutation
 enablePullRequestAutoMerge`), which is also what the trust prompt shows. `match(args,
@@ -13951,9 +13972,10 @@ so a malformed value grants less. Each id is an entry of the `githubCli` grant f
 registered explicit-only in `point_grants`: an install approves the declared ids, an update
 that adds one holds it until the owner approves it on the app's page (`githubCliGrant`,
 `staged-github-cli`), and a set stored before this host knew the key approves none. A
-built-in approves what its copy ships, so each wheel copy's `app.json` declares the ids it
-runs (Sage 9, Issue Radar 37), and an adopted copy that declares more is
-`permission_widening` (E9). The trust prompt lists every declared id (`trust-github-cli`),
+built-in approves what its copy ships, so Issue Radar's wheel copy declares the 37 ids it
+runs and Code Review Sage's pin row freezes its 11 (§ 33, "A pin row with no wheel copy"),
+and an adopted copy that declares more is `permission_widening` (E9). Sage's repository
+copy runs its two poster commands from its own code through this seam. The trust prompt lists every declared id (`trust-github-cli`),
 the catalog discloses them before a store install (`_disclosed_permissions_manifest`), and
 the CLI install summary prints them. `ctx.github_cli` is `None` unless the manifest
 declares a catalog id.
@@ -14001,11 +14023,10 @@ never an argument value, a path, a query or the input.
 **Not here.** No backend SDK spelling ships: both apps that run `gh` serve their routes
 in-process. A Shared Crew teammate who approves a held command, and one who installs an app
 that declares commands, consents for the host owner's `gh` login, as for any install grant.
-The wheel copies keep calling `github_runner` until they are deleted;
-`issue_radar/tests/test_github_cli_catalog.py` and
-`code_review_sage/tests/test_github_cli_catalog.py` drive each copy's argv builders through
-a recording runner and hold every argv to its manifest's list, and every listed id to a
-call. The pin tool counts `permissions.githubCli` and `ctx.github_cli` at level 32
+Issue Radar's wheel copy keeps calling `github_runner` until it is deleted;
+`issue_radar/tests/test_github_cli_catalog.py` drives its argv builders through a recording
+runner and holds every argv to its manifest's list, and every listed id to a call. Code
+Review Sage's repository carries the same test for its own calls, the poster's included. The pin tool counts `permissions.githubCli` and `ctx.github_cli` at level 32
 (`_seam_level_uses`, `_CONTEXT_SEAMS`).
 
 Writers: `apps/github_cli_commands.py`, `apps/github_cli_sdk.py`, `apps/app_redaction.py`,
@@ -14852,8 +14873,8 @@ Writers: `apps/host_data_grants.py`, `apps/aws_profiles_sdk.py`,
 
 ## 56. An app deletes only the artifacts it created (no seam level)
 
-Code Review Sage deletes its own old review reports, one artifact per run, with
-`DELETE /api/artifacts/<slug>`. The only grant an app token could hold for that is
+Code Review Sage keeps one review report artifact per run and deletes its own old ones.
+The only grant an app token could hold for a delete on `/api/artifacts/<slug>` is
 `/api/artifacts/*`, which admits the edit, delete, publish and sharing routes of every
 artifact in the person's library (§ 33). The owner's ruling (D17, option C) is a small
 seam through which an app deletes only the artifacts it created, judged by an ownership

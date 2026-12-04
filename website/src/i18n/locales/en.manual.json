@@ -210,6 +210,7 @@
     "app_job_failed": "A scheduled job of this app failed - see Schedule",
     "app_job_running": "A scheduled job of this app is running",
     "app_job_succeeded": "A scheduled job of this app just succeeded",
+    "app_permissions_waiting": "Permissions waiting for approval",
     "bonus_credits": "Bonus credits",
     "builder_id": "Builder ID",
     "check_logs_for_details": "Check logs for details.",
@@ -7068,7 +7069,11 @@
       "comments_refused_overlay": "{{name}} didn’t receive these comments — reopen the side panel and send them again. They’re still in the document.",
       "comments_sent_other": "{{count}} comments sent",
       "your_crewmate": "Your bot",
-      "conductor_link_not_started": "Opened a plain chat: Conductor mode could not start. Turn it on in the composer before your first message."
+      "conductor_link_not_started": "Opened a plain chat: Conductor mode could not start. Turn it on in the composer before your first message.",
+      "fork_point_forked_into": "Forked into",
+      "fork_point_continued_in": "Later messages forked into",
+      "fork_point_show_all": "Show all",
+      "fork_point_open": "Open {{name}}"
     },
     "chatSidebar": {
       "session_already_in_another_pane": "Already open in another pane",
@@ -12011,12 +12016,6 @@
       "max": "Max",
       "medium": "Medium",
       "xhigh": "Extra High"
-    },
-    "scriptLabel": {
-      "cyrillic": "Cyrillic letter",
-      "greek": "Greek letter",
-      "latin": "Latin letter",
-      "other": "character"
     },
     "sttProviders": {
       "downloading_decoder": "Downloading the audio decoder: {{pct}} ({{done}} of {{total}})",

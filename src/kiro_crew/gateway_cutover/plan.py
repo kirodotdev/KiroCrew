@@ -45,10 +45,9 @@ def _make_live_status_error(code: str) -> str:
     """Operator-facing message for a non-``ok`` service status.
 
     Every message names the concrete remedy: an unmanageable service is the one
-    make-live failure a user cannot diagnose from the UI alone, and the macOS
-    variants are only reachable on a host where the previous behaviour was to
-    hide the control entirely. The systemd messages name the unit
-    ``service._live_gateway_unit`` resolves, the one the probe asked about.
+    make-live failure a user cannot diagnose from the UI alone. The systemd
+    messages name the unit ``service._live_gateway_unit`` resolves, the one the
+    probe asked about.
     """
     unit = service._live_gateway_unit()
     label = service._LIVE_GATEWAY_LABEL
@@ -68,7 +67,7 @@ def _make_live_status_error(code: str) -> str:
             "gateway you are talking to untouched"
         ),
         "no_launchd": (
-            "the gateway does not run as a launchd user agent, so it " "cannot be restarted for you"
+            "the gateway does not run as a launchd user agent, so it cannot be restarted for you"
         ),
         "no_agent": (
             f"the live gateway is not running as the launchd agent "

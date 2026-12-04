@@ -50,6 +50,23 @@ class TestStopViaService:
         assert "Stopped kirocrew service" in capsys.readouterr().out
         assert sel_rec.calls[0]["resources"].endswith("via=service")
 
+    def test_a_service_stop_says_it_lasts_until_the_next_boot_or_login(
+        self, monkeypatch, sel_rec, capsys
+    ) -> None:
+        """The unit stays enabled, so the stop names when it comes back and the lasting stop."""
+        monkeypatch.setattr(cli_server, "resolve_client_port", lambda p: 5476)
+        monkeypatch.setattr(cli_server.service_controller, "stop_service", lambda: True)
+        monkeypatch.setattr(
+            cli_server.service_controller, "current_platform", lambda: Platform.LAUNCHD
+        )
+        monkeypatch.setattr(cli_server, "_stop_mcp_gateway_daemon", lambda: None)
+        cli_server._stop(None)
+        assert capsys.readouterr().out.splitlines() == [
+            "✅ Stopped kirocrew service.",
+            "   An enabled service starts again at the next boot or login.",
+            "   To keep it stopped, remove it: kirocrew service uninstall",
+        ]
+
     def test_a_refused_service_stop_exits_1_without_signalling(
         self, monkeypatch, sel_rec, capsys
     ) -> None:

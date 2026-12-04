@@ -647,8 +647,8 @@ subagent run it drives each host deny above, the gateway approver's no and a
 `test_tool_permission.py` drives every approver's no and both bails through the
 subagent's own ladder, and pins the ladder's order and its cause rule.
 
-**The CLI chat, the webhook turn, the reviewer pool and the auto-title turn
-steer the same notice.** Each reuses `llm_helpers._steer_host_deny`, audit →
+**The CLI chat, the webhook turn and the auto-title turn steer the same
+notice.** Each reuses `llm_helpers._steer_host_deny`, audit →
 steer → reject:
 
 - `kirocrew chat` (`cli_chat.py`) refuses every host deny through ONE funnel,
@@ -670,18 +670,14 @@ steer → reject:
   person, a subagent request without verifiable context, and a withheld name
   grant — `surface_policy`; an auto-approve whose audit fails —
   `audit_unavailable`.
-- The code-review-sage reviewer pool (`sage_lib/review_pool.py`): the
-  permission floor's refusal — `policy`, with its reason. The standalone
-  fallback, which has no helper, rejects with no notice.
 - The auto-title turn (`messaging/auto_title.py`) is tool-free by contract; its
   one reject is `surface_policy`.
 
-`test_surface_deny_notice_sites.py` finds every `reject_tool(` on the four
+`test_surface_deny_notice_sites.py` finds every `reject_tool(` on the three
 surfaces by AST, gives each a verdict (steered, or the CLI's one user
 denial), and drives the CLI and auto-title denies with a provider double
-recording steer/reject order; the webhook and reviewer denies are driven beside
-their own harnesses (`test_webhook_permission_requests.py`, the app's
-`test_review_pool.py`).
+recording steer/reject order; the webhook denies are driven beside their own
+harness (`test_webhook_permission_requests.py`).
 
 The ACP transport's own refusals (`acp/client_permissions.py`, `acp/session_handle_permissions.py`)
 sit below every surface. The session handle's refusal of an unreadable MCP
