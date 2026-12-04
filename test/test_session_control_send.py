@@ -1251,6 +1251,7 @@ def test_a_drained_peer_send_carries_meta_relay_on_its_queue_pop(tmp_path):
     ]
     assert pops, "the drain must broadcast the entry's queue_pop"
     envelope = f"[sent by session {stored['senderKey']} via {stored['via']}]\n\n"
+    assert pops[-1]["drained_queue_id"] == entry["id"]
     assert pops[-1].get("meta", {}).get("relay") == {
         "senderKey": stored["senderKey"],
         "via": stored["via"],
@@ -1258,6 +1259,13 @@ def test_a_drained_peer_send_carries_meta_relay_on_its_queue_pop(tmp_path):
         "envelope": [[0, len(envelope)]],
     }
     assert pops[-1]["content"].startswith(envelope)
+    rows = [
+        row
+        for row in target.messages
+        if row.get("role") == "user" and "drained relay" in row.get("content", "")
+    ]
+    assert len(rows) == 1
+    assert rows[0].get("meta", {}).get("drainedQueueId") == entry["id"]
 
 
 def _merged_drain_row(tmp_path, monkeypatch, sends):
@@ -1280,7 +1288,9 @@ def _merged_drain_row(tmp_path, monkeypatch, sends):
             )
 
     asyncio.run(_drive())
-    assert len([q for q in target._queue if "merged part" in q.get("content", "")]) == len(sends)
+    entries = [q for q in target._queue if "merged part" in q.get("content", "")]
+    assert len(entries) == len(sends)
+    entry_ids = [entry["id"] for entry in entries]
 
     cfg = MagicMock()
     cfg.load.return_value.dashboard.merge_queued_messages = True
@@ -1295,7 +1305,12 @@ def _merged_drain_row(tmp_path, monkeypatch, sends):
         if m.get("role") == "user" and "merged part" in m.get("content", "")
     ]
     assert rows and "queued messages merged" in rows[-1]["content"]
-    return rows[-1]
+    pops = [
+        call.args[1]
+        for call in state.broadcast_ws.call_args_list
+        if call.args and call.args[0] == "queue_pop" and call.args[1].get("queue_id") in entry_ids
+    ]
+    return rows[-1], entry_ids, pops
 
 
 def test_a_merged_drain_of_one_sender_keeps_its_sender_across_delivery_verbs(tmp_path, monkeypatch):
@@ -1308,7 +1323,7 @@ def test_a_merged_drain_of_one_sender_keeps_its_sender_across_delivery_verbs(tmp
     """
     from kiro_crew.dashboard.session_control_parts.session_messaging import BROADCAST_VIA
 
-    row = _merged_drain_row(
+    row, _, _ = _merged_drain_row(
         tmp_path, monkeypatch, [("chat-1", "session_send"), ("chat-1", BROADCAST_VIA)]
     )
     relay = (row.get("meta") or {}).get("relay")
@@ -1328,10 +1343,22 @@ def test_a_merged_drain_of_one_sender_keeps_its_sender_across_delivery_verbs(tmp
 def test_a_merged_drain_of_two_senders_drops_the_sender(tmp_path, monkeypatch):
     """Two sessions' queued sends merge into one row of both their words: no one
     sender is true of it, so the row carries no ``relay``."""
-    row = _merged_drain_row(
+    row, _, _ = _merged_drain_row(
         tmp_path, monkeypatch, [("chat-1", "session_send"), ("chat-3", "session_send")]
     )
     assert "relay" not in (row.get("meta") or {})
+
+
+def test_a_merged_drain_uses_one_identity_on_every_pop_and_the_persisted_row(tmp_path, monkeypatch):
+    row, entry_ids, pops = _merged_drain_row(
+        tmp_path,
+        monkeypatch,
+        [("chat-1", "session_send"), ("chat-1", "session_send")],
+    )
+    canonical = entry_ids[-1]
+    assert [pop["queue_id"] for pop in pops] == entry_ids
+    assert [pop["drained_queue_id"] for pop in pops] == [canonical, canonical]
+    assert row.get("meta", {}).get("drainedQueueId") == canonical
 
 
 def test_a_queue_pop_carries_no_relay_for_an_entry_without_a_sender(tmp_path):

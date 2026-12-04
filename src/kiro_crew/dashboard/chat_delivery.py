@@ -1310,6 +1310,15 @@ async def steer_into_running_turn(
 #: spelled in two places.
 TURN_ACTOR_META_KEY = "turnActor"
 
+#: Stable identity of the queue batch that became a persisted user turn.
+#:
+#: A drain can merge several queued entries into one user row. Open clients see
+#: one ``queue_pop`` per entry before a reload replaces those temporary rows
+#: with that single persisted row, so the drain stamps every pop and the row
+#: with the last consumed queue id. This key is gateway-minted row metadata;
+#: callers may not supply it on an ordinary chat send.
+DRAINED_QUEUE_ID_META_KEY = "drainedQueueId"
+
 #: Entry meta key marking a queued payload as turn CONTENT: the drain hands it to
 #: the model as literal text and never reads its first word as a dashboard command.
 #: Stamped by the channel hand-off (``channel_handoff._queue_arm``, and the requeue

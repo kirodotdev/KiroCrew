@@ -5,8 +5,9 @@
  * tips this user dismissed) by GET /api/tips/exploratory. It is separate from
  * the tip card above the composer (`components/TipCard.tsx`): no exploratory
  * tip enters the card and no card tip reaches this row. The two share the
- * dismissal store and the `tips.feedback` counter, which counts this row's
- * tips as `source=exploratory`.
+ * dismissal store, the `tips.feedback` counter (which counts this row's tips
+ * as `source=exploratory`), and one per-turn placement claim: whichever
+ * surface shows first owns the turn.
  *
  * The tip shows only once the turn has run `TIP_DELAY_MS`.
  *
@@ -25,6 +26,7 @@ import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import { useTerminalPoppedOut } from '../../utils/terminalPopout'
 import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
 import { ThinkingTipRow } from './ThinkingTipView'
+import type { TipSurfaceArbitration } from './tipSurfaceArbitration'
 
 /** A turn shows its tip only after it has run this long. */
 export const TIP_DELAY_MS = 3000
@@ -134,7 +136,14 @@ const MICROPHONE_QUERY = {
  * The tip for the running turn of `slotKey`, or null. `blocked` hides it and
  * stops the fetch (a temporary session reads no saved state).
  */
-export function useThinkingTip(running: boolean, slotKey: string | null, blocked: boolean, env: ReadonlySet<string>, turnId: string | null = null) {
+export function useThinkingTip(
+  running: boolean,
+  slotKey: string | null,
+  blocked: boolean,
+  env: ReadonlySet<string>,
+  turnId: string | null = null,
+  arbitration?: TipSurfaceArbitration,
+) {
   const queryClient = useQueryClient()
   // shortcut: the bank is English only, so another dashboard language shows no
   // tip; drop this once tips_exploratory.json is translated.
@@ -198,35 +207,77 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
     setTurn(`${slotKey}#${turnSeq.current}`)
   }, [active, slotKey, turnId])
 
-  // The turn that has run TIP_DELAY_MS; a turn that ends sooner never gets here.
-  const [delayedTurn, setDelayedTurn] = useState<string | null>(null)
-  useEffect(() => {
-    if (!turn) { setDelayedTurn(null); return }
-    const id = setTimeout(() => setDelayedTurn(turn), TIP_DELAY_MS)
-    return () => clearTimeout(id)
-  }, [turn])
-
   const dismissed = useRef(new Set<string>())
   const [pick, setPick] = useState<{ turn: string; tip: ExploratoryTip | null } | null>(null)
+  // One claimant per mounted slot activation. It stays stable across rerenders
+  // and StrictMode effect replay, but A → B → A receives a fresh A claimant so
+  // the registry can refuse a second display of A's already-consumed scope.
+  const tipClaimant = useMemo<object>(() => ({ slotKey }), [slotKey])
+  // Cached query data remains readable while its query is disabled. Gate the
+  // shared scope as well as the legacy local one so a temporary/blocked chat,
+  // disabled tips, or a non-English locale cannot claim or expose a tip from
+  // that cache.
+  const currentTurn = active ? (arbitration ? arbitration.scopeKey : turn) : null
+  // The current arbitration scope that has run TIP_DELAY_MS; a turn that ends
+  // sooner never gets here. The scope, rather than the legacy local turn key,
+  // keeps the delay and the shared ownership decision on the same turn.
+  const [delayedTurn, setDelayedTurn] = useState<string | null>(null)
   useEffect(() => {
-    if (!turn || !data || pick?.turn === turn) return
-    setPick({ turn, tip: pickExploratoryTip(data.tips, env, dismissed.current) })
-  }, [turn, data, env, pick])
+    if (!currentTurn) { setDelayedTurn(null); return }
+    const id = setTimeout(() => setDelayedTurn(currentTurn), TIP_DELAY_MS)
+    return () => clearTimeout(id)
+  }, [currentTurn])
+  const consumedTurn = useRef<string | null>(null)
+  const shownTurn = useRef<string | null>(null)
+  useEffect(() => {
+    // A temporary null scope (slot reload, blocked tips, language/config
+    // change) is a real withdrawal. Drop the local pick so restoring an
+    // already-consumed registry scope cannot make it appear a second time.
+    if (!currentTurn) setPick(cur => (cur === null ? cur : null))
+  }, [currentTurn])
+  useEffect(() => {
+    if (!currentTurn || !data || pick?.turn === currentTurn) return
+    // A controller that already displayed this scope must not rebuild its pick
+    // after temporary identity loading. A fresh controller relies on the
+    // registry's consumed claim in `onShown` for the same protection.
+    const tip = consumedTurn.current === currentTurn
+      ? null
+      : pickExploratoryTip(data.tips, env, dismissed.current)
+    setPick({ turn: currentTurn, tip })
+  }, [currentTurn, data, env, pick])
 
   // A `shown` that did not reach the gateway is named beside the tip, and is
-  // not counted as reported, so the next mount of this turn's tip sends it again.
-  const shownTurn = useRef<string | null>(null)
+  // not counted as reported, so the next remount of this row while its
+  // controller remains mounted sends it again.
   const [shownError, setShownError] = useState<{ turn: string; id: string; message: string } | null>(null)
   const onShown = useCallback(() => {
-    if (!pick?.tip || shownTurn.current === pick.turn) return
+    if (!pick?.tip || pick.turn !== currentTurn || shownTurn.current === pick.turn) return
     const { turn: pickTurn, tip: { id } } = pick
+    if (consumedTurn.current !== pickTurn) {
+      const dropLosingPick = () => setPick(cur =>
+        cur?.turn === pickTurn && cur.tip?.id === id ? { turn: cur.turn, tip: null } : cur)
+      // The row calls this from a layout effect only once it can really draw.
+      // Claim and consume synchronously before paint; a composer winner (or a
+      // stale scope) removes this candidate without flashing a second surface.
+      if (arbitration
+        && !arbitration.claim(pickTurn, 'exploratory', tipClaimant)) {
+        dropLosingPick()
+        return
+      }
+      if (arbitration
+        && !arbitration.consume(pickTurn, 'exploratory', tipClaimant)) {
+        dropLosingPick()
+        return
+      }
+      consumedTurn.current = pickTurn
+    }
     shownTurn.current = pickTurn
     setShownError(null)
     api.tipsFeedback(id, 'shown').catch((err: unknown) => {
       if (shownTurn.current === pickTurn) shownTurn.current = null
       setShownError({ turn: pickTurn, id, message: err instanceof Error ? err.message : String(err) })
     })
-  }, [pick])
+  }, [pick, currentTurn, arbitration, tipClaimant])
 
   // The tip goes only once the gateway saved the dismissal, as the card's own
   // dismiss does: a failed request leaves it on screen for another click
@@ -236,7 +287,7 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
   // turn's (or another chat's) tip.
   const [dismissError, setDismissError] = useState<{ turn: string; id: string; message: string } | null>(null)
   const dismiss = useCallback(() => {
-    if (!pick?.tip || dismissing.current) return
+    if (!pick?.tip || pick.turn !== currentTurn || dismissing.current) return
     const { turn: pickTurn, tip: { id } } = pick
     dismissing.current = true
     setDismissError(null)
@@ -250,14 +301,16 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
     }, (err: unknown) => {
       setDismissError({ turn: pickTurn, id, message: err instanceof Error ? err.message : String(err) })
     }).finally(() => { dismissing.current = false })
-  }, [pick, queryClient])
+  }, [pick, currentTurn, queryClient])
 
   // The pick stays for the turn, but hides once the screen no longer has its
   // control (a desktop window narrowed to a phone, the terminal popped out).
-  const picked = turn && pick?.turn === turn && delayedTurn === turn ? pick.tip : null
+  const picked = currentTurn && pick?.turn === currentTurn && delayedTurn === currentTurn
+    ? pick.tip
+    : null
   const tip = picked && exploratoryTipEligible(picked, env) ? picked : null
   const forTip = (e: { turn: string; id: string; message: string } | null) =>
-    tip && e?.turn === turn && e.id === tip.id ? e.message : null
+    tip && e?.turn === currentTurn && e.id === tip.id ? e.message : null
   // A load that failed is named beside "Thinking..." while the turn runs. A
   // 404 is a gateway that predates the route: it has no exploratory tips, which
   // is not a failure, and naming it would repeat on every turn.
@@ -285,7 +338,7 @@ export type ThinkingTipRowFn = (statusRow: ReactNode) => ReactNode
  * dashboard's first load; it stays mounted while the view does, so it sees
  * the chat go idle and running as `useThinkingTip` needs. Renders nothing.
  */
-export function ThinkingTipController({ running, slotKey, localKey, blocked, turnId, projectDir, splitSend, onChange }: {
+export function ThinkingTipController({ running, slotKey, localKey, blocked, turnId, projectDir, splitSend, arbitration, onChange }: {
   running: boolean
   slotKey: string | null
   /** The chat's key when it is not a remote executor's, else null. */
@@ -294,11 +347,12 @@ export function ThinkingTipController({ running, slotKey, localKey, blocked, tur
   turnId: string | null
   projectDir: string | null
   splitSend: boolean
+  arbitration?: TipSurfaceArbitration
   onChange: Dispatch<SetStateAction<ThinkingTipRowFn | null>>
 }) {
   const runsHere = useSlotRunsHere(localKey)
   const env = useThinkingTipEnv({ projectDir, localSession: !!localKey && runsHere === true, splitSend })
-  const { tip, onShown, dismiss, dismissError, loadError } = useThinkingTip(running, slotKey, blocked, env, turnId)
+  const { tip, onShown, dismiss, dismissError, loadError } = useThinkingTip(running, slotKey, blocked, env, turnId, arbitration)
   useEffect(() => {
     // A function value, so it is wrapped: a bare one would be read as an updater.
     onChange(() => tip || loadError
